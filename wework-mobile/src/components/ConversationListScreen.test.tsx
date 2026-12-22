@@ -17,7 +17,7 @@ vi.mock('./SwipeArchiveRow', () => ({
 }))
 vi.mock('./ProjectMenu', () => ({ ProjectMenu: 'ProjectMenu' }))
 import React from 'react'
-import { FlatList, Keyboard, ScrollView, StyleSheet, View } from 'react-native'
+import { VirtualizedList, Keyboard, ScrollView, StyleSheet, View } from 'react-native'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -77,14 +77,20 @@ vi.mock('react-native', () => ({
     React.useImperativeHandle(ref, () => ({ scrollTo: environment.scrollDeviceStrip }))
     return React.createElement('View', props)
   },
-  FlatList: ({
+  VirtualizedList: ({
     data,
+    getItem,
+    getItemCount,
+    keyExtractor,
     renderItem,
     ListHeaderComponent,
     ListEmptyComponent,
     testID,
   }: {
-    data: unknown[]
+    data: unknown
+    getItem: (data: unknown, index: number) => unknown
+    getItemCount: (data: unknown) => number
+    keyExtractor: (item: unknown) => string
     renderItem: (value: { item: unknown }) => React.ReactNode
     ListHeaderComponent?: React.ReactNode
     ListEmptyComponent?: React.ReactNode
@@ -92,10 +98,11 @@ vi.mock('react-native', () => ({
   }) => (
     <View testID={testID}>
       {ListHeaderComponent}
-      {!data.length ? ListEmptyComponent : null}
-      {data.map((item, index) => (
-        <React.Fragment key={index}>{renderItem({ item })}</React.Fragment>
-      ))}
+      {!getItemCount(data) ? ListEmptyComponent : null}
+      {Array.from({ length: Math.min(getItemCount(data), 20) }, (_, index) => {
+        const item = getItem(data, index)
+        return <React.Fragment key={keyExtractor(item)}>{renderItem({ item })}</React.Fragment>
+      })}
     </View>
   ),
 }))
@@ -220,7 +227,9 @@ describe('new conversation controls', () => {
   it('does not attach list layout diagnostics while recording is disabled', async () => {
     setDiagnosticRecording(false)
     await render([computer])
-    expect(renderer.root.findAllByType(FlatList).every(list => !list.props.onLayout)).toBe(true)
+    expect(renderer.root.findAllByType(VirtualizedList).every(list => !list.props.onLayout)).toBe(
+      true
+    )
   })
 
   it('refreshes the device inventory independently without refreshing conversations', async () => {
@@ -375,7 +384,7 @@ describe('new conversation controls', () => {
       expect(viewport.findByType('TextInput' as never).props.testID).toBe('conversation-search')
       expect(viewport.findAllByProps({ testID: 'conversation-list' }).length).toBeGreaterThan(0)
       const results = viewport
-        .findAllByType(FlatList)
+        .findAllByType(VirtualizedList)
         .find(node => node.props.testID === 'conversation-list')!
       expect(results.props.keyboardDismissMode).toBe(platform === 'ios' ? 'interactive' : 'on-drag')
       expect(results.props.keyboardShouldPersistTaps).toBe('handled')
@@ -409,6 +418,75 @@ describe('new conversation controls', () => {
     sidebar = renderer.root.findByType('WorkbenchSidebar' as never)
     expect(sidebar.props.visible).toBe(false)
     expect(onSettings).toHaveBeenCalledOnce()
+  })
+
+  it('expands large sections without rereading offscreen tasks or rebuilding unchanged menus', async () => {
+    const readTitle = vi.fn(() => 'match')
+    const conversations = Array.from({ length: 10000 }, (_, index): ConversationItem => ({
+      address: { deviceId: computer.device_id, taskId: String(index) },
+      sourceWorkspacePath: '/repo',
+      get title() {
+        return readTitle()
+      },
+      deviceName: computer.name,
+      projectName: 'Repo',
+      updatedAt: 1,
+      running: false,
+      pinned: index === 0,
+    }))
+    const actions = vi.fn(() => ({
+      threadId: null,
+      canPin: false,
+      pinned: false,
+      onPin: vi.fn(),
+      onRename: vi.fn(),
+      onArchive: vi.fn(),
+      onSettings: vi.fn(),
+    }))
+    const workspace: RuntimeDeviceWorkspace = {
+      deviceId: computer.device_id,
+      deviceName: computer.name,
+      deviceStatus: 'online',
+      workspacePath: '/repo',
+      available: true,
+      tasks: [],
+    }
+    const { pressable, rerender } = await render(
+      [computer],
+      [{ projectName: 'Repo', workspace }],
+      conversations,
+      {
+        search: 'match',
+        conversationActions: actions,
+      }
+    )
+    const toggle = (id: string) => act(() => pressable(id).props.onPress())
+    const count = () => {
+      const list = renderer.root.findByType(VirtualizedList)
+      return list.props.getItemCount(list.props.data)
+    }
+    expect(count()).toBe(10003)
+    readTitle.mockClear()
+    actions.mockClear()
+    await rerender({ search: 'match', conversationActions: actions, refreshing: true })
+    expect(readTitle).not.toHaveBeenCalled()
+    await toggle('section-pinned-toggle')
+    expect(count()).toBe(10004)
+    expect(pressable('conversation-0')).toBeDefined()
+    expect(actions).toHaveBeenCalledTimes(1)
+    await toggle('project-Repo')
+    expect(count()).toBe(5)
+    await toggle('section-projects-toggle')
+    expect(count()).toBe(4)
+    await toggle('section-projects-toggle')
+    expect(count()).toBe(5)
+    await toggle('project-Repo')
+    expect(count()).toBe(10004)
+    expect(pressable('conversation-1')).toBeDefined()
+    expect(readTitle.mock.calls.length).toBeLessThan(100)
+    await rerender({ search: 'unmatched' })
+    expect(count()).toBe(4)
+    expect(pressable('conversation-0')).toBeUndefined()
   })
 
   it('shows real pinned conversations only after expanding the pinned section', async () => {
@@ -490,7 +568,7 @@ describe('new conversation controls', () => {
       rows()[1]!.props.onOpen()
     })
     expect(rows().map(row => row.props.open)).toEqual([false, true])
-    await act(() => renderer.root.findByType(FlatList).props.onScrollBeginDrag())
+    await act(() => renderer.root.findByType(VirtualizedList).props.onScrollBeginDrag())
     expect(rows().every(row => !row.props.open)).toBe(true)
     await act(() => rows()[0]!.props.onOpen())
     await state.rerender({ search: 'first' })

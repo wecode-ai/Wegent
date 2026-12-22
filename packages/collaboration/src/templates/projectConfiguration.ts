@@ -2,39 +2,41 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
-import type { CollaborationGroup } from '../types'
+import type { CollaborationGroup, CollaborationProject } from '../types'
+import { isLocalExternalBoard } from '../project-manage/provider'
 import type { CollaborationLocale } from '../i18n'
 import type { TemplateRoutingResolver, CollaborationTemplate } from './types'
 import type { ProjectCreateCollaborationGroupDraft } from '../project-create/types'
 import { normalizeCollaborationGroupDraftForPersistence } from '../project-create/collaborationGroupDraft'
 import { materializeTemplateAgents } from './agents'
+import { portableAssignmentFilters, validateTemplateAssignment } from './document'
 import { applyTemplateGroups, PartialTemplateApplyError, TemplateConfigurationError } from './apply'
 
 export async function prepareTemplateProject(
   api: SharedWorkspaceApi,
   projectId: string,
   document: CollaborationTemplate,
-  locale: CollaborationLocale
+  locale: CollaborationLocale,
+  project?: CollaborationProject
 ) {
-  const assignment = document.spec.resources.collaboration.project.taskAssignment
-  if (!assignment) return
+  const { project: configuration, groups } = document.spec.resources.collaboration
+  if (configuration.taskAssignment === undefined) return
+  const assignment = validateTemplateAssignment(configuration.taskAssignment, groups)
   if (!api.automations)
     throw new TemplateConfigurationError(
       locale === 'zh-CN'
         ? '当前项目不支持自动分配事项。'
         : 'Issue routing is unavailable for this project.'
     )
+  if (!assignment.enabled || (project && isLocalExternalBoard(project))) return
   const existing = await api.automations.list(projectId)
-  if (
-    assignment.enabled &&
-    existing.some(rule => rule.enabled && rule.eventType === 'task.created')
-  ) {
-    throw new TemplateConfigurationError(
-      locale === 'zh-CN'
-        ? '项目已有新事项自动处理规则，请先在项目设置中停用，再导入此模板。'
-        : 'Disable the existing issue-created rule in project settings before importing this template.'
-    )
-  }
+  if (!existing.some(rule => rule.enabled && rule.eventType === 'task.created')) return
+  if (!project && isLocalExternalBoard(await api.projects.get(projectId))) return
+  throw new TemplateConfigurationError(
+    locale === 'zh-CN'
+      ? '项目已有新事项自动处理规则，请先在项目设置中停用，再导入此模板。'
+      : 'Disable the existing issue-created rule in project settings before importing this template.'
+  )
 }
 
 async function projectAgentResolver(api: SharedWorkspaceApi, projectId: string) {
@@ -53,7 +55,8 @@ export async function configureTemplateProject(
   document: CollaborationTemplate,
   groups: CollaborationGroup[],
   locale: CollaborationLocale,
-  createdBindings?: ReadonlyMap<string, string>
+  createdBindings?: ReadonlyMap<string, string>,
+  project?: CollaborationProject
 ) {
   const configuration = document.spec.resources.collaboration
   const { taskAssignment, board } = configuration.project
@@ -65,7 +68,8 @@ export async function configureTemplateProject(
     target?.leader.kind === 'agent'
       ? target.leader
       : groups.find(group => group.leader.kind === 'agent')?.leader
-  const resolve = taskAssignment?.enabled ? await projectAgentResolver(api, projectId) : undefined
+  const checkRouting = taskAssignment?.enabled && !(project && isLocalExternalBoard(project))
+  const resolve = checkRouting ? await projectAgentResolver(api, projectId) : undefined
   if (taskAssignment) {
     const group = target
     if (!group || !api.automations) throw new Error('template_group_unavailable')
@@ -75,7 +79,7 @@ export async function configureTemplateProject(
         .map(member => member!.id)
     )
     const routingReady =
-      taskAssignment.enabled &&
+      Boolean(checkRouting) &&
       [...agentIds].every(id => {
         const agent = resolve?.(id)
         if (agent?.runtime === 'wegent') return true
@@ -89,6 +93,8 @@ export async function configureTemplateProject(
       (group.leader.kind === 'agent' && resolve?.(group.leader.id)?.name) ||
       group.leader.name ||
       group.name
+    const destination = project ?? (routingReady ? await api.projects.get(projectId) : undefined)
+    const enabled = routingReady && !!destination && !isLocalExternalBoard(destination)
     await api.automations.create(projectId, {
       name: locale === 'zh-CN' ? `新事项 → ${name}` : `New issues → ${name}`,
       prompt:
@@ -100,15 +106,18 @@ export async function configureTemplateProject(
       eventType: 'task.created',
       eventConfig: {
         executionTarget: 'existing_issue',
-        ...(taskAssignment.tags ? { tags: taskAssignment.tags } : {}),
-        ...(taskAssignment.priorities ? { priorities: taskAssignment.priorities } : {}),
+        ...portableAssignmentFilters(taskAssignment),
       },
       cronExpression: null,
       timezone: 'Asia/Shanghai',
       executionDeviceId: null,
       targetKind: 'collaboration_group',
       targetId: group.id,
-      enabled: routingReady,
+      enabled,
+      // The local runner already checks live availability before saving the rule.
+      ...(enabled && destination?.project_store === 'local'
+        ? { onUnavailableModel: 'save_disabled' }
+        : {}),
     })
   }
   if (!board && !leader) return
@@ -164,10 +173,11 @@ export async function applyProjectTemplate(
   drafts: ProjectCreateCollaborationGroupDraft[],
   locale: CollaborationLocale,
   partialMessage: string,
-  resolveRouting?: TemplateRoutingResolver
+  resolveRouting?: TemplateRoutingResolver,
+  project?: CollaborationProject
 ) {
   if (!api.projects.createCollaborationGroup) throw new Error('template_group_unavailable')
-  await prepareTemplateProject(api, projectId, document, locale)
+  await prepareTemplateProject(api, projectId, document, locale, project)
   const resolved = await materializeTemplateAgents(
     api,
     projectId,
@@ -193,7 +203,15 @@ export async function applyProjectTemplate(
     throw cause
   }
   try {
-    await configureTemplateProject(api, projectId, document, groups, locale, resolved.createdBindings)
+    await configureTemplateProject(
+      api,
+      projectId,
+      document,
+      groups,
+      locale,
+      resolved.createdBindings,
+      project
+    )
   } catch (error) {
     throw new PartialTemplateApplyError(
       locale === 'zh-CN'

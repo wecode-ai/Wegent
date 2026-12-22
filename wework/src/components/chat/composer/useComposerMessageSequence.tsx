@@ -80,12 +80,8 @@ function sequenceDraftEntry(owner: ScopedDraftStore, scope: string) {
   return entry
 }
 
-function useSequenceDraft(owner: ScopedDraftStore | undefined, scope: string) {
-  const read = useCallback(
-    () => (owner ? (sequenceDrafts.get(owner)?.get(scope)?.draft ?? null) : null),
-    [owner, scope]
-  )
-  const subscribe = useCallback(
+function useSequenceDraftSubscription(owner: ScopedDraftStore | undefined, scope: string) {
+  return useCallback(
     (listener: DraftListener) => {
       if (!owner) return () => {}
       const entry = sequenceDraftEntry(owner, scope)
@@ -97,6 +93,23 @@ function useSequenceDraft(owner: ScopedDraftStore | undefined, scope: string) {
     },
     [owner, scope]
   )
+}
+
+export function useSequenceDraftOpen(owner: ScopedDraftStore | undefined, scope: string) {
+  const subscribe = useSequenceDraftSubscription(owner, scope)
+  const read = useCallback(
+    () => Boolean(owner && sequenceDrafts.get(owner)?.get(scope)?.draft?.open),
+    [owner, scope]
+  )
+  return useSyncExternalStore(subscribe, read, read)
+}
+
+function useSequenceDraft(owner: ScopedDraftStore | undefined, scope: string) {
+  const read = useCallback(
+    () => (owner ? (sequenceDrafts.get(owner)?.get(scope)?.draft ?? null) : null),
+    [owner, scope]
+  )
+  const subscribe = useSequenceDraftSubscription(owner, scope)
   const draft = useSyncExternalStore(subscribe, read, read)
   const update = useCallback(
     (change: SequenceDraft | null | ((current: SequenceDraft | null) => SequenceDraft | null)) => {

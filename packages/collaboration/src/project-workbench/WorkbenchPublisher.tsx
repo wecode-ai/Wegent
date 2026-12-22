@@ -184,8 +184,9 @@ export function WorkbenchPublisher({
             save={save}
             labels={labels}
             identity={identity}
-            prepare={(input) =>
+            prepare={(input, signal) =>
               request(endpoint, {
+                signal,
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(input),

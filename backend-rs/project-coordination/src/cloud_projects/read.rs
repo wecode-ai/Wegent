@@ -18,9 +18,11 @@ use crate::http_compat::FastApiError;
 /// `_parent_contexts`: the parent `CollaborationWorkspace` of every listed
 /// project in one read, keyed by the project id.
 const PARENT_CONTEXTS_SQL: &str = "\
-SELECT resource_members.resource_id AS resource_members_resource_id, kinds.id AS kinds_id, kinds.name AS kinds_name, CASE JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$.\\\"metadata\\\"'), '$.\\\"publicId\\\"') WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$.\\\"metadata\\\"'), '$.\\\"publicId\\\"')) END AS anon_1 \n\
-FROM resource_members INNER JOIN kinds ON kinds.id = CAST(resource_members.entity_id AS SIGNED INTEGER) \n\
-WHERE resource_members.resource_type = 'CloudProject' AND resource_members.resource_id IN ({placeholders}) AND resource_members.entity_type = 'workspace' AND resource_members.status = 'approved' AND kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true";
+SELECT loop_items.id AS loop_items_id, kinds.id AS kinds_id, kinds.name AS kinds_name, kinds.user_id AS kinds_user_id, CASE JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$.\\\"metadata\\\"'), '$.\\\"publicId\\\"') WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$.\\\"metadata\\\"'), '$.\\\"publicId\\\"')) END AS anon_1 \n\
+FROM loop_items INNER JOIN (SELECT resource_members.resource_id AS project_id, CAST(min(resource_members.entity_id) AS SIGNED INTEGER) AS workspace_id \
+FROM resource_members WHERE resource_members.resource_type = 'CloudProject' AND resource_members.entity_type = 'workspace' AND resource_members.status = 'approved' GROUP BY resource_members.resource_id \
+HAVING count(distinct(resource_members.entity_id)) = 1) AS anon_2 ON anon_2.project_id = CAST(loop_items.id AS SIGNED INTEGER) INNER JOIN kinds ON kinds.id = anon_2.workspace_id \
+WHERE loop_items.id IN ({placeholders}) AND kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true AND loop_items.resource_type IN ('project')";
 
 /// `?, ?, ...` placeholders for one dynamic `IN (...)` list.
 fn placeholders(count: usize) -> String {
@@ -32,7 +34,7 @@ fn placeholders(count: usize) -> String {
 const ALL_USER_GRANT_ROLES_SQL: &str = "\
 SELECT resource_members.resource_id AS resource_members_resource_id, resource_members.`role` AS resource_members_role \n\
 FROM resource_members \n\
-WHERE resource_members.resource_type = 'CloudProject' AND resource_members.resource_id IN ({placeholders}) AND resource_members.entity_type = 'authenticated_users' AND resource_members.entity_id = '*' AND resource_members.status = 'approved'";
+WHERE resource_members.resource_type = 'CloudProject' AND resource_members.resource_id IN ({placeholders}) AND resource_members.entity_type = 'authenticated_users' AND resource_members.entity_id = '*' AND resource_members.status = 'approved' AND resource_members.`role` IN ('Viewer', 'Developer')";
 
 /// `_parent_contexts`: resolve the parent `CollaborationWorkspace` of every
 /// listed project. The source skips the query entirely for an empty list.
@@ -45,9 +47,8 @@ pub async fn parent_contexts<M: Mysql>(
     }
     #[derive(Debug, FromMysqlRow)]
     struct ParentContextRow {
-        /// `resource_members.resource_id` — the cloud project id.
-        #[mysql(rename = "resource_members_resource_id")]
-        project_id: i64,
+        #[mysql(rename = "loop_items_id")]
+        project_id: String,
         /// `kinds.id` — the parent collaboration workspace id.
         #[mysql(rename = "kinds_id")]
         workspace_id: i32,
@@ -59,17 +60,7 @@ pub async fn parent_contexts<M: Mysql>(
     }
     let placeholder_list = placeholders(project_ids.len());
     let sql = PARENT_CONTEXTS_SQL.replace("{placeholders}", &placeholder_list);
-    let ids: Vec<i64> = project_ids
-        .iter()
-        .map(|project_id| {
-            project_id
-                .parse::<i64>()
-                .map_err(|_| brz_mysql::MysqlError::InvalidQuery {
-                    reason: format!("project id {project_id:?} is not numeric"),
-                })
-        })
-        .collect::<Result<_, _>>()?;
-    let rows: Vec<ParentContextRow> = mysql.fetch_all(sql, ids).await?;
+    let rows: Vec<ParentContextRow> = mysql.fetch_all(sql, project_ids.to_vec()).await?;
     Ok(rows
         .into_iter()
         .map(|row| {
@@ -129,8 +120,21 @@ pub async fn all_user_grant_roles<M: Mysql>(
 /// granted the caller access (the source raises `404 "Cloud project not
 /// found"`).
 pub struct ProjectAccessRow {
+    pub workspace_id: Option<i64>,
     pub project: ProjectListRow,
     pub priority: i64,
+}
+
+impl ProjectAccessRow {
+    /// The access query already loaded this project in the same request.
+    pub fn into_entity(self) -> members::ProjectEntityRow {
+        members::ProjectEntityRow {
+            id: self.project.id,
+            name: self.project.name,
+            workspace_id: self.workspace_id,
+            metadata: self.project.metadata,
+        }
+    }
 }
 
 /// `require_cloud_project_role` including the `project_sources` reads that the
@@ -157,7 +161,11 @@ pub async fn project_access_details<M: Mysql>(
     // `check` resolves permission provenance after the role query.
     members::record_project_sources(mysql, project_id, user_id, workspace_id, user_id, session)
         .await?;
-    Ok(Some(ProjectAccessRow { project, priority }))
+    Ok(Some(ProjectAccessRow {
+        project,
+        priority,
+        workspace_id,
+    }))
 }
 
 /// [`project_access_details`] reduced to the project row and role priority.
@@ -372,7 +380,8 @@ mod tests {
     #[test]
     fn parent_contexts_statement_queries_every_project() {
         let sql = PARENT_CONTEXTS_SQL.replace("{placeholders}", &placeholders(2));
-        assert!(sql.contains("resource_members.resource_id IN (?, ?)"));
+        assert!(sql.contains("loop_items.id IN (?, ?)"));
+        assert!(sql.contains("HAVING count(distinct(resource_members.entity_id)) = 1"));
         assert!(sql.contains("kinds.kind = 'CollaborationWorkspace'"));
         assert!(sql.contains(r#"'$.\"publicId\"'"#));
         assert!(!sql.contains("{placeholders}"));

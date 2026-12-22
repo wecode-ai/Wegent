@@ -319,11 +319,14 @@ fn add_change_request_badges(metadata: &mut Value, content: &str) {
 }
 
 pub fn update_change_request_source(metadata: &mut Value, source: &str, content: &str) {
-    let regex = regex::Regex::new(r#"https?://[^\s<>\"'`\])}]+"#).expect("static URL pattern");
+    let regex =
+        regex::Regex::new(r#"(?i)https?://[^\s<>\"'`\])}（）【】］》」』”’、。，；：！？]+"#)
+            .expect("static URL pattern");
     let mut urls = std::collections::BTreeSet::new();
     for found in regex.find_iter(content) {
         let raw = found.as_str().trim_end_matches([
-            '.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？',
+            '.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？', '、', '）', ']',
+            '】', '］', '〉', '》', '」', '』', '”', '’',
         ]);
         if let Ok(url) = url::Url::parse(raw) {
             if !url.username().is_empty() || url.password().is_some() {
@@ -743,31 +746,29 @@ pub async fn assign_external(
     issue: &Node,
     kind: &str,
     target: &str,
-    _name: &str,
-    user: i64,
-) -> Result<()> {
+    only_if_unassigned: bool,
+) -> Result<bool> {
     let number = issue
         .id
         .rsplit('-')
         .next()
         .and_then(|v| v.parse::<i64>().ok())
         .context("TODO not found")?;
-    let value = provider_request(
-        state,
-        project,
-        "GET",
-        &issue_path(project, Some(number))?,
-        &Value::Null,
-    )
-    .await?;
-    let mut labels: Vec<String> = value["labels"]
+    let path = issue_path(project, Some(number))?;
+    let value = provider_request(state, project, "GET", &path, &Value::Null).await?;
+    let mut labels = Vec::new();
+    for label in value["labels"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|value| value.as_str().or_else(|| value["name"].as_str()))
-        .filter(|label| !label.starts_with("wegent:assignee:"))
-        .map(str::to_owned)
-        .collect();
+    {
+        if !label.starts_with("wegent:assignee:") {
+            labels.push(label.to_owned());
+        } else if only_if_unassigned {
+            return Ok(false);
+        }
+    }
     let encoded = if kind == "human" { "user" } else { kind };
     labels.push(format!("wegent:assignee:{encoded}:{target}"));
     if kind != "human" && issue.status != "completed" {
@@ -780,12 +781,11 @@ pub async fn assign_external(
         state,
         project,
         if github { "PATCH" } else { "PUT" },
-        &issue_path(project, Some(number))?,
+        &path,
         &body,
     )
     .await?;
-    let _ = user;
-    Ok(())
+    Ok(true)
 }
 
 /// Keep the automation source distinct from the user used for authorization.
@@ -858,6 +858,20 @@ mod tests {
         assert_eq!(result["nodes"][2]["status"], "blocked");
         assert_eq!(result["nodes"][3]["status"], "blocked");
     }
+    #[test]
+    fn issue_links_end_before_localized_punctuation() {
+        let mut metadata = json!({});
+        update_change_request_source(
+            &mut metadata,
+            "issue",
+            "https://gitlab.example/acme/app/-/merge_requests/3（已合并）HTTPS://github.com/acme/app/pull/7，待审核",
+        );
+        let badges = metadata["badges"].as_array().unwrap();
+        assert_eq!(badges.len(), 2);
+        assert_eq!(badges[0]["label"], "#7");
+        assert_eq!(badges[1]["label"], "!3");
+    }
+
     #[test]
     fn source_badges_preserve_unmanaged_and_other_activities_and_remove_only_their_source() {
         let mut metadata = json!({"badges":[{"id":"legacy","label":"old"}]});

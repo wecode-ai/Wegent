@@ -130,6 +130,7 @@ from app.services.loop_items.task_bindings import (
     uncovered_binding_cancellation_targets,
 )
 from app.services.project_automation_domain import (
+    require_creation_assignment,
     runnable_wegent_team,
     status_automation_target,
 )
@@ -832,6 +833,7 @@ class LoopItemService:
         instruction: str | None = None,
         assign_creator_if_unassigned: bool = True,
         apply_project_workflow: bool = True,
+        before_insert: Callable[[CloudProject], None] | None = None,
     ) -> LoopItem:
         self._require_internal_task_project(
             db,
@@ -849,6 +851,7 @@ class LoopItemService:
             instruction=instruction,
             assign_creator_if_unassigned=assign_creator_if_unassigned,
             apply_project_workflow=apply_project_workflow,
+            before_insert=before_insert,
         )
 
     def create_feedback(
@@ -878,8 +881,8 @@ class LoopItemService:
             apply_project_workflow=can_edit,
             notify_creator=can_edit,
         )
+        # The caller commits the Issue and its reporter-scoped receipt together.
         item.metadata_json = {**item.metadata_json, "feedback_report_id": report_id}
-        db.commit()
         return item
 
     def _create(
@@ -895,6 +898,7 @@ class LoopItemService:
         assign_creator_if_unassigned: bool = True,
         apply_project_workflow: bool = True,
         notify_creator: bool = True,
+        before_insert: Callable[[CloudProject], None] | None = None,
     ) -> LoopItem:
         parent = None
         if values.parent_id is not None:
@@ -926,10 +930,15 @@ class LoopItemService:
                         status.HTTP_409_CONFLICT, "Created TODO has been archived"
                     )
                 return existing
+        # Select under the project lock and only for a new Issue. Replays
+        # cannot acquire a rule or grant created after the original insert.
+        if before_insert is not None:
+            before_insert(project)
         sequence = project.next_item_number
         project.next_item_number += 1
         payload = values.model_dump(
             exclude={
+                "assignment_pending",
                 "notify_assignee",
                 "runner_selection",
                 "personal_task",
@@ -1885,6 +1894,8 @@ class LoopItemService:
         display_name: str,
         content_type: str,
         source: BinaryIO,
+        *,
+        before_commit: Callable[[], None],
     ) -> LoopItemAttachment:
         metadata = item.metadata_json if isinstance(item.metadata_json, dict) else {}
         if item.created_by_user_id != user_id or not metadata.get("feedback_report_id"):
@@ -1903,6 +1914,7 @@ class LoopItemService:
             content_type,
             source,
             settings.WEWORK_FEEDBACK_MAX_BUNDLE_SIZE_MB,
+            before_commit=before_commit,
         )
 
     @staticmethod
@@ -1916,11 +1928,17 @@ class LoopItemService:
         source: BinaryIO,
         max_size_mb: int,
         metadata: dict[str, Any] | None = None,
+        *,
+        before_commit: Callable[[], None] | None = None,
     ) -> LoopItemAttachment:
 
         attachment_id = str(uuid.uuid4())
         prefix = f"projects/{project.public_id}/" if project else ""
-        object_key = f"{prefix}loop-items/{item.id}/attachments/{attachment_id}"
+        item_id = item.id
+        object_key = f"{prefix}loop-items/{item_id}/attachments/{attachment_id}"
+        if before_commit is not None:
+            # Feedback has finished reading permissions and the storage target.
+            db.commit()
         digest = hashlib.sha256()
         length = 0
         with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as staged:
@@ -1945,7 +1963,7 @@ class LoopItemService:
 
         attachment = LoopItemAttachment(
             id=attachment_id,
-            loop_item_id=item.id,
+            loop_item_id=item_id,
             display_name=display_name[:255],
             object_key=object_key,
             content_type=content_type,
@@ -1955,14 +1973,16 @@ class LoopItemService:
             metadata_json=metadata,
         )
         try:
+            if before_commit is not None:
+                before_commit()
             db.add(attachment)
             db.commit()
-            db.refresh(attachment)
-            return attachment
         except Exception:
             db.rollback()
             delivery_storage.remove_objects([object_key])
             raise
+        db.refresh(attachment)
+        return attachment
 
     def attachment_access_url(
         self, db: Session, attachment_id: str, user_id: int
@@ -2952,6 +2972,7 @@ class LoopItemService:
         instruction: str | None = None,
         on_agent_enqueued: Callable[[Session], None] | None = None,
         assignment_comment_id: str | None = None,
+        creation_snapshot: dict[str, Any] | None = None,
         commit: bool = True,
     ) -> LoopItem:
         """Assign a task to an active person, project robot, or Wegent Team.
@@ -2991,8 +3012,13 @@ class LoopItemService:
                 issue_creator_user_id=item.created_by_user_id,
                 user_id=user_id,
             )
+        if creation_snapshot is not None:
+            require_creation_assignment(item, creation_snapshot)
         if item.version != values.version:
-            raise self._issue_version_conflict()
+            if creation_snapshot is None:
+                raise self._issue_version_conflict()
+            # Group assignment delegates to update(), which checks this version.
+            values = values.model_copy(update={"version": item.version})
         previous_assignee_user_id = item.assignee_user_id
         automation_run_requested = bool((automation_context or {}).get("run_id"))
         metadata = dict(item.metadata_json or {})

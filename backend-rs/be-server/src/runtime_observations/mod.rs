@@ -48,9 +48,7 @@ mod collector_mysql_tests;
 mod mysql_tests;
 
 #[test]
-fn routes_are_registered_and_selected_for_rust() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-    let table = crate::RouteTable::compile(crate::load_routes_config(&path).unwrap()).unwrap();
+fn routes_are_registered() {
     let registered = wegent_runtime_observations::registered_routes();
     for (method, path) in [
         (http::Method::POST, "/api/runtime-observations/command"),
@@ -64,7 +62,6 @@ fn routes_are_registered_and_selected_for_rust() {
             "/api/internal/runtime-observations/accounts",
         ),
     ] {
-        assert!(table.matches(&method, path));
         let registrations = registered
             .iter()
             .filter(|(route, _)| *route == path)

@@ -6,6 +6,11 @@ import { SourceMap } from 'node:module'
 import { availableParallelism, freemem, loadavg } from 'node:os'
 import { execFile } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import {
+  collectRendererHotspots,
+  resolveRendererSingleTaskHotspots,
+  summarizeTurnTiming,
+} from './renderer-profile-turns.mjs'
 import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
 
 export function sampleNativeProcess(pid, seconds, directory, name) {
@@ -265,6 +270,7 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
       atUs: mark.ts,
       task: task ?? null,
       ...(task && {
+        timing: summarizeTurnTiming(task, mark),
         threadCpu: threadCpuLowerBounds(events, { start: task.ts, end: task.ts + task.dur }),
       }),
     }
@@ -281,6 +287,7 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
   const retained = retainPhaseEvents(timingEvents, turnTasks)
   return {
     ...formatted,
+    ...(phase === 'single-task' && { hotspots: collectRendererHotspots(formatted) }),
     traceEvents: [...metadata.slice(-128), ...markers.slice(-128), ...retained],
     retention: {
       maximumSlices: maximumPhaseEvents,
@@ -984,52 +991,6 @@ function rendererAssets(origin, { mapOnly = false } = {}) {
       )
     return assets.get(source)
   }
-}
-
-export async function resolveRendererSingleTaskHotspots(report, getMap) {
-  const { singleTaskWindowUs: window, traceEvents } = report
-  if (!window) return []
-  const rendererThreads = new Set(
-    traceEvents
-      .filter(event => event.name === 'thread_name' && event.args.name === 'CrRendererMain')
-      .map(event => event.tid)
-  )
-  const locations = new Map()
-  for (const event of traceEvents) {
-    if (
-      event.name !== 'FunctionCall' ||
-      !event.bundle ||
-      !event.tdur ||
-      !rendererThreads.has(event.tid) ||
-      event.ts < window.start ||
-      event.ts + event.dur > window.end
-    )
-      continue
-    const key = JSON.stringify([event.bundle, event.line, event.column])
-    const location = locations.get(key) ?? {
-      bundle: event.bundle,
-      line: event.line,
-      column: event.column,
-      cpuUs: 0,
-      calls: 0,
-    }
-    location.cpuUs += event.tdur
-    location.calls++
-    locations.set(key, location)
-  }
-  const hottest = [...locations.values()].sort((a, b) => b.cpuUs - a.cpuUs).slice(0, 8)
-  return Promise.all(
-    hottest.map(async location => {
-      const map = await getMap(location.bundle)
-      const entry = map?.findEntry(location.line - 1, location.column - 1)
-      return {
-        ...location,
-        originalSource: entry?.originalSource || undefined,
-        originalLine: entry?.originalLine,
-        originalColumn: entry?.originalColumn,
-      }
-    })
-  )
 }
 
 export function resolveSingleTaskTraceSources(trace, origin) {

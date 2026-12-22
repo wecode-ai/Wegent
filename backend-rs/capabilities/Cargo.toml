@@ -19,6 +19,7 @@ wegent-python-compat = { workspace = true }
 wegent-resource-store = { workspace = true }
 wegent-task-store = { workspace = true }
 anyhow = { workspace = true }
+brz-collections.workspace = true
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 brz-redis = { workspace = true, features = ["metrics", "slow-log"] }

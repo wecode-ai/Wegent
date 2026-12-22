@@ -16,7 +16,10 @@ import { blurE2EWindow, focusE2EWindow } from './e2e-window-focus.js'
 import { setE2EWindowSize } from './e2e-window-size.js'
 import { withDebuggerSession } from './debugger-session.js'
 import { McpDiscoveryNetworkFault } from './e2e-mcp-discovery-fault.js'
-import { controlInlineVisualizationFrame } from './e2e-inline-visualization.js'
+import {
+  controlInlineVisualizationFrame,
+  controlProjectWorkbenchFrame,
+} from './e2e-inline-visualization.js'
 import {
   app,
   BrowserWindow,
@@ -818,6 +821,18 @@ export function createElectronCapabilityRouter(
   router.register('browser.removeRequestHeaderRule', params =>
     browser.removeRequestHeaderRule(stringParam(params, 'id'))
   )
+  router.register('browser.projectPage', async (params, context) => {
+    const { projectPage } = await import('./project-source-browser.js')
+    return projectPage(params, context.principal)
+  })
+  router.register('browser.readProjectTable', async params => {
+    const { readProjectTable } = await import('./project-source-table.js')
+    return readProjectTable(
+      stringParam(params, 'url'),
+      numberParam(params, 'table'),
+      params.headersOnly === true
+    )
+  })
   router.register('browser.createBackgroundPage', params =>
     browser.createBackgroundPage(stringParam(params, 'id'))
   )
@@ -1332,6 +1347,13 @@ export function createElectronCapabilityRouter(
     if (!contents) throw new Error('MCP App host is unavailable')
     mcpDiscoveryFault ??= new McpDiscoveryNetworkFault(contents.session)
     return mcpDiscoveryFault.configure(params.enabled)
+  })
+  router.register('e2e.projectWorkbenchFrame', params => {
+    assertE2EEnabled('Project workbench controls')
+    return controlProjectWorkbenchFrame(
+      e2eHost.captureTarget(optionalStringParam(params, 'windowLabel') ?? 'main'),
+      params
+    )
   })
   router.register('e2e.inlineVisualizationFrame', params =>
     controlInlineVisualizationFrame(
@@ -2000,6 +2022,14 @@ export function registerDesktopServiceCapabilities(
     services.cleanupStaleTemporaryImages()
   )
   router.register('maintenance.getSystemPressure', () => systemPressureSnapshot())
+  router.register('feedback.destination', () => services.feedback.channel.destination())
+  router.register('feedback.lookup', params => {
+    const request = recordParam(params, 'request')
+    return services.feedback.channel.lookup(
+      feedbackTarget(request),
+      requiredStringValue(request.reportId, 'request.reportId')
+    )
+  })
   router.register('feedback.previewBundle', params =>
     services.feedback.preview(feedbackRequestParam(params))
   )
@@ -2011,7 +2041,8 @@ export function registerDesktopServiceCapabilities(
     return services.feedback.submit(
       requiredStringValue(request.stagingId, 'request.stagingId'),
       requiredStringValue(request.title, 'request.title'),
-      requiredStringValue(request.description, 'request.description')
+      requiredStringValue(request.description, 'request.description'),
+      feedbackTarget(request)
     )
   })
   router.register('feedback.discardBundle', params =>
@@ -2237,6 +2268,13 @@ export function registerPluginDevelopmentCapabilities(
   )
 }
 
+function feedbackTarget(request: Record<string, unknown>) {
+  return {
+    projectId: requiredStringValue(request.projectId, 'request.projectId'),
+    destinationId: requiredStringValue(request.destinationId, 'request.destinationId'),
+  }
+}
+
 function feedbackRequestParam(params: Record<string, unknown>): FeedbackExportRequest {
   const request = recordParam(params, 'request')
   const attachments = request.attachments
@@ -2251,7 +2289,6 @@ function feedbackRequestParam(params: Record<string, unknown>): FeedbackExportRe
     includeSystemInfo: requiredBooleanValue(request.includeSystemInfo, 'request.includeSystemInfo'),
     note: typeof request.note === 'string' ? request.note : invalidParam('request.note'),
     taskContext: request.taskContext ?? null,
-    screenshotDataUrl: nullableStringValue(request.screenshotDataUrl, 'request.screenshotDataUrl'),
     composerDiagnostics: request.composerDiagnostics ?? null,
     conversationDiagnostics: request.conversationDiagnostics ?? null,
     attachments: attachments.map((attachment, index) => {
@@ -2303,12 +2340,6 @@ function objectValue(value: unknown, key: string): Record<string, unknown> {
 function requiredStringValue(value: unknown, key: string): string {
   if (typeof value !== 'string' || !value.trim()) invalidParam(key)
   return value.trim()
-}
-
-function nullableStringValue(value: unknown, key: string): string | null {
-  if (value == null) return null
-  if (typeof value !== 'string') invalidParam(key)
-  return value
 }
 
 function requiredBooleanValue(value: unknown, key: string): boolean {

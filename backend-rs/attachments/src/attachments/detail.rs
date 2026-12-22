@@ -279,6 +279,7 @@ async fn create_attachment_download_token(
         &user.user_name,
         super::download_token::DOWNLOAD_PURPOSE,
     )
+    .await
     .ok_or_else(internal_error)?;
     let body = serde_json::to_string(&DownloadTokenResponse {
         download_token,

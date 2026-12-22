@@ -8,7 +8,8 @@
 //! `list_all_apps`/`_row_to_app` projection in `apps_installed::service`.
 use brz_mysql::Mysql;
 
-use crate::apps_installed::service::ConnectorApp;
+use crate::apps_installed::db::KindRow;
+use crate::apps_installed::service::{ConnectorApp, OAuthAdminFields, oauth_admin_fields};
 
 use super::crypto::{self, CryptoError};
 use super::db;
@@ -52,6 +53,7 @@ impl std::fmt::Display for AdminError {
 /// build the full administrator view.
 pub async fn admin_response<M>(
     mysql: &M,
+    row: &KindRow,
     app: &ConnectorApp,
 ) -> Result<ConnectorAppAdminResponse, AdminError>
 where
@@ -60,13 +62,19 @@ where
     let provider_header_names =
         crypto::provider_header_names(app.provider_headers_encrypted.as_deref())?;
     let connection_count = db::count_connector_connections(mysql, &app.slug).await?;
-    Ok(project(app, provider_header_names, connection_count))
+    Ok(project(
+        app,
+        oauth_admin_fields(row),
+        provider_header_names,
+        connection_count,
+    ))
 }
 
 /// The pure field projection of `admin_response`, split out so the mapping is
 /// testable without a database.
 fn project(
     app: &ConnectorApp,
+    oauth: OAuthAdminFields,
     provider_header_names: Vec<String>,
     connection_count: i64,
 ) -> ConnectorAppAdminResponse {
@@ -83,8 +91,12 @@ fn project(
         visibility: app.visibility.clone(),
         allowed_roles: app.allowed_roles.clone(),
         auth_type: app.auth_type.clone(),
+        oauth_scope: oauth.oauth_scope,
+        oauth_client_registered: oauth.oauth_client_registered,
         transport: app.transport.clone(),
         mcp_url: app.mcp_url.clone(),
+        tool_loading_mode: app.tool_loading_mode.clone(),
+        keywords: app.keywords.clone(),
         provider_header_names,
         provider_headers_configured,
         forward_user_context_headers: app.forward_user_context_headers,
@@ -103,11 +115,11 @@ mod tests {
     use crate::apps_installed::service::row_to_app;
     use brz_json::OpaqueJson;
 
-    /// One `ConnectorApp` projection from a `{"spec": ...}` document text,
-    /// which is the exact shape a connector spec stores.
-    fn app(spec: &str) -> ConnectorApp {
+    /// One `KindRow` holding a `{"spec": ...}` document, which is the exact
+    /// shape a connector spec stores.
+    fn row(spec: &str) -> KindRow {
         let document = format!(r#"{{"spec":{spec}}}"#);
-        let row = KindRow {
+        KindRow {
             kinds_id: 42,
             kinds_user_id: 0,
             kinds_kind: "ConnectorApp".to_string(),
@@ -127,18 +139,31 @@ mod tests {
                 "%Y-%m-%d %H:%M:%S",
             )
             .unwrap(),
-        };
-        row_to_app(&row)
+        }
+    }
+
+    fn app(spec: &str) -> ConnectorApp {
+        row_to_app(&row(spec))
+    }
+
+    fn project_spec(spec: &str) -> ConnectorAppAdminResponse {
+        let row = row(spec);
+        project(&row_to_app(&row), oauth_admin_fields(&row), Vec::new(), 0)
     }
 
     /// `project` maps the runtime app and the counted connections onto the
     /// administrator response.
     #[test]
     fn project_maps_the_connector_app_onto_the_admin_response() {
-        let app = app(
-            r#"{"name":"Example App","description":"Example description","mcpUrl":"http://mcp.example.invalid/mcp","enabled":true,"iconUrl":"http://icons.example.invalid/app.png","authType":"bearer","transport":"sse","visibility":"roles","allowedRoles":["admin"],"forwardUserContextHeaders":true,"toolAllowlist":["ping"]}"#,
+        let spec = r#"{"name":"Example App","description":"Example description","mcpUrl":"http://mcp.example.invalid/mcp","enabled":true,"iconUrl":"http://icons.example.invalid/app.png","authType":"bearer","oauthScope":"repo read:org","oauthClientEncrypted":"cipher","transport":"sse","visibility":"roles","allowedRoles":["admin"],"toolLoadingMode":"lazy","keywords":["git"," code "],"forwardUserContextHeaders":true,"toolAllowlist":["ping"]}"#;
+        let row = row(spec);
+        let app = row_to_app(&row);
+        let response = project(
+            &app,
+            oauth_admin_fields(&row),
+            vec!["Authorization".to_string()],
+            2,
         );
-        let response = project(&app, vec!["Authorization".to_string()], 2);
         assert_eq!(response.id, 42);
         assert_eq!(response.slug, "example-app");
         assert_eq!(response.name, "Example App");
@@ -151,8 +176,12 @@ mod tests {
         assert_eq!(response.visibility, "roles");
         assert_eq!(response.allowed_roles, vec!["admin"]);
         assert_eq!(response.auth_type, "bearer");
+        assert_eq!(response.oauth_scope.as_deref(), Some("repo read:org"));
+        assert!(response.oauth_client_registered);
         assert_eq!(response.transport, "sse");
         assert_eq!(response.mcp_url, "http://mcp.example.invalid/mcp");
+        assert_eq!(response.tool_loading_mode, "lazy");
+        assert_eq!(response.keywords, vec!["git", "code"]);
         assert_eq!(response.provider_header_names, vec!["Authorization"]);
         assert!(response.provider_headers_configured);
         assert!(response.forward_user_context_headers);
@@ -167,25 +196,47 @@ mod tests {
     /// `providerHeadersEncrypted` yields the empty header list.
     #[test]
     fn project_applies_the_source_defaults() {
-        let app = app("{}");
-        let response = project(&app, Vec::new(), 0);
+        let response = project_spec("{}");
         assert_eq!(response.name, "example-app");
         assert_eq!(response.description, "");
         assert_eq!(response.icon_url, None);
         assert!(response.enabled);
         assert_eq!(response.visibility, "all");
         assert_eq!(response.auth_type, "none");
+        assert_eq!(response.oauth_scope, None);
+        assert!(!response.oauth_client_registered);
         assert_eq!(response.transport, "streamable-http");
         assert_eq!(response.mcp_url, "");
+        assert_eq!(response.tool_loading_mode, "static");
+        assert!(response.keywords.is_empty());
         assert!(!response.forward_user_context_headers);
         assert!(!response.provider_headers_configured);
+    }
+
+    /// `oauthClientRegistered` is ORed with the encrypted client, and any
+    /// truthy stored value counts like Python's `bool(...)`.
+    #[test]
+    fn oauth_client_registered_follows_the_stored_flag() {
+        assert!(!project_spec("{}").oauth_client_registered);
+        assert!(project_spec(r#"{"oauthClientRegistered":true}"#).oauth_client_registered);
+        assert!(
+            project_spec(r#"{"oauthClientRegistered":{"kind":"dynamic"}}"#).oauth_client_registered
+        );
+        assert!(!project_spec(r#"{"oauthClientEncrypted":""}"#).oauth_client_registered);
+        assert!(project_spec(r#"{"oauthClientEncrypted":"cipher"}"#).oauth_client_registered);
     }
 
     #[test]
     fn configured_flag_follows_the_provider_header_names() {
         let app = app("{}");
-        assert!(!project(&app, Vec::new(), 3).provider_headers_configured);
-        assert!(project(&app, vec!["Authorization".to_string()], 3).provider_headers_configured);
+        let row = row("{}");
+        let oauth = oauth_admin_fields(&row);
+        assert!(
+            !project(&app, oauth_admin_fields(&row), Vec::new(), 3).provider_headers_configured
+        );
+        assert!(
+            project(&app, oauth, vec!["Authorization".to_string()], 3).provider_headers_configured
+        );
     }
 
     #[test]

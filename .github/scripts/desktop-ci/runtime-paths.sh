@@ -78,7 +78,7 @@ select_shared_feature_checkpoints() {
       ;;
   esac
   case "$path" in
-    *[Aa]uth* | *[Cc]redential* | *[Pp]ermission* | *[Aa]ccess* | *[Pp]lugin* | backend-rs/config/routes.toml)
+    *[Aa]uth* | *[Cc]redential* | *[Pp]ermission* | *[Aa]ccess* | *[Pp]lugin* | backend-rs/be-server/src/startup/routes.rs)
       select_account_auth_checkpoints
       select_target "cloud:connector-oauth"
       select_target "core:human-interactions-device-scope"
@@ -529,7 +529,7 @@ classify_path() {
       packages/collaboration/src/templates/* | \
       backend-rs/be-server/src/collaboration_templates/* | \
       backend-rs/init_data/04-collaboration-templates.yaml | \
-      shared/data/collaboration-templates.json)
+      shared/data/collaboration-templates*.json)
       select_target "core:collaboration-templates"
       select_target "core:collaboration-shared-core"
       select_target "core:collaboration-templates"

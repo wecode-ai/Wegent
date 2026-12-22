@@ -95,15 +95,26 @@ fn insecure_or_already_ticketed_endpoints_are_rejected() {
     for endpoint in [
         "ws://example.invalid/stream",
         "wss://example.invalid/stream?ticket=existing",
+        "not a url",
     ] {
+        let error = websocket_ticket(OpenResponse {
+            endpoint: endpoint.to_owned(),
+            ticket: "test-ticket".to_owned(),
+        })
+        .err()
+        .expect("invalid endpoint must be rejected");
         assert!(
-            websocket_ticket(OpenResponse {
-                endpoint: endpoint.to_owned(),
-                ticket: "test-ticket".to_owned(),
-            })
-            .is_err()
+            is_invalid_stream_configuration(&error),
+            "endpoint {endpoint} must be a permanent configuration error"
         );
     }
+    let error = websocket_ticket(OpenResponse {
+        endpoint: "wss://example.invalid/stream".to_owned(),
+        ticket: String::new(),
+    })
+    .err()
+    .expect("empty ticket must be rejected");
+    assert!(is_invalid_stream_configuration(&error));
 }
 
 #[tokio::test]

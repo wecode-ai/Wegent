@@ -167,6 +167,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      # Debug async integration tests use larger stack frames than the release binary.
+      RUST_MIN_STACK: 8388608
       CARGO_PROFILE_TEST_DEBUG: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       INIT_DATA_DIR: ${{ github.workspace }}/backend-rs/init_data
@@ -313,6 +315,8 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/migrations-mysql.log
           cargo test --locked --lib runtime_observations -- --ignored --nocapture \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/runtime-observations-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-task-store archive_preserves_concurrent_changes_and_rejects_invalid_status \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/sandbox-archive-generation-mysql.log
 
       - name: Verify dispatch readiness with a lagging MySQL reader
         working-directory: backend-rs
@@ -650,9 +654,13 @@ jobs:
           build=$!
           fixture="$RUNNER_TEMP/personal-coordination"
           mkdir -p "$fixture/wework"
-          npm install --prefix "$fixture/wework" --ignore-scripts --no-save --package-lock=false pnpm@11.7.0 tar@7.5.20
-          export PATH="$fixture/wework/node_modules/.bin:$PATH"
-          cp -R wework/harness-runtime wework/scripts "$fixture/wework/"
+          npm install --prefix "$fixture" --ignore-scripts --no-save --package-lock=false pnpm@11.7.0 tar@7.5.20 \
+            esbuild@0.28.1 @noble/hashes@2.0.1 @jitl/quickjs-singlefile-browser-release-sync@0.32.0 quickjs-emscripten-core@0.32.0
+          export PATH="$fixture/node_modules/.bin:$PATH"
+          mkdir -p "$fixture/packages/collaboration" "$fixture/packages/smart-app-sdk"
+          cp -R packages/collaboration/src "$fixture/packages/collaboration/"
+          cp packages/smart-app-sdk/integration.js "$fixture/packages/smart-app-sdk/"
+          cp -R wework/harness-runtime wework/scripts wework/collectors "$fixture/wework/"
           ln -s "$PWD/wework/dsh" "$fixture/wework/dsh"
           export WEWORK_HARNESS_RUNTIME_CACHE_ROOT="$fixture/runtime-cache"
           node "$fixture/wework/scripts/prepare-harness-runtime.mjs" --materialize
@@ -688,6 +696,16 @@ jobs:
     needs: changes
     if: needs.changes.outputs.executor_manager == 'true'
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=2s
+          --health-timeout=5s
+          --health-retries=10
 
     steps:
       - name: Checkout code
@@ -709,6 +727,7 @@ jobs:
           COVERAGE_CORE: sysmon
           PYTHONUNBUFFERED: "1"
           PYTHONFAULTHANDLER: "1"
+          WEGENT_TEST_SANDBOX_GC_REDIS_URL: redis://127.0.0.1:6379/15
         run: uv run pytest tests/ --cov=executors --cov-report=xml --cov-report=term-missing -v -s
 
       - name: Upload coverage to Codecov
@@ -928,6 +947,7 @@ jobs:
         run: |
           pnpm --filter @wegent/collaboration build
           pnpm --filter @wegent/collaboration test
+          node --test examples/project-workbench/weibo-hot-editor/signals.test.mjs
 
       - name: Run frontend tests
         env:

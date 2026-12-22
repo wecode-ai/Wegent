@@ -6,6 +6,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import {
+  resolveRendererSingleTaskHotspots,
+  summarizeTurnStalls,
+  summarizeTurnTiming,
+} from './renderer-profile-turns.mjs'
+import {
   archiveRendererAssets,
   readIdleIpcMethods,
   readRendererAnimations,
@@ -519,11 +524,22 @@ test('instant timers do not evict thread names or fixed phase and turn markers',
   expect(result.threadCpu.threads[0].observedCpuUnionUs).toBe(2)
 })
 
+test('bounds time off CPU when the turn mark has no usable thread clock', () => {
+  const task = { ts: 1000, dur: 211686, tts: 500, tdur: 9411 }
+  for (const tts of [undefined, 499, 10000]) {
+    expect(summarizeTurnTiming(task, { ts: 184412, tts })).toMatchObject({
+      beforeMarkCpuMs: null,
+      afterMarkCpuMs: null,
+      minBeforeMarkOffCpuMs: 174.001,
+    })
+  }
+})
+
 test('unions same-thread CPU slices and retains terminal work when a phase trace is capped', () => {
   const thread = { pid: 10, tid: 2, ph: 'X' }
   const event = (name, ts, dur, tts, tdur) => ({ ...thread, name, ts, dur, tts, tdur })
   const traceEvents = [
-    { ...thread, ph: 'I', name: 'wework-profile:turn-started', ts: 2 },
+    { ...thread, ph: 'I', name: 'wework-profile:turn-started', ts: 2, tts: 101 },
     event('ThreadControllerImpl::RunTask', 1, 2, 100, 1),
     event('RunTask', 1, 8, 100, 5),
     event('RunMicrotasks', 3, 5, 102, 3),
@@ -574,6 +590,16 @@ test('unions same-thread CPU slices and retains terminal work when a phase trace
   expect(result.turnTasks[1].task).toEqual(event('RunTask', 30_000, 10, 30_000, 7))
   expect(result.traceEvents).toContainEqual(event('RunMicrotasks', 30_001, 9, 30_001, 6))
   expect(result.turnTasks[0].threadCpu.threads[0].observedCpuUnionUs).toBe(5)
+  expect(result.turnTasks[0].timing).toMatchObject({
+    beforeMarkMs: 0.001,
+    afterMarkMs: 0.007,
+    beforeMarkCpuMs: 0.001,
+    afterMarkCpuMs: 0.004,
+  })
+  expect(result.turnTasks[1].timing).toMatchObject({
+    beforeMarkCpuMs: null,
+    afterMarkCpuMs: null,
+  })
 })
 
 test('archives only sampled regular build assets with matching hashes and existing maps', async () => {
@@ -705,4 +731,55 @@ test('reads E2E counters without scanning retained marks or importing renderer h
     failed: 0,
     pending: 0,
   })
+})
+
+test('reports early CPU hotspots and cross-thread activity before trace truncation', async () => {
+  const thread = { pid: 1, tid: 2 }
+  const task = { ...thread, name: 'RunTask', ph: 'X', ts: 0, dur: 102760, tdur: 4103 }
+  const callback = {
+    ...task,
+    name: 'FunctionCall',
+    ts: 2378,
+    dur: 99837,
+    tdur: 1759,
+    bundle: 'early.js',
+    line: 9,
+    column: 12,
+  }
+  const report = summarizeRendererPhaseTrace(
+    {
+      singleTaskWindowUs: { start: 0, end: 130000 },
+      traceEvents: [
+        { ...thread, name: 'thread_name', ph: 'M', args: { name: 'CrRendererMain' } },
+        callback,
+        ...Array.from({ length: 20000 }, (_, i) => ({ ...task, ts: 103000 + i, dur: 1, tdur: 1 })),
+      ],
+    },
+    'single-task'
+  )
+  expect(report.traceEvents).not.toContain(callback)
+  expect(await resolveRendererSingleTaskHotspots(report, () => null)).toMatchObject([
+    { bundle: 'early.js', cpuUs: 1759, calls: 1 },
+  ])
+  const stalls = summarizeTurnStalls(
+    [{ task }, { task: { ...task } }],
+    [task, callback],
+    [
+      task,
+      callback,
+      { ...task, ts: 3000, tid: 3, dur: 4 },
+      { ...task, ts: 102214, pid: 9, dur: 1, name: 'private' },
+    ]
+  )
+  expect(stalls).toHaveLength(1)
+  expect(stalls[0]).toMatchObject({
+    gapUs: 98078,
+    threadCpuUs: 1759,
+    bundle: 'early.js',
+    line: 9,
+    column: 12,
+  })
+  expect(stalls[0].sliceStartsByDecile[0].otherRendererThreads).toBe(1)
+  expect(stalls[0].sliceStartsByDecile[9].otherProcesses).toBe(1)
+  expect(JSON.stringify(stalls)).not.toContain('private')
 })

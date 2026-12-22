@@ -5,7 +5,49 @@
 use super::*;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+// A queued fork carries only a lookup hint. The owning executor resolves it at launch.
+pub(super) const SIDE_PARENT: &str = "sideParentAddress";
+
 impl RuntimeWorkRpcHandler {
+    pub(super) fn bind_side_parent(&self, request: &mut ExecutionRequest, payload: &Value) {
+        let Some(address) = side_source_address(payload) else {
+            return;
+        };
+        let device = address.get("deviceId").or_else(|| address.get("device_id"));
+        if request.ephemeral && device.and_then(Value::as_str) == Some(self.device_id.as_str()) {
+            if let Some(task) = runtime_task_id(address) {
+                request.extra.insert(
+                    SIDE_PARENT.into(),
+                    json!({"deviceId":self.device_id,"taskId":task}),
+                );
+            }
+        }
+    }
+
+    pub(super) fn take_side_parent(&self, turn: &mut SpawnTurnRequest) -> Option<String> {
+        let thread_id = turn.fork_thread_id.as_deref()?;
+        let request = &mut turn.request;
+        let address = request.extra.remove(SIDE_PARENT)?;
+        if !request.ephemeral
+            || crate::workbench_control::restricted_request(request)
+            || address["deviceId"] != self.device_id
+        {
+            return None;
+        }
+        let task_id = address["taskId"].as_str()?;
+        let workspace = request.cwd()?;
+        self.store.read_retained_task(task_id, |parent| {
+            (parent.local_task_id != turn.local_task_id
+                && is_codex_runtime(&parent.runtime)
+                && runtime_session_id_from_link(parent).as_deref() == Some(thread_id)
+                && normalize_workspace_path(&parent.workspace_path)
+                    == normalize_workspace_path(workspace))
+            .then(|| {
+                crate::workbench_control::conversation_id(&self.device_id, &parent.local_task_id)
+            })
+        })?
+    }
+
     pub(super) async fn prepare_side_source(
         &self,
         source: &mut SideSourceThread,

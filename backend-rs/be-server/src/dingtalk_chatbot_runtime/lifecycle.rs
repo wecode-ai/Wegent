@@ -59,6 +59,45 @@ struct Monitor {
     task: JoinHandle<()>,
 }
 
+/// Non-owning view so notification senders follow restarts and shutdown.
+pub(crate) struct ChannelStatus(
+    std::sync::Weak<Mutex<BTreeMap<i64, Worker>>>,
+    Option<mpsc::WeakSender<Restart>>,
+);
+
+impl ChannelStatus {
+    pub(crate) fn connection_status(&self, id: i64) -> Option<(bool, f64)> {
+        let registry = self.0.upgrade()?;
+        workers(&registry).get(&id)?.provider.connection_status()
+    }
+
+    pub(crate) async fn restart(&self, channel_id: i64) -> Result<bool> {
+        let requests = self
+            .1
+            .as_ref()
+            .and_then(mpsc::WeakSender::upgrade)
+            .context("DingTalk inventory stopped")?;
+        let (reply, rx) = oneshot::channel();
+        requests
+            .send(Restart {
+                id: channel_id,
+                reply,
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("DingTalk inventory stopped"))?;
+        drop(requests);
+        rx.await.context("DingTalk restart cancelled")?
+    }
+
+    pub(crate) fn is_running(&self, channel_id: i64) -> bool {
+        self.0.upgrade().is_some_and(|registry| {
+            workers(&registry)
+                .get(&channel_id)
+                .is_some_and(|worker| worker.provider.running_channels() != 0)
+        })
+    }
+}
+
 pub struct RunningNativeDingTalkChat {
     registry: Registry,
     monitor: Option<Monitor>,
@@ -89,27 +128,19 @@ impl RunningNativeDingTalkChat {
     }
 
     pub fn is_running(&self, channel_id: i64) -> bool {
-        workers(&self.registry)
-            .get(&channel_id)
-            .is_some_and(|w| w.provider.running_channels() != 0)
+        self.status().is_running(channel_id)
+    }
+
+    pub(super) fn status(&self) -> ChannelStatus {
+        ChannelStatus(
+            Arc::downgrade(&self.registry),
+            self.monitor.as_ref().map(|m| m.requests.downgrade()),
+        )
     }
 
     /// A disabled, invalid or deleted channel is stopped and returns false.
     pub async fn restart(&self, channel_id: i64) -> Result<bool> {
-        let monitor = self
-            .monitor
-            .as_ref()
-            .context("Single-channel provider has no inventory")?;
-        let (reply, rx) = oneshot::channel();
-        monitor
-            .requests
-            .send(Restart {
-                id: channel_id,
-                reply,
-            })
-            .await
-            .map_err(|_| anyhow::anyhow!("DingTalk inventory stopped"))?;
-        rx.await.context("DingTalk restart cancelled")?
+        self.status().restart(channel_id).await
     }
 
     pub async fn shutdown(self) {
@@ -139,10 +170,18 @@ async fn stop_all(registry: &Registry) {
 impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> Inventory<M> {
     pub(super) async fn start(self) -> Result<RunningNativeDingTalkChat> {
         let registry = Registry::default();
-        let channels = active_dingtalk_streams(&self.primary_mysql).await?;
+        // An unavailable inventory must not keep the HTTP gateway from
+        // serving; the monitor retries on its next tick. A per-channel start
+        // failure is likewise isolated so other channels still run.
+        let channels = match active_dingtalk_streams(&self.primary_mysql).await {
+            Ok(channels) => channels,
+            Err(error) => {
+                tracing::warn!(%error, "DingTalk Stream inventory unavailable; gateway continues");
+                Vec::new()
+            }
+        };
         if let Err(error) = self.apply(&registry, channels, None).await {
-            stop_all(&registry).await;
-            return Err(error);
+            tracing::warn!(%error, "DingTalk Stream channels could not all start; gateway continues");
         }
         let (requests, queue) = mpsc::channel(16);
         let task = tokio::spawn(self.watch(Arc::clone(&registry), queue));
@@ -204,6 +243,7 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> Inventory<M> {
                         id,
                         worker.fingerprint,
                         worker.provider.running_channels() > 0,
+                        worker.provider.permanently_failed(id),
                         desired.get(&id),
                         restart,
                     ) {
@@ -262,10 +302,16 @@ fn keep(
     id: i64,
     old: [u8; 32],
     running: bool,
+    permanent: bool,
     desired: Option<&ConfiguredDingTalkChannel>,
     restart: Option<i64>,
 ) -> bool {
-    running && restart != Some(id) && desired.is_some_and(|next| fingerprint(next) == old)
+    // A permanent configuration failure is kept stopped: retrying it every
+    // refresh tick would reconnect forever. Rotated credentials change the
+    // fingerprint, and an explicit restart also reconnects.
+    restart != Some(id)
+        && desired.is_some_and(|next| fingerprint(next) == old)
+        && (running || permanent)
 }
 
 #[cfg(test)]
@@ -285,11 +331,17 @@ mod tests {
             registry: Registry::default(),
             monitor: Some(Monitor { requests, task }),
         };
+        let status = running.status();
+        assert!(status.0.upgrade().is_some());
         assert!(!running.is_running(8));
         assert_eq!(running.running_channels(), 0);
         assert!(running.restart(7).await.unwrap());
+        assert!(status.restart(7).await.unwrap());
         assert!(!running.restart(8).await.unwrap());
         running.shutdown().await;
+        assert!(status.0.upgrade().is_none());
+        assert!(status.restart(7).await.is_err());
+        assert!(!status.is_running(7));
         assert_eq!(stopped.try_recv(), Ok(()));
     }
 
@@ -303,15 +355,21 @@ mod tests {
             },
         };
         let old = fingerprint(&channel);
-        assert!(keep(7, old, true, Some(&channel), None));
-        assert!(keep(7, old, true, Some(&channel), Some(8)));
-        assert!(!keep(7, old, true, Some(&channel), Some(7)));
-        assert!(!keep(7, old, false, Some(&channel), None));
-        assert!(!keep(7, old, true, None, None));
+        assert!(keep(7, old, true, false, Some(&channel), None));
+        assert!(keep(7, old, true, false, Some(&channel), Some(8)));
+        assert!(!keep(7, old, true, false, Some(&channel), Some(7)));
+        assert!(!keep(7, old, false, false, Some(&channel), None));
+        // A permanent configuration failure stays stopped until a restart.
+        assert!(keep(7, old, false, true, Some(&channel), None));
+        assert!(!keep(7, old, false, true, Some(&channel), Some(7)));
+        assert!(!keep(7, old, false, false, None, None));
+        assert!(!keep(7, old, true, false, None, None));
         channel.credentials.client_secret = "rotated".into();
-        assert!(!keep(7, old, true, Some(&channel), None));
+        assert!(!keep(7, old, true, false, Some(&channel), None));
+        assert!(!keep(7, old, false, true, Some(&channel), None));
         channel.credentials.client_secret = "example".into();
         channel.credentials.client_id = "second".into();
-        assert!(!keep(7, old, true, Some(&channel), None));
+        assert!(!keep(7, old, true, false, Some(&channel), None));
+        assert!(!keep(7, old, false, true, Some(&channel), None));
     }
 }

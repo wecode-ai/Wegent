@@ -1,10 +1,13 @@
-import type {
-  AgentExecutionPolicy,
-  AgentModelPolicy,
-  RunnerEnvironment,
-  RunnerModelIdentity,
-  RunnerSelection,
+import {
+  resolveRunnerSelection,
+  runnerModelKey,
+  type AgentExecutionPolicy,
+  type AgentModelPolicy,
+  type RunnerEnvironment,
+  type RunnerModelIdentity,
+  type RunnerSelection,
 } from './agent-form/runnerRouting'
+import type { WorkspaceAutomationRule } from './ports/SharedWorkspaceApi'
 import type { UnifiedModel } from '@wegent/chat-core/models'
 
 export interface RunnerSelectionRequest {
@@ -37,6 +40,136 @@ export function requestRunnerSelection(request: RunnerSelectionRequest): Promise
       ? { recovery_from_environment_id: request.recovery_from_environment_id }
       : {}),
   }))
+}
+
+function sameRunnerSelection(a?: RunnerSelection, b?: RunnerSelection) {
+  if (a === b) return true
+  return (
+    a?.execution_policy?.mode === b?.execution_policy?.mode &&
+    a?.execution_policy?.environment_id === b?.execution_policy?.environment_id &&
+    a?.recovery_from_environment_id === b?.recovery_from_environment_id &&
+    (a?.model === b?.model ||
+      (a?.model &&
+        b?.model &&
+        a.model.source === b.model.source &&
+        runnerModelKey(a.model) === runnerModelKey(b.model)))
+  )
+}
+
+/** Only the operation changing a live assignment needs to read execution catalogs. */
+export function needsAutomationRunnerValidation(
+  rule: WorkspaceAutomationRule,
+  previous?: WorkspaceAutomationRule
+) {
+  if (!rule.enabled || rule.targetKind === 'human') return false
+  return (
+    !previous?.enabled ||
+    previous.targetKind !== rule.targetKind ||
+    previous.targetId !== rule.targetId ||
+    previous.executionDeviceId !== rule.executionDeviceId ||
+    (previous.eventConfig?.execution_target ?? previous.eventConfig?.executionTarget) !==
+      (rule.eventConfig?.execution_target ?? rule.eventConfig?.executionTarget) ||
+    !sameRunnerSelection(previous.runnerSelection, rule.runnerSelection)
+  )
+}
+
+type AutomationMember = {
+  runtime: RunnerModelIdentity['runtime']
+  executionPolicy?: AgentExecutionPolicy
+  modelPolicy?: AgentModelPolicy
+}
+
+type AutomationCatalog = {
+  byKey: ReadonlyMap<string, unknown>
+  models: UnifiedModel[]
+}
+
+/** Resolve one rule against one catalog, keeping all fixed group policies intact. */
+export async function validateAutomationRunnerSelection({
+  rule,
+  previous,
+  members,
+  environments,
+  loadCatalog,
+  onUnavailableModel,
+}: {
+  rule: WorkspaceAutomationRule
+  previous?: WorkspaceAutomationRule
+  members: AutomationMember[]
+  environments: RunnerEnvironment[]
+  loadCatalog(): Promise<AutomationCatalog>
+  onUnavailableModel?: 'save_disabled'
+}) {
+  let catalog: AutomationCatalog | undefined
+  const validate = ({ executionPolicy, modelPolicy, runtime }: AutomationMember) => {
+    if (!executionPolicy || !modelPolicy) return
+    resolveRunnerSelection({
+      environments,
+      cloudModels: catalog?.byKey,
+      executionPolicy,
+      modelPolicy,
+      runtime,
+      automatic: true,
+      selection: {
+        ...(executionPolicy.mode === 'user_select'
+          ? { execution_policy: rule.runnerSelection?.execution_policy }
+          : {}),
+        ...(modelPolicy.mode === 'user_select' ? { model: rule.runnerSelection?.model } : {}),
+      },
+    })
+  }
+  const original = rule.runnerSelection
+  for (const agent of members) {
+    const { executionPolicy, modelPolicy, runtime } = agent
+    if (!executionPolicy || !modelPolicy) continue
+    const model = modelPolicy.model ?? rule.runnerSelection?.model
+    if (model?.source === 'cloud') catalog ??= await loadCatalog()
+    try {
+      validate(agent)
+    } catch (error) {
+      if (!(error instanceof Error)) throw error
+      const unavailable = error.message.startsWith('RUNNER_MODEL_UNAVAILABLE:')
+      if (unavailable && modelPolicy.mode === 'fixed' && onUnavailableModel === 'save_disabled') {
+        rule.enabled = false
+        return
+      }
+      const staleModel =
+        unavailable &&
+        modelPolicy.mode === 'user_select' &&
+        previous?.id === rule.id &&
+        previous.runnerSelection?.model &&
+        rule.runnerSelection?.model &&
+        runnerModelKey(previous.runnerSelection.model) ===
+          runnerModelKey(rule.runnerSelection.model)
+      if (
+        !staleModel &&
+        !/^(AUTOMATION_RUNNER_REQUIRED|RUNNER_MODEL_REQUIRED):/.test(error.message)
+      )
+        throw error
+      const cloudModels =
+        modelPolicy.mode === 'user_select' && !catalog
+          ? async () => {
+              catalog ??= await loadCatalog()
+              return catalog.models
+            }
+          : (catalog?.models ?? [])
+      rule.runnerSelection = {
+        ...rule.runnerSelection,
+        ...(await requestRunnerSelection({
+          environments,
+          cloud_models: cloudModels,
+          cloud_only: executionPolicy.mode === 'project_pool',
+          runtime,
+          execution_policy: executionPolicy,
+          model_policy: modelPolicy,
+          automatic: true,
+        })),
+      }
+      validate(agent)
+    }
+  }
+  // A deferred choice must satisfy every member after the final selection.
+  if (original !== rule.runnerSelection) members.forEach(validate)
 }
 
 export function runnerSelectionRequest(error: unknown): RunnerSelectionRequest | undefined {

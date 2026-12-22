@@ -2,16 +2,16 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `GET /api/admin/service-keys` — the admin service-key listing.
-//!
-//! Mirrors `app.api.endpoints.admin.api_keys.list_service_keys`: authenticate
-//! the session, require the `admin` role (`get_admin_user`), then load every
-//! service key joined to its creator and render
-//! `ServiceKeyListResponse(items, total)`.
+//! Administrator-only service key inventory, creation and lifecycle operations.
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use serde::Serialize;
 
-use crate::AdminState;
+use crate::{AdminState, Listing, pydantic_datetime};
+use brz_http_server::{Response, StatusCode};
+use wegent_identity::{personal_key, user_reader::users_projection};
+
+mod inventories;
+mod mutations;
 use wegent_http_compat::FastApiError;
 use wegent_identity::auth::AdminUser;
 
@@ -45,21 +45,20 @@ async fn service_keys_list(state: &AdminState) -> Result<ServiceKeyListResponse,
 /// entities, aliased `<table>_<column>` like SQLAlchemy's labeled rendering.
 /// Only the projected columns are decoded; the remaining selected columns keep
 /// the statement identical to the recorded exchange.
-const SERVICE_KEYS_QUERY: &str = "SELECT api_keys.id AS api_keys_id, \
+const KEY_COLUMNS: &str = "api_keys.id AS api_keys_id, \
      api_keys.user_id AS api_keys_user_id, api_keys.key_hash AS api_keys_key_hash, \
      api_keys.key_prefix AS api_keys_key_prefix, api_keys.name AS api_keys_name, \
      api_keys.key_type AS api_keys_key_type, api_keys.description AS api_keys_description, \
      api_keys.expires_at AS api_keys_expires_at, api_keys.last_used_at AS api_keys_last_used_at, \
      api_keys.is_active AS api_keys_is_active, api_keys.created_at AS api_keys_created_at, \
-     api_keys.updated_at AS api_keys_updated_at, \
-     users.id AS users_id, users.user_name AS users_user_name, \
-     users.password_hash AS users_password_hash, users.email AS users_email, \
-     users.git_info AS users_git_info, users.is_active AS users_is_active, \
-     users.`role` AS users_role, users.auth_source AS users_auth_source, \
-     users.preferences AS users_preferences, users.created_at AS users_created_at, \
-     users.updated_at AS users_updated_at \
-     FROM api_keys LEFT OUTER JOIN users ON api_keys.user_id = users.id \
-     WHERE api_keys.key_type = ? ORDER BY api_keys.created_at DESC";
+     api_keys.updated_at AS api_keys_updated_at";
+
+fn inventory_query() -> String {
+    format!(
+        "SELECT {KEY_COLUMNS}, {} FROM api_keys LEFT OUTER JOIN users ON api_keys.user_id = users.id WHERE api_keys.key_type = ? ORDER BY api_keys.created_at DESC",
+        users_projection()
+    )
+}
 
 /// One joined `(api_keys, users)` row, projected to the columns the response
 /// reads. The `users_*` columns are nullable because the join is a LEFT OUTER
@@ -68,6 +67,8 @@ const SERVICE_KEYS_QUERY: &str = "SELECT api_keys.id AS api_keys_id, \
 struct ServiceKeyRow {
     #[mysql(rename = "api_keys_id")]
     id: i32,
+    #[mysql(rename = "api_keys_user_id")]
+    owner_id: i32,
     #[mysql(rename = "api_keys_name")]
     name: String,
     #[mysql(rename = "api_keys_key_prefix")]
@@ -130,22 +131,70 @@ where
     M: Mysql,
 {
     mysql
-        .fetch_all(SERVICE_KEYS_QUERY, (KEY_TYPE_SERVICE,))
+        .fetch_all(inventory_query(), (KEY_TYPE_SERVICE,))
         .await
 }
 
-/// pydantic serializes a DB `datetime` as `YYYY-MM-DDTHH:MM:SS`, plus
-/// six-digit microseconds when the stored value has a fractional part.
-fn pydantic_datetime(value: chrono::NaiveDateTime) -> String {
-    if value.and_utc().timestamp_subsec_nanos() == 0 {
-        value.format("%Y-%m-%dT%H:%M:%S").to_string()
+#[derive(Serialize)]
+struct CreatedServiceKey {
+    #[serde(flatten)]
+    item: ServiceKeyItem,
+    key: String,
+}
+
+#[derive(FromMysqlRow)]
+struct Creator {
+    users_user_name: String,
+}
+
+#[brz_http_server::post("/api/admin/service-keys")]
+async fn create_service_key(
+    #[inject(state)] state: &AdminState,
+    #[auth] admin: AdminUser,
+    body: serde_json::Value,
+) -> Result<Response, FastApiError> {
+    let (name, description) = personal_key::parse_create_request(&body)?;
+    let (row, key) = personal_key::create_service(&state.mysql, &admin, name, description).await?;
+    let item = refreshed_item(state, row, Some(admin.0.id)).await?;
+    let bytes = serde_json::to_vec(&CreatedServiceKey { item, key })
+        .map_err(|_| FastApiError::unhandled())?;
+    Ok(Response::owned_bytes(StatusCode::CREATED, bytes).content_type("application/json"))
+}
+
+// SQLAlchemy expires the joined creator at commit. A missing outer-join
+// partner remains absent and does not trigger another users query.
+async fn refreshed_item(
+    state: &AdminState,
+    row: personal_key::PersonalKey,
+    creator_id: Option<i32>,
+) -> Result<ServiceKeyItem, FastApiError> {
+    let created_by = if let Some(id) = creator_id {
+        let creator: Creator = state
+            .mysql
+            .fetch_one(
+                format!(
+                    "SELECT {} FROM users WHERE users.id = {id}",
+                    users_projection()
+                ),
+                (),
+            )
+            .await
+            .map_err(|_| FastApiError::unhandled())?;
+        Some(creator.users_user_name)
     } else {
-        format!(
-            "{}.{:06}",
-            value.format("%Y-%m-%dT%H:%M:%S"),
-            value.and_utc().timestamp_subsec_micros()
-        )
-    }
+        None
+    };
+    Ok(ServiceKeyItem {
+        id: row.id,
+        name: row.name,
+        key_prefix: row.key_prefix,
+        description: row.description,
+        expires_at: pydantic_datetime(row.expires_at),
+        last_used_at: pydantic_datetime(row.last_used_at),
+        created_at: pydantic_datetime(row.created_at),
+        is_active: row.is_active != 0,
+        created_by,
+    })
 }
 
 #[cfg(test)]
@@ -163,6 +212,7 @@ mod tests {
     fn row() -> ServiceKeyRow {
         ServiceKeyRow {
             id: 5175,
+            owner_id: 1,
             name: "audio_biz".to_string(),
             key_prefix: "wg-09zAFAhN...".to_string(),
             description: Some("desc".to_string()),
@@ -241,7 +291,7 @@ mod tests {
                 })
                 .collect()
         }
-        assert_eq!(tokens(SERVICE_KEYS_QUERY), tokens(recorded));
+        assert_eq!(tokens(&inventory_query()), tokens(recorded));
     }
 
     #[tokio::test]
@@ -261,6 +311,71 @@ mod tests {
                 .ends_with("ORDER BY api_keys.created_at DESC"),
             "the recorded ordering is preserved: {}",
             queries[0].sql
+        );
+    }
+}
+
+#[cfg(test)]
+mod creation_tests {
+    use super::*;
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Value::*};
+
+    #[tokio::test]
+    async fn creates_once_for_the_admin_and_only_persists_the_digest_and_prefix() {
+        let db = MysqlRows::start(|sql| {
+            if sql.contains("FROM users") {
+                return vec![("users_user_name", Text("current-name".into()))];
+            }
+            vec![
+                ("id", I32(1)),
+                ("name", Text("build".into())),
+                ("key_prefix", Text("masked".into())),
+                ("description", Text(String::new())),
+                ("expires_at", DateTime),
+                ("last_used_at", DateTime),
+                ("created_at", DateTime),
+                ("is_active", I8(1)),
+            ]
+        })
+        .await;
+        let state = AdminState {
+            mysql: db.mysql.clone(),
+        };
+        let result = create_service_key(
+            &state,
+            crate::admin(),
+            serde_json::json!({"name":"build","user_id":99}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.status(), StatusCode::CREATED);
+        let brz_http_server::ResponseBody::Owned(body) = result.body() else {
+            panic!("expected JSON body")
+        };
+        let value: serde_json::Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(value["created_by"], "current-name");
+        let key = value["key"].as_str().unwrap();
+        assert_eq!(key.len(), 46);
+        let requests: Vec<_> = db
+            .requests()
+            .into_iter()
+            .filter(|q| !q.sql.starts_with("SET "))
+            .collect();
+        let insert = requests
+            .iter()
+            .position(|q| q.sql.starts_with("INSERT INTO api_keys"))
+            .unwrap();
+        let sql = &requests[insert].sql;
+        assert!(sql.contains("VALUES (7,") && sql.contains("'service'"));
+        assert!(!sql.contains(key));
+        assert!(sql.contains(&wegent_identity::flexible_auth::hex_sha256(key.as_bytes())));
+        assert!(sql.contains(&format!("{}...", &key[..11])));
+        assert!(requests[insert + 1].sql.contains("FROM api_keys"));
+        assert_eq!(requests[insert + 2].sql, "COMMIT");
+        assert!(
+            requests[insert + 3]
+                .sql
+                .contains("FROM users WHERE users.id = 7")
         );
     }
 }

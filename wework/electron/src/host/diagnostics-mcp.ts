@@ -1,3 +1,9 @@
+const feedbackIdentity = {
+  projectId: { type: 'string', pattern: '^[0-9]{1,20}$' },
+  destinationId: { type: 'string', pattern: '^(bundle|text)\\.[a-f0-9]{64}$' },
+  reportId: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$' },
+} as const
+
 const tools = [
   {
     name: 'inspect_conversation',
@@ -26,19 +32,30 @@ const tools = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
+    name: 'get_feedback_receipt',
+    description:
+      'Check a previous feedback submission without submitting it again. Use the original projectId, destinationId and reportId. Unknown does not mean failure.',
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: feedbackIdentity,
+      required: Object.keys(feedbackIdentity),
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'submit_feedback_report',
     description:
-      'Send a reviewed report with a redacted runtime log and system information bundle to the configured manual feedback board. The desktop asks for confirmation before uploading.',
+      'Use project_id and destination_id from get_feedback_destination for the reviewed report. Redacted logs and system information are included only when accepts_bundle is true. The desktop asks for confirmation before uploading.',
     annotations: { readOnlyHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',
       properties: {
-        projectId: { type: 'string', pattern: '^[0-9]{1,20}$' },
-        reportId: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$' },
+        ...feedbackIdentity,
         title: { type: 'string', minLength: 1, maxLength: 255 },
         description: { type: 'string', minLength: 1, maxLength: 20000 },
       },
-      required: ['projectId', 'reportId', 'title', 'description'],
+      required: [...Object.keys(feedbackIdentity), 'title', 'description'],
       additionalProperties: false,
     },
   },
@@ -148,6 +165,12 @@ export async function dispatchDiagnosticsMcp(
       data = await collect({ action: 'status' })
     } else if (name === 'get_feedback_destination' && Object.keys(args).length === 0) {
       data = await collect({ action: 'feedback-destination' })
+    } else if (
+      name === 'get_feedback_receipt' &&
+      Object.keys(args).length === 3 &&
+      isFeedbackIdentity(args)
+    ) {
+      data = await collect({ action: 'feedback-receipt', ...args })
     } else if (name === 'submit_feedback_report' && isFeedbackReport(args)) {
       data = await collect({ action: 'submit-feedback-report', ...args })
     } else if (name === 'record_renderer' && Object.keys(args).every(key => key === 'durationMs')) {
@@ -191,14 +214,18 @@ function readArguments(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
+function isFeedbackIdentity(args: Record<string, unknown>) {
+  return Object.entries(feedbackIdentity).every(([key, schema]) => {
+    const value = args[key]
+    return typeof value === 'string' && new RegExp(schema.pattern).test(value)
+  })
+}
+
 function isFeedbackReport(args: Record<string, unknown>): boolean {
-  const { projectId, reportId, title, description } = args
+  const { title, description } = args
   return (
-    Object.keys(args).length === 4 &&
-    typeof projectId === 'string' &&
-    /^[0-9]{1,20}$/.test(projectId) &&
-    typeof reportId === 'string' &&
-    /^[A-Za-z0-9._-]{1,64}$/.test(reportId) &&
+    Object.keys(args).length === 5 &&
+    isFeedbackIdentity(args) &&
     typeof title === 'string' &&
     title.trim().length > 0 &&
     title.length <= 255 &&

@@ -29,6 +29,7 @@ const definitions = {
       "backend-rs/src/task_export_docx/templates/thumbnail.jpeg",
       "shared/rust",
       "shared/assets/calendars",
+      "shared/protocol/wework_space_tools_v2.json",
       "shared/data/collaboration-team.sql",
       "packages/smart-app-sdk/wegent.js",
       "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",

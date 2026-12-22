@@ -13,6 +13,7 @@ from app.schemas.project_automation import (
     ProjectAutomationRunView,
     ProjectAutomationUpdate,
     ProjectAutomationView,
+    ProjectAutomationWorkflowMigration,
 )
 
 
@@ -86,7 +87,26 @@ def test_workflow_trigger_accepts_explicit_target_without_schedule_fields() -> N
     assert value.cron_expression is None
 
 
-def test_views_accept_explicit_target_and_queued_run() -> None:
+@pytest.mark.parametrize("field", ["tags", "priorities"])
+def test_workflow_migration_rejects_issue_filters_on_pr_events(field: str) -> None:
+    rule = {
+        **_base_create(),
+        "triggerType": "event",
+        "eventType": "change_request.checks_completed",
+        "cronExpression": None,
+        "eventConfig": {"subscription_id": "hook", field: ["high"]},
+    }
+    request = {"projectVersion": 1, "automation": rule, "workflowDefinition": {}}
+    with pytest.raises(ValidationError, match=field):
+        ProjectAutomationWorkflowMigration.model_validate(request)
+    rule["eventConfig"] = {"subscription_id": "hook", field: []}
+    ProjectAutomationWorkflowMigration.model_validate(request)
+    rule.update(eventType="task.created", eventConfig={field: ["high"]})
+    ProjectAutomationWorkflowMigration.model_validate(request)
+
+
+@pytest.mark.parametrize("event", [None, "change_request.checks_completed"])
+def test_views_accept_explicit_target_and_queued_run(event: str | None) -> None:
     now = datetime(2026, 9, 25)
     rule = ProjectAutomationView.model_validate(
         {
@@ -94,10 +114,10 @@ def test_views_accept_explicit_target_and_queued_run() -> None:
             "projectId": "project-1",
             "name": "Agent rule",
             "prompt": "Dispatch work.",
-            "triggerType": "schedule",
-            "eventType": None,
+            "triggerType": "event" if event else "schedule",
+            "eventType": event,
             "eventConfig": {},
-            "cronExpression": "0 3 * * *",
+            "cronExpression": None if event else "0 3 * * *",
             "timezone": "Asia/Shanghai",
             "executionDeviceId": None,
             "targetKind": "agent",
@@ -117,7 +137,9 @@ def test_views_accept_explicit_target_and_queued_run() -> None:
             "id": "run-1",
             "automationId": rule.id,
             "projectId": rule.project_id,
-            "trigger": "scheduled",
+            "trigger": "event" if event else "scheduled",
+            "triggerType": rule.trigger_type,
+            "eventType": rule.event_type,
             "status": "queued",
             "timezone": rule.timezone,
             "scheduledFor": now,
@@ -133,3 +155,4 @@ def test_views_accept_explicit_target_and_queued_run() -> None:
     assert rule.target_kind == "agent"
     assert rule.target_id == "agent-1"
     assert run.status == "queued"
+    assert run.event_type == event

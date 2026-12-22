@@ -53,6 +53,7 @@ import type {
 import {
   EXTERNAL_VALUE_META,
   REPLACE_VALUE_META,
+  composerReplacementRange,
   editorAttributes,
   keepTrailingComposerCaretVisible,
   insertStructuredComposerText,
@@ -107,16 +108,9 @@ function stopWatchingDetachedWidget(mount: HTMLElement) {
   }
 }
 
-function mapReplacedValue(before: string, after: string): MapComposerPosition {
-  let start = 0
-  const commonLength = Math.min(before.length, after.length)
-  while (start < commonLength && before[start] === after[start]) start++
-  let beforeEnd = before.length
-  let afterEnd = after.length
-  while (beforeEnd > start && afterEnd > start && before[beforeEnd - 1] === after[afterEnd - 1]) {
-    beforeEnd--
-    afterEnd--
-  }
+function mapReplacedValue(
+  { start, beforeEnd, afterEnd }: ReturnType<typeof composerReplacementRange>
+): MapComposerPosition {
   return ({ offset }) => ({
     offset: offset <= start ? offset : offset < beforeEnd ? afterEnd : offset + afterEnd - beforeEnd,
   })
@@ -248,9 +242,19 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
     let inputFrameEventCount = 0
 
     const tablePlugin = tableEditing()
+    const appendTableTransaction = tablePlugin.spec.appendTransaction!
+    tablePlugin.spec.appendTransaction = function (transactions, before, state) {
+      // The draft parser already rejects ragged tables. Normalize the selection
+      // without scanning replaced siblings again. Let the plugin repair all
+      // other documents, including those changed by a later transaction.
+      const replacement = transactions[0]
+      const checked = replacement?.getMeta(REPLACE_VALUE_META)?.preserveDraftSource &&
+        replacement.doc === state.doc
+      return appendTableTransaction.call(this, transactions, checked ? state : before, state)
+    }
     const view: EditorView = new EditorView(mount, {
       state: EditorState.create({
-        doc: createComposerDocument(initialProps.value),
+        doc: createComposerDocument(initialProps.value, initialProps.preserveDraftSource),
         plugins: [
           new Plugin({
             filterTransaction(transaction) {
@@ -328,7 +332,9 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
         const previousDoc = view.state.doc
         const external = Boolean(transaction.getMeta(EXTERNAL_VALUE_META))
         const trackPositions = currentProps.trackPositions && transaction.docChanged && !external
-        const replaceValue = trackPositions && transaction.getMeta(REPLACE_VALUE_META)
+        const replaceValue = trackPositions && transaction.getMeta(REPLACE_VALUE_META) as
+          | { value: string; range?: ReturnType<typeof composerReplacementRange> }
+          | undefined
         const receiveInsertionMap = external
           ? transaction.getMeta(MAP_EXTERNAL_INSERTION) as ((map: MapComposerPosition) => void) | undefined
           : undefined
@@ -353,7 +359,11 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
         publish({ value: snapshot.value })
         if (transaction.docChanged && !external) {
           const map = replaceValue
-            ? mapReplacedValue(serializeComposerDocument(previousDoc), snapshot.value)
+            ? mapReplacedValue(
+                replaceValue.range && replaceValue.value === snapshot.value
+                  ? replaceValue.range
+                  : composerReplacementRange(serializeComposerDocument(previousDoc), snapshot.value)
+              )
             : mapPosition
           if (map) currentProps.onChange(snapshot.value, map)
           else currentProps.onChange(snapshot.value)
@@ -815,7 +825,14 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
         valueLength: value.length,
         selectionEnd: selectionOffset,
       })
-      replaceComposerValue(view, value, selectionOffset, false, view.hasFocus())
+      replaceComposerValue(
+        view,
+        value,
+        selectionOffset,
+        false,
+        view.hasFocus(),
+        currentProps.preserveDraftSource
+      )
     },
   }
   return {
@@ -872,7 +889,7 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
           selectionEnd: selectionOffset ?? null,
           viewIsComposing: view.composing,
         })
-        replaceComposerValue(view, props.value, selectionOffset, true)
+        replaceComposerValue(view, props.value, selectionOffset, true, false, props.preserveDraftSource)
       }
       ;(currentProps.textareaRef as { current: HTMLElement | null }).current = view.dom
     },

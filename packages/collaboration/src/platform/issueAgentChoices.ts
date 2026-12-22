@@ -29,17 +29,30 @@ export function isAssignableProjectAgent(agent: Agent) {
 
 // Project rosters can reference a project binding or its Wegent agent.
 // Workspace rosters only reference the underlying Wegent agent.
+export function projectAgentIndex<T extends Agent>(agents: readonly T[]) {
+  const byId = new Map<string, T>()
+  const byTeam = new Map<string, T>()
+  const ambiguous = new Set<string>()
+  for (const agent of agents) {
+    byId.set(agent.id, agent)
+    const id = resourceId(agent)
+    if (!id || agent.status === 'archived' || ambiguous.has(id)) continue
+    if (byTeam.has(id) && byTeam.get(id)?.id !== agent.id) {
+      byTeam.delete(id)
+      ambiguous.add(id)
+    } else byTeam.set(id, agent)
+  }
+  const resolve = (id: string, owner: CollaborationGroup['owner_type'] = 'project') =>
+    (owner === 'project' ? byId.get(id) : undefined) ?? byTeam.get(id)
+  return { byId, byTeam, resolve }
+}
+
 export function issueAgentChoices<T extends Agent>(
   agents: T[],
   groups: CollaborationGroup[],
   members: CollaborationMember[]
 ) {
-  const byId = new Map(agents.map(agent => [agent.id, agent]))
-  const byTeam = new Map<string, T>()
-  for (const agent of agents) {
-    const id = resourceId(agent)
-    if (id) byTeam.set(id, agent)
-  }
+  const { byId, byTeam } = projectAgentIndex(agents)
   const humanNames = new Map(members.map(member => [String(member.user_id), member.user_name]))
   const roots = new Set<T>()
   const leaderIds = new Set<string>()

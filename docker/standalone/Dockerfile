@@ -188,6 +188,8 @@ COPY sdk/plugin-auth /app/sdk/plugin-auth
 COPY sdk/plugin-creator /app/sdk/plugin-creator
 COPY shared/assets /app/shared/assets
 COPY shared/protocol /app/shared/protocol
+COPY shared/data/collaboration-templates.json /app/shared/data/collaboration-templates.json
+COPY shared/data/collaboration-templates.en.json /app/shared/data/collaboration-templates.en.json
 RUN cd /app/executor && APP_VERSION="${APP_VERSION}" cargo build --release --locked
 
 COPY backend-rs /app/backend-rs
@@ -288,7 +290,6 @@ ENV MYSQL_PORT=3306
 ENV MYSQL_DATA_DIR=/app/data/mysql
 
 # Hybrid Backend configuration
-ENV WEGENT_RS_ROUTES_FILE=/app/backend-rs/config/routes.toml
 ENV WEGENT_BACKEND_RS_ENV_FILE=/app/backend/.env.example
 ENV WEGENT_PYTHON_UPSTREAM_PORT=8004
 ENV LOG_DIR=/app/data/logs/backend

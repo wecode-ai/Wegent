@@ -29,9 +29,6 @@ wegent-executor-manager = { workspace = true }
 wegent-mcp-transport = { workspace = true }
 wegent-mcp-providers = { workspace = true }
 wegent-knowledge = { workspace = true }
-wegent-knowledge-access = { workspace = true }
-wegent-knowledge-jobs = { workspace = true }
-wegent-knowledge-mcp = { workspace = true }
 wegent-legacy-projects = { workspace = true }
 wegent-llm-proxy = { workspace = true }
 wegent-teams = { workspace = true }
@@ -103,6 +100,7 @@ aes-gcm = { workspace = true }
 base64 = { workspace = true }
 bcrypt = { workspace = true }
 cbc = { workspace = true, features = ["alloc", "block-padding"] }
+brz-collections.workspace = true
 brz-http = { workspace = true, features = ["json", "gzip", "metrics", "slow-log"] }
 brz-http-gateway = { workspace = true, features = ["fallback-log"] }
 brz-http-server = { workspace = true, features = ["macros", "metrics", "api-log", "slow-log", "hyper"] }

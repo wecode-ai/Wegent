@@ -51,10 +51,13 @@ use crate::subscriptions_list::KindRow;
 use crate::subscriptions_list::convert::pydantic_datetime;
 use crate::user_reader::USER_BY_ID_QUERY;
 
+#[path = "users_me_following_subscriptions.rs"]
+mod following;
+
 /// The labeled `SubscriptionFollow` projection SQLAlchemy renders for
 /// `db.query(SubscriptionFollow)` (every mapped column, aliased
 /// `subscription_follows_<column>`).
-const FOLLOW_COLUMNS: &str = "subscription_follows.id AS subscription_follows_id, \
+pub(crate) const FOLLOW_COLUMNS: &str = "subscription_follows.id AS subscription_follows_id, \
      subscription_follows.subscription_id AS subscription_follows_subscription_id, \
      subscription_follows.follower_user_id AS subscription_follows_follower_user_id, \
      subscription_follows.follow_type AS subscription_follows_follow_type, \
@@ -120,11 +123,11 @@ struct ListParams {
 impl InvitationListQuery {
     /// Validate the FastAPI query contract. Defaults: `page = 1`,
     /// `limit = 50`; `skip = (page - 1) * limit`.
-    fn validated(self) -> Result<ListParams, FastApiError> {
+    fn validated(&self) -> Result<ListParams, FastApiError> {
         let page = parse_query_int(self.page.as_deref(), "page", 1, Some(1), None)?;
         let limit = parse_query_int(self.limit.as_deref(), "limit", 50, Some(1), Some(100))?;
         Ok(ListParams {
-            skip: (page - 1) * limit,
+            skip: (page - 1).saturating_mul(limit),
             limit,
         })
     }
@@ -132,7 +135,7 @@ impl InvitationListQuery {
 
 /// Parse an optional integer query parameter with FastAPI/pydantic
 /// `int_parsing` and range (`greater_than_equal`/`less_than_equal`) errors.
-fn parse_query_int(
+pub(crate) fn parse_query_int(
     raw: Option<&str>,
     field: &str,
     default: i64,
@@ -323,11 +326,7 @@ async fn pending_invitations<M: Mysql>(
     user_id: i64,
     query: &InvitationListQuery,
 ) -> Result<SubscriptionInvitationsListResponse, FastApiError> {
-    let params = InvitationListQuery {
-        page: query.page.clone(),
-        limit: query.limit.clone(),
-    }
-    .validated()?;
+    let params = query.validated()?;
 
     let count: Option<CountRow> = mysql
         .fetch_optional(count_sql(), (user_id,))
@@ -382,7 +381,10 @@ async fn pending_invitations<M: Mysql>(
 }
 
 /// `db.query(User).filter(User.id == user_id).first()`.
-async fn fetch_user<M: Mysql>(mysql: &M, user_id: i64) -> Result<Option<UserRow>, FastApiError> {
+pub(crate) async fn fetch_user<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+) -> Result<Option<UserRow>, FastApiError> {
     mysql
         .fetch_optional(USER_BY_ID_QUERY, (user_id,))
         .await

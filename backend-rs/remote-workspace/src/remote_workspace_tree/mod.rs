@@ -8,6 +8,7 @@
 pub mod auth;
 pub mod config;
 pub use wegent_capabilities::read_error as error;
+mod dingtalk;
 pub mod executor_binding;
 pub mod file;
 pub mod kind_refs;

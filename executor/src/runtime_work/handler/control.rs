@@ -6,6 +6,10 @@ use futures_util::{stream, StreamExt};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+mod assistant_approval;
+mod assistant_calendar;
+mod assistants;
+mod authority;
 pub(super) mod connection_events;
 mod execution;
 mod intent;
@@ -49,6 +53,25 @@ impl ControlService for RuntimeWorkRpcHandler {
             self.control_account_connection(context).await
         })
     }
+
+    fn configuration_connection<'a>(
+        &'a self,
+        context: &'a ControlContext,
+    ) -> futures_util::future::BoxFuture<'a, Result<Option<ConnectionConfig>, AppIpcError>> {
+        Box::pin(async move {
+            self.validate_control_origin(context, true)?;
+            let Some(scope) = self.trusted_control_account_scope(context).await? else {
+                return Ok(None);
+            };
+            Ok(self
+                .control_account_connection(context)
+                .await?
+                .filter(|connection| {
+                    super::turns::ControlAccountScope::from_connection(connection).as_ref()
+                        == Some(&scope)
+                }))
+        })
+    }
 }
 
 impl RuntimeWorkRpcHandler {
@@ -58,10 +81,29 @@ impl RuntimeWorkRpcHandler {
         operation: &'a str,
         mut args: Value,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
+        let assistant = matches!(operation, "list_assistants" | "propose_assistant");
+        let calendar = matches!(
+            operation,
+            "list_assistant_schedules"
+                | "create_assistant_schedule"
+                | "update_assistant_schedule"
+                | "list_assistant_schedule_runs"
+        );
         if let Err(error) = workbench_control::validate_arguments(operation, &args)
-            .and_then(|_| self.validate_control_context(context))
+            .and_then(|_| self.validate_control_origin(context, assistant || calendar))
         {
             return boxed_rpc(move || async move { Err(error) });
+        }
+        if assistant {
+            return boxed_rpc(move || async move {
+                self.control_assistants(context, operation, args).await
+            });
+        }
+        if calendar {
+            return boxed_rpc(move || async move {
+                self.control_assistant_calendar(context, operation, args)
+                    .await
+            });
         }
         if operation == "read_conversation" {
             if let Some(reference) = args["conversation_id"]
@@ -76,7 +118,11 @@ impl RuntimeWorkRpcHandler {
         }
         if operation.contains("automation") {
             return boxed_rpc(move || async move {
-                self.control_schedule(context, operation, args).await
+                let personal = Self {
+                    automation_store: self.automation_store.for_personal_automations(),
+                    ..self.clone()
+                };
+                personal.control_schedule(context, operation, args).await
             });
         }
         // Use the Runtime dispatcher so only the selected branch occupies a worker's stack.
@@ -170,12 +216,16 @@ impl RuntimeWorkRpcHandler {
             }
             "list_models" => boxed_rpc(move || async move { self.runner_catalog().await }),
             _ => boxed_rpc(move || async move {
-                let link = self.control_target(&args)?;
                 if operation == "continue_conversation" {
+                    let link = self.read_control_target(
+                        &args,
+                        RuntimeTaskLink::control_continuation_snapshot,
+                    )?;
                     validate_continuation_target(&link, &self.device_id)?;
                     self.authorize_control_target(context, &link).await?;
                     return self.control_continue(context, link, args).await;
                 }
+                let link = self.control_target(&args)?;
                 self.authorize_control_target(context, &link).await?;
                 if restricted_execution(&link)
                     && !operation.starts_with("get_")
@@ -286,38 +336,15 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    fn validate_control_context(&self, context: &ControlContext) -> Result<(), AppIpcError> {
-        if context.device_id != self.device_id || !context.matches_request() {
-            return Err(AppIpcError::new(
-                "permission_denied",
-                "Invalid personal control context",
-            ));
-        }
-        let restricted = self
-            .store
-            .read_retained_task(&context.task_id, |link| {
-                use crate::runtime_work::util::{
-                    external_work_kind_from_origin, saved_execution_origin,
-                };
-                let (origin, delegated_or_scheduled) = saved_execution_origin(&link.runtime_handle);
-                workbench_control::restricted_control(
-                    origin,
-                    external_work_kind_from_origin(origin, delegated_or_scheduled),
-                )
-            })
-            .ok_or_else(|| {
-                AppIpcError::new("not_found", "Calling conversation no longer exists")
-            })?;
-        if restricted {
-            return Err(AppIpcError::new(
-                "permission_denied",
-                "Restricted executions cannot control personal conversations",
-            ));
-        }
-        Ok(())
+    fn control_target(&self, args: &Value) -> Result<RuntimeTaskLink, AppIpcError> {
+        self.read_control_target(args, Clone::clone)
     }
 
-    fn control_target(&self, args: &Value) -> Result<RuntimeTaskLink, AppIpcError> {
+    fn read_control_target(
+        &self,
+        args: &Value,
+        read: impl FnOnce(&RuntimeTaskLink) -> RuntimeTaskLink,
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
         let (device, task) = workbench_control::conversation_address(
             args["conversation_id"].as_str().unwrap_or_default(),
         )?;
@@ -328,8 +355,7 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         self.store
-            .get_task(&task)
-            .filter(|link| !self.archived_link_is_deleted(link))
+            .read_retained_task(&task, read)
             .ok_or_else(|| AppIpcError::new("not_found", "Conversation not found"))
     }
 

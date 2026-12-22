@@ -21,7 +21,6 @@ PUBLIC_HOST=${WEGENT_RS_LISTEN_HOST:-0.0.0.0}
 PUBLIC_PORT=${WEGENT_RS_LISTEN_PORT:-8000}
 PYTHON_UPSTREAM_PORT=${WEGENT_PYTHON_UPSTREAM_PORT:-8004}
 RS_TARGET_DIR=${WEGENT_RS_TARGET_DIR:-$BACKEND_RS_DIR/target}
-ROUTES_FILE=${WEGENT_RS_ROUTES_FILE:-$BACKEND_RS_DIR/config/routes.toml}
 PYTHON_UVICORN=${WEGENT_PYTHON_UVICORN:-$BACKEND_DIR/.venv/bin/uvicorn}
 PYTHON_RELOAD=${WEGENT_PYTHON_RELOAD:-true}
 STATE_FILE=${WEGENT_HYBRID_STATE_FILE:-}
@@ -59,7 +58,6 @@ Environment:
   WEGENT_PYTHON_UVICORN        Uvicorn executable (default: Backend .venv)
   WEGENT_PYTHON_RELOAD         true for local development, false for containers
   WEGENT_PYTHON_UPSTREAM_PORT  Loopback Python port (default: 8004)
-  WEGENT_RS_ROUTES_FILE        TOML route selection file
   WEGENT_RS_PROJECT_DIR        Rust Backend project directory
   WEGENT_RS_BINARY_NAME        Rust Backend binary name
   WEGENT_RS_BINARY_PATH        Prebuilt Rust Backend binary; skips Cargo build
@@ -132,10 +130,6 @@ if [ -n "$RS_BINARY_PATH" ] && [ ! -x "$RS_BINARY_PATH" ]; then
 fi
 if [ ! -x "$PYTHON_UVICORN" ]; then
     echo "Error: Backend uvicorn executable not found: $PYTHON_UVICORN" >&2
-    exit 1
-fi
-if [ ! -f "$ROUTES_FILE" ]; then
-    echo "Error: Rust route config not found: $ROUTES_FILE" >&2
     exit 1
 fi
 
@@ -267,26 +261,26 @@ else
     fi
 fi
 
-echo "Starting Rust gateway on http://$PUBLIC_HOST:$PUBLIC_PORT"
-echo "Fallback upstream: http://127.0.0.1:$PYTHON_UPSTREAM_PORT"
-echo "Route config: $ROUTES_FILE"
-echo "Dotenv file: $RS_ENV_FILE"
-(
-    # Rust resolves its default config/example.env relative to the current
-    # working directory. Run it from the Rust project root so the default and
-    # any relative `--env-file` stay consistent.
-    cd "$BACKEND_RS_DIR"
-    export WEGENT_RS_LISTEN_HOST="$PUBLIC_HOST"
-    export WEGENT_RS_LISTEN_PORT="$PUBLIC_PORT"
-    export WEGENT_PYTHON_UPSTREAM_URL="http://127.0.0.1:$PYTHON_UPSTREAM_PORT"
-    export WEGENT_RS_ROUTES_FILE="$ROUTES_FILE"
-    export WEGENT_BACKEND_RS_ENV_FILE="$RS_ENV_FILE"
-    export BREEZE_LOG_DIR="$BREEZE_LOG_DIR"
-    export BREEZE_PROFILE_LOG_PATH="$BREEZE_PROFILE_LOG_PATH"
-    exec "$RS_BINARY"
-) &
-RUST_PID=$!
-write_state
+start_rust() {
+    echo "Starting Rust gateway on http://$PUBLIC_HOST:$PUBLIC_PORT"
+    echo "Fallback upstream: http://127.0.0.1:$PYTHON_UPSTREAM_PORT"
+    echo "Dotenv file: $RS_ENV_FILE"
+    (
+        # Rust resolves its default config/example.env relative to the current
+        # working directory. Run it from the Rust project root so the default and
+        # any relative `--env-file` stay consistent.
+        cd "$BACKEND_RS_DIR"
+        export WEGENT_RS_LISTEN_HOST="$PUBLIC_HOST"
+        export WEGENT_RS_LISTEN_PORT="$PUBLIC_PORT"
+        export WEGENT_PYTHON_UPSTREAM_URL="http://127.0.0.1:$PYTHON_UPSTREAM_PORT"
+        export WEGENT_BACKEND_RS_ENV_FILE="$RS_ENV_FILE"
+        export BREEZE_LOG_DIR="$BREEZE_LOG_DIR"
+        export BREEZE_PROFILE_LOG_PATH="$BREEZE_PROFILE_LOG_PATH"
+        exec "$RS_BINARY"
+    ) &
+    RUST_PID=$!
+    write_state
+}
 
 wait_for_backend() {
     local pid=$1
@@ -314,12 +308,14 @@ wait_for_backend() {
     fi
 }
 
+start_rust
 wait_for_backend "$RUST_PID" "$PUBLIC_PORT" "Rust gateway"
 
 echo "Starting Python Backend upstream on http://127.0.0.1:$PYTHON_UPSTREAM_PORT"
 (
     cd "$BACKEND_DIR"
     export DB_INITIALIZATION_OWNER=rust
+    export WEGENT_PYTHON_FALLBACK=1
     # brz-http-gateway 0.1.4 does not install hyper-util's pool timer. Keep
     # upstream sockets alive beyond the longest CI job so its pooled client
     # cannot reuse a socket that Uvicorn expired during the run.

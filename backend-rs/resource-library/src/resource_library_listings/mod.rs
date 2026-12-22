@@ -14,7 +14,8 @@
 pub(crate) mod agent_bindings;
 mod agent_bindings_sync;
 mod handler;
+mod model_detail;
 pub(crate) mod models;
 pub(crate) mod repository;
-mod service;
+pub(crate) mod service;
 pub(crate) mod skill_bindings;

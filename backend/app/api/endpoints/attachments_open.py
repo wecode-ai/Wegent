@@ -25,6 +25,7 @@ from app.api.endpoints.adapter.attachments import (
     _stream_remote_media,
     _stream_stored_attachment,
 )
+from app.api.router import standalone_route
 from app.core.security import AuthContext, get_api_key_from_header, get_auth_context
 from app.models.subtask_context import ContextType, SubtaskContext
 from app.schemas.subtask_context import AttachmentResponse, TruncationInfo
@@ -110,10 +111,12 @@ def _generated_video_url(context: SubtaskContext) -> Optional[str]:
     return video_url if isinstance(video_url, str) and video_url else None
 
 
-@router.post(
-    "/upload",
-    response_model=AttachmentResponse,
-    status_code=status.HTTP_201_CREATED,
+@standalone_route(
+    router.post(
+        "/upload",
+        response_model=AttachmentResponse,
+        status_code=status.HTTP_201_CREATED,
+    )
 )
 @trace_async("upload_attachment_open", "attachments.api")
 async def upload_attachment_open(
@@ -258,7 +261,7 @@ async def upload_attachment_open(
         ) from e
 
 
-@router.get("/{attachment_id}/download")
+@standalone_route(router.get("/{attachment_id}/download"))
 @trace_async("download_attachment_open", "attachments.api")
 async def download_attachment_open(
     attachment_id: int,

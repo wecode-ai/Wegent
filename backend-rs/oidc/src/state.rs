@@ -1,6 +1,7 @@
 //! Retained authentication services and new-user initialization dependencies.
 use std::sync::Arc;
 pub struct AppState {
+    pub users: Arc<wegent_backend_users::state::AppState>,
     pub mysql: brz_mysql::MysqlService,
     pub redis: Option<brz_redis::RedisService>,
     pub auth: wegent_backend_config::AuthConfig,

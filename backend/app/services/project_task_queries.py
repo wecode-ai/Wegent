@@ -62,6 +62,7 @@ def list_project_tasks(
     client_origin: Optional[str] = None,
     title: Optional[str] = None,
     include_total: bool = True,
+    include_pending_cleanup: bool = False,
 ) -> ProjectTaskListResponse:
     """Return one page without materializing other project tasks."""
     before = _decode_task_cursor(cursor) if cursor is not None else None
@@ -72,6 +73,7 @@ def list_project_tasks(
     )
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    include_pending_cleanup = include_pending_cleanup and project.user_id == user_id
     total = None
     if include_total:
         total = task_store.count_active_project_tasks(
@@ -80,6 +82,7 @@ def list_project_tasks(
             owner_user_id=project.user_id,
             client_origin=client_origin,
             title=title,
+            include_pending_cleanup=include_pending_cleanup,
         )
     skip = 0 if before is not None else (page - 1) * limit
     # Offset parameters must fit in the database's signed integer range.
@@ -97,6 +100,7 @@ def list_project_tasks(
         before=before,
         title=title,
         sort_by="created_at",
+        include_pending_cleanup=include_pending_cleanup,
     )
     has_more = len(tasks) > limit
     tasks = tasks[:limit]
@@ -149,6 +153,7 @@ def project_task_response(
         task_id=task.id,
         task_title=_task_title(task),
         task_status=_task_status(task),
+        pending_cleanup=task.is_active == TaskResource.STATE_PROJECT_DELETING,
         device_id=spec.get("device_id"),
         execution_workspace_source=task_execution_workspace_source(task),
         execution_workspace_path=task_execution_workspace_path(task),

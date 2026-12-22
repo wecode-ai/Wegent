@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.api.endpoints import wework_api
+from app.api.router import standalone_route
 from app.core import security
 from app.core.config import settings
 from app.core.rate_limit import get_limiter
@@ -90,8 +91,10 @@ def _latest_assistant_subtask(subtasks: list[Subtask]) -> list[Subtask]:
     return []
 
 
-@router.post(
-    "/{response_id}/cancel", response_model=WeworkResponseObject | ResponseObject
+@standalone_route(
+    router.post(
+        "/{response_id}/cancel", response_model=WeworkResponseObject | ResponseObject
+    )
 )
 @limiter.limit(settings.RATE_LIMIT_CANCEL_RESPONSE)
 @trace_async(span_name="openapi.cancel_response", tracer_name="backend.openapi")

@@ -61,6 +61,23 @@ pub(super) async fn resolve_online_route(
     from_device(state, user_id, device).await
 }
 
+pub(super) async fn resolve_persisted_route(
+    state: &PluginState,
+    user_id: i64,
+    target: &str,
+) -> Result<OnlineRouteResolution, FastApiError> {
+    let Some((device, _)) =
+        super::marketplace_broadcast::routes::route(&mut &state.mysql, user_id, target)
+            .await
+            .map_err(|_| FastApiError::unhandled())?
+    else {
+        return Ok(OnlineRouteResolution::Unavailable(
+            "device not found or access denied",
+        ));
+    };
+    from_device(state, user_id, device).await
+}
+
 /// A deferred job already selected an owned record; its canonical name is not an alias.
 pub(super) async fn resolve_bound_online_route(
     state: &PluginState,

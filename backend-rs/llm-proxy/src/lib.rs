@@ -132,8 +132,22 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Only the bound model ID and the configuration document are consumed.
 fn model_kind_statement(resource_user_id: i64, namespace: &str, model_name: &str) -> String {
+    model_query(
+        "kinds.id AS kinds_id, kinds.json AS kinds_json",
+        resource_user_id,
+        namespace,
+        model_name,
+    )
+}
+
+fn model_query(
+    columns: &'static str,
+    resource_user_id: i64,
+    namespace: &str,
+    model_name: &str,
+) -> String {
     format!(
-        "SELECT kinds.id AS kinds_id, kinds.json AS kinds_json \nFROM kinds \n\
+        "SELECT {columns} \nFROM kinds \n\
          WHERE kinds.user_id = {resource_user_id} AND kinds.kind = 'Model' \
          AND kinds.namespace = {} AND kinds.name = {} \
          AND kinds.is_active = true \n LIMIT 1",
@@ -596,18 +610,49 @@ pub async fn resolve_model_config_with_spec(
     ) {
         validate_model_access(state, user, model_type, namespace, resource_user_id).await?;
     }
-    let row: Option<ModelKindRow> = state
+    let statement = match interface {
+        Some(ModelInterfaceSelection::Preferred(_)) => model_query(
+            wegent_resource_store::kind_rows::KIND_COLUMNS,
+            resource_user_id,
+            namespace,
+            model_name,
+        ),
+        _ => model_kind_statement(resource_user_id, namespace, model_name),
+    };
+    let row = read_model_kind(state, statement).await;
+    model_config_from_row(user, model_name, model_type, row, interface)
+}
+
+/// Background queue discovery follows the scheduler's full Model entity lookup.
+/// Request-time proxy and runner lookups continue to fetch only id and json.
+pub async fn resolve_queue_model_config(
+    state: &ModelLookup<'_>,
+    user: &UserRow,
+    model_name: &str,
+    model_type: &str,
+    namespace: &str,
+    resource_user_id: i64,
+) -> Result<model_config::ModelConfig, FastApiError> {
+    validate_model_access(state, user, model_type, namespace, resource_user_id).await?;
+    let sql = model_query(
+        wegent_resource_store::kind_rows::KIND_COLUMNS,
+        resource_user_id,
+        namespace,
+        model_name,
+    );
+    let row = read_model_kind(state, sql).await;
+    Ok(model_config_from_row(user, model_name, model_type, row, None)?.0)
+}
+
+async fn read_model_kind(state: &ModelLookup<'_>, statement: String) -> Option<ModelKindRow> {
+    state
         .mysql
-        .fetch_optional(
-            model_kind_statement(resource_user_id, namespace, model_name),
-            (),
-        )
+        .fetch_optional(statement, ())
         .await
         .unwrap_or_else(|error| {
             tracing::error!(%error, "LLM proxy model kinds dependency failure");
             None
-        });
-    model_config_from_row(user, model_name, model_type, row, interface)
+        })
 }
 
 /// The Model row's CRD spec after the access and configuration checks.

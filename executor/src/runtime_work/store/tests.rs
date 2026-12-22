@@ -1429,6 +1429,177 @@ fn schema_three_fresh_store_uses_sqlite_and_keeps_existing_unmigrated_index_unto
 }
 
 #[test]
+fn binding_an_opening_prompt_writes_only_that_presentation() {
+    use crate::runtime_work::runtime_handle_messages::bind_runtime_handle_user_message_presentation_to_turn;
+    use serde_json::json;
+
+    let mut writes = Vec::new();
+    for size in [2, 64, 8192] {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("index.json");
+        let database = root.path().join("tasks.sqlite");
+        let store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+        let mut task = RuntimeTaskLink::new_pending("task".into(), "".into(), "Task".into());
+        task.runtime_handle["userMessagePresentations"] = Value::Array(
+            (0..size)
+                .map(|i| json!({"clientUserMessageId":format!("user-{i}"),"content":"Same text"}))
+                .collect(),
+        );
+        store.try_upsert_task(task).unwrap();
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute_batch(
+            "CREATE TABLE writes(ordinal INTEGER);
+            CREATE TRIGGER count_updated AFTER UPDATE ON runtime_work_presentations
+                BEGIN INSERT INTO writes VALUES(new.ordinal); END;
+            CREATE TRIGGER count_deleted AFTER DELETE ON runtime_work_presentations
+                BEGIN INSERT INTO writes VALUES(old.ordinal); END;
+            CREATE TRIGGER count_inserted AFTER INSERT ON runtime_work_presentations
+                BEGIN INSERT INTO writes VALUES(new.ordinal); END;",
+        )
+        .unwrap();
+        let last = size - 1;
+        let client_id = format!("user-{last}");
+        for _ in 0..2 {
+            let snapshot = store
+                .update_native_prompt(
+                    "task",
+                    Some(&client_id),
+                    |task| {
+                        assert_eq!(
+                            task.runtime_handle["userMessagePresentations"]
+                                .as_array()
+                                .unwrap()
+                                .len(),
+                            1
+                        );
+                        bind_runtime_handle_user_message_presentation_to_turn(
+                            &mut task.runtime_handle,
+                            &client_id,
+                            "turn",
+                            Some("thread"),
+                        );
+                    },
+                    Clone::clone,
+                )
+                .unwrap();
+            assert_eq!(
+                snapshot.runtime_handle["userMessagePresentations"][0]["turnId"],
+                "turn"
+            );
+        }
+        if size == 2 {
+            db.execute_batch(
+                "CREATE TRIGGER reject_second BEFORE UPDATE ON runtime_work_presentations
+                 WHEN old.ordinal = 1 BEGIN SELECT RAISE(ABORT, 'reject binding'); END;",
+            )
+            .unwrap();
+            assert!(store
+                .update_native_prompt(
+                    "task",
+                    Some(&client_id),
+                    |task| {
+                        task.runtime_handle["userMessagePresentations"][0]["turnId"] =
+                            json!("rejected");
+                    },
+                    |_| ()
+                )
+                .is_none());
+            assert_eq!(
+                store.get_task("task").unwrap().runtime_handle["userMessagePresentations"][last]
+                    ["turnId"],
+                "turn"
+            );
+            let failed = store.try_update_task("task", |task| {
+                task.runtime_handle["userMessagePresentations"][0]["turnId"] = json!("new-first");
+                task.runtime_handle["userMessagePresentations"][1]["turnId"] = json!("new-last");
+            });
+            assert!(failed.unwrap_err().to_string().contains("reject binding"));
+            assert!(
+                store.get_task("task").unwrap().runtime_handle["userMessagePresentations"][0]
+                    .get("turnId")
+                    .is_none()
+            );
+        }
+        writes.push(
+            db.query_row("SELECT count(*), max(ordinal) FROM writes", [], |row| {
+                Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?))
+            })
+            .unwrap(),
+        );
+        store.update_task_without_snapshot("task", |task| {
+            crate::runtime_work::runtime_handle_messages::append_runtime_handle_user_message_presentation(
+                &mut task.runtime_handle,
+                json!({"clientUserMessageId":"next", "content":"Next prompt"}),
+            );
+        }).unwrap();
+        let appended: (usize, usize) = db
+            .query_row("SELECT count(*), max(ordinal) FROM writes", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(appended, (2, size));
+        let reopened = RuntimeWorkStore::open_device(legacy, &database, false);
+        let restored = reopened.get_task("task").unwrap();
+        let rows = restored.runtime_handle["userMessagePresentations"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rows.len(), size + 1);
+        assert_eq!(rows[size]["clientUserMessageId"], "next");
+        assert_eq!(rows[last]["turnId"], "turn");
+        assert_eq!(rows[last]["sessionThreadId"], "thread");
+        assert!(rows[0].get("turnId").is_none());
+    }
+    assert_eq!(writes, [(1, 1), (1, 63), (1, 8191)]);
+}
+
+#[test]
+fn prompt_binding_reselects_the_first_matching_row_after_a_concurrent_write() {
+    use crate::runtime_work::runtime_handle_messages::bind_runtime_handle_user_message_presentation_to_turn;
+    use serde_json::json;
+
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("index.json");
+    let database = home.path().join("tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    let mut task = RuntimeTaskLink::new_pending("task".into(), "".into(), "Task".into());
+    task.runtime_handle["userMessagePresentations"] = json!([
+        {"clientUserMessageId":"other"}, {"clientUserMessageId":"prompt"}
+    ]);
+    store.try_upsert_task(task).unwrap();
+    let peer = RuntimeWorkStore::open_device(legacy.clone(), &database, false);
+    let mut insert = true;
+    let bound =
+        store
+            .update_native_prompt(
+                "task",
+                Some("prompt"),
+                |task| {
+                    if std::mem::take(&mut insert) {
+                        peer.try_update_task("task", |current| {
+                current.runtime_handle["userMessagePresentations"].as_array_mut().unwrap()
+                    .insert(0, json!({"client_user_message_id":"prompt", "content":"Original"}));
+            }).unwrap();
+                    }
+                    bind_runtime_handle_user_message_presentation_to_turn(
+                        &mut task.runtime_handle,
+                        "prompt",
+                        "turn",
+                        Some("thread"),
+                    );
+                },
+                |task| task.runtime_handle["userMessagePresentations"][0].clone(),
+            )
+            .unwrap();
+    assert_eq!(bound["content"], "Original");
+    assert_eq!(bound["turnId"], "turn");
+    let reopened = RuntimeWorkStore::open_device(legacy, &database, false);
+    let restored = reopened.get_task("task").unwrap();
+    let rows = &restored.runtime_handle["userMessagePresentations"];
+    assert_eq!(rows[0], bound);
+    assert!(rows[1].get("turnId").is_none() && rows[2].get("turnId").is_none());
+}
+
+#[test]
 fn incremental_settlement_rebases_after_a_peer_write_and_publishes_once() {
     let home = tempfile::tempdir().unwrap();
     let legacy = home.path().join("runtime-work/index.json");

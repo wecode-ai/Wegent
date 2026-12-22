@@ -53,11 +53,6 @@ const MCP_IDENTITY_PATH: &str = "/api/external/mcp-identity/userinfo";
 /// `TaskTokenData.type` written by `create_task_token` and required by
 /// `verify_task_token`.
 const TASK_TOKEN_TYPE: &str = "task_token";
-/// `uvicorn`'s `ProxyHeadersMiddleware` default `--forwarded-allow-ips`. The
-/// source derives `request.client.host` through this middleware, so the target
-/// mirrors the same trusted-proxy walk (see [`client_ip`]).
-const TRUSTED_PROXIES: [&str; 1] = ["127.0.0.1"];
-
 /// `db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()`:
 /// every mapped column, aliased `users_<column>` like SQLAlchemy's labeled
 /// rendering; the source's `.is_(True)` renders `IS true`.
@@ -196,35 +191,10 @@ fn identity_limit_key(request: &IdentityRequest<'_>) -> String {
         ("authorization", request.authorization),
         ("wegent-source", request.wegent_source),
     ]);
-    rate_limit::limit_key(&headers.view(), &client_ip(request.x_forwarded_for))
-}
-
-/// The client address the source reports as `request.client.host`.
-///
-/// The source runs behind `uvicorn`'s `ProxyHeadersMiddleware`, which rewrites
-/// `client` from `x-forwarded-for` with the default trusted proxy
-/// (`127.0.0.1`): it scans the list from the right and returns the first entry
-/// that is not a trusted proxy, falling back to the leftmost when every entry
-/// is trusted. Mirroring that walk keeps the limiter key source-compatible.
-fn client_ip(x_forwarded_for: Option<&str>) -> String {
-    let Some(value) = x_forwarded_for else {
-        return "unknown".to_string();
-    };
-    let hosts: Vec<&str> = value
-        .split(',')
-        .map(str::trim)
-        .filter(|host| !host.is_empty())
-        .collect();
-    match hosts
-        .iter()
-        .rev()
-        .find(|host| !TRUSTED_PROXIES.contains(host))
-    {
-        Some(host) => (*host).to_string(),
-        None => hosts
-            .first()
-            .map_or_else(|| "unknown".to_string(), |host| (*host).to_string()),
-    }
+    rate_limit::limit_key(
+        &headers.view(),
+        rate_limit::client_ip(request.x_forwarded_for),
+    )
 }
 
 /// `extract_token_from_header`: the header must split into exactly two
@@ -383,14 +353,23 @@ mod tests {
     #[test]
     fn client_ip_matches_uvicorns_trusted_proxy_walk() {
         // Rightmost untrusted entry wins, as uvicorn does behind a trusted proxy.
-        assert_eq!(client_ip(Some("198.51.100.7, 203.0.113.9")), "203.0.113.9");
+        assert_eq!(
+            rate_limit::client_ip(Some("198.51.100.7, 203.0.113.9")),
+            "203.0.113.9"
+        );
         // A trusted trailing proxy is skipped and the prior entry is used.
-        assert_eq!(client_ip(Some("203.0.113.9, 127.0.0.1")), "203.0.113.9");
+        assert_eq!(
+            rate_limit::client_ip(Some("203.0.113.9, 127.0.0.1")),
+            "203.0.113.9"
+        );
         // A single entry is returned as-is.
-        assert_eq!(client_ip(Some("203.0.113.9")), "203.0.113.9");
+        assert_eq!(rate_limit::client_ip(Some("203.0.113.9")), "203.0.113.9");
         // All-trusted chains keep the leftmost entry.
-        assert_eq!(client_ip(Some("127.0.0.1, 127.0.0.1")), "127.0.0.1");
-        assert_eq!(client_ip(None), "unknown");
+        assert_eq!(
+            rate_limit::client_ip(Some("127.0.0.1, 127.0.0.1")),
+            "127.0.0.1"
+        );
+        assert_eq!(rate_limit::client_ip(None), "unknown");
     }
 
     #[test]

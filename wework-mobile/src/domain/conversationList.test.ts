@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { RuntimeDeviceWorkspace, RuntimeWorkListResponse } from '@/types/runtime'
 import { buildConversationList } from './conversationList'
+import { buildProjectRows, projectRowAt, toggleProjectRow } from './conversationRows'
 import { flattenConversations } from './work'
 
 function workspace(
@@ -174,6 +175,7 @@ it('presents a multi-root project once and orders pinned projects before ordinar
     'two',
   ])
   expect(result.pinnedProjects[0]!.projectWork).toBe(pinned)
+  expect(result.pinnedProjects[0]!.hasTasks).toBe(true)
 })
 
 it('keeps two projects sharing a directory and name distinct by project identity', () => {
@@ -192,4 +194,27 @@ it('keeps two projects sharing a directory and name distinct by project identity
   expect(
     result.projects.map(group => group.conversations.map(item => item.address.taskId))
   ).toEqual([['first'], ['second']])
+})
+
+it('indexes project boundaries across collapse, search and moving a project to pinned', () => {
+  const groups = presentation(['a', 'b', 'c', 'd', 'e'].map(id => workspace('mac', '/' + id, id)))
+  const initial = buildProjectRows(groups)
+  const [a, b, c, d, e] = groups.projects
+  const changed = toggleProjectRow(toggleProjectRow(initial, a!.key), d!.key)
+  expect(initial.projects!.count).toBe(10)
+  expect(changed.projects!.count).toBe(8)
+  const keys = Array.from({ length: changed.projects!.count }, (_, i) => {
+    const row = projectRowAt(changed.projects!, i)
+    return row.type === 'project' ? row.group.key : row.conversation.address.taskId
+  })
+  expect(keys).toEqual([a!.key, b!.key, 'b', c!.key, 'c', d!.key, e!.key, 'e'])
+  const search = buildProjectRows({ ...groups, projects: [b!] }, changed)
+  const moved = buildProjectRows({ ...groups, projects: [b!], pinnedProjects: [d!] }, search)
+  expect(moved.pinned!.count).toBe(1)
+  const expanded = toggleProjectRow(moved, d!.key)
+  expect(expanded.projects!.count).toBe(2)
+  expect(projectRowAt(expanded.pinned!, 1)).toEqual({
+    type: 'conversation',
+    conversation: d!.conversations[0],
+  })
 })

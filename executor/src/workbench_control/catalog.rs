@@ -2,6 +2,9 @@ use crate::local::app_ipc::AppIpcError;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
+pub(super) mod assistant_calendar;
+pub(super) mod assistants;
+
 fn text() -> Value {
     json!({"type":"string","minLength":1})
 }
@@ -81,9 +84,9 @@ fn build_capabilities() -> Vec<Value> {
         operation("cancel_conversation", "Cancel a running or queued conversation.", id(), &["conversation_id"], false),
         operation("guide_conversation", "Send guidance to the active turn of a conversation.", json!({"conversation_id":text(),"message":text()}), &["conversation_id","message"], false),
         operation("present_interaction", "Optionally render dynamically generated, self-contained HTML in this conversation. Respect the user's presentation preference; use when clickable results, forms or navigation help. Direct tool calls remain available. No business-specific template is required. HTML is a fragment with scoped CSS and inline JavaScript. Default to high information density. Simple records use one compact list or table, with name, key status/time and a small action in each row on desktop. No per-item cards, split panels, duplicate headings or oversized gaps. Keep internal IDs and secondary details collapsed. Follow the visualize skill for readable type, compact desktop controls and mobile touch targets. window.wework.callTool(name,args) executes a declared real capability and returns decoded business data matching its outputSchema, without the MCP wrapper. Use one render(state) function for immediate success and state restoration; show meaningful result fields, never raw JSON. navigate(pathOrWeworkUrl) opens an existing destination; navigationTargets lists registered destinations; state and async setState(object) restore/save this card's state. Declare only needed tools. Restore state on load; never repeat mutations automatically. Fill only known values and let users complete missing fields in the generated form. Disable duplicate submissions. After tool success, a later render or state-save failure must not re-enable the write or report it as failed. The host handles resizing and theme tokens. Opening the interaction does not execute its business operations.", json!({"title":text(),"html":{"type":"string","minLength":1,"maxLength":1048576},"tools":{"type":"array","maxItems":64,"items":text(),"description":"Exact capability names this interaction may call. Use [] for navigation-only interactions."}}), &["title","html","tools"], true),
-        operation("list_automations", "List saved schedules without exposing execution payloads or credentials.", json!({}), &[], true),
+        operation("list_automations", "List standalone personal schedules. Query a named assistant's calendar with list_assistant_schedules and project rules with wework_space.list_project_automations.", json!({}), &[], true),
         operation("get_automation", "Read one schedule, including its current version and public execution settings.", json!({"automation_id":text()}), &["automation_id"], true),
-        operation("create_automation", "Use when the user explicitly requests a generic Wework automation, including while wework_stand_in.schedule_task is available, or when schedule_task is unavailable. Personal-assistant future or recurring work normally uses schedule_task so role inheritance, source reads and result routing are preserved. The owning device must be running for schedules to execute.", json!({"name":text(),"prompt":text(),"schedule":schedule(),"timezone":text(),"conversation_mode":{"type":"string","enum":["independent","continue_thread"]},"conversation_id":text(),"enabled":boolean()}), &["name","prompt","schedule","timezone"], false),
+        operation("create_automation", "Use when the user explicitly requests a generic Wework automation, including while wework_stand_in.schedule_task is available. For a named assistant use its calendar via create_assistant_schedule. For project automation use wework_space. The owning device must be running for personal schedules to execute.", json!({"name":text(),"prompt":text(),"schedule":schedule(),"timezone":text(),"conversation_mode":{"type":"string","enum":["independent","continue_thread"]},"conversation_id":text(),"enabled":boolean()}), &["name","prompt","schedule","timezone"], false),
         operation("update_automation", "Update a schedule using its version for optimistic concurrency. Execution credentials remain private.", json!({"automation_id":text(),"version":integer(1,u64::MAX),"name":text(),"prompt":text(),"schedule":schedule(),"timezone":text(),"enabled":boolean()}), &["automation_id","version"], false),
         operation("toggle_automation", "Enable or disable a schedule.", json!({"automation_id":text(),"enabled":boolean()}), &["automation_id","enabled"], false),
         operation("delete_automation", "Delete a saved schedule.", json!({"automation_id":text()}), &["automation_id"], false),
@@ -113,6 +116,8 @@ fn build_capabilities() -> Vec<Value> {
             name.starts_with("get_"),
         ));
     }
+    ops.extend(assistants::operations());
+    ops.extend(assistant_calendar::operations());
     ops
 }
 

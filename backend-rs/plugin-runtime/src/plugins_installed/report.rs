@@ -225,6 +225,7 @@ where
     match row {
         Some(row) => write_existing(transaction, &row, release_id, now).await?,
         None => {
+            let updated_at = Local::now().naive_local();
             transaction
                 .execute(
                     INSERT_INSTALLATION_QUERY,
@@ -239,7 +240,7 @@ where
                         "",
                         0_i64,
                         now,
-                        now,
+                        updated_at,
                     ),
                 )
                 .await?;

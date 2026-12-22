@@ -30,23 +30,21 @@ pub(crate) async fn user_responses<M: Mysql>(
         .iter()
         .map(|row| (row.kinds_name.as_str(), ConnectorConnection::from_row(row)))
         .collect();
-    let registration_ids = connections
-        .values()
+    let registration_ids = rows
+        .iter()
+        .filter_map(|row| connections.get(row.kinds_name.as_str()))
         .filter(|grant| grant.slug != "github")
-        .filter_map(|grant| grant.oauth_registration_id)
-        .collect();
-    let owners: HashMap<_, _> = db::oauth_registration_owners(mysql, registration_ids)
-        .await?
-        .into_iter()
-        .map(|owner| (owner.registration_id, owner.app_id))
-        .collect();
+        .filter_map(|grant| grant.oauth_registration_id);
+    let owners = db::binding_owners(mysql, registration_ids).await?;
     for app in apps {
         if let Some(grant) = connections.get_mut(app.slug.as_str())
             && app.slug != "github"
         {
-            grant.oauth_registration_id = grant
-                .oauth_registration_id
-                .filter(|id| owners.get(id) == Some(&app.id));
+            grant.oauth_registration_id = grant.oauth_registration_id.filter(|id| {
+                owners
+                    .get(id)
+                    .is_some_and(|(owner, epoch)| *owner == app.id && *epoch == app.oauth_epoch)
+            });
         }
     }
     Ok(apps

@@ -222,24 +222,12 @@ fn source_labels_match(row: &Execution, document: &Value) -> bool {
 pub(crate) async fn complete(
     app: &AppState,
     event: &crate::internal_callback::completion::TaskCompletedEvent<'_>,
+    document: &Value,
 ) -> Result<bool> {
     if !matches!(event.status, "COMPLETED" | "FAILED" | "CANCELLED") {
         return Ok(false);
     }
-    let tables = app.task_store.table_templates();
-    let routed = app
-        .mysql
-        .route(crate::task_routing::ByTaskId(event.task_id as u64));
-    let (document,): (Json<Value>,) = routed
-        .fetch_one(
-            format!(
-                "SELECT json FROM {} WHERE id=? AND user_id=? AND kind='Task'",
-                tables.tasks
-            ),
-            (event.task_id, event.user_id),
-        )
-        .await?;
-    let Some(id) = document.0["metadata"]["labels"]["projectRobotExecutionId"]
+    let Some(id) = document["metadata"]["labels"]["projectRobotExecutionId"]
         .as_str()
         .and_then(|id| id.parse::<i64>().ok())
     else {

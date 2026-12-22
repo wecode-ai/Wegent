@@ -47,7 +47,7 @@ use crate::user_reader::USER_ENTITY_BY_ID_QUERY;
 #[cfg(test)]
 use users::USER_ENTITY_BY_NAME_QUERY;
 
-mod users;
+pub(crate) mod users;
 
 /// `CLI_SESSION_KEY_PREFIX` (`app.api.endpoints.oidc`).
 const CLI_SESSION_KEY_PREFIX: &str = "cli_login_session:";
@@ -402,7 +402,7 @@ fn load_preferences(raw: &str) -> Map<String, Value> {
 /// Source `_clean_string(user_data.get("userid"))`: a scalar is stringified,
 /// trimmed, and an empty result becomes `None`. The CAS `userid` claim is a
 /// scalar, which is the only shape this path receives.
-fn clean_string(value: Option<&Value>) -> Option<String> {
+pub(crate) fn clean_string(value: Option<&Value>) -> Option<String> {
     let text = match value? {
         Value::Null => return None,
         Value::String(text) => text.clone(),

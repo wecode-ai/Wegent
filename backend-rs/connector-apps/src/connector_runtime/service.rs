@@ -215,16 +215,7 @@ where
     let Some(app) = app_row.as_ref().map(apps::row_to_app) else {
         return Err(FastApiError::not_found(APP_NOT_FOUND));
     };
-    // `list_visible_apps`: the catalog read repeats here exactly like the
-    // source's separate visibility pass.
-    let visible_rows = db::list_connector_app_kinds(mysql)
-        .await
-        .map_err(database_error)?;
-    let visible: Vec<ConnectorApp> = visible_rows.iter().map(apps::row_to_app).collect();
-    if !apps::list_visible_apps(&visible, user)
-        .iter()
-        .any(|candidate| candidate.id == app.id)
-    {
+    if !apps::is_visible(&app, user) {
         return Err(FastApiError::not_found(APP_NOT_FOUND));
     }
     // `_require_tool_enabled`: an empty allowlist enables every tool.
@@ -347,7 +338,8 @@ where
     };
     // `_known_tool_names` runs inside the open session, after the handshake.
     let known = known_tool_names(mysql, app, user).await?;
-    let (tool_name, schema) = if known.iter().any(|name| name.as_str() == upstream_name) {
+    let cached = known.iter().any(|name| name.as_str() == upstream_name);
+    let (tool_name, schema) = if cached {
         // The cached surface already proved this tool exists; skip `tools/list`.
         (upstream_name.to_string(), cached_schema)
     } else {
@@ -378,6 +370,17 @@ where
         Ok(result) => result,
         Err(error) => return Err(mcp_failure(mysql, app, user, attempted_access, error).await),
     };
+    // A cached input surface skips discovery. The Python MCP session
+    // still obtains output schemas after a successful first call.
+    if cached && result["isError"] != true {
+        let listing = match session.request("tools/list", None).await {
+            Ok(listing) => listing,
+            Err(error) => return Err(mcp_failure(mysql, app, user, attempted_access, error).await),
+        };
+        if let Err(error) = validate_output(&listing, upstream_name, &result) {
+            return Err(mcp_failure(mysql, app, user, attempted_access, error).await);
+        }
+    }
     Ok(tool_call_response(mcp::ToolCall::from_result(&result)))
 }
 
@@ -522,7 +525,39 @@ fn tool_call_response(call: mcp::ToolCall) -> ConnectorToolCallResponse {
     }
 }
 
-/// Map one MCP failure to the source's 401-or-502 outcome.
+/// Validate a successful call against its advertised output contract.
+fn validate_output(listing: &Value, name: &str, result: &Value) -> Result<(), mcp::McpError> {
+    let tools = listing["tools"]
+        .as_array()
+        .ok_or_else(|| mcp::McpError::Transport("Invalid tools/list result".into()))?;
+    let Some(schema) = tools
+        .iter()
+        .find(|tool| tool["name"] == name)
+        .and_then(|tool| tool.get("outputSchema"))
+        .filter(|v| !v.is_null())
+    else {
+        return Ok(());
+    };
+    let validator = jsonschema::validator_for(schema)
+        .map_err(|_| mcp::McpError::Transport("Invalid tool output schema".into()))?;
+    let content = &result["structuredContent"];
+    if content.is_null() || !validator.is_valid(content) {
+        return Err(mcp::McpError::Transport(
+            "Invalid structured tool result".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn only_declared_output_schemas_require_structured_content() {
+    let tools = json!({"tools":[{"name":"a","outputSchema":{"type":"object","required":["ok"]}},{"name":"b"}]});
+    assert!(validate_output(&tools, "a", &json!({})).is_err());
+    assert!(validate_output(&tools, "a", &json!({"structuredContent":{}})).is_err());
+    assert!(validate_output(&tools, "a", &json!({"structuredContent":{"ok":true}})).is_ok());
+    assert!(validate_output(&tools, "b", &json!({})).is_ok());
+}
+
 async fn mcp_failure<M>(
     mysql: &M,
     app: &ConnectorApp,

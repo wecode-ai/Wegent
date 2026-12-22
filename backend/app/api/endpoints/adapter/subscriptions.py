@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.subscription import (
@@ -42,7 +43,11 @@ router = APIRouter()
 # ========== Subscription Configuration Endpoints ==========
 
 
-@router.post("", response_model=SubscriptionInDB, status_code=status.HTTP_201_CREATED)
+@standalone_route(
+    router.post(
+        "", response_model=SubscriptionInDB, status_code=status.HTTP_201_CREATED
+    )
+)
 def create_subscription(
     subscription_in: SubscriptionCreate,
     db: Session = Depends(get_db),
@@ -65,7 +70,9 @@ def create_subscription(
 # NOTE: This static route MUST be defined before /{subscription_id} dynamic routes
 
 
-@router.get("/discover", response_model=DiscoverSubscriptionsListResponse)
+@standalone_route(
+    router.get("/discover", response_model=DiscoverSubscriptionsListResponse)
+)
 def discover_subscriptions(
     sort_by: str = Query("popularity", description="Sort by: 'popularity' or 'recent'"),
     search: Optional[str] = Query(None, description="Search query"),
@@ -95,7 +102,9 @@ def discover_subscriptions(
 # NOTE: These static routes MUST be defined before /{subscription_id} dynamic routes
 
 
-@router.get("/executions", response_model=BackgroundExecutionListResponse)
+@standalone_route(
+    router.get("/executions", response_model=BackgroundExecutionListResponse)
+)
 def list_executions(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(50, ge=1, le=100, description="Items per page"),
@@ -242,7 +251,9 @@ def get_stale_executions(
     return result
 
 
-@router.get("/executions/{execution_id}", response_model=BackgroundExecutionInDB)
+@standalone_route(
+    router.get("/executions/{execution_id}", response_model=BackgroundExecutionInDB)
+)
 def get_execution(
     execution_id: int,
     db: Session = Depends(get_db),
@@ -261,8 +272,10 @@ def get_execution(
     )
 
 
-@router.post(
-    "/executions/{execution_id}/cancel", response_model=BackgroundExecutionInDB
+@standalone_route(
+    router.post(
+        "/executions/{execution_id}/cancel", response_model=BackgroundExecutionInDB
+    )
 )
 def cancel_execution(
     execution_id: int,
@@ -285,7 +298,9 @@ def cancel_execution(
     )
 
 
-@router.delete("/executions/{execution_id}", status_code=status.HTTP_204_NO_CONTENT)
+@standalone_route(
+    router.delete("/executions/{execution_id}", status_code=status.HTTP_204_NO_CONTENT)
+)
 def delete_execution(
     execution_id: int,
     db: Session = Depends(get_db),
@@ -405,7 +420,7 @@ async def trigger_subscription_webhook(
 # NOTE: Dynamic routes MUST come after static routes like /executions
 
 
-@router.get("/{subscription_id}", response_model=SubscriptionInDB)
+@standalone_route(router.get("/{subscription_id}", response_model=SubscriptionInDB))
 def get_subscription(
     subscription_id: int,
     db: Session = Depends(get_db),
@@ -421,7 +436,7 @@ def get_subscription(
     )
 
 
-@router.put("/{subscription_id}", response_model=SubscriptionInDB)
+@standalone_route(router.put("/{subscription_id}", response_model=SubscriptionInDB))
 def update_subscription(
     subscription_id: int,
     subscription_in: SubscriptionUpdate,
@@ -441,7 +456,9 @@ def update_subscription(
     )
 
 
-@router.delete("/{subscription_id}", status_code=status.HTTP_204_NO_CONTENT)
+@standalone_route(
+    router.delete("/{subscription_id}", status_code=status.HTTP_204_NO_CONTENT)
+)
 def delete_subscription(
     subscription_id: int,
     db: Session = Depends(get_db),
@@ -459,7 +476,9 @@ def delete_subscription(
     )
 
 
-@router.post("/{subscription_id}/toggle", response_model=SubscriptionInDB)
+@standalone_route(
+    router.post("/{subscription_id}/toggle", response_model=SubscriptionInDB)
+)
 def toggle_subscription(
     subscription_id: int,
     enabled: bool = Query(..., description="Enable or disable the subscription"),
@@ -480,7 +499,9 @@ def toggle_subscription(
     )
 
 
-@router.post("/{subscription_id}/trigger", response_model=BackgroundExecutionInDB)
+@standalone_route(
+    router.post("/{subscription_id}/trigger", response_model=BackgroundExecutionInDB)
+)
 def trigger_subscription(
     subscription_id: int,
     db: Session = Depends(get_db),
@@ -502,7 +523,9 @@ def trigger_subscription(
 # ========== Preview Confirmation Endpoint ==========
 
 
-@router.post("/preview/{preview_id}/confirm", response_model=SubscriptionInDB)
+@standalone_route(
+    router.post("/preview/{preview_id}/confirm", response_model=SubscriptionInDB)
+)
 def confirm_subscription_preview(
     preview_id: str,
     db: Session = Depends(get_db),

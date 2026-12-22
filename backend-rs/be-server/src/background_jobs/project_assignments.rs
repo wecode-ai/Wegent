@@ -6,7 +6,7 @@
 
 use super::issues::{assignment_status_history, attribute_history, automation_actor};
 use super::{
-    agents, authority, issues, notifications, profile,
+    agents, authority, groups, issues, notifications, profile,
     queue::{self, Admission},
     routing,
     store::{self, Node, iso},
@@ -15,7 +15,7 @@ use super::{
 use crate::loop_tasks::{
     assignment_index::refresh_active_index,
     assignments::uncancelled_events,
-    loop_repository::{CommentRow, item_comments_query},
+    loop_repository::{CommentRow, locked_assignment_comments_query},
 };
 use crate::state::AppState;
 use anyhow::{Context, Result};
@@ -189,6 +189,74 @@ pub(crate) async fn agent_admission(
     Ok(admission)
 }
 
+fn creation_snapshot(run: &Node) -> Option<&Value> {
+    let event = &run.metadata.0["event"];
+    (event["type"] == "task.created"
+        && event["subject_id"] == run.task_id
+        && !run.metadata.0["retry_execution_floor_id"].is_i64()
+        && event["payload"].get("assignee_user_id").is_some())
+    .then_some(&event["payload"])
+}
+
+fn assignment_changed(snapshot: &Value, issue: &Node) -> bool {
+    let current = &issue.metadata.0;
+    issue.assignee_user_id != snapshot["assignee_user_id"].as_i64().unwrap_or_default()
+        || issue.assignee_team_id != snapshot["assignee_team_id"].as_i64().unwrap_or_default()
+        || issue.assignee_agent_id != snapshot["assignee_agent_id"].as_str().unwrap_or_default()
+        || current["collaboration_group"]["id"].as_str()
+            != snapshot["assignee_group_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+        || snapshot["assignment_history"]
+            .as_array()
+            .is_some_and(|initial| {
+                current["assignment_history"].as_array().map_or(0, Vec::len) != initial.len()
+            })
+}
+
+async fn skip_changed_assignment_on(
+    tx: &mut impl MysqlTransaction,
+    run: &Node,
+) -> brz_mysql::MysqlResult<()> {
+    // A duplicate delivery may observe the assignment of an execution that
+    // already awaits approval. Leave that run and its execution untouched.
+    tx.execute(
+        "UPDATE loop_items SET status='skipped',description='Issue assignment changed after creation', \
+         completed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=UTC_TIMESTAMP(6) \
+         WHERE id=? AND resource_type='automation_run' AND status='pending' AND version=? \
+         AND NOT EXISTS (SELECT 1 FROM loop_item_executions WHERE automation_run_id=?)",
+        (run.id.as_str(), run.version, run.id.as_str()),
+    )
+    .await?;
+    Ok(())
+}
+
+/// All automation targets recheck the journal under the same lock as their
+/// assignment writes. Other edits to the Issue do not invalidate a creation.
+pub(super) async fn lock_for_dispatch_on(
+    tx: &mut impl MysqlTransaction,
+    run: &Node,
+    rule: &Node,
+) -> brz_mysql::MysqlResult<Option<(Node, queue::Attempt)>> {
+    let issue = store::locked(tx, "task", &run.task_id)
+        .await?
+        .ok_or(brz_mysql::MysqlError::RowNotFound)?;
+    let attempt = queue::attempt_on(tx, run, rule).await?;
+    if attempt == queue::Attempt::Superseded {
+        return Ok(None);
+    }
+    if attempt == queue::Attempt::Retry && issue.status == "completed" {
+        return Err(brz_mysql::MysqlError::InvalidQuery {
+            reason: "Cannot retry a completed Issue".into(),
+        });
+    }
+    if creation_snapshot(run).is_some_and(|snapshot| assignment_changed(snapshot, &issue)) {
+        skip_changed_assignment_on(tx, run).await?;
+        return Ok(None);
+    }
+    Ok(Some((issue, attempt)))
+}
+
 pub(super) async fn assign(
     state: &AppState,
     project: &Node,
@@ -267,22 +335,30 @@ pub(super) async fn assign(
             )
         }
     };
-    // External labels are the provider's assignment truth. The index row and
-    // activity retain the same task identity for queue/authorization queries.
+    // Provider labels are authoritative. Check them before replacing labels,
+    // then recheck the local journal under lock before admitting execution.
     if matches!(
         project.metadata.0["task_provider"].as_str(),
         Some("github" | "gitlab")
     ) {
-        issues::assign_external(
-            &state.project_issues(),
-            project,
-            &issue,
-            kind,
-            &id,
-            &name,
-            owner,
-        )
-        .await?;
+        let creation = creation_snapshot(run);
+        if creation.is_some_and(|snapshot| assignment_changed(snapshot, &issue))
+            || !issues::assign_external(
+                &state.project_issues(),
+                project,
+                &issue,
+                kind,
+                &id,
+                creation.is_some(),
+            )
+            .await?
+        {
+            state
+                .mysql
+                .with_transaction(async |tx| skip_changed_assignment_on(tx, run).await)
+                .await?;
+            return Ok(());
+        }
     }
     let notify = true;
     let trigger = if kind == "agent" {
@@ -290,12 +366,15 @@ pub(super) async fn assign(
     } else {
         "automation"
     };
-    let result=state.mysql.with_transaction(async |tx| {
-        let Some(mut issue)=store::locked(tx,"task",&issue.id).await? else{return Err(brz_mysql::MysqlError::RowNotFound)};
+    let result=state.mysql.with_transaction_options(store::automation_write_options(), async |tx| {
+        let Some((mut issue, attempt)) = lock_for_dispatch_on(tx,run,rule).await? else {
+            return Ok(None);
+        };
         let mut notifications=Vec::new();
         let (assignment_id,created)=record(tx,&issue,kind,&id,&name,owner,notify,trigger,&automation).await?;
         let previous_user=issue.assignee_user_id;
         let mut metadata=issue.meta();
+        groups::replace_dispatch_on(tx, &project.id, &issue.id, &metadata, None).await?;
         history(&mut metadata,owner,if kind=="human"{"user"}else{kind},&id,&name);
         attribute_history(&mut metadata, "assignment_history", &automation);
         let revision=metadata["content_revision"].as_i64().filter(|value|*value>0).unwrap_or(1)+1;metadata["content_revision"]=json!(revision);
@@ -304,9 +383,11 @@ pub(super) async fn assign(
         let status=if kind!="human"&&issue.status!="completed"&&issue.status!="in_progress"&&has_status(project,"in_progress"){
             assignment_status_history(&mut metadata,project,&issue.status,"in_progress",owner);attribute_history(&mut metadata, "status_history", &automation);"in_progress".to_owned()
         }else{issue.status.clone()};
-        tx.execute("UPDATE loop_items SET assignee_user_id=?,assignee_team_id=?,assignee_agent_id=?,status=?,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(user,team,agent,status.as_str(),Json(metadata.clone()),owner,issue.id.as_str())).await?;
+        // The optional Team foreign key defaults to NULL on native boards and
+        // to zero on sentinel schemas. Resolve that default in the same write.
+        tx.execute("UPDATE loop_items SET assignee_user_id=?,assignee_team_id=COALESCE(NULLIF(?,0),DEFAULT(assignee_team_id)),assignee_agent_id=?,status=?,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(user,team,agent,status.as_str(),Json(metadata.clone()),owner,issue.id.as_str())).await?;
         issue.status=status;issue.metadata=Json(metadata);issue.assignee_user_id=user;issue.assignee_team_id=team;issue.assignee_agent_id=agent.to_owned();
-        let execution=if created&&issue.status!="completed" {if let Some(admission)=admission.as_ref(){
+        let execution=if (created || attempt == queue::Attempt::Retry)&&issue.status!="completed" {if let Some(admission)=admission.as_ref(){
             let execution=queue::enqueue_on(tx,state,&issue,run,admission).await?;
             match notifications::execution_on(tx,&state.mysql,project,&issue,execution.id,admission.owner,&execution.status,"").await{Ok(Some(pending))=>notifications.push(pending),Ok(None)=>{},Err(error)=>tracing::error!(%error,"supplementary execution notification failed")}
             Some(execution)
@@ -323,11 +404,14 @@ pub(super) async fn assign(
                 ).await?;
                 device_id
             };
-            tx.execute("UPDATE loop_items SET status='queued',assignee_agent_id=?,device_id=?,version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(agent,device_id.as_str(),run.id.as_str())).await?;
+            // enqueue_on also owns the waiting-device and approval states.
+            tx.execute("UPDATE loop_items SET assignee_agent_id=?,device_id=?,version=version+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(agent,device_id.as_str(),run.id.as_str())).await?;
         }
-        Ok((notifications, queued))
+        Ok(Some((notifications, queued)))
     }).await?;
-    let (notifications, queued) = result;
+    let Some((notifications, queued)) = result else {
+        return Ok(());
+    };
     if let Some(execution_id) = queued {
         super::super::robot::wake_after_enqueue(state, execution_id).await;
     }
@@ -446,11 +530,8 @@ async fn assignment_events_on(
     tx: &mut impl MysqlTransaction,
     issue: &Node,
 ) -> brz_mysql::MysqlResult<Vec<CommentRow>> {
-    tx.fetch_all(
-        format!("{} FOR UPDATE", item_comments_query()),
-        (issue.id.as_str(),),
-    )
-    .await
+    tx.fetch_all(locked_assignment_comments_query(), (issue.id.as_str(),))
+        .await
 }
 
 async fn cancel_assignment(
@@ -550,11 +631,28 @@ pub(crate) async fn record_manual_human(
 }
 
 pub(crate) fn history(metadata: &mut Value, user: i64, kind: &str, id: &str, name: &str) {
+    history_at(metadata, user, kind, id, name, Utc::now().naive_utc());
+}
+
+pub(crate) fn history_at(
+    metadata: &mut Value,
+    user: i64,
+    kind: &str,
+    id: &str,
+    name: &str,
+    at: chrono::NaiveDateTime,
+) {
+    if kind != "group"
+        && let Some(fields) = metadata.as_object_mut()
+    {
+        fields.remove("collaboration_group");
+        fields.remove("collaboration_group_assignment_key");
+    }
     let mut history = metadata["assignment_history"]
         .as_array()
         .cloned()
         .unwrap_or_default();
-    history.push(json!({"by_user_id":user,"to_type":kind,"to_id":id,"to_name":name,"action":if history.is_empty(){"assign"}else{"reassign"},"at":iso(Utc::now().naive_utc())}));
+    history.push(json!({"by_user_id":user,"to_type":kind,"to_id":id,"to_name":name,"action":if history.is_empty(){"assign"}else{"reassign"},"at":iso(at)}));
     metadata["assignment_history"] = json!(history);
 }
 pub(crate) fn has_status(project: &Node, status: &str) -> bool {
@@ -598,8 +696,14 @@ mod tests {
     #[test]
     fn snapshots_rule_without_changing_authorizing_user_or_older_history() {
         let context = json!({"rule_id":"rule-1","rule_name":"Review new Issues","run_id":"run-1"});
-        let mut metadata = json!({"assignment_history":[{"by_user_id":7}]});
+        let mut metadata = json!({
+            "collaboration_group": {"id":"101"},
+            "collaboration_group_assignment_key": "previous",
+            "assignment_history":[{"by_user_id":7}]
+        });
         history(&mut metadata, 52, "agent", "agent-1", "Leader");
+        assert!(metadata.get("collaboration_group").is_none());
+        assert!(metadata.get("collaboration_group_assignment_key").is_none());
         attribute_history(
             &mut metadata,
             "assignment_history",

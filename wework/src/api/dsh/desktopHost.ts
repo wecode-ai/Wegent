@@ -71,6 +71,8 @@ const SHORT_BACKGROUND_HOST_CAPABILITIES = new Set([
 const BACKGROUND_HOST_CAPABILITIES = new Set([
   ...SHORT_BACKGROUND_HOST_CAPABILITIES,
   'maintenance.getSystemPressure',
+  'browser.readProjectTable',
+  'browser.projectPage',
   'workspace.listOpeners',
 ])
 
@@ -83,13 +85,20 @@ export function invokeDesktopHost<Result>(
   const priority =
     capability === 'modelConfiguration.requestRuntime'
       ? executorRequestPriority(String(params.method), {})
-      : BACKGROUND_HOST_CAPABILITIES.has(capability)
+      : BACKGROUND_HOST_CAPABILITIES.has(capability) &&
+          !(capability === 'browser.projectPage' && params.close === true)
         ? 'background'
         : 'foreground'
   return scheduleDshRequest(
     priority,
     () =>
-      performDesktopHostRequest<Result>(capability, params, requestId, priority === 'background'),
+      performDesktopHostRequest<Result>(
+        capability,
+        params,
+        requestId,
+        priority === 'background',
+        signal
+      ),
     signal,
     undefined,
     { requestId, method: capability }
@@ -100,7 +109,8 @@ async function performDesktopHostRequest<Result>(
   capability: string,
   params: Record<string, unknown>,
   requestId: string,
-  background: boolean
+  background: boolean,
+  cancel?: AbortSignal
 ): Promise<Result> {
   const startedAt = performance.now()
   const e2e = import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true'
@@ -127,7 +137,7 @@ async function performDesktopHostRequest<Result>(
           : 125_000
   const deadline = new AbortController()
   const requestTimeout = setTimeout(() => deadline.abort(), timeoutMs)
-  const signal = deadline.signal
+  const signal = cancel ? AbortSignal.any([deadline.signal, cancel]) : deadline.signal
   try {
     let response: Response
     try {
@@ -188,7 +198,7 @@ async function performDesktopHostRequest<Result>(
         )
       : result
   } catch (error) {
-    if (signal.aborted) {
+    if (deadline.signal.aborted) {
       console.warn(
         '[Wework] Executor transport diagnostic ' +
           JSON.stringify({ requestId, method: capability, stage: 'deadline_exceeded', timeoutMs })

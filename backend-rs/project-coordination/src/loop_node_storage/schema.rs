@@ -50,32 +50,49 @@ impl LoopNodeSchema {
     pub async fn insert(
         &self,
         tx: &mut impl MysqlTransaction,
-        mut fields: BTreeMap<&str, String>,
+        fields: BTreeMap<&str, String>,
     ) -> MysqlResult<()> {
-        let mut columns = Vec::new();
-        let mut values = Vec::new();
-        for name in LOOP_ITEMS_UNLABELED.split(", ") {
-            let name = name
-                .trim()
-                .strip_prefix("loop_items.")
-                .expect("model column");
-            let value = match fields.remove(name) {
-                Some(value) => value,
-                None => self.default(name).into(),
-            };
-            columns.push(name);
-            values.push(value);
+        self.insert_many(tx, vec![fields]).await
+    }
+
+    pub async fn insert_many(
+        &self,
+        tx: &mut impl MysqlTransaction,
+        rows: Vec<BTreeMap<&str, String>>,
+    ) -> MysqlResult<()> {
+        if !rows.is_empty() {
+            tx.execute(self.insert_sql(rows), ()).await?;
         }
-        tx.execute(
-            format!(
-                "INSERT INTO loop_items ({}) VALUES ({})",
-                columns.join(", "),
-                values.join(", "),
-            ),
-            (),
-        )
-        .await?;
         Ok(())
+    }
+
+    fn insert_sql(&self, rows: Vec<BTreeMap<&str, String>>) -> String {
+        let columns: Vec<_> = LOOP_ITEMS_UNLABELED
+            .split(", ")
+            .map(|name| {
+                name.trim()
+                    .strip_prefix("loop_items.")
+                    .expect("model column")
+            })
+            .collect();
+        let values = rows
+            .into_iter()
+            .map(|mut row| {
+                let fields = columns
+                    .iter()
+                    .map(|&name| {
+                        row.remove(name)
+                            .unwrap_or_else(|| self.default(name).into())
+                    })
+                    .collect::<Vec<_>>();
+                format!("({})", fields.join(", "))
+            })
+            .collect::<Vec<_>>();
+        format!(
+            "INSERT INTO loop_items ({}) VALUES {}",
+            columns.join(", "),
+            values.join(",")
+        )
     }
 
     fn default(&self, column: &str) -> &'static str {
@@ -100,6 +117,24 @@ impl LoopNodeSchema {
 #[cfg(test)]
 mod tests {
     use super::LoopNodeSchema;
+
+    #[test]
+    fn multiple_comments_keep_insertion_order_and_schema_defaults() {
+        let schema = LoopNodeSchema::from_ddl("");
+        let sql = schema.insert_sql(
+            ["cancel", "assign"]
+                .map(|id| {
+                    std::collections::BTreeMap::from([
+                        ("id", format!("'{id}'")),
+                        ("resource_type", "'comment'".into()),
+                    ])
+                })
+                .into(),
+        );
+        assert!(sql.contains("VALUES ('cancel', 'comment', 'default'"));
+        assert!(sql.contains("),('assign', 'comment', 'default'"));
+        assert_eq!(sql.matches("now()").count(), 4);
+    }
 
     #[test]
     fn respects_nullable_foreign_keys_and_legacy_timestamps() {

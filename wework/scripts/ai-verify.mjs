@@ -102,6 +102,7 @@ export const AI_VERIFY_ACTIONS = Object.freeze({
   'pointer-move': 'pointerMove',
   press: 'press',
   'native-press': 'nativePress',
+  'workbench-control': 'projectWorkbenchControl',
   submit: 'submit',
   'scroll-into-view': 'scrollIntoView',
   'select-text': 'selectText',
@@ -184,10 +185,15 @@ Options:
   --value TEXT_OR_JSON      Replacement value for fill or paste-text; JSON for
                             click-at, seed-local-project, archive-local-project,
                             paste-paths, or drop-paths
+                            seed-local-project accepts collaboration: true to also
+                            import the offline project in the isolated test home
   --target SELECTOR         Event target selector for pointer-move (default: body)
                             Required destination for drag and click-then-macrotask
   --file PATH               File to dispatch for drop-file
   --key KEY                 Keyboard key for press
+  workbench-control         For a visible project workbench, provide a data-testid
+                            in --selector and --target inspect, click or fill.
+                            Use --value for an input, textarea or select.
   --output PATH             PNG output path for capture
   --text TEXT               Expected text for wait-for
   --visible true            Require a visible element for wait-for

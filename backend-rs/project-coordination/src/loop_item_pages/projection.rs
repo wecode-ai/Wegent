@@ -19,8 +19,8 @@
 //! to the previous `serde_json::Value` path, where `order_item_fields`
 //! re-emitted all 47 fields and the defaults table filled every unset
 //! field with its schema default.
+use brz_mysql::MysqlExecutor;
 use serde::Serialize;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use crate::board_snapshot::repository::ProjectRow;
 use crate::loop_tasks::loop_repository::is_related_item_on;
@@ -33,14 +33,25 @@ use super::{
 };
 
 /// `LoopItemPermissions` (`app.schemas.delivery`): the per-item capability
-/// flags emitted on every item. The external-provider path never narrows
-/// them, so all four serialize `false`.
+/// flags emitted on every item. External-provider Issue actions follow
+/// `can_edit`, which already includes visibility and the Developer role.
 #[derive(Debug, Default, Serialize)]
 struct Permissions {
     edit_content: bool,
     comment: bool,
     assign: bool,
     execute: bool,
+}
+
+impl Permissions {
+    fn from_edit(can_edit: bool) -> Self {
+        Self {
+            edit_content: can_edit,
+            comment: can_edit,
+            assign: can_edit,
+            execute: can_edit,
+        }
+    }
 }
 
 /// `LoopItemResponse` (`app.schemas.delivery`): the 52-field board-task
@@ -139,7 +150,7 @@ impl LoopItemResponse {
     }
 
     async fn attach_badges_on(
-        mysql: &mut impl MysqlQuery,
+        mysql: &mut impl MysqlExecutor,
         responses: Vec<Self>,
     ) -> Result<Vec<Self>, brz_mysql::MysqlError> {
         let ids: Vec<String> = responses
@@ -179,7 +190,7 @@ impl LoopItemResponse {
     /// unchanged (every overlaid field keeps its `None` schema default).
     async fn with_execution_state(
         self,
-        mysql: &mut impl MysqlQuery,
+        mysql: &mut impl MysqlExecutor,
         item_id: &str,
         user_id: i32,
     ) -> Result<Self, brz_mysql::MysqlError> {
@@ -271,7 +282,45 @@ pub async fn issue_response_for_caller(
             include_description: false,
             include_badges: false,
             assignee_caller: Some((caller_id, caller_name)),
-            check_related_access: true,
+            read_scope: ReadScope::Related,
+        },
+    )
+    .await
+}
+
+/// `get_many` uses the full provider response and checks related access.
+/// The caller's user is already loaded by the request session.
+pub async fn selected_issue_response(
+    mysql: &impl brz_mysql::Mysql,
+    project: &ProjectRow,
+    role: &str,
+    caller_id: i32,
+    caller_name: &str,
+    issue: &PageIssue,
+) -> Result<LoopItemResponse, brz_mysql::MysqlError> {
+    selected_issue_response_on(&mut &*mysql, project, role, caller_id, caller_name, issue).await
+}
+
+/// Evaluate related-item visibility and resolve badges inside a caller's transaction.
+pub async fn selected_issue_response_on(
+    mysql: &mut impl MysqlExecutor,
+    project: &ProjectRow,
+    role: &str,
+    caller_id: i32,
+    caller_name: &str,
+    issue: &PageIssue,
+) -> Result<LoopItemResponse, brz_mysql::MysqlError> {
+    project_issue(
+        mysql,
+        project,
+        role,
+        caller_id,
+        issue,
+        IssueProjection {
+            include_description: true,
+            include_badges: true,
+            assignee_caller: Some((caller_id, caller_name)),
+            read_scope: ReadScope::Related,
         },
     )
     .await
@@ -311,7 +360,7 @@ pub async fn issue_response_with(
     reason = "mirrors the source projection parameters"
 )]
 pub async fn issue_response_with_on(
-    mysql: &mut impl MysqlQuery,
+    mysql: &mut impl MysqlExecutor,
     project: &ProjectRow,
     role: &str,
     user_id: i32,
@@ -330,7 +379,46 @@ pub async fn issue_response_with_on(
             include_description,
             include_badges,
             assignee_caller,
-            check_related_access: false,
+            read_scope: ReadScope::Project,
+        },
+    )
+    .await
+}
+
+#[derive(PartialEq)]
+enum ReadScope {
+    Project,
+    Related,
+    Invited,
+    Participant,
+}
+
+pub(crate) async fn visible_issue_response(
+    mysql: &impl brz_mysql::Mysql,
+    project: &ProjectRow,
+    role: &str,
+    caller: (i32, &str),
+    issue: &PageIssue,
+    invited: bool,
+    detail: bool,
+) -> Result<LoopItemResponse, brz_mysql::MysqlError> {
+    project_issue(
+        &mut &*mysql,
+        project,
+        role,
+        caller.0,
+        issue,
+        IssueProjection {
+            include_description: detail,
+            include_badges: detail,
+            assignee_caller: Some(caller),
+            read_scope: if invited {
+                ReadScope::Invited
+            } else if detail {
+                ReadScope::Related
+            } else {
+                ReadScope::Participant
+            },
         },
     )
     .await
@@ -340,11 +428,11 @@ struct IssueProjection<'a> {
     include_description: bool,
     include_badges: bool,
     assignee_caller: Option<(i32, &'a str)>,
-    check_related_access: bool,
+    read_scope: ReadScope,
 }
 
 async fn project_issue(
-    mysql: &mut impl MysqlQuery,
+    mysql: &mut impl MysqlExecutor,
     project: &ProjectRow,
     role: &str,
     user_id: i32,
@@ -385,16 +473,26 @@ async fn project_issue(
     let assignee = assignee_label(&labels);
     let security_level = security_level_from_labels(&labels, project);
     // Related visibility is evaluated before resolving the assignee's name.
-    let related = security_level == "related"
+    let invited = options.read_scope == ReadScope::Invited;
+    let participant =
+        options.read_scope == ReadScope::Participant || (invited && !options.include_description);
+    let related = !invited
+        && security_level == "related"
         && (creator_id == i64::from(user_id)
             || assignee
                 .is_some_and(|label| label.kind == "user" && label.id == user_id.to_string())
-            || (options.check_related_access
-                && is_related_item_on(mysql, &item_id, user_id).await?));
-    let can_view = has_permission(role, "Maintainer") || security_level == "open" || related;
+            || (matches!(
+                options.read_scope,
+                ReadScope::Related | ReadScope::Participant
+            ) && is_related_item_on(mysql, &item_id, user_id).await?));
+    let can_view =
+        invited || has_permission(role, "Maintainer") || security_level == "open" || related;
     let can_edit = can_view && has_permission(role, "Developer");
-    let (assignee_user_id, assignee_name, assignee_agent_id, assignee_agent_name) =
-        resolve_assignee(mysql, assignee, options.assignee_caller).await?;
+    let (assignee_user_id, assignee_name, assignee_agent_id, assignee_agent_name) = if participant {
+        (None, None, None, None)
+    } else {
+        resolve_assignee(mysql, assignee, options.assignee_caller).await?
+    };
     let version = derived_version(updated_at_raw);
 
     // `completed_at`: the source emits `str(issue.get("closed_at") or
@@ -461,7 +559,7 @@ async fn project_issue(
         can_view_detail: can_view,
         security_level,
         can_edit,
-        permissions: Permissions::default(),
+        permissions: Permissions::from_edit(can_edit),
         detail_loaded: options.include_description,
         badges: Vec::new(),
         content_revision: 1,
@@ -474,6 +572,9 @@ async fn project_issue(
         completed_at,
     };
 
+    if participant {
+        return Ok(response);
+    }
     let item_id = response.id();
     let response = response
         .with_execution_state(mysql, &item_id, user_id)
@@ -492,9 +593,10 @@ async fn project_issue(
 impl LoopItemResponse {
     /// Convert the issue projection into the shared loop-item response body.
     ///
-    /// `_base_response` never sets `permissions` or `activity_read_sequence`, so
-    /// those stay at their pydantic defaults; the human-intervention fields are
-    /// startup defaults because `_with_execution_state` does not project them.
+    /// `_base_response` maps all four permission actions from `can_edit`.
+    /// `activity_read_sequence` keeps its pydantic default, and the
+    /// human-intervention fields are startup defaults because
+    /// `_with_execution_state` does not project them.
     pub fn into_loop_items(self) -> crate::loop_items::response::LoopItemResponse {
         fn raw_value(raw: &brz_json::RawJson) -> serde_json::Value {
             serde_json::from_str(raw.get()).unwrap_or(serde_json::Value::Null)
@@ -560,10 +662,10 @@ impl LoopItemResponse {
             },
             can_edit: self.can_edit,
             permissions: crate::loop_items::response::LoopItemPermissions {
-                edit_content: false,
-                comment: false,
-                assign: false,
-                execute: false,
+                edit_content: self.can_edit,
+                comment: self.can_edit,
+                assign: self.can_edit,
+                execute: self.can_edit,
             },
             detail_loaded: self.detail_loaded,
             badges: self.badges,
@@ -674,7 +776,7 @@ fn assignee_label(labels: &[String]) -> Option<AssigneeLabel<'_>> {
 /// label only).
 #[allow(clippy::type_complexity)]
 async fn resolve_assignee(
-    mysql: &mut impl MysqlQuery,
+    mysql: &mut impl MysqlExecutor,
     assignee: Option<AssigneeLabel<'_>>,
     assignee_caller: Option<(i32, &str)>,
 ) -> Result<(Option<i64>, Option<String>, Option<String>, Option<String>), brz_mysql::MysqlError> {
@@ -716,7 +818,7 @@ async fn resolve_assignee(
 /// the id inlined as an integer literal and no `LIMIT`, matching the recorded
 /// exchange.
 async fn user_name_by_id(
-    mysql: &mut impl MysqlQuery,
+    mysql: &mut impl MysqlExecutor,
     user_id: i64,
 ) -> Result<Option<String>, brz_mysql::MysqlError> {
     #[derive(Debug, brz_mysql::FromMysqlRow)]
@@ -724,10 +826,11 @@ async fn user_name_by_id(
         #[mysql(rename = "users_user_name")]
         user_name: String,
     }
+    let columns = { "users.user_name AS users_user_name" };
     let row: Option<NameRow> = mysql
         .fetch_optional(
             &format!(
-                "SELECT users.user_name AS users_user_name \nFROM users \n\
+                "SELECT {columns} \nFROM users \n\
                  WHERE users.id = {user_id}"
             ),
             (),

@@ -190,7 +190,7 @@ fn string_field(object: &serde_json::Map<String, Value>, name: &str) -> Option<S
 
 /// `urllib.parse.quote(value, safe="")`: keep only unreserved characters and
 /// percent-encode the UTF-8 bytes of everything else with uppercase hex.
-fn quote(value: &str) -> String {
+pub(super) fn quote(value: &str) -> String {
     let mut quoted = String::with_capacity(value.len());
     for byte in value.bytes() {
         match byte {
@@ -312,4 +312,158 @@ mod tests {
         assert_eq!(quote("a/b c&d"), "a%2Fb%20c%26d");
         assert_eq!(quote(".-_~"), ".-_~");
     }
+}
+
+#[derive(Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Patch {
+    expected_revision_id: Option<String>,
+    operations: Vec<Operation>,
+}
+
+#[derive(Serialize, serde::Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
+enum Operation {
+    Upsert {
+        key: String,
+        #[serde(rename = "type")]
+        kind: VariableType,
+        value: String,
+    },
+    Remove {
+        key: String,
+    },
+}
+#[derive(Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum VariableType {
+    Plain,
+    Secret,
+}
+
+impl Patch {
+    // Preserve absent vs explicit null revision IDs in the forwarded document.
+    fn validate(body: &Value) -> bool {
+        let Ok(Self {
+            expected_revision_id: _,
+            operations,
+        }) = <Self as serde::Deserialize>::deserialize(body)
+        else {
+            return false;
+        };
+        (1..=128).contains(&operations.len())
+    }
+}
+
+#[derive(Serialize)]
+struct Revision {
+    id: String,
+    project_id: String,
+    revision_number: i64,
+    variables: Vec<EnvironmentVariable>,
+    created_by: String,
+    created_at: String,
+}
+impl Revision {
+    fn parse(body: &Value) -> Option<Self> {
+        let fields = body.as_object()?;
+        require_keys(
+            fields,
+            &[
+                "id",
+                "project_id",
+                "revision_number",
+                "variables",
+                "created_by",
+                "created_at",
+            ],
+        )?;
+        Some(Self {
+            id: string_field(fields, "id")?,
+            project_id: string_field(fields, "project_id")?,
+            revision_number: fields.get("revision_number")?.as_i64()?,
+            variables: fields
+                .get("variables")?
+                .as_array()?
+                .iter()
+                .map(EnvironmentVariable::parse)
+                .collect::<Option<_>>()?,
+            created_by: string_field(fields, "created_by")?,
+            created_at: render_datetime(fields.get("created_at")?)?,
+        })
+    }
+}
+
+#[brz_http_server::patch("/api/sites/:siteid/environment-variables")]
+async fn patch_environment_variables(
+    #[inject(sites)] client: &SitesClient,
+    #[auth] current_user: SessionUser,
+    siteid: &str,
+    #[header("idempotency-key")] key: Option<&str>,
+    #[header("x-request-id")] request_id: Option<&str>,
+    body: Value,
+) -> Result<HttpResponse<Revision>, FastApiError> {
+    use brz_http_server::StatusCode;
+    let key = environment_patch_key(key, &body)?;
+    let path = format!("/api/v1/projects/{}/environment-variables", quote(siteid));
+    let revision = client
+        .write_json(
+            brz_http::Method::PATCH,
+            ENVIRONMENT_PROFILE,
+            &path,
+            super::upstream::WriteHeaders {
+                username: &current_user.user_name,
+                key,
+                request_id,
+            },
+            &body,
+        )
+        .await
+        .map_err(SitesError::into_fastapi_error)?
+        .as_ref()
+        .and_then(Revision::parse)
+        .ok_or_else(|| SitesError::UpstreamUnavailable.into_fastapi_error())?;
+    HttpResponse::new(revision)
+        .status(StatusCode::CREATED)
+        .header("cache-control", "no-store")
+        .map_err(|_| FastApiError::unhandled())
+}
+
+/// `Idempotency-Key: str = Header(..., min_length=8, max_length=128)` and the
+/// `EnvironmentVariablesPatchRequest` body contract, rendered through the
+/// application's `RequestValidationError` handler.
+fn environment_patch_key<'a>(key: Option<&'a str>, body: &Value) -> Result<&'a str, FastApiError> {
+    let mut errors = Vec::new();
+    let Some(key) = key else {
+        return Err(FastApiError::request_validation([serde_json::json!({
+            "type":"missing","loc":["header","Idempotency-Key"],
+            "msg":"Field required","input":null
+        })]));
+    };
+    super::metadata::validate_length(key, ["header", "Idempotency-Key"], 8, 128, &mut errors);
+    if !Patch::validate(body) {
+        errors.push(serde_json::json!({
+            "type":"value_error","loc":["body"],
+            "msg":"Value error, Invalid environment patch",
+            "input":body
+        }));
+    }
+    if errors.is_empty() {
+        Ok(key)
+    } else {
+        Err(FastApiError::request_validation(errors))
+    }
+}
+
+#[test]
+fn validates_atomic_patch_and_rejects_secret_leaks() {
+    use serde_json::json;
+    assert!(Patch::validate(
+        &json!({"operations":[{"op":"upsert","key":"x","type":"secret","value":"example"},{"op":"remove","key":"y"}]})
+    ));
+    assert!(!Patch::validate(&json!({"operations":[]})));
+    assert!(!Patch::validate(
+        &json!({"operations":[{"op":"remove","key":"y","value":"unexpected"}]})
+    ));
+    assert!(Revision::parse(&json!({"id":"r","project_id":"p","revision_number":1,"created_by":"u","created_at":"2026-01-01T00:00:00Z","variables":[{"key":"x","type":"secret","configured":true,"value":"unexpected","updated_by":"u","updated_at":"2026-01-01T00:00:00Z"}]})).is_none());
 }

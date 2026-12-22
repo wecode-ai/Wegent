@@ -26,7 +26,7 @@ const SEARCH_CONTENT_SELECTOR =
   '[data-testid="user-message-content"], [data-testid="assistant-message-content"], [data-testid="process-text-block"]'
 
 /** Read exactly the prose nodes used to build highlight offsets. */
-export function readConversationSearchContent(content: HTMLElement) {
+export function readConversationSearchContent(content: HTMLElement | DocumentFragment) {
   const walker = document.createTreeWalker(
     content,
     NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,

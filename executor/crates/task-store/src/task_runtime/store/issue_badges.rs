@@ -58,9 +58,17 @@ fn change_request_badges(content: &str) -> Vec<Value> {
 }
 
 pub(super) fn update_source(metadata: &mut Value, source: &str, content: &str) {
+    update_sources(metadata, [source], content);
+}
+
+fn update_sources<'a>(
+    metadata: &mut Value,
+    keys: impl IntoIterator<Item = &'a str>,
+    content: &str,
+) -> bool {
     let badges = change_request_badges(content);
-    if badges.is_empty() && metadata["badge_sources"].get(source).is_none() {
-        return;
+    if badges.is_empty() && !metadata["badge_sources"].is_object() {
+        return false;
     }
     if !metadata.is_object() {
         *metadata = json!({});
@@ -73,10 +81,17 @@ pub(super) fn update_source(metadata: &mut Value, source: &str, content: &str) {
         };
     }
     let sources = metadata["badge_sources"].as_object_mut().unwrap();
-    if badges.is_empty() {
-        sources.remove(source);
-    } else {
-        sources.insert(source.to_owned(), json!(badges));
+    let mut changed = false;
+    for key in keys {
+        if badges.is_empty() {
+            changed |= sources.remove(key).is_some();
+        } else if sources.get(key).and_then(Value::as_array) != Some(&badges) {
+            sources.insert(key.to_owned(), Value::Array(badges.clone()));
+            changed = true;
+        }
+    }
+    if !changed {
+        return false;
     }
     let by_id: BTreeMap<_, _> = sources
         .values()
@@ -88,13 +103,23 @@ pub(super) fn update_source(metadata: &mut Value, source: &str, content: &str) {
                 .map(|id| (id.to_owned(), badge.clone()))
         })
         .collect();
-    metadata["badges"] = json!(by_id.into_values().collect::<Vec<_>>());
+    metadata["badges"] = Value::Array(by_id.into_values().collect());
+    true
 }
 
 pub(super) fn update_stored_source(
     connection: &Connection,
     task_id: &str,
     source: &str,
+    content: &str,
+) -> Result<(), TaskRuntimeError> {
+    update_stored_sources(connection, task_id, [source], content)
+}
+
+pub(super) fn update_stored_sources<'a>(
+    connection: &Connection,
+    task_id: &str,
+    keys: impl IntoIterator<Item = &'a str>,
     content: &str,
 ) -> Result<(), TaskRuntimeError> {
     let value: Option<String> = connection
@@ -107,9 +132,7 @@ pub(super) fn update_stored_source(
     let Some(value) = value else { return Ok(()) };
     let mut metadata: Value = serde_json::from_str(&value)
         .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
-    let previous = metadata.clone();
-    update_source(&mut metadata, source, content);
-    if metadata != previous {
+    if update_sources(&mut metadata, keys, content) {
         connection.execute("UPDATE loop_items SET metadata = ?1, version = version + 1, updated_at = ?2 WHERE id = ?3", params![metadata.to_string(), now(), task_id])?;
     }
     Ok(())

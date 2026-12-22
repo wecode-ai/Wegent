@@ -19,7 +19,7 @@
 //!    no-op assignment emits no `UPDATE`; the `config` field is additionally
 //!    `flag_modified`-ed, so a present config always flushes. A flushed update
 //!    writes the changed columns in table order with `updated_at=now()`.
-//! 4. `db.commit()` (`COMMIT`), then `db.refresh(project)` re-reads the row
+//! 4. Refresh the row before committing
 //!    with the unlabeled entity projection.
 //! 5. `task_store.count_active_project_tasks` counts the project's active
 //!    tasks (the sharded deployment reuses the merged list read).
@@ -28,13 +28,14 @@
 //! Every non-`HTTPException` failure collapses to
 //! `500 {"detail": "Failed to update project: <error>"}`.
 mod config;
+mod create;
 mod request;
 
 use std::sync::Arc;
 
 use brz_http_server::Response;
 use brz_http_server::StatusCode;
-use brz_mysql::{Json, Mysql, MysqlResult, MysqlRow, MysqlValue, MysqlValueWriter};
+use brz_mysql::{Json, MysqlResult, MysqlRow, MysqlTransaction, MysqlValue, MysqlValueWriter};
 use chrono::NaiveDateTime;
 use serde_json::Value;
 
@@ -154,7 +155,7 @@ fn update_columns(project: &ProjectRow, update: &ProjectUpdateRequest) -> Vec<Up
 }
 
 /// `update_project`: apply the `exclude_unset` fields, flush the changed
-/// columns, commit, refresh, count, and render `ProjectResponse`.
+/// columns, refresh, commit, count, and render `ProjectResponse`.
 async fn update_project_inner(
     state: &Arc<ProjectsState>,
     user: &SessionUser,
@@ -169,47 +170,38 @@ async fn update_project_inner(
     let project = find_active_project(state, project_id, user_id, client_origin).await?;
 
     let columns = update_columns(&project, update);
-    if !columns.is_empty() {
-        // The flushed `UPDATE`: the changed columns in table order with the
-        // `onupdate` `updated_at=now()` appended.
-        let mut sql = String::from("UPDATE projects SET ");
-        for (index, column) in columns.iter().enumerate() {
-            if index > 0 {
-                sql.push_str(", ");
-            }
-            sql.push_str(match column {
-                UpdateColumn::Name(_) => "name=?",
-                UpdateColumn::Description(_) => "description=?",
-                UpdateColumn::Color(_) => "color=?",
-                UpdateColumn::Config(_) => "config=?",
-                UpdateColumn::SortOrder(_) => "sort_order=?",
-                UpdateColumn::IsExpanded(_) => "is_expanded=?",
-                // The trailing `WHERE` binding; unreachable in the SET list.
-                UpdateColumn::Id(_) => unreachable!("Id binds only the WHERE clause"),
-            });
-        }
-        sql.push_str(", updated_at=now() WHERE projects.id = ?");
-        let params: Vec<BoundColumn> = columns
-            .into_iter()
-            .map(BoundColumn)
-            .chain(std::iter::once(BoundColumn(UpdateColumn::Id(project_id))))
-            .collect();
-        state
-            .mysql
-            .execute(sql, params)
-            .await
-            .map_err(update_project_error)?;
-    }
-    // `db.commit()` runs whether or not the flush wrote anything.
-    state
+    let refreshed = state
         .mysql
-        .execute("COMMIT", ())
-        .await
-        .map_err(update_project_error)?;
-
-    // `db.refresh(project)`: the unlabeled entity projection re-reads the
-    // committed row.
-    let refreshed = refresh_project(&state.mysql, project_id)
+        .with_transaction(async |tx| {
+            if !columns.is_empty() {
+                // The flushed `UPDATE`: the changed columns in table order with the
+                // `onupdate` `updated_at=now()` appended.
+                let mut sql = String::from("UPDATE projects SET ");
+                for (index, column) in columns.iter().enumerate() {
+                    if index > 0 {
+                        sql.push_str(", ");
+                    }
+                    sql.push_str(match column {
+                        UpdateColumn::Name(_) => "name=?",
+                        UpdateColumn::Description(_) => "description=?",
+                        UpdateColumn::Color(_) => "color=?",
+                        UpdateColumn::Config(_) => "config=?",
+                        UpdateColumn::SortOrder(_) => "sort_order=?",
+                        UpdateColumn::IsExpanded(_) => "is_expanded=?",
+                        // The trailing `WHERE` binding; unreachable in the SET list.
+                        UpdateColumn::Id(_) => unreachable!("Id binds only the WHERE clause"),
+                    });
+                }
+                sql.push_str(", updated_at=now() WHERE projects.id = ?");
+                let params: Vec<BoundColumn> = columns
+                    .into_iter()
+                    .map(BoundColumn)
+                    .chain(std::iter::once(BoundColumn(UpdateColumn::Id(project_id))))
+                    .collect();
+                tx.execute(sql, params).await?;
+            }
+            refresh_project(tx, project_id).await
+        })
         .await
         .map_err(update_project_error)?
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))?;
@@ -226,6 +218,14 @@ async fn update_project_inner(
         .await
         .map_err(update_project_error)?;
 
+    response(refreshed, task_count, StatusCode::OK)
+}
+
+fn response(
+    refreshed: RefreshedProject,
+    task_count: i64,
+    status: StatusCode,
+) -> Result<Response, FastApiError> {
     let body = ProjectResponseBody {
         name: refreshed.name,
         description: refreshed.description.unwrap_or_default(),
@@ -243,22 +243,24 @@ async fn update_project_inner(
         updated_at: pydantic_datetime(refreshed.updated_at),
     };
     let bytes = serde_json::to_vec(&body).map_err(|_| FastApiError::internal())?;
-    Ok(Response::owned_bytes(StatusCode::OK, bytes).content_type("application/json"))
+    Ok(Response::owned_bytes(status, bytes).content_type("application/json"))
 }
 
 /// `db.refresh(project)`: the unlabeled `projects` projection re-read by
-/// primary key after the commit.
-async fn refresh_project<M: Mysql>(
-    mysql: &M,
+/// primary key within the write transaction.
+async fn refresh_project(
+    mut mysql: impl brz_mysql::MysqlExecutor,
     project_id: i64,
 ) -> MysqlResult<Option<RefreshedProject>> {
     let row: Option<MysqlRow> = mysql
         .fetch_optional(
-            "SELECT projects.id, projects.user_id, projects.name, projects.description, \
+            format!(
+                "SELECT projects.id, projects.user_id, projects.name, projects.description, \
              projects.color, projects.client_origin, projects.config, projects.sort_order, \
              projects.is_expanded, projects.is_active, projects.created_at, projects.updated_at \
-             \nFROM projects \nWHERE projects.id = ?",
-            (project_id,),
+             \nFROM projects \nWHERE projects.id = {project_id}"
+            ),
+            (),
         )
         .await?;
     row.map(|row| {

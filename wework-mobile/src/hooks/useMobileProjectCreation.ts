@@ -39,7 +39,6 @@ export function useMobileProjectCreation({
           projectKey: Crypto.randomUUID(),
           roots: [path],
           name: input.name.trim() || path.split(/[/\\]/u).filter(Boolean).at(-1) || path,
-          runtime: 'codex',
         })
         if (!result.accepted) throw new Error(result.error || '项目创建失败')
         publishSelectedDevice(input.deviceId)

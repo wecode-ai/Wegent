@@ -95,7 +95,6 @@ describe('mobile uses PC atomic project creation', () => {
       projectKey: 'project-uuid',
       roots: ['/repo'],
       name: 'Project',
-      runtime: 'codex',
     })
     expect(state.startNewConversation).toHaveBeenCalledWith(state.workspace)
   })

@@ -7,6 +7,7 @@ import { subscribeIdleResource, createAsyncResource } from '@wegent/chat-core/as
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { ProjectAgentConfigurationHost } from '../project-agent-config/types'
 import type { CollaborationProject } from '../types'
+import { isLocalExternalBoard } from '../project-manage/provider'
 import type { CollaborationLocale } from '../i18n'
 import type { CollaborationTemplate } from './types'
 import { TemplateBindingsDialog } from './TemplateBindings'
@@ -78,7 +79,8 @@ export function ProjectTemplateApplyDialog({
         {error ? (
           <p role="alert">
             {error}{' '}
-            <ControlButton variant="unstyled"
+            <ControlButton
+              variant="unstyled"
               type="button"
               data-testid="template-project-retry"
               onClick={() => void resource.reload()}
@@ -96,6 +98,7 @@ export function ProjectTemplateApplyDialog({
       key={projectId}
       document={document}
       locale={locale}
+      issueRuleDraftOnly={isLocalExternalBoard(context.project)}
       candidates={context.candidates}
       currentUserId={currentUserId}
       existingNames={context.names}
@@ -129,7 +132,8 @@ export function ProjectTemplateApplyDialog({
           drafts,
           locale,
           m.partial,
-          resolveRouting ?? templateRoutingResolver(environmentId)
+          resolveRouting ?? templateRoutingResolver(environmentId),
+          context.project
         )
         try {
           const latest = await api.projects.get(projectId)

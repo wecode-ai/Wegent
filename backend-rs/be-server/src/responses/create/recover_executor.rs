@@ -137,6 +137,48 @@ pub(crate) fn payload_reports_missing(payload: &Value) -> bool {
         .is_some_and(|message| message.contains("No pod found for executor"))
 }
 
+/// A detached chat turn has lost its creation session. Re-read the assistant
+/// and its associations before choosing a device route, without provisioning
+/// a managed executor that the device will replace.
+pub(super) async fn verify_device_chat_binding(
+    state: &AppState,
+    request: &ExecutionRequest,
+) -> Result<()> {
+    if !shell_supports_recovery(&request_shell_type(request))
+        || has_fork_workspace_archive(request.fork_runtime.as_ref())
+    {
+        return Ok(());
+    }
+    let binding = read_subscription_binding(state, request)
+        .await?
+        .context("assistant disappeared before device binding")?;
+    ensure!(
+        binding.task_id == request.task_id,
+        "assistant changed tasks before device binding"
+    );
+    Ok(())
+}
+
+async fn read_subscription_binding(
+    state: &AppState,
+    request: &ExecutionRequest,
+) -> MysqlResult<Option<RecoverySubtask>> {
+    let tables = state.task_store.table_templates();
+    let routed = state.mysql.route(ByTaskId(request.subtask_id as u64));
+    let row: Option<MysqlRow> = routed
+        .fetch_optional(
+            subtask_by_id_statement(tables.subtasks).replacen(
+                '?',
+                &request.subtask_id.to_string(),
+                1,
+            ),
+            (),
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    Ok(Some(decode_binding(row)))
+}
+
 #[tracing::instrument(skip_all, fields(task_id = request.task_id, subtask_id = request.subtask_id))]
 pub(crate) async fn recover_executor_if_needed(
     state: &AppState,
@@ -152,6 +194,9 @@ pub(crate) async fn recover_executor_if_needed(
     // executor that this turn cannot use, and can fail the turn before the
     // selected online device is reached.
     if device_id.is_some_and(|id| !id.is_empty()) {
+        if request.is_subscription {
+            verify_device_chat_binding(state, request).await?;
+        }
         return Ok(false);
     }
     let restore_fork_workspace = has_fork_workspace_archive(request.fork_runtime.as_ref());
