@@ -54,6 +54,7 @@ import {
 } from 'lucide-react'
 import { useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { ExternalContentImportDialog } from './ExternalContentImportDialog'
+import { GeneralDownloadsSettings } from './GeneralDownloadsSettings'
 import { GeneralFixedWorkspaceTabs } from './GeneralFixedWorkspaceTabs'
 import { ReplyPredictionSettings } from '@/components/settings/ReplyPredictionSettings'
 import { RuntimeConcurrencySettings } from './RuntimeConcurrencySettings'
@@ -200,6 +201,23 @@ export function GeneralSettingsPage() {
         ...current,
         [key]: key === 'telemetryEnabled' && !value ? false : !value,
       }))
+      setError(t('workbench.general_settings_save_failed'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const saveDownloadDirectory = async (directory: string | null) => {
+    const previousDirectory = preferences.browserDownloadDirectory
+    setPreferences(current => ({ ...current, browserDownloadDirectory: directory }))
+    setSaving(true)
+    setError(null)
+    try {
+      const nextPreferences = await updateAppPreferences({ browserDownloadDirectory: directory })
+      setPreferences(nextPreferences)
+    } catch (saveError) {
+      console.error('[Wework] Failed to update download directory', saveError)
+      setPreferences(current => ({ ...current, browserDownloadDirectory: previousDirectory }))
       setError(t('workbench.general_settings_save_failed'))
     } finally {
       setSaving(false)
@@ -645,6 +663,15 @@ export function GeneralSettingsPage() {
       <div className="mt-12 space-y-12 empty:hidden">
         <DshSettingsSectionSurface page="general" />
       </div>
+
+      <GeneralDownloadsSettings
+        downloadDirectory={preferences.browserDownloadDirectory}
+        askBeforeDownload={preferences.browserAskBeforeDownload}
+        disabled={loading || saving}
+        onDownloadDirectoryChange={saveDownloadDirectory}
+        onAskBeforeDownloadChange={ask => handlePreferenceChange('browserAskBeforeDownload', ask)}
+        onPickerError={setError}
+      />
 
       <section data-testid="general-settings-runtime-section" className="mt-12">
         <div className="mb-2 px-0.5 text-sm font-semibold text-text-primary">
