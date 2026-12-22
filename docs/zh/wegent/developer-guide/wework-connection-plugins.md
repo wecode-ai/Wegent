@@ -271,7 +271,7 @@ Remote Docker 的设备 Runtime 启动随镜像交付的 Node/DSH 连接读取�
 
 依赖安装由用户授权的设备 Runtime 操作执行：DSH 使用原生目录生成只读计划，Runtime 核验具体来源和当前目录后调用既有插件安装器，再重新检查依赖状态。读取进程不获得原生写接口或桌面账号文件。只有满足当前设备依赖的 Provider 才可用；不能将交付了插件包视为账号已就绪。对于通用邮箱（`@wegent/dsh-connection-runtime/email`），桌面端继续使用 `weworkSecureStorage` 原有存储格式（确保桌面端回滚兼容），远程/云端独立 Node DSH 运行时则使用该执行设备受管数据卷下按账号隔离的 SQLite WAL + WebCrypto AES-256-GCM 事务存储，并通过受设备权限保护且支持游标分页的 `runtime.connections.email.accounts` RPC 管理该设备的邮箱账号。
 
-部署时，在选定的 Rust 调度与 worker 进程的 `WEGENT_RS_JOB_ALLOWLIST` 中加入 `runtime_observation_collectors` 和 `runtime_observation_deliveries`，分别负责无模型采集和持久事件交付。复用已有的 `SCHEDULED_TASKS_ENABLED` 与 `EMBEDDED_CELERY_ENABLED` 开关及 Redis 原生任务队列；仅注册 API 或保存订阅不会启用后台任务。允许列表、调度与 worker 的部署方式见 [Rust 后台任务](../../../../backend-rs/docs/zh/background-jobs.md)。
+独立 Rust 后端默认不启动连接事件后台任务。在负责调度和执行的进程上设置 `WEGENT_RUNTIME_OBSERVATION_JOBS_ENABLED=true`，同时注册无模型采集任务 `runtime_observation_collectors` 和持久交付任务 `runtime_observation_deliveries`。两者复用 Redis 队列，调度和执行仍分别受 `SCHEDULED_TASKS_ENABLED` 和 `EMBEDDED_CELERY_ENABLED` 控制。仅保存订阅不会启动任务。详见 [Rust 后台任务](../../../../backend-rs/docs/zh/background-jobs.md)。
 
 第一版采集由绑定设备上的 Wework 连接运行时提供；设备上未运行该服务时显示不可用并保留进度，不改用旧钉钉采集器或偷偷转移设备。
 
