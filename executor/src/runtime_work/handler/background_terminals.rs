@@ -110,6 +110,12 @@ impl RuntimeWorkRpcHandler {
         .then_some(thread_id)
     }
 
+    /// Serializes a thread's cleanups with their pending-marker updates, so an
+    /// older success cannot erase the record of a newer failure.
+    fn terminal_cleanup_gate(&self, thread_id: &str) -> Arc<super::collection::TaskSendGate> {
+        self.task_send_gate_for_canonical_id(&format!("terminal-cleanup:{thread_id}"))
+    }
+
     /// Cleans the terminals of a stopped turn when it needs it, recording a
     /// failure for the next stop to retry. Returns false while cleanup is pending.
     pub(super) async fn finish_cancelled_turn_terminals(
@@ -121,6 +127,8 @@ impl RuntimeWorkRpcHandler {
         let Some(thread_id) = cleanup_thread_id else {
             return true;
         };
+        let gate = self.terminal_cleanup_gate(thread_id);
+        let _cleanup = gate.lock().await;
         let stopped = self
             .stop_cancelled_turn_terminals(thread_id, stop_timeout)
             .await;
@@ -164,6 +172,8 @@ impl RuntimeWorkRpcHandler {
         }
         let thread_id = codex_thread_id_from_link(&link)
             .ok_or_else(|| AppIpcError::new("missing_session", "The task has no Codex thread"))?;
+        let gate = self.terminal_cleanup_gate(&thread_id);
+        let _cleanup = gate.lock().await;
         self.call_codex_thread_method(
             "thread/backgroundTerminals/clean",
             json!({"threadId": thread_id}),
