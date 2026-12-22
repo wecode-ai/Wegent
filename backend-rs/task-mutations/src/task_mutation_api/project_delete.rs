@@ -21,7 +21,10 @@ use wegent_executor_manager::executor_manager::{ExecutorManager, SandboxLookup};
 use wegent_python_compat::json_compat::python_json_value;
 use wegent_task_store::{
     task_store::{MessageEditTables, task_column_index, task_projection},
-    task_store_delete::{finish_task_delete, project_deletion_executor_refs},
+    task_store_delete::{
+        INPROCESS_CHAT_EXECUTOR, ProjectDeletionRuntime, finish_task_delete,
+        project_deletion_executor_refs,
+    },
 };
 
 use wegent_task_store::sql_support::{
@@ -31,7 +34,6 @@ use wegent_task_store::sql_support::{
 
 const CLAIM: &str = "_project_deletion_claim";
 const DELETING: i8 = 4;
-const INPROCESS_CHAT_EXECUTOR: (&str, &str) = ("standalone", "inprocess-chat");
 const PROJECT_LOCK: &str = "SELECT projects.id AS projects_id \nFROM projects \nWHERE projects.id = ? AND projects.user_id = ? AND projects.client_origin = ? AND projects.is_active = true \n LIMIT 1 FOR SHARE NOWAIT ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -125,6 +127,7 @@ struct Lease {
     original: i8,
     refs: Vec<(Option<String>, String)>,
     had_completed_chat: bool,
+    has_running_external: bool,
     target: device::Target,
 }
 
@@ -138,10 +141,16 @@ fn project_lock_query(project: i64, owner: i64, origin: &str) -> MysqlResult<Str
 fn inprocess_stage_has_finished(
     task_finished: bool,
     task_status: Option<&str>,
-    all_subtasks_finished: bool,
+    runtime: ProjectDeletionRuntime,
 ) -> bool {
     // A pipeline at its confirmation boundary has no running Chat stage.
-    all_subtasks_finished && (task_finished || task_status == Some("PENDING_CONFIRMATION"))
+    match runtime {
+        ProjectDeletionRuntime::Finished => {
+            task_finished || task_status == Some("PENDING_CONFIRMATION")
+        }
+        ProjectDeletionRuntime::RunningExternal => true,
+        ProjectDeletionRuntime::Unresolved => false,
+    }
 }
 
 async fn claim(
@@ -187,12 +196,17 @@ async fn claim(
             }
             let mut target = device::Target::from_payload(&task.payload);
             let runtime = project_deletion_executor_refs(tx, tables, id, owner).await?;
+            if runtime.has_unfinished_chat {
+                // A cleared executor reference does not terminate the in-process run.
+                skipped = Outcome::Queued;
+                return Err(MysqlError::RowNotFound);
+            }
             let (refs, had_completed_chat) = match filter_inprocess_chat(
                 runtime.pending,
                 inprocess_stage_has_finished(
                     target.is_finished(),
                     task.payload["status"]["status"].as_str(),
-                    runtime.all_subtasks_finished,
+                    runtime.runtime,
                 ),
             ) {
                 Ok(targets) => targets,
@@ -202,7 +216,11 @@ async fn claim(
                     return Err(MysqlError::RowNotFound);
                 }
             };
-            if had_completed_chat {
+            let has_running_external =
+                had_completed_chat && runtime.runtime == ProjectDeletionRuntime::RunningExternal;
+            if has_running_external {
+                target.use_running_device_refs(runtime.running_devices);
+            } else if had_completed_chat {
                 // A verified confirmation boundary has no live stage, even
                 // if a prior stage left its device route in the task payload.
                 target.mark_run_finished();
@@ -224,6 +242,7 @@ async fn claim(
                 original,
                 refs,
                 had_completed_chat,
+                has_running_external,
                 target,
             })
         })
@@ -261,7 +280,14 @@ async fn cleanup(
         }
     }
 
-    cleanup_runtime(&state.executor_manager, id, executors, had_completed_chat).await
+    cleanup_runtime(
+        &state.executor_manager,
+        id,
+        executors,
+        had_completed_chat,
+        lease.has_running_external,
+    )
+    .await
 }
 
 type RuntimeRefs = Vec<(Option<String>, String)>;
@@ -301,7 +327,16 @@ async fn cleanup_runtime(
     id: i64,
     executors: Vec<(String, String)>,
     had_completed_chat: bool,
+    has_running_external: bool,
 ) -> Outcome {
+    if has_running_external {
+        // An older sandbox record does not identify the current named executor.
+        let outcome = cleanup_named_executors(manager, executors).await;
+        if outcome != Outcome::Deleted {
+            return outcome;
+        }
+        return cleanup_by_task_id(manager, id).await;
+    }
     if had_completed_chat && executors.is_empty() {
         // The in-process Chat marker does not name a Pod. The manager can
         // still have sandbox metadata or a real sandbox bound to the task ID.
@@ -316,32 +351,38 @@ async fn cleanup_runtime(
             }
         }
         Ok(SandboxLookup::NotFound) if !executors.is_empty() => {
-            let mut ok = true;
-            for (ns, name) in executors {
-                match tokio::time::timeout(
-                    Duration::from_secs(5),
-                    manager.delete_project_executor(&name, &ns),
-                )
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(_)) => ok = false,
-                    Err(_) => return Outcome::Unavailable,
-                }
-            }
-            return if !ok {
-                Outcome::Failed
-            } else if had_completed_chat {
+            let outcome = cleanup_named_executors(manager, executors).await;
+            return if outcome == Outcome::Deleted && had_completed_chat {
                 // A sandbox lookup can return 404 when its metadata is
                 // unavailable. Confirm task-scoped cleanup before soft deletion.
                 cleanup_by_task_id(manager, id).await
             } else {
-                Outcome::Deleted
+                outcome
             };
         }
         Ok(SandboxLookup::NotFound) => {}
     }
     cleanup_by_task_id(manager, id).await
+}
+
+async fn cleanup_named_executors(
+    manager: &ExecutorManager,
+    executors: Vec<(String, String)>,
+) -> Outcome {
+    let mut outcome = Outcome::Deleted;
+    for (namespace, name) in executors {
+        match tokio::time::timeout(
+            Duration::from_secs(5),
+            manager.delete_project_executor(&name, &namespace),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => outcome = Outcome::Failed,
+            Err(_) => return Outcome::Unavailable,
+        }
+    }
+    outcome
 }
 
 async fn cleanup_by_task_id(manager: &ExecutorManager, id: i64) -> Outcome {
@@ -484,15 +525,28 @@ mod tests {
         assert!(inprocess_stage_has_finished(
             false,
             Some("PENDING_CONFIRMATION"),
-            true
+            ProjectDeletionRuntime::Finished
         ));
         assert!(!inprocess_stage_has_finished(
             false,
             Some("PENDING_CONFIRMATION"),
-            false
+            ProjectDeletionRuntime::Unresolved
         ));
-        assert!(!inprocess_stage_has_finished(false, Some("PENDING"), true));
-        assert!(!inprocess_stage_has_finished(false, Some("RUNNING"), true));
+        assert!(!inprocess_stage_has_finished(
+            false,
+            Some("PENDING"),
+            ProjectDeletionRuntime::Finished
+        ));
+        assert!(!inprocess_stage_has_finished(
+            false,
+            Some("RUNNING"),
+            ProjectDeletionRuntime::Finished
+        ));
+        assert!(inprocess_stage_has_finished(
+            false,
+            Some("RUNNING"),
+            ProjectDeletionRuntime::RunningExternal
+        ));
     }
 
     #[tokio::test]
@@ -527,7 +581,7 @@ mod tests {
             let (executors, _) = project_cleanup_targets(refs);
             let outcome = tokio::time::timeout(
                 Duration::from_secs(3),
-                cleanup_runtime(&manager, 42, executors, had_completed_chat),
+                cleanup_runtime(&manager, 42, executors, had_completed_chat, false),
             )
             .await
             .expect("runtime cleanup request did not finish");
@@ -584,13 +638,53 @@ mod tests {
         .unwrap();
         let (executors, _) = project_cleanup_targets(refs);
         let outcome = tokio::time::timeout(Duration::from_secs(3), async {
-            let outcome = cleanup_runtime(&manager, 42, executors, had_completed_chat).await;
+            let outcome = cleanup_runtime(&manager, 42, executors, had_completed_chat, false).await;
             server.await.unwrap();
             outcome
         })
         .await
         .expect("mixed runtime cleanup did not reach all three requests");
         assert_eq!(outcome, Outcome::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn mixed_running_executor_is_cleaned_before_task_scoped_sandbox() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (request, body) = runtime_request(&listener, 200, r#"{"status":"success"}"#).await;
+            assert_eq!(request, "POST /executor-manager/executor/delete HTTP/1.1");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"executor_name":"job-42","executor_namespace":"worker"})
+            );
+            let (request, _) = runtime_request(
+                &listener,
+                200,
+                r#"{"reason":"sandbox_metadata_cleared","redis_cleared":true}"#,
+            )
+            .await;
+            assert_eq!(
+                request,
+                "POST /executor-manager/sandboxes/cleanup-by-task HTTP/1.1"
+            );
+        });
+        let manager = ExecutorManager::new(format!("http://{address}")).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(3), async {
+            let result = cleanup_runtime(
+                &manager,
+                42,
+                vec![("worker".into(), "job-42".into())],
+                true,
+                true,
+            )
+            .await;
+            server.await.unwrap();
+            result
+        })
+        .await
+        .expect("mixed running executor and sandbox were not cleaned");
+        assert_eq!(result, Outcome::Deleted);
     }
 
     #[test]

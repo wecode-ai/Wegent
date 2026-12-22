@@ -187,9 +187,20 @@ async fn write_delete(
     Ok(deleted)
 }
 
+pub const INPROCESS_CHAT_EXECUTOR: (&str, &str) = ("standalone", "inprocess-chat");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ProjectDeletionRuntime {
+    Finished,
+    RunningExternal,
+    Unresolved,
+}
+
 pub struct ProjectDeletionExecutorRefs {
     pub pending: Vec<(Option<String>, String)>,
-    pub all_subtasks_finished: bool,
+    pub runtime: ProjectDeletionRuntime,
+    pub running_devices: Vec<String>,
+    pub has_unfinished_chat: bool,
 }
 
 /// Read pending runtime refs and whether any subtask is still running.
@@ -217,26 +228,52 @@ pub async fn project_deletion_executor_refs(
     let unfinished = format!(
         "({table}.status IS NULL OR {table}.status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'DELETE'))"
     );
+    let (chat_namespace, chat_executor) = INPROCESS_CHAT_EXECUTOR;
+    let inprocess_chat = format!(
+        "({table}.executor_namespace <=> '{chat_namespace}' AND {table}.executor_name = '{chat_executor}')"
+    );
     let sql = format!(
         "SELECT CASE WHEN {pending} THEN {table}.executor_namespace END AS pending_namespace,
                 CASE WHEN {pending} THEN {table}.executor_name END AS pending_executor,
-                MAX(CASE WHEN {unfinished} THEN 1 ELSE 0 END) AS has_unfinished
+                MAX(CASE
+                    WHEN NOT {unfinished} THEN 0
+                    WHEN {pending} AND {table}.status = 'RUNNING'
+                        AND NOT {inprocess_chat} THEN 1
+                    ELSE 2 END) AS runtime_state,
+                MAX(CASE WHEN {unfinished} AND {inprocess_chat} THEN 1 ELSE 0 END)
+                    AS has_unfinished_chat
          FROM {table}
          WHERE {table}.task_id = ? AND ({pending} OR {unfinished}){filter}
          GROUP BY pending_namespace, pending_executor"
     );
-    let rows: Vec<(Option<String>, Option<String>, i64)> = tx.fetch_all(sql, (task_id,)).await?;
+    let rows: Vec<(Option<String>, Option<String>, i64, i64)> =
+        tx.fetch_all(sql, (task_id,)).await?;
     let mut pending = Vec::new();
-    let mut all_subtasks_finished = true;
-    for (namespace, name, has_unfinished) in rows {
-        all_subtasks_finished &= has_unfinished == 0;
+    let mut runtime = ProjectDeletionRuntime::Finished;
+    let mut running_devices = Vec::new();
+    let mut has_unfinished_chat = false;
+    for (namespace, name, runtime_state, unfinished_chat) in rows {
+        has_unfinished_chat |= unfinished_chat != 0;
+        let state = match runtime_state {
+            0 => ProjectDeletionRuntime::Finished,
+            1 => ProjectDeletionRuntime::RunningExternal,
+            _ => ProjectDeletionRuntime::Unresolved,
+        };
+        runtime = runtime.max(state);
         if let Some(name) = name {
+            if state == ProjectDeletionRuntime::RunningExternal
+                && let Some(id) = name.strip_prefix("device-")
+            {
+                running_devices.push(id.to_owned());
+            }
             pending.push((namespace, name));
         }
     }
     Ok(ProjectDeletionExecutorRefs {
         pending,
-        all_subtasks_finished,
+        runtime,
+        running_devices,
+        has_unfinished_chat,
     })
 }
 
@@ -247,10 +284,32 @@ mod tests {
     #[tokio::test]
     async fn project_runtime_refs_include_unfinished_subtasks_without_executor_refs() {
         use wegent_backend_test_support::mysql_rows::{MysqlRows, Value};
-        for (table, ownership, unfinished) in [
-            ("subtasks", MessageEditOwnership::StatementFilter, false),
-            ("subtasks_0007", MessageEditOwnership::OwnershipProbe, false),
-            ("subtasks_0007", MessageEditOwnership::OwnershipProbe, true),
+        for (table, ownership, state, marked_chat) in [
+            ("subtasks", MessageEditOwnership::StatementFilter, 0, false),
+            (
+                "subtasks_0007",
+                MessageEditOwnership::OwnershipProbe,
+                0,
+                false,
+            ),
+            (
+                "subtasks_0007",
+                MessageEditOwnership::OwnershipProbe,
+                1,
+                false,
+            ),
+            (
+                "subtasks_0007",
+                MessageEditOwnership::OwnershipProbe,
+                2,
+                false,
+            ),
+            (
+                "subtasks_0007",
+                MessageEditOwnership::OwnershipProbe,
+                2,
+                true,
+            ),
         ] {
             let database = MysqlRows::start_results_with_text_updates(move |sql| {
                 if !sql.contains("AS pending_executor") {
@@ -260,15 +319,22 @@ mod tests {
                 let chat = vec![
                     ("pending_namespace", Value::Text("standalone".into())),
                     ("pending_executor", Value::Text("inprocess-chat".into())),
-                    ("has_unfinished", Value::I64(0)),
+                    ("runtime_state", Value::I64(0)),
+                    ("has_unfinished_chat", Value::I64(0)),
                 ];
                 let mut rows = vec![chat.clone()];
-                if unfinished {
-                    // An unfinished subtask can lack a pending executor ref.
+                if state != 0 {
+                    let name = if state == 1 {
+                        Value::Text("device-live".into())
+                    } else {
+                        // A cleared marker can still belong to an unfinished Chat.
+                        Value::Null
+                    };
                     rows.push(vec![
                         ("pending_namespace", Value::Null),
-                        ("pending_executor", Value::Null),
-                        ("has_unfinished", Value::I64(1)),
+                        ("pending_executor", name),
+                        ("runtime_state", Value::I64(state)),
+                        ("has_unfinished_chat", Value::I64(i64::from(marked_chat))),
                     ]);
                 }
                 (chat, rows)
@@ -287,11 +353,25 @@ mod tests {
                 .await
                 .unwrap();
 
-            assert_eq!(runtime.all_subtasks_finished, !unfinished);
             assert_eq!(
-                runtime.pending,
-                [(Some("standalone".into()), "inprocess-chat".into())]
+                runtime.runtime,
+                match state {
+                    0 => ProjectDeletionRuntime::Finished,
+                    1 => ProjectDeletionRuntime::RunningExternal,
+                    _ => ProjectDeletionRuntime::Unresolved,
+                }
             );
+            assert!(
+                runtime
+                    .pending
+                    .contains(&(Some("standalone".into()), "inprocess-chat".into()))
+            );
+            assert_eq!(runtime.pending.len(), if state == 1 { 2 } else { 1 });
+            assert_eq!(
+                runtime.running_devices,
+                if state == 1 { vec!["live"] } else { vec![] }
+            );
+            assert_eq!(runtime.has_unfinished_chat, marked_chat);
             let queries = database.queries();
             let aggregate = queries
                 .iter()

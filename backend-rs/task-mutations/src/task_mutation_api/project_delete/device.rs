@@ -21,6 +21,7 @@ const RELEASE: &str = "
 pub(super) struct Target {
     current: Option<String>,
     finished: bool,
+    running_devices: Option<Vec<String>>,
 }
 
 impl Target {
@@ -34,10 +35,14 @@ impl Target {
                 payload["status"]["status"].as_str(),
                 Some("COMPLETED" | "FAILED" | "CANCELLED" | "DELETE")
             ),
+            running_devices: None,
         }
     }
 
     pub(super) fn has_live_device(&self) -> bool {
+        if let Some(devices) = &self.running_devices {
+            return !devices.is_empty();
+        }
         !self.finished && self.current.is_some()
     }
 
@@ -49,9 +54,13 @@ impl Target {
         self.finished = true;
     }
 
+    pub(super) fn use_running_device_refs(&mut self, devices: Vec<String>) {
+        self.running_devices = Some(devices);
+    }
+
     fn lookups<'a>(&'a self, devices: &'a [String]) -> Vec<&'a str> {
         let mut ids: Vec<_> = devices.iter().map(String::as_str).collect();
-        if !self.finished {
+        if self.running_devices.is_none() && !self.finished {
             ids.extend(self.current.as_deref());
         }
         ids.sort_unstable();
@@ -60,6 +69,9 @@ impl Target {
     }
 
     fn needs_confirmation(&self, device: &str) -> bool {
+        if let Some(devices) = &self.running_devices {
+            return devices.iter().any(|id| id == device);
+        }
         !self.finished
             && self
                 .current
@@ -255,6 +267,19 @@ fn classify(ack: &Value) -> Result<(), Outcome> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn running_device_refs_require_confirmation_even_with_a_terminal_parent() {
+        let mut target = super::Target::from_payload(&serde_json::json!({
+            "spec": {"device_id":"old-route"},
+            "status": {"status":"COMPLETED"},
+        }));
+        target.use_running_device_refs(vec!["live-device".into()]);
+        assert!(target.has_live_device());
+        assert!(target.needs_confirmation("live-device"));
+        assert!(!target.needs_confirmation("old-route"));
+        assert_eq!(target.lookups(&["live-device".into()]), ["live-device"]);
+    }
+
     #[test]
     fn finished_confirmation_boundary_ignores_only_the_stale_current_device() {
         let mut target = super::Target::from_payload(&serde_json::json!({
