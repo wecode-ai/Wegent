@@ -52,6 +52,7 @@ pub struct UploadInfo {
     pub display_name: String,
     pub description: String,
     pub version: Option<String>,
+    pub connection_bundle: bool,
     pub manifest: Value,
     pub components: Value,
     pub interface: Option<Value>,
@@ -121,11 +122,17 @@ pub fn parse(package: &[u8]) -> Result<UploadInfo, FastApiError> {
     }
     let archive = Archive::open(package)?;
     validate_archive_paths(&archive)?;
-    let (root, manifest_relative_path) = detect_plugin_root(&archive)?;
-    let manifest = read_json(&archive, &format!("{root}{manifest_relative_path}"))?;
-    let workbench_manifest = read_optional_json(&archive, &format!("{root}{WORKBENCH_MANIFEST}"))?;
-    let components = parse_components(&archive, &root, &manifest, workbench_manifest.as_ref())?;
-    ensure_account_auth_adapters(&archive, &root, &components)?;
+    let (root, manifest, connection_bundle) = read_manifest(&archive)?;
+    let components = if connection_bundle {
+        // Nested harness components do not belong to the connection bundle.
+        json!({"skills":[],"commands":[],"agents":[],"hooks":[],"mcps":[],
+               "connectors":[],"lsps":[],"monitors":[],"bins":[]})
+    } else {
+        let workbench = read_optional_json(&archive, &format!("{root}{WORKBENCH_MANIFEST}"))?;
+        let components = parse_components(&archive, &root, &manifest, workbench.as_ref())?;
+        ensure_account_auth_adapters(&archive, &root, &components)?;
+        components
+    };
     let interface = parse_interface(manifest.get("interface"))?
         .map(|interface| inline_interface_assets(&archive, &root, interface));
     let name = manifest
@@ -144,11 +151,60 @@ pub fn parse(package: &[u8]) -> Result<UploadInfo, FastApiError> {
             .get("version")
             .filter(|value| py_truthy(value))
             .map(py_string),
+        connection_bundle,
         manifest,
         components,
         interface,
         name,
     })
+}
+
+fn read_manifest(archive: &Archive) -> Result<(String, Value, bool), FastApiError> {
+    // Ordinary nested harness archives may have an unrelated package.json.
+    if !archive.by_name.contains_key(CODEX_MANIFEST)
+        && !archive.by_name.contains_key(CLAUDE_MANIFEST)
+        && archive.by_name.contains_key("package.json")
+        && let Ok(manifest) = read_json(archive, "package.json")
+        && let Some(connections) = manifest.pointer("/wework/connections")
+    {
+        validate_connection_bundle(archive, &manifest, connections)?;
+        return Ok((String::new(), manifest, true));
+    }
+    let (root, path) = detect_plugin_root(archive)?;
+    let manifest = read_json(archive, &format!("{root}{path}"))?;
+    Ok((root, manifest, false))
+}
+
+fn validate_connection_bundle(
+    archive: &Archive,
+    manifest: &Value,
+    connections: &Value,
+) -> Result<(), FastApiError> {
+    if connections["apiVersion"] != 1
+        || connections["providers"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    {
+        return Err(bad_request("Invalid DSH connection declaration"));
+    }
+    for entry in [&manifest["main"], &manifest["dsh"]["bundle"]["patch"]] {
+        let missing = || bad_request("DSH connection entry or bundle patch is missing");
+        let path = entry.as_str().ok_or_else(missing)?;
+        if path.starts_with('/') || path.ends_with('/') || path.contains('\\') {
+            return Err(missing());
+        }
+        let parts: Vec<_> = path
+            .split('/')
+            .filter(|s| !matches!(*s, "" | "."))
+            .collect();
+        if parts.is_empty()
+            || parts.contains(&"..")
+            || !archive.by_name.contains_key(&parts.join("/"))
+        {
+            return Err(missing());
+        }
+    }
+    Ok(())
 }
 
 /// `_validate_archive_paths`

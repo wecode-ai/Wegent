@@ -48,6 +48,34 @@ fn parses_the_codex_manifest_and_component_inventory() {
 }
 
 #[test]
+fn connection_bundle_requires_declared_files_and_release_confirmation() {
+    let mut manifest = json!({
+        "name": "sample", "version": "1.0.0", "main": "index.js",
+        "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
+        "wework": {"connections": {"apiVersion": 1, "providers": [{"id":"release"}]}}
+    });
+    let bundle = |manifest: &Value| {
+        archive(&[
+            ("package.json", manifest.to_string().as_bytes()),
+            ("index.js", b"export default {}"),
+            ("cordis.patch.yml", b"[]"),
+            ("nested/.codex-plugin/plugin.json", br#"{"name":"nested"}"#),
+        ])
+    };
+    let (parsed, security) = super::super::analyze_package(&bundle(&manifest)).unwrap();
+    assert_eq!(parsed.name, "sample");
+    let report = super::super::scan_report(&parsed, &security, Value::Null);
+    assert_eq!(report["connectionBundle"], true);
+    for path in ["missing.js", "../index.js", "/index.js", "index.js/"] {
+        manifest["main"] = json!(path);
+        assert!(parse(&bundle(&manifest)).is_err());
+    }
+    manifest["main"] = json!("index.js");
+    manifest["wework"]["connections"]["providers"] = json!([]);
+    assert!(parse(&bundle(&manifest)).is_err());
+}
+
+#[test]
 fn a_package_without_a_manifest_is_rejected() {
     let package = archive(&[("readme.md", b"hello")]);
     let error = parse(&package).unwrap_err();
