@@ -208,9 +208,14 @@ export class MobileFileStore {
     }
   }
 
-  invalidate(request: MobileFileRequest) {
+  invalidate(request: MobileFileRequest, completedUri?: string) {
     const key = mobileFileKey(request)
-    for (const controller of this.pending.get(key) ?? []) controller.abort()
+    if (completedUri !== undefined) {
+      // A rejected image must not evict a newer download or abort a different reader.
+      if (this.cache.get(key)?.complete?.document.uri !== completedUri) return
+    } else {
+      for (const controller of this.pending.get(key) ?? []) controller.abort()
+    }
     this.removeCached(key)
   }
 
@@ -249,8 +254,14 @@ export class MobileFileStore {
   private cacheFile(key: string, loaded: NativeFileRead, complete: boolean) {
     const previous = this.cache.get(key)
     const current = { ...previous }
-    if (complete) current.complete = loaded
-    else {
+    if (complete) {
+      current.complete = loaded
+      if (
+        loaded.document.mimeType.startsWith('image/') &&
+        workspaceFilePreviewKind(loaded.document.name, loaded.document.mimeType) === 'binary'
+      )
+        current.preview = loaded
+    } else {
       current.preview = loaded
       if (loaded.complete) current.complete = loaded
     }
@@ -436,7 +447,15 @@ export class MobileFileStore {
     const handle = file.open()
     try {
       await copyWorkspaceFileChunks(
-        offset => this.api.readWorkspaceFileChunk(deviceId, request.path, offset, root, taskId),
+        offset =>
+          this.api.readWorkspaceFileChunk(
+            deviceId,
+            request.path,
+            offset,
+            root,
+            taskId,
+            options.signal
+          ),
         bytes => handle.writeBytes(bytes),
         options
       )

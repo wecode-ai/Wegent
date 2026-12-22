@@ -61,7 +61,7 @@ pub(in crate::plugins_installed::builtin_cloud) fn page_statement(
     )
 }
 
-async fn bounded<Q: MysqlQuery, R: Redis, T: FromMysqlRow + Send>(
+async fn bounded<Q: MysqlExecutor, R: Redis, T: FromMysqlRow + Send>(
     query: &mut Q,
     lease: &mut PluginWriteLease<'_, R>,
     statement: (String, Vec<StatementArg>),
@@ -75,7 +75,7 @@ async fn bounded<Q: MysqlQuery, R: Redis, T: FromMysqlRow + Send>(
 }
 
 /// The stamp read starts the RR snapshot before any mutable active partitions move.
-pub(in crate::plugins_installed::builtin_cloud) async fn scan<Q: MysqlQuery, R: Redis>(
+pub(in crate::plugins_installed::builtin_cloud) async fn scan<Q: MysqlExecutor, R: Redis>(
     query: &mut Q,
     lease: &mut PluginWriteLease<'_, R>,
     user_id: i64,

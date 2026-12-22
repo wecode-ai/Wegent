@@ -131,6 +131,11 @@ pub(super) async fn routing_error(
         "environments":environments,"cloud_models":models,
         "cloud_only":false,"automatic":false
     });
+    if let (Some(bound), [target]) = (&choice.recovery_from, choice.devices.as_slice()) {
+        let request = &mut body["detail"]["runner_selection_request"];
+        request["recovery_from_environment_id"] = json!(bound);
+        request["execution_policy"] = json!({"mode":"fixed","environment_id":target.to_string()});
+    }
     Ok(FastApiError::json_body(
         StatusCode::UNPROCESSABLE_ENTITY,
         body,

@@ -31,14 +31,18 @@ impl RepositoryUser {
     }
 }
 
-pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
+// Share cleanup and comment retention are independent of repository updates.
+pub(super) fn register_native(
+    registry: &mut BackgroundJobRegistry,
+    state: Arc<AppState>,
+) -> Result<()> {
     let cleanup_state = state.clone();
     registry.register(ISSUE_SHARE_CLEANUP, move |_, _| {
         let state = cleanup_state.clone();
         async move { crate::personal_issues::share::retry_deleted_shares(&state).await }
     })?;
     registry.interval(ISSUE_SHARE_CLEANUP, Duration::from_secs(600), false)?;
-    let retention_state = state.clone();
+    let retention_state = state;
     registry.register(COMMENT_RETENTION, move |context, _| {
         let state = retention_state.clone();
         async move {
@@ -54,6 +58,10 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
         }
     })?;
     registry.interval(COMMENT_RETENTION, Duration::from_secs(60), false)?;
+    Ok(())
+}
+
+pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
     let interval = crate::config::env_or_dotenv("REPO_UPDATE_INTERVAL_SECONDS")
         .map(|value| value.parse::<u64>())
         .transpose()?

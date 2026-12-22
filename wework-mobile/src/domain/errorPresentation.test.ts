@@ -42,6 +42,10 @@ describe('mobile error copy follows PC classification', () => {
   it('uses structured errors from the shared parser', () => {
     const error = describeMobileError({ error: { type: 'quota_exceeded', message: 'detail' } })
     expect(error.title).toBe('模型额度已用尽')
+    expect(
+      describeMobileError({ error: { type: 'team_tool_permissions_conflict', message: 'detail' } })
+        .title
+    ).toBe('团队工具权限无法隔离')
   })
 
   it.each([

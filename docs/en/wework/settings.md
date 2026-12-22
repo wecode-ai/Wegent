@@ -60,8 +60,9 @@ On desktop, open **Settings → Personal → General → Import work from other 
 
 If General shows a preference loading error, choose Retry at the bottom. With experimental features enabled, a failed Smart app list for Fixed tabs has its own Retry; other general controls remain available. Cloud quota issues do not prevent saving local preferences.
 <!-- ui-source: dsh/ui-core-settings/src/RuntimeConcurrencySettings.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/GeneralDownloadsSettings.tsx -->
 
-Open **bottom-left account menu → Settings → Personal → General**. The page groups basic preferences, runtime, AI assistance, privacy and the popout window. Most switches save immediately; check the page for save errors.
+Open **bottom-left account menu → Settings → Personal → General**. The page groups basic preferences, downloads, runtime, AI assistance, privacy and the popout window. Most switches save immediately; check the page for save errors.
 
 The workbench remains open when the settings file is damaged or unreadable, and the original file is preserved. This does not authorize importing or removing native Codex credentials or replacing the active shortcut with a default. Affected setting changes report a failure and can be retried after repairing the file.
 
@@ -76,6 +77,8 @@ The workbench remains open when the settings file is damaged or unreadable, and 
 | Experimental features                      | Enable, then look for experiment-marked entries                                                              | Does not authorize external accounts or remove OS restrictions                                                                                      |
 | Collaboration experience preview           | Enable Experimental features, then this switch; add Collaboration exp from Fixed tabs                        | Off by default and saved immediately; disabling retains hidden tabs and data. See [Collaboration experience preview](./collaboration-experience.md) |
 | Import work from other AI apps             | Open import, select a supported source and content, then confirm                                             | Sign in to Codex in model settings                                                                                           |
+| Downloads → Location                       | Choose Change and a directory; restore the default beside a custom path                                      | Controls downloads across the built-in browser, collaboration attachments, chat attachments, and the workbench without moving existing files |
+| Ask where to save before downloading       | Enable before downloading                                                                                    | Shows the system save dialog for each download; otherwise saves to the configured folder, and main-window downloads show a top notice to reveal the file |
 | Task, stand-in and agent concurrency       | Select each concurrency limit in the runtime group                                                           | Controls scheduling, not reasoning effort; high limits increase device load                                                                         |
 | Keep running after closing the main window | Enable to retain background work when closing the window                                                     | Quitting the application stops managed local execution processes                                                                                    |
 | Prevent sleep while tasks are running      | Enable the running-task sleep prevention preference                                                          | Does not allow execution through shutdown or loss of connectivity                                                                                   |

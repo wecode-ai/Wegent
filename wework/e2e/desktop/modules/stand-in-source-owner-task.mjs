@@ -5,6 +5,10 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import {
+  readPersistedRuntimeWorkTask,
+  readPersistedRuntimeWorkTasks,
+} from './runtime-task-evidence.mjs'
 import { shellCommandResponse } from './shell-command-response.mjs'
 import { CLOUD_DEVICE_ID } from './shared.mjs'
 import { createDotsCheckedCommand } from './dots-story-fixtures.mjs'
@@ -232,9 +236,6 @@ export function createSourceOwnerTaskStory(options) {
     },
     async verify(control, rpc) {
       let original
-      const readTasks = async () =>
-        JSON.parse(await readFile(join(options.executorHome, 'runtime-work/index.json'), 'utf8'))
-          .tasks
       const awaitReport = (taskId, result) =>
         storyUntil(
           () => rpc('runtime.tasks.transcript', { taskId: `stand-in-chat-9001-role-${ROLE}` }),
@@ -359,7 +360,8 @@ export function createSourceOwnerTaskStory(options) {
         await awaitReport(source.taskId, OWNER_RESULT)
         assert.equal(state.remoteRejected, true)
         assert.equal(child.task.runtimeHandle.origin.sourceTaskId, source.taskId)
-        const snapshot = (await readTasks())[state.child]
+        const snapshot = readPersistedRuntimeWorkTask(options.executorHome, state.child)
+        assert.ok(snapshot, `Expected persisted runtime work task ${state.child}`)
         const handle = snapshot.runtime_handle
         const request = handle.executionRequest
         assert.equal(snapshot.local_task_id, child.task.taskId)
@@ -439,7 +441,7 @@ export function createSourceOwnerTaskStory(options) {
         )
         await awaitReport(thirdParty.taskId, THIRD_PARTY_RESULT)
         const sourceTaskIds = new Set([source.taskId, thirdParty.taskId])
-        const derivatives = Object.values(await readTasks())
+        const derivatives = Object.values(readPersistedRuntimeWorkTasks(options.executorHome))
           .filter(task =>
             sourceTaskIds.has(
               task.runtime_handle?.executionRequest?.standInDelegation?.sourceTaskId

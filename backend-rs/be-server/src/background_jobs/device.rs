@@ -12,8 +12,12 @@ use crate::{AppState, task_store_maintenance::MaintenanceScan};
 const JOB: &str = "device_heartbeat_monitor";
 pub(super) const RETENTION_JOB: &str = "device_registration_retention";
 
-pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
-    let retention_state = state.clone();
+// Pause both startup and periodic retention without disabling heartbeat checks.
+pub(super) fn register_native(
+    registry: &mut BackgroundJobRegistry,
+    state: Arc<AppState>,
+) -> Result<()> {
+    let retention_state = state;
     registry.register(RETENTION_JOB, move |context, _| {
         let state = retention_state.clone();
         async move {
@@ -27,6 +31,10 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
     registry.timeout(RETENTION_JOB, None)?;
     registry.startup(RETENTION_JOB, Duration::from_secs(60))?;
     registry.interval(RETENTION_JOB, Duration::from_secs(3600), false)?;
+    Ok(())
+}
+
+pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
     registry.register(JOB, move |context, _| {
         let state = state.clone();
         async move {

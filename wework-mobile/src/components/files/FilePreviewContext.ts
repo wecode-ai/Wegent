@@ -1,3 +1,4 @@
+import type { MobileFileLease } from '@/services/mobileFileStore'
 import { createContext, useContext } from 'react'
 import type { Attachment, TurnFileChangesSummary } from '../../../../packages/chat-core/src/runtime'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
@@ -6,6 +7,7 @@ import type { MobileWorkspaceChanges, WorkspaceGitSelection } from '@/types/work
 
 export interface MobileFilePreviewActions {
   target: MobileWorkspaceFileTarget | null
+  acquireImage: (href: string, signal: AbortSignal) => Promise<MobileFileLease>
   openBrowser: () => void
   openChangesBrowser: (selection?: WorkspaceGitSelection) => void
   loadChanges: (

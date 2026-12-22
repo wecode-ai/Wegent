@@ -116,6 +116,26 @@ fn scheduler_enabled(value: Option<&str>) -> bool {
     })
 }
 
+fn scan_interval() -> Result<Duration> {
+    let interval = crate::config::env_or_dotenv("ROBOT_QUEUE_SCAN_INTERVAL_SECONDS")
+        .map(|value| value.parse::<f64>())
+        .transpose()?
+        .unwrap_or(5.0);
+    if !interval.is_finite() || interval <= 0.0 {
+        anyhow::bail!("ROBOT_QUEUE_SCAN_INTERVAL_SECONDS must be finite and positive");
+    }
+    Ok(Duration::from_secs_f64(interval))
+}
+
+/// The standalone server owns managed Issue execution. Embedded deployments
+/// can delegate it to another service without running a second scheduler.
+pub fn register_managed_issues(
+    registry: &mut BackgroundJobRegistry,
+    app: Arc<AppState>,
+) -> Result<()> {
+    managed_jobs::register(registry, app, scan_interval()?)
+}
+
 pub(super) fn register(registry: &mut BackgroundJobRegistry, app: Arc<AppState>) -> Result<()> {
     let jobs = app.background_jobs.configuration();
     tracing::info!(
@@ -124,16 +144,9 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, app: Arc<AppState>)
         redis = app.redis.is_some(),
         "Runtime queue refresh configuration"
     );
-    let interval = crate::config::env_or_dotenv("ROBOT_QUEUE_SCAN_INTERVAL_SECONDS")
-        .map(|value| value.parse::<f64>())
-        .transpose()?
-        .unwrap_or(5.0);
-    if !interval.is_finite() || interval <= 0.0 {
-        anyhow::bail!("ROBOT_QUEUE_SCAN_INTERVAL_SECONDS must be finite and positive");
-    }
+    let interval = scan_interval()?;
     let configured_scheduler = crate::config::env_or_dotenv("ROBOT_QUEUE_SCHEDULER_ENABLED");
     let scheduler_enabled = scheduler_enabled(configured_scheduler.as_deref());
-    managed_jobs::register(registry, app.clone(), Duration::from_secs_f64(interval))?;
     let ready_app = app.clone();
     registry.register(REFRESH_READY, move |context, _| {
         let app = ready_app.clone();
@@ -157,8 +170,8 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, app: Arc<AppState>)
     })?;
     registry.max_failures(REFRESH_READY, 1)?;
     if scheduler_enabled {
-        registry.fixed_rate(REFRESH_READY, Duration::from_secs_f64(interval), false)?;
-        registry.start_deadline(REFRESH_READY, Duration::from_secs_f64(interval))?;
+        registry.fixed_rate(REFRESH_READY, interval, false)?;
+        registry.start_deadline(REFRESH_READY, interval)?;
     }
     registry.register(JOB, move |context, _| {
         let app = app.clone();
@@ -179,8 +192,8 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, app: Arc<AppState>)
     })?;
     registry.max_failures(JOB, 1)?;
     if scheduler_enabled {
-        registry.fixed_rate(JOB, Duration::from_secs_f64(interval), false)?;
-        registry.start_deadline(JOB, Duration::from_secs_f64(interval))?;
+        registry.fixed_rate(JOB, interval, false)?;
+        registry.start_deadline(JOB, interval)?;
     }
     Ok(())
 }

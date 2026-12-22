@@ -212,7 +212,7 @@ pub(super) async fn bind_task(
         stand_in_conversation_id: values.stand_in_conversation_id.as_deref(),
         metadata,
     };
-    let id = run(
+    let row = run(
         &state.mysql,
         async |tx| {
             let locked = item_on(&mut &mut *tx, item_id, true)
@@ -262,14 +262,14 @@ pub(super) async fn bind_task(
             {
                 return Err(FastApiError::not_found("Task not found"));
             }
+            let id = bind_on(tx, item, user_id, &input).await.map_err(internal)?;
             Ok(Completion::Commit(
-                bind_on(tx, item, user_id, &input).await.map_err(internal)?,
+                refresh(tx, &id).await.map_err(internal)?,
             ))
         },
         FastApiError::internal,
     )
     .await?;
-    let row = refresh(&state.mysql, &id).await.map_err(internal)?;
     Ok(binding_response(&row))
 }
 

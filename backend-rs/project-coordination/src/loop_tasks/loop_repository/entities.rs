@@ -102,7 +102,7 @@ impl<M: Mysql> LoopItemRepository<'_, M> {
 }
 
 pub(super) async fn get_task_item_entity_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     item_id: &str,
 ) -> MysqlResult<Option<TaskItemFullRow>> {
     query

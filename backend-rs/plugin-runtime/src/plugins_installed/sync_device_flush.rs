@@ -57,7 +57,7 @@ impl PendingFlush {
         guard: Option<&dyn wegent_plugin_store::LeaseCheck>,
     ) -> MysqlResult<()>
     where
-        Q: MysqlQuery,
+        Q: MysqlExecutor,
     {
         if let Some(guard) = guard
             && self.assigned
@@ -73,7 +73,7 @@ impl PendingFlush {
         identity_map: &[PluginDeviceInstallationRow],
     ) -> MysqlResult<()>
     where
-        Q: MysqlQuery,
+        Q: MysqlExecutor,
     {
         self.order_updates(identity_map);
         for insert in &self.inserts {
