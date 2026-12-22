@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use wegent_executor_manager::executor_manager::ExecutorManager;
 use wegent_identity::{auth::AppAuthenticator, user_reader::UserByIdReader};
@@ -23,7 +23,22 @@ pub fn dump_task_crd(document: &serde_json::Value) -> String {
     task_mutation_api::task_crd::dump(document)
 }
 
+pub trait ProjectDeletionEffects: Send + Sync {
+    fn standalone(&self) -> bool;
+
+    /// True acknowledges that the process owning the Chat run has stopped it.
+    /// A transport error is distinct from a run that has not finished stopping.
+    fn stop_local_chat(
+        &self,
+        task_id: i64,
+        timeout: Duration,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, ()>> + Send + '_>>;
+
+    fn cleanup_memories(&self, owner: i64, task_id: i64);
+}
+
 pub struct TaskMutationsState {
+    pub project_deletion_effects: std::sync::Weak<dyn ProjectDeletionEffects>,
     pub socketio_rpc: Option<Arc<wegent_socket_events::socketio_rpc::SocketIoRpc>>,
     pub cancelled_tasks: std::sync::Weak<dyn CancelledTaskPublisher>,
     pub views: Arc<TaskViewsState>,

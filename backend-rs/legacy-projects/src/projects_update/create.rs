@@ -168,7 +168,7 @@ async fn create_project(
     let count = if reused {
         state
             .task_store
-            .count_active_project_tasks(project.id, Some(owner), Some("wework"), None)
+            .count_active_project_tasks(project.id, Some(owner), Some("wework"), None, false)
             .await
             .map_err(super::super::dependency_error)?
     } else {

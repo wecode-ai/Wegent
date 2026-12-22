@@ -305,11 +305,10 @@ fn format_group_content(message: &SelectedMessage) -> String {
 /// `workspace_id`, `project_id`, `is_group_chat`).
 pub async fn post_save(http: &brz_http::Client, save: SaveRequest) {
     let api_key = env_or_dotenv("MEMORY_API_KEY").unwrap_or_default();
-    let prefix =
-        env_or_dotenv("MEMORY_USER_ID_PREFIX").unwrap_or_else(|| "wegent_user:".to_string());
+    let user_id = prefixed_user(&save.user_id);
     let page = json!({
         "messages": save.messages,
-        "user_id": format!("{prefix}{}", save.user_id),
+        "user_id": user_id,
         "metadata": {
             "task_id": save.task_id,
             "subtask_id": save.subtask_id,
@@ -351,6 +350,112 @@ pub async fn post_save(http: &brz_http::Client, save: SaveRequest) {
     }
 }
 
+fn prefixed_user(user: &str) -> String {
+    let prefix = env_or_dotenv("MEMORY_USER_ID_PREFIX").unwrap_or_else(|| "wegent_user:".into());
+    format!("{prefix}{user}")
+}
+
+fn task_memory_search(user_id: &str, task_id: i64) -> Value {
+    json!({"query": "*", "user_id": user_id, "filters": {"task_id": task_id.to_string()}, "limit": 1000})
+}
+
+#[derive(serde::Deserialize)]
+struct TaskMemoryPage {
+    #[serde(default)]
+    results: Vec<TaskMemory>,
+}
+
+#[derive(serde::Deserialize)]
+struct TaskMemory {
+    id: String,
+}
+
+fn memory_entry_url(base: &str, id: &str) -> Option<String> {
+    // The memory service returns UUIDs. Keep an unexpected ID from changing the route.
+    (!id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
+    .then(|| format!("{base}/memories/{id}"))
+}
+
+/// Best-effort removal from Mem0, run by the post-commit cleanup supervisor.
+pub async fn cleanup_task_memories(http: &brz_http::Client, owner: i64, task_id: i64) {
+    let base = memory_base_url();
+    if base.is_empty() {
+        return;
+    }
+    let api_key = env_or_dotenv("MEMORY_API_KEY").unwrap_or_default();
+    let timeout = memory_timeout("MEMORY_TIMEOUT_SECONDS", 2.0);
+    cleanup_task_memories_at(
+        http,
+        &base,
+        &api_key,
+        timeout,
+        &prefixed_user(&owner.to_string()),
+        task_id,
+    )
+    .await;
+}
+
+async fn cleanup_task_memories_at(
+    http: &brz_http::Client,
+    base: &str,
+    api_key: &str,
+    timeout: Duration,
+    user_id: &str,
+    task_id: i64,
+) {
+    let search_url = format!("{base}/search");
+    let search_body = task_memory_search(user_id, task_id);
+    let search = async || -> Option<TaskMemoryPage> {
+        let mut request = http.post(search_url.as_str()).ok()?.timeout(timeout);
+        if !api_key.is_empty() {
+            request = request.header("Authorization", format!("Bearer {api_key}"));
+        }
+        let response = request.json(&search_body).send().await.ok()?;
+        if response.status().as_u16() != 200 {
+            return None;
+        }
+        serde_json::from_slice(&response.bytes().await.ok()?).ok()
+    };
+
+    let mut no_progress = 0;
+    while no_progress < 3 {
+        let Some(page) = search().await else {
+            tracing::warn!(task_id, "could not search memories for deleted task");
+            return;
+        };
+        if page.results.is_empty() {
+            return;
+        }
+        let mut progress = false;
+        for memory in page.results {
+            let Some(url) = memory_entry_url(base, &memory.id) else {
+                continue;
+            };
+            let Ok(mut request) = http.delete(url.as_str()) else {
+                continue;
+            };
+            request = request
+                .header("Content-Type", "application/json")
+                .timeout(timeout);
+            if !api_key.is_empty() {
+                request = request.header("Authorization", format!("Bearer {api_key}"));
+            }
+            progress |= request
+                .send()
+                .await
+                .is_ok_and(|response| response.status().as_u16() == 200);
+        }
+        no_progress = if progress { 0 } else { no_progress + 1 };
+    }
+    tracing::warn!(
+        task_id,
+        "task memory cleanup made no progress after three attempts"
+    );
+}
+
 /// `settings.MEMORY_BASE_URL` without its trailing slash (source default
 /// `http://localhost:8080`, so an enabled deployment still attempts the save).
 fn memory_base_url() -> String {
@@ -361,15 +466,101 @@ fn memory_base_url() -> String {
 
 /// `settings.MEMORY_WRITE_TIMEOUT_SECONDS` (default `10`).
 fn write_timeout() -> Duration {
-    let seconds = env_or_dotenv("MEMORY_WRITE_TIMEOUT_SECONDS")
+    memory_timeout("MEMORY_WRITE_TIMEOUT_SECONDS", 10.0)
+}
+
+fn memory_timeout(setting: &str, default_seconds: f64) -> Duration {
+    env_or_dotenv(setting)
         .and_then(|value| value.trim().parse::<f64>().ok())
-        .unwrap_or(10.0);
-    Duration::from_secs_f64(seconds.max(0.001))
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds.max(0.001)).ok())
+        .unwrap_or_else(|| Duration::from_secs_f64(default_seconds))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_memory_search_is_scoped_to_owner_and_task() {
+        assert_eq!(
+            task_memory_search("deployment:user:41", 72),
+            json!({"query":"*", "user_id":"deployment:user:41", "filters":{"task_id":"72"}, "limit":1000})
+        );
+        assert_eq!(
+            memory_entry_url("http://memories", "masked-uuid"),
+            Some("http://memories/memories/masked-uuid".into())
+        );
+        assert_eq!(memory_entry_url("http://memories", "../search"), None);
+    }
+
+    #[tokio::test]
+    async fn task_memory_cleanup_pages_and_stops_after_three_failed_deletes() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let page = r#"{"results":[{"id":"memory-a"}]}"#;
+            let blocked_page = r#"{"results":[{"id":"memory-b"}]}"#;
+            let exchanges = [
+                ("POST /search", "200 OK", page),
+                ("DELETE /memories/memory-a", "200 OK", ""),
+                ("POST /search", "200 OK", blocked_page),
+                ("DELETE /memories/memory-b", "503 Unavailable", ""),
+                ("POST /search", "200 OK", blocked_page),
+                ("DELETE /memories/memory-b", "503 Unavailable", ""),
+                ("POST /search", "200 OK", blocked_page),
+                ("DELETE /memories/memory-b", "503 Unavailable", ""),
+            ];
+            for (method, status, body) in exchanges {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(socket);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                assert!(line.starts_with(method), "{line}");
+                let mut length = 0;
+                let mut authenticated = false;
+                loop {
+                    line.clear();
+                    stream.read_line(&mut line).await.unwrap();
+                    let header = line.trim().to_ascii_lowercase();
+                    if header.is_empty() {
+                        break;
+                    }
+                    if let Some(value) = header.strip_prefix("content-length: ") {
+                        length = value.parse::<usize>().unwrap();
+                    }
+                    authenticated |= header == "authorization: bearer test-token";
+                }
+                assert!(authenticated);
+                if method == "POST /search" {
+                    let mut request = vec![0; length];
+                    stream.read_exact(&mut request).await.unwrap();
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&request).unwrap(),
+                        task_memory_search("deployment:user:41", 72)
+                    );
+                }
+                stream.get_mut().write_all(format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+                ).as_bytes()).await.unwrap();
+            }
+        });
+        let http = brz_http::Client::builder().build().unwrap();
+        cleanup_task_memories_at(
+            &http,
+            &base,
+            "test-token",
+            Duration::from_secs(2),
+            "deployment:user:41",
+            72,
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 
     fn row(role: &str, status: &str, prompt: &str, value: &str, sender: i64) -> ContextRow {
         ContextRow {

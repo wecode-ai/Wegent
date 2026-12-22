@@ -161,6 +161,10 @@ pub(crate) enum DispatchJob<M: Mysql, R: Redis> {
     /// `chat_session.py:137-170`'s fire-and-forget memory save: the prepared
     /// context goes to the mem0 client off the request path.
     MemorySave(crate::responses::create::memory_context::SaveRequest),
+    MemoryCleanup {
+        owner: i64,
+        task_id: i64,
+    },
     /// Post-commit runtime deletion with owned, task-routed services.
     SubscriptionCleanup(Box<crate::internal_callback::completion::SubscriptionCleanupJob>),
     /// An automatic handoff is acknowledged only after its destination accepts.
@@ -211,6 +215,12 @@ impl<M: Mysql, R: Redis> DispatchJob<M, R> {
                 request_id: String::new(),
                 target: "subscription runtime cleanup".into(),
             },
+            Self::MemoryCleanup { task_id, .. } => JobContext {
+                task_id: *task_id,
+                subtask_id: 0,
+                request_id: String::new(),
+                target: "task memory cleanup".into(),
+            },
             Self::MemorySave(_) => JobContext {
                 task_id: 0,
                 subtask_id: 0,
@@ -234,6 +244,7 @@ impl<M: Mysql, R: Redis> DispatchJob<M, R> {
 pub struct ResponsesDispatch<M: Mysql = MysqlService, R: Redis = RedisService> {
     queue: DispatchQueue<DispatchJob<M, R>>,
     cleanup_queue: DispatchQueue<DispatchJob<M, R>>,
+    memory_cleanup_queue: Option<DispatchQueue<DispatchJob<M, R>>>,
 }
 
 impl<M: Mysql, R: Redis> ResponsesDispatch<M, R> {
@@ -246,10 +257,13 @@ impl<M: Mysql, R: Redis> ResponsesDispatch<M, R> {
         while let DispatchJob::Pipeline(job, _) = inner {
             inner = job;
         }
-        if matches!(inner, DispatchJob::SubscriptionCleanup(_)) {
-            self.cleanup_queue.submit(job)
-        } else {
-            self.queue.submit(job)
+        match inner {
+            DispatchJob::SubscriptionCleanup(_) => self.cleanup_queue.submit(job),
+            DispatchJob::MemoryCleanup { .. } => self
+                .memory_cleanup_queue
+                .as_ref()
+                .is_some_and(|queue| queue.submit(job)),
+            _ => self.queue.submit(job),
         }
     }
 }
@@ -265,6 +279,14 @@ where
             DispatchJob::context,
             |http, job| Box::pin(run(http, job)),
         ),
+        // A large folder deletion must not fill the subscription cleanup queue.
+        memory_cleanup_queue: wegent_execution_request::memory_context::enabled().then(|| {
+            DispatchQueue::spawn(
+                executor_dispatch_http_client,
+                DispatchJob::context,
+                |http, job| Box::pin(run(http, job)),
+            )
+        }),
         // Separate bounded supervisors keep cleanup's permit wait and FIFO
         // backlog from blocking launches. Both retain the same task ownership,
         // rejection logging and drain-on-shutdown behavior.
@@ -485,6 +507,10 @@ where
         }
         DispatchJob::SubscriptionCleanup(job) => job.run().await,
         DispatchJob::Pipeline(..) => unreachable!("nested pipeline dispatch"),
+        DispatchJob::MemoryCleanup { owner, task_id } => {
+            crate::responses::create::memory_context::cleanup_task_memories(http, owner, task_id)
+                .await;
+        }
         DispatchJob::MemorySave(save) => {
             crate::responses::create::memory_context::post_save(http, save).await;
         }

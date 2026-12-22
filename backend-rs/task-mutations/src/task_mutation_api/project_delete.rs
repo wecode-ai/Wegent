@@ -159,6 +159,7 @@ async fn claim(
     owner: i64,
     project: i64,
     origin: &str,
+    standalone: bool,
 ) -> Result<Lease, Outcome> {
     let mut skipped = Outcome::Skip;
     let result = state
@@ -195,12 +196,13 @@ async fn claim(
             }
             let mut target = device::Target::from_payload(&task.payload);
             let runtime = project_deletion_executor_refs(tx, tables, id, owner).await?;
-            if runtime.has_unfinished_chat {
+            if !standalone && runtime.has_unfinished_chat {
                 // A cleared executor reference does not terminate the in-process run.
                 skipped = Outcome::Queued;
                 return Err(MysqlError::RowNotFound);
             }
-            let (refs, had_completed_chat) = match filter_inprocess_chat(
+            let (refs, had_completed_chat) = match project_runtime_refs(
+                standalone,
                 runtime.pending,
                 inprocess_stage_has_finished(
                     target.is_finished(),
@@ -259,6 +261,8 @@ async fn cleanup(
     owner: i64,
     lease: &mut Lease,
     routes: &mut device::Routes,
+    deadline: Instant,
+    standalone: Option<&dyn crate::ProjectDeletionEffects>,
 ) -> Outcome {
     let (executors, devices) = project_cleanup_targets(std::mem::take(&mut lease.refs));
     let had_completed_chat = lease.had_completed_chat;
@@ -273,9 +277,19 @@ async fn cleanup(
             Ok(Err(outcome)) => return outcome,
             Ok(Ok(())) => {}
         }
-        if !devices.is_empty() && executors.is_empty() && !had_completed_chat {
-            return Outcome::Deleted;
+    }
+
+    if let Some(effects) = standalone {
+        let timeout = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(5));
+        let result = effects.stop_local_chat(id, timeout).await;
+        if let Some(outcome) = local_chat_cleanup_outcome(result, executors.is_empty()) {
+            return outcome;
         }
+    }
+    if !devices.is_empty() && executors.is_empty() && !had_completed_chat {
+        return Outcome::Deleted;
     }
 
     cleanup_runtime(&state.executor_manager, id, executors, had_completed_chat).await
@@ -293,6 +307,27 @@ fn project_cleanup_targets(refs: RuntimeRefs) -> (Vec<(String, String)>, Vec<Str
             })
             .collect(),
     )
+}
+
+fn project_runtime_refs(
+    standalone: bool,
+    mut refs: RuntimeRefs,
+    finished: bool,
+) -> Result<(RuntimeRefs, bool), Outcome> {
+    if standalone {
+        refs.retain(|(_, name)| !INPROCESS_CHAT_EXECUTORS.contains(&name.as_str()));
+        return Ok((refs, false));
+    }
+    filter_inprocess_chat(refs, finished)
+}
+
+fn local_chat_cleanup_outcome(stopped: Result<bool, ()>, no_executors: bool) -> Option<Outcome> {
+    match stopped {
+        Ok(true) if no_executors => Some(Outcome::Deleted),
+        Ok(true) => None,
+        Ok(false) => Some(Outcome::Failed),
+        Err(()) => Some(Outcome::Unavailable),
+    }
 }
 
 fn filter_inprocess_chat(
@@ -384,13 +419,28 @@ async fn delete_one(
     let Ok(tables) = state.views.task_store.message_edit_tables(id).await else {
         return Outcome::Failed;
     };
-    let mut lease = match claim(state, &tables, id, owner, project, origin).await {
+    let effects = state.project_deletion_effects.upgrade();
+    let standalone = effects.as_deref().filter(|effects| effects.standalone());
+    let mut lease = match claim(
+        state,
+        &tables,
+        id,
+        owner,
+        project,
+        origin,
+        standalone.is_some(),
+    )
+    .await
+    {
         Ok(lease) => lease,
         Err(outcome) => return outcome,
     };
-    let outcome = tokio::time::timeout_at(*deadline, cleanup(state, id, owner, &mut lease, routes))
-        .await
-        .unwrap_or(Outcome::Unavailable);
+    let outcome = tokio::time::timeout_at(
+        *deadline,
+        cleanup(state, id, owner, &mut lease, routes, *deadline, standalone),
+    )
+    .await
+    .unwrap_or(Outcome::Unavailable);
     let result = state
         .views
         .mysql
@@ -416,7 +466,12 @@ async fn delete_one(
         })
         .await;
     match result {
-        Ok(Some(deleted)) => publish_delete_metrics(state, &deleted).await,
+        Ok(Some(deleted)) => {
+            if let Some(effects) = effects {
+                effects.cleanup_memories(owner, id);
+            }
+            publish_delete_metrics(state, &deleted).await;
+        }
         Ok(None) => {}
         Err(_) => return Outcome::Failed,
     }
@@ -429,22 +484,40 @@ pub(super) async fn batch(
     project: i64,
     origin: &str,
     ids: &[i64],
+    isolate_cleanup_budget: bool,
 ) -> TaskArchiveBatchResponse {
     let mut results = ProjectResults::default();
     // Source checks one batch deadline before each task and limits runtime
     // cleanup to the same budget. A transaction already committing must finish.
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut routes = device::Routes::default();
-    let mut unavailable = false;
+    let mut budget = CleanupBudget {
+        deadline,
+        isolated: isolate_cleanup_budget,
+        blocked: false,
+    };
+    let ids: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .filter_map(|(pos, &id)| (!ids[..pos].contains(&id)).then_some(id))
+        .collect();
     for (pos, &id) in ids.iter().enumerate() {
-        if ids[..pos].contains(&id) {
-            continue;
-        }
-        let outcome = if unavailable || Instant::now() >= deadline {
-            Outcome::Unavailable
-        } else {
-            delete_one(state, id, owner, project, origin, &deadline, &mut routes).await
-        };
+        let outcome =
+            if let Some(task_deadline) = budget.next_deadline(Instant::now(), ids.len() - pos) {
+                delete_one(
+                    state,
+                    id,
+                    owner,
+                    project,
+                    origin,
+                    &task_deadline,
+                    &mut routes,
+                )
+                .await
+            } else {
+                Outcome::Unavailable
+            };
+        budget.record(&outcome);
         match outcome {
             Outcome::Deleted => results.deleted_task_ids.push(id.to_string()),
             Outcome::Busy => results.busy_task_ids.push(id.to_string()),
@@ -453,7 +526,6 @@ pub(super) async fn batch(
             }
             Outcome::Skip => {}
             Outcome::Unavailable | Outcome::Failed => {
-                unavailable = matches!(outcome, Outcome::Unavailable);
                 results.failed_task_ids.push(id.to_string());
             }
         }
@@ -462,6 +534,31 @@ pub(super) async fn batch(
         message: "Project task deletion batch processed",
         count: results.deleted_task_ids.len() as i64,
         project: Some(results),
+    }
+}
+
+struct CleanupBudget {
+    deadline: Instant,
+    isolated: bool,
+    blocked: bool,
+}
+
+impl CleanupBudget {
+    fn next_deadline(&self, now: Instant, remaining: usize) -> Option<Instant> {
+        if self.blocked || now >= self.deadline {
+            return None;
+        }
+        Some(if self.isolated {
+            now + (self.deadline - now) / remaining as u32
+        } else {
+            self.deadline
+        })
+    }
+
+    fn record(&mut self, outcome: &Outcome) {
+        if !self.isolated && matches!(outcome, Outcome::Unavailable) {
+            self.blocked = true;
+        }
     }
 }
 
@@ -756,6 +853,61 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn standalone_filters_local_markers_and_requires_a_stop_acknowledgment() {
+        let refs = vec![
+            (None, "inprocess_chat".into()),
+            (Some("standalone".into()), "inprocess-chat".into()),
+            (Some("executor".into()), "real-pod".into()),
+        ];
+        let (remaining, completed_chat) = project_runtime_refs(true, refs, false).unwrap();
+        assert_eq!(
+            remaining,
+            vec![(Some("executor".into()), "real-pod".into())]
+        );
+        assert!(!completed_chat);
+        assert_eq!(
+            local_chat_cleanup_outcome(Ok(true), true),
+            Some(Outcome::Deleted)
+        );
+        assert_eq!(local_chat_cleanup_outcome(Ok(true), false), None);
+        assert_eq!(
+            local_chat_cleanup_outcome(Ok(false), true),
+            Some(Outcome::Failed)
+        );
+        assert_eq!(
+            local_chat_cleanup_outcome(Err(()), true),
+            Some(Outcome::Unavailable)
+        );
+    }
+
+    #[test]
+    fn isolated_budget_reserves_time_for_later_tasks() {
+        let start = Instant::now();
+        let mut budget = CleanupBudget {
+            deadline: start + Duration::from_secs(20),
+            isolated: true,
+            blocked: false,
+        };
+        let first = budget.next_deadline(start, 2).unwrap();
+        assert_eq!(first, start + Duration::from_secs(10));
+        budget.record(&Outcome::Unavailable);
+        assert_eq!(budget.next_deadline(first, 1), Some(budget.deadline));
+        assert_eq!(budget.next_deadline(budget.deadline, 1), None);
+        budget.isolated = false;
+        budget.record(&Outcome::Unavailable);
+        assert_eq!(budget.next_deadline(first, 1), None);
+
+        for (project, count, valid) in [(Some(1), 10, true), (Some(1), 11, false), (None, 1, false)]
+        {
+            let request: TaskBulkDeleteRequest = serde_json::from_value(json!({
+                "project_id": project, "task_ids": vec![1; count], "isolate_cleanup_budget": true,
+            }))
+            .unwrap();
+            assert_eq!(request.validate().is_ok(), valid);
+        }
     }
     #[test]
     fn project_delete_response() {

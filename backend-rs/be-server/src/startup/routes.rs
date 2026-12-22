@@ -330,6 +330,7 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
     });
     let task_views = Arc::new(crate::task_view_state::build(&app));
     let task_mutations = Arc::new(wegent_task_mutations::TaskMutationsState {
+        project_deletion_effects: Arc::<AppState>::downgrade(&app),
         socketio_rpc: app.socketio_rpc.clone(),
         cancelled_tasks: Arc::<AppState>::downgrade(&app),
         views: Arc::clone(&task_views),
