@@ -497,14 +497,16 @@ fn exact_matches(
 fn exact_query(scoped: bool) -> &'static str {
     // A scoped OR predicate can scan every model for the selected provider.
     // Merge the two indexed ranges while returning each row only once.
+    // Resolve the indexed key first. A separate NOT EXISTS predicate is
+    // evaluated for every duplicate label, even for a disabled provider.
     if scoped {
         "SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
-         WHERE NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?2)
-           AND model_id = ?1 COLLATE NOCASE AND provider_id = ?2
+         WHERE model_id = ?1 COLLATE NOCASE AND provider_id =
+           (SELECT ?2 WHERE NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?2))
          UNION ALL
          SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_label
-         WHERE NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?2)
-           AND label = ?1 COLLATE NOCASE AND provider_id = ?2 AND model_id != ?1 COLLATE NOCASE
+         WHERE label = ?1 COLLATE NOCASE AND model_id != ?1 COLLATE NOCASE AND provider_id =
+           (SELECT ?2 WHERE NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?2))
          ORDER BY provider_id, ordinal"
     } else {
         "SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
@@ -659,9 +661,9 @@ fn default_for_provider(
     }
     let mut query = db
         .prepare_cached(
-            "SELECT payload, is_default FROM provider_models WHERE provider_id = ?1
-           AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?1)
-         ORDER BY is_default DESC, ordinal LIMIT 2",
+            "SELECT payload, is_default FROM provider_models WHERE provider_id =
+               (SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?1))
+             ORDER BY is_default DESC, ordinal LIMIT 2",
         )
         .map_err(store_error)?;
     let mut rows = query
