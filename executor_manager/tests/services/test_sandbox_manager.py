@@ -70,6 +70,10 @@ class TestSandboxManager:
     @pytest.fixture
     def sandbox_manager_with_mock_redis(self, mocker, mock_redis_client):
         """Create SandboxManager with mocked Redis."""
+        mocker.patch(
+            "executor_manager.services.sandbox.manager.INTERNAL_SERVICE_TOKEN",
+            "archive-test-token",
+        )
         pipe = mock_redis_client.pipeline.return_value.__enter__.return_value
         pipe.get.side_effect = lambda key: (
             mock_redis_client.set.call_args.args[1]
@@ -1096,6 +1100,46 @@ class TestSandboxManager:
         )
 
         assert await manager._restore_sandbox_after_create(sample_sandbox) is accepted
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [200, 401])
+    async def test_restore_authenticates_backend_callback(
+        self,
+        sandbox_manager_with_mock_redis,
+        sample_sandbox,
+        httpx_mock,
+        mocker,
+        status,
+    ):
+        manager = sandbox_manager_with_mock_redis
+        mocker.patch(
+            "executor_manager.services.sandbox.manager.TASK_API_DOMAIN",
+            "http://backend",
+        )
+        httpx_mock.add_response(
+            method="POST",
+            url="http://backend/api/internal/workspace-archives/12345/restore-sandbox",
+            match_headers={"Authorization": "Bearer archive-test-token"},
+            status_code=status,
+            json={"success": True} if status == 200 else {"detail": "Unauthorized"},
+        )
+        restored = await manager._restore_sandbox_after_create(sample_sandbox)
+        assert restored is (status == 200)
+
+    @pytest.mark.asyncio
+    async def test_missing_token_prevents_anonymous_callbacks(
+        self, sandbox_manager_with_mock_redis, sample_sandbox, httpx_mock, mocker
+    ):
+        manager = sandbox_manager_with_mock_redis
+        mocker.patch(
+            "executor_manager.services.sandbox.manager.INTERNAL_SERVICE_TOKEN", ""
+        )
+        assert not await manager._restore_sandbox_after_create(sample_sandbox)
+        assert (
+            await manager._archive_sandbox_before_cleanup(sample_sandbox)
+            is _SandboxArchiveOutcome.FAILED
+        )
+        assert not httpx_mock.get_requests()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("prepare_status", [200, 404, 403, 500])
@@ -4976,6 +5020,10 @@ class TestSandboxManager:
 
         url = client.post.await_args.args[0]
         assert url.endswith("/api/internal/workspace-archives/12345/archive-sandbox")
+        assert (
+            client.post.await_args.kwargs["headers"]["Authorization"]
+            == "Bearer archive-test-token"
+        )
         assert client.post.await_args.kwargs["json"] == {
             "executor_name": "wegent-task-testuser-12345",
             "executor_namespace": "wb-plat-ide",
