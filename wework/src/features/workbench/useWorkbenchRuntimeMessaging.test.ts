@@ -19,6 +19,7 @@ import { useWorkbenchAttachments } from './useWorkbenchAttachments'
 import { useImageEditSubmission } from '@/components/layout/useImageEditSubmission'
 import { WEWORK_MIN_EXECUTOR_VERSION } from '@/lib/device-capabilities'
 import {
+  buildOptimisticRuntimeWorkspace,
   buildRuntimeTaskCreateHandle,
   friendlyTitleForTask,
   loadTemporaryChatSource,
@@ -617,6 +618,62 @@ test.each([true, false])(
     expect(remove).not.toHaveBeenCalled()
   }
 )
+
+test('strips revoked blob preview URLs when restoring attachments after a failed send', async () => {
+  const imageAttachment: Attachment = {
+    id: -1,
+    filename: 'draft.png',
+    file_size: 128,
+    mime_type: 'image/png',
+    file_extension: '.png',
+    created_at: '',
+    status: 'ready',
+    local_path: '/tmp/draft.png',
+    local_preview_url: 'blob:http://localhost/revoked-preview',
+  }
+  const addExistingAttachmentForScope = vi.fn()
+  const resetAttachments = vi.fn()
+  const context = {
+    frame: {
+      attachmentState: {
+        captureAttachments: () => [imageAttachment],
+      },
+      addExistingAttachmentForScope,
+      codeCommentContexts: [],
+      currentRuntimeTask: null,
+      goalDraftActive: false,
+      getInput: () => 'hello',
+      getInputForScope: () => '',
+      inputScopeKey: 'draft-scope',
+      getInputRevisionForScope: () => 0,
+      lifecycleStore: new RuntimeTaskLifecycleStore('restore-attachment-preview-test'),
+      resetAttachments,
+      sendCurrentInput: vi.fn().mockResolvedValue(false),
+    },
+    actions: { setPendingGoalState: vi.fn() },
+    commands: {
+      getDraftEditVersion: () => 0,
+      getRuntimeModelFields: () => ({}),
+      readCurrentPaneBusy: () => false,
+      setError: vi.fn(),
+      setErrorForScope: vi.fn(),
+      setGoalDraftActive: vi.fn(),
+      setInput: vi.fn(),
+      replaceInputForScope: vi.fn(),
+      clearCodeCommentsAfterCommit: vi.fn(),
+      appendLocalUserMessage: vi.fn(),
+      sendRuntimeMessage: vi.fn(),
+    },
+    live: { mounted: true, inputRevision: 0, draftEditVersions: new Map() },
+  } as unknown as Parameters<typeof createPaneSubmissionCommands>[0]
+
+  await expect(createPaneSubmissionCommands(context).send()).resolves.toBe(false)
+  expect(resetAttachments).toHaveBeenCalledOnce()
+  expect(addExistingAttachmentForScope).toHaveBeenCalledWith('draft-scope', {
+    ...imageAttachment,
+    local_preview_url: '/tmp/draft.png',
+  })
+})
 
 function messagingFixture(
   modelState: {
@@ -1821,6 +1878,82 @@ describe('runtimeSendError', () => {
     expect(runtimeSendError(new Error('REMOTE_TEAM_BACKEND_UNSUPPORTED'), 'fallback')).toBe(
       i18n.t('workbench.remote_team_backend_unsupported')
     )
+  })
+
+  test('maps storage and worktree failure codes to actionable recovery guidance', () => {
+    const fallback = i18n.t('workbench.project_chat_send_failed')
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('save failed'), { errorCode: 'runtime_task_save_failed' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.storage'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('missing ref'), { code: 'worktree_ref_not_found' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.worktree_ref'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('not a git repo'), { code: 'worktree_source_not_git' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.worktree_source'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('prepare failed'), { code: 'worktree_prepare_failed' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.worktree_prepare'))
+  })
+})
+
+describe('buildOptimisticRuntimeWorkspace', () => {
+  test('does not pollute a local device workspace with a synthetic frontend projectId', () => {
+    const baseWorkspace = {
+      deviceId: 'local',
+      workspacePath: '/repos/demo',
+      workspaceKind: 'workspace' as const,
+      mapped: true,
+      available: true,
+      tasks: [],
+    }
+    const workspace = buildOptimisticRuntimeWorkspace({
+      baseWorkspace,
+      devices: [],
+      deviceId: 'local',
+      workspacePath: '/repos/demo',
+      projectId: 900001,
+      hasProject: true,
+    })
+
+    expect(workspace.projectId).toBeUndefined()
+    expect(workspace.workspaceKind).toBe('workspace')
+    expect(workspace.mapped).toBe(true)
+  })
+
+  test('preserves backend projectId on backend project workspaces', () => {
+    const baseWorkspace = {
+      id: 7,
+      projectId: 42,
+      deviceId: 'local',
+      workspacePath: '/repos/demo',
+      workspaceKind: 'workspace' as const,
+      mapped: true,
+      available: true,
+      tasks: [],
+    }
+    const workspace = buildOptimisticRuntimeWorkspace({
+      baseWorkspace,
+      devices: [],
+      deviceId: 'local',
+      workspacePath: '/repos/demo',
+      projectId: 42,
+      hasProject: true,
+    })
+
+    expect(workspace.projectId).toBe(42)
   })
 })
 

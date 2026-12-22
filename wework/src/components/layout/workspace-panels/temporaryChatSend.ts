@@ -202,7 +202,11 @@ export async function sendTemporaryChatMessage(
     if (!standalone) sideChatProjectChat.resetAttachments()
   }
   const restoreAttachments = () => {
-    if (!standalone) currentAttachments.forEach(sideChatProjectChat.addExistingAttachment)
+    if (!standalone) {
+      persistAttachmentReferences(currentAttachments).forEach(
+        sideChatProjectChat.addExistingAttachment
+      )
+    }
   }
   const submittedDraftEditVersion = sessionCommands.getDraftEditVersion()
   const restoreInput = () => {
