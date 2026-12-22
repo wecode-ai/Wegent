@@ -55,6 +55,7 @@ import type {
 } from "./runtime-conversation";
 import { findHistoryTurn } from "./runtime-history-index";
 import { isTerminalTurnStatus } from "./runtime-turn-merge";
+import { RUNTIME_RECONNECTING_TOOL_NAME } from "./runtime-turn-helpers";
 
 import {
   mergeTurnFileChanges,
@@ -68,6 +69,33 @@ import {
 export const MAX_RUNTIME_TASK_STREAM_HANDLERS = 50;
 export const MAX_RUNTIME_SETTLED_ASSISTANT_TURN_IDS = 256;
 const MAX_TRACKED_STREAM_BLOCKS = 64;
+
+/** Track block identities by own subtask until the block or turn finishes. */
+function createSubtaskBlockSet() {
+  const blocksBySubtask = new Map<string, Set<string>>();
+  return {
+    add(subtaskId: string, blockId: string): void {
+      let blocks = blocksBySubtask.get(subtaskId);
+      if (!blocks) {
+        blocks = new Set<string>();
+        blocksBySubtask.set(subtaskId, blocks);
+      }
+      blocks.add(blockId);
+    },
+    delete(subtaskId: string, blockId: string): void {
+      const blocks = blocksBySubtask.get(subtaskId);
+      if (!blocks) return;
+      blocks.delete(blockId);
+      if (blocks.size === 0) blocksBySubtask.delete(subtaskId);
+    },
+    has(subtaskId: string, blockId: string): boolean {
+      return blocksBySubtask.get(subtaskId)?.has(blockId) ?? false;
+    },
+    clear(subtaskId: string): void {
+      blocksBySubtask.delete(subtaskId);
+    },
+  };
+}
 
 export type RuntimePaneMessageAction = WorkbenchMessageAction<
   Attachment,
@@ -88,6 +116,7 @@ export interface RuntimeTaskStreamHandlers {
       contentMode?: "append" | "delta" | "snapshot";
     },
   ) => void;
+  onAssistantOutputObserved?: (turnId: string) => void;
   onAssistantResponseSize?: (turnId: string, responseSizeBytes: number) => void;
   onAssistantSettled?: (
     turnId: string,
@@ -101,6 +130,7 @@ export interface RuntimeTaskStreamHandlers {
     usage: RuntimeContextUsage,
   ) => void;
   onAssistantGenerationStarted?: (turnId: string) => void;
+  onAssistantToolSettled?: (turnId: string) => void;
   onSubagentActivity?: (payload: RuntimeSubagentActivityPayload) => void;
   onRuntimeTaskTitleUpdated?: (payload: RuntimeTaskTitleUpdatedPayload) => void;
   onRuntimeGoalUpdated?: (payload: RuntimeGoalEventPayload) => void;
@@ -131,6 +161,10 @@ export interface RuntimeConversationStreamHandlers {
       contentMode?: "append" | "delta" | "snapshot";
     },
   ) => void;
+  onAssistantOutputObserved?: (
+    address: RuntimeTaskAddress,
+    turnId: string,
+  ) => void;
   onAssistantResponseSize?: (
     address: RuntimeTaskAddress,
     turnId: string,
@@ -153,6 +187,10 @@ export interface RuntimeConversationStreamHandlers {
     usage: RuntimeContextUsage,
   ) => void;
   onAssistantGenerationStarted?: (
+    address: RuntimeTaskAddress,
+    turnId: string,
+  ) => void;
+  onAssistantToolSettled?: (
     address: RuntimeTaskAddress,
     turnId: string,
   ) => void;
@@ -252,6 +290,8 @@ export function createRuntimeConversationStreamHandlers(
           handlers.onAssistantFirstToken?.(address, turnId),
         onAssistantOutputDelta: (turnId, output) =>
           handlers.onAssistantOutputDelta?.(address, turnId, output),
+        onAssistantOutputObserved: (turnId) =>
+          handlers.onAssistantOutputObserved?.(address, turnId),
         onAssistantResponseSize: (turnId, responseSizeBytes) =>
           handlers.onAssistantResponseSize?.(
             address,
@@ -272,6 +312,8 @@ export function createRuntimeConversationStreamHandlers(
           handlers.onAssistantUsageUpdated?.(address, turnId, usage),
         onAssistantGenerationStarted: (turnId) =>
           handlers.onAssistantGenerationStarted?.(address, turnId),
+        onAssistantToolSettled: (turnId) =>
+          handlers.onAssistantToolSettled?.(address, turnId),
         onSubagentActivity: (payload) =>
           handlers.onSubagentActivity?.(address, payload),
         onRuntimeTaskTitleUpdated: (payload) =>
@@ -348,13 +390,14 @@ export function hasSettledRuntimeReply(
   turnId: string,
 ): boolean {
   const turn = turns?.[findHistoryTurn(turns, turnId)];
-  if (!turn || turn.orderOnly || !isTerminalTurnStatus(turn.status)) return false;
+  if (!turn || turn.orderOnly || !isTerminalTurnStatus(turn.status))
+    return false;
   // Claude and ACP persist the submitted user row as done before queue admission.
   // Its delivery status alone cannot settle the assistant's turn.
   return (
     turn.status !== "done" ||
     turn.completedAt != null ||
-    turn.items.some(item => item.type !== "user_message")
+    turn.items.some((item) => item.type !== "user_message")
   );
 }
 
@@ -371,6 +414,12 @@ export function createRuntimeTaskStreamHandlers(
   const unsettledAssistantTurnIds = new Set<string>();
   const settledAssistantTurnIds = new Set<string>();
   const blockKinds = new Map<string, "thinking" | "text" | "tool">();
+  const settledToolBlocks = new Set<string>();
+  // Blocks whose output must not contribute to model-call timing: nested
+  // subagent output and synthetic runtime retry status blocks.
+  const excludedBlocks = createSubtaskBlockSet();
+  const observedToolBlocks = createSubtaskBlockSet();
+  const toolInputBlocks = createSubtaskBlockSet();
   const startedTurnIds = new Set<string>();
   const startAssistantTurn = (turnId: string) => {
     if (startedTurnIds.has(turnId)) return;
@@ -394,7 +443,7 @@ export function createRuntimeTaskStreamHandlers(
   };
   // Turns within one task can overlap: a subagent turn can settle while the
   // host turn is still streaming. Resetting the generation tracking would make
-  // the host turn's next delta fire a spurious speed-window reset, so the
+  // the host turn's next delta start a spurious new model call, so the
   // state is only cleared when the settling turn owns the current generation.
   const clearTokenMetricBlockStateForTurn = (turnId: string) => {
     if (generationKey !== turnId) return;
@@ -411,6 +460,17 @@ export function createRuntimeTaskStreamHandlers(
       if (oldest === undefined) break;
       blockKinds.delete(oldest);
     }
+  };
+  const markToolSettled = (subtaskId: string, blockId: string) => {
+    const key = subtaskId + ":" + blockId;
+    if (settledToolBlocks.has(key)) return;
+    settledToolBlocks.add(key);
+    while (settledToolBlocks.size > MAX_TRACKED_STREAM_BLOCKS) {
+      const oldest = settledToolBlocks.values().next().value;
+      if (oldest === undefined) break;
+      settledToolBlocks.delete(oldest);
+    }
+    handlers.onAssistantToolSettled?.(subtaskId);
   };
   const recordBlockCreatedOutput = (
     subtaskId: string,
@@ -429,6 +489,10 @@ export function createRuntimeTaskStreamHandlers(
         reasoning: "",
         contentMode: "delta",
       });
+    else if (block.type === "tool")
+      // Tool arguments are model output. The recorder only needs the
+      // observation boundary, so avoid copying a large structured input.
+      handlers.onAssistantOutputObserved?.(subtaskId);
   };
   const recordToolInputDelta = (
     subtaskId: string,
@@ -436,9 +500,6 @@ export function createRuntimeTaskStreamHandlers(
   ) => {
     if (!toolInputDelta) return;
     handlers.onAssistantOutputDelta?.(subtaskId, {
-      // estimateTextTokens samples a bounded slice, so handing it the full
-      // delta keeps large tool arguments from under-counting the output speed
-      // without allocating a copy of the argument.
       text: toolInputDelta,
       reasoning: "",
       contentMode: "delta",
@@ -478,7 +539,11 @@ export function createRuntimeTaskStreamHandlers(
     }
   };
   const isReplayedStart = (turnId: string) => {
-    if (unsettledAssistantTurnIds.has(turnId) || settledAssistantTurnIds.has(turnId)) return true;
+    if (
+      unsettledAssistantTurnIds.has(turnId) ||
+      settledAssistantTurnIds.has(turnId)
+    )
+      return true;
     if (!hasSettledRuntimeReply(handlers.getTurns?.(), turnId)) return false;
     // An earlier chunk can start metrics before the opening event. A tracked
     // turn still needs its own settlement even if history already completed.
@@ -519,6 +584,12 @@ export function createRuntimeTaskStreamHandlers(
     startedTurnIds.delete(lifecycleTurnId);
     clearTokenMetricBlockStateForTurn(lifecycleTurnId);
     clearTokenMetricBlockStateForTurn(terminalTurnId);
+    excludedBlocks.clear(lifecycleTurnId);
+    excludedBlocks.clear(terminalTurnId);
+    observedToolBlocks.clear(lifecycleTurnId);
+    observedToolBlocks.clear(terminalTurnId);
+    toolInputBlocks.clear(lifecycleTurnId);
+    toolInputBlocks.clear(terminalTurnId);
     rememberSettledAssistantTurn(terminalTurnId);
     rememberSettledAssistantTurn(lifecycleTurnId);
     if (errorType) {
@@ -529,6 +600,9 @@ export function createRuntimeTaskStreamHandlers(
   };
   const recoverAssistantTurn = (turnId: string) => {
     clearTokenMetricBlockStateForTurn(turnId);
+    excludedBlocks.clear(turnId);
+    observedToolBlocks.clear(turnId);
+    toolInputBlocks.clear(turnId);
     unsettledAssistantTurnIds.delete(turnId);
     firstTokenSent.delete(turnId);
     startedTurnIds.delete(turnId);
@@ -901,22 +975,61 @@ export function createRuntimeTaskStreamHandlers(
           normalizedBlockType: block?.type ?? null,
         },
       );
-      // A completed tool or file-change block also ends a model call. Those
-      // arrive as created blocks rather than a tool-done update, so the next
-      // model call must still start its own speed window. Read this from the raw
-      // payload because a partially normalized block can still be dropped.
+      // A completed tool or file-change block also ends a model call. Read this
+      // from the raw payload because a partially normalized block can still be
+      // dropped.
       const rawBlock: Record<string, unknown> = isRecord(payload.block)
         ? payload.block
         : {};
+      const parentToolUseId =
+        block?.parentToolUseId ||
+        (typeof rawBlock.parent_tool_use_id === "string"
+          ? rawBlock.parent_tool_use_id
+          : typeof rawBlock.parentToolUseId === "string"
+            ? rawBlock.parentToolUseId
+            : "");
+      const nested = parentToolUseId.length > 0;
+      const retryStatus =
+        (block?.type === "tool" &&
+          block.toolName === RUNTIME_RECONNECTING_TOOL_NAME) ||
+        (rawBlock.type === "tool" &&
+          (rawBlock.toolName === RUNTIME_RECONNECTING_TOOL_NAME ||
+            rawBlock.tool_name === RUNTIME_RECONNECTING_TOOL_NAME));
+      const terminalBlock =
+        rawBlock.status === "done" ||
+        rawBlock.status === "error" ||
+        block?.status === "done" ||
+        block?.status === "error";
+      const excluded = nested || retryStatus;
+      if (excluded) {
+        const excludedBlockId =
+          block?.id ??
+          (typeof rawBlock.id === "string" ? rawBlock.id : undefined);
+        if (excludedBlockId) {
+          if (terminalBlock)
+            excludedBlocks.delete(identity.subtaskId, excludedBlockId);
+          else excludedBlocks.add(identity.subtaskId, excludedBlockId);
+        }
+      }
       const completesModelCall =
         rawBlock.type === "file_changes" ||
         (rawBlock.type === "tool" &&
           (rawBlock.status === "done" || rawBlock.status === "error"));
+      const completionBlockId =
+        typeof rawBlock.id === "string" ? rawBlock.id : null;
       const settled = settledAssistantTurnIds.has(identity.subtaskId);
       // A late completed block from an already settled turn must not clear
       // the generation key: that would make the next delta of the currently
-      // streaming turn fire a spurious speed-window reset.
-      if (completesModelCall && !settled) generationKey = "";
+      // streaming turn start a new model call.
+      if (completesModelCall && !settled && !excluded) generationKey = "";
+      if (
+        completesModelCall &&
+        !settled &&
+        !excluded &&
+        completionBlockId &&
+        terminalBlock
+      )
+        markToolSettled(identity.subtaskId, completionBlockId);
       if (!block) return;
       // A settled turn must not be reopened by a block that arrives late, but
       // background terminals keep streaming blocks after the assistant turn
@@ -924,13 +1037,32 @@ export function createRuntimeTaskStreamHandlers(
       if (!settled) startAssistantTurn(identity.subtaskId);
       if (
         !settled &&
+        !excluded &&
         (block.type === "thinking" ||
           block.type === "text" ||
           block.type === "tool")
       ) {
-        rememberBlockKind(block.id, block.type);
-        generationStarted(identity.subtaskId);
-        recordBlockCreatedOutput(identity.subtaskId, block);
+        const isTool = block.type === "tool";
+        const hasToolInput =
+          isTool &&
+          block.toolInput !== undefined &&
+          Object.keys(block.toolInput).length > 0;
+        const repeatedToolSnapshot =
+          isTool &&
+          observedToolBlocks.has(identity.subtaskId, block.id) &&
+          (toolInputBlocks.has(identity.subtaskId, block.id) ||
+            !hasToolInput ||
+            block.status === "done" ||
+            block.status === "error");
+        if (!repeatedToolSnapshot) {
+          rememberBlockKind(block.id, block.type);
+          generationStarted(identity.subtaskId);
+          recordBlockCreatedOutput(identity.subtaskId, block);
+          if (isTool) {
+            observedToolBlocks.add(identity.subtaskId, block.id);
+            if (hasToolInput) toolInputBlocks.add(identity.subtaskId, block.id);
+          }
+        }
       }
       if (block.type === "file_changes") {
         rememberStreamedFileChanges(
@@ -969,23 +1101,50 @@ export function createRuntimeTaskStreamHandlers(
       // completes, so those updates still have to reach the message layer.
       const settled = settledAssistantTurnIds.has(identity.subtaskId);
       if (!settled) startAssistantTurn(identity.subtaskId);
-      if (!snapshot && payload.content !== undefined) {
-        const normalized = normalizeChatBlock(identity.subtaskId, {
-          id: payload.blockId,
-          type: "text",
-        });
-        if (normalized) rememberBlockKind(payload.blockId, "text");
+      const snapshotBlock =
+        snapshot && normalizeChatBlock(identity.subtaskId, snapshot);
+      const completed = payload.status === "done" || payload.status === "error";
+      const retryStatus =
+        snapshotBlock?.type === "tool" &&
+        snapshotBlock.toolName === RUNTIME_RECONNECTING_TOOL_NAME;
+      const excluded =
+        (payload.parentToolUseId?.length ?? 0) > 0 ||
+        (snapshotBlock?.parentToolUseId?.length ?? 0) > 0 ||
+        retryStatus ||
+        excludedBlocks.has(identity.subtaskId, payload.blockId);
+      if (excluded) {
+        if (completed)
+          excludedBlocks.delete(identity.subtaskId, payload.blockId);
+        else excludedBlocks.add(identity.subtaskId, payload.blockId);
       }
-      if (payload.contentDelta && !blockKinds.has(payload.blockId))
-        rememberBlockKind(payload.blockId, "thinking");
-      if (payload.toolInputDelta && !blockKinds.has(payload.blockId))
-        rememberBlockKind(payload.blockId, "tool");
-      if (
+      if (!excluded) {
+        // The decoder permits a first tool snapshot to reach onBlockUpdated
+        // without a prior block.created event.
+        if (snapshotBlock?.type === "tool" && !blockKinds.has(payload.blockId))
+          rememberBlockKind(payload.blockId, "tool");
+        if (!snapshot && payload.content !== undefined) {
+          const normalized = normalizeChatBlock(identity.subtaskId, {
+            id: payload.blockId,
+            type: "text",
+          });
+          if (normalized) rememberBlockKind(payload.blockId, "text");
+        }
+        if (payload.contentDelta && !blockKinds.has(payload.blockId))
+          rememberBlockKind(payload.blockId, "thinking");
+        if (payload.toolInputDelta && !blockKinds.has(payload.blockId))
+          rememberBlockKind(payload.blockId, "tool");
+      }
+      const completedToolBlock =
         !settled &&
+        !excluded &&
         blockKinds.get(payload.blockId) === "tool" &&
-        (payload.status === "done" || payload.status === "error")
-      )
+        completed;
+      if (completedToolBlock) {
         generationKey = "";
+        markToolSettled(identity.subtaskId, payload.blockId);
+      }
+      if (completed)
+        toolInputBlocks.delete(identity.subtaskId, payload.blockId);
       debugRuntimeStreamEvent(
         diagnostics,
         "block:updated",
@@ -1009,11 +1168,11 @@ export function createRuntimeTaskStreamHandlers(
         },
       );
       const fileChanges = normalizeTurnFileChanges(payload.fileChanges);
-      if (!settled) {
+      if (!settled && !excluded) {
         // A provider can resume the next model call by streaming into an
         // existing block, without a new block.created and without chat chunks.
         // Real output on a block therefore also marks the generation start,
-        // so the speed window resets after the previous call ended at a tool.
+        // so the next model-call boundary is observed after the tool ended.
         if (payload.contentDelta || payload.toolInputDelta) {
           generationStarted(identity.subtaskId);
           recordBlockOutputDelta(
@@ -1022,6 +1181,21 @@ export function createRuntimeTaskStreamHandlers(
             payload.contentDelta,
           );
           recordToolInputDelta(identity.subtaskId, payload.toolInputDelta);
+          if (payload.toolInputDelta) {
+            observedToolBlocks.add(identity.subtaskId, payload.blockId);
+            toolInputBlocks.add(identity.subtaskId, payload.blockId);
+          }
+        } else if (
+          payload.toolInput !== undefined &&
+          blockKinds.get(payload.blockId) === "tool" &&
+          payload.status !== "done" &&
+          payload.status !== "error" &&
+          !toolInputBlocks.has(identity.subtaskId, payload.blockId)
+        ) {
+          generationStarted(identity.subtaskId);
+          handlers.onAssistantOutputObserved?.(identity.subtaskId);
+          observedToolBlocks.add(identity.subtaskId, payload.blockId);
+          toolInputBlocks.add(identity.subtaskId, payload.blockId);
         }
       }
       if (fileChanges) {
@@ -1032,8 +1206,6 @@ export function createRuntimeTaskStreamHandlers(
           fileChanges,
         );
       }
-      const snapshotBlock =
-        snapshot && normalizeChatBlock(identity.subtaskId, snapshot);
       handlers.onMessageAction({
         type: "block_updated",
         subtaskId: identity.subtaskId,
