@@ -21,6 +21,7 @@ const CHANNEL: &str = "wegent:project:incoming:v1";
 pub(crate) struct NativeEvents {
     pub(crate) sender: crate::cloud_projects::issue_creation::delivery::Queue<String>,
     cursor: Mutex<scheduler::NativeRecovery>,
+    pub(super) generated_prefix: std::sync::OnceLock<bool>,
 }
 
 pub(crate) fn start(state: &Arc<AppState>) {

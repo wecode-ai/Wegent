@@ -1,5 +1,5 @@
 {
-  "revision": "e58a37b2904c",
+  "revision": "a48dce2fe173",
   "tables": [
     {
       "table": "background_executions",
@@ -429,6 +429,7 @@
         "CREATE INDEX idx_loop_items_parent_type_created ON loop_items (parent_id, resource_type, created_at, sort_order)",
         "CREATE INDEX idx_loop_items_project_path ON loop_items (cloud_project_id, path)",
         "CREATE INDEX idx_loop_items_project_type ON loop_items (cloud_project_id, resource_type)",
+        "CREATE INDEX idx_loop_items_status ON loop_items (status) COMMENT 'a48dce2fe173:replaced'",
         "CREATE INDEX idx_loop_items_user_type_item ON loop_items (user_id, resource_type, loop_item_id)",
         "CREATE INDEX ix_loop_items_assignee_team_id ON loop_items (assignee_team_id)",
         "CREATE INDEX ix_loop_items_assignee_user_id ON loop_items (assignee_user_id)",
@@ -440,7 +441,6 @@
         "CREATE INDEX ix_loop_items_parent_id ON loop_items (parent_id)",
         "CREATE INDEX ix_loop_items_project_space ON loop_items (project_space)",
         "CREATE INDEX ix_loop_items_resource_type ON loop_items (resource_type)",
-        "CREATE INDEX ix_loop_items_status ON loop_items (status)",
         "CREATE INDEX ix_loop_items_user_id ON loop_items (user_id)"
       ]
     },
