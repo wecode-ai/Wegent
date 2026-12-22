@@ -18,6 +18,8 @@ import { reloadMainWindow, waitForControlValue } from './workspace-flows.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
 
 async function verifyProjectDeviceVisibility(control, projectId, targetPath) {
+  const selectDevice = () =>
+    control.command('clickWhenEnabled', '[data-testid="cloud-work-select-' + CLOUD_DEVICE_ID + '"]')
   const toggle = `[data-testid="show-device-projects-${CLOUD_DEVICE_ID}"]`
   const row = `project-row-${projectId}`
   const card = `cloud-work-project-${projectId}`
@@ -29,6 +31,7 @@ async function verifyProjectDeviceVisibility(control, projectId, targetPath) {
     !snapshot.text.includes(targetPath)
 
   await waitForSnapshot(control, shown, 'Expected the edited cloud project in both lists')
+  await selectDevice()
   await control.command('clickWhenEnabled', toggle + '[aria-checked="true"]')
   await control.command('waitFor', toggle + '[aria-checked="false"]')
   await waitForSnapshot(
@@ -38,6 +41,7 @@ async function verifyProjectDeviceVisibility(control, projectId, targetPath) {
   )
   await reloadMainWindow(control, 'Could not reload after hiding cloud projects')
   await control.command('navigate', 'body', { value: '/cloud-work' })
+  await selectDevice()
   await control.command('waitFor', toggle + '[aria-checked="false"]')
   await waitForSnapshot(control, hidden, 'The cloud device selection did not survive reload')
   await control.command('clickWhenEnabled', toggle)

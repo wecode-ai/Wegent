@@ -178,9 +178,10 @@ pub(crate) async fn build_subscription_execution_request(
 pub(crate) async fn build_background_execution_request(
     state: &AppState,
     input: &BuildExecutionRequestInput<'_>,
+    lead_model: Option<serde_json::Map<String, Value>>,
 ) -> Result<ExecutionRequest, FastApiError> {
     authorize_pipeline_turn(state, input).await?;
-    request::build_background_execution_request(&services(state), input).await
+    request::build_background_execution_request(&services(state), input, lead_model).await
 }
 
 #[cfg(test)]

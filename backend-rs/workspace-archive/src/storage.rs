@@ -263,9 +263,13 @@ impl ArchiveStorage {
         &self,
         http: &RequestHttp<'_>,
         task_id: i64,
+        generation: Option<&str>,
     ) -> anyhow::Result<(String, String)> {
         self.ensure_ready(http).await?;
-        let key = format!("workspace-archives/{task_id}/archive.tar.gz");
+        let key = match generation {
+            Some(generation) => format!("workspace-archives/{task_id}/{generation}/archive.tar.gz"),
+            None => format!("workspace-archives/{task_id}/archive.tar.gz"),
+        };
         let uri = format!("/{}/{}", self.bucket, encode_object_path(&key));
         let url = s3_presign::presign(
             self.scheme(),

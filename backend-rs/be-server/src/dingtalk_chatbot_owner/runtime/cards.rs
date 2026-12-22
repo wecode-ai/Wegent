@@ -120,12 +120,25 @@ fn resolved_address(request: &Value, history: &OwnedTranscript) -> Result<Value>
     )
 }
 
-pub(super) async fn resolve_continuation<M: Sync>(
+async fn resolve_continuation<M: Sync>(
     session: &Session<'_, M>,
     request: &mut Value,
 ) -> Result<()> {
-    let history = session.transcript(request, true).await?;
-    *request = resolved_address(request, &history)?;
+    let history = session
+        .transcript(
+            request,
+            wegent_runtime_work::TranscriptPurpose::Continuation,
+        )
+        .await?;
+    apply_continuation(session, request, &history).await
+}
+
+pub(super) async fn apply_continuation<M: Sync>(
+    session: &Session<'_, M>,
+    request: &mut Value,
+    history: &OwnedTranscript,
+) -> Result<()> {
+    *request = resolved_address(request, history)?;
     let handle = &request["runtimeHandle"];
     let origin = &handle["origin"];
     if origin["projectStore"] != "local" && !handle["cloudProjectId"].is_null() {

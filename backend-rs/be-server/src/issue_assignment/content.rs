@@ -34,9 +34,7 @@ pub(super) fn due_at(value: &Value) -> Result<Option<chrono::NaiveDateTime>, Fas
         return Ok(None);
     }
     let s = value.as_str().ok_or_else(invalid)?;
-    chrono::DateTime::parse_from_rfc3339(s)
-        .map(|d| d.naive_utc())
-        .or_else(|_| s.parse())
+    crate::cloud_projects::issue_creation::parse_issue_datetime(s)
         .map(Some)
         .map_err(|_| invalid())
 }
@@ -261,6 +259,11 @@ fn content_edits_do_not_capture_assignment_or_completion() {
     ));
     assert!(due_at(&Value::Null).unwrap().is_none());
     assert!(due_at(&json!("invalid")).is_err());
+    assert_eq!(
+        due_at(&json!("2026-12-15")).unwrap(),
+        due_at(&json!("2026-12-15T00:00:00")).unwrap()
+    );
+    assert!(due_at(&json!("2026-02-29")).is_err());
 }
 
 #[test]

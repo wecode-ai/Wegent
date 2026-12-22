@@ -1,7 +1,13 @@
+import { act, fireEvent, render } from '@testing-library/react'
+import { createElement } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
+import type { LiveTranscript } from '@/components/chat/useConversationSnapshot'
+import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
+import { getPlatform } from '@/lib/platform'
 import {
   applyRuntimeConversationAction,
   clearRuntimeConversationCacheForTests,
+  getRuntimeConversationSnapshot,
   getRuntimeConversationTurns,
   subscribeRuntimeConversation,
 } from './runtimeConversationCache'
@@ -9,6 +15,81 @@ import {
 afterEach(() => {
   clearRuntimeConversationCacheForTests()
   vi.useRealTimers()
+})
+
+test('shows a pending append immediately when find takes over or the turn settles', async ({
+  onTestFinished,
+}) => {
+  vi.stubGlobal('__WEWORK_RUNTIME_CONFIG__', { desktopHost: 'electron' })
+  onTestFinished(() => vi.unstubAllGlobals())
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'],
+  })
+  const address = { deviceId: 'device', taskId: 'task' }
+  const subtaskId = 'turn'
+  const transcript: LiveTranscript = {
+    getSnapshot: () => getRuntimeConversationSnapshot(address),
+    subscribe: listener =>
+      subscribeRuntimeConversation(address, (_, coalesced) => listener(coalesced)),
+  }
+  applyRuntimeConversationAction(address, {
+    type: 'assistant_started',
+    taskId: address.taskId,
+    subtaskId,
+  })
+  const append = (content: string) =>
+    act(() => {
+      applyRuntimeConversationAction(address, {
+        type: 'assistant_chunk',
+        subtaskId,
+        itemId: 'reply',
+        content,
+      })
+      vi.advanceTimersByTime(100)
+    })
+  const list = render(
+    createElement(ScrollableMessageArea, {
+      conversationKey: 'task',
+      messages: [],
+      searchActive: true,
+      transcript,
+    })
+  )
+  onTestFinished(() => list.unmount())
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  append('First')
+  const paragraph = list.getByText('First')
+  append(' second')
+  append(' third')
+  expect(paragraph.textContent).toBe('First')
+  expect(transcript.getSnapshot().messages.at(-1)?.content).toBe('First second third')
+  await advance(25)
+  expect(paragraph.textContent).toBe('First second third')
+  for (const word of [' one', ' two']) {
+    append(word)
+    await advance(120)
+    expect(paragraph.textContent?.endsWith(word)).toBe(false)
+    fireEvent.keyDown(window, {
+      key: 'f',
+      ...(getPlatform() === 'mac' ? { metaKey: true } : { ctrlKey: true }),
+    })
+    expect(list.getByTestId('conversation-find-input')).toBeInTheDocument()
+    expect(paragraph.textContent?.endsWith(word)).toBe(true)
+    append(' more')
+    expect(paragraph.textContent?.endsWith(word)).toBe(true)
+    await advance(150)
+    expect(paragraph.textContent?.endsWith(' more')).toBe(true)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(list.queryByTestId('conversation-find-input')).toBeNull()
+  }
+  append(' final')
+  act(() => applyRuntimeConversationAction(address, { type: 'assistant_done', subtaskId }))
+  expect(paragraph.textContent).toBe('First second third one more two more final')
+  await advance(250)
+  expect(list.getByText('First second third one more two more final')).toBe(paragraph)
 })
 
 test('coalesces native block bursts while preserving bounded item order and terminal state', () => {

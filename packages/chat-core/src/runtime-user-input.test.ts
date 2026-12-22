@@ -557,7 +557,7 @@ describe('async reply client identity', () => {
     })
   })
 
-  test.each(['connection_work', 'connection_event', 'stand_in_activity'] as const)(
+  test.each(['connection_work', 'connection_event', 'stand_in_activity', 'wework_control'] as const)(
     'does not treat automated %s messages as human replies to async questions',
     source => {
       const question = {

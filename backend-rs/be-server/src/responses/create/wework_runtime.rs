@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::models::ModelSelection;
-use super::models::cloud_model_config;
+use super::models::{base_cloud_model_config, cloud_model_config};
 use super::{RUNTIME_EXECUTION_ID_BASE, RUNTIME_EXECUTION_ID_SPAN, WeworkResponseCreate};
 use crate::auth::UserRow;
 use crate::background_jobs::project::runtime_rpc;
@@ -794,11 +794,12 @@ impl wegent_runtime_work::ContinuationCompiler for AppState {
         task: &str,
         device: &str,
         message: &str,
-        history: &wegent_runtime_work::OwnedTranscript,
+        context: wegent_runtime_work::ContinuationContext<'_>,
         binding: Option<&Value>,
         selection: &Value,
         attachment_ids: &[i64],
     ) -> Result<Value, FastApiError> {
+        let history = context.history();
         let path = &history.workspace_path;
         let team_id = binding.and_then(|h| h["wegentTeam"]["id"].as_i64());
         let selection = continuation_model(selection)?;
@@ -811,11 +812,12 @@ impl wegent_runtime_work::ContinuationCompiler for AppState {
             }
             return Box::pin(materialize::continue_team(self, owner, intent)).await;
         }
-        if history
-            .origin
-            .as_ref()
-            .and_then(Value::as_object)
-            .is_some_and(materialize::delegated_origin)
+        if !context.authorized_board_task()
+            && history
+                .origin
+                .as_ref()
+                .and_then(Value::as_object)
+                .is_some_and(materialize::delegated_origin)
         {
             return Err(FastApiError::forbidden(
                 "Insufficient permission to execute in this project",
@@ -851,7 +853,7 @@ impl wegent_runtime_work::ContinuationCompiler for AppState {
             "",
             selection.as_ref().filter(|_| native.is_none()),
             attachment_ids,
-            history.personal_runtime_control,
+            history.personal_runtime_control && !context.authorized_board_task(),
         )
         .await?;
         if let Some((model, name, role, preferences)) = principal {
@@ -890,6 +892,13 @@ impl wegent_runtime_work::ContinuationCompiler for AppState {
         }
         bind_workspace(&mut request, path, device);
         request["origin"] = json!(history.origin);
+        if context.authorized_board_task() {
+            let origin = &request["origin"];
+            request["cloud_project_id"] = origin
+                .get("cloudProjectId")
+                .unwrap_or(&origin["cloud_project_id"])
+                .clone();
+        }
         if selection.is_some() && history.runtime == "claude_code" {
             request["model_config"]["default_headers"]["X-Wegent-Upstream-Header-wecode-executor"] =
                 json!("claude");

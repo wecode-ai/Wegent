@@ -673,6 +673,7 @@ impl RuntimeWorkRpcHandler {
             input
         };
         apply_runtime_payload_metadata(&mut request, &payload);
+        request.extra.remove(side_source::SIDE_PARENT);
         if is_codex_runtime(&runtime)
             && !request.ephemeral
             && request
@@ -1235,6 +1236,7 @@ impl RuntimeWorkRpcHandler {
             turn.initial_thread_goal = initial_thread_goal_from_payload(&payload);
             if let Some(mut source) = side_source.take() {
                 self.prepare_side_source(&mut source).await?;
+                self.bind_side_parent(&mut turn.request, &payload);
                 turn.fork_thread_id = Some(source.thread_id);
                 turn.fork_thread_path = source.thread_path;
             }
@@ -1356,7 +1358,7 @@ impl RuntimeWorkRpcHandler {
         turn_id: &str,
         client_user_message_id: Option<&str>,
     ) {
-        self.store.update_task(local_task_id, |link| {
+        let record = |link: &mut RuntimeTaskLink| {
             if !link.runtime_handle.is_object() {
                 link.runtime_handle = json!({});
             }
@@ -1392,7 +1394,9 @@ impl RuntimeWorkRpcHandler {
                     link.thread_id.as_deref(),
                 );
             }
-        });
+        };
+        self.store
+            .update_native_prompt(local_task_id, client_user_message_id, record, |_| ());
     }
 
     pub(super) fn record_superseded_runtime_transcript_turn(
@@ -2035,13 +2039,12 @@ impl RuntimeWorkRpcHandler {
                 .cloned()
                 .unwrap_or_else(|| json!(uuid::Uuid::new_v4().to_string()));
         }
+        let from_control = payload["source"]["source"] == "wework_control";
         let existing_link = self.store.read_task(&local_task_id, |link| {
-            if matches!(link.runtime.as_str(), "claude_code" | "acp")
-                && !link.has_platform_history()
-            {
-                link.shell_execution_snapshot()
+            if from_control {
+                link.control_continuation_snapshot()
             } else {
-                link.clone()
+                link.continuation_snapshot()
             }
         });
         if existing_link
@@ -2234,7 +2237,9 @@ impl RuntimeWorkRpcHandler {
         }) {
             let settled_through =
                 settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
-            let receipt = self.send_platform_message(link, binding, &payload).await?;
+            let receipt = self
+                .send_platform_message(link, binding, &payload, from_control)
+                .await?;
             if receipt["accepted"] == true {
                 if let Some(settled_through) = settled_through {
                     self.settle_pending_async_questions_through(&local_task_id, settled_through);

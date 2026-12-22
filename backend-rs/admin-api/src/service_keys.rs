@@ -370,8 +370,8 @@ mod creation_tests {
         assert!(!sql.contains(key));
         assert!(sql.contains(&wegent_identity::flexible_auth::hex_sha256(key.as_bytes())));
         assert!(sql.contains(&format!("{}...", &key[..11])));
-        assert_eq!(requests[insert + 1].sql, "COMMIT");
-        assert!(requests[insert + 2].sql.contains("FROM api_keys"));
+        assert!(requests[insert + 1].sql.contains("FROM api_keys"));
+        assert_eq!(requests[insert + 2].sql, "COMMIT");
         assert!(
             requests[insert + 3]
                 .sql

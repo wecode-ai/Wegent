@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 import {
+  CONVERSATION_SCROLL_WRITE_SOURCE,
+  observeConversationScrollIntentReset,
+  observeConversationScrollWrites,
+} from './conversationScrollWrite'
+import {
   createConversationScrollState,
   type ConversationScrollInput,
 } from './conversationScrollState'
@@ -14,7 +19,10 @@ import { createMessageListViewportPort } from './messageListViewportPort'
 import { restoreConversationAnchor } from './conversationScrollGeometry'
 import type { ConversationVirtualizer } from './useConversationVirtualizer'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 it('offers a jump after restoring a reader and follows a growing bottom during the jump', () => {
   const key = 'restore-reading'
@@ -548,6 +556,87 @@ it('restores the bottom immediately after width changes even while streaming', (
   expect(requestFrame).toHaveBeenCalledTimes(previousFrameCount + 1)
   requestFrame.mock.calls[previousFrameCount][0](32)
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 2960, behavior: 'smooth' })
+  releaseContent()
+  dispose()
+})
+
+it('notifies scroll intent reset on user input and jump-to-bottom and marks smooth follow writes non-instant', () => {
+  let nextFrameId = 1
+  const requestFrame = vi
+    .spyOn(window, 'requestAnimationFrame')
+    .mockImplementation(() => nextFrameId++)
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+  let notifyResize = () => {}
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        notifyResize = callback
+      }
+      observe() {}
+      disconnect() {}
+    }
+  )
+  const viewport = document.createElement('div')
+  const content = viewport.appendChild(document.createElement('div'))
+  let scrollHeight = 2000
+  viewport.scrollTop = 1360
+  Object.defineProperties(viewport, {
+    clientWidth: { value: 736 },
+    clientHeight: { value: 640 },
+    scrollHeight: { get: () => scrollHeight },
+    scrollTo: {
+      value: vi.fn(({ top, behavior }: ScrollToOptions) => {
+        if (behavior !== 'smooth') viewport.scrollTop = top ?? 0
+      }),
+    },
+  })
+  const intentResets = vi.fn()
+  const writes: Array<{ source: number; instant: boolean }> = []
+  const stopIntent = observeConversationScrollIntentReset(viewport, intentResets)
+  const stopWrites = observeConversationScrollWrites(viewport, event => {
+    writes.push({ source: event.source, instant: event.instant })
+  })
+  const message = {
+    id: 'reply',
+    role: 'assistant',
+    content: 'Start',
+    status: 'streaming',
+    createdAt: '',
+  } as const
+  const input = { messages: [message], scrollRef: { current: viewport } }
+  const ports = {
+    scrollRef: input.scrollRef,
+    externalScrollInteractionRef: undefined,
+    contentRef: { current: content },
+    virtualizerRef: { current: null },
+    owner: { lease: null },
+  }
+  const state = createConversationScrollState(null, input)
+  const dispose = state.subscribe(() => {})
+  state.update(input, ports)
+  const releaseContent = state.bindContent(content, ports)
+
+  // Smooth follow records a non-instant controllerBottom write.
+  scrollHeight = 2600
+  state.update({ ...input, messages: [{ ...message, content: 'Start and continue' }] }, ports)
+  notifyResize()
+  requestFrame.mock.lastCall?.[0](16)
+  expect(writes).toContainEqual({
+    source: CONVERSATION_SCROLL_WRITE_SOURCE.controllerBottom,
+    instant: false,
+  })
+
+  // User wheel input and jump-to-bottom both immediately notify intent reset,
+  // even when the viewport is already at the bottom.
+  state.markInput(new WheelEvent('wheel', { deltaY: -40 }))
+  expect(intentResets).toHaveBeenCalledTimes(1)
+  viewport.scrollTop = scrollHeight - 640
+  state.handleScrollToBottom()
+  expect(intentResets).toHaveBeenCalledTimes(2)
+
+  stopIntent()
+  stopWrites()
   releaseContent()
   dispose()
 })

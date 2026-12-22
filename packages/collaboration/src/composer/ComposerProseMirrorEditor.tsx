@@ -1,7 +1,9 @@
 import type { ComposerAppliedInsertion, ComposerPosition, MapComposerPosition } from './composerInputTypes'
 import {
+  createContext,
   forwardRef,
   useCallback,
+  useContext,
   useImperativeHandle,
   useLayoutEffect,
   useState,
@@ -13,6 +15,7 @@ import type { ComposerEditorServices } from './ComposerEditorServices'
 import type { ComposerPrediction } from './ComposerPredictionContext'
 import type { ComposerLinkEditRange, ComposerLinkPayload } from './composerLinks'
 import { createComposerEditorWidget } from './composerEditorWidget'
+export const PreserveDraftSourceContext = createContext(false)
 export interface ComposerEditorSnapshot {
   value: string
   selectionOffset: number
@@ -36,6 +39,7 @@ export interface ComposerEditorHandle {
 }
 
 export interface ComposerProseMirrorEditorProps {
+  preserveDraftSource?: boolean
   services?: ComposerEditorServices
   value: string
   onChange: (value: string, mapPosition?: MapComposerPosition) => void
@@ -76,7 +80,9 @@ export interface ComposerProseMirrorEditorProps {
 export const ComposerProseMirrorEditor = forwardRef<
   ComposerEditorHandle,
   ComposerProseMirrorEditorProps
->(function ComposerProseMirrorEditor(props, forwardedRef) {
+>(function ComposerProseMirrorEditor(input, forwardedRef) {
+  const preserveDraftSource = useContext(PreserveDraftSourceContext)
+  const props = preserveDraftSource ? { ...input, preserveDraftSource } : input
   const [widget] = useState(() => createComposerEditorWidget(props))
   const presentation = useSyncExternalStore(
     widget.subscribe,

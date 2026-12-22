@@ -3,10 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_project_coordination::loop_tasks::{
     issue_invitation::{
         ACTIVE_ASSIGNED_ISSUES_SQL, PARTICIPATING_ISSUES_SQL, collaborator_exists,
@@ -238,7 +238,7 @@ fn args<'a>(ids: impl Iterator<Item = &'a String>) -> Vec<StatementArg> {
 }
 
 async fn read_streams(
-    tx: &mut impl MysqlQuery,
+    tx: &mut impl MysqlExecutor,
     query: &CommentEventRequest,
 ) -> MysqlResult<(
     BTreeMap<String, i64>,
@@ -338,7 +338,7 @@ async fn read_streams(
 }
 
 async fn read_messages(
-    tx: &mut impl MysqlQuery,
+    tx: &mut impl MysqlExecutor,
     ids: &BTreeSet<String>,
 ) -> MysqlResult<BTreeMap<String, MessageRow>> {
     if ids.is_empty() {
@@ -372,7 +372,7 @@ struct Issue {
 }
 
 async fn read_issues(
-    tx: &mut impl MysqlQuery,
+    tx: &mut impl MysqlExecutor,
     user: i32,
     ids: &BTreeSet<String>,
     exact_ids: &BTreeSet<String>,
@@ -418,7 +418,7 @@ struct Project {
 }
 
 async fn read_projects(
-    tx: &mut impl MysqlQuery,
+    tx: &mut impl MysqlExecutor,
     user: i32,
     ids: &BTreeSet<String>,
 ) -> MysqlResult<BTreeMap<String, Project>> {
@@ -580,7 +580,7 @@ fn following_transition_at(history: Option<&Json<Value>>, terminal: bool) -> Val
 }
 
 async fn discover_issues(
-    tx: &mut impl MysqlQuery,
+    tx: &mut impl MysqlExecutor,
     user: i32,
     discovery: &Discovery,
     limit: usize,
@@ -621,7 +621,7 @@ async fn discover_issues(
     Ok(json!({"sources":[],"items":items,"nextCursor":cursor}))
 }
 pub(super) async fn query_on(
-    tx: &mut impl MysqlQuery,
+    tx: &mut impl MysqlExecutor,
     user: i32,
     query: &CommentEventRequest,
 ) -> MysqlResult<Value> {

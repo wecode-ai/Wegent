@@ -128,6 +128,7 @@ pub(crate) async fn after_commit(
 struct TriggerContext {
     team: resolution::KindRow,
     user: crate::user_reader::UserRecord,
+    echo_user_message: bool,
 }
 
 /// REST schedules a detached turn only after loading all four ORM entities.
@@ -135,8 +136,10 @@ pub(crate) async fn schedule_device(
     state: &Arc<AppState>,
     turn: &ChatTurn,
     user_id: i64,
+    echo_user_message: bool,
 ) -> Result<(), FastApiError> {
-    let context = refresh_trigger_context(state, turn, user_id, true).await?;
+    let mut context = refresh_trigger_context(state, turn, user_id, true).await?;
+    context.echo_user_message = echo_user_message;
     schedule(state, turn, user_id, Some(context));
     Ok(())
 }
@@ -422,7 +425,11 @@ async fn refresh_trigger_context(
         tracing::error!(user_id, "chat:send trigger user row is missing");
         return Err(FastApiError::internal());
     };
-    Ok(TriggerContext { team, user })
+    Ok(TriggerContext {
+        team,
+        user,
+        echo_user_message: false,
+    })
 }
 
 async fn trigger_ai(
@@ -432,7 +439,11 @@ async fn trigger_ai(
     context: Option<TriggerContext>,
 ) -> Result<(), FastApiError> {
     let device_rest = context.is_some();
-    let TriggerContext { team, user } = match context {
+    let TriggerContext {
+        team,
+        user,
+        echo_user_message,
+    } = match context {
         Some(context) => context,
         None => refresh_trigger_context(state, turn, user_id, false).await?,
     };
@@ -516,6 +527,10 @@ async fn trigger_ai(
         device_rest.then_some(&user),
     )
     .await?;
+    if echo_user_message {
+        // The compiled prompt may contain private model context.
+        request.device_chat_user_message = Some(turn.message.clone());
+    }
     // Initial device REST turns use the subtask ID implicitly. Retries have
     // an explicit attempt ID so late frames cannot settle a newer execution.
     let attempt = device_attempt_id(&turn.task_json, turn.assistant_subtask_id);

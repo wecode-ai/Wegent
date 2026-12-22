@@ -629,6 +629,7 @@ pub struct RuntimeWorkRpcHandler {
     event_tx: Option<broadcast::Sender<Value>>,
     next_execution_id: Arc<AtomicU64>,
     task_send_gates: collection::TaskSendGates,
+    diff_pages: Arc<crate::local::git_commands::file_pages::FilePages>,
     worktree_lifecycle_gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
     goal_status_revisions:
         Arc<Mutex<HashMap<String, Weak<Mutex<goal_status::GoalStatusRevision>>>>>,
@@ -743,6 +744,7 @@ struct ActiveLocalExecution {
     )>,
     execution_id: u64,
     request: Option<ExecutionRequest>,
+    generated_user_start: Option<Arc<std::sync::Once>>,
     stop_requested: bool,
     stop_acknowledged: bool,
     cancel: oneshot::Sender<()>,
@@ -1280,6 +1282,7 @@ impl RuntimeWorkRpcHandler {
             event_tx,
             next_execution_id: Arc::new(AtomicU64::new(1)),
             task_send_gates: collection::TaskSendGates::default(),
+            diff_pages: Default::default(),
             worktree_lifecycle_gates: Arc::new(Mutex::new(HashMap::new())),
             goal_status_revisions: Arc::new(Mutex::new(HashMap::new())),
             cancelled_pending_sends: Arc::new(Mutex::new(HashMap::new())),

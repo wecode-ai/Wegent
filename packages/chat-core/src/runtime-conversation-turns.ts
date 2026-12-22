@@ -1,15 +1,19 @@
 export {
+  excludeSupersededTurns,
   mergeRuntimeConversationTurns,
   hydrateRuntimeConversationTurns,
   reduceRuntimeConversationTurns,
   projectRuntimeConversationTurns,
   appendRuntimeConversationGuidance,
 } from "./runtime-turns";
-export { retainProjectionForTailItem, runtimeTurnTailRevisionKey } from "./runtime-turn-projection";
+export { retainProjectionForTailItem, runtimeTurnTailRevisionKey, sameTurnsBeforeLast } from "./runtime-turn-projection";
 export { appendAcceptedRuntimeConversationUser, hasVisibleAssistantText } from './runtime-turn-updates'
 export { assistantTextRepresentationContent } from "./runtime-turn-merge";
 export { lastHistoryIndex } from './runtime-history-pages'
 export {
+  findHistoryTurn,
+  hasStartedTurnForMessage,
+  hasUnsettledHistory,
   indexRuntimeHistorySnapshot,
   runtimeConversationTurnActiveSleep,
   runtimeConversationTurnGuidanceIds,

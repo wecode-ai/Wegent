@@ -61,14 +61,14 @@ pub(super) async fn legacy_install(
     sync::finish(state, user_id, plugin, params.device_id.clone()).await
 }
 
-async fn required_plugin(q: &mut impl MysqlQuery, id: i64) -> MysqlResult<PluginRow> {
+async fn required_plugin(q: &mut impl MysqlExecutor, id: i64) -> MysqlResult<PluginRow> {
     plugin_row(q, id)
         .await?
         .ok_or_else(|| coordination_error("MARKETPLACE_PLUGIN_NOT_FOUND"))
 }
 
 async fn find(
-    q: &mut impl MysqlQuery,
+    q: &mut impl MysqlExecutor,
     user: i64,
     id: i64,
     name: &str,

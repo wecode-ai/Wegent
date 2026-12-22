@@ -35,6 +35,72 @@ fn task_document(
         "spec":{"title":title,"prompt":message,"teamRef":team_ref,"workspaceRef":{"name":name,"namespace":"default"},"device_id":device,"execution":{"workspace":workspace}}})
 }
 
+// Only a project coordinator materializes routing on the executor. Its lead Bot
+// can be bound to a runner model without a legacy Model reference.
+fn coordinator_model(spec: &Value) -> Result<Option<ModelSelection>, FastApiError> {
+    let policy = &spec["model_policy"];
+    if policy["mode"] != "fixed" {
+        return Ok(None);
+    }
+    let mut selection = json!({"model":policy["model"]});
+    wegent_project_coordination::cloud_projects::normalize_runner_selection(
+        &mut selection,
+        "model_policy",
+    )?;
+    let model = &selection["model"];
+    if !model.is_object() {
+        return Err(super::invalid());
+    }
+    if model["source"] != "cloud" {
+        return Ok(None);
+    }
+    let reference = &model["cloud_model"];
+    let mut options = serde_json::Map::new();
+    options.insert(
+        "weworkCloudModelNamespace".into(),
+        reference["namespace"].clone(),
+    );
+    options.insert(
+        "weworkCloudModelResourceUserId".into(),
+        reference["resource_user_id"].clone(),
+    );
+    Ok(Some(ModelSelection {
+        model_name: reference["name"]
+            .as_str()
+            .ok_or_else(super::invalid)?
+            .into(),
+        model_type: reference["type"]
+            .as_str()
+            .ok_or_else(super::invalid)?
+            .into(),
+        options,
+        from_persisted: false,
+    }))
+}
+
+async fn coordinator_config(
+    state: &AppState,
+    user: &crate::auth::UserRow,
+    spec: &Value,
+) -> Result<Option<serde_json::Map<String, Value>>, FastApiError> {
+    if let Some(model) = coordinator_model(spec)? {
+        let config = super::super::base_cloud_model_config(state, user, &model).await?;
+        let Value::Object(config) = config else {
+            return Err(FastApiError::internal());
+        };
+        return Ok(Some(config));
+    }
+    let policy = &spec["model_policy"];
+    if policy["mode"] != "fixed" {
+        return Ok(None);
+    }
+    let model = &policy["model"];
+    Ok(Some(serde_json::Map::from_iter([
+        ("model_id".into(), model["model_id"].clone()),
+        ("model_provider".into(), model["provider"].clone()),
+    ])))
+}
+
 pub(super) async fn build(
     state: &AppState,
     owner: i64,
@@ -190,6 +256,15 @@ pub(super) async fn build(
     );
     let member = &stage["spec"]["members"][0];
     let git = user.git_info.0.to_value();
+    let coordinator = intent.origin.as_ref().is_some_and(|origin| {
+        origin.get("type").and_then(Value::as_str) == Some("project_coordinator")
+    });
+    let spec = &bot.json.0["spec"];
+    let lead_model = if coordinator {
+        coordinator_config(state, &user, spec).await?
+    } else {
+        None
+    };
     let request = build_background_execution_request(
         state,
         &BuildExecutionRequestInput {
@@ -226,9 +301,17 @@ pub(super) async fn build(
             subtask_bot_resolved: false,
             attachment_ids: &intent.attachment_ids,
         },
+        lead_model,
     )
     .await?;
     let mut payload = wegent_protocol::dispatch::device_execution_payload(&request, device);
+    if coordinator {
+        let lead = payload["bot"]
+            .as_array_mut()
+            .and_then(|bots| bots.first_mut())
+            .ok_or_else(FastApiError::internal)?;
+        wegent_project_coordination::cloud_projects::inherit_runner_policies(lead, spec);
+    }
     if let Some(model) = model {
         payload["model_config"] = super::super::cloud_model_config(state, owner, &model).await?;
     }
@@ -238,6 +321,21 @@ pub(super) async fn build(
     payload["user_subtask_id"] = Value::Null;
     payload["attachments"] = json!(state.attachments(owner, &intent.attachment_ids).await?);
     Ok((payload, false))
+}
+
+#[test]
+fn coordinator_uses_the_fixed_runner_identity_without_a_legacy_model() {
+    let mut spec = json!({"model_policy":{"mode":"fixed","model":{
+        "runtime":"codex","source":"cloud","provider":"cloud","model_id":"public-model",
+        "cloud_model":{"type":"public","name":"public-model","namespace":"default","resource_user_id":"0"}
+    }}});
+    assert!(resolution::resolve_model_name(&spec, false, None).is_none());
+    let model = coordinator_model(&spec).unwrap().unwrap();
+    assert_eq!(model.model_name, "public-model");
+    assert_eq!(model.model_type, "public");
+    assert_eq!(model.options["weworkCloudModelResourceUserId"], 0);
+    spec["model_policy"]["model"]["cloud_model"]["resource_user_id"] = Value::Null;
+    assert!(coordinator_model(&spec).is_err());
 }
 
 #[test]

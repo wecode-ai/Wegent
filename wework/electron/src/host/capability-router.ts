@@ -144,6 +144,8 @@ export const HOST_CAPABILITIES = [
   'filesystem.inspectPaths',
   'filesystem.readFileChunk',
   'filesystem.stat',
+  'feedback.destination',
+  'feedback.lookup',
   'feedback.confirmBundle',
   'feedback.discardBundle',
   'feedback.previewBundle',

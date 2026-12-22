@@ -318,6 +318,7 @@ pub(crate) async fn request_for_task(
             subtask_bot_resolved: false,
             attachment_ids: &[],
         },
+        None,
     )
     .await
     .map_err(|error| anyhow::anyhow!("managed project request preparation failed: {error:?}"))?;

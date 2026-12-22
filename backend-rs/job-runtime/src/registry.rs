@@ -30,6 +30,10 @@ pub struct BackgroundJobRegistry {
 }
 
 impl BackgroundJobRegistry {
+    pub fn registered_names(&self) -> impl Iterator<Item = &str> {
+        self.handlers.keys().map(String::as_str)
+    }
+
     pub fn register<F, Fut>(&mut self, name: &str, handler: F) -> Result<()>
     where
         F: Fn(JobContext, Value) -> Fut + Send + Sync + 'static,

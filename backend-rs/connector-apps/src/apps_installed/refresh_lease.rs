@@ -9,7 +9,10 @@ use std::time::Duration;
 use wegent_identity::sql_support::quote_sql_literal;
 
 use super::super::{connection, service::ConnectorApp};
-use super::{RefreshDisposition, RefreshError, RefreshOutcome, reload};
+use super::{
+    RefreshDisposition, RefreshError, RefreshOutcome, load_refresh_row,
+    load_refresh_row_from_writer,
+};
 
 pub(super) enum Claim {
     Acquired(String),
@@ -93,9 +96,16 @@ pub(super) async fn wait_for_refresh<M: Mysql>(
     app: &ConnectorApp,
     user_id: i64,
 ) -> Result<Option<RefreshOutcome>, RefreshError> {
-    for delay in [150, 300, 550] {
+    for (delay, final_poll) in [(150, false), (300, false), (550, true)] {
         tokio::time::sleep(Duration::from_millis(delay)).await;
-        let current = reload(mysql, app, user_id).await?;
+        // A peer may commit while the replica is still behind. Check the
+        // writer before deciding the shared wait did not produce a new grant.
+        let row = if final_poll {
+            load_refresh_row_from_writer(mysql, app, user_id).await?
+        } else {
+            load_refresh_row(mysql, app, user_id).await?
+        };
+        let current = connection::ConnectorConnection::from_row(&row);
         if connection::response(Some(&current)).status == "connected" {
             return Ok(Some(RefreshOutcome {
                 connection: current,

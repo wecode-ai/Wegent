@@ -82,3 +82,36 @@ it('clears an edited draft when it is submitted before the persistence delay', (
   vi.advanceTimersByTime(250)
   expect(createScopedDraftStore({ storageScope }).exportInputs()).toEqual({})
 })
+
+it.each([
+  { change: 'unchanged', expected: 'unsent draft' },
+  { change: 'forwarded', expected: 'forwarded sentence' },
+  { change: 'cleared', expected: '' },
+])(
+  'restores a failed send only into an unchanged unmounted draft ($change)',
+  async ({ change, expected }) => {
+    const storageScope = 'account:one:tab:main'
+    const draftStore = createScopedDraftStore({ storageScope })
+    const submission = Promise.withResolvers<boolean>()
+    const input = render(
+      <ScopedDraftChatInput
+        draftStore={draftStore}
+        draftScope="main"
+        writeDraft={draftStore.write}
+        onSubmit={() => submission.promise}
+        disabled={false}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Edit draft' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit draft' }))
+    expect(draftStore.read('main').value).toBe('')
+    input.unmount()
+    if (change !== 'unchanged') draftStore.append('main', 'forwarded sentence')
+    if (change === 'cleared') draftStore.write('main', '')
+    submission.resolve(false)
+    await submission.promise
+    expect(draftStore.read('main').value).toBe(expected)
+    vi.runAllTimers()
+    expect(createScopedDraftStore({ storageScope }).read('main').value).toBe(expected)
+  }
+)

@@ -114,6 +114,7 @@ function sourceLineData(
 export interface AssistantMarkdownProps {
   content: string
   isStreaming?: boolean
+  textBatched?: boolean
   preserveLineBreaks?: boolean
   variant?: 'default' | 'document' | 'process' | 'user'
   sourceLineAnchors?: boolean
@@ -173,10 +174,15 @@ export const AssistantMarkdown = memo(function AssistantMarkdown(props: Assistan
 
 function BufferedAssistantMarkdown({
   flushIntervalMs,
+  textBatched,
   ...props
 }: AssistantMarkdownProps & { flushIntervalMs: number }) {
   // Keep the renderer mounted through settlement and skip parsing superseded appends.
-  const content = useBufferedStreamingText(props.content, props.isStreaming ?? false, flushIntervalMs)
+  const content = useBufferedStreamingText(
+    props.content,
+    Boolean(props.isStreaming && !textBatched),
+    flushIntervalMs
+  )
   return <AssistantMarkdownContent {...props} content={content} />
 }
 
@@ -607,6 +613,7 @@ function areAssistantMarkdownPropsEqual(
   return (
     previous.content === next.content &&
     previous.isStreaming === next.isStreaming &&
+    previous.textBatched === next.textBatched &&
     previous.preserveLineBreaks === next.preserveLineBreaks &&
     previous.sourceLineAnchors === next.sourceLineAnchors &&
     previous.renderVisualization === next.renderVisualization &&

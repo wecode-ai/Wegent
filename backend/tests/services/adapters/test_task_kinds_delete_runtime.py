@@ -95,6 +95,44 @@ def test_project_cleanup_reports_unprocessed_tasks_as_retryable(failure):
     assert response.cancel.called is (failure == "device_lookup")
 
 
+def test_isolated_project_cleanup_gives_middle_tasks_time_between_slow_tasks():
+    service = TaskKindsService(Kind)
+    db = Mock(spec=Session)
+    now = 0.0
+    deadlines = []
+
+    def clean(_db, *, task_id, deadline, **_kwargs):
+        nonlocal now
+        deadlines.append(deadline)
+        if task_id in (1, 10):
+            now = deadline
+            raise ProjectCleanupUnavailable("Task cleanup timed out")
+        now += 0.125
+        assert now < deadline
+        return True
+
+    with (
+        patch.object(service, "_delete_scoped_project_task", side_effect=clean),
+        patch(
+            "app.services.adapters.task_kinds.operations.monotonic",
+            side_effect=lambda: now,
+        ),
+    ):
+        result = service.bulk_delete_project_tasks(
+            db,
+            project_id=7,
+            task_ids=list(range(1, 11)),
+            user_id=1,
+            client_origin="frontend",
+            isolate_cleanup_budget=True,
+        )
+
+    assert result == ([str(task_id) for task_id in range(2, 10)], ["1", "10"], [], [])
+    assert deadlines[0] == 2.0
+    assert deadlines[-1] == 20.0
+    assert all(deadline <= 20.0 for deadline in deadlines)
+
+
 @pytest.mark.asyncio
 async def test_stop_inprocess_chat_waits_for_execution_exit(monkeypatch):
     from chat_shell.services import chat_service

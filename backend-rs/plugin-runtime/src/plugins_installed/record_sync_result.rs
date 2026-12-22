@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::device_identity::{DeviceIdentitySnapshot, plugin_device_id_on};
 use crate::plugins_marketplace::db::InstalledKindRow;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 use wegent_plugin_store::PluginDeviceInstallationRow;
 
 use super::report::{DESIRED_INSTALLS_QUERY, DEVICE_ROW_QUERY, INSERT_INSTALLATION_QUERY};
@@ -115,7 +115,7 @@ async fn record_device_sync_result<Q>(
     guard: Option<&dyn wegent_plugin_store::LeaseCheck>,
 ) -> MysqlResult<()>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     record_device_sync_result_for_installs(session, user_id, result, guard, None, None).await
 }
@@ -137,7 +137,7 @@ pub async fn record_device_sync_result_for_installs<Q>(
     snapshot_fence: Option<&super::plugin_sync_protocol::PluginSyncState>,
 ) -> MysqlResult<()>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     record_device_sync_result_for_installs_with_devices(
         session,
@@ -161,7 +161,7 @@ pub(super) async fn record_device_sync_result_for_installs_with_devices<Q>(
     snapshot_fence: Option<&super::plugin_sync_protocol::PluginSyncState>,
 ) -> MysqlResult<()>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     // Keep the first read's identity and revision across alias reconciliation.
     // A newer dispatch must not silently turn an in-flight ACK into a no-op.
@@ -254,7 +254,7 @@ pub(super) async fn fetch_device_rows_for_device<Q>(
     installed_ids: Option<&[i64]>,
 ) -> MysqlResult<Vec<PluginDeviceInstallationRow>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     match installed_ids {
         None => {
@@ -303,7 +303,7 @@ async fn record_removed_installs<Q>(
     installed_ids: Option<&[i64]>,
 ) -> MysqlResult<()>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     let rows = fetch_device_rows_for_device(session, user_id, device_id, installed_ids).await?;
     for row in rows {
@@ -418,7 +418,7 @@ impl PendingFlush {
         guard: Option<&dyn wegent_plugin_store::LeaseCheck>,
     ) -> MysqlResult<()>
     where
-        Q: MysqlQuery,
+        Q: MysqlExecutor,
     {
         if self.assigned
             && let Some(guard) = guard
@@ -518,7 +518,7 @@ impl PendingFlush {
 
     /// Lock dependent device rows before taking the shared account-state row
     /// lock, in the same order for local and versioned acknowledgements.
-    async fn lock_device_rows<Q: MysqlQuery>(&self, session: &mut Q) -> MysqlResult<()> {
+    async fn lock_device_rows<Q: MysqlExecutor>(&self, session: &mut Q) -> MysqlResult<()> {
         let mut ids = self
             .writes
             .iter()
@@ -610,7 +610,7 @@ async fn record_desired_install<Q>(
     flush: &mut PendingFlush,
 ) -> MysqlResult<()>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     let Some(release_id) = integer_release_id(&installed.json.0.to_value()) else {
         return Ok(());
@@ -622,7 +622,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn record_installation_result<Q: MysqlQuery>(
+async fn record_installation_result<Q: MysqlExecutor>(
     session: &mut Q,
     user_id: i64,
     device_id: &str,

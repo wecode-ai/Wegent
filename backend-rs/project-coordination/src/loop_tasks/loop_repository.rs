@@ -163,7 +163,7 @@ pub fn visible_item_filter_sql(user_id: i32, default_security: &str) -> String {
 
 /// The five related-item branches share the current single-table schema.
 pub async fn is_related_item_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     item_id: &str,
     user_id: i32,
 ) -> MysqlResult<bool> {
@@ -214,7 +214,7 @@ pub fn related_item_predicate_sql(user_id: i32) -> String {
 }
 
 pub async fn find_external_project_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     item_id: &str,
 ) -> MysqlResult<Option<BoardProjectRow>> {
     let Some((key, number)) = split_external_item_id(item_id) else {
@@ -245,7 +245,7 @@ pub async fn find_external_project_on(
 }
 
 pub async fn item_metadata_for_ids_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     item_ids: &[String],
 ) -> MysqlResult<std::collections::HashMap<String, Option<serde_json::Value>>> {
     if item_ids.is_empty() {

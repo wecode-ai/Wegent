@@ -1,4 +1,3 @@
-import { createFeedbackApi } from './feedbackApi'
 import { TaskFeedbackDialog } from './TaskFeedbackDialog'
 import { useCallback, useRef, useSyncExternalStore } from 'react'
 import {
@@ -52,7 +51,6 @@ export default function FeedbackDialogHost() {
       open
       hasActiveTask={request.hasActiveTask}
       getTaskContext={request.getTaskContext}
-      feedbackApi={createFeedbackApi()}
       conversationReference={request.conversationReference}
       onClose={() => {
         active.current = null

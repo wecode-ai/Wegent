@@ -371,8 +371,8 @@ async fn form(
     }
     Ok(document("Bot", name, ns, spec))
 }
-async fn refresh(state: &TeamsState, id: i64) -> Result<PublicBotItem, FastApiError> {
-    let raw = refresh_row(state, id).await?;
+async fn refresh(mysql: impl brz_mysql::MysqlExecutor, id: i64) -> Result<KindRow, FastApiError> {
+    let raw = refresh_row(mysql, id).await?;
     let row = KindRow {
         id: raw.get_required("id").map_err(db)?,
         name: raw.get_required("name").map_err(db)?,
@@ -382,7 +382,7 @@ async fn refresh(state: &TeamsState, id: i64) -> Result<PublicBotItem, FastApiEr
         created_at: raw.get_required("created_at").map_err(db)?,
         updated_at: raw.get_required("updated_at").map_err(db)?,
     };
-    expand(state, &row).await
+    Ok(row)
 }
 #[brz_http_server::post("/api/admin/public-bots",group=teams)]
 async fn create_public_bot(
@@ -395,7 +395,7 @@ async fn create_public_bot(
     let input = parse(&body, "bot_json", true)?;
     let name = input.name.unwrap();
     let ns = input.ns.unwrap_or("default");
-    let id = transaction_outcome::run(
+    let row = transaction_outcome::run(
         &state.mysql,
         async |tx| {
             unique(tx, "Bot", name, ns).await?;
@@ -412,12 +412,12 @@ async fn create_public_bot(
                 .await?
                 .ok_or_else(FastApiError::internal)?;
             pending.invalidate_updates(state).await;
-            Ok(Completion::Commit(id))
+            Ok(Completion::Commit(refresh(tx, id).await?))
         },
         FastApiError::internal,
     )
     .await?;
-    let item = refresh(state, id).await?;
+    let item = expand(state, &row).await?;
     Ok(Response::owned_bytes(
         StatusCode::CREATED,
         serde_json::to_vec(&item).map_err(|_| FastApiError::internal())?,
@@ -434,7 +434,7 @@ async fn update_public_bot(
     let mut body = body;
     prepare(&mut body)?;
     let input = parse(&body, "bot_json", false)?;
-    transaction_outcome::run(
+    let row = transaction_outcome::run(
         &state.mysql,
         async |tx| {
             let row = load(tx, "Bot", bot_id).await?;
@@ -461,12 +461,12 @@ async fn update_public_bot(
             }
             pending.invalidate_updates(state).await;
             invalidate(state, "Bot", bot_id, ns, name).await;
-            Ok(Completion::Commit(()))
+            Ok(Completion::Commit(refresh(tx, bot_id).await?))
         },
         FastApiError::internal,
     )
     .await?;
-    refresh(state, bot_id).await
+    expand(state, &row).await
 }
 #[brz_http_server::delete("/api/admin/public-bots/:bot_id",group=teams)]
 async fn delete_public_bot(

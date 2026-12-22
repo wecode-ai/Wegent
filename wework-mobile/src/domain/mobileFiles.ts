@@ -49,7 +49,13 @@ export function mobileAttachmentRequest(
 export function mobileFileKey(request: MobileFileRequest): string {
   switch (request.kind) {
     case 'workspace':
-      return JSON.stringify(['workspace', request.target.deviceId, request.path])
+      return JSON.stringify([
+        'workspace',
+        request.target.deviceId,
+        request.target.path,
+        request.target.taskId,
+        request.path,
+      ])
     case 'attachment': {
       const reference = request.attachment.workspace_file
       return reference
