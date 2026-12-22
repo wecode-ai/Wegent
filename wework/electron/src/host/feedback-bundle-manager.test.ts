@@ -123,6 +123,7 @@ describe('FeedbackBundleManager', () => {
 
     const executorEntry = preview.entries.find(e => e.archivePath === 'logs/executor/executor.log')
     expect(executorEntry).toBeDefined()
+    expect(executorEntry?.sizeBytes).toBeLessThanOrEqual(512)
     expect(executorEntry?.content).toContain('[truncated: omitted ')
     expect(executorEntry?.content).toContain('RECENT_TAIL_LINE_OK')
     expect(executorEntry?.content).not.toContain('FIRST_START_LINE_OMITTED')
@@ -270,6 +271,8 @@ describe('FeedbackBundleManager', () => {
       'GET /callback?code=opaque-code-123&page=2',
       'url=https://api.example.com/hook?access_token=secret123&page=2',
       'proxy=https://alice:first@second@internal/path',
+      "proxy2=https://o'brien:pa'ss@internal/path",
+      "proxy3=https://alice:a'b@c@internal/path",
       'contact=dev@example.org',
       'mac=/Users/alex/repo linux=/home/alex/repo win=C:\\Users\\alex\\repo',
     ].join('\n')
@@ -286,7 +289,10 @@ describe('FeedbackBundleManager', () => {
     expect(sanitized).not.toContain('opaque-code-123')
     expect(sanitized).not.toContain('secret123')
     expect(sanitized).not.toContain('first@second')
+    expect(sanitized).not.toContain("pa'ss")
+    expect(sanitized).not.toContain("a'b@c")
     expect(sanitized).toContain('https://alice:[REDACTED]@internal/path')
+    expect(sanitized).toContain("https://o'brien:[REDACTED]@internal/path")
     expect(sanitized).toContain('page=2')
     expect(sanitized).not.toContain('dev@example.org')
     expect(sanitized).toContain('~/repo')
@@ -326,6 +332,9 @@ describe('FeedbackBundleManager', () => {
     expect(rotatedEntry).toBeDefined()
     expect(rotatedEntry?.content).toContain('[truncated: omitted')
     expect(rotatedEntry?.content).not.toContain('opaque-split-secret-value')
+    expect(rotatedEntry?.content).not.toContain('ue-split-secret-value')
+    const [, bodyAfterMarker = ''] = (rotatedEntry?.content ?? '').split('\n', 2)
+    expect(bodyAfterMarker).toBe('')
     await manager.discard(preview.stagingId)
   })
 })

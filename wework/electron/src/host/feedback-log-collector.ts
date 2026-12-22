@@ -93,22 +93,37 @@ export async function collectRuntimeLogs(
       })
       if (!tail) continue
       const archivePath = reserveLogArchivePath(item.fileName, target.archivePaths)
-      const content = tail.truncated
-        ? `[truncated: omitted ${tail.omittedBytes} bytes from start of file]\n${tail.content}`
-        : tail.content
-      if (tail.truncated) {
+      const redactedBody = redactFeedbackText(tail.content)
+      const redactedBytes = Buffer.byteLength(redactedBody, 'utf8')
+      let truncated = tail.truncated
+      let finalContent = redactedBody
+      if (truncated || redactedBytes > remaining) {
+        truncated = true
+        const marker = tail.truncated
+          ? `[truncated: omitted ${tail.omittedBytes} bytes from start of file]\n`
+          : '[truncated: redacted log exceeded budget]\n'
+        const markerBytes = Buffer.byteLength(marker, 'utf8')
+        const bodyBudget = Math.max(0, remaining - markerBytes)
+        const boundedBody =
+          redactedBytes > bodyBudget
+            ? truncateTextTailBytes(redactedBody, bodyBudget).text
+            : redactedBody
+        finalContent = `${marker}${boundedBody}`
+      }
+      if (truncated) {
         target.warnings.add(
           `${archivePath} exceeded the per-log budget and was truncated to the latest ${formatByteLimit(remaining)}`
         )
       }
+      const data = Buffer.from(finalContent, 'utf8')
       target.entries.push({
         archivePath,
-        data: Buffer.from(redactFeedbackText(content)),
+        data,
         previewable: true,
       })
       target.logFiles.push({ archivePath, sourceBytes: item.size })
-      const consumed = Buffer.byteLength(tail.content, 'utf8')
-      remaining = tail.truncated ? 0 : Math.max(0, remaining - consumed)
+      const consumed = data.byteLength
+      remaining = truncated ? 0 : Math.max(0, remaining - consumed)
       totalRemaining = Math.max(0, totalRemaining - consumed)
     }
     if (omittedOlderCount > 0) {
@@ -414,6 +429,7 @@ function truncateTextTailBytes(
   value: string,
   maxBytes: number
 ): { text: string; truncated: boolean } {
+  if (maxBytes <= 0) return { text: '', truncated: value.length > 0 }
   if (value.length * 3 <= maxBytes) return { text: value, truncated: false }
   const bytes = Buffer.from(value, 'utf8')
   if (bytes.length <= maxBytes) return { text: value, truncated: false }

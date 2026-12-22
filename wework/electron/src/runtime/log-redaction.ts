@@ -56,7 +56,7 @@ export function redactSecrets(value: string): string {
       '$1[REDACTED]'
     )
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
-    .replace(/(https?:\/\/[^\s/:@"'<>]+:)[^\s/?#"'<>]+@/gi, '$1[REDACTED]@')
+    .replace(/(https?:\/\/[^\s/:@"<>]+:)[^\s/?#"<>]+@/gi, '$1[REDACTED]@')
     .replace(
       /([?&](?:token|access_token|refresh_token|auth|auth_token|code|ticket|key|api_key|secret|sig|signature|password)=)[^&\s#"']+/gi,
       '$1[REDACTED]'

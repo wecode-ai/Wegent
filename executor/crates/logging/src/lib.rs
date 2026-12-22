@@ -25,12 +25,14 @@ const RING_BUFFER_MAX_BYTES: usize = 512 * 1024;
 
 static ROLLING_LOGGER: OnceLock<Mutex<Option<RollingLogFile>>> = OnceLock::new();
 static RECENT_LOG_BUFFER: OnceLock<Mutex<RecentLogRingBuffer>> = OnceLock::new();
+static HAS_FALLBACK_ENTRIES: AtomicBool = AtomicBool::new(false);
 static STDOUT_RESERVED_FOR_PROTOCOL: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug)]
 struct RecentLogRingBuffer {
     bytes: VecDeque<u8>,
     ever_dropped: bool,
+    dropped_bytes: u64,
 }
 
 impl Default for RecentLogRingBuffer {
@@ -38,6 +40,7 @@ impl Default for RecentLogRingBuffer {
         Self {
             bytes: VecDeque::with_capacity(RING_BUFFER_MAX_BYTES),
             ever_dropped: false,
+            dropped_bytes: 0,
         }
     }
 }
@@ -49,6 +52,7 @@ impl RecentLogRingBuffer {
             // Never slice off the start of an oversized line before redaction:
             // removing a leading prefix like `token=` would hide a secret label.
             self.ever_dropped = true;
+            self.dropped_bytes = self.dropped_bytes.saturating_add((raw.len() + 1) as u64);
             return;
         }
         let slice = raw;
@@ -58,6 +62,7 @@ impl RecentLogRingBuffer {
             // Evict one full line at a time so the head stays line-aligned.
             let mut dropped_newline = false;
             while let Some(byte) = self.bytes.pop_front() {
+                self.dropped_bytes = self.dropped_bytes.saturating_add(1);
                 if byte == b'\n' {
                     dropped_newline = true;
                     break;
@@ -71,9 +76,37 @@ impl RecentLogRingBuffer {
         self.bytes.push_back(b'\n');
     }
 
+    fn snapshot_lines(&self) -> Vec<String> {
+        if self.bytes.is_empty() {
+            return Vec::new();
+        }
+        let (first, second) = self.bytes.as_slices();
+        let mut raw = Vec::with_capacity(self.bytes.len());
+        raw.extend_from_slice(first);
+        raw.extend_from_slice(second);
+        let text = match String::from_utf8(raw) {
+            Ok(valid) => valid,
+            Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+        };
+        text.lines().map(ToOwned::to_owned).collect()
+    }
+
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.ever_dropped = false;
+        self.dropped_bytes = 0;
+    }
+
     fn tail(&self, max_bytes: usize) -> Option<ExecutorLogTail> {
-        if self.bytes.is_empty() || max_bytes == 0 {
+        if max_bytes == 0 {
             return None;
+        }
+        if self.bytes.is_empty() {
+            return self.ever_dropped.then_some(ExecutorLogTail {
+                content: String::new(),
+                truncated: true,
+                source_bytes: self.dropped_bytes,
+            });
         }
         let total = self.bytes.len();
         let take = total.min(max_bytes);
@@ -300,6 +333,23 @@ fn format_field_value(value: &str) -> String {
 fn write_rolling_log_line(line: &str) {
     let mut logger = rolling_logger().lock().expect("rolling logger lock");
     if let Some(file) = logger.as_mut() {
+        if HAS_FALLBACK_ENTRIES.load(Ordering::Acquire) {
+            let mut ring = recent_log_buffer().lock().expect("recent log buffer lock");
+            let pending = ring.snapshot_lines();
+            let mut flushed = true;
+            for buffered in &pending {
+                if file.write_line(buffered).is_err() {
+                    flushed = false;
+                    break;
+                }
+            }
+            if !flushed {
+                ring.push(line);
+                return;
+            }
+            ring.clear();
+            HAS_FALLBACK_ENTRIES.store(false, Ordering::Release);
+        }
         if file.write_line(line).is_ok() {
             return;
         }
@@ -308,6 +358,7 @@ fn write_rolling_log_line(line: &str) {
     // Keep a bounded in-memory tail only when file logging is disabled or unavailable.
     let mut ring = recent_log_buffer().lock().expect("recent log buffer lock");
     ring.push(line);
+    HAS_FALLBACK_ENTRIES.store(true, Ordering::Release);
 }
 
 fn rolling_logger() -> &'static Mutex<Option<RollingLogFile>> {
@@ -389,6 +440,25 @@ pub fn read_file_tail(path: &Path, max_bytes: usize) -> io::Result<Option<Execut
         }));
     }
     let mut file = fs::File::open(path)?;
+    let opened_meta = file.metadata()?;
+    if !opened_meta.is_file() {
+        return Ok(None);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened_meta.dev() != metadata.dev() || opened_meta.ino() != metadata.ino() {
+            return Ok(None);
+        }
+    }
+    let source_bytes = opened_meta.len();
+    if source_bytes == 0 {
+        return Ok(Some(ExecutorLogTail {
+            content: String::new(),
+            truncated: false,
+            source_bytes: 0,
+        }));
+    }
     let read_len = (source_bytes.min(max_bytes as u64)) as usize;
     let truncated = source_bytes > max_bytes as u64;
     if truncated {
@@ -581,6 +651,14 @@ mod tests {
         assert!(tail.truncated);
         assert!(tail.content.contains("line-49"));
         assert!(!tail.content.contains("line-00"));
+
+        let mut oversized_only = RecentLogRingBuffer::default();
+        assert!(oversized_only.tail(64).is_none());
+        oversized_only.push(&"x".repeat(RING_BUFFER_MAX_BYTES + 16));
+        let empty_truncated = oversized_only.tail(64).unwrap();
+        assert!(empty_truncated.truncated);
+        assert_eq!(empty_truncated.content, "");
+        assert!(empty_truncated.source_bytes >= (RING_BUFFER_MAX_BYTES + 16) as u64);
     }
 
     fn temp_executor_home_path(label: &str) -> PathBuf {

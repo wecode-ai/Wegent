@@ -54,7 +54,7 @@ fn redaction_patterns() -> &'static RedactionPatterns {
             r#"(?i)(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|secret|token|cookie)["']?\s*[:=]\s*)[^\s,"'&;}\r\n]+"#,
         )
         .expect("credential_pair regex"),
-        url_userinfo: Regex::new(r#"(?i)(https?://[^\s/:@"'<>]+:)[^\s/?#"'<>]+@"#)
+        url_userinfo: Regex::new(r#"(?i)(https?://[^\s/:@"<>]+:)[^\s/?#"<>]+@"#)
             .expect("url_userinfo regex"),
         query_secret: Regex::new(
             r#"(?i)([?&](?:token|access_token|refresh_token|auth|auth_token|code|ticket|key|api_key|secret|sig|signature|password)=)[^&\s#"']+"#,
@@ -232,7 +232,7 @@ fn collect_recent_dir_logs(
         }
         let budget = per_file_cap.min(*remaining_total);
         if let Ok(Some(tail)) = read_file_tail(&path, budget) {
-            if !tail.content.is_empty() {
+            if !tail.content.is_empty() || tail.truncated {
                 let (redacted, post_truncated) =
                     bound_redacted_tail(redact_diagnostic_text(&tail.content), budget);
                 *remaining_total = remaining_total.saturating_sub(redacted.len());
@@ -293,6 +293,8 @@ mod tests {
             "key=sk-1234567890abcdefghij\n",
             "https://user:pass@example.com/path?code=secretcode&foo=bar\n",
             "https://alice:first@second@internal/path\n",
+            "https://o'brien:pa'ss@internal/path\n",
+            "https://alice:a'b@c@internal/path\n",
             "contact alice.smith@example.com at /home/alice/project and /Users/bob/work\n",
             "win C:\\Users\\carol\\repo\n",
         );
@@ -303,7 +305,10 @@ mod tests {
         assert!(!redacted.contains("sk-1234567890abcdefghij"));
         assert!(!redacted.contains("user:pass@"));
         assert!(!redacted.contains("first@second"));
+        assert!(!redacted.contains("pa'ss"));
+        assert!(!redacted.contains("a'b@c"));
         assert!(redacted.contains("https://alice:[REDACTED]@internal/path"));
+        assert!(redacted.contains("https://o'brien:[REDACTED]@internal/path"));
         assert!(!redacted.contains("secretcode"));
         assert!(!redacted.contains("alice.smith@example.com"));
         assert!(!redacted.contains("/home/alice"));
@@ -332,6 +337,11 @@ mod tests {
             format!("{}\ntail-marker\n", "a".repeat(8192)),
         )
         .unwrap();
+        fs::write(
+            codex_logs.join("oversized-single.log"),
+            format!("token={}secret-sub\n", "z".repeat(8192)),
+        )
+        .unwrap();
 
         let logs = collect_diagnostics_logs(root.path(), None, 4096);
         let space = logs
@@ -350,6 +360,13 @@ mod tests {
             .expect("codex.log");
         assert_eq!(codex["truncated"], json!(true));
         assert!(codex["content"].as_str().unwrap().contains("tail-marker"));
+
+        let oversized_sub = logs
+            .iter()
+            .find(|item| item["name"] == "subprocesses/codex/oversized-single.log")
+            .expect("oversized subprocess log should retain truncation metadata");
+        assert_eq!(oversized_sub["truncated"], json!(true));
+        assert_eq!(oversized_sub["content"], json!(""));
 
         let custom_logs = tempfile::tempdir().unwrap();
         fs::write(
