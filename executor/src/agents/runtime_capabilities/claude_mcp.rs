@@ -55,7 +55,7 @@ pub(super) fn prepare(
     request: &ExecutionRequest,
     global_mcps: &BTreeMap<String, Value>,
     mut spec: CommandSpec,
-    cloud_member_mcps: Option<BTreeMap<String, BTreeMap<String, Value>>>,
+    coordinate: Option<super::ClaudeCoordinate>,
 ) -> Result<(CommandSpec, bool), String> {
     crate::task_runtime::mcp::has_bound_issue_context(request)?;
     let manager = crate::task_runtime::mcp::native_project_manager(request)?;
@@ -107,9 +107,8 @@ pub(super) fn prepare(
     ] {
         servers.remove(name);
     }
-    if cloud_member_mcps.is_some() {
-        let exclusive = super::super::coordinate_dispatch::exclusive_resources(request);
-        servers.retain(|name, _| !exclusive.contains(name));
+    if let Some(plan) = &coordinate {
+        servers.retain(|name, _| !plan.exclusive.contains(name));
     }
     let configured = servers.keys().cloned().collect::<Vec<_>>();
     let mut environment = BTreeMap::new();
@@ -128,9 +127,14 @@ pub(super) fn prepare(
     }
     servers.extend(managed);
     let mut requires_role_exclusions = false;
-    if let Some(member_mcps) = cloud_member_mcps {
-        (spec, requires_role_exclusions) =
-            bind_cloud_roles(spec, &servers, &environment, member_mcps)?;
+    if let Some(plan) = coordinate {
+        (spec, requires_role_exclusions) = bind_coordinate_roles(
+            spec,
+            &servers,
+            &environment,
+            plan.definitions,
+            plan.member_mcps,
+        )?;
     }
     let config = json!({"mcpServers": servers});
     let persisted = !isolated && persistable && {
@@ -232,57 +236,81 @@ fn bind_manager_roles(
     initialize_roles(spec, roles)
 }
 
-pub(super) fn cloud_member_servers(
-    member: &ExecutionRequest,
+pub(super) fn coordinate_member_servers(
+    bot: &Value,
+    request: &ExecutionRequest,
+    context: &Value,
     exclusive: &BTreeSet<String>,
-) -> (BTreeMap<String, Value>, Vec<String>) {
-    let context = member.variable_context();
+) -> Result<(BTreeMap<String, Value>, Vec<String>), String> {
     let mut unavailable = Vec::new();
-    let mut servers = configured_member_servers(member);
-    servers.retain(|name, raw| {
-        if exclusive.contains(name) {
-            return false;
+    let connectors = request
+        .extra
+        .get("task_data")
+        .and_then(|data| data.get("user_mcps"));
+    let find = |path: &str| {
+        if let Some(key) = path.strip_prefix("task_data.user_mcps.") {
+            crate::mcp_utils::get_nested_value(connectors, key)
+        } else {
+            crate::mcp_utils::get_nested_value(Some(context), path)
         }
-        let result = normalize_member_server(name, raw)
-            .and_then(|()| bind_member_server(raw, &context, None));
-        if result.is_err() {
-            unavailable.push(name.clone());
+    };
+    let mut servers = BTreeMap::new();
+    for (name, mut raw) in crate::agents::claude_options::member_mcp_templates(bot, request) {
+        if raw["enabled"] == false || exclusive.contains(&name) {
+            continue;
         }
-        result.is_ok()
-    });
-    (servers, unavailable)
+        let required = raw["required"] == true;
+        if normalize_member_server(&name, &mut raw)
+            .and_then(|()| bind_member_server(&mut raw, find, None))
+            .is_ok()
+        {
+            servers.insert(name, raw);
+            continue;
+        }
+        let label = if valid_mcp_alias(&name) {
+            name
+        } else {
+            "invalid name".into()
+        };
+        if required && request.platform_device_execution {
+            return Err(format!(
+                "Claude native Team cannot enforce the required MCP configuration ({label})"
+            ));
+        }
+        unavailable.push(label);
+    }
+    Ok((servers, unavailable))
 }
 
-fn bind_member_server(
+fn bind_member_server<'a>(
     server: &mut Value,
-    context: &Value,
+    find: impl Fn(&str) -> Option<&'a Value>,
     token: Option<&str>,
 ) -> Result<(), String> {
     let mut bindings = BTreeMap::new();
-    super::mcp_environment::bind_server_context(server, context, token, &mut bindings)?;
+    super::mcp_environment::bind_server_context_with_lookup(server, find, token, &mut bindings)?;
     super::mcp_environment::resolve_context(server, &bindings)?;
     crate::mcp_utils::validate_mcp_server_definition(server)
 }
 
-pub(super) fn cloud_member_request(request: &ExecutionRequest) -> ExecutionRequest {
-    let mut member = crate::agents::manager_tools::shell_request(request);
-    member.bot = Value::Null;
-    member.mcp_servers.clear();
-    member
+pub(super) fn coordinate_member_request(request: &ExecutionRequest) -> ExecutionRequest {
+    ExecutionRequest {
+        task_id: request.task_id.clone(),
+        subtask_id: request.subtask_id.clone(),
+        backend_url: request.backend_url.clone(),
+        team_namespace: request.team_namespace.clone(),
+        project_workspace_path: request.project_workspace_path.clone(),
+        ..Default::default()
+    }
 }
 
-fn bind_cloud_roles(
+fn bind_coordinate_roles(
     spec: CommandSpec,
     parent: &BTreeMap<String, Value>,
     environment: &BTreeMap<String, String>,
+    mut roles: Value,
     member_mcps: BTreeMap<String, BTreeMap<String, Value>>,
 ) -> Result<(CommandSpec, bool), String> {
-    let mut args = spec.args().to_owned();
-    let Some(index) = args.windows(2).position(|pair| pair[0] == "--agents") else {
-        return Ok((spec, false));
-    };
-    let mut roles: Value = serde_json::from_str(&args[index + 1]).map_err(|e| e.to_string())?;
-    args.drain(index..index + 2);
     let mut requires_role_exclusions = false;
     let mut has_inline_transport = false;
     let parent = comparable_parent_transports(parent, environment);
@@ -314,7 +342,6 @@ fn bind_cloud_roles(
             }
         }
     }
-    let spec = spec.with_args(args);
     // Shared transports already live in the root MCP configuration. Register
     // those role definitions at process start; inline credentials require stdin.
     let spec = if has_inline_transport {
@@ -363,7 +390,12 @@ fn member_servers(member: &ExecutionRequest) -> Result<BTreeMap<String, Value>, 
     }
     let context = member.variable_context();
     retain_available_servers(&mut servers, member, "native_member_binding", |_, raw| {
-        bind_member_server(raw, &context, member.auth_token.as_deref()).map(|()| true)
+        bind_member_server(
+            raw,
+            |key| crate::mcp_utils::get_nested_value(Some(&context), key),
+            member.auth_token.as_deref(),
+        )
+        .map(|()| true)
     });
     Ok(servers)
 }
@@ -466,9 +498,9 @@ mod tests {
         global_mcps: &BTreeMap<String, Value>,
         spec: CommandSpec,
     ) -> Result<CommandSpec, String> {
-        let member_mcps =
-            super::super::cloud_coordinate_roles(request)?.map(|plan| plan.member_mcps);
-        super::prepare(home, request, global_mcps, spec, member_mcps).map(|(spec, _)| spec)
+        let mut request = request.clone();
+        let (roles, _) = crate::agents::coordinate_dispatch::prepare(&mut request)?;
+        super::prepare(home, &request, global_mcps, spec, roles).map(|(spec, _)| spec)
     }
 
     #[test]
@@ -916,18 +948,19 @@ mod tests {
         let spec = CommandSpec::new("claude")
             .arg("--disallowedTools")
             .arg("EnterWorktree")
-            .arg("--agents")
-            .arg(json!({"reviewer":{"prompt":"Role prompt"}}).to_string())
             .stdin("user input");
-        let mut member_request = cloud_member_request(&request);
-        member_request.bot = json!([request.bot[1]]);
-        let (role_servers, unavailable) = cloud_member_servers(&member_request, &BTreeSet::new());
+        let roles = json!({"reviewer":{"prompt":"Role prompt"}});
+        let context = coordinate_member_request(&request).variable_context();
+        let (role_servers, unavailable) =
+            coordinate_member_servers(&request.bot[1], &request, &context, &BTreeSet::new())
+                .unwrap();
         assert!(unavailable.is_empty());
         let member_mcps = BTreeMap::from([("reviewer".into(), role_servers)]);
-        let (bound, requires_role_exclusions) = bind_cloud_roles(
+        let (bound, requires_role_exclusions) = bind_coordinate_roles(
             spec.clone(),
             &BTreeMap::from([("review".into(), root.clone())]),
             &BTreeMap::new(),
+            roles.clone(),
             member_mcps.clone(),
         )
         .unwrap();
@@ -945,13 +978,11 @@ mod tests {
         assert!(!input.contains("root-fixture"));
         assert_eq!(input.lines().nth(1), Some("user input"));
 
-        let (degraded, requires_role_exclusions) = bind_cloud_roles(
-            CommandSpec::new("claude")
-                .arg("--agents")
-                .arg(json!({"reviewer":{"prompt":"Role prompt"}}).to_string())
-                .stdin("user input"),
+        let (degraded, requires_role_exclusions) = bind_coordinate_roles(
+            CommandSpec::new("claude").stdin("user input"),
             &BTreeMap::from([("review".into(), root)]),
             &BTreeMap::new(),
+            roles.clone(),
             BTreeMap::from([("reviewer".into(), BTreeMap::new())]),
         )
         .unwrap();
@@ -965,7 +996,8 @@ mod tests {
         assert!(!degraded.args()[1].contains("member-fixture"));
         assert_eq!(degraded.stdin_input(), Some("user input"));
         let (_, requires_role_exclusions) =
-            bind_cloud_roles(spec, &BTreeMap::new(), &BTreeMap::new(), member_mcps).unwrap();
+            bind_coordinate_roles(spec, &BTreeMap::new(), &BTreeMap::new(), roles, member_mcps)
+                .unwrap();
         assert!(!requires_role_exclusions);
         assert!(!supports_mcp_exclusions("2.1.143 (Claude Code)"));
         assert!(supports_mcp_exclusions("2.1.310 (Claude Code)"));
@@ -1040,7 +1072,9 @@ mod tests {
         request
             .extra
             .insert("task_token".into(), json!("synthetic-stale-token"));
-        let plan = super::super::plan_coordinate_roles(&request, "ClaudeCode", true).unwrap();
+        let plan =
+            super::super::plan_coordinate_roles(&request, "ClaudeCode", Some(&BTreeSet::new()))
+                .unwrap();
         assert!(plan.native.contains_key("reviewer"));
         assert!(plan.warnings["reviewer"].contains("(review)"));
         assert!(!plan.member_mcps["reviewer"].contains_key("review"));
@@ -1059,7 +1093,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("headers");
-        let mut member_request = cloud_member_request(&request);
+        let mut member_request = coordinate_member_request(&request);
         member_request.bot = json!([request.bot[1]]);
         let member = member_servers(&member_request).unwrap();
         assert_eq!(member["review"]["url"], "https://fixture.invalid/api/mcp");

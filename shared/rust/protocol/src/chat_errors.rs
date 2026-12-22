@@ -214,7 +214,13 @@ const MESSAGE_RULES: &[(&str, &[&str])] = &[
     ),
     (
         "team_tool_permissions_conflict",
-        &["native subagents cannot isolate distinct bot tool grants (member:"],
+        &[
+            "native subagents cannot isolate distinct bot tool grants",
+            "claudecode coordinate mcp roles require claudecode",
+            "recompile this team request to obtain current per-bot tool grants",
+            "claudecode cannot reliably exclude a parent mcp",
+            "claude native team cannot enforce the",
+        ],
     ),
     (
         "permission_denied",
@@ -400,6 +406,13 @@ mod tests {
         let message = "ClaudeCode native subagents cannot isolate distinct Bot tool grants (member: reviewer-2, field: mcp_servers)";
         let error = classify_chat_error(None, Some(message));
         assert_eq!(error.code, "team_tool_permissions_conflict");
+        assert_eq!(
+            classify_chat_error(
+                None,
+                Some("ClaudeCode Coordinate MCP roles require ClaudeCode 2.1.310 or later")
+            ),
+            error
+        );
         assert_eq!(error.retry_policy, "after_change");
         assert_eq!(error_stage(error.code), "prepare");
         assert_eq!(
