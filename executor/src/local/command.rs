@@ -118,7 +118,19 @@ impl CommandHandler {
         let mut command = process_command(&request);
         command.env_clear();
         command.envs(build_env(&request.env));
-        if origin_remote_query {
+        // Workspace reads must use the same repository as the cwd boundary check.
+        if origin_remote_query
+            || matches!(
+                request.command_key.as_deref(),
+                Some(
+                    "git_branch"
+                        | "git_is_worktree"
+                        | "git_diff_unstaged"
+                        | "git_diff_staged"
+                        | "git_diff_last_commit"
+                )
+            )
+        {
             clear_git_repository_environment(&mut command);
         }
         log_directory_command_phase(&request, "environment_ready", started_at);
@@ -494,6 +506,46 @@ fn elapsed_seconds(started_at: Instant) -> f64 {
 mod tests {
     use super::normalize_windows_home_path;
     use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn workspace_diff_uses_cwd_despite_inherited_repository_selectors() {
+        use super::{CommandHandler, CommandRequest};
+        use std::process::Command;
+
+        let workspace = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(workspace.path())
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_COMMON_DIR")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        git(&["init", "--quiet"]);
+        std::fs::write(workspace.path().join("tracked.txt"), "workspace content\n").unwrap();
+        git(&["add", "tracked.txt"]);
+        let argv = ["git", "diff", "--binary", "--cached", "--"];
+        let result = CommandHandler
+            .execute(CommandRequest {
+                command_key: Some("git_diff_staged".into()),
+                command: argv.join(" "),
+                argv: argv.map(str::to_owned).to_vec(),
+                cwd: Some(workspace.path().to_string_lossy().into_owned()),
+                env: [("GIT_DIR".to_owned(), "foreign-git-dir".to_owned())].into(),
+                timeout_seconds: 10.0,
+                max_output_bytes: 4096,
+            })
+            .await;
+        assert!(result.success);
+        assert!(result
+            .stdout
+            .as_str()
+            .unwrap()
+            .contains("+workspace content"));
+    }
 
     #[tokio::test]
     async fn git_push_remote_url_obeys_git_precedence_and_pushurl() {
