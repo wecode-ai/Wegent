@@ -55,12 +55,14 @@ export async function verifyPersonalHomeStickyToolbar(control, region) {
     5000
   )
   await control.command('scrollToRatioAsUser', region, { value: '0.5' })
-  await waitForValue(
+  const scrolled = await waitForValue(
     measure,
     metrics => metrics.length === 6 && pinned(metrics),
     'Scopes, sort, search, creation and sidebar actions must share one unobstructed pinned row',
     5000
   )
+  // The compact selector is centered inside the row, while the tabs fill it.
+  const pinnedOffset = initial[4].top - scrolled[4].top
   const scopeSelect = 'personal-home-scope-select'
   for (const scope of ['completed', 'assigned']) {
     const target = `[data-testid="personal-home-scope-${scope}"]`
@@ -79,8 +81,7 @@ export async function verifyPersonalHomeStickyToolbar(control, region) {
     )
     await waitForValue(
       measure,
-      metrics =>
-        pinned(metrics) && Math.abs(metrics[0].scrollTop - (initial[4].top - initial[0].top)) <= 1,
+      metrics => pinned(metrics) && Math.abs(metrics[0].scrollTop - pinnedOffset) <= 1,
       `Switching to ${scope} must keep the toolbar pinned above the first result`,
       5000
     )
