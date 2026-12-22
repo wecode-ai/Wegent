@@ -8,7 +8,7 @@ pub(crate) const COMMAND_SERVER: &str = "wework_hosted_commands";
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
-use wegent_acp_harness::{Launch, StdioMcpServer};
+use wegent_acp_harness::Launch;
 
 use crate::{
     agents::{codex, task_identity},
@@ -128,9 +128,12 @@ impl DesktopTools {
                             | "wework_diagnostics"
                     )
             });
+        let mut node_resolver = super::mcp_environment::WindowsElectronNodeResolver::default();
         for (name, mut server) in servers {
             if super::mcp_environment::resolve_context(&mut server, &env)
-                .and_then(|()| configured_mcp::bind_global(launch, name.clone(), server))
+                .and_then(|()| {
+                    configured_mcp::bind_global(launch, name.clone(), server, &mut node_resolver)
+                })
                 .is_ok()
             {
                 self.automatic.insert(name);
@@ -197,18 +200,18 @@ fn authorization(token: String) -> BTreeMap<String, String> {
 }
 
 fn bind_interactive_tools(request: &ExecutionRequest, launch: &mut Launch) {
-    if let Some((command, path)) = codex::computer_use_server() {
-        launch.add_stdio_mcp_server(
+    if let Some(endpoint) = crate::computer_use_mcp::http::computer_use_mcp_http_endpoint()
+        .filter(|_| crate::computer_use_mcp::bridge_is_available())
+    {
+        let mut headers = authorization(endpoint.token);
+        let task_id = task_identity::effective_local_task_id(request);
+        if !task_id.is_empty() {
+            headers.insert("X-Wework-Computer-Task-Id".into(), task_id.into());
+        }
+        launch.add_http_mcp_server(
             codex::WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
-            StdioMcpServer {
-                command,
-                args: vec![
-                    "computer-use-mcp-server".into(),
-                    path.display().to_string(),
-                    task_identity::effective_local_task_id(request).into(),
-                ],
-                env: BTreeMap::new(),
-            },
+            endpoint.url,
+            headers,
         );
     }
     if let Some((address, token)) = codex::mcp_config::diagnostics_mcp_endpoint() {
