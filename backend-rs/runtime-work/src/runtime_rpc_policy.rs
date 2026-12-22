@@ -12,7 +12,7 @@ use crate::remote_control_is_enabled;
 use super::runtime_rpc::Route;
 use super::runtime_work_project_snapshot::PROJECT_TASK_SNAPSHOT_METHOD;
 
-const PERSONAL_TASK_METHODS: [&str; 29] = [
+const PERSONAL_TASK_METHODS: [&str; 31] = [
     "runtime.tasks.create",
     "runtime.tasks.open_platform_task",
     "runtime.tasks.list",
@@ -23,6 +23,8 @@ const PERSONAL_TASK_METHODS: [&str; 29] = [
     "runtime.tasks.permissions.set",
     "runtime.tasks.guidance",
     "runtime.tasks.cancel",
+    "runtime.text.predict_reply",
+    "runtime.text.cancel",
     "runtime.tasks.sequence.get",
     "runtime.tasks.sequence.append",
     "runtime.tasks.sequence.change",
@@ -279,6 +281,7 @@ mod tests {
             "executor.remote_task_access.update",
             "device.execute_command",
             "runtime.terminal.start",
+            "runtime.text.generate",
             "runtime.tasks.rollback",
             "runtime.worktrees.settings.update",
             "runtime.worktrees.prepare",

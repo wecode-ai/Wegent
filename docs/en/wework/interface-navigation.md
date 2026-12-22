@@ -12,6 +12,8 @@ Use this page to find an entry point, then follow the linked usage guide. It des
 
 For home, search, device filters, and conversation entry points on iPhone and Android, see [Wework Mobile](./mobile.md).
 
+When a suggestion appears in the empty mobile composer, press Space or tap **Accept** to insert it as a draft. Find the switch under **Wework ▾ → Settings → Input → Predict the next reply** on the home screen. See [Reply suggestions](./mobile.md#mobile-reply-suggestions).
+
 Mobile files: **Conversation → top-right More → Files / Changes (更多 → 文件 / 更改)**,
 available when an accessible workspace is selected. Reply file links, attachments, and expanded change
 paths also open previews. See [Mobile file previews](./mobile-file-preview.md) for controls and limits.

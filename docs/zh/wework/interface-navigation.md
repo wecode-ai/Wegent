@@ -10,6 +10,8 @@ sidebar_position: 2
 
 iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework 手机版](./mobile.md)。
 
+手机会话的空输入框显示建议时，按空格或点 **采纳** 可填入草稿。开关在主页 **Wework ▾ → 设置 → 输入 → 预测下一条回复**，详见[回复建议](./mobile.md#mobile-reply-suggestions)。
+
 手机文件入口：**会话页右上角更多 → 文件 / 更改**；有可访问的工作目录时可用。
 回复中的文件链接、附件和展开后的变更路径也可直接打开预览。操作与限制见[移动端文件预览](./mobile-file-preview.md)。
 

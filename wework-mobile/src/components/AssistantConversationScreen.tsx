@@ -171,6 +171,7 @@ export function AssistantConversationScreen(props: Props) {
         onLayout={onComposerLayout}
       >
         <ChatComposer
+          replyPrediction={activeTask ? runtime.replyPrediction : null}
           active={active}
           onFocusRequestHandled={() => {}}
           disabled={
