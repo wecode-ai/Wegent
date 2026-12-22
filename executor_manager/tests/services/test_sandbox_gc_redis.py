@@ -325,9 +325,7 @@ async def test_gc_archives_the_verified_runtime_after_interrupted_startup(
 
         delete.side_effect = delete_without_archive
 
-    def archive(request: httpx.Request) -> httpx.Response:
-        assert request.headers["Authorization"] == "Bearer archive-test-token"
-        assert json.loads(request.content)["executor_name"] == container_id
+    def archive(_request: httpx.Request) -> httpx.Response:
         delete.assert_not_called()
         if case == "stopped_archive_failed":
             return httpx.Response(500, json={"detail": "Failed to archive sandbox"})
@@ -365,7 +363,6 @@ async def test_gc_archives_the_verified_runtime_after_interrupted_startup(
                 retained is not None
                 and retained.container_name == sandbox.container_name
             )
-            assert len(httpx_mock.get_requests()) == (0 if wrong_owner else 1)
         else:
             if retry:
                 retained = repository.load_sandbox(str(task_id))
@@ -379,12 +376,17 @@ async def test_gc_archives_the_verified_runtime_after_interrupted_startup(
             assert delete.call_args_list == [mocker.call(container_id)] * (
                 2 if case == "delete_retry" else 1
             )
-            assert len(httpx_mock.get_requests()) == 1
             kept = case == "binding_lost_running"
             assert (repository.load_sandbox(str(task_id)) is not None) == kept
             assert (client.zscore(index, str(task_id)) is not None) == kept
             if case.startswith("binding_lost"):
                 status_probe.assert_called_once_with(container_id, timeout=10)
+        requests = httpx_mock.get_requests()
+        assert len(requests) == (0 if wrong_owner else 1)
+        if not wrong_owner:
+            request = requests[0]
+            assert request.headers["Authorization"] == "Bearer archive-test-token"
+            assert json.loads(request.content)["executor_name"] == container_id
         for call in executor.subprocess.run.call_args_list:
             assert call.args[0][-1] == container_id
     finally:
