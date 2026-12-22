@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
 
 import {
@@ -375,6 +377,7 @@ export async function createDesktopScenario({
   captureScreenshot,
   modelResponseTimeoutMs,
   uiTimeoutMs,
+  workspacePath,
   workbenchReadyTimeoutMs,
   verifyManagerPlanning,
   verifyMemberActivity,
@@ -392,6 +395,11 @@ export async function createDesktopScenario({
   let managerRuns = 0
   let managerReplyRequests = 0
   let managerRootCommentPosted = false
+  const deliveryEvidencePath = join(
+    workspacePath,
+    `delivery-evidence-${process.pid}.txt`
+  )
+  const deliveryEvidenceText = `${MARKER} delivery evidence`
   const cancellation = createRemoteManagerCancellation()
   const guidedReplies = createGuidedReplies({
     marker: MARKER,
@@ -524,8 +532,9 @@ export async function createDesktopScenario({
               {
                 ...scope,
                 delivery_id: draft.id,
+                file_path: deliveryEvidencePath,
                 relative_path: 'evidence.txt',
-                content_text: `${MARKER} delivery evidence`,
+                display_name: 'evidence.txt',
                 content_type: 'text/plain',
               }
             )
@@ -607,10 +616,14 @@ export async function createDesktopScenario({
             delivered?.assets?.some(entry => entry.id === asset?.id),
             '正式交付应保留上传的资产'
           )
+          const downloaded = JSON.parse(
+            toolOutputText(body, CALLS.downloadDeliveryAsset) ?? 'null'
+          )
+          assert.ok(downloaded?.path, '成员应能下载交付资产到本地文件')
           assert.equal(
-            JSON.parse(toolOutputText(body, CALLS.downloadDeliveryAsset) ?? 'null')?.content_text,
-            `${MARKER} delivery evidence`,
-            '成员应能下载交付资产内容'
+            await readFile(downloaded.path, 'utf8'),
+            deliveryEvidenceText,
+            '成员应能读取下载的交付资产内容'
           )
           assert.deepEqual(
             JSON.parse(toolOutputText(body, CALLS.discardDeliveryDraft) ?? 'null'),
@@ -750,6 +763,7 @@ export async function createDesktopScenario({
 
     async verify(control) {
       assert.ok(cloudEnvironment, 'The real cloud environment was not attached to the scenario')
+      await writeFile(deliveryEvidencePath, deliveryEvidenceText, 'utf8')
       remoteDevice = await cloudEnvironment.waitForDeviceType(REMOTE_DOCKER_DEVICE_ID, 'remote')
       assert.ok(remoteDevice?.id, 'The real remote Docker Executor device is unavailable')
       active = true

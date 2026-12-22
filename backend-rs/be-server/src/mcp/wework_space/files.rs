@@ -180,7 +180,7 @@ pub(super) async fn execute(
     let inferred: String;
     let item = if !requested.is_empty() {
         requested
-    } else if name == "read_delivery" && !context.executor {
+    } else if matches!(name, "read_delivery" | "download_delivery_asset") && !context.executor {
         inferred = deliveries::item_id(state, arg(args, "delivery_id")).await?;
         &inferred
     } else {

@@ -475,7 +475,7 @@ pub async fn edit_member(
                 if next != previous {
                     tx.execute(
                         "UPDATE loop_items SET metadata=?,updated_at=NOW() WHERE id=?",
-                        (Json(next), id),
+                        (Json(next), id.to_string()),
                     )
                     .await
                     .map_err(internal_error)?;
