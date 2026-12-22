@@ -7,7 +7,6 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.api.router import standalone_route
 from app.core import security
 from app.core.cache import cache_manager
 from app.core.config import settings
@@ -109,12 +108,6 @@ def _create_wework_refresh_token(user: User, device_thumbprint: str) -> str:
     )
 
 
-# @standalone_route(
-#     router.post(
-#         "/sessions/{session_id}/approve",
-#         response_model=WeworkAuthSessionActionResponse,
-#     )
-# )
 async def approve_wework_auth_session(
     session_id: str,
     current_user: User = Depends(security.get_current_user),
@@ -157,10 +150,6 @@ async def approve_wework_auth_session(
     return WeworkAuthSessionActionResponse(status="approved")
 
 
-# @router.post(
-#     "/sessions/{session_id}/decline",
-#     response_model=WeworkAuthSessionActionResponse,
-# )
 async def decline_wework_auth_session(
     session_id: str,
 ) -> WeworkAuthSessionActionResponse:

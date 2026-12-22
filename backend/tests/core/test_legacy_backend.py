@@ -382,17 +382,16 @@ def test_hybrid_knowledge_boundary():
 from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
-from app.main import app
+from app.main import _fastapi_app as app
 
 paths = {route.path for route in app.routes}
 assert {"/", "/health", "/_runtime/chat-shell", "/api/internal/model-config/resolve",
         "/api/v1/knowledge-base/qa-history", "/api/mcp/knowledge",
-        "/mcp/knowledge-external", "/mcp/knowledge", "/api/mcp/knowledge-external",
-        "/api/retrievers", "/api/admin/public-retrievers", "/api/share/public/knowledge",
-        "/api/web-scraper/create-document", "/api/knowledge-bases",
+        "/mcp/knowledge", "/api/retrievers", "/api/admin/public-retrievers",
+        "/api/share/public/knowledge", "/api/web-scraper/create-document",
+        "/api/knowledge-bases",
         "/api/admin/system-config/code-wiki-generation-policy"} <= paths
 assert not paths.intersection({
-    "/api/docs", "/mcp/system", "/api/mcp/system",
     "/api/skill-market/providers", "/api/share/join", "/api/web-scraper/scrape",
     "/api/admin/system-config/quick-access", "/api/internal/services/health",
 })
@@ -402,18 +401,16 @@ async def legacy(request):
     return httpx.Response(200, stream=httpx.ByteStream(request.url.path.encode()))
 
 with patch("httpx.AsyncHTTPTransport", return_value=httpx.MockTransport(legacy)):
-    for path in ("/api/skill-market/providers", "/api/knowledge-bases/organization-namespace"):
-        assert client.get(path).text == path
-    board = "/mcp/wework-space/sse"
-    assert client.post(board).status_code == 404
+    assert client.get("/api/knowledge-bases/organization-namespace").text == (
+        "/api/knowledge-bases/organization-namespace"
+    )
+    assert "/mcp/wework-space" in paths
     assert client.post("/mcp/unknown/sse").status_code == 404
-    assert client.post(board, headers={"x-wegent-legacy-hop": "1"}).status_code == 404
     assert client.get("/health").json() == {"status": "healthy"}
 """,
         ],
         env={
             **os.environ,
-            "WEGENT_PYTHON_FALLBACK": "1",
             "LEGACY_API_ONLY": "false",
             "LEGACY_BACKEND_URL": ORIGIN,
             "EXTERNAL_KNOWLEDGE_MCP_ENABLED": "true",

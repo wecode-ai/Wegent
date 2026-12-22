@@ -8,7 +8,6 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import get_current_user
 from app.models.user import User
 from app.schemas.dsh_plugin_storage import (
@@ -22,10 +21,6 @@ from app.services.dsh_plugin_storage import dsh_plugin_storage_service
 router = APIRouter()
 
 
-# @router.put(
-#     "/units/{unit}/tables/{table}/records/{key}",
-#     status_code=status.HTTP_204_NO_CONTENT,
-# )
 def put_record(
     unit: str,
     table: str,
@@ -49,10 +44,6 @@ def put_record(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-# @router.delete(
-#     "/units/{unit}/tables/{table}/records/{key}",
-#     status_code=status.HTTP_204_NO_CONTENT,
-# )
 def delete_record(
     unit: str,
     table: str,
@@ -68,9 +59,6 @@ def delete_record(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-# @standalone_route(
-#     router.put("/units/{unit}/global", status_code=status.HTTP_204_NO_CONTENT)
-# )
 def set_global(
     unit: str,
     request: DshStorageGlobalWrite,
@@ -84,10 +72,6 @@ def set_global(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-# @router.get(
-#     "/units/{unit}/tables/{table}/shared",
-#     response_model=DshSharedStorageResponse,
-# )
 def scan_shared_records(
     unit: str,
     table: str,

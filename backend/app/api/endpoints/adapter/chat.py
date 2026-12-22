@@ -22,7 +22,6 @@ from pydantic import BaseModel, model_validator
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.models.kind import Kind
 from app.models.subtask import SubtaskRole
@@ -80,7 +79,6 @@ class StreamChatRequest(BaseModel):
         return self
 
 
-# @router.get("/check-direct-chat/{team_id}")
 async def check_direct_chat(
     team_id: int,
     db: Session = Depends(get_db),
@@ -141,7 +139,6 @@ async def check_direct_chat(
     }
 
 
-# @router.get("/search-engines")
 async def get_search_engines(
     current_user: User = Depends(security.get_current_user),
 ):
@@ -183,7 +180,6 @@ class CorrectionRequest(BaseModel):
     search_engine: Optional[str] = None  # Search engine name to use
 
 
-# @standalone_route(router.post("/correct"))
 async def correct_response(
     request: CorrectionRequest,
     db: Session = Depends(get_db),
@@ -370,7 +366,6 @@ async def correct_response(
         )
 
 
-# @router.delete("/subtasks/{subtask_id}/correction")
 async def delete_correction(
     subtask_id: int,
     db: Session = Depends(get_db),
@@ -415,7 +410,6 @@ class ApplyCorrectionRequest(BaseModel):
     improved_answer: str
 
 
-# @router.post("/subtasks/{subtask_id}/apply-correction")
 async def apply_correction(
     subtask_id: int,
     request: ApplyCorrectionRequest,

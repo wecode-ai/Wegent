@@ -26,7 +26,6 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.kind import Kind
 from app.models.marketplace_resource import MarketplaceResource
@@ -289,12 +288,6 @@ async def _read_smart_app_package(package: UploadFile) -> bytes:
     return b"".join(chunks)
 
 
-# @standalone_route(
-#     router.get(
-#         "/marketplace-resources",
-#         response_model=AdminMarketplaceResourceList,
-#     )
-# )
 @trace_async()
 async def list_marketplace_resources(
     resource_type: str = Query(pattern="^(agent|skill)$"),
@@ -359,12 +352,6 @@ async def list_marketplace_resources(
     )
 
 
-# @standalone_route(
-#     router.put(
-#         "/marketplace-resources/{resource_id}",
-#         response_model=AdminMarketplaceResource,
-#     )
-# )
 @trace_async()
 async def update_marketplace_resource(
     update: AdminMarketplaceResourceUpdate,
@@ -431,12 +418,6 @@ async def update_marketplace_resource(
     )
 
 
-# @standalone_route(
-#     router.get(
-#         "/marketplace-plugins",
-#         response_model=AdminMarketplacePluginList,
-#     )
-# )
 @trace_async()
 async def list_marketplace_plugins(
     page: int = Query(default=1, ge=1),
@@ -502,10 +483,6 @@ async def list_marketplace_plugins(
     )
 
 
-# @router.put(
-#     "/marketplace-plugins/{plugin_id}",
-#     response_model=AdminMarketplacePlugin,
-# )
 @trace_async()
 async def update_marketplace_plugin(
     update: AdminMarketplacePluginUpdate,
@@ -545,12 +522,6 @@ async def update_marketplace_plugin(
     return _plugin_response(plugin, release)
 
 
-# @standalone_route(
-#     router.get(
-#         "/marketplace-smart-apps",
-#         response_model=AdminMarketplaceSmartAppList,
-#     )
-# )
 @trace_async()
 async def list_marketplace_smart_apps(
     page: int = Query(default=1, ge=1),
@@ -606,10 +577,6 @@ async def list_marketplace_smart_apps(
     )
 
 
-# @router.post(
-#     "/marketplace-smart-apps/import",
-#     response_model=AdminMarketplaceSmartApp,
-# )
 @trace_async()
 async def import_official_marketplace_smart_app(
     package: UploadFile = File(...),
@@ -641,10 +608,6 @@ async def import_official_marketplace_smart_app(
     return _smart_app_response(app, None)
 
 
-# @router.put(
-#     "/marketplace-smart-apps/{smart_app_id}/metadata",
-#     response_model=AdminMarketplaceSmartApp,
-# )
 @trace_async()
 async def update_official_marketplace_smart_app_metadata(
     summary: str = Form(...),
@@ -688,10 +651,6 @@ async def update_official_marketplace_smart_app_metadata(
     return _smart_app_response(updated, None)
 
 
-# @router.delete(
-#     "/marketplace-smart-apps/{smart_app_id}",
-#     status_code=status.HTTP_204_NO_CONTENT,
-# )
 @trace_async()
 async def delete_official_marketplace_smart_app(
     smart_app_id: int = Path(gt=0),
@@ -704,10 +663,6 @@ async def delete_official_marketplace_smart_app(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-# @router.put(
-#     "/marketplace-smart-apps/{smart_app_id}",
-#     response_model=AdminMarketplaceSmartApp,
-# )
 @trace_async()
 async def update_marketplace_smart_app(
     update: AdminMarketplaceSmartAppUpdate,
