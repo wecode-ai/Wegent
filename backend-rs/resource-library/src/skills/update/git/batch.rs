@@ -147,10 +147,8 @@ async fn update_repository(
     let archive = async {
         let permit = reserve_download()?;
         let (content, owner_name) = provider::download(state, owner, repo).await?;
-        let only = skills.first().map(|(_, path)| *path).filter(|only| {
-            archive::directory(only).is_ok() && skills.iter().all(|(_, path)| path == only)
-        });
-        Ok::<_, FastApiError>((archive::open(content, permit, only).await?, owner_name))
+        let paths = skills.iter().map(|(_, path)| *path);
+        Ok::<_, FastApiError>((archive::open(content, permit, paths).await?, owner_name))
     }
     .await;
     let (archive, owner_name) = match archive {
@@ -168,9 +166,15 @@ async fn update_repository(
             return;
         }
     };
-    for (skill, path) in skills {
+    let mut remaining = skills.into_iter();
+    let mut archive = Some(archive);
+    while let (Some((skill, path)), Some(repository)) = (remaining.next(), archive.as_ref()) {
+        let prepared = repository.pack(path).await;
+        if remaining.len() == 0 {
+            drop(archive.take());
+        }
         let updated = async {
-            let (filename, package) = archive.pack(path).await?;
+            let (filename, package) = prepared?;
             let target = SkillTarget {
                 id: skill.id,
                 owner,

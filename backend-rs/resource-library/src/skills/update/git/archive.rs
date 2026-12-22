@@ -3,7 +3,7 @@
 use super::super::{Package, Prepared};
 use super::{FastApiError, bad};
 use chrono::{Datelike, Timelike};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 use std::sync::{Arc, Mutex};
 use tokio::sync::OwnedSemaphorePermit;
@@ -79,7 +79,18 @@ fn layout(count: usize) -> Result<Vec<(usize, DateTime)>, FastApiError> {
 type Archive = ZipArchive<Cursor<Vec<u8>>>;
 type Entries = BTreeMap<String, Option<usize>>;
 
-fn index(zip: &mut Archive, only: Option<&str>) -> Result<Entries, FastApiError> {
+fn in_requested_directory(relative: &str, directories: &BTreeSet<String>) -> bool {
+    if directories.len() == 1 {
+        return relative
+            .strip_prefix(directories.first().unwrap().as_str())
+            .is_some_and(|suffix| suffix.starts_with('/'));
+    }
+    relative
+        .match_indices('/')
+        .any(|(boundary, _)| directories.contains(&relative[..boundary]))
+}
+
+fn index(zip: &mut Archive, directories: &BTreeSet<String>) -> Result<Entries, FastApiError> {
     let root = zip
         .file_names()
         .find_map(|s| s.split_once('/').map(|(root, _)| root.to_owned()))
@@ -99,7 +110,7 @@ fn index(zip: &mut Archive, only: Option<&str>) -> Result<Entries, FastApiError>
             )));
         }
         if let Some(relative) = f.name().strip_prefix(&prefix)
-            && only.is_none_or(|only| relative.starts_with(only))
+            && in_requested_directory(relative, directories)
         {
             files.insert(relative.to_owned(), (!f.is_dir()).then_some(index));
         }
@@ -178,18 +189,19 @@ pub(super) struct Repository {
     _permit: OwnedSemaphorePermit,
 }
 
-pub(super) async fn open(
+pub(super) async fn open<'a>(
     content: Vec<u8>,
     permit: OwnedSemaphorePermit,
-    only: Option<&str>,
+    paths: impl IntoIterator<Item = &'a str>,
 ) -> Result<Arc<Repository>, FastApiError> {
-    let only = only
-        .map(directory)
-        .transpose()?
-        .map(|dir| format!("{dir}/"));
+    // Invalid paths are reported for their individual skill by pack.
+    let directories = paths
+        .into_iter()
+        .filter_map(|path| directory(path).ok())
+        .collect();
     tokio::task::spawn_blocking(move || {
         let mut zip = ZipArchive::new(Cursor::new(content)).map_err(|_| corrupt())?;
-        let index = index(&mut zip, only.as_deref())?;
+        let index = index(&mut zip, &directories)?;
         Ok(Arc::new(Repository {
             archive: Mutex::new(zip),
             index,
@@ -255,7 +267,7 @@ mod tests {
         }
         let data = builder.finish().unwrap().into_inner();
         let mut source = ZipArchive::new(Cursor::new(data)).unwrap();
-        let index = index(&mut source, Some("skills/demo/")).unwrap();
+        let index = index(&mut source, &BTreeSet::from(["skills/demo".to_owned()])).unwrap();
         assert_eq!(index.len(), 2);
         let entries = selected(&index, "skills/demo", "skills/demo").unwrap();
         let order = decode_layout("000000015ac11000000000005ac11000", 2).unwrap();
@@ -263,6 +275,49 @@ mod tests {
         assert_eq!(
             format!("{:x}", Sha256::digest(bytes)),
             "24176a145b624a626a1a3bfe0f26d8616a37393689030c972b221c78b87ea306"
+        );
+    }
+
+    #[test]
+    fn index_keeps_only_requested_subtrees_and_explicit_empty_directories() {
+        let mut builder = ZipWriter::new(Cursor::new(Vec::new()));
+        builder
+            .add_directory("repo/skills/empty/", SimpleFileOptions::default())
+            .unwrap();
+        for path in [
+            "repo/skills/demo/SKILL.md",
+            "repo/skills/demo/nested/SKILL.md",
+            "repo/skills/other/SKILL.md",
+            "repo/skills/demo-extra/SKILL.md",
+        ] {
+            builder
+                .start_file(path, SimpleFileOptions::default())
+                .unwrap();
+        }
+        let mut zip = ZipArchive::new(builder.finish().unwrap()).unwrap();
+        let directories = [
+            "skills/demo",
+            "skills/demo/nested",
+            "skills/other",
+            "skills/empty",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let entries = index(&mut zip, &directories).unwrap();
+        assert_eq!(
+            entries.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "skills/demo/SKILL.md",
+                "skills/demo/nested/SKILL.md",
+                "skills/empty/",
+                "skills/other/SKILL.md",
+            ]
+        );
+        let error = selected(&entries, "skills/empty", "skills/empty").unwrap_err();
+        assert_eq!(
+            error.detail_message(),
+            Some("SKILL.md not found in skill directory")
         );
     }
 }

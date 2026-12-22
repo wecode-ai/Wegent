@@ -115,7 +115,7 @@ async fn update_one(
     }
     let permit = reserve_download()?;
     let (content, user_name) = provider::download(state, actor, repo).await?;
-    let repository = archive::open(content, permit, Some(path)).await?;
+    let repository = archive::open(content, permit, [path]).await?;
     let (filename, package) = repository.pack(path).await?;
     drop(repository);
     let owner_name = if actor == skill.kinds_user_id {
