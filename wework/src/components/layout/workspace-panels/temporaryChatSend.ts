@@ -203,8 +203,8 @@ export async function sendTemporaryChatMessage(
   }
   const restoreAttachments = () => {
     if (!standalone) {
-      persistAttachmentReferences(currentAttachments).forEach(
-        sideChatProjectChat.addExistingAttachment
+      persistAttachmentReferences(currentAttachments).forEach(attachment =>
+        sideChatProjectChat.addExistingAttachment(attachment)
       )
     }
   }
