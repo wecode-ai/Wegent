@@ -166,7 +166,9 @@ async fn admit(
                 .iter()
                 .filter_map(|v| v["execution_id"].as_i64()),
         );
-        let data = json!({"request_digest":digest,"submission_result":result,"dispatch_role":"manager","activity_type":"manager_assignment","dispatch_id":manager.dispatch,"manager_runtime_task_id":manager.turn,"coordination_round_id":round,"dispatch_assignments":assignments,"backend_task_id":c.task_id});
+        let frontend = state.oidc_config.frontend_url.trim_end_matches('/');
+        let execution_url = format!("{frontend}/chat?taskId={}", c.task_id);
+        let data = json!({"execution_url":execution_url,"request_digest":digest,"submission_result":result,"dispatch_role":"manager","activity_type":"manager_assignment","dispatch_id":manager.dispatch,"manager_runtime_task_id":manager.turn,"coordination_round_id":round,"dispatch_assignments":assignments,"backend_task_id":c.task_id});
         manager.message(tx, &issue, &mid, &mid, "", data).await?;
         root["round"] = json!(root["round"].as_u64().unwrap_or(1) + 1);
         root["last_batch"] = json!(mid);
@@ -220,13 +222,9 @@ async fn admit(
                 a["idempotency_key"].as_str().unwrap_or_default()
             ));
             let data = json!({"dispatch_role":"manager","activity_type":"manager_status_comment","dispatch_id":manager.dispatch,"target_status":target,"reason":a["reason"],"manager_runtime_task_id":manager.turn});
-            manager
+            let inserted = manager
                 .message(tx, &issue, &store::new_uuid(), &client, comment, data)
                 .await?;
-            let (inserted,): (i64,) = tx
-                .fetch_one("SELECT LAST_INSERT_ID()", ())
-                .await
-                .map_err(internal)?;
             comment_id = Some(inserted);
         }
         next = "completed";
@@ -388,9 +386,9 @@ impl Manager {
         client: &str,
         content: &str,
         data: Value,
-    ) -> Result<(), Error> {
-        tx.execute("INSERT INTO project_chat_messages(message_id,client_message_id,project_id,task_id,sender_type,sender_id,sender_name,message_type,content,metadata,agent_id,runtime_task_id,runtime_activity_key,status) VALUES(?,?,?,?,'agent',?,?,'text',?,?,?,?,?,'completed')",(id,client,issue.cloud_project_id.as_str(),issue.id.as_str(),self.agent.as_str(),self.name.as_str(),content,Json(data),self.agent.as_str(),self.turn.as_str(),hash(format!("message\0{id}")))).await.map_err(internal)?;
-        Ok(())
+    ) -> Result<u64, Error> {
+        let result = tx.execute("INSERT INTO project_chat_messages(message_id,client_message_id,project_id,task_id,sender_type,sender_id,sender_name,message_type,content,metadata,agent_id,runtime_task_id,runtime_activity_key,status) VALUES(?,?,?,?,'agent',?,?,'text',?,?,?,?,?,'completed')",(id,client,issue.cloud_project_id.as_str(),issue.id.as_str(),self.agent.as_str(),self.name.as_str(),content,Json(data),self.agent.as_str(),self.turn.as_str(),hash(format!("message\0{id}")))).await.map_err(internal)?;
+        Ok(result.last_insert_id)
     }
 }
 
