@@ -58,9 +58,9 @@ impl PreparedLogin {
 }
 
 // Acknowledge only the local transaction. No transport call runs on the UI request.
-pub(crate) async fn queue_login(login: PreparedLogin) {
+pub(crate) async fn queue_login(login: PreparedLogin) -> Result<(), AuthError> {
     let Some(delivery) = login.reserve(false) else {
-        return;
+        return Ok(());
     };
     let result = stage_login(&delivery).await;
     tokio::spawn(async move {
@@ -81,6 +81,7 @@ pub(crate) async fn queue_login(login: PreparedLogin) {
         }
         delivery.notify();
     });
+    result
 }
 
 async fn stage_login(delivery: &Delivery) -> Result<(), AuthError> {
@@ -162,7 +163,14 @@ impl Delivery {
                 result.unwrap_or(Err(AuthError("plugin_auth_timeout"))),
         };
         if let Err(error) = outcome {
-            log_failure(error);
+            if intent.logout {
+                log_failure(error);
+            } else {
+                crate::logging::log_executor_event(
+                    "plugin auth background login failed",
+                    &[("code", error.0.to_owned())],
+                );
+            }
             if error == AuthError("plugin_auth_transfer_pending") {
                 broker::request_reconcile(Some(intent.id));
             }

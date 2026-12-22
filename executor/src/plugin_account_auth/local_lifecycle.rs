@@ -239,10 +239,30 @@ pub async fn exchange_target(
         }
         let mut status = connector.exchange(action, target, None).await?;
         if action == "status"
-            && super::broker::authorization_epoch()
+            && (super::broker::authorization_epoch()
                 .is_some_and(|(logins, _)| logins.registering(connector.id, slug))
+                || target["purpose"] == "managed_recovery"
+                    && outbox::device_login(connector.id, slug)
+                        .await
+                        .is_ok_and(|device| device.login_pending))
         {
             status["localSyncPending"] = json!(true);
+        }
+        connector.scope.ensure_current()?;
+        if action == "status"
+            && target["purpose"] == "managed_recovery"
+            && target["accountId"].is_null()
+            && target["connectionId"].is_null()
+            && status["localSyncPending"] != true
+            && status["probeOutcome"] == "confirmed"
+        {
+            if let Some((logins, revision)) = &connector.scope.epoch {
+                logins.observe_connection(
+                    *revision,
+                    (connector.id, slug.to_owned()),
+                    status["reasonCode"] == "plugin_auth_disconnected",
+                );
+            }
         }
         Ok(Some(status))
     })
@@ -466,17 +486,53 @@ fn project_managed_response(response: &Value, action: &str) -> Result<Value, Aut
     }
 }
 
-pub(crate) async fn locally_disconnected(root: &Path, slug: &str) -> Result<bool, AuthError> {
-    let scope = AuthorizationScope::capture();
-    if scope.account.is_none() {
-        return Ok(false);
+#[derive(Default)]
+pub(crate) struct DeviceStatus<'a> {
+    pub disconnected: bool,
+    pub needs_reconnect: bool,
+    transferred: Option<ResolvedConnector<'a>>,
+}
+
+impl DeviceStatus<'_> {
+    // A completed transfer can leave only the managed binding. This is a
+    // display and logout target, never proof for credential access.
+    pub async fn transferred_account(&self) -> Result<Option<Value>, AuthError> {
+        let Some(connector) = &self.transferred else {
+            return Ok(None);
+        };
+        let binding = connector.payload("status", &Value::Null, None).await?;
+        if binding["connection_id"].is_null() {
+            return Ok(None);
+        }
+        Ok(Some(json!({
+            "status":"ok", "actionScope":"managed", "localAvailable":false,
+            "accountId":binding["account_id"], "connectionId":binding["connection_id"]
+        })))
+    }
+}
+
+pub(crate) async fn device_state<'a>(
+    root: &'a Path,
+    slug: &'a str,
+) -> Result<DeviceStatus<'a>, AuthError> {
+    if AuthorizationScope::capture().account.is_none() {
+        return Ok(Default::default());
     }
     let Some(connector) = resolve(root, slug, true, true).await? else {
-        return Ok(false);
+        return Ok(Default::default());
     };
     let state = outbox::device_login(connector.id, slug).await?;
-    scope.ensure_current()?;
-    Ok(state.login == Some(false))
+    connector.scope.ensure_current()?;
+    Ok(DeviceStatus {
+        disconnected: state.login == Some(false),
+        needs_reconnect: !state.login_pending
+            && connector
+                .scope
+                .epoch
+                .as_ref()
+                .is_some_and(|(logins, _)| logins.needs_reconnect(connector.id, slug)),
+        transferred: (!state.login_pending && !state.revoking).then_some(connector),
+    })
 }
 
 /// Resolve a managed installation ID for any connector with `accountAuth`,

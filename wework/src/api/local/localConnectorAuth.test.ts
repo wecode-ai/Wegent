@@ -241,6 +241,14 @@ describe('localConnectorAuthHealth cache', () => {
     })
     await expect(localConnectorAuthHealth(managed)).resolves.toMatchObject({ status: 'need_login' })
     expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(4)
+    const device = deviceAuthTarget(managed)
+    mocks.requestLocalExecutor.mockResolvedValueOnce(local)
+    const first = localConnectorAuthHealth(device)
+    expect(localConnectorAuthHealth(device)).toBe(first)
+    await expect(first).resolves.toEqual(local)
+    const transferred = { status: 'ok', actionScope: 'managed', connectionId: 'mail' }
+    mocks.requestLocalExecutor.mockResolvedValueOnce(transferred)
+    await expect(localConnectorAuthHealth(device)).resolves.toEqual(transferred)
   })
 
   test('expires a managed success before the provider refresh window', async () => {

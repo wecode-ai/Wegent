@@ -83,6 +83,16 @@ async fn device_sync_survives_process_exit_and_retries_without_reopening_details
                 assert_eq!(*cloud.writes.lock().unwrap(), [action, action]);
             }
         } else {
+            if phase == "login" {
+                let database = authorization::directory(&home, &cloud.account_scope().unwrap())
+                    .join("local-sync.sqlite3");
+                fs::create_dir_all(&database).unwrap();
+                let error = local_connector_auth::start(target.clone()).await.unwrap();
+                assert_eq!(error["status"], "error");
+                assert_eq!(error["hint"], "plugin_auth_source_unavailable");
+                background::cancel(&root, "mail");
+                fs::remove_dir(database).unwrap();
+            }
             let admitted = if phase == "logout" {
                 authorization::remember(
                     42,
@@ -239,7 +249,7 @@ async fn registration_deadline_includes_target_admission_and_leaves_other_packag
     );
     release.send(()).unwrap();
     busy.await.unwrap().unwrap();
-    queued.await.unwrap();
+    queued.await.unwrap().unwrap();
     assert_eq!(expired, Err(AuthError("plugin_auth_timeout")));
     assert_eq!(
         available.expect("another plugin must not wait for this target"),

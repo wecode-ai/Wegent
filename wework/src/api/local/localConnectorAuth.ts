@@ -262,6 +262,9 @@ export function localConnectorAuthHealth(
         }
       }
       if (
+        // A completed transfer may replace the CLI profile with a managed
+        // logout target. Coalesce concurrent reads, but resolve it on reopen.
+        target.purpose !== 'local_with_sync' &&
         !result.localSyncPending &&
         localQrManageActionFromHealth(result) === 'logout' &&
         !isGithubCliTarget(target)

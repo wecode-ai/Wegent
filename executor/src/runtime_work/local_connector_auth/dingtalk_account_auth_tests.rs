@@ -62,6 +62,19 @@ fn connection_auth_target_accepts_unique_account_auth_only_connectors_and_preser
 #[test]
 fn strips_dingtalk_profile_flags_and_detects_output_files_without_corrupting_text() {
     let args = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert!(!has_profile(&args(&[
+        "--text",
+        "--profile=example",
+        "--query",
+        "--profile"
+    ])));
+    assert!(has_profile(&args(&[
+        "--text",
+        "--profile=example",
+        "--profile",
+        "corp:user"
+    ])));
+    assert!(has_profile(&args(&["--profile=corp:user"])));
     let (account, stripped) = strip_dingtalk_profile_arg(&args(&[
         "chat",
         "message",

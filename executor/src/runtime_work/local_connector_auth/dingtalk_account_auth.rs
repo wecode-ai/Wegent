@@ -214,11 +214,7 @@ pub(super) async fn try_run(
                 permit.check().map_err(check)?;
                 admit()
             };
-            if permit.local
-                && !args
-                    .iter()
-                    .any(|arg| arg == "--profile" || arg.starts_with("--profile="))
-            {
+            if permit.local && !has_profile(args) {
                 let prepared = match prepare_connection_tool_from_manifest(
                     root,
                     manifest,
@@ -430,28 +426,33 @@ where
     Ok(synthesize_list_profiles_many(&statuses))
 }
 
-fn uses_output_file(args: &[String]) -> bool {
-    let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
-        if matches!(arg.as_str(), "--text" | "--query") {
-            index += 2;
-            continue;
+// Message and search values are opaque even when they look like CLI options.
+fn option_args(args: &[String]) -> impl Iterator<Item = &str> {
+    let mut operand = false;
+    args.iter().map(String::as_str).filter(move |arg| {
+        if std::mem::take(&mut operand) {
+            return false;
         }
+        operand = matches!(*arg, "--text" | "--query");
+        !operand
+    })
+}
+
+fn has_profile(args: &[String]) -> bool {
+    option_args(args).any(|arg| arg == "--profile" || arg.starts_with("--profile="))
+}
+
+fn uses_output_file(args: &[String]) -> bool {
+    option_args(args).any(|arg| {
         let name = arg.split('=').next().unwrap_or(arg);
-        if name == "--output"
+        name == "--output"
             || name == "-o"
             || (name.starts_with("-o") && !name.starts_with("--"))
             || (name.starts_with('-')
                 && !name.starts_with("--")
                 && !name.starts_with("-f")
                 && name[1..].contains('o'))
-        {
-            return true;
-        }
-        index += 1;
-    }
-    false
+    })
 }
 
 fn strip_dingtalk_profile_arg(

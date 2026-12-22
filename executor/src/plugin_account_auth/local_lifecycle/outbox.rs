@@ -259,6 +259,7 @@ pub(in crate::plugin_account_auth) fn logged_out(
 pub(super) struct DeviceState {
     pub login: Option<bool>,
     pub revoking: bool,
+    pub login_pending: bool,
 }
 
 fn device_state(directory: &Path, id: u64, slug: &str) -> Result<DeviceState, AuthError> {
@@ -266,12 +267,14 @@ fn device_state(directory: &Path, id: u64, slug: &str) -> Result<DeviceState, Au
         return Ok(DeviceState::default());
     };
     db.query_row(
-        "SELECT NOT logout, logout OR revoke_first FROM intents WHERE installation=?1 AND slug=?2",
+        "SELECT NOT logout, logout OR revoke_first, pending AND NOT logout
+         FROM intents WHERE installation=?1 AND slug=?2",
         params![id, slug],
         |r| {
             Ok(DeviceState {
                 login: Some(r.get(0)?),
                 revoking: r.get(1)?,
+                login_pending: r.get(2)?,
             })
         },
     )

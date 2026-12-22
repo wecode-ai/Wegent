@@ -293,7 +293,9 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
             health::probe_local_health(&root, &spec, &probe).await?
         };
         if local["status"] == "ok" && can_register_local_login(&spec, &local) {
-            local_lifecycle::queue_login(sync).await;
+            local_lifecycle::queue_login(sync)
+                .await
+                .map_err(|e| AppIpcError::new(e.0, e.0))?;
         }
         return Ok(local);
     }
@@ -847,8 +849,10 @@ async fn complete_registration(
         if !can_register_local_login(spec, &fallback) {
             return browser_session_state("error", "plugin_auth_invalid_request", session_id);
         }
-        local_lifecycle::queue_login(login).await;
-        return fallback;
+        return local_lifecycle::queue_login(login).await.map_or_else(
+            |error| browser_session_state("error", error.0, session_id),
+            |()| fallback,
+        );
     }
     // QR responses complete synchronously; browser sessions report progress separately.
     let timeout = Duration::from_secs(if session_id.is_empty() { 10 } else { 90 });
@@ -946,14 +950,6 @@ fn browser_session_state(status: &str, hint: &str, session_id: &str) -> Value {
         "hint": hint,
         "sessionId": session_id,
     })
-}
-
-async fn account_lifecycle(
-    root: &Path,
-    spec: &LocalAuthSpec,
-    action: &str,
-) -> Result<Option<Value>, AppIpcError> {
-    account_lifecycle_target(root, spec, action, &Value::Null).await
 }
 
 async fn account_lifecycle_target(

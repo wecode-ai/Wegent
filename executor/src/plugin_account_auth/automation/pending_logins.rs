@@ -146,6 +146,7 @@ struct PendingLoginState {
     local: HashMap<LocalTarget, (watch::Sender<()>, bool)>,
     probes: HashMap<LocalTarget, watch::Sender<()>>,
     unbound: BTreeMap<Target, Instant>,
+    disconnected: BTreeSet<Target>,
     processing: HashSet<Target>,
     // A cancelled batch still owns its slot until finish/drop releases it.
     cancelled: HashSet<Target>,
@@ -302,6 +303,7 @@ impl PendingLoginState {
         self.local.clear();
         self.probes.clear();
         self.unbound.clear();
+        self.disconnected.clear();
         self.processing.clear();
         self.cancelled.clear();
         self.actions.clear();
@@ -436,6 +438,37 @@ impl PendingLogins {
             .is_some_and(|until| until > Instant::now())
     }
 
+    // Only an explicit, confirmed account status can request reconnection.
+    // Keep this display hint separate from login permits and unbound proofs.
+    pub(in crate::plugin_account_auth) fn observe_connection(
+        &self,
+        revision: u64,
+        key: Target,
+        disconnected: bool,
+    ) {
+        let mut state = self.state.lock().expect("pending plugin logins");
+        if state.revision != revision || state.registering(&key) {
+            return;
+        }
+        if disconnected {
+            if state.disconnected.len() == LOCAL_TARGET_LIMIT && !state.disconnected.contains(&key)
+            {
+                state.disconnected.pop_first();
+            }
+            state.disconnected.insert(key);
+        } else {
+            state.disconnected.remove(&key);
+        }
+    }
+
+    pub(in crate::plugin_account_auth) fn needs_reconnect(&self, id: u64, slug: &str) -> bool {
+        self.state
+            .lock()
+            .expect("pending plugin logins")
+            .disconnected
+            .contains(&(id, slug.to_owned()))
+    }
+
     pub(in crate::plugin_account_auth) fn registering(&self, id: u64, slug: &str) -> bool {
         let state = self.state.lock().expect("pending plugin logins");
         state.registering(&(id, slug.to_owned()))
@@ -464,6 +497,7 @@ impl PendingLogins {
         let mut state = self.state.lock().expect("pending plugin logins");
         let key = (installed_id, connector_slug);
         state.unbound.remove(&key);
+        state.disconnected.remove(&key);
         state.remove_registered(&key);
         state.set_entry(
             key,
