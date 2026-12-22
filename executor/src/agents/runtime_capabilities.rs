@@ -489,7 +489,7 @@ pub(super) async fn prepare_claude_runtime(
     // Check the actual binary on each invocation, overlapping authorized downloads.
     let check_runtime = async {
         if requires_role_exclusions {
-            claude_mcp::validate_role_runtime(spec.program()).await?;
+            claude_mcp::validate_role_runtime(&spec).await?;
         }
         Ok::<(), String>(())
     };
@@ -2681,7 +2681,14 @@ mod tests {
                     .extra
                     .insert("team_name".into(), json!("fixture-team"));
                 let home = super::super::instance_home::request_home(&request).unwrap();
-                let spec = CommandSpec::new(claude.to_str().unwrap())
+                // The device can find Claude only through its normalized launch PATH.
+                let binary = if device {
+                    "claude-fixture"
+                } else {
+                    claude.to_str().unwrap()
+                };
+                let spec = CommandSpec::new(binary)
+                    .env("WEGENT_EXTRA_PATHS", root.path().to_str().unwrap())
                     .cwd(&cwd)
                     .env("CLAUDE_CONFIG_DIR", home.to_str().unwrap())
                     .stdin("mock request");

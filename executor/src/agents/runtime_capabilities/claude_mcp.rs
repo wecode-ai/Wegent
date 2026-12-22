@@ -21,10 +21,32 @@ use super::mcp_environment::{bind_available_context, retain_available_servers, v
 #[cfg(test)]
 use super::mcp_environment::{bind_context, context_variable};
 
-pub(super) async fn validate_role_runtime(binary: &str) -> Result<(), String> {
+pub(super) async fn validate_role_runtime(spec: &CommandSpec) -> Result<(), String> {
     // Older runtimes accept the role definition but do not enforce MCP exclusions.
-    let mut command = tokio::process::Command::new(binary);
-    command.arg("--version").kill_on_drop(true);
+    let (program, prefix) = crate::process::spawn_program_parts(spec.program());
+    let mut command = tokio::process::Command::new(program);
+    crate::process::hide_windows_console(&mut command);
+    // Match the session's search path without passing its credentials to the probe.
+    let paths = wegent_subprocess::environment::merge_process_environment(
+        ["PATH", "WEWORK_RUNTIME_BIN", "WEGENT_EXTRA_PATHS"]
+            .into_iter()
+            .filter_map(|key| {
+                let value = spec
+                    .envs()
+                    .get(key)
+                    .cloned()
+                    .or_else(|| std::env::var(key).ok())?;
+                Some((key.to_owned(), value))
+            }),
+    );
+    if let Some(cwd) = spec.current_dir() {
+        command.current_dir(cwd);
+    }
+    command
+        .args(prefix)
+        .arg("--version")
+        .env("PATH", &paths["PATH"])
+        .kill_on_drop(true);
     let result = tokio::time::timeout(std::time::Duration::from_secs(5), command.output()).await;
     if result.is_ok_and(|output| {
         output.is_ok_and(|output| {
