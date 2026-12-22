@@ -365,8 +365,8 @@ export async function verifyCollaborationSpaceTools({
     `/api/v1/workspaces/${projectView.workspace_id}/projects`,
     {
       name: `${marker} github provider`,
-      taskProvider: 'github',
-      providerConfig: { repository: 'wecode-ai/Wegent' },
+      task_provider: 'github',
+      provider_config: { repository: 'wecode-ai/Wegent' },
       visibility: 'private',
     }
   )
