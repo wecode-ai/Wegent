@@ -122,7 +122,7 @@ pub(super) async fn create(app: &AppState, expected: &Execution) -> Result<()> {
 
 async fn persist(
     app: &AppState,
-    tx: &mut impl MysqlTransaction,
+    tx: &mut brz_mysql::MysqlTransactionService,
     row: &Execution,
     issue: &store::Node,
     setup: &session::ChatSessionSetup,
@@ -151,12 +151,12 @@ async fn persist(
     } else if let Some(labels) = labels.as_object_mut() {
         labels.remove("managedTransport");
     }
-    tx.execute(
-        format!(
-            "UPDATE {} SET json=? WHERE id=? AND user_id=?",
-            app.task_store.table_templates().tasks
-        ),
-        (Json(document), setup.task_id, row.executor_owner_user_id),
+    update_labels(
+        tx,
+        app.task_store.table_templates().tasks,
+        setup.task_id,
+        row.executor_owner_user_id,
+        document,
     )
     .await?;
     tx.execute("UPDATE loop_item_executions SET status='claimed',backend_task_id=?,runtime_task_id=?,execution_payload=?,claimed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(setup.task_id,setup.task_id.to_string(),intent.to_string(),row.id)).await?;
@@ -190,4 +190,62 @@ async fn persist(
         effects.messages.push(message);
     }
     Ok(effects)
+}
+
+async fn update_labels(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    tasks: &'static str,
+    task_id: i64,
+    owner: i64,
+    document: Value,
+) -> brz_mysql::MysqlResult<()> {
+    tx.route(crate::task_routing::ByTaskId(task_id as u64))
+        .execute(
+            format!("UPDATE {tasks} SET json=? WHERE id=? AND user_id=?"),
+            (Json(document), task_id, owner),
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
+async fn managed_labels_route_by_task_with_json_first() -> Result<()> {
+    crate::migrations::mysql_tests::isolated(async |mysql| {
+        for (table, template) in [("tasks", "tasks"), ("tasks_01", "{{tasks}}")] {
+            mysql
+                .execute(
+                    format!(
+                        "CREATE TABLE {table} (id BIGINT PRIMARY KEY,user_id BIGINT,json JSON)"
+                    ),
+                    (),
+                )
+                .await?;
+            mysql
+                .execute(
+                    format!("INSERT INTO {table} VALUES (42,7,JSON_OBJECT())"),
+                    (),
+                )
+                .await?;
+            let db = mysql.with_route(|_: &str, key: &dyn brz_mysql::MysqlRouteKey| {
+                assert_eq!(
+                    key.downcast_ref::<crate::task_routing::ByTaskId>()
+                        .map(|k| k.0),
+                    Some(42)
+                );
+                Ok("tasks_01")
+            });
+            db.with_transaction(async |tx| {
+                update_labels(tx, template, 42, 7, json!({"source":"project_automation"})).await?;
+                update_labels(tx, template, 42, 8, json!({})).await
+            })
+            .await?;
+            let (doc,): (Json<Value>,) = mysql
+                .fetch_one(format!("SELECT json FROM {table} WHERE id=42"), ())
+                .await?;
+            assert_eq!(doc.0["source"], "project_automation");
+        }
+        Ok(())
+    })
+    .await
 }

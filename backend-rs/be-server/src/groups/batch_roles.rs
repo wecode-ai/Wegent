@@ -333,7 +333,7 @@ async fn update_member_roles_batch(
             .resource_members_role = update.role.clone();
     }
 
-    if !writable.is_empty() {
+    let updated_members = if successful.iter().any(|ok| *ok) {
         transaction_outcome::run(
             &state.mysql,
             async |tx| {
@@ -344,37 +344,34 @@ async fn update_member_roles_batch(
                     );
                     tx.execute(sql, ()).await.map_err(internal)?;
                 }
-                Ok(Completion::Commit(()))
+                // Preserve request order, including successful no-op assignments.
+                let mut refreshed = Vec::with_capacity(successful.iter().filter(|ok| **ok).count());
+                for (index, update) in updates.iter().enumerate() {
+                    if !successful[index] {
+                        continue;
+                    }
+                    let Some(member) = by_user.get(&update.user_id) else {
+                        continue;
+                    };
+                    let id = member.resource_members_id;
+                    let row: Option<RefreshedMember> = tx
+                        .fetch_optional(
+                            format!("SELECT {REFRESH_COLUMNS} \nFROM resource_members \nWHERE resource_members.id = {id}"),
+                            (),
+                        )
+                        .await
+                        .map_err(internal)?;
+                    let Some(row) = row else { continue };
+                    refreshed.push(row.render(group_name));
+                }
+
+                Ok(Completion::Commit(refreshed))
             },
             FastApiError::internal,
-        )
-        .await?;
-    }
-
-    // `db.refresh(member)` runs for every successful update, including a
-    // no-op role assignment, and the response keeps the request order.
-    let mut refreshed = Vec::with_capacity(successful.iter().filter(|ok| **ok).count());
-    for (index, update) in updates.iter().enumerate() {
-        if !successful[index] {
-            continue;
-        }
-        let Some(member) = by_user.get(&update.user_id) else {
-            continue;
-        };
-        let id = member.resource_members_id;
-        let row: Option<RefreshedMember> = state
-            .mysql
-            .fetch_optional(
-                format!("SELECT {REFRESH_COLUMNS} \nFROM resource_members \nWHERE resource_members.id = {id}"),
-                (),
-            )
-            .await
-            .map_err(internal)?;
-        let Some(row) = row else { continue };
-        refreshed.push(row.render(group_name));
-    }
-
-    let updated_members = refreshed;
+        ).await?
+    } else {
+        Vec::new()
+    };
     let failed_updates: Vec<FailedUpdate> = failed.into_iter().flatten().collect();
     let total_updated = updated_members.len();
     let total_failed = failed_updates.len();

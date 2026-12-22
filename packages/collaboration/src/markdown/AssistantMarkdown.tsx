@@ -12,6 +12,7 @@ import {
   type BlockProps,
   defaultRehypePlugins,
   defaultRemarkPlugins,
+  parseMarkdownIntoBlocks,
   type ExtraProps,
   type StreamdownProps,
 } from 'streamdown'
@@ -77,6 +78,39 @@ const STREAMING_DIAGRAM_LANGUAGES = new Map([
 const MarkdownStreamingContext = createContext(false)
 const MarkdownSourceLinesContext = createContext(false)
 const completeMarkdownSource = (content: string) => [content]
+
+// Reuse only a list boundary already established by Streamdown. A rewrite,
+// Markdown syntax or trailing whitespace can change block boundaries.
+function createStreamingBlockParser() {
+  let previous: { source: string; blocks: string[]; list: string } | undefined
+  return (source: string): string[] => {
+    if (previous && source.startsWith(previous.source)) {
+      const { list, blocks } = previous
+      const delta = source.slice(previous.source.length)
+      if (!delta) return blocks
+      const lastLine = list.slice(list.lastIndexOf('\n') + 1)
+      if (!/\s$/.test(delta) && isPlainMarkdownProse(lastLine + delta)) {
+        const next = source.slice(previous.source.length - list.length)
+        const updated = blocks.slice()
+        updated[updated.length - 1] = next
+        previous = { source, blocks: updated, list: next }
+        return updated
+      }
+    }
+
+    const blocks = parseMarkdownIntoBlocks(source)
+    const list = blocks.at(-1)
+    previous =
+      list?.startsWith('- ') &&
+      !/\s$/.test(list) &&
+      source.endsWith(list) &&
+      isPlainMarkdownProse(list)
+        ? { source, blocks, list }
+        : undefined
+    return blocks
+  }
+}
+
 const markdownPlugins = { math }
 const plainRemarkPlugins = [remarkPlainProse]
 const plainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = []
@@ -114,6 +148,7 @@ function sourceLineData(
 export interface AssistantMarkdownProps {
   content: string
   isStreaming?: boolean
+  textBatched?: boolean
   preserveLineBreaks?: boolean
   variant?: 'default' | 'document' | 'process' | 'user'
   sourceLineAnchors?: boolean
@@ -173,10 +208,15 @@ export const AssistantMarkdown = memo(function AssistantMarkdown(props: Assistan
 
 function BufferedAssistantMarkdown({
   flushIntervalMs,
+  textBatched,
   ...props
 }: AssistantMarkdownProps & { flushIntervalMs: number }) {
   // Keep the renderer mounted through settlement and skip parsing superseded appends.
-  const content = useBufferedStreamingText(props.content, props.isStreaming ?? false, flushIntervalMs)
+  const content = useBufferedStreamingText(
+    props.content,
+    Boolean(props.isStreaming && !textBatched),
+    flushIntervalMs
+  )
   return <AssistantMarkdownContent {...props} content={content} />
 }
 
@@ -253,6 +293,10 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   // A single streamed chunk has no sibling to window. Keep its mounted layout
   // through completion and let the conversation row own offscreen virtualization.
   const keepSingleStreamedChunk = hasStreamed && contentParts.length === 1
+  const splitStreamingBlocks = useMemo(
+    () => (isStreaming ? createStreamingBlockParser() : undefined),
+    [isStreaming]
+  )
   const headingClasses = MARKDOWN_HEADING_CLASSES[variant === 'user' ? 'default' : variant]
   const components = useMemo(
     () => ({
@@ -473,7 +517,9 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
                   parseMarkdownIntoBlocksFn={
                     streamdownMode === 'static' || part.wholeSource || parseWindowInOnePass
                       ? completeMarkdownSource
-                      : undefined
+                      : isLastPart
+                        ? splitStreamingBlocks
+                        : undefined
                   }
                   isAnimating={false}
                   controls={false}
@@ -607,6 +653,7 @@ function areAssistantMarkdownPropsEqual(
   return (
     previous.content === next.content &&
     previous.isStreaming === next.isStreaming &&
+    previous.textBatched === next.textBatched &&
     previous.preserveLineBreaks === next.preserveLineBreaks &&
     previous.sourceLineAnchors === next.sourceLineAnchors &&
     previous.renderVisualization === next.renderVisualization &&

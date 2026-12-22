@@ -9,6 +9,7 @@ import { commandExecutionPayload } from '@wegent/chat-core/command-execution'
 import {
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
   projectRuntimeConversationTurns,
+  sameTurnsBeforeLast,
 } from '@wegent/chat-core/runtime-conversation-turns'
 
 type Conversation = ReturnType<typeof getRuntimeConversationSnapshot>
@@ -16,7 +17,7 @@ type Conversation = ReturnType<typeof getRuntimeConversationSnapshot>
 export interface PaneTranscript {
   getSnapshot: () => Conversation
   getTerminalMessages: () => Conversation['messages']
-  subscribe: (listener: () => void) => () => void
+  subscribe: (listener: (textOnly?: boolean) => void) => () => void
 }
 
 export function equalExcept<T extends object>(before: T, after: T, ...omitted: (keyof T)[]) {
@@ -116,10 +117,7 @@ export function isTranscriptOnlyStreamingUpdate(previous: Conversation, current:
     !before ||
     !after ||
     before.status !== 'streaming' ||
-    previous.turns.length !== current.turns.length ||
-    previous.turns.some(
-      (turn, index) => index < previous.turns.length - 1 && turn !== current.turns[index]
-    ) ||
+    !sameTurnsBeforeLast(previous.turns, current.turns) ||
     before.items.length !== after.items.length
   ) {
     return false

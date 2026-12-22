@@ -318,7 +318,7 @@ async fn confirm_continuation(
          AND EXISTS (SELECT 1 FROM loop_items r JOIN loop_items e
                      ON e.id=r.metadata->>'$.continuation.receipt_id'
                      AND e.version=r.metadata->'$.continuation.version'
-                     WHERE r.id=? AND r.version=? AND r.status='running' AND r.storage_prefix IS NOT NULL
+                     WHERE r.id=? AND r.version=? AND r.status='running' AND r.storage_prefix<>''
                      AND e.status='processing' AND e.due_at>UTC_TIMESTAMP(6))"
     );
     let current: Option<(i64,)> = state
@@ -498,6 +498,6 @@ pub(super) async fn continue_binding(
         Ok(()) => ("succeeded", String::new()),
         Err(error) => ("failed", error.to_string()),
     };
-    state.mysql.execute("UPDATE loop_items SET status=?,description=?,storage_prefix=NULL,completed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status='running' AND version=?",(status,error,run.id.as_str(),run.version+1)).await?;
+    state.mysql.execute("UPDATE loop_items SET status=?,description=?,storage_prefix=DEFAULT,completed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status='running' AND version=?",(status,error,run.id.as_str(),run.version+1)).await?;
     Ok(())
 }

@@ -1,5 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, View, type LayoutRectangle } from 'react-native'
 import { Text, useTheme, type MD3Theme } from 'react-native-paper'
 import type { DeviceInfo } from '@/types/runtime'
@@ -13,7 +13,7 @@ interface ConversationDeviceStripProps {
   onSelectAllDevices: () => void
 }
 
-export function ConversationDeviceStrip({
+export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
   active,
   devices,
   selectedDeviceId,
@@ -122,7 +122,7 @@ export function ConversationDeviceStrip({
       })}
     </ScrollView>
   )
-}
+})
 
 function createStyles(colors: MD3Theme['colors']) {
   return StyleSheet.create({

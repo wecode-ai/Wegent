@@ -9,20 +9,35 @@ const idleSnapshot = () => null
 
 interface TransientNoticeProps {
   message: string | null
+  noticeKey?: string
   tone?: 'success' | 'error'
+  duration?: number
   onClear: () => void
   horizontalAnchorRef?: RefObject<HTMLElement | null>
+  portal?: boolean
+  className?: string
+  testId?: string
   visible?: boolean
-  action?: { label: string; testId: string; onClick: () => void; pending: boolean }
+  action?: {
+    label: string
+    testId: string
+    onClick: () => void
+    pending: boolean
+    dismiss?: boolean
+  }
 }
 
 function ActiveNotice({
   message,
   tone,
+  duration,
   onClear,
   horizontalAnchorRef,
+  portal = false,
+  className,
+  testId = 'transient-notice',
   action,
-}: Omit<TransientNoticeProps, 'visible'>) {
+}: Omit<TransientNoticeProps, 'visible' | 'noticeKey'>) {
   const { t } = useTranslation('common')
   const [toaster] = useState(createToaster)
 
@@ -30,9 +45,9 @@ function ActiveNotice({
     let active = true
     const id = toaster(message ?? '', {
       type: tone,
-      duration: action ? Infinity : 2200,
+      duration: duration ?? (action ? Infinity : 2200),
       action: action
-        ? { label: action.label, onAction: action.onClick, dismiss: false }
+        ? { label: action.label, onAction: action.onClick, dismiss: action.dismiss ?? false }
         : undefined,
       onDismiss: () => {
         if (active) onClear()
@@ -42,7 +57,7 @@ function ActiveNotice({
       active = false
       toaster.dismiss(id)
     }
-  }, [action, message, onClear, toaster, tone])
+  }, [action, duration, message, onClear, toaster, tone])
 
   useSyncExternalStore(subscribe, idleSnapshot, idleSnapshot)
   const targets = useMemo(
@@ -63,10 +78,10 @@ function ActiveNotice({
       side="top"
       align="center"
       shortcut={null}
-      className="top-28 z-system w-max max-w-[calc(100vw-2rem)]"
+      className={className ?? 'top-28 z-system w-max max-w-[calc(100vw-2rem)]'}
     >
       {() => (
-        <Toast data-testid="transient-notice" data-embedded-browser-occlusion>
+        <Toast data-testid={testId} data-embedded-browser-occlusion>
           <ToastTitle className="min-w-0 [overflow-wrap:anywhere]" />
           {action && (
             <ToastAction
@@ -79,9 +94,16 @@ function ActiveNotice({
       )}
     </ToastRegion>
   )
-  return horizontalAnchorRef ? createPortal(notice, document.body) : notice
+  return portal || horizontalAnchorRef ? createPortal(notice, document.body) : notice
 }
 
-export function TransientNotice({ message, visible = true, ...props }: TransientNoticeProps) {
-  return message && visible ? <ActiveNotice key={message} message={message} {...props} /> : null
+export function TransientNotice({
+  message,
+  noticeKey,
+  visible = true,
+  ...props
+}: TransientNoticeProps) {
+  return message && visible ? (
+    <ActiveNotice key={noticeKey ?? message} message={message} {...props} />
+  ) : null
 }

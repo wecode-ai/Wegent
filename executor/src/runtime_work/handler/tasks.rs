@@ -471,6 +471,12 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let scope = super::transcript_sync::require_sync_account_scope(&payload)?;
+        if self.store.uses_legacy_storage() {
+            return Err(AppIpcError::new(
+                "invalid_sync_admission",
+                "Scoped personal synchronization requires migrated SQLite storage",
+            ));
+        }
         let mut create = payload["createParams"].clone();
         validate_sync_personal_create(&create)?;
         if self.store.uses_legacy_storage() {
@@ -673,6 +679,7 @@ impl RuntimeWorkRpcHandler {
             input
         };
         apply_runtime_payload_metadata(&mut request, &payload);
+        request.extra.remove(side_source::SIDE_PARENT);
         if is_codex_runtime(&runtime)
             && !request.ephemeral
             && request
@@ -1235,6 +1242,7 @@ impl RuntimeWorkRpcHandler {
             turn.initial_thread_goal = initial_thread_goal_from_payload(&payload);
             if let Some(mut source) = side_source.take() {
                 self.prepare_side_source(&mut source).await?;
+                self.bind_side_parent(&mut turn.request, &payload);
                 turn.fork_thread_id = Some(source.thread_id);
                 turn.fork_thread_path = source.thread_path;
             }
@@ -1356,7 +1364,7 @@ impl RuntimeWorkRpcHandler {
         turn_id: &str,
         client_user_message_id: Option<&str>,
     ) {
-        self.store.update_task(local_task_id, |link| {
+        let record = |link: &mut RuntimeTaskLink| {
             if !link.runtime_handle.is_object() {
                 link.runtime_handle = json!({});
             }
@@ -1392,7 +1400,9 @@ impl RuntimeWorkRpcHandler {
                     link.thread_id.as_deref(),
                 );
             }
-        });
+        };
+        self.store
+            .update_native_prompt(local_task_id, client_user_message_id, record, |_| ());
     }
 
     pub(super) fn record_superseded_runtime_transcript_turn(
@@ -2035,13 +2045,12 @@ impl RuntimeWorkRpcHandler {
                 .cloned()
                 .unwrap_or_else(|| json!(uuid::Uuid::new_v4().to_string()));
         }
+        let from_control = payload["source"]["source"] == "wework_control";
         let existing_link = self.store.read_task(&local_task_id, |link| {
-            if matches!(link.runtime.as_str(), "claude_code" | "acp")
-                && !link.has_platform_history()
-            {
-                link.shell_execution_snapshot()
+            if from_control {
+                link.control_continuation_snapshot()
             } else {
-                link.clone()
+                link.continuation_snapshot()
             }
         });
         if existing_link
@@ -2234,7 +2243,9 @@ impl RuntimeWorkRpcHandler {
         }) {
             let settled_through =
                 settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
-            let receipt = self.send_platform_message(link, binding, &payload).await?;
+            let receipt = self
+                .send_platform_message(link, binding, &payload, from_control)
+                .await?;
             if receipt["accepted"] == true {
                 if let Some(settled_through) = settled_through {
                     self.settle_pending_async_questions_through(&local_task_id, settled_through);
@@ -2819,12 +2830,14 @@ impl RuntimeWorkRpcHandler {
                     )
                     .await;
             }
-            let provider_stopped = tokio::time::timeout(
-                Duration::from_secs(10),
-                self.interrupt_codex_active_turn(thread_id),
-            )
-            .await
-            .unwrap_or(false);
+            let provider_stopped = matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(10),
+                    self.interrupt_codex_active_turn(thread_id),
+                )
+                .await,
+                Ok(super::archives::CodexInterruptOutcome::Stopped)
+            );
             if !provider_stopped {
                 log_executor_event(
                     "runtime work provider interrupt cleanup pending",
@@ -2887,19 +2900,34 @@ impl RuntimeWorkRpcHandler {
         )
     }
 
-    async fn interrupt_codex_active_turn(&self, thread_id: &str) -> bool {
+    async fn interrupt_codex_active_turn(
+        &self,
+        thread_id: &str,
+    ) -> super::archives::CodexInterruptOutcome {
+        use super::archives::CodexInterruptOutcome;
         let thread = match self.read_codex_recent_turns(thread_id).await {
             Ok(thread) => thread,
             Err(error) => {
+                if codex_error_is_missing_rollout(&error, thread_id) {
+                    return CodexInterruptOutcome::Stopped;
+                }
                 log_executor_event(
                     "runtime work provider turn read failed before interrupt",
                     &[("thread_id", thread_id.to_owned()), ("error", error)],
                 );
-                return false;
+                return CodexInterruptOutcome::ReadFailed;
             }
         };
         let Some(turn_id) = thread.active_turn_id.as_ref().cloned() else {
-            return thread.is_idle();
+            return if thread.is_inactive_for_owner_resolution() {
+                CodexInterruptOutcome::Stopped
+            } else if thread.is_active_for_stop() {
+                CodexInterruptOutcome::StillActive
+            } else if thread.is_status_omitted_inactive() {
+                CodexInterruptOutcome::StatusOmittedInactive
+            } else {
+                CodexInterruptOutcome::ReadFailed
+            };
         };
         if let Err(error) = self
             .codex_app_server
@@ -2920,24 +2948,29 @@ impl RuntimeWorkRpcHandler {
                     ("error", error),
                 ],
             );
-            return false;
+            return CodexInterruptOutcome::StillActive;
         }
         for _ in 0..PROVIDER_TURN_INTERRUPT_WAIT_ATTEMPTS {
             match self.read_codex_recent_turns(thread_id).await {
-                Ok(thread) if thread.is_idle() => return true,
+                Ok(thread) if thread.is_inactive_for_owner_resolution() => {
+                    return CodexInterruptOutcome::Stopped;
+                }
                 Ok(_) => {
                     sleep(Duration::from_millis(PROVIDER_TURN_INTERRUPT_WAIT_MS)).await;
                 }
                 Err(error) => {
+                    if codex_error_is_missing_rollout(&error, thread_id) {
+                        return CodexInterruptOutcome::Stopped;
+                    }
                     log_executor_event(
                         "runtime work provider turn read failed after interrupt",
                         &[("thread_id", thread_id.to_owned()), ("error", error)],
                     );
-                    return false;
+                    return CodexInterruptOutcome::StillActive;
                 }
             }
         }
-        false
+        CodexInterruptOutcome::StillActive
     }
 
     pub(super) async fn rollback_task(&self, mut payload: Value) -> Result<Value, AppIpcError> {
@@ -4064,63 +4097,86 @@ impl RuntimeWorkRpcHandler {
                 pending_client_user_message_id.as_deref(),
             )
             .await?;
-        if stopped_preparation {
+        if stopped_preparation && !require_stopped {
             // The notified owner cleans up its own preparation and queue reservation.
             // Acknowledgement must not wait behind another send or touch its state.
-            return Ok(match self.local_task_link(&local_task_id) {
-                Some(link) => task_action_success(&link),
-                None => json!({
-                    "success": true,
-                    "accepted": true,
-                    "taskId": local_task_id,
-                    "runtime": "codex",
-                }),
-            });
+            return Ok(self.cancel_task_response(&local_task_id, None, None));
         }
         let send_gate = self.task_send_gate(&local_task_id);
-        let _send_guard = send_gate.lock().await;
-        self.check_role_stop_attempt(&local_task_id, role_attempt)?;
+        let _send_guard = if stopped_preparation {
+            match tokio::time::timeout(stop_timeout, send_gate.lock()).await {
+                Ok(guard) => guard,
+                Err(_) => {
+                    return Ok(self.cancel_task_response(&local_task_id, None, Some(true)));
+                }
+            }
+        } else {
+            send_gate.lock().await
+        };
+        self.cancel_task_under_send_gate(
+            &local_task_id,
+            None,
+            pending_client_user_message_id.as_deref(),
+            stop_timeout,
+            require_stopped,
+            role_attempt,
+        )
+        .await
+    }
+
+    pub(super) async fn cancel_task_under_send_gate(
+        &self,
+        local_task_id: &str,
+        resolved_link: Option<&RuntimeTaskLink>,
+        pending_client_user_message_id: Option<&str>,
+        stop_timeout: Duration,
+        require_stopped: bool,
+        role_attempt: Option<u64>,
+    ) -> Result<Value, AppIpcError> {
+        self.check_role_stop_attempt(local_task_id, role_attempt)?;
         if let Some(message_id) = pending_client_user_message_id {
             return self
-                .cancel_client_message(&local_task_id, &message_id, role_attempt, stop_timeout)
+                .cancel_client_message(local_task_id, message_id, role_attempt, stop_timeout)
                 .await;
         }
-        if let Err(error) = self.invalidate_stand_in_owner_request(&local_task_id) {
-            self.cancel_preparing_turn(&local_task_id);
-            self.request_active_turn_stop(&local_task_id);
-            self.resolve_pending_request_user_input_for_stop(&local_task_id);
+        if let Err(error) = self.invalidate_stand_in_owner_request(local_task_id) {
+            self.cancel_preparing_turn(local_task_id);
+            self.request_active_turn_stop(local_task_id);
+            self.resolve_pending_request_user_input_for_stop(local_task_id);
             return Err(error);
         }
-        let link = self.local_task_link(&local_task_id);
+        let link = self.local_task_link(local_task_id).or_else(|| {
+            resolved_link
+                .filter(|link| link.running || link.thread_status == "active")
+                .cloned()
+        });
         let thread_id = link.as_ref().and_then(runtime_session_id_from_link);
         let is_codex = link
             .as_ref()
             .is_none_or(|link| link.runtime.eq_ignore_ascii_case("codex"));
-        let had_active_local_execution = self.is_active_local_task(&local_task_id);
-        self.resolve_pending_request_user_input_for_stop(&local_task_id);
-        let removed_queued = self.remove_queued_turn(&local_task_id).await?;
-        if removed_queued && require_stopped {
-            while self.remove_queued_turn(&local_task_id).await? {}
-        }
-        if removed_queued && (!require_stopped || !had_active_local_execution) {
-            return Ok(match link {
-                Some(link) => task_action_success(&link),
-                None => json!({
-                    "success": true,
-                    "accepted": true,
-                    "taskId": local_task_id,
-                    "runtime": "codex",
-                }),
-            });
+        let had_active_local_execution = self.is_active_local_task(local_task_id);
+        let has_active_execution = had_active_local_execution
+            || self.native_task_holds_capacity(local_task_id)
+            || link
+                .as_ref()
+                .is_some_and(|link| link.running || link.status == "running");
+        self.resolve_pending_request_user_input_for_stop(local_task_id);
+        let removed_queued = if require_stopped {
+            self.remove_all_queued_turns(local_task_id).await?
+        } else {
+            self.remove_queued_turn(local_task_id).await?
+        };
+        if removed_queued && !require_stopped {
+            return Ok(self.cancel_task_response(local_task_id, link, None));
         }
         if !had_active_local_execution {
             if let Some(waiting) = link
                 .as_ref()
                 .filter(|link| personal_pipeline::waiting_project_pipeline(link))
             {
-                self.settle_cancelled_idle_task(&local_task_id, thread_id);
+                self.settle_cancelled_idle_task(local_task_id, thread_id);
                 self.finish_queue_run(
-                    &local_task_id,
+                    local_task_id,
                     &runtime_event_request_from_link(waiting),
                     AutomationRunStatus::Cancelled,
                     Some("cancelled".into()),
@@ -4128,77 +4184,85 @@ impl RuntimeWorkRpcHandler {
                 );
                 return Ok(task_action_success(
                     &self
-                        .local_task_link(&local_task_id)
+                        .local_task_link(local_task_id)
                         .unwrap_or_else(|| waiting.clone()),
                 ));
             }
         }
-        let cancelled_preparing_turn = self.cancel_preparing_turn(&local_task_id);
+        let cancelled_preparing_turn = self.cancel_preparing_turn(local_task_id);
         if cancelled_preparing_turn {
-            self.request_active_turn_stop(&local_task_id);
-            return Ok(match link {
-                Some(link) => task_action_success(&link),
-                None => json!({
-                    "success": true,
-                    "accepted": true,
-                    "taskId": local_task_id,
-                    "runtime": "codex",
-                }),
-            });
+            self.request_active_turn_stop(local_task_id);
+            if !require_stopped {
+                return Ok(self.cancel_task_response(local_task_id, link, None));
+            }
         }
         let had_active_local_execution =
-            self.request_active_turn_stop(&local_task_id) || had_active_local_execution;
+            self.request_active_turn_stop(local_task_id) || had_active_local_execution;
         if is_codex && !had_active_local_execution {
             if let Some(thread_id) = thread_id.as_deref() {
                 if self
                     .settle_local_execution_from_terminal_codex_turn(
-                        &local_task_id,
+                        local_task_id,
                         thread_id,
                         "cancel_provider_terminal",
                         PROVIDER_STATE_RECONCILIATION_TIMEOUT.min(stop_timeout),
                     )
                     .await
                 {
-                    return Ok(match self.local_task_link(&local_task_id).or(link) {
-                        Some(link) => task_action_success(&link),
-                        None => json!({
-                            "success": true,
-                            "accepted": true,
-                            "taskId": local_task_id,
-                            "runtime": "codex",
-                        }),
-                    });
+                    return Ok(self.cancel_task_response(local_task_id, link, None));
                 }
             }
         }
-        let local_stop = self.abort_active_turn_with_timeout(&local_task_id, stop_timeout);
+        let local_stop = self.abort_active_turn_with_timeout(local_task_id, stop_timeout);
         let provider_stop = async {
+            use super::archives::CodexInterruptOutcome;
             match (is_codex, had_active_local_execution, thread_id.as_deref()) {
                 (true, false, Some(thread_id)) => {
                     tokio::time::timeout(stop_timeout, self.interrupt_codex_active_turn(thread_id))
                         .await
-                        .unwrap_or(false)
+                        .unwrap_or(CodexInterruptOutcome::StillActive)
                 }
-                _ => true,
+                _ => CodexInterruptOutcome::Stopped,
             }
         };
-        let (local_stopped, provider_stopped) = tokio::join!(local_stop, provider_stop);
-        let cleanup_pending = !local_stopped || !provider_stopped;
+        let (local_stopped, provider_outcome) = tokio::join!(local_stop, provider_stop);
+        let provider_pending = match provider_outcome {
+            super::archives::CodexInterruptOutcome::Stopped => false,
+            super::archives::CodexInterruptOutcome::StatusOmittedInactive => has_active_execution,
+            super::archives::CodexInterruptOutcome::StillActive
+            | super::archives::CodexInterruptOutcome::ReadFailed => true,
+        };
+        let cleanup_pending = !local_stopped || provider_pending;
+        if is_codex
+            && !had_active_local_execution
+            && provider_outcome == super::archives::CodexInterruptOutcome::Stopped
+            && self.native_task_holds_capacity(local_task_id)
+        {
+            self.settle_cancelled_idle_task(local_task_id, thread_id);
+        }
 
-        Ok(match self.local_task_link(&local_task_id).or(link) {
-            Some(link) => {
-                let mut response = task_action_success(&link);
-                response["cleanupPending"] = Value::Bool(cleanup_pending);
-                response
-            }
+        Ok(self.cancel_task_response(local_task_id, link, Some(cleanup_pending)))
+    }
+
+    fn cancel_task_response(
+        &self,
+        local_task_id: &str,
+        fallback_link: Option<RuntimeTaskLink>,
+        cleanup_pending: Option<bool>,
+    ) -> Value {
+        let mut response = match self.local_task_link(local_task_id).or(fallback_link) {
+            Some(link) => task_action_success(&link),
             None => json!({
                 "success": true,
                 "accepted": true,
                 "taskId": local_task_id,
                 "runtime": "codex",
-                "cleanupPending": cleanup_pending,
             }),
-        })
+        };
+        if let Some(cleanup_pending) = cleanup_pending {
+            response["cleanupPending"] = Value::Bool(cleanup_pending);
+        }
+        response
     }
 
     async fn cancel_client_message(
@@ -4282,24 +4346,33 @@ impl RuntimeWorkRpcHandler {
             .get_task(&local_task_id)
             .map(|link| link.runtime)
             .unwrap_or_else(|| "codex".to_owned());
-        if !self.drain_queued_turns(Some(&local_task_id)).await? {
-            return Ok(json!({
+        match self.force_start_queued_turn(&local_task_id).await? {
+            super::turns::ForceStartOutcome::NotStarted => Ok(json!({
                 "success": false,
                 "accepted": false,
+                "started": false,
                 "taskId": local_task_id,
                 "runtime": runtime,
                 "error": "runtime task is not queued",
                 "code": "not_queued",
-            }));
+            })),
+            super::turns::ForceStartOutcome::PreparationFailed => Ok(json!({
+                "success": true,
+                "accepted": true,
+                "started": false,
+                "queued": false,
+                "taskId": local_task_id,
+                "runtime": runtime,
+            })),
+            super::turns::ForceStartOutcome::Started => Ok(json!({
+                "success": true,
+                "accepted": true,
+                "started": true,
+                "queued": false,
+                "taskId": local_task_id,
+                "runtime": runtime,
+            })),
         }
-        Ok(json!({
-            "success": true,
-            "accepted": true,
-            "started": true,
-            "queued": false,
-            "taskId": local_task_id,
-            "runtime": runtime,
-        }))
     }
 
     pub(super) async fn reorder_queued_task(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -4339,13 +4412,17 @@ impl RuntimeWorkRpcHandler {
                 .reordered_queue(&local_task_id, target_position as usize)
                 .map_err(|error| AppIpcError::new("runtime_queue_failed", error))?;
             let previous = scheduler.clone();
-            scheduler.queued_turns.replace(reordered.clone());
+            scheduler.queued_turns.replace(reordered);
             let ordered_task_ids = scheduler
                 .queued_turns
                 .iter()
                 .map(|turn| turn.local_task_id.clone())
                 .collect::<Vec<_>>();
-            (previous, ordered_task_ids, reordered)
+            (
+                previous,
+                ordered_task_ids,
+                scheduler.queued_turns.snapshot_with_seq(),
+            )
         };
         if let Err(error) = self
             .persist_turn_queue(reordered, Some(&previous), &[])
@@ -5443,5 +5520,78 @@ mod scoped_admission_tests {
             validate_sync_personal_create(&inherited).unwrap_err().code,
             "invalid_sync_admission"
         );
+    }
+
+    #[tokio::test]
+    async fn scoped_personal_create_rejects_with_fallback_code_on_legacy_json_storage() {
+        let home = tempfile::tempdir().unwrap();
+        let legacy_index = home.path().join("runtime-work/index.json");
+        std::fs::create_dir_all(legacy_index.parent().unwrap()).unwrap();
+        std::fs::write(&legacy_index, r#"{"tasks":{},"workspaces":{}}"#).unwrap();
+
+        let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+        handler.store = RuntimeWorkStore::open_device(
+            legacy_index,
+            &home.path().join("data/tasks.sqlite"),
+            true,
+        );
+        assert!(handler.store.uses_legacy_storage());
+
+        let error = handler
+            .create_scoped_personal_task(json!({
+                "accountScope": "a".repeat(64),
+                "createParams": {
+                    "taskId": "legacy-task-1",
+                    "message": "hello",
+                    "workspacePath": home.path().display().to_string(),
+                    "executionRequest": {
+                        "task_id": "legacy-task-1",
+                        "subtask_id": "turn-1",
+                        "new_session": true,
+                        "team_namespace": "default",
+                        "history": []
+                    }
+                }
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_sync_admission");
+        assert!(handler.store.get_task("legacy-task-1").is_none());
+    }
+
+    #[tokio::test]
+    async fn scoped_personal_create_preserves_error_when_sqlite_persistence_is_corrupt() {
+        let home = tempfile::tempdir().unwrap();
+        let database = home.path().join("data/tasks.sqlite");
+        std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+        std::fs::write(&database, b"not-a-valid-sqlite-database").unwrap();
+
+        let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+        handler.store = RuntimeWorkStore::open_device(
+            home.path().join("runtime-work/index.json"),
+            &database,
+            true,
+        );
+        assert!(!handler.store.uses_legacy_storage());
+
+        let error = handler
+            .create_scoped_personal_task(json!({
+                "accountScope": "a".repeat(64),
+                "createParams": {
+                    "taskId": "corrupt-task-1",
+                    "message": "hello",
+                    "workspacePath": home.path().display().to_string(),
+                    "executionRequest": {
+                        "task_id": "corrupt-task-1",
+                        "subtask_id": "turn-1",
+                        "new_session": true,
+                        "team_namespace": "default",
+                        "history": []
+                    }
+                }
+            }))
+            .await
+            .unwrap_err();
+        assert_ne!(error.code, "invalid_sync_admission");
     }
 }

@@ -199,7 +199,7 @@ fn parse_archive_enabled(value: Option<&str>) -> bool {
 
 /// `get_workspace_archive_timezone()`: the configured zone, falling back to
 /// UTC exactly like the source's `ZoneInfoNotFoundError` branch.
-fn archive_zone() -> chrono_tz::Tz {
+pub(super) fn archive_zone() -> chrono_tz::Tz {
     crate::config::env_or_dotenv("WORKSPACE_ARCHIVE_TIMEZONE")
         .unwrap_or_else(|| DEFAULT_TIMEZONE.to_owned())
         .parse()
@@ -208,7 +208,7 @@ fn archive_zone() -> chrono_tz::Tz {
 
 /// `datetime.isoformat()` for one archive timestamp: six fractional digits
 /// when the microsecond component is nonzero, omitted otherwise.
-fn archive_timestamp(value: chrono::DateTime<chrono_tz::Tz>) -> String {
+pub(super) fn archive_timestamp(value: chrono::DateTime<chrono_tz::Tz>) -> String {
     value
         .trunc_subsecs(6)
         .to_rfc3339_opts(SecondsFormat::AutoSi, false)

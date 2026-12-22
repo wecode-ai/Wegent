@@ -148,13 +148,12 @@ async fn import_contexts(
             let key=format!("projects/{}/loop-items/{item_id}/attachments/{id}",project.public_id);
             pending.push((payload,id,key));
         }
-        if pending.is_empty(){return Ok(Completion::Rollback((existing,vec![])));}
+        if pending.is_empty(){return Ok(Completion::Rollback(existing));}
         for (p,_,key) in &pending {
             delivery_storage::write_attachment(&http,key,&p.bytes,&p.mime).await.map_err(|_|FastApiError::detail(StatusCode::SERVICE_UNAVAILABLE,"Delivery object storage is unavailable"))?;
             written.push(key.clone());
         }
         let schema=LoopNodeSchema::load(tx).await.map_err(HttpError::internal)?;
-        let mut imported=Vec::new();
         for (p,id,key) in pending {
             let fields=BTreeMap::from([
                 ("id",quote(&id)),("resource_type","'attachment'".into()),("loop_item_id",quote(item_id)),
@@ -163,11 +162,11 @@ async fn import_contexts(
                 ("created_by_user_id",user.id.to_string()),("metadata",json_literal(&json!({"source_context_id":p.context}))),
             ]);
             schema.insert(tx,fields).await.map_err(HttpError::internal)?;
-            imported.push((p.context,id));
+            existing.insert(p.context,refresh(&mut *tx,&id).await.map_err(HttpError::internal)?);
         }
-        Ok(Completion::Commit((existing,imported)))
+        Ok(Completion::Commit(existing))
     },FastApiError::internal).await;
-    let (mut attachments, imported) = match result {
+    let mut attachments = match result {
         Ok(value) => value,
         Err(error) => {
             for key in written {
@@ -176,9 +175,6 @@ async fn import_contexts(
             return Err(error);
         }
     };
-    for (context, id) in imported {
-        attachments.insert(context, refresh(&mysql, &id).await?);
-    }
     let ordered = ids
         .iter()
         .map(|id| attachments.remove(id).ok_or_else(FastApiError::internal))

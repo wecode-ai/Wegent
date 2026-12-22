@@ -170,7 +170,11 @@ export type WorkbenchMessageAction<
   TFileChanges = unknown
 > =
   | { type: 'reset'; messages: WorkbenchMessage<TAttachment, TFileChanges>[] }
-  | { type: 'user_added'; message: WorkbenchMessage<TAttachment, TFileChanges> }
+  | {
+      type: 'user_added'
+      message: WorkbenchMessage<TAttachment, TFileChanges>
+      subtaskId?: string
+    }
   | ({ type: 'assistant_started' } & WorkbenchAssistantIdentity)
   | ({ type: 'assistant_bound' } & WorkbenchAssistantIdentity)
   | {

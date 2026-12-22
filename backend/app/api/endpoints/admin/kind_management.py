@@ -32,7 +32,7 @@ router = APIRouter()
 # ==================== Admin Kind Management Endpoints ====================
 
 
-@router.get("/users/{user_id}/kinds/{kinds}")
+# @router.get("/users/{user_id}/kinds/{kinds}")
 async def admin_list_user_resources(
     user_id: int = Path(..., description="User ID"),
     kinds: str = Path(
@@ -61,7 +61,7 @@ async def admin_list_user_resources(
     return format_resource_list(kind, resources)
 
 
-@router.get("/users/username/{user_name}/kinds/{kinds}")
+# @router.get("/users/username/{user_name}/kinds/{kinds}")
 async def admin_list_user_resources_by_username(
     user_name: str = Path(..., description="User name"),
     kinds: str = Path(
@@ -91,7 +91,7 @@ async def admin_list_user_resources_by_username(
     return format_resource_list(kind, resources)
 
 
-@router.get("/users/{user_id}/kinds/{kinds}/{name}")
+# @router.get("/users/{user_id}/kinds/{kinds}/{name}")
 async def admin_get_user_resource(
     user_id: int = Path(..., description="User ID"),
     kinds: str = Path(
@@ -126,7 +126,7 @@ async def admin_get_user_resource(
     return format_single_resource(kind, resource)
 
 
-@router.get("/users/username/{user_name}/kinds/{kinds}/{name}")
+# @router.get("/users/username/{user_name}/kinds/{kinds}/{name}")
 async def admin_get_user_resource_by_username(
     user_name: str = Path(..., description="User name"),
     kinds: str = Path(
@@ -162,7 +162,7 @@ async def admin_get_user_resource_by_username(
     return format_single_resource(kind, resource)
 
 
-@router.post("/users/{user_id}/kinds/{kinds}", status_code=status.HTTP_201_CREATED)
+# @router.post("/users/{user_id}/kinds/{kinds}", status_code=status.HTTP_201_CREATED)
 async def admin_create_resource_for_user(
     user_id: int = Path(..., description="User ID"),
     kinds: str = Path(
@@ -197,7 +197,7 @@ async def admin_create_resource_for_user(
     return schema_class.parse_obj(formatted_resource)
 
 
-@router.put("/users/{user_id}/kinds/{kinds}/{name}")
+# @router.put("/users/{user_id}/kinds/{kinds}/{name}")
 async def admin_update_user_resource(
     user_id: int = Path(..., description="User ID"),
     kinds: str = Path(
@@ -235,9 +235,9 @@ async def admin_update_user_resource(
     return schema_class.parse_obj(formatted_resource)
 
 
-@router.delete(
-    "/users/{user_id}/kinds/{kinds}/{name}", status_code=status.HTTP_204_NO_CONTENT
-)
+# @router.delete(
+#     "/users/{user_id}/kinds/{kinds}/{name}", status_code=status.HTTP_204_NO_CONTENT
+# )
 async def admin_delete_user_resource(
     user_id: int = Path(..., description="User ID"),
     kinds: str = Path(
@@ -269,7 +269,7 @@ async def admin_delete_user_resource(
 # ==================== Admin Batch Operation Endpoints ====================
 
 
-@router.post("/users/{user_id}/kinds/batch/apply", response_model=BatchResponse)
+# @router.post("/users/{user_id}/kinds/batch/apply", response_model=BatchResponse)
 async def admin_apply_resources_for_user(
     user_id: int = Path(..., description="User ID"),
     namespace: str = Query("default", description="Resource namespace"),
@@ -315,7 +315,7 @@ async def admin_apply_resources_for_user(
         )
 
 
-@router.post("/users/{user_id}/kinds/batch/delete", response_model=BatchResponse)
+# @router.post("/users/{user_id}/kinds/batch/delete", response_model=BatchResponse)
 async def admin_delete_resources_for_user(
     user_id: int = Path(..., description="User ID"),
     namespace: str = Query("default", description="Resource namespace"),

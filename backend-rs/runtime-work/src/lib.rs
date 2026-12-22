@@ -31,6 +31,7 @@ mod runtime_transcript_search;
 mod runtime_work;
 mod runtime_work_goal;
 mod runtime_work_http;
+pub use runtime_work_http::ContinuationContext;
 mod runtime_work_im_notification_sessions;
 mod runtime_work_im_notifications;
 mod runtime_work_project_snapshot;
@@ -114,7 +115,7 @@ pub trait ContinuationCompiler: Send + Sync {
         task: &str,
         device: &str,
         message: &str,
-        history: &OwnedTranscript,
+        context: ContinuationContext<'_>,
         binding: Option<&serde_json::Value>,
         selection: &serde_json::Value,
         attachment_ids: &[i64],

@@ -53,6 +53,22 @@ const STAGE_PROGRESS: Record<ValidationStage, number> = {
   completed: 100,
 }
 
+function getValidationFailureMessage(
+  result: ValidationStatusResponse,
+  t: ReturnType<typeof useTranslation>['t']
+) {
+  switch (result.stage) {
+    case 'image_not_found':
+      return t('common:shells.image_not_found')
+    case 'image_pull_denied':
+      return t('common:shells.image_pull_denied')
+    case 'image_unavailable':
+      return t('common:shells.image_unavailable')
+    default:
+      return result.errorMessage || t('common:shells.validation_not_passed')
+  }
+}
+
 interface ShellEditDialogProps {
   open: boolean
   shell: UnifiedShell | null
@@ -234,9 +250,10 @@ const ShellEditDialog: React.FC<ShellEditDialogProps> = ({
                 title: t('common:shells.validation_success'),
               })
             } else {
+              const message = getValidationFailureMessage(result, t)
               setValidationStatus({
                 status: 'failed',
-                message: result.errorMessage || t('common:shells.validation_not_passed'),
+                message,
                 progress: 100,
                 valid: false,
                 checks: result.checks ?? undefined,
@@ -245,7 +262,7 @@ const ShellEditDialog: React.FC<ShellEditDialogProps> = ({
               toast({
                 variant: 'destructive',
                 title: t('common:shells.validation_failed'),
-                description: result.errorMessage || t('common:shells.validation_not_passed'),
+                description: message,
               })
             }
           }

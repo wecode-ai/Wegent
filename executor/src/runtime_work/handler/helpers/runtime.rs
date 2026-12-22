@@ -85,11 +85,14 @@ fn initial_thread_goal_from_payload(payload: &Value) -> Option<Value> {
         .cloned()
 }
 
-fn side_source_thread(payload: &Value) -> Result<Option<SideSourceThread>, AppIpcError> {
-    let Some(source) = payload
+fn side_source_address(payload: &Value) -> Option<&Value> {
+    payload
         .get("sideSource")
         .or_else(|| payload.get("side_source"))
-    else {
+}
+
+fn side_source_thread(payload: &Value) -> Result<Option<SideSourceThread>, AppIpcError> {
+    let Some(source) = side_source_address(payload) else {
         return Ok(None);
     };
     let handle = source

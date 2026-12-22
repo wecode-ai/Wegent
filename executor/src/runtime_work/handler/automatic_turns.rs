@@ -127,10 +127,10 @@ impl RuntimeWorkRpcHandler {
         &self,
         mut turn: SpawnTurnRequest,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    ) {
+    ) -> bool {
         let user = turn.request.extra.get("user_id").and_then(Value::as_i64);
         let gate = self.task_send_gate(&format!("stand-in-processing:{}", user.unwrap_or(-1)));
-        let _guard = gate.lock().await;
+        let guard = gate.lock().await;
         if let Err(error) = self.validate_automatic_turn(&turn).await {
             let _ =
                 self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
@@ -138,7 +138,7 @@ impl RuntimeWorkRpcHandler {
                 });
             self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
                 .await;
-            return;
+            return false;
         }
         if let Err(error) =
             self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)
@@ -149,9 +149,28 @@ impl RuntimeWorkRpcHandler {
                 });
             self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
                 .await;
-            return;
+            return false;
         }
-        self.start_authorized_turn(turn, permit);
+        match self.begin_authorized_turn(turn, permit) {
+            super::turns::AuthorizedLaunchAction::Finished(started) => started,
+            super::turns::AuthorizedLaunchAction::Async {
+                turn,
+                restore_permit,
+                refresh_credentials,
+                account_role,
+                revalidate_role,
+            } => {
+                drop(guard);
+                self.finish_authorized_turn_async(
+                    *turn,
+                    restore_permit,
+                    refresh_credentials,
+                    account_role,
+                    revalidate_role,
+                )
+                .await
+            }
+        }
     }
 
     pub(super) async fn validate_automatic_turn(
@@ -402,7 +421,7 @@ impl RuntimeWorkRpcHandler {
             scheduler.enqueue_queued_first(turn.clone());
             scheduler.refresh_automatic_waits(&self.store, None);
             let ready = scheduler.take_available();
-            (previous, ready, scheduler.queued_turns.snapshot())
+            (previous, ready, scheduler.queued_turns.snapshot_with_seq())
         };
         if let Err(error) = self
             .persist_turn_queue(queued, Some(&previous), &ready)

@@ -491,7 +491,8 @@ export class RuntimeApi {
     filePath: string,
     offset: number,
     workspaceRoot?: string,
-    taskId?: string
+    taskId?: string,
+    signal?: AbortSignal
   ): Promise<WorkspaceFileChunkResponse> {
     if (!Number.isSafeInteger(offset) || offset < 0) {
       throw new Error('文件偏移量必须是非负整数')
@@ -503,6 +504,7 @@ export class RuntimeApi {
       taskId,
       {
         commandKey: 'workspace_read_file_chunk',
+        signal,
         path: parentPath,
         args: [fileName, String(offset)],
         timeoutSeconds: 30,

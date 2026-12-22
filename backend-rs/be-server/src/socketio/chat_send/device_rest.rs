@@ -25,17 +25,18 @@ async fn create_device_chat_task(
     #[auth] user: ExecutorUser,
     body: Value,
 ) -> Result<DeviceChatResponse, FastApiError> {
-    let mut payload = parse(&body)?;
+    let (mut payload, echo_task) = parse(&body)?;
     if payload.task_id.is_none() && payload.client_origin == CLIENT_ORIGIN_WEWORK {
         apply_model_defaults(&mut payload, &user.preferences);
     }
     let user_id = i64::from(user.id);
-    let turn = handle::persist_turn(state, user_id, &user.user_name, payload, true)
+    let turn = handle::persist_turn(state, user_id, &user.user_name, payload, true, echo_task)
         .await
         .map_err(http_error)?;
     let ai_triggered = turn.assistant_subtask_id != 0;
     if ai_triggered {
-        chat_trigger::schedule_device(state, &turn, user_id).await?;
+        chat_trigger::schedule_device(state, &turn, user_id, echo_task == Some(turn.task_id))
+            .await?;
     }
     Ok(DeviceChatResponse {
         task_id: turn.task_id,
@@ -64,7 +65,7 @@ fn http_error(ack: Value) -> FastApiError {
 
 // Whitelist the REST fields so socket-only actions, workspace settings and
 // group-chat flags cannot be injected through this endpoint.
-fn parse(body: &Value) -> Result<ChatSendPayload, FastApiError> {
+fn parse(body: &Value) -> Result<(ChatSendPayload, Option<i64>), FastApiError> {
     let invalid = |field: &str, msg: &str| {
         FastApiError::request_validation(
             json!([{"loc":["body",field],"msg":msg,"type":"value_error"}]),
@@ -142,7 +143,22 @@ fn parse(body: &Value) -> Result<ChatSendPayload, FastApiError> {
     let mut payload =
         ChatSendPayload::parse(&Value::Object(data)).map_err(|msg| invalid("payload", &msg))?;
     payload.task_id = payload.task_id.filter(|id| *id != 0);
-    Ok(payload)
+    // Only REST continuations without a local draft need a user bubble.
+    // Never take the display text from a second, caller-supplied field.
+    let echo_task = match body
+        .get("echoUserMessage")
+        .or_else(|| body.get("echo_user_message"))
+    {
+        Some(Value::Bool(true)) => payload.task_id,
+        None | Some(Value::Bool(false)) => None,
+        _ => {
+            return Err(invalid(
+                "echoUserMessage",
+                "Input should be a valid boolean",
+            ));
+        }
+    };
+    Ok((payload, echo_task))
 }
 
 fn apply_model_defaults(payload: &mut ChatSendPayload, preferences: &str) {
@@ -308,11 +324,41 @@ mod tests {
     use super::*;
     #[test]
     fn device_rest_aliases_and_isolation() {
-        let parsed=parse(&json!({"teamId":"3","device_id":"local","message":"hello","modelId":"m","action":"pipeline:confirm","is_group_chat":true})).unwrap();
+        let (parsed, echo) = parse(&json!({"teamId":"3","device_id":"local","message":"hello","modelId":"m","action":"pipeline:confirm","is_group_chat":true,"echoUserMessage":true})).unwrap();
+        assert_eq!(echo, None);
         assert_eq!(parsed.effective_task_type(), "task");
         assert_eq!(parsed.force_override_bot_model.as_deref(), Some("m"));
         assert_eq!(parsed.device_id.as_deref(), Some("local"));
         assert!(parsed.action.is_none() && !parsed.is_group_chat && parsed.enable_deep_thinking);
+    }
+    #[test]
+    fn device_rest_only_echoes_opted_in_continuations() {
+        let mut body = json!({"teamId":3,"taskId":"42","message":"summary","device_chat_user_message":"ignored"});
+        assert_eq!(parse(&body).unwrap().1, None);
+        body["echoUserMessage"] = json!(true);
+        let (payload, echo) = parse(&body).unwrap();
+        assert_eq!(echo, Some(42));
+        assert_eq!(payload.message, "summary");
+        assert_eq!(
+            payload.user_result(None, echo),
+            Some(json!({"source":{"source":"wework_control"}}))
+        );
+        assert!(payload.user_result(None, None).is_none());
+        assert!(payload.user_result(None, Some(43)).is_none());
+        let group = json!({"spec":{"is_group_chat":true}});
+        assert!(payload.trigger_reply(&json!({}), "agent", echo).unwrap());
+        assert!(!payload.trigger_reply(&group, "agent", None).unwrap());
+        let ack = payload.trigger_reply(&group, "agent", echo).unwrap_err();
+        assert_eq!(ack["error"], "Group handoff requires an @team mention");
+        assert_eq!(http_error(ack).status(), StatusCode::BAD_REQUEST);
+        body["message"] = json!("@agent summary");
+        let (mentioned, echo) = parse(&body).unwrap();
+        assert!(mentioned.trigger_reply(&group, "agent", echo).unwrap());
+        body["echoUserMessage"] = json!("true");
+        assert_eq!(
+            parse(&body).unwrap_err().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
     }
     #[test]
     fn device_rest_rejects_invalid_messages_and_surface() {

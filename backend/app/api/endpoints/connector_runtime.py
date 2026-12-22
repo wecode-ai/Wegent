@@ -59,7 +59,7 @@ def get_connector_runtime_user(
     return user
 
 
-@standalone_route(router.post("/call", response_model=ConnectorToolCallResponse))
+# @standalone_route(router.post("/call", response_model=ConnectorToolCallResponse))
 async def call_connector_tool(
     payload: ConnectorToolCallRequest,
     db: Session = Depends(get_db),

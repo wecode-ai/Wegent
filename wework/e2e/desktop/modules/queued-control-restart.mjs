@@ -1,28 +1,11 @@
 import assert from 'node:assert/strict'
-import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import { controlResult, readMcpToolOutput } from './mcp-tool-results.mjs'
 import {
   assistantMessage,
   mcpToolRequestEvents,
   requestContainsToolOutput,
 } from './response-protocol.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
-
-function controlResult(value) {
-  if (typeof value === 'string') {
-    try {
-      return controlResult(JSON.parse(value))
-    } catch {
-      return undefined
-    }
-  }
-  if (!value || typeof value !== 'object') return undefined
-  if (value.operation) return value
-  for (const child of Object.values(value)) {
-    const result = controlResult(child)
-    if (result) return result
-  }
-  return undefined
-}
 
 export async function queueControlRestart({ model, lane, start, rpc, timeoutMs }) {
   const marker = `WEWORK_CONTROL_RESTART_${lane.toUpperCase()}`

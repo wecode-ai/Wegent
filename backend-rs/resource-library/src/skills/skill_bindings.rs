@@ -15,19 +15,22 @@ mod groups;
 pub(crate) use groups::{remove_group, upsert_group};
 mod personal;
 use super::skill_options::permitted;
-use brz_http_server::{Response, StatusCode};
+use brz_http_server::{Query, Response, StatusCode};
 use brz_mysql::MysqlResult;
 use brz_mysql::MysqlTransaction;
 use chrono::NaiveDateTime;
 pub(crate) use personal::upsert_personal;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ResourceLibraryState;
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
+use crate::resource_library_listings::handler::parse_optional_positive_int;
 use crate::resource_library_listings::models::{JsonScalar, KindPayload, format_datetime};
 use crate::resource_library_listings::repository::{KIND_COLUMNS, KindPayloadRow, KindRow};
-use crate::resource_library_listings::skill_bindings::accessible_bindings;
+use crate::resource_library_listings::skill_bindings::{
+    accessible_binding_for_skill, accessible_bindings,
+};
 use wegent_access::group_membership::ErpContext;
 
 /// `SkillBindingResponse`.
@@ -150,17 +153,30 @@ async fn remove_my_default_skill_binding(
     Ok(Response::empty(StatusCode::NO_CONTENT).content_type("application/json"))
 }
 
+#[derive(Deserialize)]
+struct BindingQuery {
+    skill_id: Option<String>,
+}
+
 /// GET /api/v1/kinds/skills/bindings/me.
 #[brz_http_server::get("/api/v1/kinds/skills/bindings/me")]
 async fn list_my_default_skill_bindings(
     #[inject(state)] state: &ResourceLibraryState,
     #[auth] current_user: SessionUser,
+    query: Query<BindingQuery>,
 ) -> Result<Vec<BindingResponse>, FastApiError> {
+    let uid = i64::from(current_user.id);
+    if let Some(skill_id) = parse_optional_positive_int("skill_id", query.skill_id.as_deref())? {
+        let binding = accessible_binding_for_skill(state, uid, skill_id)
+            .await
+            .map_err(dependency_error)?;
+        return Ok(binding.into_iter().filter_map(binding_response).collect());
+    }
     let erp = ErpContext {
         erp: state.erp.as_ref(),
         redis: state.redis.as_ref(),
     };
-    list_bindings(&state.mysql, &erp, i64::from(current_user.id))
+    list_bindings(&state.mysql, &erp, uid)
         .await
         .map_err(dependency_error)
 }
@@ -175,20 +191,21 @@ where
     M: brz_mysql::Mysql,
     R: brz_redis::Redis,
 {
-    let mut responses = Vec::new();
-    for (binding, skill_id) in accessible_bindings(mysql, erp, user_id).await? {
-        let Some(payload) = binding.payload() else {
-            continue;
-        };
-        responses.push(to_response(
-            binding.kinds_id,
-            binding.kinds_created_at,
-            binding.kinds_updated_at,
-            payload,
-            skill_id,
-        ));
-    }
-    Ok(responses)
+    Ok(accessible_bindings(mysql, erp, user_id)
+        .await?
+        .into_iter()
+        .filter_map(binding_response)
+        .collect())
+}
+
+fn binding_response((binding, skill_id): (KindRow, i64)) -> Option<BindingResponse> {
+    Some(to_response(
+        binding.kinds_id,
+        binding.kinds_created_at,
+        binding.kinds_updated_at,
+        binding.payload()?,
+        skill_id,
+    ))
 }
 
 /// `to_response`: project one accepted SkillBinding row.
@@ -299,6 +316,30 @@ fn dependency_error(error: brz_mysql::MysqlError) -> FastApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_optional_default_binding_query() {
+        assert!(
+            crate::registered_routes()
+                .iter()
+                .any(
+                    |(path, methods)| *path == "/api/v1/kinds/skills/bindings/me"
+                        && methods & (1 << 1) != 0
+                )
+        );
+        assert_eq!(parse_optional_positive_int("skill_id", None).unwrap(), None);
+        assert_eq!(
+            parse_optional_positive_int("skill_id", Some("11")).unwrap(),
+            Some(11)
+        );
+        for (input, kind) in [("0", "greater_than_equal"), ("bad", "int_parsing")] {
+            let error = parse_optional_positive_int("skill_id", Some(input)).unwrap_err();
+            let details: serde_json::Value =
+                serde_json::from_str(&error.validation_detail()).unwrap();
+            assert_eq!(details[0]["loc"], serde_json::json!(["query", "skill_id"]));
+            assert_eq!(details[0]["type"], kind);
+        }
+    }
 
     fn payload(json: serde_json::Value) -> KindPayload {
         serde_json::from_value(json).expect("test payload projects")

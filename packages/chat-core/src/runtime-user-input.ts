@@ -147,9 +147,7 @@ export function resolveAsyncRequestUserInputAnswers<TAttachment, TFileChanges>(
   messages: WorkbenchMessage<TAttachment, TFileChanges>[]
 ): WorkbenchMessage<TAttachment, TFileChanges>[] {
   const replyEnd = deliveredReplyEnd(messages)
-  if (replyEnd < 2 || !messages.some((message, index) =>
-    index < replyEnd - 1 && hasAsyncRequestUserInput(message)
-  )) return messages
+  if (!hasQuestionBeforeReply(messages, replyEnd)) return messages
   const rowsByReply = collectAsyncRequestUserInputReplies(messages, replyEnd)
   const replyByIndex = asyncReplyByMessageIndex(messages)
   const offsetByReply = new Map<string, number>()
@@ -190,6 +188,18 @@ export function resolveAsyncRequestUserInputAnswers<TAttachment, TFileChanges>(
   return changed ? resolved : messages
 }
 
+function hasQuestionBeforeReply<TAttachment, TFileChanges>(
+  messages: WorkbenchMessage<TAttachment, TFileChanges>[],
+  end: number
+): boolean {
+  if (end < 2) return false
+  const reply = end - 1
+  const first = messages.findIndex((message, index) =>
+    index === reply || hasAsyncRequestUserInput(message)
+  )
+  return first >= 0 && first < reply
+}
+
 function hasAsyncRequestUserInput<TAttachment, TFileChanges>(
   message: WorkbenchMessage<TAttachment, TFileChanges>
 ): boolean {
@@ -222,6 +232,7 @@ export function resolveAsyncRequestUserInputReplies<TAttachment, TFileChanges>(
   messages: WorkbenchMessage<TAttachment, TFileChanges>[]
 ): Map<string, AsyncRequestUserInputReply[]> {
   const end = lastHistoryIndex(messages, isVisibleReply) + 1
+  if (!hasQuestionBeforeReply(messages, end)) return new Map()
   return collectAsyncRequestUserInputReplies(messages, end)
 }
 
@@ -247,7 +258,6 @@ function collectAsyncRequestUserInputReplies<TAttachment, TFileChanges>(
 ): Map<string, AsyncRequestUserInputReply[]> {
   const replies = new Map<string, AsyncRequestUserInputReply[]>()
   let questions: PendingAsyncQuestion[] = []
-  if (end === 0) return replies
   let index = 0
   for (const message of messages) {
     if (index++ === end) break
@@ -405,7 +415,12 @@ const AUTOMATED_USER_MESSAGE_SOURCES = new Set([
   'connection_event',
   'connection_work',
   'stand_in_activity',
+  'wework_control',
 ])
+
+export function isAutomatedRuntimeUserSource(source: string | undefined): boolean {
+  return AUTOMATED_USER_MESSAGE_SOURCES.has(source ?? '')
+}
 
 /** Host-delivered events and activity notices are not human replies to pending prompts. */
 export function isAutomatedRuntimeUserMessage(
@@ -413,7 +428,7 @@ export function isAutomatedRuntimeUserMessage(
 ): boolean {
   return (
     message.role === 'user' &&
-    AUTOMATED_USER_MESSAGE_SOURCES.has(message.source?.source ?? '')
+    isAutomatedRuntimeUserSource(message.source?.source)
   )
 }
 

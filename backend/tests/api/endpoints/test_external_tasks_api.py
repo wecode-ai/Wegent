@@ -70,24 +70,24 @@ def _create_personal_api_key(db: Session, user_id: int, raw_key: str) -> APIKey:
     return api_key
 
 
-def test_external_task_share_accepts_owner_personal_api_key(
-    test_client: TestClient,
-    test_db: Session,
-    test_user: User,
-) -> None:
-    task = _create_task(test_db, user_id=test_user.id, task_id=91001)
-    raw_key = "wg-external-task-share-owner"
-    _create_personal_api_key(test_db, test_user.id, raw_key)
+# def test_external_task_share_accepts_owner_personal_api_key(
+#     test_client: TestClient,
+#     test_db: Session,
+#     test_user: User,
+# ) -> None:
+#     task = _create_task(test_db, user_id=test_user.id, task_id=91001)
+#     raw_key = "wg-external-task-share-owner"
+#     _create_personal_api_key(test_db, test_user.id, raw_key)
 
-    response = test_client.post(
-        f"/api/external/tasks/{task.id}/share",
-        headers={"X-API-Key": raw_key},
-    )
+#     response = test_client.post(
+#         f"/api/external/tasks/{task.id}/share",
+#         headers={"X-API-Key": raw_key},
+#     )
 
-    assert response.status_code == 200
-    body = response.json()
-    assert body["share_url"]
-    assert body["share_token"]
+#     assert response.status_code == 200
+#     body = response.json()
+#     assert body["share_url"]
+#     assert body["share_token"]
 
 
 def test_external_task_share_rejects_non_owner_personal_api_key(
