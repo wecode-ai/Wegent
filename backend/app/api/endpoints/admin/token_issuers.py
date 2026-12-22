@@ -47,7 +47,7 @@ def _raise_http_error(exc: Exception) -> None:
     raise exc
 
 
-@router.get("/signing-keys", response_model=SigningKeyListResponse)
+# @router.get("/signing-keys", response_model=SigningKeyListResponse)
 async def list_signing_keys(
     db: Session = Depends(get_db),
     _: User = Depends(get_admin_user),
@@ -56,11 +56,11 @@ async def list_signing_keys(
     return SigningKeyListResponse(items=items, total=len(items))
 
 
-@router.post(
-    "/signing-keys",
-    response_model=SigningKeyResponse,
-    status_code=status.HTTP_201_CREATED,
-)
+# @router.post(
+#     "/signing-keys",
+#     response_model=SigningKeyResponse,
+#     status_code=status.HTTP_201_CREATED,
+# )
 async def create_signing_key(
     request: SigningKeyCreateRequest,
     db: Session = Depends(get_db),
@@ -72,7 +72,7 @@ async def create_signing_key(
         _raise_http_error(exc)
 
 
-@router.post("/signing-keys/{key_id}/toggle-status", response_model=SigningKeyResponse)
+# @router.post("/signing-keys/{key_id}/toggle-status", response_model=SigningKeyResponse)
 async def toggle_signing_key_status(
     key_id: int,
     db: Session = Depends(get_db),
@@ -84,7 +84,7 @@ async def toggle_signing_key_status(
         _raise_http_error(exc)
 
 
-@router.delete("/signing-keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+# @router.delete("/signing-keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_signing_key(
     key_id: int,
     db: Session = Depends(get_db),
@@ -97,7 +97,7 @@ async def delete_signing_key(
     return None
 
 
-@standalone_route(router.get("/token-issuers", response_model=TokenIssuerListResponse))
+# @standalone_route(router.get("/token-issuers", response_model=TokenIssuerListResponse))
 async def list_token_issuers(
     db: Session = Depends(get_db),
     _: User = Depends(get_admin_user),
@@ -106,11 +106,11 @@ async def list_token_issuers(
     return TokenIssuerListResponse(items=items, total=len(items))
 
 
-@router.post(
-    "/token-issuers",
-    response_model=TokenIssuerResponse,
-    status_code=status.HTTP_201_CREATED,
-)
+# @router.post(
+#     "/token-issuers",
+#     response_model=TokenIssuerResponse,
+#     status_code=status.HTTP_201_CREATED,
+# )
 async def create_token_issuer(
     request: TokenIssuerCreateRequest,
     db: Session = Depends(get_db),
@@ -122,7 +122,7 @@ async def create_token_issuer(
         _raise_http_error(exc)
 
 
-@router.put("/token-issuers/{issuer_id}", response_model=TokenIssuerResponse)
+# @router.put("/token-issuers/{issuer_id}", response_model=TokenIssuerResponse)
 async def update_token_issuer(
     issuer_id: int,
     request: TokenIssuerUpdateRequest,
@@ -135,9 +135,9 @@ async def update_token_issuer(
         _raise_http_error(exc)
 
 
-@router.post(
-    "/token-issuers/{issuer_id}/toggle-status", response_model=TokenIssuerResponse
-)
+# @router.post(
+#     "/token-issuers/{issuer_id}/toggle-status", response_model=TokenIssuerResponse
+# )
 async def toggle_token_issuer_status(
     issuer_id: int,
     db: Session = Depends(get_db),
@@ -149,7 +149,7 @@ async def toggle_token_issuer_status(
         _raise_http_error(exc)
 
 
-@router.delete("/token-issuers/{issuer_id}", status_code=status.HTTP_204_NO_CONTENT)
+# @router.delete("/token-issuers/{issuer_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_token_issuer(
     issuer_id: int,
     db: Session = Depends(get_db),

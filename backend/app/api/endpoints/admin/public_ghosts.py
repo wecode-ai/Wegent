@@ -59,7 +59,7 @@ def _ghost_to_response(ghost: Kind) -> PublicGhostResponse:
     )
 
 
-@standalone_route(router.get("/public-ghosts", response_model=PublicGhostListResponse))
+# @standalone_route(router.get("/public-ghosts", response_model=PublicGhostListResponse))
 async def list_public_ghosts(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=1000),
@@ -86,11 +86,11 @@ async def list_public_ghosts(
     )
 
 
-@router.post(
-    "/public-ghosts",
-    response_model=PublicGhostResponse,
-    status_code=status.HTTP_201_CREATED,
-)
+# @router.post(
+#     "/public-ghosts",
+#     response_model=PublicGhostResponse,
+#     status_code=status.HTTP_201_CREATED,
+# )
 async def create_public_ghost(
     ghost_data: PublicGhostCreate,
     db: Session = Depends(get_db),
@@ -131,9 +131,9 @@ async def create_public_ghost(
     return _ghost_to_response(new_ghost)
 
 
-@standalone_route(
-    router.put("/public-ghosts/{ghost_id}", response_model=PublicGhostResponse)
-)
+# @standalone_route(
+#     router.put("/public-ghosts/{ghost_id}", response_model=PublicGhostResponse)
+# )
 async def update_public_ghost(
     ghost_data: PublicGhostUpdate,
     ghost_id: int = Path(..., description="Ghost ID"),
@@ -189,9 +189,9 @@ async def update_public_ghost(
     return _ghost_to_response(ghost)
 
 
-@standalone_route(
-    router.delete("/public-ghosts/{ghost_id}", status_code=status.HTTP_204_NO_CONTENT)
-)
+# @standalone_route(
+#     router.delete("/public-ghosts/{ghost_id}", status_code=status.HTTP_204_NO_CONTENT)
+# )
 async def delete_public_ghost(
     ghost_id: int = Path(..., description="Ghost ID"),
     db: Session = Depends(get_db),

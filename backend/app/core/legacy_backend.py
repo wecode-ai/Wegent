@@ -46,8 +46,10 @@ def _headers(headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
     ]
 
 
-def install_legacy_backend(app: FastAPI, origin: str, prefix: str) -> None:
-    """Let every local method and path match take precedence over Legacy."""
+def install_legacy_backend(
+    app: FastAPI, origin: str, prefix: str, *, prefer_paths: set[str] | None = None
+) -> None:
+    """Prefer local matches except for explicit Legacy paths shadowed by parameters."""
     base = httpx.URL(origin)
     if (
         base.scheme not in {"http", "https"}
@@ -60,6 +62,7 @@ def install_legacy_backend(app: FastAPI, origin: str, prefix: str) -> None:
     # Starlette checks every route for a FULL match before dispatching the
     # first PARTIAL match (normally a method mismatch that would return 405).
     route = _LegacyRoute(app.router, base, prefix)
+    route.prefer_paths = {prefix.rstrip("/") + path for path in prefer_paths or ()}
     app.router.routes.insert(0, route)
     app.include_router(APIRouter(lifespan=route.lifespan))
 
@@ -68,6 +71,7 @@ class _LegacyRoute(BaseRoute):
     def __init__(self, router: Router, origin: httpx.URL, prefix: str) -> None:
         self.router = router
         self.origin = origin
+        self.prefer_paths: set[str] = set()
         self.root = prefix.rstrip("/") + "/"
         # OpenTelemetry reads the route template even for partial matches.
         self.path = self.root + "{path:path}"
@@ -96,6 +100,8 @@ class _LegacyRoute(BaseRoute):
             or any(name.lower() == _FORWARDED for name, _ in scope.get("headers", ()))
         ):
             return Match.NONE, {}
+        if path in self.prefer_paths:
+            return Match.FULL, {}
         return Match.PARTIAL, {}
 
     def url_path_for(self, name: str, /, **path_params: object) -> URLPath:

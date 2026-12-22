@@ -342,7 +342,7 @@ class SkillReferencesResponse(BaseModel):
     referenced_ghosts: List[ReferencedGhostResponse]
 
 
-@standalone_route(router.post("/upload", response_model=Skill, status_code=201))
+# @standalone_route(router.post("/upload", response_model=Skill, status_code=201))
 async def upload_skill(
     file: UploadFile = File(..., description="Skill ZIP package (max 10MB)"),
     name: str = Form(..., description="Skill name (unique)"),
@@ -396,7 +396,7 @@ async def upload_skill(
     return skill
 
 
-@standalone_route(router.get("", response_model=SkillList))
+# @standalone_route(router.get("", response_model=SkillList))
 def list_skills(
     skip: int = Query(0, ge=0, description="Number of items to skip"),
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
@@ -551,7 +551,7 @@ def list_skills(
 # ============================================================================
 
 
-@router.get("/git/scan", response_model=GitScanResponse)
+# @router.get("/git/scan", response_model=GitScanResponse)
 def scan_git_repository(
     repo_url: str = Query(..., description="Git repository URL"),
     current_user: User = Depends(security.get_current_user),
@@ -588,7 +588,7 @@ def scan_git_repository(
     )
 
 
-@router.post("/git/import", response_model=GitImportResponse)
+# @router.post("/git/import", response_model=GitImportResponse)
 def import_from_git_repository(
     request: GitImportRequest,
     current_user: User = Depends(security.get_current_user),
@@ -648,7 +648,7 @@ def import_from_git_repository(
     )
 
 
-@router.post("/git/batch-update", response_model=GitBatchUpdateResponse)
+# @router.post("/git/batch-update", response_model=GitBatchUpdateResponse)
 def batch_update_skills_from_git(
     request: GitBatchUpdateRequest,
     current_user: User = Depends(security.get_current_user),
@@ -713,7 +713,7 @@ def batch_update_skills_from_git(
     )
 
 
-@router.post("/git/update/{skill_id}", response_model=Dict[str, Any])
+# @router.post("/git/update/{skill_id}", response_model=Dict[str, Any])
 def update_skill_from_selected_git_source(
     skill_id: int,
     request: GitSkillUpdateRequest,
@@ -743,7 +743,7 @@ def update_skill_from_selected_git_source(
 # ============================================================================
 
 
-@standalone_route(router.get("/public/list", response_model=List[Dict[str, Any]]))
+# @standalone_route(router.get("/public/list", response_model=List[Dict[str, Any]]))
 def list_public_skills(
     skip: int = Query(0, ge=0, description="Number of items to skip"),
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
@@ -763,7 +763,7 @@ def list_public_skills(
     return skills
 
 
-@router.post("/public", response_model=Dict[str, Any], status_code=201)
+# @router.post("/public", response_model=Dict[str, Any], status_code=201)
 def create_public_skill(
     skill_in: PublicSkillCreate,
     current_user: User = Depends(security.get_admin_user),
@@ -781,7 +781,7 @@ def create_public_skill(
     )
 
 
-@standalone_route(router.put("/public/{skill_id}", response_model=Dict[str, Any]))
+# @standalone_route(router.put("/public/{skill_id}", response_model=Dict[str, Any]))
 def update_public_skill(
     skill_id: int,
     skill_in: PublicSkillUpdate,
@@ -801,7 +801,7 @@ def update_public_skill(
     )
 
 
-@standalone_route(router.delete("/public/{skill_id}", status_code=204))
+# @standalone_route(router.delete("/public/{skill_id}", status_code=204))
 def delete_public_skill(
     skill_id: int,
     current_user: User = Depends(security.get_admin_user),
@@ -812,9 +812,9 @@ def delete_public_skill(
     return None
 
 
-@standalone_route(
-    router.post("/public/upload", response_model=Dict[str, Any], status_code=201)
-)
+# @standalone_route(
+#     router.post("/public/upload", response_model=Dict[str, Any], status_code=201)
+# )
 async def upload_public_skill(
     file: UploadFile = File(..., description="Skill ZIP package (max 10MB)"),
     name: str = Form(..., description="Skill name (unique)"),
@@ -894,9 +894,9 @@ async def upload_public_skill(
     return public_skill_service.get_skill_by_id(db, skill_id=skill_id)
 
 
-@standalone_route(
-    router.put("/public/{skill_id}/upload", response_model=Dict[str, Any])
-)
+# @standalone_route(
+#     router.put("/public/{skill_id}/upload", response_model=Dict[str, Any])
+# )
 async def update_public_skill_with_upload(
     skill_id: int,
     file: UploadFile = File(..., description="New Skill ZIP package (max 10MB)"),
@@ -966,7 +966,7 @@ async def update_public_skill_with_upload(
     }
 
 
-@standalone_route(router.get("/public/{skill_id}/download"))
+# @standalone_route(router.get("/public/{skill_id}/download"))
 def download_public_skill(
     skill_id: int,
     request: Request,
@@ -1016,7 +1016,7 @@ def download_public_skill(
     )
 
 
-@router.get("/public/{skill_id}/content", response_model=Dict[str, str])
+# @router.get("/public/{skill_id}/content", response_model=Dict[str, str])
 def get_public_skill_content(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -1093,7 +1093,7 @@ def get_public_skill_content(
 # ============================================================================
 
 
-@router.get("/public/git/scan", response_model=GitScanResponse)
+# @router.get("/public/git/scan", response_model=GitScanResponse)
 def scan_git_repository_for_public(
     repo_url: str = Query(..., description="Git repository URL"),
     current_user: User = Depends(security.get_admin_user),
@@ -1130,7 +1130,7 @@ def scan_git_repository_for_public(
     )
 
 
-@router.post("/public/git/import", response_model=GitImportResponse)
+# @router.post("/public/git/import", response_model=GitImportResponse)
 def import_from_git_repository_for_public(
     request: GitImportRequest,
     current_user: User = Depends(security.get_admin_user),
@@ -1210,7 +1210,7 @@ def import_from_git_repository_for_public(
 # ============================================================================
 
 
-@standalone_route(router.post("/invoke", response_model=InvokeSkillResponse))
+# @standalone_route(router.post("/invoke", response_model=InvokeSkillResponse))
 def invoke_skill(
     request: InvokeSkillRequest,
     current_user: User = Depends(security.get_current_user),
@@ -1262,7 +1262,7 @@ def invoke_skill(
 # ============================================================================
 
 
-@standalone_route(router.get("/bindings/me", response_model=List[SkillBindingResponse]))
+# @standalone_route(router.get("/bindings/me", response_model=List[SkillBindingResponse]))
 def list_my_default_skill_bindings(
     current_user: User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
@@ -1272,9 +1272,9 @@ def list_my_default_skill_bindings(
     return [skill_binding_service.to_response(binding) for binding in bindings]
 
 
-@standalone_route(
-    router.post("/{skill_id}/bindings/me", response_model=SkillBindingResponse)
-)
+# @standalone_route(
+#     router.post("/{skill_id}/bindings/me", response_model=SkillBindingResponse)
+# )
 def add_skill_to_my_default(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -1290,9 +1290,9 @@ def add_skill_to_my_default(
     return skill_binding_service.to_response(binding)
 
 
-@standalone_route(
-    router.patch("/{skill_id}/bindings/me", response_model=SkillBindingResponse)
-)
+# @standalone_route(
+#     router.patch("/{skill_id}/bindings/me", response_model=SkillBindingResponse)
+# )
 def update_my_default_skill_binding(
     skill_id: int,
     request: SkillBindingUpdateRequest,
@@ -1311,9 +1311,9 @@ def update_my_default_skill_binding(
     return skill_binding_service.to_response(binding)
 
 
-@standalone_route(
-    router.delete("/{skill_id}/bindings/me", status_code=status.HTTP_204_NO_CONTENT)
-)
+# @standalone_route(
+#     router.delete("/{skill_id}/bindings/me", status_code=status.HTTP_204_NO_CONTENT)
+# )
 def remove_skill_from_my_default(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -1328,12 +1328,12 @@ def remove_skill_from_my_default(
     return None
 
 
-@standalone_route(
-    router.post(
-        "/{skill_id}/bindings/groups",
-        response_model=List[SkillBindingResponse],
-    )
-)
+# @standalone_route(
+#     router.post(
+#         "/{skill_id}/bindings/groups",
+#         response_model=List[SkillBindingResponse],
+#     )
+# )
 def add_skill_to_groups(
     skill_id: int,
     request: GroupSkillBindingBatchRequest,
@@ -1363,10 +1363,10 @@ def add_skill_to_groups(
     return [skill_binding_service.to_response(binding) for binding in bindings]
 
 
-@router.delete(
-    "/{skill_id}/bindings/groups",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
+# @router.delete(
+#     "/{skill_id}/bindings/groups",
+#     status_code=status.HTTP_204_NO_CONTENT,
+# )
 def remove_skill_from_group(
     skill_id: int,
     group_name: str = Query(..., min_length=1),
@@ -1390,7 +1390,7 @@ def remove_skill_from_group(
 # ============================================================================
 
 
-@standalone_route(router.get("/{skill_id}", response_model=Skill))
+# @standalone_route(router.get("/{skill_id}", response_model=Skill))
 def get_skill(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -1405,9 +1405,9 @@ def get_skill(
     return skill
 
 
-@standalone_route(
-    router.post("/{skill_id}/remove-references", response_model=Dict[str, Any])
-)
+# @standalone_route(
+#     router.post("/{skill_id}/remove-references", response_model=Dict[str, Any])
+# )
 def remove_skill_references(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -1432,7 +1432,7 @@ def remove_skill_references(
     return result
 
 
-@router.post("/{skill_id}/remove-reference/{ghost_id}", response_model=Dict[str, Any])
+# @router.post("/{skill_id}/remove-reference/{ghost_id}", response_model=Dict[str, Any])
 def remove_single_skill_reference(
     skill_id: int,
     ghost_id: int,
@@ -1457,9 +1457,9 @@ def remove_single_skill_reference(
     return result
 
 
-@standalone_route(
-    router.get("/{skill_id}/references", response_model=SkillReferencesResponse)
-)
+# @standalone_route(
+#     router.get("/{skill_id}/references", response_model=SkillReferencesResponse)
+# )
 def get_skill_references(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -1482,9 +1482,9 @@ def get_skill_references(
     )
 
 
-@standalone_route(
-    router.post("/{skill_id}/update-from-git", response_model=Dict[str, Any])
-)
+# @standalone_route(
+#     router.post("/{skill_id}/update-from-git", response_model=Dict[str, Any])
+# )
 def update_skill_from_git(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -1514,7 +1514,7 @@ def update_skill_from_git(
     return result
 
 
-@standalone_route(router.put("/{skill_id}", response_model=Skill))
+# @standalone_route(router.put("/{skill_id}", response_model=Skill))
 async def update_skill(
     skill_id: int,
     file: UploadFile = File(..., description="New Skill ZIP package (max 10MB)"),
@@ -1560,7 +1560,7 @@ async def update_skill(
     return skill
 
 
-@standalone_route(router.delete("/{skill_id}", status_code=204))
+# @standalone_route(router.delete("/{skill_id}", status_code=204))
 def delete_skill(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),

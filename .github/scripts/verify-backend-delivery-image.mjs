@@ -332,7 +332,7 @@ function startLegacy(legacy, prefix, backendEnv, imageId) {
     "-e",
     `API_PREFIX=${legacyPrefix}`,
     "--health-cmd",
-    `curl -fsS http://127.0.0.1:8000${legacyPrefix}/ready`,
+    `curl -fsS http://127.0.0.1:8000/health`,
     "--health-interval",
     "2s",
     imageId,

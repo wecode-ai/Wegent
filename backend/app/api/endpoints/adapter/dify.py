@@ -27,7 +27,7 @@ class DifyAppInfoRequest(BaseModel):
     base_url: str = "https://api.dify.ai"
 
 
-@router.post("/app/info")
+# @router.post("/app/info")
 def get_dify_app_info(
     request: DifyAppInfoRequest,
     db: Session = Depends(get_db),
@@ -93,7 +93,7 @@ def get_dify_app_info(
         raise HTTPException(status_code=500, detail=error_msg)
 
 
-@router.post("/app/parameters")
+# @router.post("/app/parameters")
 def get_dify_app_parameters(
     request: DifyAppInfoRequest,
     db: Session = Depends(get_db),

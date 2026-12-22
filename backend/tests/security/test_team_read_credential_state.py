@@ -28,6 +28,8 @@ from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
+from tests.reference_http_routes import reference_router
+
 os.environ.setdefault("GIT_TOKEN_AES_KEY", "12345678901234567890123456789012")
 os.environ.setdefault("GIT_TOKEN_AES_IV", "1234567890abcdef")
 
@@ -184,7 +186,7 @@ def test_team_without_owner_returns_null_user(
         assert userReader.get_by_id(db, team.user_id) is None
 
         app = FastAPI()
-        app.include_router(teams_router, prefix="/api/teams")
+        app.include_router(reference_router(teams_router), prefix="/api/teams")
         app.dependency_overrides[get_db] = lambda: db
         app.dependency_overrides[get_current_user] = lambda: db.get(User, viewer_id)
 
