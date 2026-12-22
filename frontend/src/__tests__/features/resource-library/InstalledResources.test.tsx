@@ -115,10 +115,19 @@ jest.mock('@/features/settings/components/skills/AutoEnabledSkillConfigDialog', 
   AutoEnabledSkillConfigDialog: ({
     open,
     skill,
+    binding,
   }: {
     open: boolean
     skill: { id: number } | null
-  }) => (open ? <div data-testid="added-skill-config-dialog" data-skill-id={skill?.id} /> : null),
+    binding?: { id: number }
+  }) =>
+    open ? (
+      <div
+        data-testid="added-skill-config-dialog"
+        data-skill-id={skill?.id}
+        data-binding-id={binding?.id}
+      />
+    ) : null,
 }))
 
 jest.mock('@/features/settings/components/TeamApiCallButton', () => ({
@@ -1215,10 +1224,9 @@ describe('InstalledResources', () => {
     fireEvent.click(screen.getByTestId('update-skill-from-git-button-93'))
     await waitFor(() => expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(2))
     await act(async () => finishBindingLookup(defaultBindings))
-    expect(await screen.findByTestId('added-skill-config-dialog')).toHaveAttribute(
-      'data-skill-id',
-      '92'
-    )
+    const config = await screen.findByTestId('added-skill-config-dialog')
+    expect(config).toHaveAttribute('data-skill-id', '92')
+    expect(config).toHaveAttribute('data-binding-id', String(defaultBindings[0].id))
   })
 
   it('discards the requested configuration if the same default binding is removed', async () => {
@@ -1242,6 +1250,30 @@ describe('InstalledResources', () => {
 
     expect(screen.queryByTestId('added-skill-config-dialog')).not.toBeInTheDocument()
     expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not open the skill editor with a binding for another skill', async () => {
+    const [correctBinding] = await mockedFetchMyDefaultSkillBindings()
+    mockedFetchMyDefaultSkillBindings.mockResolvedValueOnce([
+      { ...correctBinding, skill_ref: { ...correctBinding.skill_ref, skill_id: 93 } },
+    ])
+    mockedListGroupInstallsBatch.mockResolvedValue({
+      items: [makeInstall('skill', { listing: makeListing('skill', { is_installed: true }) })],
+      total: 1,
+      page: 1,
+      limit: 100,
+    })
+    render(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
+
+    fireEvent.click(await screen.findByTestId('configure-personal-skill-92'))
+    await waitFor(() => expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(2))
+    expect(screen.queryByTestId('added-skill-config-dialog')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('configure-personal-skill-92'))
+    expect(await screen.findByTestId('added-skill-config-dialog')).toHaveAttribute(
+      'data-skill-id',
+      '92'
+    )
   })
 
   it.each(['all', 'selected'] as const)(

@@ -351,7 +351,10 @@ function InstalledResourceList({
   })
   const [page, setPage] = useState(1)
   const [skillBindings, setSkillBindings] = useState<SkillBinding[]>([])
-  const [configuringSkill, setConfiguringSkill] = useState<UnifiedSkill | null>(null)
+  const [configuration, setConfiguration] = useState<{
+    skill: UnifiedSkill
+    sharedBinding?: SkillBinding
+  } | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [hasError, setHasError] = useState(false)
   const [selectedListing, setSelectedListing] = useState<ResourceLibraryListing | null>(null)
@@ -528,7 +531,7 @@ function InstalledResourceList({
       }
       if (!enabled) {
         if (configureRequestRef.current?.skillId === skillId) configureRequestRef.current = null
-        setConfiguringSkill(current => (current?.id === skillId ? null : current))
+        setConfiguration(current => (current?.skill.id === skillId ? null : current))
       }
       if (pendingDefaultChanges.current?.scope === scope) {
         pendingDefaultChanges.current.skills.set(skillId, enabled)
@@ -610,7 +613,7 @@ function InstalledResourceList({
   const handleConfigureAddedSkill = (install: InstalledResource) => {
     const skillId = install.installed_reference.skill_id ?? install.listing.id
     const binding = bindingsBySkillId.get(skillId)
-    setConfiguringSkill(buildConfigurableSkill(install, binding))
+    setConfiguration({ skill: buildConfigurableSkill(install, binding) })
   }
 
   const handleConfigureSharedSkill = async (install: InstalledResource) => {
@@ -621,12 +624,11 @@ function InstalledResourceList({
     const [binding] = await fetchMyDefaultSkillBindings(skillId)
     if (configureRequestRef.current !== request) return
     configureRequestRef.current = null
-    if (!binding) {
+    if (binding?.skill_ref.skill_id !== skillId) {
       void loadInstalls()
       return
     }
-    handleBindingChange(binding)
-    setConfiguringSkill(buildConfigurableSkill(install, binding))
+    setConfiguration({ skill: buildConfigurableSkill(install, binding), sharedBinding: binding })
   }
 
   const toggleSharedSkillDefault = async (skillId: number, enabled: boolean) => {
@@ -647,6 +649,14 @@ function InstalledResourceList({
   }
 
   const handleBindingChange = (binding: SkillBinding) => {
+    if (paginatesSkills) {
+      setConfiguration(current =>
+        current?.skill.id === binding.skill_ref.skill_id
+          ? { ...current, sharedBinding: binding }
+          : current
+      )
+      return
+    }
     setSkillBindings(current => {
       const index = current.findIndex(
         item => item.skill_ref.skill_id === binding.skill_ref.skill_id
@@ -882,12 +892,16 @@ function InstalledResourceList({
 
       {resourceType === 'skill' && (
         <AutoEnabledSkillConfigDialog
-          open={Boolean(configuringSkill)}
+          open={Boolean(configuration)}
           onOpenChange={open => {
-            if (!open) setConfiguringSkill(null)
+            if (!open) setConfiguration(null)
           }}
-          skill={configuringSkill}
-          binding={configuringSkill ? bindingsBySkillId.get(configuringSkill.id) : undefined}
+          skill={configuration?.skill ?? null}
+          binding={
+            configuration?.sharedBinding ??
+            (configuration && bindingsBySkillId.get(configuration.skill.id)) ??
+            undefined
+          }
           onBindingChange={handleBindingChange}
         />
       )}
