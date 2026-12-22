@@ -179,6 +179,7 @@ mod mcp_approval_context;
 mod mcp_apps;
 mod multi_worktree;
 mod notifications;
+mod order_queue;
 mod orphan_archives;
 mod personal_pipeline;
 mod personal_stand_in;
@@ -257,7 +258,9 @@ mod stand_in_work;
 mod stand_in_workspace;
 mod submitted_model;
 mod supervisor;
-use concurrency::{ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler};
+use concurrency::{
+    QueuedTurnSnapshot, ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler,
+};
 
 mod assistant_history_pagination;
 mod generated_issue_title;
@@ -634,6 +637,7 @@ pub struct RuntimeWorkRpcHandler {
     goal_status_revisions:
         Arc<Mutex<HashMap<String, Weak<Mutex<goal_status::GoalStatusRevision>>>>>,
     cancelled_pending_sends: Arc<Mutex<HashMap<String, HashSet<String>>>>,
+    archiving_tasks: Arc<Mutex<HashMap<String, usize>>>,
     stand_in_lifecycle_gate: Arc<Mutex<()>>,
     assistant_execution_placements: Arc<Mutex<stand_in_lifecycle::ExecutionPlacements>>,
     remote_role_result_hints:
@@ -766,6 +770,7 @@ struct PreparingTurn {
     client_user_message_id: Option<String>,
     owner_request: Option<Value>,
     quota_recheck: Option<Arc<quota_recovery::QuotaRecheckCancellation>>,
+    reservation_owner: Option<ReservationOwner>,
     issue_grant_owner: Option<ReservationOwner>,
     cancellation_requested: bool,
 }
@@ -1286,6 +1291,7 @@ impl RuntimeWorkRpcHandler {
             worktree_lifecycle_gates: Arc::new(Mutex::new(HashMap::new())),
             goal_status_revisions: Arc::new(Mutex::new(HashMap::new())),
             cancelled_pending_sends: Arc::new(Mutex::new(HashMap::new())),
+            archiving_tasks: Arc::default(),
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),
             assistant_execution_placements: Arc::default(),
             remote_role_result_hints: Arc::default(),
