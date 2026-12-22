@@ -1279,6 +1279,7 @@ jobs:
           SCHEDULED_TASKS_ENABLED: "false"
           WEGENT_PYTHON_RELOAD: "false"
           WEGENT_RS_BINARY_PATH: ${{ github.workspace }}/.ci-artifacts/wegent-backend-rs
+          LEGACY_BACKEND_URL: http://127.0.0.1:18004
           PYTHONPATH: ..:.
         run: |
           E2E_API_URL=http://localhost:8000 uv run --no-sync python -m tests.e2e.project_runtime_deletion manager
