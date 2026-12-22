@@ -5,7 +5,8 @@ use super::{FastApiError, bad};
 use chrono::{Datelike, Timelike};
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use tokio::sync::OwnedSemaphorePermit;
 use zip::{DateTime, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const MAX_PACKAGE: usize = 10 * 1024 * 1024;
@@ -61,7 +62,7 @@ fn decode_layout(layout: &str, count: usize) -> Result<Vec<(usize, DateTime)>, F
     Ok(result)
 }
 
-async fn layout(count: usize) -> Result<Vec<(usize, DateTime)>, FastApiError> {
+fn layout(count: usize) -> Result<Vec<(usize, DateTime)>, FastApiError> {
     let now = chrono::Local::now();
     let stamp = DateTime::from_date_and_time(
         now.year() as u16,
@@ -75,14 +76,15 @@ async fn layout(count: usize) -> Result<Vec<(usize, DateTime)>, FastApiError> {
     Ok((0..count).map(|index| (index, stamp)).collect())
 }
 
-type Archive = ZipArchive<Cursor<Arc<[u8]>>>;
-fn selected(zip: &mut Archive, path: &str) -> Result<Vec<(String, usize)>, FastApiError> {
-    let dir = directory(path)?;
+type Archive = ZipArchive<Cursor<Vec<u8>>>;
+type Entries = BTreeMap<String, Option<usize>>;
+
+fn index(zip: &mut Archive, only: Option<&str>) -> Result<Entries, FastApiError> {
     let root = zip
         .file_names()
         .find_map(|s| s.split_once('/').map(|(root, _)| root.to_owned()))
         .ok_or_else(|| bad("Invalid repository structure: no root directory found"))?;
-    let prefix = format!("{root}/{dir}/");
+    let prefix = format!("{root}/");
     let mut files = BTreeMap::new();
     for index in 0..zip.len() {
         let f = zip.by_index_raw(index).map_err(|_| corrupt())?;
@@ -97,20 +99,38 @@ fn selected(zip: &mut Archive, path: &str) -> Result<Vec<(String, usize)>, FastA
             )));
         }
         if let Some(relative) = f.name().strip_prefix(&prefix)
-            && !f.is_dir()
+            && only.is_none_or(|only| relative.starts_with(only))
         {
-            files.insert(relative.to_owned(), index);
+            files.insert(relative.to_owned(), (!f.is_dir()).then_some(index));
         }
     }
-    if files.is_empty() {
+    Ok(files)
+}
+
+fn selected(index: &Entries, dir: &str, path: &str) -> Result<Vec<(String, usize)>, FastApiError> {
+    let prefix = format!("{dir}/");
+    if index
+        .get(&format!("{prefix}SKILL.md"))
+        .copied()
+        .flatten()
+        .is_none()
+    {
+        if index
+            .range(prefix.clone()..)
+            .next()
+            .is_some_and(|(name, _)| name.starts_with(&prefix))
+        {
+            return Err(bad("SKILL.md not found in skill directory"));
+        }
         return Err(FastApiError::not_found(format!(
             "Skill directory not found in repository: {path}"
         )));
     }
-    if !files.contains_key("SKILL.md") {
-        return Err(bad("SKILL.md not found in skill directory"));
-    }
-    Ok(files.into_iter().collect())
+    Ok(index
+        .range(prefix.clone()..)
+        .map_while(|(name, id)| Some((name.strip_prefix(&prefix)?, id)))
+        .filter_map(|(name, &id)| Some((name.to_owned(), id?)))
+        .collect())
 }
 
 fn write(
@@ -152,31 +172,60 @@ fn write(
     Ok(content)
 }
 
-pub(super) async fn pack(
-    content: Arc<[u8]>,
-    path: &str,
-    permit: Arc<tokio::sync::SemaphorePermit<'static>>,
-) -> Result<(String, Package<'static>), FastApiError> {
-    let dir = directory(path)?;
-    let (mut zip, files, dir, permit) = tokio::task::spawn_blocking(move || {
-        let mut zip = ZipArchive::new(Cursor::new(content)).map_err(|_| corrupt())?;
-        let files = selected(&mut zip, &dir)?;
-        Ok::<_, FastApiError>((zip, files, dir, permit))
-    })
-    .await
-    .map_err(|_| FastApiError::internal())??;
-    let order = layout(files.len()).await?;
+pub(super) struct Repository {
+    archive: Mutex<Archive>,
+    index: Entries,
+    _permit: OwnedSemaphorePermit,
+}
+
+pub(super) async fn open(
+    content: Vec<u8>,
+    permit: OwnedSemaphorePermit,
+    only: Option<&str>,
+) -> Result<Arc<Repository>, FastApiError> {
+    let only = only
+        .map(directory)
+        .transpose()?
+        .map(|dir| format!("{dir}/"));
     tokio::task::spawn_blocking(move || {
-        // Keep admission until the worker exits even when its request is cancelled.
-        let _permit = permit;
-        let skill = dir.rsplit('/').next().ok_or_else(corrupt)?;
-        let bytes = write(&mut zip, skill, &files, &order)?;
-        let name = format!("{skill}.zip");
-        let package = Prepared::parse(&name, &bytes)?;
-        Ok((name, Package::Git(package)))
+        let mut zip = ZipArchive::new(Cursor::new(content)).map_err(|_| corrupt())?;
+        let index = index(&mut zip, only.as_deref())?;
+        Ok(Arc::new(Repository {
+            archive: Mutex::new(zip),
+            index,
+            _permit: permit,
+        }))
     })
     .await
     .map_err(|_| FastApiError::internal())?
+}
+
+impl Repository {
+    pub(super) async fn pack(
+        self: &Arc<Self>,
+        path: &str,
+    ) -> Result<(String, Package<'static>), FastApiError> {
+        let repository = Arc::clone(self);
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let dir = directory(&path)?;
+            let files = selected(&repository.index, &dir, &path)?;
+            let order = layout(files.len())?;
+            let skill = dir.rsplit('/').next().ok_or_else(corrupt)?;
+            let bytes = {
+                let mut zip = repository
+                    .archive
+                    .lock()
+                    .map_err(|_| FastApiError::internal())?;
+                write(&mut zip, skill, &files, &order)?
+            };
+            let name = format!("{skill}.zip");
+            let package = Prepared::parse(&name, &bytes)?;
+            Ok((name, Package::Git(package)))
+        })
+        .await
+        .map_err(|_| FastApiError::internal())?
+    }
 }
 
 #[cfg(test)]
@@ -205,8 +254,10 @@ mod tests {
             builder.write_all(data.as_bytes()).unwrap();
         }
         let data = builder.finish().unwrap().into_inner();
-        let mut source = ZipArchive::new(Cursor::new(Arc::<[u8]>::from(data))).unwrap();
-        let entries = selected(&mut source, "skills/demo").unwrap();
+        let mut source = ZipArchive::new(Cursor::new(data)).unwrap();
+        let index = index(&mut source, Some("skills/demo/")).unwrap();
+        assert_eq!(index.len(), 2);
+        let entries = selected(&index, "skills/demo", "skills/demo").unwrap();
         let order = decode_layout("000000015ac11000000000005ac11000", 2).unwrap();
         let bytes = write(&mut source, "demo", &entries, &order).unwrap();
         assert_eq!(
