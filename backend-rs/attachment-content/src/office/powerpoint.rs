@@ -135,8 +135,10 @@ fn slide_relationship_targets(rels: &str) -> Result<Vec<(String, String)>, Offic
             relationship.attr_local("Id"),
             relationship.attr_local("Target"),
         ) {
-            // External parts cannot be read from the package.
-            if relationship.attr_local("TargetMode").is_none() {
+            // External parts cannot be read from the package. OPC treats an
+            // absent TargetMode as Internal, and an explicit Internal mode is
+            // equally package-readable.
+            if !matches!(relationship.attr_local("TargetMode"), Some("External")) {
                 targets.push((id.to_string(), target.to_string()));
             }
         }
@@ -277,11 +279,15 @@ mod tests {
             "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster\" Target=\"slideMasters/slideMaster1.xml\"/>",
             "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide1.xml\"/>",
             "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"https://example.test/slide\" TargetMode=\"External\"/>",
+            "<Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"/ppt/slides/slide2.xml\" TargetMode=\"Internal\"/>",
             "</Relationships>"
         );
         assert_eq!(
             slide_relationship_targets(rels).unwrap(),
-            vec![("rId2".to_string(), "slides/slide1.xml".to_string())]
+            vec![
+                ("rId2".to_string(), "slides/slide1.xml".to_string()),
+                ("rId4".to_string(), "/ppt/slides/slide2.xml".to_string())
+            ]
         );
     }
 
