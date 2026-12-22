@@ -265,7 +265,7 @@ async function assertExecutorEndpointsNotReady(control, origin, timeoutMs, conte
   )
 }
 
-async function readWorkbenchWindows(inspectorPort, appPid, markSentinel = false) {
+async function readWorkbenchWindows(inspectorPort, appPid, expectedOrigin, markSentinel = false) {
   return inspectRunningApp(
     inspectorPort,
     appPid,
@@ -278,7 +278,13 @@ async function readWorkbenchWindows(inspectorPort, appPid, markSentinel = false)
         for (const window of windows) {
           const url = window.webContents.getURL()
           let sentinel = null
-          if (url.includes('/wework/app')) {
+          let matchesOrigin = false
+          try {
+            matchesOrigin = new URL(url).origin === ${JSON.stringify(expectedOrigin)}
+          } catch {
+            matchesOrigin = false
+          }
+          if (matchesOrigin) {
             sentinel = await window.webContents.executeJavaScript(
               ${
                 markSentinel
@@ -462,13 +468,18 @@ export async function verifyStartupSqliteMigration({
     )
     const originBefore = await control.command('getLocationOrigin', 'body')
     const readyCountBefore = control.readyCount
-    const windowsBefore = await readWorkbenchWindows(getInspectorPort(), getAppPid(), true)
+    const windowsBefore = await readWorkbenchWindows(
+      getInspectorPort(),
+      getAppPid(),
+      originBefore,
+      true
+    )
     const primaryWindowBefore = windowsBefore.find(
       window => window.sentinel === DEFERRED_ATTACH_SENTINEL
     )
     assert.ok(
       primaryWindowBefore,
-      `Expected an open /wework/app workbench window before deferred attach (windows=${JSON.stringify(windowsBefore)})`
+      `Expected an open workbench window at ${originBefore} before deferred attach (windows=${JSON.stringify(windowsBefore)})`
     )
     await assertExecutorEndpointsNotReady(control, originBefore, timeoutMs, 'deferred pending')
 
@@ -509,7 +520,12 @@ export async function verifyStartupSqliteMigration({
       readyCountBefore,
       'Hot-attaching deferred Executor must not reload the workbench renderer'
     )
-    const windowsAfter = await readWorkbenchWindows(getInspectorPort(), getAppPid(), false)
+    const windowsAfter = await readWorkbenchWindows(
+      getInspectorPort(),
+      getAppPid(),
+      originBefore,
+      false
+    )
     const primaryWindowAfter = windowsAfter.find(
       window =>
         window.id === primaryWindowBefore.id &&
