@@ -93,7 +93,7 @@ export class ExecutorRuntimeClient extends EventEmitter {
   }
 
   describe() {
-    if (!this.description) {
+    if (!this.description || !this.started) {
       throw new ExecutorRuntimeError('runtime_not_ready', 'Executor runtime is not ready', true)
     }
     return this.description

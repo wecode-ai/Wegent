@@ -369,10 +369,14 @@ export async function createDesktopScenario({
       })
       await verifyStartupSqliteMigration({
         control,
+        electronUserDataDirectory,
         executorHome,
+        executorPath: environment.WEWORK_EXECUTOR_PATH,
         workspacePath,
         resultDir,
         restartDesktopApp,
+        getInspectorPort: () => inspectorPort,
+        getAppPid: () => appPid,
         timeoutMs: workbenchReadyTimeoutMs,
       })
       // Selection routes later Windows launches through the native supervisor.
