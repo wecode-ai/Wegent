@@ -7,7 +7,7 @@
 
 use super::super::connection::ConnectorConnection;
 use super::{KIND_COLUMNS, KindRow, quote_sql_literal};
-use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow};
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow, MysqlTransaction};
 use serde_json::Value;
 use wegent_python_compat::json_compat::{python_str, python_truthy};
 
@@ -88,10 +88,34 @@ pub(super) async fn load<M: Mysql>(
     app_id: i64,
     resource: &str,
 ) -> MysqlResult<Option<KindRow>> {
-    let Some(row): Option<MysqlRow> = mysql
+    let row = mysql
         .fetch_optional(statement(slug, user_id, app_id), ())
-        .await?
-    else {
+        .await?;
+    decode(row, slug, user_id, app_id, resource)
+}
+
+pub(in crate::apps_installed) async fn load_from_writer<M: Mysql>(
+    mysql: &M,
+    slug: &str,
+    user_id: i64,
+    app_id: i64,
+    resource: &str,
+) -> MysqlResult<Option<KindRow>> {
+    let sql = statement(slug, user_id, app_id);
+    let row = mysql
+        .with_transaction(async move |tx| tx.fetch_optional(sql, ()).await)
+        .await?;
+    decode(row, slug, user_id, app_id, resource)
+}
+
+fn decode(
+    row: Option<MysqlRow>,
+    slug: &str,
+    user_id: i64,
+    app_id: i64,
+    resource: &str,
+) -> MysqlResult<Option<KindRow>> {
+    let Some(row) = row else {
         return Ok(None);
     };
     let binding = Binding::read(&row)?;
