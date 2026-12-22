@@ -178,7 +178,7 @@ async fn load_public_models<M: Mysql>(
     ids: Option<&[i64]>,
 ) -> Result<Vec<KindRow>, FastApiError> {
     let sql = match ids {
-        Some(ids) if ids.is_empty() => return Ok(Vec::new()),
+        Some([]) => return Ok(Vec::new()),
         Some(ids) => format!(
             "{KIND_QUERY} AND kinds.id IN ({}) ORDER BY kinds.id ASC",
             ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
