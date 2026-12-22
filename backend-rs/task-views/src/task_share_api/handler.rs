@@ -248,8 +248,7 @@ mod tests {
 
             let error = create_share_link(&fixture.mysql, 42, 7)
                 .await
-                .err()
-                .expect("a rejected write must not issue a share link");
+                .expect_err("a rejected write must not issue a share link");
 
             assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
             assert!(
