@@ -34,7 +34,7 @@ export const runtimeTokenMetricsMessages: Record<
     "workbench.runtime_token_metrics_performance": "Performance",
     "workbench.runtime_token_metrics_usage": "Usage",
     "workbench.runtime_token_metrics_completed_calls":
-      "{{count}} completed calls",
+      "Completed calls: {{count}}",
     "workbench.runtime_token_metrics_speed": "Output speed",
     "workbench.runtime_token_metrics_speed_short": "{{speed}} tok/s",
     "workbench.runtime_token_metrics_speed_value": "{{speed}} tok/s",

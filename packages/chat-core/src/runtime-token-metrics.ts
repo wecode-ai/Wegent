@@ -91,12 +91,6 @@ export function runtimeTokenMetricsKey(address: RuntimeTaskAddress): string {
   return address.deviceId + ":" + address.taskId;
 }
 
-export function runtimeTokenMetricsTaskHasListeners(
-  address: RuntimeTaskAddress,
-): boolean {
-  return (listenersByTask.get(runtimeTokenMetricsKey(address))?.size ?? 0) > 0;
-}
-
 function clearAllRuntimeTokenMetrics(): void {
   tasksByTask.clear();
   listenersByTask.forEach((listeners) =>
@@ -300,27 +294,31 @@ function hiddenReasoning(call: ModelCall, reasoningTokens: number): boolean {
 function measuredCallSpeed(
   call: ModelCall,
   usage: RuntimeContextUsage,
+  completedAt: number,
 ): { tokens: number; durationMs: number; fallback: boolean } | null {
   // Provider output tokens already include reasoning tokens when the
   // provider reports reasoning details, so never add them again here.
   const outputTokens = validTokenCount(usage.last.outputTokens)
     ? usage.last.outputTokens
     : 0;
-  if (
-    outputTokens <= 0 ||
-    call.firstOutputAt === null ||
+  if (outputTokens <= 0) return null;
+  const decodeMs =
+    call.firstOutputAt === null || call.lastOutputAt === null
+      ? null
+      : Math.max(0, call.lastOutputAt - call.firstOutputAt);
+  const requestEndAt =
     call.lastOutputAt === null
-  )
-    return null;
-  const decodeMs = Math.max(0, call.lastOutputAt - call.firstOutputAt);
+      ? completedAt
+      : Math.max(completedAt, call.lastOutputAt);
   const requestMs =
     call.requestStartedAt === null
       ? null
-      : Math.max(0, call.lastOutputAt - call.requestStartedAt);
+      : Math.max(0, requestEndAt - call.requestStartedAt);
   const reasoningTokens = validTokenCount(usage.last.reasoningOutputTokens)
     ? usage.last.reasoningOutputTokens
     : 0;
   const fallback =
+    decodeMs === null ||
     decodeMs <= 0 ||
     hiddenReasoning(call, reasoningTokens) ||
     outputTokens > (decodeMs / 1_000) * MAX_DECODE_TOKENS_PER_SECOND;
@@ -333,6 +331,7 @@ function applyCallUsage(
   task: TaskState,
   call: ModelCall,
   usage: RuntimeContextUsage,
+  completedAt: number,
 ): void {
   const cacheUsage = cacheUsageFromUsage(usage);
   if (!cacheUsage) return;
@@ -341,7 +340,7 @@ function applyCallUsage(
   task.usage.outputTokens += cacheUsage.outputTokens;
   task.usage.callCount += 1;
   updateTimeToFirstToken(task, call);
-  const speed = measuredCallSpeed(call, usage);
+  const speed = measuredCallSpeed(call, usage, completedAt);
   if (!speed) return;
   task.speed.outputTokens += speed.tokens;
   task.speed.durationMs += speed.durationMs;
@@ -471,7 +470,7 @@ export function recordRuntimeTokenUsage(
   if (isDuplicateUsage(task, usage)) return;
   task.lastAcceptedTotal = { ...usage.total };
   const call = takeCallForUsage(task);
-  applyCallUsage(task, call, usage);
+  applyCallUsage(task, call, usage, now);
   publishSnapshot(taskKey, task, now);
 }
 

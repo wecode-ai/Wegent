@@ -1882,6 +1882,173 @@ describe('createRuntimeTaskStreamHandlers', () => {
     expect(onAssistantToolSettled).toHaveBeenCalledTimes(1)
   })
 
+  test('excludes nested subagent blocks from host token metric timing and call boundaries', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantGenerationStarted = vi.fn()
+    const onAssistantOutputDelta = vi.fn()
+    const onAssistantOutputObserved = vi.fn()
+    const onAssistantToolSettled = vi.fn()
+    const actions: RuntimePaneMessageAction[] = []
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: action => actions.push(action),
+      onAssistantGenerationStarted,
+      onAssistantOutputDelta,
+      onAssistantOutputObserved,
+      onAssistantToolSettled,
+    })
+
+    // Nested subagent blocks arrive under the host subtask with a parent tool ID.
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: {
+        id: 'subagent-child:text-1',
+        type: 'text',
+        content: 'child text',
+        status: 'streaming',
+        parent_tool_use_id: 'subagent-child',
+      },
+    })
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'subagent-child:text-1',
+      contentDelta: ' more',
+      status: 'streaming',
+    })
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: {
+        id: 'subagent-child:tool-1',
+        type: 'tool',
+        tool_name: 'exec_command',
+        tool_input: { command: 'pwd' },
+        status: 'generating_arguments',
+        parent_tool_use_id: 'subagent-child',
+      },
+    })
+    // Snapshot-only nested tool completion must also stay out of host timing.
+    handlers.onBlockUpdated?.(
+      {
+        taskId: 'runtime-task-1',
+        subtaskId: 'turn-1',
+        deviceId: 'device-1',
+        blockId: 'subagent-child:tool-2',
+        status: 'done',
+      },
+      {
+        id: 'subagent-child:tool-2',
+        type: 'tool',
+        tool_name: 'exec_command',
+        status: 'done',
+        parent_tool_use_id: 'subagent-child',
+      }
+    )
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'subagent-child:tool-1',
+      status: 'done',
+    })
+
+    expect(onAssistantGenerationStarted).not.toHaveBeenCalled()
+    expect(onAssistantOutputDelta).not.toHaveBeenCalled()
+    expect(onAssistantOutputObserved).not.toHaveBeenCalled()
+    expect(onAssistantToolSettled).not.toHaveBeenCalled()
+    expect(actions.map(action => action.type)).toEqual([
+      'block_created',
+      'block_updated',
+      'block_created',
+      'block_updated',
+      'block_updated',
+    ])
+
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: {
+        id: 'host-text-1',
+        type: 'text',
+        content: 'host text',
+        status: 'streaming',
+      },
+    })
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: {
+        id: 'host-tool-1',
+        type: 'tool',
+        tool_name: 'exec_command',
+        tool_input: { command: 'pwd' },
+        status: 'generating_arguments',
+      },
+    })
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'host-tool-1',
+      status: 'done',
+    })
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: {
+        id: 'host-text-2',
+        type: 'thinking',
+        content: 'next host call',
+        status: 'streaming',
+      },
+    })
+
+    expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(2)
+    expect(onAssistantOutputDelta).toHaveBeenCalledTimes(2)
+    expect(onAssistantOutputObserved).toHaveBeenCalledTimes(1)
+    expect(onAssistantToolSettled).toHaveBeenCalledTimes(1)
+  })
+
+  test('classifies a first tool snapshot before checking completion', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantToolSettled = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantToolSettled,
+    })
+
+    handlers.onBlockUpdated?.(
+      {
+        taskId: 'runtime-task-1',
+        subtaskId: 'turn-1',
+        deviceId: 'device-1',
+        blockId: 'tool-snapshot',
+        status: 'done',
+      },
+      {
+        id: 'tool-snapshot',
+        type: 'tool',
+        tool_name: 'exec_command',
+        status: 'done',
+      }
+    )
+
+    expect(onAssistantToolSettled).toHaveBeenCalledTimes(1)
+  })
+
   test('counts explicit tool argument deltas without serializing cumulative input', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',

@@ -194,7 +194,7 @@ it("keeps the English summary and popover concise", async () => {
     "Task statistics",
   );
   expect(query("runtime-token-metrics-popover")?.textContent).toContain(
-    "2 completed calls",
+    "Completed calls: 2",
   );
   expect(query("runtime-token-metrics-popover")?.textContent).toContain(
     "Average first token wait",

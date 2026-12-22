@@ -211,7 +211,7 @@ describe("runtime token metrics", () => {
     });
 
     expect(getRuntimeTokenMetrics(address)?.speed).toMatchObject({
-      tokensPerSecond: expect.closeTo(500 / 0.9, 5),
+      tokensPerSecond: expect.closeTo(500 / 0.95, 5),
       measuredCalls: 1,
       fallbackCalls: 1,
     });
@@ -237,7 +237,7 @@ describe("runtime token metrics", () => {
     });
   });
 
-  test("keeps the last measured speed when a tool-only call has no output timing", () => {
+  test("uses full request time when output timing is missing and keeps speed for unmeasured calls", () => {
     beginRuntimeTokenMetrics(identity, null, 0);
     recordCall({
       start: 0,
@@ -262,11 +262,32 @@ describe("runtime token metrics", () => {
     );
 
     expect(getRuntimeTokenMetrics(address)?.speed).toMatchObject({
-      tokensPerSecond: expect.closeTo(100, 5),
-      measuredCalls: 1,
+      tokensPerSecond: expect.closeTo(86, 5),
+      measuredCalls: 2,
+      fallbackCalls: 1,
+    });
+
+    startRuntimeTokenMetricsModelCall(identity, 3_000);
+    recordRuntimeTokenUsage(
+      identity,
+      usage({
+        lastInput: 1_000,
+        lastCached: 900,
+        lastOutput: 0,
+        totalInput: 3_000,
+        totalCached: 2_700,
+        totalOutput: 129,
+      }),
+      3_100,
+    );
+
+    expect(getRuntimeTokenMetrics(address)?.speed).toMatchObject({
+      tokensPerSecond: expect.closeTo(86, 5),
+      measuredCalls: 2,
+      fallbackCalls: 1,
     });
     expect(getRuntimeTokenMetrics(address)?.usage).toMatchObject({
-      callCount: 2,
+      callCount: 3,
       outputTokens: 129,
     });
   });
@@ -281,7 +302,7 @@ describe("runtime token metrics", () => {
     );
 
     expect(getRuntimeTokenMetrics(address)?.speed).toMatchObject({
-      tokensPerSecond: expect.closeTo(58, 5),
+      tokensPerSecond: expect.closeTo(29 / 0.6, 5),
       measuredCalls: 1,
       fallbackCalls: 1,
     });
@@ -290,9 +311,17 @@ describe("runtime token metrics", () => {
   test("keeps multiple tool outputs from one response in the same model call", () => {
     beginRuntimeTokenMetrics(identity, null, 0);
     startRuntimeTokenMetricsModelCall(identity, 0);
-    recordRuntimeTokenOutput(identity, { text: "first tool", reasoning: "" }, 100);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "first tool", reasoning: "" },
+      100,
+    );
     startRuntimeTokenMetricsModelCall(identity, 200);
-    recordRuntimeTokenOutput(identity, { text: "second tool", reasoning: "" }, 1_000);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "second tool", reasoning: "" },
+      1_000,
+    );
     recordRuntimeTokenUsage(
       identity,
       usage({ lastInput: 1_000, lastCached: 900, lastOutput: 100 }),
@@ -397,7 +426,7 @@ describe("runtime token metrics", () => {
     });
 
     expect(getRuntimeTokenMetrics(address)?.speed).toMatchObject({
-      tokensPerSecond: expect.closeTo(100, 5),
+      tokensPerSecond: expect.closeTo(100 / 1.1, 5),
     });
     expect(getRuntimeTokenMetrics(address)?.usage?.outputTokens).toBe(100);
   });

@@ -162,7 +162,7 @@ function MetricsDetails({ translate: t }: Presentation) {
           >
             {t(
               "workbench.runtime_token_metrics_completed_calls",
-              "{{count}} completed calls",
+              "Completed calls: {{count}}",
               { count: completedCalls },
             )}
           </span>

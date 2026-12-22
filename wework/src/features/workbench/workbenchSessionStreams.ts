@@ -41,7 +41,6 @@ import {
   recordRuntimeTokenUsage,
   resumeRuntimeTokenMetrics,
   runtimeTokenMetricsCollectionEnabled,
-  runtimeTokenMetricsTaskHasListeners,
   settleRuntimeTokenMetrics,
   startRuntimeTokenMetricsModelCall,
 } from '@wegent/chat-core/runtime-token-metrics'
@@ -148,9 +147,7 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
   }
   const activeTokenMetricsTurn = (address: RuntimeTaskAddress) => {
     const task = sharedTokenMetricTasks.get(runtimeConversationKey(address))
-    if (!task?.turnId) return null
-    if (!runtimeTokenMetricsTaskHasListeners(address)) return null
-    return task.turnId
+    return task?.turnId ?? null
   }
   /**
    * A tab that takes over an already started stream never sees the opening

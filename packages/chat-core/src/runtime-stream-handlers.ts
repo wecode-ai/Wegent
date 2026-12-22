@@ -362,13 +362,14 @@ export function hasSettledRuntimeReply(
   turnId: string,
 ): boolean {
   const turn = turns?.[findHistoryTurn(turns, turnId)];
-  if (!turn || turn.orderOnly || !isTerminalTurnStatus(turn.status)) return false;
+  if (!turn || turn.orderOnly || !isTerminalTurnStatus(turn.status))
+    return false;
   // Claude and ACP persist the submitted user row as done before queue admission.
   // Its delivery status alone cannot settle the assistant's turn.
   return (
     turn.status !== "done" ||
     turn.completedAt != null ||
-    turn.items.some(item => item.type !== "user_message")
+    turn.items.some((item) => item.type !== "user_message")
   );
 }
 
@@ -386,6 +387,7 @@ export function createRuntimeTaskStreamHandlers(
   const settledAssistantTurnIds = new Set<string>();
   const blockKinds = new Map<string, "thinking" | "text" | "tool">();
   const settledToolBlocks = new Set<string>();
+  const nestedBlockIds = new Set<string>();
   const startedTurnIds = new Set<string>();
   const startAssistantTurn = (turnId: string) => {
     if (startedTurnIds.has(turnId)) return;
@@ -405,6 +407,7 @@ export function createRuntimeTaskStreamHandlers(
   };
   const clearTokenMetricBlockState = () => {
     blockKinds.clear();
+    nestedBlockIds.clear();
     generationKey = "";
   };
   // Turns within one task can overlap: a subagent turn can settle while the
@@ -425,6 +428,15 @@ export function createRuntimeTaskStreamHandlers(
       const oldest = blockKinds.keys().next().value;
       if (oldest === undefined) break;
       blockKinds.delete(oldest);
+    }
+  };
+  const rememberNestedBlock = (blockId: string) => {
+    nestedBlockIds.delete(blockId);
+    nestedBlockIds.add(blockId);
+    while (nestedBlockIds.size > MAX_TRACKED_STREAM_BLOCKS) {
+      const oldest = nestedBlockIds.values().next().value;
+      if (oldest === undefined) break;
+      nestedBlockIds.delete(oldest);
     }
   };
   const markToolSettled = (subtaskId: string, blockId: string) => {
@@ -505,7 +517,11 @@ export function createRuntimeTaskStreamHandlers(
     }
   };
   const isReplayedStart = (turnId: string) => {
-    if (unsettledAssistantTurnIds.has(turnId) || settledAssistantTurnIds.has(turnId)) return true;
+    if (
+      unsettledAssistantTurnIds.has(turnId) ||
+      settledAssistantTurnIds.has(turnId)
+    )
+      return true;
     if (!hasSettledRuntimeReply(handlers.getTurns?.(), turnId)) return false;
     // An earlier chunk can start metrics before the opening event. A tracked
     // turn still needs its own settlement even if history already completed.
@@ -934,6 +950,20 @@ export function createRuntimeTaskStreamHandlers(
       const rawBlock: Record<string, unknown> = isRecord(payload.block)
         ? payload.block
         : {};
+      const parentToolUseId =
+        block?.parentToolUseId ||
+        (typeof rawBlock.parent_tool_use_id === "string"
+          ? rawBlock.parent_tool_use_id
+          : typeof rawBlock.parentToolUseId === "string"
+            ? rawBlock.parentToolUseId
+            : "");
+      const nested = parentToolUseId.length > 0;
+      if (nested) {
+        const nestedBlockId =
+          block?.id ??
+          (typeof rawBlock.id === "string" ? rawBlock.id : undefined);
+        if (nestedBlockId) rememberNestedBlock(nestedBlockId);
+      }
       const completesModelCall =
         rawBlock.type === "file_changes" ||
         (rawBlock.type === "tool" &&
@@ -944,8 +974,8 @@ export function createRuntimeTaskStreamHandlers(
       // A late completed block from an already settled turn must not clear
       // the generation key: that would make the next delta of the currently
       // streaming turn start a new model call.
-      if (completesModelCall && !settled) generationKey = "";
-      if (completesModelCall && !settled && completionBlockId)
+      if (completesModelCall && !settled && !nested) generationKey = "";
+      if (completesModelCall && !settled && !nested && completionBlockId)
         markToolSettled(identity.subtaskId, completionBlockId);
       if (!block) return;
       // A settled turn must not be reopened by a block that arrives late, but
@@ -954,6 +984,7 @@ export function createRuntimeTaskStreamHandlers(
       if (!settled) startAssistantTurn(identity.subtaskId);
       if (
         !settled &&
+        !nested &&
         (block.type === "thinking" ||
           block.type === "text" ||
           block.type === "tool")
@@ -999,19 +1030,33 @@ export function createRuntimeTaskStreamHandlers(
       // completes, so those updates still have to reach the message layer.
       const settled = settledAssistantTurnIds.has(identity.subtaskId);
       if (!settled) startAssistantTurn(identity.subtaskId);
-      if (!snapshot && payload.content !== undefined) {
-        const normalized = normalizeChatBlock(identity.subtaskId, {
-          id: payload.blockId,
-          type: "text",
-        });
-        if (normalized) rememberBlockKind(payload.blockId, "text");
+      const snapshotBlock =
+        snapshot && normalizeChatBlock(identity.subtaskId, snapshot);
+      const nested =
+        (payload.parentToolUseId?.length ?? 0) > 0 ||
+        (snapshotBlock?.parentToolUseId?.length ?? 0) > 0 ||
+        nestedBlockIds.has(payload.blockId);
+      if (nested) rememberNestedBlock(payload.blockId);
+      if (!nested) {
+        // The decoder permits a first tool snapshot to reach onBlockUpdated
+        // without a prior block.created event.
+        if (snapshotBlock?.type === "tool" && !blockKinds.has(payload.blockId))
+          rememberBlockKind(payload.blockId, "tool");
+        if (!snapshot && payload.content !== undefined) {
+          const normalized = normalizeChatBlock(identity.subtaskId, {
+            id: payload.blockId,
+            type: "text",
+          });
+          if (normalized) rememberBlockKind(payload.blockId, "text");
+        }
+        if (payload.contentDelta && !blockKinds.has(payload.blockId))
+          rememberBlockKind(payload.blockId, "thinking");
+        if (payload.toolInputDelta && !blockKinds.has(payload.blockId))
+          rememberBlockKind(payload.blockId, "tool");
       }
-      if (payload.contentDelta && !blockKinds.has(payload.blockId))
-        rememberBlockKind(payload.blockId, "thinking");
-      if (payload.toolInputDelta && !blockKinds.has(payload.blockId))
-        rememberBlockKind(payload.blockId, "tool");
       const completedToolBlock =
         !settled &&
+        !nested &&
         blockKinds.get(payload.blockId) === "tool" &&
         (payload.status === "done" || payload.status === "error");
       if (completedToolBlock) {
@@ -1041,7 +1086,7 @@ export function createRuntimeTaskStreamHandlers(
         },
       );
       const fileChanges = normalizeTurnFileChanges(payload.fileChanges);
-      if (!settled) {
+      if (!settled && !nested) {
         // A provider can resume the next model call by streaming into an
         // existing block, without a new block.created and without chat chunks.
         // Real output on a block therefore also marks the generation start,
@@ -1072,8 +1117,6 @@ export function createRuntimeTaskStreamHandlers(
           fileChanges,
         );
       }
-      const snapshotBlock =
-        snapshot && normalizeChatBlock(identity.subtaskId, snapshot);
       handlers.onMessageAction({
         type: "block_updated",
         subtaskId: identity.subtaskId,
