@@ -15,9 +15,22 @@ from time import perf_counter
 from typing import Any, Iterable
 
 from fastapi import HTTPException
-from sqlalchemy import Integer, and_, case, cast, func, literal, or_
-from sqlalchemy.orm import Session
+from sqlalchemy import (
+    Float,
+    Integer,
+    LargeBinary,
+    String,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+)
+from sqlalchemy.orm import Session, aliased
 from sqlalchemy.orm.attributes import flag_modified
+from sqlalchemy.sql.selectable import Subquery
 
 from app.models.kind import Kind
 from app.models.marketplace_resource import MarketplaceResource
@@ -37,6 +50,7 @@ from app.schemas.resource_library import (
     ResourceLibraryListingList,
     ResourceLibraryPublicationUpdateRequest,
     ResourceLibraryReferenceUsage,
+    ResourceLibrarySkillActions,
     ResourceLibraryVersion,
 )
 from app.services.capability_reference_service import (
@@ -45,12 +59,14 @@ from app.services.capability_reference_service import (
     has_personal_capability_reference,
     sync_group_capability_references,
 )
+from app.services.git_skill.utils import get_saved_git_location
+from app.services.group_member_helper import iter_user_groups_with_roles
 from app.services.group_permission import (
     check_group_permission,
     get_effective_roles_in_groups,
 )
 from app.services.marketplace_tag_service import marketplace_tag_service
-from app.services.skill_binding_service import skill_binding_service
+from app.services.skill_binding_service import SKILL_BINDING_KIND, skill_binding_service
 from app.utils.model_capability import get_model_capability_description
 
 LEGACY_CAPABILITY_INSTALLATION_KIND = "CapabilityInstallation"
@@ -88,6 +104,34 @@ def _system_marketplace_recommendation_score_expression(db: Session):
 
 def _escape_sql_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _group_skill_binding_source(binding, is_mysql: bool):
+    spec = binding.json["spec"]
+    ref = spec["skillRef"]
+    source_key = func.trim(
+        func.coalesce(ref["skillId"].as_string(), ref["skill_id"].as_string())
+    )
+    source_path = case(
+        (ref["skillId"].as_string().is_not(None), "$.spec.skillRef.skillId"),
+        else_="$.spec.skillRef.skill_id",
+    )
+    # Older bindings can contain fractional JSON numbers but not decimal strings.
+    if is_mysql:
+        source_type = func.json_type(func.json_extract(binding.json, source_path))
+        fractional = source_type.in_(("DOUBLE", "DECIMAL"))
+        truncated = cast(func.truncate(source_key, 0), Integer)
+    else:
+        fractional = func.json_type(binding.json, source_path) == "real"
+        truncated = cast(cast(source_key, Float), Integer)
+    source_id = case((fractional, truncated), else_=cast(source_key, Integer))
+    valid = (
+        cast(spec["targetType"].as_string(), LargeBinary) == b"group",
+        cast(spec["targetId"].as_string(), LargeBinary)
+        == cast(binding.namespace, LargeBinary),
+        or_(fractional, source_key.regexp_match("^[+]?[0-9]+$")),
+    )
+    return source_id, valid
 
 
 def _marketplace_config(source: Kind) -> dict[str, Any]:
@@ -950,13 +994,44 @@ class ResourceLibraryService:
         resource_type: str | None,
         page: int,
         limit: int,
+        keyword: str | None = None,
     ) -> ResourceLibraryInstallList:
         installs: list[ResourceLibraryInstall] = []
         unique_namespaces = list(dict.fromkeys(group_namespaces))
+        if resource_type == "skill":
+            memberships = self._group_skill_memberships(
+                db, current_user.id, unique_namespaces
+            )
+            discovery_roles = get_effective_roles_in_groups(
+                db, current_user.id, unique_namespaces, memberships=memberships
+            )
+            binding_roles = get_effective_roles_in_groups(
+                db,
+                current_user.id,
+                unique_namespaces,
+                memberships=[row for row in memberships if row[2] != "namespace"],
+            )
+            readable_namespaces = [
+                name
+                for name, role in discovery_roles.items()
+                if has_permission(role, GroupRole.Reporter)
+            ]
+            return self._list_group_skill_installs_batch(
+                db,
+                readable_namespaces,
+                [
+                    name
+                    for name in readable_namespaces
+                    if name in binding_roles
+                    and has_permission(binding_roles[name], GroupRole.Reporter)
+                ],
+                current_user,
+                page,
+                limit,
+                keyword,
+            )
         effective_roles = get_effective_roles_in_groups(
-            db,
-            current_user.id,
-            unique_namespaces,
+            db, current_user.id, unique_namespaces
         )
         for group_namespace in unique_namespaces:
             role = effective_roles.get(group_namespace)
@@ -971,6 +1046,258 @@ class ResourceLibraryService:
                 )
             )
         return self._paginate_installs(installs, page=page, limit=limit)
+
+    @staticmethod
+    def _group_skill_memberships(
+        db: Session,
+        user_id: int,
+        namespaces: list[str],
+    ) -> list[tuple[str, str, str | None, str | None]]:
+        if not namespaces:
+            return []
+        ancestors = sorted(
+            {
+                "/".join(name.split("/")[:depth])
+                for name in namespaces
+                for depth in range(1, name.count("/") + 2)
+            }
+        )
+        return iter_user_groups_with_roles(
+            db, user_id, deduplicate=False, group_names=ancestors
+        )
+
+    def _list_group_skill_installs_batch(
+        self,
+        db: Session,
+        namespaces: list[str],
+        binding_namespaces: list[str],
+        current_user: User,
+        page: int,
+        limit: int,
+        keyword: str | None,
+    ) -> ResourceLibraryInstallList:
+        if not namespaces:
+            return ResourceLibraryInstallList(items=[], total=0, page=page, limit=limit)
+        candidates = self._group_skill_install_candidates(
+            db, namespaces, binding_namespaces, keyword
+        )
+        query = db.query(candidates)
+        has_keyword = bool(keyword and keyword.strip())
+        # Count the matched result set in the page query.
+        page_query = query
+        count_query = db.query(func.count()).select_from(candidates)
+        if has_keyword:
+            page_query = query.add_columns(func.count().over().label("search_total"))
+        total = 0 if has_keyword else count_query.scalar()
+        rows = (
+            page_query.order_by(
+                candidates.c.updated_at.desc(), candidates.c.install_id.desc()
+            )
+            .offset((page - 1) * limit)
+            .limit(limit)
+            .all()
+        )
+        if has_keyword:
+            if rows:
+                total = rows[0].search_total
+            elif page > 1:
+                total = count_query.scalar()
+        ids = {row.install_id for row in rows} | {row.skill_id for row in rows}
+        by_id = (
+            {kind.id: kind for kind in db.query(Kind).filter(Kind.id.in_(ids)).all()}
+            if ids
+            else {}
+        )
+        sources = {
+            row.skill_id: by_id[row.skill_id] for row in rows if row.skill_id in by_id
+        }
+        source_namespaces = sorted(
+            {skill.namespace for skill in sources.values()} - {"default"}
+        )
+        source_memberships = self._group_skill_memberships(
+            db, current_user.id, source_namespaces
+        )
+        source_roles = get_effective_roles_in_groups(
+            db,
+            current_user.id,
+            source_namespaces,
+            memberships=[row for row in source_memberships if row[2] != "namespace"],
+        )
+        default_scope = self._group_default_skill_scope(
+            sources.values(), current_user.id, source_roles
+        )
+        actions = self._group_skill_actions(
+            sources.values(), current_user, default_scope, source_roles
+        )
+        listings = self._group_skill_install_listings(
+            db, sources, current_user.id, default_scope
+        )
+        items = []
+        for row in rows:
+            if row.skill_id not in listings or row.install_id not in by_id:
+                continue
+            skill = sources[row.skill_id]
+            listing = listings[skill.id]
+            item = (
+                self._group_owned_skill_response(skill, listing)
+                if row.install_id == row.skill_id
+                else self._skill_binding_response(
+                    db, by_id[row.install_id], skill, current_user.id, listing=listing
+                )
+            )
+            item.skill_actions = actions[skill.id]
+            author = self._spec(skill).get("author")
+            if isinstance(author, str):
+                item.skill_author = author
+            items.append(item)
+        return ResourceLibraryInstallList(
+            items=items, total=total, page=page, limit=limit
+        )
+
+    def _group_skill_install_candidates(
+        self,
+        db: Session,
+        namespaces: list[str],
+        binding_namespaces: list[str],
+        keyword: str | None = None,
+    ) -> Subquery:
+        visibility_path = "$.spec.visible"
+        is_mysql = db.get_bind().dialect.name == "mysql"
+        if is_mysql:
+            visibility = func.json_extract(Kind.json, visibility_path)
+            hidden = (func.json_type(visibility) == "BOOLEAN") & (
+                func.json_unquote(visibility) == "false"
+            )
+            visible = hidden.is_not(True)
+        else:
+            visible = func.json_type(Kind.json, visibility_path).is_distinct_from(
+                "false"
+            )
+
+        skill_filters = [
+            Kind.kind == "Skill",
+            Kind.is_active.is_(True),
+            visible,
+        ]
+        name_prefix = (keyword or "").strip()
+        if name_prefix:
+            # Leave the indexed name column bare so MySQL can use a range scan.
+            skill_filters.append(
+                Kind.name.like(f"{_escape_sql_like(name_prefix)}%", escape="\\")
+            )
+
+        owned = db.query(
+            Kind.id.label("install_id"),
+            Kind.id.label("skill_id"),
+            Kind.updated_at.label("updated_at"),
+        ).filter(
+            *skill_filters,
+            Kind.namespace.in_(namespaces),
+        )
+        if not binding_namespaces:
+            return owned.subquery()
+        binding = aliased(Kind)
+        source_id, valid = _group_skill_binding_source(binding, is_mysql)
+        bound = (
+            db.query(binding.id, Kind.id, binding.updated_at)
+            .select_from(binding)
+            .join(Kind, Kind.id == source_id)
+            .filter(
+                binding.kind == SKILL_BINDING_KIND,
+                binding.is_active.is_(True),
+                binding.namespace.in_(binding_namespaces),
+                *valid,
+                *skill_filters,
+                Kind.namespace != binding.namespace,
+            )
+        )
+        return owned.union_all(bound).subquery()
+
+    def _group_default_skill_scope(
+        self, skills: Iterable[Kind], user_id: int, roles: dict[str, GroupRole]
+    ) -> set[int]:
+        direct = set()
+        team_sources = {}
+        for skill in skills:
+            if skill_binding_service.has_direct_skill_access(skill, user_id):
+                direct.add(skill.id)
+            elif skill.namespace != "default":
+                team_sources[skill.id] = skill.namespace
+        return direct | {
+            skill_id
+            for skill_id, namespace in team_sources.items()
+            if namespace in roles
+            and has_permission(roles[namespace], GroupRole.Reporter)
+        }
+
+    def _group_skill_actions(
+        self,
+        skills: Iterable[Kind],
+        current_user: User,
+        default_scope: set[int],
+        roles: dict[str, GroupRole],
+    ) -> dict[int, ResourceLibrarySkillActions]:
+        is_admin = current_user.role == "admin"
+        actions_by_id = {}
+        for skill in skills:
+            owner = skill.user_id == current_user.id
+            role = roles.get(skill.namespace)
+            group_maintainer = role is not None and has_permission(
+                role, GroupRole.Maintainer
+            )
+            manageable = skill.user_id != 0 and (is_admin or owner or group_maintainer)
+            source = self._spec(skill).get("source")
+            actions_by_id[skill.id] = ResourceLibrarySkillActions(
+                can_edit=manageable,
+                can_edit_share_scope=manageable
+                and (
+                    is_admin
+                    or group_maintainer
+                    or (owner and skill.namespace == "default")
+                ),
+                can_update_from_git=manageable
+                and get_saved_git_location(source) is not None,
+                can_download=skill.user_id != 0,
+                can_enable_default=skill.id in default_scope,
+            )
+        return actions_by_id
+
+    def _group_skill_install_listings(
+        self,
+        db: Session,
+        sources: dict[int, Kind],
+        user_id: int,
+        default_scope: set[int],
+    ) -> dict[int, ResourceLibraryListing]:
+        if not sources:
+            return {}
+        publisher_ids = {
+            self._capability_publisher_id(self._effective_capability(skill))
+            or skill.user_id
+            for skill in sources.values()
+        }
+        publishers = dict(
+            db.query(User.id, User.user_name).filter(User.id.in_(publisher_ids)).all()
+        )
+        counts = dict(
+            db.query(MarketplaceResource.kind_id, MarketplaceResource.install_count)
+            .filter(MarketplaceResource.kind_id.in_(sources))
+            .all()
+        )
+        default_ids = skill_binding_service.list_user_default_skill_ids_in_scope(
+            db, user_id, default_scope
+        )
+        return {
+            skill.id: self.to_listing(
+                db,
+                skill,
+                user_id=user_id,
+                install_count=counts.get(skill.id, 0),
+                publisher_names=publishers,
+                is_installed=skill.id in default_ids,
+            )
+            for skill in sources.values()
+        }
 
     def _group_install_responses(
         self,
@@ -1044,6 +1371,8 @@ class ResourceLibraryService:
         *,
         user_id: int,
         install_count: int | None = None,
+        publisher_names: dict[int, str] | None = None,
+        is_installed: bool | None = None,
     ) -> ResourceLibraryListing:
         capability = self._effective_capability(source)
         resource_type = RESOURCE_TYPE_BY_KIND[source.kind]
@@ -1057,11 +1386,12 @@ class ResourceLibraryService:
         resolved_publisher_user_id = (
             source.user_id if publisher_user_id is None else publisher_user_id
         )
-        publisher = (
-            db.get(User, resolved_publisher_user_id)
-            if resolved_publisher_user_id > 0
-            else None
-        )
+        publisher_name = None
+        if publisher_names is not None:
+            publisher_name = publisher_names.get(resolved_publisher_user_id)
+        elif resolved_publisher_user_id > 0:
+            publisher = db.get(User, resolved_publisher_user_id)
+            publisher_name = publisher.user_name if publisher is not None else None
         if source.user_id == 0:
             display_name = self._display_name(source) or capability.get("displayName")
             icon = self._icon(source) or capability.get("icon")
@@ -1084,7 +1414,7 @@ class ResourceLibraryService:
             tags=list(capability.get("tags") or []),
             feature_tags=self._tags(source) if source.kind == "Skill" else [],
             publisher_user_id=resolved_publisher_user_id,
-            publisher_user_name=publisher.user_name if publisher is not None else None,
+            publisher_user_name=publisher_name,
             publisher_namespace=source.namespace,
             status="published" if status == "published" else "archived",
             current_version_id=source.id,
@@ -1100,7 +1430,11 @@ class ResourceLibraryService:
                 if install_count is not None
                 else self._listing_install_count(db, source)
             ),
-            is_installed=self._is_personally_installed(db, source, user_id),
+            is_installed=(
+                self._is_personally_installed(db, source, user_id)
+                if is_installed is None
+                else is_installed
+            ),
             example_conversations=(
                 _marketplace_examples(source) if source.kind == "Team" else []
             ),
@@ -1690,7 +2024,13 @@ class ResourceLibraryService:
                 db.delete(row)
 
     def _skill_binding_response(
-        self, db: Session, binding: Kind, source: Kind, user_id: int
+        self,
+        db: Session,
+        binding: Kind,
+        source: Kind,
+        user_id: int,
+        *,
+        listing: ResourceLibraryListing | None = None,
     ) -> ResourceLibraryInstall:
         return ResourceLibraryInstall(
             id=binding.id,
@@ -1698,7 +2038,7 @@ class ResourceLibraryService:
             version_id=source.id,
             user_id=binding.user_id,
             resource_type="skill",
-            listing=self.to_listing(db, source, user_id=user_id),
+            listing=listing or self.to_listing(db, source, user_id=user_id),
             installed_kind_id=binding.id,
             installed_reference={
                 "namespace": binding.namespace,
@@ -1728,27 +2068,35 @@ class ResourceLibraryService:
             .all()
         )
         return [
-            ResourceLibraryInstall(
-                id=skill.id,
-                listing_id=skill.id,
-                version_id=skill.id,
-                user_id=skill.user_id,
-                resource_type="skill",
-                listing=self.to_listing(db, skill, user_id=user_id),
-                installed_kind_id=skill.id,
-                installed_reference={
-                    "namespace": group_namespace,
-                    "name": skill.name,
-                    "kind": "Skill",
-                    "skill_id": skill.id,
-                    "resource_type": "skill",
-                    "ownership": "group",
-                },
-                installed_at=skill.created_at,
-                updated_at=skill.updated_at,
+            self._group_owned_skill_response(
+                skill, self.to_listing(db, skill, user_id=user_id)
             )
             for skill in skills
         ]
+
+    @staticmethod
+    def _group_owned_skill_response(
+        skill: Kind, listing: ResourceLibraryListing
+    ) -> ResourceLibraryInstall:
+        return ResourceLibraryInstall(
+            id=skill.id,
+            listing_id=skill.id,
+            version_id=skill.id,
+            user_id=skill.user_id,
+            resource_type="skill",
+            listing=listing,
+            installed_kind_id=skill.id,
+            installed_reference={
+                "namespace": skill.namespace,
+                "name": skill.name,
+                "kind": "Skill",
+                "skill_id": skill.id,
+                "resource_type": "skill",
+                "ownership": "group",
+            },
+            installed_at=skill.created_at,
+            updated_at=skill.updated_at,
+        )
 
     def _skill_binding_responses(
         self,

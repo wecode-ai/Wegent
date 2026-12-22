@@ -6,7 +6,7 @@
 
 from copy import copy
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from app.api.endpoints import (
     attachments_open,
@@ -721,6 +721,7 @@ def reference_router(source: APIRouter) -> APIRouter:
         r.post(
             "/{task_id}/archive",
             response_model=workspace_archives.ManualArchiveResponse,
+            dependencies=[Depends(workspace_archives.verify_internal_service_token)],
         )(workspace_archives.archive_task_workspace)
         return r
     return r

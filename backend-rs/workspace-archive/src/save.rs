@@ -22,6 +22,28 @@ pub async fn archive(
     if !super::sandbox::archive_enabled() {
         return Ok(());
     }
+    archive_executor(
+        http,
+        executor_manager,
+        task_store,
+        task_id,
+        owner_id,
+        executor,
+        namespace,
+    )
+    .await
+    .map(|_| ())
+}
+
+pub(super) async fn archive_executor(
+    http: &brz_http::Client,
+    executor_manager: &ExecutorManager,
+    task_store: &dyn TaskStore,
+    task_id: i64,
+    owner_id: i64,
+    executor: &str,
+    namespace: &str,
+) -> Result<super::sandbox::ArchiveInfo> {
     let storage = ArchiveStorage::from_env()?;
     let context = brz_http_server::Context::current();
     let http = &http.with_context(&context);
@@ -43,22 +65,27 @@ pub async fn archive(
             json!({"size_bytes":size})
         }
     };
-    let zone = crate::config::env_or_dotenv("WORKSPACE_ARCHIVE_TIMEZONE")
-        .unwrap_or_else(|| "Asia/Shanghai".to_owned())
-        .parse::<chrono_tz::Tz>()
-        .unwrap_or(chrono_tz::UTC);
+    let zone = super::sandbox::archive_zone();
     let now = Utc::now().with_timezone(&zone);
     let expires = now
         + chrono::Duration::days(i64::try_from(number(
             "WORKSPACE_ARCHIVE_RETENTION_DAYS",
             30,
         )?)?);
-    let archive = json!({
-        "storageKey":key, "archivedAt":now.to_rfc3339(), "expiresAt":expires.to_rfc3339(),
-        "sizeBytes":result.get("size_bytes").cloned().unwrap_or(Value::Null),
-        "sessionFileIncluded":result.get("session_file_included").cloned().unwrap_or(json!(false)),
-        "gitIncluded":result.get("git_included").cloned().unwrap_or(json!(false)),
-    });
+    let archive = super::sandbox::ArchiveInfo {
+        storage_key: key,
+        archived_at: super::sandbox::archive_timestamp(now),
+        expires_at: super::sandbox::archive_timestamp(expires),
+        size_bytes: result.get("size_bytes").and_then(Value::as_i64),
+        session_file_included: result
+            .get("session_file_included")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        git_included: result
+            .get("git_included")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
     // Update only the archive field so a concurrent task status does not get overwritten.
     if !task_store
         .save_task_archive(
@@ -71,7 +98,7 @@ pub async fn archive(
     {
         anyhow::bail!("task disappeared before its workspace archive was recorded");
     }
-    Ok(())
+    Ok(archive)
 }
 
 pub(crate) fn number(name: &str, default: u64) -> Result<u64> {
