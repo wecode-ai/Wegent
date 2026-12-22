@@ -771,6 +771,13 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
     );
     let raw = result["credential"].as_str().unwrap();
     assert!(!raw.contains("private") && !raw.contains("refresh_token"));
+    let empty = api
+        .call(token, "plugin.auth.oauth.revocations", json!({}), 200)
+        .await;
+    assert_eq!(
+        empty,
+        json!({"success":true,"revocations":[],"next_cursor":null})
+    );
     // Logout retains revocation escrow while removing both Native and Device grants.
     api.call(
         token,

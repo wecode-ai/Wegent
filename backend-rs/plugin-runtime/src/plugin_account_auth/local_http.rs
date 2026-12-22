@@ -262,12 +262,16 @@ async fn read_authorization(
     timing: &mut ExchangeTiming,
 ) -> Result<Value, ExchangeFailure> {
     timing.failure_stage = Some("auth_read_mysql");
-    let outcome = timed(
-        &mut timing.auth_read_mysql_ms,
-        app.mysql.with_transaction(async |tx| {
-            state::exchange(tx, principal, &body.operation, &body.data).await
-        }),
-    )
+    let outcome = timed(&mut timing.auth_read_mysql_ms, async {
+        if body.operation == "plugin.auth.oauth.revocations" {
+            return state::pending_revocations(&app.mysql, principal, &body.data).await;
+        }
+        app.mysql
+            .with_transaction(async |tx| {
+                state::exchange(tx, principal, &body.operation, &body.data).await
+            })
+            .await
+    })
     .await
     .map_err(|error| traced_mysql_error(error, timing))?;
     Ok(outcome.into_response())

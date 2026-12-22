@@ -35,6 +35,18 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         pull_execution(&app, &command).await.unwrap(),
         json!({"success": true, "task": null, "workspace_cleanup_intents": []}),
     );
+    let report = json!({"models":[]});
+    assert!(matches!(
+        save_catalog(&app, &command, &report).await.unwrap(),
+        CatalogOutcome::Saved
+    ));
+    assert!(matches!(
+        save_catalog(&app, &command, &report).await.unwrap(),
+        CatalogOutcome::Saved
+    ));
+    let stored: KindsJsonRow = mysql.fetch_one("SELECT json FROM kinds WHERE id=2002 AND user_id=7 AND kind='Device' AND namespace='default' AND name='runner'", ()).await.unwrap();
+    assert_eq!(stored.kinds_json["spec"]["runnerCatalog"], report);
+    assert_eq!(stored.kinds_json["spec"]["runtimeInstanceId"], "runtime");
     verify_pull_leaves_pending_assignments_for_admission(&app, &command).await;
     seed_candidates(&mysql).await;
     mysql

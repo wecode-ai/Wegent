@@ -2,6 +2,7 @@
 
 mod enrollment;
 mod operations;
+pub(super) use operations::pending_revocations;
 
 use super::{credentials, fail, session::Principal, *};
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
@@ -309,7 +310,6 @@ pub(super) async fn exchange(
         | "plugin.auth.read"
         | "plugin.auth.oauth.begin"
         | "plugin.auth.oauth.finish"
-        | "plugin.auth.oauth.revocations"
         | "plugin.auth.oauth.revoke_begin"
         | "plugin.auth.oauth.revoke_finish"
         | "plugin.auth.recovery"

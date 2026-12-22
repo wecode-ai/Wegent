@@ -400,30 +400,26 @@ struct KindsJsonRow {
     kinds_json: Value,
 }
 
-/// `save_catalog`: refresh the device row under `FOR UPDATE`, then persist the
-/// normalized report only when it changed. The source session's read and
-/// locking refresh share one transaction.
+/// Discover the candidate on the read pool. Keep the locked document and
+/// authorization for mutations on the primary.
 async fn save_catalog(
     app: &AppState,
     command: &PullCommand<'_>,
     normalized: &Value,
 ) -> MysqlResult<CatalogOutcome> {
+    let Some((device, group)) = session_runner(&mut &app.mysql, command).await? else {
+        return Ok(CatalogOutcome::NotAuthorized);
+    };
     app.mysql
         .with_transaction(async |transaction| {
             let mut transaction = transaction;
-            let Some((device,_)) =
-                session_runner(&mut transaction, command)
-                    .await?
-            else {
-                return Ok(CatalogOutcome::NotAuthorized);
-            };
             let refreshed: Option<KindsJsonRow> = transaction
                 .fetch_optional(
                     "SELECT kinds.json \
                      FROM kinds \
                      WHERE kinds.id = ? AND kinds.user_id=? AND kinds.kind='Device' AND kinds.is_active=TRUE \
-                     AND (kinds.namespace='default' OR BINARY JSON_UNQUOTE(JSON_EXTRACT(kinds.json,'$.spec.runtimeInstanceId'))=BINARY ?) FOR UPDATE",
-                    (device.id,command.owner_user_id,command.runtime_instance_id),
+                     AND (kinds.namespace='default' OR (? AND BINARY JSON_UNQUOTE(JSON_EXTRACT(kinds.json,'$.spec.runtimeInstanceId'))=BINARY ?)) FOR UPDATE",
+                    (device.id, command.owner_user_id, i64::from(group), command.runtime_instance_id),
                 )
                 .await?;
             let Some(refreshed) = refreshed else {
@@ -433,14 +429,22 @@ async fn save_catalog(
                 Value::Object(values) => values,
                 _ => Map::new(),
             };
-            let mut spec = match payload.get("spec") {
-                Some(Value::Object(values)) => values.clone(),
-                _ => Map::new(),
-            };
-            let changed = spec.get("runnerCatalog") != Some(normalized);
-            spec.insert("runnerCatalog".to_owned(), normalized.clone());
-            payload.insert("spec".to_owned(), Value::Object(spec));
+            let changed = payload.get("spec").and_then(|spec| spec.get("runnerCatalog"))
+                != Some(normalized);
+            // A stale alias must never redirect a write. Group membership can
+            // also change independently of the locked device.
+            if (changed || group) && !session_runner(&mut transaction, command).await?
+                .is_some_and(|(current, is_group)| current.id == device.id && is_group == group)
+            {
+                return Ok(CatalogOutcome::NotAuthorized);
+            }
             if changed {
+                let mut spec = match payload.remove("spec") {
+                    Some(Value::Object(values)) => values,
+                    _ => Map::new(),
+                };
+                spec.insert("runnerCatalog".to_owned(), normalized.clone());
+                payload.insert("spec".to_owned(), Value::Object(spec));
                 transaction
                     .execute(
                         "UPDATE kinds SET json=? WHERE kinds.id=?",

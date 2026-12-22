@@ -305,6 +305,11 @@ async fn grant_current_device<T: MysqlTransaction>(
     connections::coordinate_owner(transaction, lease, user_id)
         .await
         .map_err(failure_reason)?;
+    // An explicitly empty scope owns no installations. An unscoped lease
+    // can still grant access, even when the reported inventory was empty.
+    if matches!(lease.installation_ids(), Some([])) {
+        return Ok(false);
+    }
     if !enabled(transaction, user_id).await? {
         return Ok(false);
     }

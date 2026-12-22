@@ -108,7 +108,6 @@ pub(super) async fn exchange(
     let result = match operation {
         "plugin.auth.recovery" => return recovery(tx, p, data).await,
         "plugin.auth.local_lifecycle" => lifecycle(tx, p, data).await,
-        "plugin.auth.oauth.revocations" => pending_revocations(tx, p, data).await,
         "plugin.auth.oauth.revoke_begin" => revoke_begin(tx, p, data).await,
         "plugin.auth.oauth.revoke_finish" => return revoke_finish(tx, p, data).await,
         "plugin.auth.oauth.finish" => return refresh_finish(tx, p, data).await,
@@ -721,11 +720,23 @@ fn revoke_due(spec: &Value, p: &Principal) -> bool {
         && (job["state"] == "pending" && job["nextAttemptAt"].as_i64().unwrap_or(0) <= now()
             || job["state"] == "in_flight" && job["leaseExpiresAt"].as_i64().unwrap_or(0) <= now())
 }
-async fn pending_revocations(
-    tx: &mut impl MysqlTransaction,
+
+const DUE_REVOCATIONS: &str = "FROM kinds
+    WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth'
+    AND is_active=1 AND id>?
+    AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.status'))='disconnected'
+    AND JSON_CONTAINS(json,'true',CONCAT('$.spec.oauthRevocation.localPrincipals.',JSON_QUOTE(?)))
+    AND COALESCE(JSON_EXTRACT(json,'$.spec.oauthRevocation.waitUntil'),0)<=?
+    AND ((JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.oauthRevocation.state'))='pending'
+          AND COALESCE(JSON_EXTRACT(json,'$.spec.oauthRevocation.nextAttemptAt'),0)<=?)
+      OR (JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.oauthRevocation.state'))='in_flight'
+          AND COALESCE(JSON_EXTRACT(json,'$.spec.oauthRevocation.leaseExpiresAt'),0)<=?))";
+
+pub(in crate::plugin_account_auth::local_http) async fn pending_revocations(
+    mysql: &brz_mysql::MysqlService,
     p: &Principal,
     data: &Value,
-) -> MysqlResult<Value> {
+) -> MysqlResult<ExchangeOutcome> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Query {
@@ -736,10 +747,48 @@ async fn pending_revocations(
     if q.after_id < 0 {
         return Err(invalid());
     }
+    // Polling can miss newly disconnected accounts until the next poll.
+    // Recheck positive results on the primary before disclosing metadata.
+    let timestamp = now();
+    let args = (
+        p.user_id,
+        q.after_id,
+        p.thumbprint.as_str(),
+        timestamp,
+        timestamp,
+        timestamp,
+    );
+    let candidate: Option<i64> = mysql
+        .fetch_optional(format!("SELECT id {DUE_REVOCATIONS} LIMIT 1"), args)
+        .await?;
+    if candidate.is_none() {
+        return Ok(ExchangeOutcome::Fresh(
+            json!({"revocations": [], "next_cursor": null}),
+        ));
+    }
+    mysql
+        .with_transaction(async |tx| {
+            let rows = tx
+                .fetch_all(
+                    format!("SELECT id,name,json,is_active {DUE_REVOCATIONS} ORDER BY id LIMIT 10"),
+                    args,
+                )
+                .await?;
+            revocation_page(tx, p, rows).await
+        })
+        .await
+        .map(ExchangeOutcome::Fresh)
+}
+
+async fn revocation_page(
+    tx: &mut impl MysqlTransaction,
+    p: &Principal,
+    rows: Vec<Row>,
+) -> MysqlResult<Value> {
     let mut result = vec![];
     let mut cursor = Value::Null;
-    for row in rows(tx, p.user_id, "ConnectorConnection").await? {
-        if row.id <= q.after_id || !revoke_due(&row.json["spec"], p) {
+    for row in rows {
+        if !revoke_due(&row.json["spec"], p) {
             continue;
         }
         let s = &row.json["spec"];
