@@ -1298,14 +1298,19 @@ jobs:
             wait "$hybrid_pid" 2>/dev/null || true
           }
           trap cleanup EXIT
+          package_ready() {
+            test -s "$WEGENT_HYBRID_STATE_FILE" \
+              && curl -sf "$E2E_API_URL/api/health" >/dev/null \
+              && curl -sf http://127.0.0.1:8211/health >/dev/null
+          }
           for attempt in {1..60}; do
-            if curl -sf "$E2E_API_URL/api/docs" >/dev/null && test -s "$WEGENT_HYBRID_STATE_FILE"; then
+            if package_ready; then
               break
             fi
             kill -0 "$hybrid_pid" || { cat project-deletion-hybrid.log; exit 1; }
             sleep 1
           done
-          curl -fsS "$E2E_API_URL/api/docs" >/dev/null || { cat project-deletion-hybrid.log; exit 1; }
+          package_ready || { cat project-deletion-hybrid.log; exit 1; }
           uv run --no-sync python -m tests.e2e.project_runtime_deletion package \
             --state "$WEGENT_HYBRID_STATE_FILE" --python-log project-deletion-hybrid.log \
             || { cat project-deletion-hybrid.log; exit 1; }
