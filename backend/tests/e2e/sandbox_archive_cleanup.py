@@ -40,8 +40,8 @@ class Runtime:
     url: str
 
     @property
-    def archive_api(self) -> str:
-        return f"{API}/api/internal/workspace-archives/{self.task_id}"
+    def archive_download_url(self) -> str:
+        return f"{API}/api/internal/workspace-archives/{self.task_id}/download-url"
 
     @property
     def proxy_files(self) -> str:
@@ -53,7 +53,26 @@ async def archive_download(
 ) -> httpx.Response:
     token = os.environ.get("E2E_INTERNAL_SERVICE_TOKEN")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return await client.get(f"{runtime.archive_api}/download-url", headers=headers)
+    return await client.get(runtime.archive_download_url, headers=headers)
+
+
+async def assert_archive_download_requires_token(
+    client: httpx.AsyncClient, runtime: Runtime
+) -> None:
+    for case, headers in (
+        ("missing", {}),
+        ("invalid", {"Authorization": "Bearer invalid-archive-token"}),
+    ):
+        response = await client.get(runtime.archive_download_url, headers=headers)
+        assert (
+            response.status_code == 401
+        ), f"Archive download with {case} token returned {response.status_code}, expected 401"
+        assert response.headers.get("WWW-Authenticate") == "Bearer", case
+        body = response.json()
+        assert "download_url" not in body and "storage_key" not in body, case
+    print(
+        "PASS archive download rejects missing and invalid tokens with 401", flush=True
+    )
 
 
 def docker(*args: str) -> subprocess.CompletedProcess[str]:
@@ -281,6 +300,7 @@ async def upload_during_cleanup(client: httpx.AsyncClient) -> None:
         assert deleting.result()["reason"] == "sandbox_deleted", deleting.result()
         assert deleting.result()["archived"] is True, deleting.result()
         assert queued.result().status_code == 503, queued.result().text
+        await assert_archive_download_requires_token(client, runtime)
         await uploaded(client, runtime, filename)
         await assert_removed(client, runtime)
     print(
