@@ -81,37 +81,57 @@ export function findRuntimeWorkTask(runtimeWork, taskId) {
   return matches[0]
 }
 
-export function readPersistedRuntimeWorkTask(executorHome, taskId) {
+function withMigratedRuntimeWorkDatabase(executorHome, read) {
   const databasePath = join(executorHome, 'data', 'tasks.sqlite')
-  if (statSync(databasePath, { throwIfNoEntry: false })) {
-    const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
-    const database = new DatabaseSync(databasePath, { readOnly: true })
-    try {
-      // Executor selects SQLite only when its runtime-work migration marker exists.
-      const migrated = database
-        .prepare(
-          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'runtime_work_import'"
-        )
-        .get()
-      if (migrated) {
-        if (!database.prepare('SELECT generation FROM runtime_work_import WHERE version = 1').get())
-          throw new Error('The owning Executor has an incomplete runtime-work migration')
-        const row = database
-          .prepare(
-            'SELECT CAST(metadata AS TEXT) AS metadata FROM runtime_work_tasks WHERE task_id = ?'
-          )
-          .get(taskId)
-        return row ? JSON.parse(row.metadata) : null
-      }
-    } finally {
-      database.close()
-    }
+  if (!statSync(databasePath, { throwIfNoEntry: false })) return { migrated: false }
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
+  const database = new DatabaseSync(databasePath, { readOnly: true, timeout: 5_000 })
+  try {
+    // Executor selects SQLite only when its runtime-work migration marker exists.
+    const migrated = database
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'runtime_work_import'")
+      .get()
+    if (!migrated) return { migrated: false }
+    if (!database.prepare('SELECT generation FROM runtime_work_import WHERE version = 1').get())
+      throw new Error('The owning Executor has an incomplete runtime-work migration')
+    return { migrated: true, value: read(database) }
+  } finally {
+    database.close()
   }
+}
+
+export function readPersistedRuntimeWorkTask(executorHome, taskId) {
+  const sqlite = withMigratedRuntimeWorkDatabase(executorHome, database => {
+    const row = database
+      .prepare(
+        'SELECT CAST(metadata AS TEXT) AS metadata FROM runtime_work_tasks WHERE task_id = ?'
+      )
+      .get(taskId)
+    return row ? JSON.parse(row.metadata) : null
+  })
+  if (sqlite.migrated) return sqlite.value
   try {
     const index = JSON.parse(readFileSync(join(executorHome, 'runtime-work/index.json'), 'utf8'))
     return index.tasks?.[taskId] ?? null
   } catch (error) {
     if (error.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+export function readPersistedRuntimeWorkTasks(executorHome) {
+  const sqlite = withMigratedRuntimeWorkDatabase(executorHome, database => {
+    const rows = database
+      .prepare('SELECT task_id, CAST(metadata AS TEXT) AS metadata FROM runtime_work_tasks')
+      .all()
+    return Object.fromEntries(rows.map(row => [row.task_id, JSON.parse(row.metadata)]))
+  })
+  if (sqlite.migrated) return sqlite.value
+  try {
+    const index = JSON.parse(readFileSync(join(executorHome, 'runtime-work/index.json'), 'utf8'))
+    return index.tasks ?? {}
+  } catch (error) {
+    if (error.code === 'ENOENT') return {}
     throw error
   }
 }
