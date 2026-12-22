@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlRow, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_backend_persistence::sql_support::quote_sql_literal as literal;
 use wegent_project_coordination::cloud_projects::{members, project_permission_statement};
 use wegent_project_coordination::loop_tasks::{
@@ -19,7 +19,7 @@ use super::input::Input;
 use crate::issue_write_schema::{LoopNodeSchema, json_literal};
 
 pub(super) async fn project_priority_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: i64,
     user_id: i32,
 ) -> MysqlResult<Option<i64>> {

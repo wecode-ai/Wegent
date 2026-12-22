@@ -11,9 +11,9 @@ use super::{
 use crate::{device_identity::DeviceKindRow, state::AppState};
 use anyhow::{Context, Result, bail};
 use brz_mysql::FromMysqlRow;
+use brz_mysql::MysqlExecutor;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 #[derive(Debug)]
 pub(crate) struct DeferredChoice {
@@ -114,7 +114,7 @@ pub(crate) async fn allowed_devices(
 }
 
 pub(crate) async fn allowed_for_route_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project: &str,
     agent: &str,
     route: &Value,
@@ -129,7 +129,7 @@ pub(crate) async fn allowed_for_route_on(
 }
 
 pub(crate) async fn allowed_devices_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     agent_id: &str,
 ) -> Result<BTreeSet<i64>> {
@@ -428,7 +428,7 @@ pub(crate) async fn resolve(
 
 // Claim validation already has the current owned Device record.
 pub(crate) async fn runner_matches_snapshot_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project: &str,
     agent: &str,
     snapshot: &Value,

@@ -13,6 +13,7 @@ use crate::plugins_marketplace::db::{
 };
 use crate::sql_support::StatementArg::{Int, Str};
 use crate::{PluginState, auth::RuntimeAccount, http_compat::FastApiError};
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{
     FromMysqlRow, Mysql, MysqlIsolationLevel, MysqlResult, MysqlTransaction,
     MysqlTransactionOptions,
@@ -21,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 const OFFICIAL_CATALOG: &str = "wework-official";
 
@@ -286,7 +286,7 @@ fn valid_device_target(body: &ReconcileRequest) -> bool {
         && body.device_record_id > 0
 }
 
-async fn owned_cloud_record<Q: MysqlQuery>(
+async fn owned_cloud_record<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -295,7 +295,7 @@ async fn owned_cloud_record<Q: MysqlQuery>(
     read_cloud_record(query, user_id, device_id, record_id, false).await
 }
 
-async fn read_cloud_record<Q: MysqlQuery>(
+async fn read_cloud_record<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -321,7 +321,7 @@ async fn read_cloud_record<Q: MysqlQuery>(
 }
 
 /// These callers already hold a canonical Device name; do not resolve every account alias again.
-pub(super) async fn indexed_cloud_target<Q: MysqlQuery>(
+pub(super) async fn indexed_cloud_target<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -351,7 +351,7 @@ struct Snapshot {
     history: history_cache::History,
 }
 
-async fn load_snapshot<Q: MysqlQuery>(
+async fn load_snapshot<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> MysqlResult<Option<Snapshot>> {
@@ -678,7 +678,7 @@ struct OfficialId {
 }
 
 /// Validate the server marker against authoritative catalog ownership in one read.
-pub(super) async fn hidden_installations<Q: MysqlQuery>(
+pub(super) async fn hidden_installations<Q: MysqlExecutor>(
     query: &mut Q,
     target_is_cloud: bool,
     marked: BTreeMap<i64, i64>,
@@ -707,7 +707,7 @@ pub(super) async fn hidden_installations<Q: MysqlQuery>(
 }
 
 /// Keep target selection identical for pending rows, legacy receipts and payloads.
-pub(super) async fn hidden_for_target<Q: MysqlQuery>(
+pub(super) async fn hidden_for_target<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     canonical_device_id: &str,

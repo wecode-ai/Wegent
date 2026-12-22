@@ -151,12 +151,13 @@ async fn update_project(
     }
 
     let jwt_key = provider::jwt_key();
-    let pending = state
+    let (pending, project) = state
         .mysql
         .with_transaction(async |transaction| {
             apply_update(transaction, &update, &target, user_id, &jwt_key).await?;
+            let project = refresh_project(&mut *transaction, project_number).await?;
             if update.tag_change.is_some() {
-                return Ok(None);
+                return Ok((None, project));
             }
             crate::loop_item_executions::recheck_updated_project(
                 transaction,
@@ -165,7 +166,7 @@ async fn update_project(
                 user_id,
             )
             .await
-            .map(Some)
+            .map(|pending| (Some(pending), project))
         })
         .await
         .map_err(map_update_error)?;
@@ -173,12 +174,7 @@ async fn update_project(
         pending.publish(state).await.map_err(internal_error)?;
     }
 
-    // `db.refresh(project)`: the unlabeled entity projection re-reads the
-    // committed row.
-    let project = refresh_project(&state.mysql, project_number)
-        .await
-        .map_err(internal_error)?
-        .ok_or_else(cloud_project_not_found)?;
+    let project = project.ok_or_else(cloud_project_not_found)?;
 
     // `expire_on_commit` reloads the caller through a `Session.get` before the
     // response path dereferences `current_user.id`.
@@ -389,8 +385,8 @@ fn render_python_datetime(value: chrono::NaiveDateTime) -> String {
 
 /// `db.refresh(project)`: re-read the project through the unlabeled entity
 /// projection and adapt it to the shared response row.
-async fn refresh_project<M: Mysql>(
-    mysql: &M,
+async fn refresh_project(
+    mut mysql: impl brz_mysql::MysqlExecutor,
     project_id: i64,
 ) -> Result<Option<ProjectListRow>, brz_mysql::MysqlError> {
     #[derive(Debug, FromMysqlRow)]

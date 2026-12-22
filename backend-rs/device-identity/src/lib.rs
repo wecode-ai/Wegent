@@ -16,7 +16,7 @@ use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use serde::Deserialize;
 use std::collections::HashSet;
 
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 mod snapshot;
 pub use snapshot::DeviceIdentitySnapshot;
@@ -361,7 +361,7 @@ pub async fn resolve_owned_device_alias_on<Q>(
     device_id: &str,
 ) -> MysqlResult<Option<DeviceKindRow>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     resolve_alias_query(query, user_id, device_id, kinds_device_query).await
 }
@@ -376,7 +376,7 @@ pub async fn resolve_session_device<M: Mysql>(
     resolve_alias_query(&mut query, user_id, logical_id, owned_alias_query).await
 }
 
-async fn resolve_alias_query<Q: MysqlQuery>(
+async fn resolve_alias_query<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -404,7 +404,7 @@ async fn resolve_alias_query<Q: MysqlQuery>(
 /// Resolve fresh plugin dispatch targets without widening general logical aliases.
 /// Logical candidates retain their existing App preference and ambiguity rules;
 /// only their absence admits one uniquely owned registered cloud route.
-pub async fn resolve_owned_plugin_route_on<Q: MysqlQuery>(
+pub async fn resolve_owned_plugin_route_on<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -418,7 +418,7 @@ pub async fn resolve_owned_plugin_route_on<Q: MysqlQuery>(
 }
 
 /// Resolve dispatch addresses by transport route, then by their logical aliases.
-pub async fn resolve_device_for_binding_on<Q: MysqlQuery>(
+pub async fn resolve_device_for_binding_on<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -427,7 +427,7 @@ pub async fn resolve_device_for_binding_on<Q: MysqlQuery>(
 }
 
 /// Resolve a binding in an ORM session with the same projection as its initial alias lookup.
-pub async fn resolve_session_binding_on<Q: MysqlQuery>(
+pub async fn resolve_session_binding_on<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -435,7 +435,7 @@ pub async fn resolve_session_binding_on<Q: MysqlQuery>(
     binding_on(query, user_id, device_id, owned_alias_query).await
 }
 
-async fn binding_on<Q: MysqlQuery>(
+async fn binding_on<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -467,7 +467,7 @@ fn resolve_device_for_binding<'a>(
 }
 
 /// Match the connection route before considering any logical aliases.
-pub async fn active_device_connection_on<Q: MysqlQuery>(
+pub async fn active_device_connection_on<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     route_id: &str,
@@ -574,7 +574,7 @@ pub async fn resolve_runtime_route_identity_on<Q>(
     submitted_device_id: &str,
 ) -> MysqlResult<Option<RuntimeRouteIdentity>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     let Some(device) =
         resolve_alias_query(query, user_id, submitted_device_id, owned_alias_query).await?
@@ -656,7 +656,7 @@ pub async fn resolve_plugin_runtime_binding_on<Q>(
     device_id: &str,
 ) -> MysqlResult<Option<DeviceBinding>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     let submitted = device_id.trim();
     let devices: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
@@ -715,7 +715,7 @@ pub async fn plugin_device_id_on<Q>(
     device_id: &str,
 ) -> MysqlResult<String>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     Ok(
         match resolve_owned_device_alias_on(query, user_id, device_id).await? {

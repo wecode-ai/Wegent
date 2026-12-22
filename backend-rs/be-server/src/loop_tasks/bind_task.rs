@@ -30,7 +30,7 @@ use wegent_backend_persistence::{
 use wegent_task_views::ExecutorUser;
 
 use wegent_project_coordination::loop_tasks::task_binding::{
-    TaskBindingInput, TaskBindingRejection, bind_on, reserve_on,
+    TaskBindingInput, TaskBindingRejection, bind_on, refresh, reserve_on,
 };
 
 use super::assignments::ensure_shadow;
@@ -267,8 +267,9 @@ pub(super) async fn bind_task(
             {
                 return Err(FastApiError::not_found("Task not found"));
             }
+            let id = bind_on(tx, item, user_id, &input).await.map_err(internal)?;
             Ok(Completion::Commit(
-                bind_on(tx, item, user_id, &input).await.map_err(internal)?,
+                refresh(tx, &id).await.map_err(internal)?,
             ))
         },
         FastApiError::internal,

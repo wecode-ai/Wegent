@@ -7,8 +7,8 @@
 //! Row structs and queries mirror the SQLAlchemy models and query shapes in
 //! `app/models/plugin_marketplace.py` and
 //! `app/services/plugin_marketplace_service.py` of the source service.
+use brz_mysql::MysqlExecutor;
 use std::collections::HashMap;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
@@ -648,7 +648,7 @@ impl UserRepository {
         plugin_ids: &[i64],
     ) -> MysqlResult<HashMap<i64, Vec<ResourceMemberRow>>>
     where
-        Q: MysqlQuery,
+        Q: MysqlExecutor,
     {
         if plugin_ids.is_empty() {
             return Ok(HashMap::new());
@@ -689,7 +689,7 @@ impl UserRepository {
         user_id: i64,
     ) -> MysqlResult<Vec<NamespaceRow>>
     where
-        Q: MysqlQuery,
+        Q: MysqlExecutor,
     {
         mysql
             .fetch_all(namespace_membership_statement(user_id), ())
@@ -712,7 +712,7 @@ impl UserRepository {
         ids: &[i64],
     ) -> MysqlResult<Vec<NamespaceRow>>
     where
-        Q: MysqlQuery,
+        Q: MysqlExecutor,
     {
         if ids.is_empty() {
             return Ok(Vec::new());
@@ -746,7 +746,7 @@ impl UserRepository {
 }
 
 /// Read every requested release state on the caller's existing pool or transaction.
-pub async fn list_release_rows_by_ids_on<Q: MysqlQuery>(
+pub async fn list_release_rows_by_ids_on<Q: MysqlExecutor>(
     query: &mut Q,
     ids: &[i64],
 ) -> MysqlResult<Vec<PluginReleaseRow>> {

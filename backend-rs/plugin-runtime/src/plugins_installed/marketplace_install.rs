@@ -24,7 +24,7 @@ use crate::http_compat::FastApiError;
 use crate::plugins_marketplace::db::{
     InstalledKindRow, KIND_COLUMNS, PLUGIN_COLUMNS, PluginReleaseRow, PluginRow, RELEASE_COLUMNS,
 };
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 use super::auth;
 #[path = "local_mutation.rs"]
@@ -240,7 +240,7 @@ fn lookup_operation(
 }
 
 /// `plugin_local_sync._current_result`.
-async fn current_result<Q: MysqlQuery>(
+async fn current_result<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     slot: &LocalIntent,
@@ -290,7 +290,7 @@ enum LocalResolution {
 /// The idempotent read sequence of `mutate_local_plugin` before any new work:
 /// the operation lease revision read, the state CAS read, and, when the
 /// operation already exists, `_current_result`.
-async fn resolve_operation<Q: MysqlQuery>(
+async fn resolve_operation<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     op_name: &str,
@@ -486,7 +486,7 @@ async fn fresh_install<Q, R>(
     source_device_id: Option<&str>,
 ) -> MysqlResult<Option<Value>>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
+    Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
     let _ = source_device_id;
@@ -565,7 +565,7 @@ fn remember_install(
 
 /// `_guard_existing_intent` for `action="install"`: resolve the owned
 /// installation for this catalog plugin and fence its intent order.
-async fn guard_existing_intent<Q: MysqlQuery>(
+async fn guard_existing_intent<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     instance: &str,
@@ -580,7 +580,7 @@ async fn guard_existing_intent<Q: MysqlQuery>(
 }
 
 /// `_guard_intent_order`.
-async fn guard_intent_order<Q: MysqlQuery>(
+async fn guard_intent_order<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     instance: &str,
@@ -616,7 +616,7 @@ async fn guard_intent_order<Q: MysqlQuery>(
 
 /// `plugin_marketplace_service._find_installed`: the owned installation for a
 /// catalog plugin id, preferring an active row.
-async fn find_installed<Q: MysqlQuery>(
+async fn find_installed<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     plugin_id: i64,
@@ -675,7 +675,7 @@ async fn install_on<Q, R>(
     _restore_deleted: bool,
 ) -> MysqlResult<super::KindRow>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
+    Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
     let table = plugin_row(query, plugin_id).await?;
@@ -733,7 +733,7 @@ where
 }
 
 /// `db.get(Plugin, id)`.
-async fn plugin_row<Q: MysqlQuery>(
+async fn plugin_row<Q: MysqlExecutor>(
     query: &mut Q,
     plugin_id: i64,
 ) -> MysqlResult<Option<PluginRow>> {
@@ -748,7 +748,7 @@ async fn plugin_row<Q: MysqlQuery>(
 }
 
 /// `_find_installed_kind_by_name`.
-async fn find_installed_by_name<Q: MysqlQuery>(
+async fn find_installed_by_name<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     name: &str,
@@ -772,7 +772,7 @@ async fn published_plugin<Q, R>(
     plugin: &PluginRow,
 ) -> MysqlResult<PluginRow>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
+    Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
     if plugin.status != "published"
@@ -790,7 +790,7 @@ where
 }
 
 /// `_installable_release`.
-async fn installable_release<Q: MysqlQuery>(
+async fn installable_release<Q: MysqlExecutor>(
     query: &mut Q,
     plugin: &PluginRow,
     release_id: Option<i64>,
