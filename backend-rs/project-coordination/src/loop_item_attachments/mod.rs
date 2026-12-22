@@ -23,7 +23,11 @@ pub mod handler;
 mod import;
 
 mod external;
-pub use external::feedback::upload_feedback;
+pub use external::{
+    attachment_content_limited,
+    feedback::{delete_gitlab, upload_feedback, upload_gitlab},
+    list_external_attachments,
+};
 pub mod repository;
 pub(crate) mod response;
 
