@@ -104,6 +104,7 @@ fn key_loss_defers_search_cleanup_and_invalidates_open_pages() {
     crate::test_env::run_with_executor_home(async {
         let app = AcpProvider::antigravity_app();
         let mut available = Discovery::available_for_test();
+        persist_provider(&AcpProvider::opencode(), &available, None).unwrap();
         available.models = (0..65)
             .map(|n| {
                 let mut model = available.models[0].clone();
@@ -113,6 +114,12 @@ fn key_loss_defers_search_cleanup_and_invalidates_open_pages() {
             .collect();
         available.app_key_read = Some(ReadVersion::observe(false).unwrap());
         persist_provider(&app, &available, None).unwrap();
+        persist_provider(
+            &AcpProvider::antigravity(),
+            &Discovery::available_for_test(),
+            None,
+        )
+        .unwrap();
         let cursor = model_index::search_page("example", Some(ID), None)
             .unwrap()
             .next_cursor
@@ -128,6 +135,28 @@ fn key_loss_defers_search_cleanup_and_invalidates_open_pages() {
             .unwrap()
         };
         assert_eq!(count(&db), 65);
+        // Hold off background deletion so both sides of the disabled FTS
+        // interval must remain searchable while all 65 stale keys still exist.
+        let barrier = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        for query in ["Test model", "est"] {
+            let page = model_index::search_page(query, None, None).unwrap();
+            assert_eq!(page.models.len(), 2);
+            let all = model_index::search(query, None).unwrap();
+            assert_eq!(all.len(), 2);
+            assert_eq!(all[0]["provider_instance_id"], AcpProvider::opencode().id);
+            assert_eq!(
+                all[1]["provider_instance_id"],
+                AcpProvider::antigravity().id
+            );
+            assert!(page.models.iter().all(|m| m["provider_instance_id"] != ID));
+            assert!(model_index::search_page(query, Some(ID), None)
+                .unwrap()
+                .models
+                .is_empty());
+        }
+        drop(barrier);
         assert!(
             matches!(model_index::search_page("example", Some(ID), Some(&cursor)),
             Err(error) if error.code == "configuration_changed")
@@ -137,8 +166,13 @@ fn key_loss_defers_search_cleanup_and_invalidates_open_pages() {
             matches!(persist_billing(Some((fence.clone(), 0, ReadVersion::observe(false).unwrap()))),
             Err(error) if error.code == "acp_provider_update_conflict")
         );
-        clean_invalidated_models(&mut db, &fence).unwrap();
-        assert_eq!(count(&db), 0);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while count(&db) != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("search must resume interrupted cleanup");
         assert_eq!(provider_generation(ID).unwrap().unwrap(), fence);
     });
 }

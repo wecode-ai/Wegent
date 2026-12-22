@@ -322,20 +322,14 @@ async fn read_current_key(generation: Option<&str>) -> Result<(Vec<u8>, ReadVers
         Ok(value) => value,
         Err(message) => {
             if let Some(generation) = generation.map(str::to_owned) {
-                if let Some((mut db, fence)) =
-                    tokio::task::spawn_blocking(move || mark_unavailable(&generation))
-                        .await
-                        .map_err(store_error)??
-                {
-                    tokio::task::spawn_blocking(move || {
-                        if let Err(error) = clean_invalidated_models(&mut db, &fence) {
-                            crate::logging::log_executor_event(
-                                "App Key model cleanup deferred",
-                                &[("code", error.code)],
-                            );
-                        }
-                    });
-                }
+                tokio::task::spawn_blocking(move || {
+                    if let Some((db, fence)) = mark_unavailable(&generation)? {
+                        schedule_cleanup(db, fence)?;
+                    }
+                    Ok::<_, AppIpcError>(())
+                })
+                .await
+                .map_err(store_error)??;
             }
             return Err(AppIpcError::new("app_key_unavailable", message));
         }
@@ -377,6 +371,55 @@ fn mark_unavailable(generation: &str) -> Result<Option<(Connection, String)>, Ap
     .map_err(store_error)?;
     tx.commit().map_err(store_error)?;
     Ok(Some((db, fence)))
+}
+
+// Reuse the exact database connection. A cancelled sender or a previous
+// process may have committed the fence without finishing the cleanup.
+pub(super) fn resume_cleanup(db: Connection) -> Result<(), AppIpcError> {
+    let fence: Option<String> = db
+        .query_row(
+            "SELECT invalidated_generation FROM provider_inventory
+         WHERE provider_id=?1 AND invalidated_generation IS NOT NULL
+         AND EXISTS(SELECT 1 FROM provider_models WHERE provider_id=?1)",
+            [ID],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(store_error)?;
+    if let Some(fence) = fence {
+        schedule_cleanup(db, fence)?;
+    }
+    Ok(())
+}
+
+fn schedule_cleanup(mut db: Connection, fence: String) -> Result<(), AppIpcError> {
+    use std::collections::BTreeSet;
+    static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        // Synchronous callers leave the durable marker for the next runtime read.
+        return Ok(());
+    };
+    if !RUNNING.lock().map_err(store_error)?.insert(fence.clone()) {
+        return Ok(());
+    }
+    runtime.spawn_blocking(move || {
+        let result = clean_invalidated_models(&mut db, &fence);
+        match RUNNING.lock() {
+            Ok(mut jobs) => {
+                jobs.remove(&fence);
+            }
+            Err(_) => {
+                crate::logging::log_executor_event("App Key cleanup registry unavailable", &[])
+            }
+        }
+        if let Err(error) = result {
+            crate::logging::log_executor_event(
+                "App Key model cleanup deferred",
+                &[("code", error.code)],
+            );
+        }
+    });
+    Ok(())
 }
 
 // The fence hides the entire old index before cleanup starts. Reconnection

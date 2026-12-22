@@ -4,6 +4,10 @@
 
 use super::*;
 
+#[path = "model_index/ranges.rs"]
+mod ranges;
+use ranges::{exact_ranges, fuzzy_ranges, unavailable};
+
 #[path = "model_index/page.rs"]
 mod page;
 pub(in crate::runtime_work::handler) use page::{search_page, ModelPage, PAGE_SIZE};
@@ -308,14 +312,24 @@ pub(in crate::runtime_work::handler) fn search(
     } else {
         None
     };
-    let matched = apply_stale_overlay(exact_matches(&db, name, provider)?, overlay.as_deref());
-    if !matched.is_empty() {
-        return Ok(matched);
-    }
-    Ok(apply_stale_overlay(
-        fuzzy_matches(&db, name, provider)?,
+    let snapshot = db.transaction().map_err(store_error)?;
+    let matched = apply_stale_overlay(
+        exact_matches(&snapshot, name, provider)?,
         overlay.as_deref(),
-    ))
+    );
+    let matched = if matched.is_empty() {
+        apply_stale_overlay(
+            fuzzy_matches(&snapshot, name, provider)?,
+            overlay.as_deref(),
+        )
+    } else {
+        matched
+    };
+    drop(snapshot);
+    if provider.is_none_or(|id| id == app_key::ID) {
+        app_key::resume_cleanup(db)?;
+    }
+    Ok(matched)
 }
 
 pub(in crate::runtime_work::handler) fn pinned_model(
@@ -359,7 +373,7 @@ const PINNED_MODEL_DETAIL_QUERY: &str = "
     JOIN providers AS provider ON provider.id = model.provider_id
     LEFT JOIN provider_approval_capabilities AS caps ON caps.provider_id = model.provider_id
     WHERE model.model_id = ?1 COLLATE BINARY AND model.provider_id = ?2
-      AND ?2 NOT IN invalidated_providers
+      AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?2)
     ORDER BY model.ordinal LIMIT 1
 ";
 
@@ -404,7 +418,7 @@ const PINNED_MODEL_QUERY: &str = "
     FROM provider_models AS model INDEXED BY provider_models_pinned
     JOIN providers AS provider ON provider.id = model.provider_id
     WHERE model.model_id = ?1 COLLATE BINARY AND model.provider_id = ?2
-      AND ?2 NOT IN invalidated_providers
+      AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?2)
     ORDER BY model.ordinal LIMIT 1
 ";
 
@@ -460,15 +474,24 @@ fn exact_matches(
     let mut statement = db
         .prepare_cached(exact_query(provider.is_some()))
         .map_err(store_error)?;
-    let bindings = [Some(name), provider];
-    let rows = statement
-        .query_map(
-            rusqlite::params_from_iter(bindings.into_iter().flatten()),
-            |row| row.get::<_, String>(0),
-        )
-        .map_err(store_error)?;
-    rows.map(|row| serde_json::from_str(&row.map_err(store_error)?).map_err(store_error))
-        .collect()
+    let mut result = Vec::new();
+    let mut read = |args: &[&dyn rusqlite::ToSql]| -> Result<(), AppIpcError> {
+        let rows = statement
+            .query_map(args, |row| row.get::<_, String>(0))
+            .map_err(store_error)?;
+        for row in rows {
+            result.push(serde_json::from_str(&row.map_err(store_error)?).map_err(store_error)?);
+        }
+        Ok(())
+    };
+    if let Some(provider) = provider {
+        read(&[&name, &provider])?;
+    } else {
+        for (start, pos, end) in exact_ranges(db, "", -1)? {
+            read(&[&name, &start, &pos, &end])?;
+        }
+    }
+    Ok(result)
 }
 
 fn exact_query(scoped: bool) -> &'static str {
@@ -476,21 +499,21 @@ fn exact_query(scoped: bool) -> &'static str {
     // Merge the two indexed ranges while returning each row only once.
     if scoped {
         "SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
-         WHERE ?2 NOT IN invalidated_providers
+         WHERE NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?2)
            AND model_id = ?1 COLLATE NOCASE AND provider_id = ?2
          UNION ALL
          SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_label
-         WHERE ?2 NOT IN invalidated_providers
+         WHERE NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?2)
            AND label = ?1 COLLATE NOCASE AND provider_id = ?2 AND model_id != ?1 COLLATE NOCASE
          ORDER BY provider_id, ordinal"
     } else {
         "SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
-         WHERE provider_id NOT IN invalidated_providers
-           AND model_id = ?1 COLLATE NOCASE
+         WHERE provider_id < coalesce(?4, x'') AND (provider_id, ordinal) > (?2, ?3)
+           AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=provider_models.provider_id) AND model_id = ?1 COLLATE NOCASE
          UNION ALL
          SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_label
-         WHERE provider_id NOT IN invalidated_providers
-           AND label = ?1 COLLATE NOCASE AND model_id != ?1 COLLATE NOCASE
+         WHERE provider_id < coalesce(?4, x'') AND (provider_id, ordinal) > (?2, ?3)
+           AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=provider_models.provider_id) AND label = ?1 COLLATE NOCASE AND model_id != ?1 COLLATE NOCASE
          ORDER BY provider_id, ordinal"
     }
 }
@@ -511,20 +534,31 @@ fn fuzzy_matches(
     name: &str,
     provider: Option<&str>,
 ) -> Result<Vec<Value>, AppIpcError> {
+    if let Some(id) = provider {
+        if unavailable(db, id)? {
+            return Ok(Vec::new());
+        }
+    }
     let query = fuzzy_query_text(name, provider);
+    let [(lo, hi), (second_lo, second_hi)] = fuzzy_ranges(db, 0)?;
     let mut statement = db.prepare_cached(FUZZY_QUERY).map_err(store_error)?;
     let rows = statement
-        .query_map([query], |row| row.get::<_, String>(0))
+        .query_map(params![query, lo, hi, second_lo, second_hi], |row| {
+            row.get::<_, String>(0)
+        })
         .map_err(store_error)?;
     rows.map(|row| serde_json::from_str(&row.map_err(store_error)?).map_err(store_error))
         .collect()
 }
 
 const FUZZY_QUERY: &str = "
-    SELECT model.payload FROM provider_model_search
+    WITH spans(lo, hi) AS (VALUES (?2, ?3), (?4, ?5))
+    SELECT model.payload FROM spans CROSS JOIN provider_model_search
     CROSS JOIN provider_model_search_keys AS key ON key.rowid = provider_model_search.rowid
     CROSS JOIN provider_models AS model USING (provider_id, ordinal)
-    WHERE provider_model_search MATCH ?1 AND key.provider_id NOT IN invalidated_providers
+    WHERE spans.lo < spans.hi AND provider_model_search MATCH ?1
+      AND provider_model_search.rowid > spans.lo AND provider_model_search.rowid <= spans.hi
+      AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=key.provider_id)
     ORDER BY key.provider_id, key.ordinal
 ";
 
@@ -626,7 +660,7 @@ fn default_for_provider(
     let mut query = db
         .prepare_cached(
             "SELECT payload, is_default FROM provider_models WHERE provider_id = ?1
-           AND ?1 NOT IN invalidated_providers
+           AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?1)
          ORDER BY is_default DESC, ordinal LIMIT 2",
         )
         .map_err(store_error)?;
@@ -987,9 +1021,16 @@ mod tests {
         let plan = db
             .prepare(&format!("EXPLAIN QUERY PLAN {FUZZY_QUERY}"))
             .unwrap()
-            .query_map([format!("label : \"{}\"", search_text("界"))], |row| {
-                row.get::<_, String>(3)
-            })
+            .query_map(
+                params![
+                    format!("label : \"{}\"", search_text("界")),
+                    0,
+                    i64::MAX,
+                    0,
+                    0
+                ],
+                |row| row.get::<_, String>(3),
+            )
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap()

@@ -26,9 +26,20 @@ pub(super) fn initialize(db: &mut Connection) -> Result<(), AppIpcError> {
         CREATE INDEX provider_inventory_active ON provider_inventory(provider_id)
             WHERE has_models = 1;
         CREATE INDEX provider_inventory_invalid ON provider_inventory(provider_id)
-            WHERE invalidated_generation IS NOT NULL;
+            WHERE has_models = 0;
         CREATE VIEW invalidated_providers AS
-            SELECT provider_id FROM provider_inventory WHERE invalidated_generation IS NOT NULL;
+            SELECT provider_id FROM provider_inventory WHERE has_models = 0;
+        CREATE TABLE pending_inventory (
+            provider_id TEXT PRIMARY KEY REFERENCES providers(id) ON DELETE CASCADE
+        ) WITHOUT ROWID;
+        INSERT INTO pending_inventory SELECT id FROM providers;
+        CREATE TRIGGER inventory_insert AFTER INSERT ON providers BEGIN
+            INSERT OR IGNORE INTO pending_inventory VALUES (NEW.id);
+        END;
+        CREATE TRIGGER inventory_update AFTER UPDATE OF snapshot ON providers BEGIN
+            DELETE FROM provider_inventory WHERE provider_id=NEW.id;
+            INSERT OR IGNORE INTO pending_inventory VALUES (NEW.id);
+        END;
         CREATE VIEW provider_bindings AS
             SELECT p.id, p.config, coalesce(i.invalidated_generation, p.generation) AS generation
             FROM providers AS p INDEXED BY providers_binding
@@ -36,36 +47,40 @@ pub(super) fn initialize(db: &mut Connection) -> Result<(), AppIpcError> {
     ",
     )
     .map_err(store_error)?;
-    backfill(&tx)?;
+
     tx.commit().map_err(store_error)
 }
 
-fn backfill(tx: &rusqlite::Transaction<'_>) -> Result<(), AppIpcError> {
-    // Older stores without a model index are populated by model_index::initialize.
-    if !model_index::table_exists(tx, "provider_models").map_err(store_error)? {
-        return Ok(());
-    }
-    let has_snapshot: bool = tx
+// Current writers consume their own marker in the same transaction. Only old
+// executors and pre-migration rows leave work for the next catalog connection.
+pub(super) fn sync_pending(db: &mut Connection) -> Result<(), AppIpcError> {
+    let pending: bool = db
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('providers') WHERE name = 'snapshot')",
+            "SELECT EXISTS(SELECT 1 FROM pending_inventory)",
             [],
             |row| row.get(0),
         )
         .map_err(store_error)?;
-    if !has_snapshot {
+    if !pending {
         return Ok(());
     }
-    let mut query = tx
-        .prepare("SELECT id, snapshot FROM providers")
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(store_error)?;
-    let mut rows = query.query([]).map_err(store_error)?;
-    while let Some(row) = rows.next().map_err(store_error)? {
-        let id: String = row.get(0).map_err(store_error)?;
-        let snapshot = row.get_ref(1).map_err(store_error)?;
-        let discovery = migrate_discovery(snapshot.as_bytes().map_err(store_error)?);
-        replace(tx, &id, &discovery)?;
+    loop {
+        let next = tx
+            .query_row(
+                "SELECT p.id, p.snapshot FROM pending_inventory AS pending
+             CROSS JOIN providers AS p ON p.id=pending.provider_id LIMIT 1",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(store_error)?;
+        let Some((id, snapshot)) = next else { break };
+        replace(&tx, &id, &migrate_discovery(snapshot.as_bytes()))?;
     }
-    Ok(())
+    tx.commit().map_err(store_error)
 }
 
 pub(super) fn migrate_discovery(snapshot: &[u8]) -> Discovery {
@@ -94,10 +109,12 @@ pub(super) fn replace(
         params![
             id,
             serde_json::to_string(&status).map_err(store_error)?,
-            !discovery.models.is_empty()
+            discovery.error.is_none() && !discovery.models.is_empty()
         ],
     )
     .map_err(store_error)?;
+    tx.execute("DELETE FROM pending_inventory WHERE provider_id=?1", [id])
+        .map_err(store_error)?;
     Ok(())
 }
 
@@ -107,7 +124,7 @@ pub(super) const SUMMARY: &str = "
 
 pub(super) const FULL: &str = "
     SELECT p.config, CASE WHEN i.has_models = 1 THEN p.snapshot ELSE i.status END,
-           p.generation FROM providers AS p
+           p.generation FROM providers AS p INDEXED BY providers_binding
     JOIN provider_inventory AS i ON i.provider_id = p.id ORDER BY p.id";
 
 #[cfg(test)]
@@ -118,13 +135,13 @@ mod tests {
     fn inventory_migrates_each_provider_once_and_ignores_model_payloads_on_read() {
         use crate::runtime_work::handler::RuntimeWorkRpcHandler;
         crate::test_env::run_with_executor_home(async {
-            let mut db = provider_db().unwrap();
+            let db = provider_db().unwrap();
             let healthy = AcpProvider::opencode();
             let broken = AcpProvider::antigravity_app();
             let mut discovery = Discovery::available_for_test();
             discovery.capabilities =
                 json!({"autoReview":false, "promptCapabilities":{"image":true}});
-            db.execute_batch("DROP VIEW provider_bindings; DROP VIEW invalidated_providers; DROP TABLE provider_inventory;").unwrap();
+            // A legacy writer knows only about providers and its model index.
             for (provider, snapshot) in [
                 (&healthy, serde_json::to_string(&discovery).unwrap()),
                 (&broken, "invalid legacy data".to_owned()),
@@ -139,10 +156,30 @@ mod tests {
                 )
                 .unwrap();
             }
-            initialize(&mut db).unwrap();
             db.execute(
-                "UPDATE providers SET snapshot='unreadable' WHERE id=?1",
-                [&healthy.id],
+                "INSERT INTO provider_models VALUES (?1,0,'stale','Stale',1,'{}')",
+                [&broken.id],
+            )
+            .unwrap();
+            assert!(model_index::pinned_model(&broken.id, "stale")
+                .unwrap()
+                .is_none());
+            assert!(model_index::search("stale", None).unwrap().is_empty());
+            let summary: String = db
+                .query_row(
+                    "SELECT status FROM provider_inventory WHERE provider_id=?1",
+                    [&healthy.id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(serde_json::from_str::<Discovery>(&summary)
+                .unwrap()
+                .models
+                .is_empty());
+            discovery.capabilities["autoReview"] = json!(true);
+            db.execute(
+                "UPDATE providers SET snapshot=?1 WHERE id=?2",
+                params![serde_json::to_string(&discovery).unwrap(), healthy.id],
             )
             .unwrap();
             let handler = RuntimeWorkRpcHandler::new("device", "unused");

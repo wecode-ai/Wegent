@@ -605,12 +605,14 @@ pub(super) fn read_catalog(
         })
         .map_err(store_error)?;
     let mut models = Vec::new();
+    let mut disconnected = false;
     for row in rows {
         let (config, snapshot, generation) = row.map_err(store_error)?;
         let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
         let discovery: Discovery = serde_json::from_str(&snapshot).map_err(store_error)?;
         let mut descriptor = provider.descriptor(&discovery, include_config);
         if provider.id == app_key::ID {
+            disconnected = discovery.error.is_some();
             descriptor["use_for_new_chats"] = json!(app_key::billing(&db)?.0);
         }
         match provider.id.as_str() {
@@ -627,6 +629,10 @@ pub(super) fn read_catalog(
             });
             models.extend(provider.public_models_with_overlay(&discovery, overlay));
         }
+    }
+    drop(query);
+    if disconnected {
+        app_key::resume_cleanup(db)?;
     }
     Ok((descriptors, models))
 }
@@ -729,6 +735,7 @@ fn provider_db() -> Result<Connection, AppIpcError> {
     )
     .map_err(store_error)?;
     model_index::initialize(&mut db)?;
+    inventory::sync_pending(&mut db)?;
     Ok(db)
 }
 

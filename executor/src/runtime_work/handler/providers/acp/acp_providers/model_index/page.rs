@@ -81,7 +81,12 @@ pub(in crate::runtime_work::handler) fn search_page(
         None
     };
     let snapshot = db.transaction().map_err(store_error)?;
-    page_from_with_overlay(&snapshot, name, provider, cursor, overlay.as_deref())
+    let page = page_from_with_overlay(&snapshot, name, provider, cursor, overlay.as_deref());
+    drop(snapshot);
+    if provider.is_none_or(|id| id == app_key::ID) {
+        app_key::resume_cleanup(db)?;
+    }
+    page
 }
 
 #[cfg(test)]
@@ -130,6 +135,11 @@ fn page_from_with_overlay(
             Ok(cursor.position)
         })
         .transpose()?;
+    if let Some(id) = provider {
+        if unavailable(db, id)? {
+            return Ok(ModelPage::default());
+        }
+    }
     let mut rows = match position {
         Some(Position::Exact {
             provider: after,
@@ -263,14 +273,28 @@ fn exact_page(
             },
         ))
     };
-    let rows = match provider {
-        Some(provider) => {
-            statement.query_map(params![name, ordinal, PAGE_SIZE + 1, provider], read)
-        }
-        None => statement.query_map(params![name, after, ordinal, PAGE_SIZE + 1], read),
+    if let Some(provider) = provider {
+        return decode_rows(
+            statement
+                .query_map(params![name, ordinal, PAGE_SIZE + 1, provider], read)
+                .map_err(store_error)?,
+        );
     }
-    .map_err(store_error)?;
-    decode_rows(rows)
+    // Seek past the entire disabled provider, even for thousands of equal labels.
+    let mut result = Vec::new();
+    for (start, pos, end) in exact_ranges(db, after, ordinal)? {
+        let rows = statement
+            .query_map(
+                params![name, start, pos, PAGE_SIZE + 1 - result.len(), end],
+                read,
+            )
+            .map_err(store_error)?;
+        result.extend(decode_rows(rows)?);
+        if result.len() > PAGE_SIZE {
+            break;
+        }
+    }
+    Ok(result)
 }
 
 // Cap both index ranges before merging so duplicate IDs and labels cannot
@@ -278,14 +302,14 @@ fn exact_page(
 const EXACT: &str = "
     SELECT * FROM (
         SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
-        WHERE provider_id NOT IN invalidated_providers
+        WHERE provider_id < coalesce(?5, x'') AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=provider_models.provider_id)
           AND model_id = ?1 COLLATE NOCASE AND (provider_id, ordinal) > (?2, ?3)
         ORDER BY provider_id, ordinal LIMIT ?4
     )
     UNION
     SELECT * FROM (
         SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_label
-        WHERE provider_id NOT IN invalidated_providers
+        WHERE provider_id < coalesce(?5, x'') AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=provider_models.provider_id)
           AND label = ?1 COLLATE NOCASE AND (provider_id, ordinal) > (?2, ?3)
         ORDER BY provider_id, ordinal LIMIT ?4
     )
@@ -294,15 +318,13 @@ const EXACT: &str = "
 const EXACT_SCOPED: &str = "
     SELECT * FROM (
         SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
-        WHERE ?4 NOT IN invalidated_providers
-          AND model_id = ?1 COLLATE NOCASE AND provider_id = ?4 AND ordinal > ?2
+        WHERE model_id = ?1 COLLATE NOCASE AND provider_id = ?4 AND ordinal > ?2
         ORDER BY ordinal LIMIT ?3
     )
     UNION
     SELECT * FROM (
         SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_label
-        WHERE ?4 NOT IN invalidated_providers
-          AND label = ?1 COLLATE NOCASE AND provider_id = ?4 AND ordinal > ?2
+        WHERE label = ?1 COLLATE NOCASE AND provider_id = ?4 AND ordinal > ?2
         ORDER BY ordinal LIMIT ?3
     )
     ORDER BY provider_id, ordinal LIMIT ?3
@@ -320,17 +342,28 @@ fn fuzzy_page(
          CROSS JOIN provider_model_search_keys AS key ON key.rowid = provider_model_search.rowid
          CROSS JOIN provider_models AS model USING (provider_id, ordinal)
          WHERE provider_model_search MATCH ?1 AND provider_model_search.rowid > ?2
-           AND key.provider_id NOT IN invalidated_providers
+           AND provider_model_search.rowid <= ?4 AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=key.provider_id)
          ORDER BY provider_model_search.rowid LIMIT ?3",
         )
         .map_err(store_error)?;
-    let rows = statement
-        .query_map(
-            params![fuzzy_query_text(name, provider), after, PAGE_SIZE + 1],
-            |row| Ok((row.get::<_, String>(0)?, Position::Fuzzy(row.get(1)?))),
-        )
-        .map_err(store_error)?;
-    decode_rows(rows)
+    let query = fuzzy_query_text(name, provider);
+    let mut result = Vec::new();
+    for (start, end) in fuzzy_ranges(db, after)? {
+        if start >= end {
+            continue;
+        }
+        let rows = statement
+            .query_map(
+                params![query, start, PAGE_SIZE + 1 - result.len(), end],
+                |row| Ok((row.get::<_, String>(0)?, Position::Fuzzy(row.get(1)?))),
+            )
+            .map_err(store_error)?;
+        result.extend(decode_rows(rows)?);
+        if result.len() > PAGE_SIZE {
+            break;
+        }
+    }
+    Ok(result)
 }
 
 fn decode_rows(
