@@ -182,6 +182,186 @@ async def test_model_protocol_no_redirect_and_pool_isolation(monkeypatch) -> Non
     await rerank.close_rerank_clients()
 
 
+class _SlowModelResponse:
+    is_error = False
+    is_redirect = False
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    async def aiter_bytes(self, chunk_size: int = 8192):
+        self.reads += 1
+        await asyncio.sleep(0.4)
+        yield b'{"results": []}'
+
+
+class _SlowModelClient:
+    def __init__(self) -> None:
+        self.calls = 0
+        self.timeouts: list[httpx.Timeout] = []
+        self.response = _SlowModelResponse()
+
+    def stream(self, method, url, *, content, headers, timeout):
+        self.calls += 1
+        self.timeouts.append(timeout)
+        response = self.response
+
+        class _Context:
+            async def __aenter__(self):
+                return response
+
+            async def __aexit__(self, *args):
+                return False
+
+        return _Context()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint_timeout", "remaining", "model_shorter"),
+    [(0.05, 0.4, True), (1.0, 0.05, False)],
+)
+async def test_model_timeout_uses_earlier_model_or_remaining_deadline(
+    endpoint_timeout: float,
+    remaining: float,
+    model_shorter: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = rerank.build_rerank_endpoint(_model_spec(), resource_id=1, fingerprint="f")
+    endpoint = rerank.RerankEndpoint(
+        url=base.url,
+        model=base.model,
+        headers=base.headers,
+        capacity=base.capacity,
+        timeout=endpoint_timeout,
+        max_request_bytes=base.max_request_bytes,
+        max_response_bytes=base.max_response_bytes,
+        max_document_chars=base.max_document_chars,
+        resource_id=base.resource_id,
+        fingerprint=base.fingerprint,
+    )
+    client = _SlowModelClient()
+    monkeypatch.setattr(rerank, "rerank_model_client", lambda: client)
+    started = asyncio.get_running_loop().time()
+    result = await rerank.order_with_model(
+        endpoint,
+        "question",
+        [{"content": "first"}, {"content": "second"}],
+        2,
+        started + remaining,
+    )
+    elapsed = asyncio.get_running_loop().time() - started
+    assert result is None
+    assert client.calls == 1
+    captured = client.timeouts[0]
+    if model_shorter:
+        assert captured.read == pytest.approx(endpoint_timeout, abs=0.002)
+    else:
+        assert captured.read <= remaining
+        assert captured.read < endpoint_timeout
+    assert elapsed < 0.3
+
+
+class _DelayedModelBody(httpx.AsyncByteStream):
+    def __init__(self, delay: float, payload: bytes) -> None:
+        self.delay = delay
+        self.payload = payload
+
+    async def __aiter__(self):
+        await asyncio.sleep(self.delay)
+        yield self.payload
+
+
+def _timeout_model_endpoint(timeout: float) -> rerank.RerankEndpoint:
+    base = rerank.build_rerank_endpoint(_model_spec(), resource_id=1, fingerprint="f")
+    return rerank.RerankEndpoint(
+        url=base.url,
+        model=base.model,
+        headers=base.headers,
+        capacity=base.capacity,
+        timeout=timeout,
+        max_request_bytes=base.max_request_bytes,
+        max_response_bytes=base.max_response_bytes,
+        max_document_chars=base.max_document_chars,
+        resource_id=base.resource_id,
+        fingerprint=base.fingerprint,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint_timeout", "remaining"),
+    [(0.2, 1.0), (0.2, 0.18)],
+)
+async def test_segmented_slow_model_response_respects_whole_request_timeout(
+    endpoint_timeout: float,
+    remaining: float,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "KNOWLEDGE_RERANK_MAX_CONCURRENCY", 1)
+    await rerank.close_rerank_clients()
+    calls: list[dict[str, float]] = []
+    payload = (
+        b'{"results":[{"index":1,"relevance_score":1.0},'
+        b'{"index":0,"relevance_score":0.0}]}'
+    )
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(request.extensions["timeout"])
+        await asyncio.sleep(0.14)
+        return httpx.Response(200, stream=_DelayedModelBody(0.14, payload))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        monkeypatch.setattr(rerank, "rerank_model_client", lambda: client)
+        started = asyncio.get_running_loop().time()
+        result = await rerank.order_with_model(
+            _timeout_model_endpoint(endpoint_timeout),
+            "question",
+            [{"content": "first"}, {"content": "second"}],
+            2,
+            started + remaining,
+        )
+    assert result is None
+    assert len(calls) == 1
+    assert not rerank._slot_semaphore().locked()
+    await rerank.close_rerank_clients()
+
+
+@pytest.mark.asyncio
+async def test_fast_model_response_is_still_adopted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "KNOWLEDGE_RERANK_MAX_CONCURRENCY", 1)
+    await rerank.close_rerank_clients()
+    calls = 0
+    payload = {
+        "results": [
+            {"index": 1, "relevance_score": 1.0},
+            {"index": 0, "relevance_score": 0.0},
+        ]
+    }
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json=payload)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        monkeypatch.setattr(rerank, "rerank_model_client", lambda: client)
+        result = await rerank.order_with_model(
+            _timeout_model_endpoint(0.2),
+            "question",
+            [{"content": "first"}, {"content": "second"}],
+            2,
+            asyncio.get_running_loop().time() + 1.0,
+        )
+    assert result is not None
+    assert [item["content"] for item in result] == ["second", "first"]
+    assert calls == 1
+    assert not rerank._slot_semaphore().locked()
+    await rerank.close_rerank_clients()
+
+
 @pytest.mark.asyncio
 async def test_shared_candidate_operation_local_order_and_overflow_refill() -> None:
     calls: list[dict[str, Any]] = []
@@ -223,20 +403,38 @@ async def test_shared_candidate_operation_local_order_and_overflow_refill() -> N
             retrieval_config={"top_k": 1, "score_threshold": 0.5},
         ),
     ]
-    result = await query_candidates(
+    without_dedup = await query_candidates(
         targets,
         query="q",
         windows={"1": 1, "2": 1, "3": 1},
         max_results=2,
         deduplicate_by_document=False,
     )
-    assert result["groups"] == [
+    assert without_dedup["groups"] == [
+        {"knowledge_base_id": 1, "count": 1, "total": 2},
+        {"knowledge_base_id": 2, "count": 0, "total": 0},
+        {"knowledge_base_id": 3, "count": 1, "total": 2},
+    ]
+    assert [item["content"] for item in without_dedup["records"]] == ["a1", "c1"]
+    assert calls[0]["retrieval_config"] == {"top_k": 1, "score_threshold": 0.5}
+    assert len(calls) == 3
+
+    calls.clear()
+    with_dedup = await query_candidates(
+        targets,
+        query="q",
+        windows={"1": 1, "2": 1, "3": 1},
+        max_results=2,
+        deduplicate_by_document=True,
+    )
+    assert with_dedup["groups"] == [
         {"knowledge_base_id": 1, "count": 2, "total": 2},
         {"knowledge_base_id": 2, "count": 0, "total": 0},
         {"knowledge_base_id": 3, "count": 1, "total": 2},
     ]
-    assert [item["content"] for item in result["records"]] == ["a1", "a2", "c1"]
-    assert calls[0]["retrieval_config"] == {"top_k": 1, "score_threshold": 0.5}
+    assert [item["content"] for item in with_dedup["records"]] == ["a1", "a2", "c1"]
+    assert calls[0]["retrieval_config"] == {"top_k": 8, "score_threshold": 0.5}
+    assert len(calls) == 3
     assert all(call["retrieval_config"]["score_threshold"] == 0.5 for call in calls)
 
 

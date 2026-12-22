@@ -241,8 +241,11 @@ async def test_model_timeout_keeps_fair_candidates_for_answer(
         kb_b.id: [_record(kb_b.id, docs_b[0].id, "b-low", score=0.1)],
     }
     subtask = _subtask(test_db, test_user)
+    model_calls = 0
 
     async def post(endpoint, body, deadline):
+        nonlocal model_calls
+        model_calls += 1
         raise TimeoutError("model timeout")
 
     monkeypatch.setattr(ranking, "SessionLocal", _session_factory(test_db))
@@ -254,6 +257,7 @@ async def test_model_timeout_keeps_fair_candidates_for_answer(
         read_user_id=test_user.id,
         task_id=None,
     )
+    assert model_calls == 1
     assert [record.content for record in response.records] == ["a-top", "b-low"]
     assert [record.score for record in response.records] == [0.99, 0.1]
     assert [record.rerank_rank for record in response.records] == [1, 2]

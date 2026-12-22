@@ -192,31 +192,38 @@ def _verify_scope_documents(
     db: Session,
     specs: Sequence["QueryRuntimeSpec"],
 ) -> None:
-    keys: set[tuple[int, int]] = set()
+    requirements: list[tuple[set[int], set[int]]] = []
+    document_ids: set[int] = set()
     for spec in specs:
         if spec.scope is None or spec.scope.document_ids is None:
             continue
-        for kb_id in spec.knowledge_base_ids:
-            for document_id in spec.scope.document_ids:
-                if type(document_id) is not int or document_id <= 0:
-                    raise RerankAccessDenied(
-                        "Access denied to knowledge base document scope"
-                    )
-                keys.add((int(kb_id), document_id))
-    if not keys:
+        for document_id in spec.scope.document_ids:
+            if type(document_id) is not int or document_id <= 0:
+                raise RerankAccessDenied(
+                    "Access denied to knowledge base document scope"
+                )
+        required = set(spec.scope.document_ids)
+        requirements.append((required, set(spec.knowledge_base_ids)))
+        document_ids.update(required)
+    if not requirements:
         return
     rows = (
-        db.query(KnowledgeDocument.kind_id, KnowledgeDocument.id)
+        db.query(KnowledgeDocument.id, KnowledgeDocument.kind_id)
         .filter(
-            tuple_(KnowledgeDocument.kind_id, KnowledgeDocument.id).in_(keys),
+            KnowledgeDocument.id.in_(document_ids),
             KnowledgeDocument.status == DocumentStatus.ENABLED,
             KnowledgeDocument.is_active.is_(True),
             KnowledgeDocument.source_type != "link",
         )
         .all()
     )
-    if {tuple(row) for row in rows} != keys:
-        raise RerankAccessDenied("Access denied to knowledge base document scope")
+    kb_by_document_id = {int(document_id): int(kb_id) for document_id, kb_id in rows}
+    for required, allowed_kb_ids in requirements:
+        if any(
+            kb_by_document_id.get(document_id) not in allowed_kb_ids
+            for document_id in required
+        ):
+            raise RerankAccessDenied("Access denied to knowledge base document scope")
 
 
 def _fresh_authorized_entry(

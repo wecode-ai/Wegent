@@ -315,6 +315,72 @@ async def test_verify_access_requires_direct_reader(
         rerank_access.verify_rerank_read_access(test_db, user_id=other.id, specs=[spec])
 
 
+def test_scope_documents_follow_each_spec_library_ownership(
+    test_db: Session, test_user: User
+) -> None:
+    kb_a, docs_a = _setup_kb(test_db, test_user, name="scope-a", doc_names=("a",))
+    kb_b, docs_b = _setup_kb(test_db, test_user, name="scope-b", doc_names=("b",))
+
+    def scoped_spec(
+        knowledge_base_ids: list[int], document_ids: list[int]
+    ) -> QueryRuntimeSpec:
+        return QueryRuntimeSpec(
+            knowledge_base_ids=knowledge_base_ids,
+            query="release checklist",
+            max_results=2,
+            route_mode="rag_retrieval",
+            user_id=test_user.id,
+            scope=RetrievalScope(document_ids=document_ids),
+        )
+
+    for knowledge_base_ids, document_ids in (
+        ([kb_a.id, kb_b.id], [docs_a[0].id]),
+        ([kb_a.id, kb_b.id], [docs_a[0].id, docs_b[0].id]),
+        ([kb_a.id], [docs_a[0].id]),
+    ):
+        rerank_access.verify_rerank_read_access(
+            test_db,
+            user_id=test_user.id,
+            specs=[scoped_spec(knowledge_base_ids, document_ids)],
+        )
+    assert not rerank_access.validate_candidate_documents(
+        test_db,
+        [_record(kb_b.id, docs_a[0].id, "cross-library")],
+        {kb_a.id: {docs_a[0].id}, kb_b.id: {docs_a[0].id}},
+    )
+
+    for specs in (
+        [scoped_spec([kb_a.id], [docs_b[0].id])],
+        [
+            scoped_spec([kb_a.id], [docs_b[0].id]),
+            scoped_spec([kb_b.id], [docs_b[0].id]),
+        ],
+        [scoped_spec([kb_a.id, kb_b.id], [docs_a[0].id, 999999])],
+    ):
+        with pytest.raises(rerank.RerankAccessDenied):
+            rerank_access.verify_rerank_read_access(
+                test_db, user_id=test_user.id, specs=specs
+            )
+
+    document = docs_a[0]
+    for field, value in (
+        ("status", DocumentStatus.DISABLED),
+        ("is_active", False),
+        ("source_type", "link"),
+    ):
+        document.status = DocumentStatus.ENABLED
+        document.is_active = True
+        document.source_type = "file"
+        setattr(document, field, value)
+        test_db.commit()
+        with pytest.raises(rerank.RerankAccessDenied):
+            rerank_access.verify_rerank_read_access(
+                test_db,
+                user_id=test_user.id,
+                specs=[scoped_spec([kb_a.id, kb_b.id], [document.id])],
+            )
+
+
 @pytest.mark.asyncio
 async def test_internal_scoped_retrieve_keeps_ranked_order_and_limit(
     monkeypatch,

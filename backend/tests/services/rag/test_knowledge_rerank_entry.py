@@ -316,6 +316,63 @@ async def test_internal_entry_old_runtime_falls_back_to_ordinary_query(
 
 
 @pytest.mark.asyncio
+async def test_internal_entry_document_names_scope_allows_multi_library_rerank(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _model_kind(test_db)
+    _enable_policy(test_db, model)
+    kb_a, docs_a = _setup_kb(
+        test_db, test_user, name="names-a", doc_names=("alpha.md",)
+    )
+    kb_b, docs_b = _setup_kb(test_db, test_user, name="names-b", doc_names=("beta.md",))
+    monkeypatch.setattr(ranking, "SessionLocal", _session_factory(test_db))
+    observed_scopes: list[tuple[int, ...] | None] = []
+
+    async def candidates(self, spec, *, windows, deadline, byte_budget):
+        observed_scopes.append(tuple(spec.scope.document_ids) if spec.scope else None)
+        records = [
+            RemoteCandidateRecord(**_record(kb_a.id, docs_a[0].id, "alpha")),
+            RemoteCandidateRecord(**_record(kb_b.id, docs_b[0].id, "beta")),
+        ]
+        groups = [
+            RemoteCandidateGroup(knowledge_base_id=kb_a.id, count=1, total=1),
+            RemoteCandidateGroup(knowledge_base_id=kb_b.id, count=1, total=1),
+        ]
+        return RemoteCandidateResponse(
+            protocol=CANDIDATE_PROTOCOL_VERSION, groups=groups, records=records
+        )
+
+    async def ordinary(self, spec, *, db=None):
+        raise AssertionError("ordinary retrieval must not run")
+
+    async def post(endpoint, body, deadline):
+        return _model_payload(len(json.loads(body)["documents"]))
+
+    monkeypatch.setattr(RemoteRagGateway, "query_candidates", candidates)
+    monkeypatch.setattr(RemoteRagGateway, "query", ordinary)
+    monkeypatch.setattr(rerank, "_post_model", post)
+    response = await _execute_internal_retrieve(
+        InternalRetrieveRequest(
+            query="release checklist",
+            user_id=test_user.id,
+            knowledge_base_ids=[kb_a.id, kb_b.id],
+            document_names=["alpha.md", "beta.md"],
+            max_results=2,
+            route_mode="rag_retrieval",
+        ),
+        test_db,
+        read_user_id=test_user.id,
+        task_id=None,
+    )
+    assert len(observed_scopes) == 1
+    assert set(observed_scopes[0] or ()) == {docs_a[0].id, docs_b[0].id}
+    assert {record.document_id for record in response.records} == {
+        docs_a[0].id,
+        docs_b[0].id,
+    }
+
+
+@pytest.mark.asyncio
 async def test_internal_entry_multi_group_old_runtime_preserves_remaining_deadline(
     test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -462,6 +462,48 @@ async def test_multi_library_and_scoped_groups_use_plan_windows(
 
 
 @pytest.mark.asyncio
+async def test_non_dedup_low_library_does_not_refill_overflow_into_502(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = _model_kind(test_db)
+    _enable_policy(test_db, model)
+    kb_a, docs_a = _setup_kb(
+        test_db,
+        test_user,
+        name="overflow-a",
+        doc_names=tuple(f"a-{index}" for index in range(10)),
+    )
+    kb_b, docs_b = _setup_kb(test_db, test_user, name="overflow-b", doc_names=("b-0",))
+    _configure_kb(test_db, kb_a, top_k=1, threshold=0.0)
+    _configure_kb(test_db, kb_b, top_k=1, threshold=0.0)
+    adapter_a = _RetrievalAdapter(_records_for_docs(kb_a, docs_a, "a-", step=0.05))
+    adapter_b = _RetrievalAdapter(_records_for_docs(kb_b, docs_b, "b-", step=0.05))
+    harness = _RuntimeHarness(
+        {kb_a.id: adapter_a, kb_b.id: adapter_b},
+        {kb_a.id: (10, 0.0), kb_b.id: (1, 0.0)},
+    )
+    _install_harness(monkeypatch, test_db, harness)
+    _install_model(monkeypatch, {})
+    spec = QueryRuntimeSpec(
+        knowledge_base_ids=[kb_a.id, kb_b.id],
+        query="release checklist",
+        max_results=2,
+        route_mode="rag_retrieval",
+        user_id=test_user.id,
+    )
+    result = await ranking.try_rank(
+        harness,
+        [spec],
+        actor=test_user.id,
+        session_factory=_session_factory(test_db),
+    )
+    assert result is not None
+    assert harness.windows == [{str(kb_a.id): 8, str(kb_b.id): 8}]
+    assert adapter_a.returned == [10]
+    assert adapter_b.returned == [1]
+
+
+@pytest.mark.asyncio
 async def test_document_dedup_keeps_dedup_window_and_unique_documents(
     test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:

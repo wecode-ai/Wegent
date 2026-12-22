@@ -191,7 +191,7 @@ async def query_candidates(
             engine_total = max(len(local), 0)
         totals[target.knowledge_id] = engine_total
         local_records[target.knowledge_id] = local[:window]
-        if len(local) > window:
+        if deduplicate_by_document and len(local) > window:
             overflow[target.knowledge_id] = deque(local[window:])
     capacity_left = sum(windows.values()) - sum(
         len(items) for items in local_records.values()

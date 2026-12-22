@@ -447,7 +447,8 @@ async def _post_model(endpoint: RerankEndpoint, body: bytes, deadline: float) ->
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise RerankError("Rerank deadline exceeded")
-    timeout = httpx.Timeout(remaining, connect=min(0.3, remaining))
+    timeout_seconds = min(endpoint.timeout, remaining)
+    timeout = httpx.Timeout(timeout_seconds, connect=min(0.3, timeout_seconds))
     headers = {**endpoint.headers, "Content-Type": "application/json"}
     async with rerank_model_client().stream(
         "POST",
@@ -459,7 +460,7 @@ async def _post_model(endpoint: RerankEndpoint, body: bytes, deadline: float) ->
         if response.is_error or response.is_redirect:
             raise RerankError("Rerank endpoint rejected request")
         payload = await asyncio.wait_for(
-            _read_response(response, endpoint.max_response_bytes), remaining
+            _read_response(response, endpoint.max_response_bytes), timeout_seconds
         )
     return payload
 
@@ -500,8 +501,9 @@ async def order_with_model(
             status = "deadline"
             return None
         remaining = max(0.0, deadline - time.monotonic())
+        timeout_seconds = min(endpoint.timeout, remaining)
         payload = await asyncio.wait_for(
-            _post_model(endpoint, body, deadline), remaining
+            _post_model(endpoint, body, deadline), timeout_seconds
         )
         permutation = parse_rerank_permutation(payload, len(model_indexes))
         ordered = [pool[model_indexes[position]] for position in permutation]
