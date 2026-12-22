@@ -18,6 +18,7 @@ export interface Choice {
   id: string
   label: string
   detail?: string
+  wrapDetail?: boolean
   icon?: keyof typeof Ionicons.glyphMap
   separatorAfter?: boolean
   selected: boolean
@@ -179,7 +180,13 @@ export function ChoiceSheet({
                   <View style={styles.choiceText}>
                     <Text variant="bodyLarge">{choice.label}</Text>
                     {choice.detail ? (
-                      <Text numberOfLines={1} style={styles.choiceDetail} variant="bodySmall">
+                      <Text
+                        numberOfLines={choice.wrapDetail ? undefined : 1}
+                        style={
+                          choice.wrapDetail ? { color: theme.colors.tertiary } : styles.choiceDetail
+                        }
+                        variant="bodySmall"
+                      >
                         {choice.detail}
                       </Text>
                     ) : null}
@@ -228,6 +235,7 @@ const styles = StyleSheet.create({
   sheetContent: { paddingHorizontal: 12, paddingBottom: 12 },
   choice: {
     minHeight: 60,
+    paddingVertical: 8,
     borderRadius: 14,
     paddingHorizontal: 14,
     flexDirection: 'row',
