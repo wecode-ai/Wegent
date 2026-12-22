@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from './executor-rpc.mjs'
 import { inspectRunningApp } from './inspect-before-start.mjs'
 import { fetchLocalRuntime } from './runtime-request.mjs'
+import { CHECKPOINT_TASK_PROMPT } from './shared.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 
 const DEFERRED_ATTACH_SENTINEL = 'deferred-hot-attach-window-alive'
@@ -569,52 +570,58 @@ export async function verifyStartupSqliteMigration({
       'Hot-attached Executor did not receive synchronized local Codex model catalog',
       timeoutMs
     )
-    const created = await requestExecutor(
-      control,
-      'runtime.tasks.create',
-      {
-        taskId: deferredCreatedTaskId,
-        title: 'Deferred hot-attach local conversation',
-        workspacePath,
-        runtime: 'codex',
-        message: 'Verify local conversation after deferred executor hot-attach',
-        executionRequest: {
-          task_id: deferredCreatedTaskId,
-          subtask_id: `${deferredCreatedTaskId}-initial`,
-          user_id: 9001,
-          prompt: 'Verify local conversation after deferred executor hot-attach',
-          new_session: true,
-          bot: [{ shell_type: 'Codex', name: 'Deferred hot-attach' }],
-          model_config: {
-            model_id: defaultCodexModel.local_model_id,
-            model_provider: defaultCodexModel.provider,
-            runtime_config: { codex: { use_user_config: true, configured: true } },
+    const deferredPrompt = `${CHECKPOINT_TASK_PROMPT} (deferred-hot-attach)`
+    control.setScenario('checkpoint_task')
+    try {
+      const created = await requestExecutor(
+        control,
+        'runtime.tasks.create',
+        {
+          taskId: deferredCreatedTaskId,
+          title: 'Deferred hot-attach local conversation',
+          workspacePath,
+          runtime: 'codex',
+          message: deferredPrompt,
+          executionRequest: {
+            task_id: deferredCreatedTaskId,
+            subtask_id: `${deferredCreatedTaskId}-initial`,
+            user_id: 9001,
+            prompt: deferredPrompt,
+            new_session: true,
+            bot: [{ shell_type: 'Codex', name: 'Deferred hot-attach' }],
+            model_config: {
+              model_id: defaultCodexModel.local_model_id,
+              model_provider: defaultCodexModel.provider,
+              runtime_config: { codex: { use_user_config: true, configured: true } },
+            },
           },
         },
-      },
-      timeoutMs
-    )
-    assert.equal(
-      created.accepted,
-      true,
-      'Hot-attached Executor must accept creating a new local conversation'
-    )
-    await waitForValue(
-      async () => {
-        const state = await requestExecutor(
-          control,
-          'runtime.tasks.get',
-          { taskId: deferredCreatedTaskId },
-          timeoutMs
-        )
-        const status = state?.task?.status ?? state?.status
-        assert.notEqual(status, 'failed', 'Hot-attached local conversation failed')
-        return status === 'done' || status === 'completed' ? state : null
-      },
-      Boolean,
-      'Hot-attached local conversation did not complete',
-      timeoutMs
-    )
+        timeoutMs
+      )
+      assert.equal(
+        created.accepted,
+        true,
+        'Hot-attached Executor must accept creating a new local conversation'
+      )
+      await waitForValue(
+        async () => {
+          const state = await requestExecutor(
+            control,
+            'runtime.tasks.get',
+            { taskId: deferredCreatedTaskId },
+            timeoutMs
+          )
+          const status = state?.task?.status ?? state?.status
+          assert.notEqual(status, 'failed', 'Hot-attached local conversation failed')
+          return status === 'done' || status === 'completed' ? state : null
+        },
+        Boolean,
+        'Hot-attached local conversation did not complete',
+        timeoutMs
+      )
+    } finally {
+      control.setScenario('initial')
+    }
     assert.ok(
       readSqliteTaskIds(executorHome).includes(deferredCreatedTaskId),
       'Conversation created after deferred hot-attach must persist to data/tasks.sqlite'
