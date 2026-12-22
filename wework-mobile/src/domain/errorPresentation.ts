@@ -29,6 +29,10 @@ const copy: Record<ChatErrorType, readonly [string, string]> = {
   model_protocol_error: ['模型与运行协议不匹配', '请切换兼容的模型后重试。'],
   invalid_message_history: ['模型无法读取历史消息', '请新建对话后继续。'],
   invalid_role: ['消息格式不兼容', '请切换其他模型后重试。'],
+  team_tool_permissions_conflict: [
+    '团队工具权限无法隔离',
+    '请检查成员的工具配置，或调整团队协作方式后重新发起任务。',
+  ],
   permission_denied: ['访问权限不足', '请确认访问权限，或选择有权限的模型。'],
   authentication_expired: [
     '登录或凭据已失效',
