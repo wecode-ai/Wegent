@@ -82,11 +82,6 @@ def acquire_lease_endpoint(
     return _lease_response(transcript)
 
 
-@router.put(
-    "/{transcript_id}/lease/{fencing_token}",
-    response_model=TranscriptLeaseResponse,
-    response_model_by_alias=True,
-)
 def renew_lease_endpoint(
     transcript_id: str,
     fencing_token: int,
@@ -201,7 +196,6 @@ def archive_transcript_endpoint(
     return _transcript_response(db, transcript)
 
 
-@router.get("/{transcript_id}/archives/{archive_id}/download")
 def get_archive_download_endpoint(
     transcript_id: str,
     archive_id: int,
