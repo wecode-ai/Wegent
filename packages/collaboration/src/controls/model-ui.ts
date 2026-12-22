@@ -780,6 +780,7 @@ export function getSelectedModelDisplayLabel(
   model: UnifiedModel | null,
   options: ModelOptions = {},
   resolveLabel?: LabelResolver,
+  includeProvider = true,
 ): string {
   if (!model) return "";
 
@@ -809,7 +810,9 @@ export function getSelectedModelDisplayLabel(
     })
     .filter(Boolean);
 
-  const providerLabel = modelConfigString(model, "harnessProviderLabel");
+  const providerLabel = includeProvider
+    ? modelConfigString(model, "harnessProviderLabel")
+    : "";
   const modelLabel = regionLabel
     ? `${regionLabel}:${metadata.modelLabel}`
     : metadata.modelLabel;

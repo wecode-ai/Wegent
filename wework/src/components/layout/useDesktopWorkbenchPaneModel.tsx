@@ -13,10 +13,12 @@ import {
   conversationExecutionTool,
   conversationExecutionToolLabel,
   conversationExecutionTools,
+  conversationPickerIds,
   conversationToolSetup,
   modelForNewChatToolSwitch,
   type ConversationExecutionTool,
 } from '@/features/workbench/runtimeModelSelection'
+import { useAntigravityBillingPicker } from '@/features/workbench/antigravityBillingPicker'
 import { useConversationToolCatalog } from '@/features/workbench/useConversationToolSelection'
 import type { CloudIssueAddress } from '@wegent/collaboration/weworkLinks'
 import { useDesktopPaneConnectionEvents } from './useDesktopPaneConnectionEvents'
@@ -423,16 +425,17 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const currentRuntime =
     paneContext.runtimeTaskSummary?.runtime ?? paneContext.currentRuntimeTask?.runtime
   const currentProvider = findRuntimeProvider(currentRuntime)
+  const canSwitchTools = !paneContext.currentRuntimeTask
   const conversationToolCatalog = useConversationToolCatalog(
     deviceIdForTools,
     paneContext.services.standInApi?.catalog,
     toolMenuOpen ||
       (paneContext.paneActive &&
         paneContext.paneVisible &&
-        (!paneContext.currentRuntimeTask || Boolean(currentProvider?.capabilities.isInstanceBound)))
+        (canSwitchTools || Boolean(currentProvider?.capabilities.isInstanceBound))),
+    canSwitchTools
   )
   const providerInstances = conversationToolCatalog.instances
-  const canSwitchTools = !paneContext.currentRuntimeTask
   const { toolIndex, hasPreferredConversationTool } = useMemo(() => {
     const tools = conversationExecutionTools(
       paneContext.paneModelChat.models,
@@ -485,12 +488,30 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneContext.currentRuntimeTask,
     paneContext.runtimeTaskSummary
   )
-  const selectedToolId = boundToolId ?? draftToolId
+  const {
+    selectedToolId: pickerId,
+    modelToolId,
+    unavailable,
+  } = useMemo(
+    () =>
+      conversationPickerIds(
+        toolIndex,
+        draftToolId,
+        paneContext.paneModelChat.selectedModel,
+        modelTool?.id,
+        canSwitchTools
+      ),
+    [toolIndex, draftToolId, paneContext.paneModelChat.selectedModel, modelTool?.id, canSwitchTools]
+  )
+  const selectedToolId = boundToolId ?? pickerId
   const conversationTool = selectedToolId ? toolIndex.get(selectedToolId) : undefined
   const unavailableDraftTool =
     !paneContext.currentRuntimeTask &&
-    conversationTool?.available === false &&
-    !nativeFallbackRuntimes.has(conversationTool.runtime)
+    Boolean(selectedToolId) &&
+    (unavailable ||
+      !conversationTool ||
+      (conversationTool.available === false &&
+        !nativeFallbackRuntimes.has(conversationTool.runtime)))
   const chooseConversationTool = (tool: ConversationExecutionTool) => {
     setNewChatLauncher(
       !tool.preferredModel && nativeFallbackRuntimes.has(tool.runtime)
@@ -499,9 +520,14 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     )
     panelState.setCentralHarnessError(null)
     setToolChoice({ scope: paneContext.paneSession.scopeKey, id: tool.id })
-    if (tool.id !== modelTool?.id && tool.preferredModel) {
+    if (tool.id !== modelToolId && tool.preferredModel) {
       paneContext.paneModelChat.setSelectedModel(
-        modelForNewChatToolSwitch(ownershipKey, paneContext.paneModelChat.selectedModel, tool)
+        modelForNewChatToolSwitch(
+          ownershipKey,
+          paneContext.paneModelChat.selectedModel,
+          tool,
+          modelToolId
+        )
       )
     }
   }
@@ -720,7 +746,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     currentProvider?.modelPolicy.resolveFallbackSelectedModel(
       paneContext.paneModelChat.activeModel
     ) ?? null
-  const projectChatWithModelSelectorSignal = useMemo<ProjectChatControls>(
+  const composerControls = useMemo<ProjectChatControls>(
     () => ({
       ...paneContext.paneModelChat,
       ...(selectedToolId
@@ -728,7 +754,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
             models: unavailableDraftTool ? [] : (conversationTool?.models ?? []),
             selectedModel: unavailableDraftTool
               ? null
-              : modelTool?.id === selectedToolId
+              : modelToolId === selectedToolId
                 ? paneContext.paneModelChat.selectedModel
                 : fallbackSelectedModel,
           }
@@ -759,7 +785,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     }),
     [
       paneContext.paneModelChat,
-      modelTool?.id,
+      modelToolId,
       selectedToolId,
       fallbackSelectedModel,
       conversationTool?.models,
@@ -776,6 +802,15 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       retryFailedMessageAfterModelSelect,
       panelSession,
     ]
+  )
+  const projectChatWithModelSelectorSignal = useAntigravityBillingPicker(
+    composerControls,
+    toolIndex,
+    boundToolId,
+    paneContext.currentRuntimeTask,
+    paneContext.runtimeTaskSummary?.runtimeHandle ?? paneContext.currentRuntimeTask?.runtimeHandle,
+    paneContext.paneModelChat.models,
+    conversationToolCatalog.useAppKey
   )
   const branchNameApi = paneContext.services?.branchNameApi
   const composerWorkspaceDeviceId = workspaceTargets.composerWorkspaceTarget?.deviceId
@@ -1164,7 +1199,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       (canSwitchTools &&
         activeNewChatLauncher === 'conversation' &&
         selectedToolId &&
-        (!conversationTool?.preferredModel || modelTool?.id !== selectedToolId))
+        (!conversationTool?.preferredModel || modelToolId !== selectedToolId))
     ),
     ...browserActions,
     ...fileActions,

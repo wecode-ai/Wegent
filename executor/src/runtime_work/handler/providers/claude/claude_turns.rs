@@ -279,10 +279,14 @@ impl RuntimeWorkRpcHandler {
         workspace_path: &str,
         request: &ExecutionRequest,
         payload: &Value,
+        side_input: Option<String>,
     ) {
         let mut user_message = cached_user_message(local_task_id, request, payload);
         if let Some(message) = user_message.as_mut() {
             message["turnId"] = json!(request.subtask_id);
+            if let Some(original) = side_input {
+                message["sideInputTurnId"] = Value::String(original);
+            }
         }
         let presentation = user_message_presentation(payload);
         self.store.record_shell_message(

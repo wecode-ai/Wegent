@@ -11,6 +11,8 @@ use wegent_acp_harness::{AcpError, AcpSession, Launch, SessionModel, SessionMode
 
 use super::*;
 
+#[path = "../antigravity/app_key.rs"]
+pub(in crate::runtime_work::handler) mod app_key;
 #[path = "acp_providers/model_index.rs"]
 pub(super) mod model_index;
 #[path = "acp_providers/stale_models.rs"]
@@ -34,10 +36,14 @@ pub(crate) struct AcpProvider {
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) profile_directory: Option<String>,
+    #[serde(skip)]
+    billing_version: i64,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(super) struct Discovery {
+    #[serde(skip)]
+    app_key_read: Option<app_key::ReadVersion>,
     pub(super) error: Option<String>,
     capabilities: Value,
     models: Vec<ProviderModel>,
@@ -95,10 +101,15 @@ struct SaveProvider {
     executable: Option<String>,
     args: Option<Vec<String>>,
     workspace_path: Option<PathBuf>,
+    use_for_new_chats: Option<bool>,
+    expected_app_key: Option<bool>,
 }
 
 impl AcpProvider {
     pub(crate) fn launch(&self, cwd: PathBuf) -> Launch {
+        if self.id == app_key::ID && self.kind == app_key::ID {
+            return super::providers::antigravity::launch(&self.executable, Some(app_key::ID), cwd);
+        }
         if self.kind != ANTIGRAVITY_ID {
             return Launch::stdio(self.executable.clone(), self.args.clone(), cwd);
         }
@@ -132,6 +143,7 @@ impl AcpProvider {
             executable: super::providers::antigravity::antigravity_executable(),
             args: vec!["acp".into()],
             profile_directory: None,
+            billing_version: 0,
         }
     }
 
@@ -143,6 +155,7 @@ impl AcpProvider {
             executable: "opencode".into(),
             args: vec!["acp".into()],
             profile_directory: None,
+            billing_version: 0,
         }
     }
 
@@ -231,6 +244,12 @@ impl RuntimeWorkRpcHandler {
                 && super::providers::antigravity::catalog::managed_model_name(payload).is_some();
             let revision = if managed {
                 super::providers::antigravity::catalog::MANAGED_REVISION.to_owned()
+            } else if cfg!(target_os = "macos")
+                && matches!(id.as_str(), ANTIGRAVITY_ID | app_key::ID)
+                // A fork inherits its validated parent's identity, even after a billing change.
+                && super::acp_side_source_address(payload).is_none()
+            {
+                app_key::new_chat_revision(&id)?
             } else {
                 self.configured_provider_revision(&id)?
             };
@@ -274,18 +293,21 @@ impl RuntimeWorkRpcHandler {
             .await
             .map_err(store_error)??;
         providers.extend(configured);
-        Ok(json!({"provider_instances": providers}))
+        Ok(json!({"device_id": self.device_id, "provider_instances": providers}))
     }
 
     pub(super) async fn write_acp_provider(&self, payload: Value) -> Result<Value, AppIpcError> {
         let mut input = serde_json::from_value::<SaveProvider>(payload)
             .map_err(|_| invalid_provider("Invalid ACP provider configuration"))?;
+        if let Some(enabled) = input.use_for_new_chats {
+            return app_key::select_billing(input, enabled).await;
+        }
         let workspace_path = input.workspace_path.take();
         let handler = self.clone();
         let (provider, generation, saved_antigravity) =
             tokio::task::spawn_blocking(move || -> Result<_, AppIpcError> {
                 let mut provider = provider_to_save(&input)?;
-                let generation = provider_generation(&provider.id)?;
+                let generation = app_key::prepare_save(&mut provider, &input)?;
                 if provider.kind == OPENCODE_KIND {
                     let Some(executable) =
                         crate::local::harnesses::resolve_installed_harness(OPENCODE_KIND)
@@ -326,8 +348,16 @@ impl RuntimeWorkRpcHandler {
             None => crate::config::paths::executor_home().join("runtime-work/acp-discovery"),
         };
         tokio::fs::create_dir_all(&cwd).await.map_err(store_error)?;
-        let discovery = discover(&provider.launch(cwd)).await;
-        let descriptor = provider.descriptor(&discovery, true);
+        let mut launch = provider.launch(cwd);
+        let discovery = if provider.id == app_key::ID {
+            app_key::discover_models(&mut launch, generation.as_deref()).await?
+        } else {
+            discover(&launch).await
+        };
+        let mut descriptor = provider.descriptor(&discovery, true);
+        if provider.id == app_key::ID {
+            descriptor["use_for_new_chats"] = json!(discovery.error.is_none());
+        }
         let handler = self.clone();
         tokio::task::spawn_blocking(move || -> Result<(), AppIpcError> {
             if discovery.error.is_none() {
@@ -478,25 +508,30 @@ impl RuntimeWorkRpcHandler {
         if !valid_id(id) {
             return Err(invalid_provider("Invalid ACP provider id"));
         }
-        provider_db()?
-            .query_row(
-                "SELECT config, generation FROM providers WHERE id = ?1",
-                [id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()
-            .map_err(store_error)?
-            .map(|(data, generation)| {
-                Ok((
-                    serde_json::from_str(&data).map_err(store_error)?,
-                    generation,
-                ))
-            })
-            .transpose()?
-            .ok_or_else(|| {
-                AppIpcError::new("provider_unavailable", "ACP provider is not configured")
-            })
+        provider_with_generation(&provider_db()?, id)
     }
+}
+
+fn provider_with_generation(
+    db: &Connection,
+    id: &str,
+) -> Result<(AcpProvider, String), AppIpcError> {
+    db.query_row(
+        "SELECT config, generation FROM providers INDEXED BY providers_binding WHERE id = ?1",
+        [id],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )
+    .optional()
+    .map_err(store_error)?
+    .map(|(data, generation)| {
+        let provider: AcpProvider = serde_json::from_str(&data).map_err(store_error)?;
+        if provider.id != id || (id == app_key::ID) != (provider.kind == app_key::ID) {
+            return Err(invalid_provider("Invalid ACP provider identity"));
+        }
+        Ok((provider, generation))
+    })
+    .transpose()?
+    .ok_or_else(|| AppIpcError::new("provider_unavailable", "ACP provider is not configured"))
 }
 
 fn stored_provider(db: &Connection, id: &str) -> Result<Option<AcpProvider>, AppIpcError> {
@@ -539,6 +574,13 @@ pub(super) fn read_catalog(
             "not_configured",
             true,
         ));
+        if cfg!(target_os = "macos") {
+            descriptors.push(unconfigured_provider(
+                &AcpProvider::antigravity_app(),
+                "not_configured",
+                true,
+            ));
+        }
     }
     let path = provider_db_path();
     if !path.try_exists().map_err(store_error)? {
@@ -546,7 +588,7 @@ pub(super) fn read_catalog(
     }
     let mut db = provider_db()?;
     let stale_antigravity = if include_models {
-        stale_models::ensure_antigravity_clean(&mut db, &path)
+        stale_models::ensure_antigravity_clean(&mut db, &path)?
     } else {
         None
     };
@@ -576,10 +618,16 @@ pub(super) fn read_catalog(
                 ..Discovery::default()
             }
         };
-        let descriptor = provider.descriptor(&discovery, include_config);
+        let mut descriptor = provider.descriptor(&discovery, include_config);
+        if provider.id == app_key::ID {
+            descriptor["use_for_new_chats"] = json!(app_key::billing(&db)?.0);
+        }
         match provider.id.as_str() {
             ANTIGRAVITY_ID => descriptors[0] = descriptor,
             OPENCODE_ID if include_config => descriptors[1] = descriptor,
+            app_key::ID if include_config && cfg!(target_os = "macos") => {
+                descriptors[2] = descriptor
+            }
             _ => descriptors.push(descriptor),
         }
         if include_models {
@@ -611,6 +659,7 @@ fn provider_to_save(input: &SaveProvider) -> Result<AcpProvider, AppIpcError> {
     }
     let mut provider = match input.kind.as_str() {
         ANTIGRAVITY_ID => AcpProvider::antigravity(),
+        app_key::ID if cfg!(target_os = "macos") => AcpProvider::antigravity_app(),
         "acp" => AcpProvider {
             id: input
                 .id
@@ -621,6 +670,7 @@ fn provider_to_save(input: &SaveProvider) -> Result<AcpProvider, AppIpcError> {
             executable: String::new(),
             args: Vec::new(),
             profile_directory: None,
+            billing_version: 0,
         },
         _ => return Err(invalid_provider("Unsupported ACP provider kind")),
     };
@@ -631,7 +681,11 @@ fn provider_to_save(input: &SaveProvider) -> Result<AcpProvider, AppIpcError> {
     {
         return Err(invalid_provider("Invalid ACP provider id"));
     }
-    if let Some(label) = &input.label {
+    if let Some(label) = input
+        .label
+        .as_ref()
+        .filter(|_| provider.kind != app_key::ID)
+    {
         provider.label = label.trim().to_owned();
     }
     if let Some(executable) = &input.executable {
@@ -650,6 +704,9 @@ fn provider_to_save(input: &SaveProvider) -> Result<AcpProvider, AppIpcError> {
 }
 
 fn valid_id(id: &str) -> bool {
+    if id == app_key::ID {
+        return cfg!(target_os = "macos");
+    }
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -673,19 +730,29 @@ fn provider_db() -> Result<Connection, AppIpcError> {
         )
         .map_err(store_error)?;
     }
+    // The generation follows a potentially large discovery snapshot in the row.
+    // Read it from the index without walking the snapshot's overflow pages.
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS providers_binding ON providers(id, generation)",
+        [],
+    )
+    .map_err(store_error)?;
     model_index::initialize(&mut db)?;
     Ok(db)
 }
 
+fn generation_in(db: &Connection, id: &str) -> Result<Option<String>, AppIpcError> {
+    db.query_row(
+        "SELECT generation FROM providers INDEXED BY providers_binding WHERE id = ?1",
+        [id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(store_error)
+}
+
 pub(super) fn provider_generation(id: &str) -> Result<Option<String>, AppIpcError> {
-    provider_db()?
-        .query_row(
-            "SELECT generation FROM providers WHERE id = ?1",
-            [id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(store_error)
+    generation_in(&provider_db()?, id)
 }
 
 #[cfg(test)]
@@ -734,7 +801,15 @@ fn persist_provider(
         ));
     }
     model_index::replace(&tx, provider, discovery)?;
-    tx.commit().map_err(store_error)?;
+    if provider.id == app_key::ID {
+        app_key::write_billing(&tx, true, Some(provider.billing_version))?;
+        discovery
+            .app_key_read
+            .ok_or_else(|| invalid_provider("Missing App Key authorization"))?
+            .commit(tx)?;
+    } else {
+        tx.commit().map_err(store_error)?;
+    }
     if provider.id == ANTIGRAVITY_ID && !stale_models::has_stale_models(discovery) {
         stale_models::record_cleaned(&provider_db_path(), generation);
     }
@@ -764,7 +839,7 @@ pub(super) fn supported_command_approvals_for(
     provider_kind: &str,
     auto_review: Option<bool>,
 ) -> Vec<&'static str> {
-    if provider_kind == ANTIGRAVITY_ID {
+    if matches!(provider_kind, ANTIGRAVITY_ID | app_key::ID) {
         if auto_review == Some(false) {
             vec!["manual", "automatic"]
         } else {
@@ -780,6 +855,7 @@ pub(super) fn supported_command_approvals_for(
 pub(super) async fn discover(launch: &Launch) -> Discovery {
     match tokio::time::timeout(PROBE_TIMEOUT, AcpSession::launch(launch, None)).await {
         Ok(Ok(session)) => Discovery {
+            app_key_read: None,
             error: None,
             capabilities: json!({
                 "loadSession": session.can_resume(),

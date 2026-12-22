@@ -1,8 +1,18 @@
-import { SettingsGroup, SettingsRow } from '@/components/settings/settings-ui'
-import { LOCAL_MODEL_SETTINGS_CHANGED_EVENT } from '@/features/model-settings/localModelSettings'
+import {
+  SettingsGroup,
+  SettingsRow,
+  SettingsSegmentedControl,
+} from '@/components/settings/settings-ui'
+import {
+  conversationProviderEvents,
+  providerInvalidations,
+  type ConversationProviderChange,
+  notifyProviderModelsChanged,
+} from '@/features/model-settings/localModelSettings'
 import { useTranslation } from '@/hooks/useTranslation'
 import { openNativeExecutablePicker } from '@/lib/native-executable-picker'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { TextField } from '@wegent/collaboration/controls/TextField'
 import { Textarea } from '@wegent/collaboration/controls/Textarea'
 import { Button } from '@wegent/collaboration/markdown/Button'
@@ -21,6 +31,7 @@ const providerCapabilities = (kind: ProviderKind | undefined) => providerManager
 const connectedProviderStatus = (kind: ProviderKind) => providerManager.connectedStatus(kind)
 interface ProviderDraft {
   id?: string
+  expectedAppKey?: boolean
   kind: ProviderKind
   label: string
   executable: string
@@ -42,6 +53,8 @@ function toDraft(instance: ProviderInstance): ProviderDraft | null {
   }
   return {
     id: instance.error === 'not_configured' ? undefined : instance.id,
+    expectedAppKey:
+      instance.id === 'antigravity_app' ? instance.use_for_new_chats === true : undefined,
     kind: instance.kind,
     connected: instance.available,
     label: instance.label,
@@ -53,11 +66,17 @@ function toDraft(instance: ProviderInstance): ProviderDraft | null {
 
 export function ConversationProvidersSettings() {
   const { t } = useTranslation('common')
-  const executableErrorId = useId()
+  const sourceId = useId()
+  const executableErrorId = sourceId + '-executable-error'
   const [catalog] = useState(() =>
     createAsyncResource('settings/conversation-providers', () => providerManager.listInstances())
   )
   const snapshot = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot)
+  useDOMEvent<ConversationProviderChange>(conversationProviderEvents, 'change', ({ detail }) => {
+    if (detail.sourceId === sourceId) return
+    if (snapshot.data?.device_id && snapshot.data.device_id !== detail.deviceId) return
+    void catalog.reload()
+  })
   const [login] = useState(createProviderAccountSession)
   const loginStatus = useSyncExternalStore(login.subscribe, login.getSnapshot)
   const signingIn = loginStatus.phase !== 'idle'
@@ -71,12 +90,18 @@ export function ConversationProvidersSettings() {
     | 'executable'
     | 'installed-executable'
     | 'probe'
+    | 'app_key_unavailable'
+    | 'app_key_pending'
     | 'timeout'
     | 'refresh'
     | null
   >(null)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const instances = snapshot.data?.provider_instances ?? []
+  const app = instances.find(instance => instance.id === 'antigravity_app')
+  const subscription = instances.find(instance => instance.id === 'antigravity')
+  const useAppKey = app?.use_for_new_chats === true
+  const controlsDisabled = saving || signingIn || snapshot.status !== 'ready'
   const draftCapabilities = providerCapabilities(draft?.kind)
   const account = draftCapabilities.account
   const requiresSignIn = Boolean(account && !draft?.connected)
@@ -97,6 +122,8 @@ export function ConversationProvidersSettings() {
             : 'workbench.conversation_provider_executable_not_found',
           'installed-executable': providerManager.missingExecutableKey(draft?.kind),
           probe: 'workbench.conversation_provider_probe_failed',
+          app_key_unavailable: 'workbench.antigravity_app_key_unavailable',
+          app_key_pending: 'workbench.antigravity_app_key_pending',
           timeout: 'workbench.conversation_provider_timed_out',
           refresh: 'workbench.conversation_provider_refresh_failed',
         }[failure]
@@ -108,16 +135,82 @@ export function ConversationProvidersSettings() {
     setConfirmRemove(false)
     setDraft(next)
   }
+  const notifyProviderChange = (change: Omit<ConversationProviderChange['detail'], 'deviceId'>) => {
+    const deviceId = snapshot.data?.device_id
+    if (!deviceId) return
+    conversationProviderEvents.dispatchEvent(
+      new CustomEvent('change', { detail: { deviceId, sourceId, ...change } })
+    )
+    providerInvalidations?.postMessage({ deviceId, modelsChanged: change.useAppKey === undefined })
+  }
+  const refreshCatalog = () => {
+    const inventory = catalog.reload().then(() => {
+      const next = catalog.getSnapshot()
+      if (next.status !== 'ready' || next.data?.device_id !== snapshot.data?.device_id)
+        return undefined
+      return next.data?.provider_instances
+        ?.filter(item => item.error !== 'not_configured' || item.id === 'antigravity')
+        .map(({ id, label, runtime, available, managed_model_available, use_for_new_chats }) => ({
+          id,
+          label,
+          runtime,
+          available,
+          managed_model_available,
+          use_for_new_chats,
+        }))
+    })
+    notifyProviderChange({ inventory })
+    notifyProviderModelsChanged(snapshot.data?.device_id)
+  }
   const saved = () => {
-    window.dispatchEvent(new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT))
     beginEdit(null)
-    void catalog.reload()
+    refreshCatalog()
   }
   const startSignIn = (executable?: string) => {
     setFailure(null)
     void login.start(executable, saved)
   }
-  async function apply(draft: ProviderDraft, action: 'save' | 'remove' | 'refresh' = 'save') {
+  async function changeBilling(mode: 'subscription' | 'app') {
+    if (!app || !subscription || saving || (mode === 'app') === useAppKey) return
+    if (mode === 'app' && !app.available) {
+      const configuration = toDraft(app)
+      if (!configuration) return
+      if (!configuration.id && subscription.executable)
+        configuration.executable = subscription.executable
+      await apply(configuration, 'connect')
+      return
+    }
+    setSaving(true)
+    setFailure(null)
+    try {
+      const error = await providerManager.setAntigravityBilling(mode === 'app')
+      if (error) {
+        beginEdit(toDraft(app))
+        setFailure(error)
+        if (error === 'app_key_unavailable') refreshCatalog()
+        return
+      }
+      const enabled = mode === 'app'
+      catalog.update(
+        current =>
+          current && {
+            ...current,
+            provider_instances: current.provider_instances?.map(instance =>
+              instance.id === app.id ? { ...instance, use_for_new_chats: enabled } : instance
+            ),
+          }
+      )
+      notifyProviderChange({ useAppKey: enabled })
+    } catch {
+      setFailure('save')
+    } finally {
+      setSaving(false)
+    }
+  }
+  async function apply(
+    draft: ProviderDraft,
+    action: 'save' | 'remove' | 'refresh' | 'connect' = 'save'
+  ) {
     setSaving(true)
     if (action === 'refresh') setRefreshingId(draft.id)
     setFailure(null)
@@ -130,6 +223,7 @@ export function ConversationProvidersSettings() {
             ? { id: draft.id, kind: draft.kind }
             : {
                 id: draft.id,
+                expectedAppKey: draft.expectedAppKey,
                 kind: draft.kind,
                 label: draft.label.trim(),
                 executable: draft.executable.trim(),
@@ -148,15 +242,25 @@ export function ConversationProvidersSettings() {
             providerCapabilities(draft.kind).connectInstalled
           ) {
             setFailure('installed-executable')
-          } else if (action === 'refresh') setFailure('refresh')
-          else if (result.error === 'executable_not_found') setFailure('executable')
-          else setFailure(result.error === 'connection_timed_out' ? 'timeout' : 'probe')
+          } else if (result.error === 'app_key_unavailable') {
+            if (action === 'connect' && draft.id) setDraft(draft)
+            if (draft.connected) {
+              if (action === 'save') setDraft({ ...draft, connected: false })
+              refreshCatalog()
+            }
+            setFailure(result.error)
+          } else if (result.error === 'app_key_pending') setFailure(result.error)
+          else if (action === 'refresh') setFailure('refresh')
+          else if (result.error === 'executable_not_found') {
+            if (action === 'connect') setDraft(draft)
+            setFailure('executable')
+          } else setFailure(result.error === 'connection_timed_out' ? 'timeout' : 'probe')
           return
         }
       }
       saved()
     } catch {
-      setFailure(action)
+      setFailure(action === 'connect' ? 'save' : action)
     } finally {
       setRefreshingId(undefined)
       setSaving(false)
@@ -169,13 +273,16 @@ export function ConversationProvidersSettings() {
         {t('workbench.conversation_providers_heading')}
       </h2>
       <SettingsGroup>
-        {instances.map(instance => {
+        {instances.map(row => {
+          if (subscription && row === app) return null
+          const billing = row === subscription && app
+          const instance = billing && useAppKey ? app : row
           const capabilities = providerCapabilities(instance.kind)
           const account = capabilities.account
           return (
             <SettingsRow
-              key={instance.id}
-              label={instance.label}
+              key={row.id}
+              label={row.label}
               description={
                 <>
                   {t(
@@ -197,6 +304,28 @@ export function ConversationProvidersSettings() {
                 </>
               }
             >
+              {billing && !draft ? (
+                <SettingsSegmentedControl
+                  label={t('workbench.antigravity_billing')}
+                  value={useAppKey ? 'app' : 'subscription'}
+                  className="md:w-44"
+                  disabled={controlsDisabled}
+                  options={[
+                    {
+                      value: 'subscription',
+                      label: t('workbench.antigravity_subscription'),
+                      testId: 'antigravity-billing-subscription',
+                    },
+                    {
+                      value: 'app',
+                      label: 'App Key',
+                      testId: 'antigravity-billing-app',
+                      title: t('workbench.antigravity_app_key_setup'),
+                    },
+                  ]}
+                  onChange={mode => void changeBilling(mode)}
+                />
+              ) : null}
               {(capabilities.editable || capabilities.connectInstalled) &&
               instance.available &&
               !draft ? (
@@ -204,7 +333,7 @@ export function ConversationProvidersSettings() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={saving || signingIn}
+                  disabled={controlsDisabled}
                   data-testid={`conversation-provider-refresh-${instance.id}`}
                   onClick={() => {
                     const configuration = toDraft(instance)
@@ -226,7 +355,7 @@ export function ConversationProvidersSettings() {
                   type="button"
                   size="sm"
                   data-testid={capabilities.connectTestId}
-                  disabled={saving || signingIn}
+                  disabled={controlsDisabled}
                   onClick={() => {
                     const configuration = toDraft(instance)
                     if (configuration) void apply(configuration)
@@ -240,7 +369,7 @@ export function ConversationProvidersSettings() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={saving || signingIn}
+                  disabled={controlsDisabled}
                   data-testid={account.verifyTestId}
                   onClick={() => void login.checkAccount(saved)}
                 >
@@ -252,7 +381,7 @@ export function ConversationProvidersSettings() {
                   type="button"
                   size="sm"
                   data-testid={account.signInTestId}
-                  disabled={saving || signingIn}
+                  disabled={controlsDisabled}
                   onClick={() => startSignIn(instance.executable)}
                 >
                   {t(account.signInLabel)}
@@ -263,7 +392,7 @@ export function ConversationProvidersSettings() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={saving || signingIn}
+                  disabled={controlsDisabled}
                   data-testid={
                     instance.error === 'not_configured'
                       ? (account?.setupTestId ?? `conversation-provider-edit-${instance.id}`)
@@ -273,7 +402,7 @@ export function ConversationProvidersSettings() {
                 >
                   {t(
                     instance.error === 'not_configured'
-                      ? 'workbench.conversation_provider_configure'
+                      ? (capabilities.connectLabel ?? 'workbench.conversation_provider_configure')
                       : 'workbench.conversation_provider_edit'
                   )}
                 </Button>
@@ -309,7 +438,7 @@ export function ConversationProvidersSettings() {
           size="sm"
           variant="outline"
           data-testid="conversation-provider-add-acp"
-          disabled={signingIn}
+          disabled={controlsDisabled}
           onClick={() =>
             beginEdit({ kind: CUSTOM_PROVIDER_KIND, label: '', executable: '', argsText: '' })
           }

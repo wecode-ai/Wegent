@@ -71,11 +71,11 @@ pub(in crate::runtime_work::handler) fn search_page(
     let mut db = provider_db()?;
     let overlay = if stale_models::should_check_provider(provider) {
         if cursor.is_none() {
-            stale_models::ensure_antigravity_clean(&mut db, &path)
+            stale_models::ensure_antigravity_clean(&mut db, &path)?
         } else {
             // Avoid mutating `providers` while a caller is paging against an existing
             // cursor revision; detect stale overlay read-only and apply it in memory.
-            stale_models::detect_stale_antigravity_models(&db, &path)
+            stale_models::detect_stale_antigravity_models(&db, &path)?
         }
     } else {
         None

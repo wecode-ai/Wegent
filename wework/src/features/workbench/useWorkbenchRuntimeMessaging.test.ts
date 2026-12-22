@@ -99,6 +99,7 @@ function temporarySendContext({
   busy?: boolean
 }): TemporarySendContext {
   const address = { deviceId: 'device', taskId: 'task' }
+  let submitting = false
   return {
     address,
     source: address,
@@ -142,11 +143,49 @@ function temporarySendContext({
     setAcceptedSourceMessageIds: vi.fn(),
     sessionCommands: {
       isCurrent: () => true,
-      nativeSubmissionPending: () => false,
+      nativeSubmissionPending: () => submitting,
+      setNativeSubmissionPending: (value: boolean) => {
+        submitting = value
+      },
       getDraftEditVersion: () => 0,
     },
   } as unknown as TemporarySendContext
 }
+
+test('keeps the next draft while the first side chat is opening and releases it on failure', async () => {
+  const capture = vi.fn(() => [])
+  const context = temporarySendContext({
+    instanceId: 'opening-side-chat',
+    attachments: [],
+    captureAttachmentsForScope: capture,
+    resetAttachments: vi.fn(),
+    addExistingAttachment: vi.fn(),
+    sendRuntimePaneMessage: vi.fn(),
+  })
+  context.address = null
+  context.createTask = undefined
+  let fail!: () => void
+  context.createTemporaryRuntimeTask = vi.fn(
+    () =>
+      new Promise<false>(resolve => {
+        fail = () => resolve(false)
+      })
+  )
+  for (const question of ['first', 'second']) {
+    const opening = sendTemporaryChatMessage(context, question)
+    try {
+      expect(context.sessionCommands.nativeSubmissionPending()).toBe(true)
+      await expect(sendTemporaryChatMessage(context, 'new draft')).resolves.toBe(false)
+    } finally {
+      fail()
+    }
+    await expect(opening).resolves.toBe(false)
+    expect(context.sessionCommands.nativeSubmissionPending()).toBe(false)
+  }
+  expect(context.createTemporaryRuntimeTask).toHaveBeenCalledTimes(2)
+  expect(context.setInput).toHaveBeenCalledTimes(2)
+  expect(capture).toHaveBeenCalledTimes(2)
+})
 
 test.each([
   ['successful transport', false],
@@ -641,6 +680,8 @@ function messagingFixture(
   const interruptAndSend = vi.fn().mockResolvedValue({ accepted: true })
   const compact = vi.fn().mockResolvedValue({ accepted: true })
   const prepare = vi.fn().mockResolvedValue(false)
+  const createRuntimeTask = vi.fn().mockResolvedValue({ accepted: true })
+  const listRuntimeWork = vi.fn().mockResolvedValue({ projects: [], chats: [], totalTasks: 0 })
   const refresh = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
   type Options = Parameters<typeof useWorkbenchRuntimeMessaging>[0]
   const options: Options = {
@@ -653,10 +694,12 @@ function messagingFixture(
         interruptAndSendRuntimeMessage: interruptAndSend,
         compactRuntimeTask: compact,
         prepareRuntimeModel: prepare,
+        createRuntimeTask,
+        listRuntimeWork,
       },
     } as unknown as Options['executorClient'],
     services: { taskApi: {} } as unknown as Options['services'],
-    runtimeTasks: {} as Options['runtimeTasks'],
+    runtimeTasks: { isCurrentRuntimeTask: () => false } as Options['runtimeTasks'],
     lifecycleStore: store,
     projectExecutionMode: 'default',
     projectWorktreeBranch: null,
@@ -683,6 +726,8 @@ function messagingFixture(
     compact,
     interruptAndSend,
     prepare,
+    createRuntimeTask,
+    listRuntimeWork,
     refresh,
     send,
     messaging: result.current,
@@ -1912,6 +1957,91 @@ describe('runtimeThreadId', () => {
 })
 
 describe('resolveTemporaryChatSource', () => {
+  test('starts and continues an App Key side chat without reloading the task list', async () => {
+    const { messaging, prepare, createRuntimeTask, listRuntimeWork, send, refresh } =
+      messagingFixture(
+        {},
+        {},
+        { devices: [device('local-device', 'local'), device('remote-device', 'remote')] }
+      )
+    prepare.mockResolvedValue(true)
+    const source = {
+      deviceId: 'remote-device',
+      taskId: 'main-task',
+      workspacePath: '/work/project',
+      runtime: 'acp',
+      runtimeHandle: {
+        providerInstanceId: 'antigravity_app',
+        executorSession: { sessionId: 'private-session' },
+      },
+    }
+    const executionModel = {
+      modelId: 'acp:["antigravity_app","gemini-4-neon-medium"]',
+      modelType: 'runtime' as const,
+      modelOptions: {
+        providerInstanceId: 'antigravity_app',
+        nativeModelId: 'gemini-4-neon-medium',
+      },
+    }
+    const side = await messaging.createTemporaryRuntimeTask('Side question', {
+      source,
+      executionModel,
+    })
+    expect(side).toMatchObject({ deviceId: source.deviceId, runtime: 'acp' })
+    expect(listRuntimeWork).not.toHaveBeenCalled()
+    const [request] = createRuntimeTask.mock.calls[0]
+    expect(request).toMatchObject({
+      ...executionModel,
+      runtime: 'acp',
+      providerInstanceId: 'antigravity_app',
+      deviceId: source.deviceId,
+      workspacePath: source.workspacePath,
+      ephemeral: true,
+    })
+    expect(request.taskId).not.toBe(source.taskId)
+    expect(request.sideSource).toEqual({
+      deviceId: source.deviceId,
+      taskId: source.taskId,
+      workspacePath: source.workspacePath,
+      runtime: 'acp',
+    })
+    expect(request.workspaceSourceTask).toBeUndefined()
+    expect(request.execution).toBeUndefined()
+    if (!side) throw new Error('Missing temporary task address')
+    expect(
+      await messaging.sendRuntimePaneMessage({
+        address: side,
+        message: 'Continue',
+        ephemeral: true,
+      })
+    ).toBe(true)
+    expect(send.mock.calls[0][0]).toMatchObject({
+      address: side,
+      ...executionModel,
+      ephemeral: true,
+    })
+    expect(listRuntimeWork).not.toHaveBeenCalled()
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  test('rejects incomplete sources instead of creating an unrelated temporary task', async () => {
+    const { messaging, prepare } = messagingFixture()
+    const address = { deviceId: 'source-device', taskId: 'main-task', workspacePath: '/work' }
+    for (const source of [
+      null,
+      { ...address, runtime: 'codex' },
+      { ...address, runtime: 'acp', workspacePath: ' ' },
+      { ...address, runtime: 'acp', taskId: '' },
+    ]) {
+      const onError = vi.fn()
+      expect(await messaging.createTemporaryRuntimeTask('Side question', { source, onError })).toBe(
+        false
+      )
+      expect(onError).toHaveBeenCalledWith('请先打开一个已有对话后再开始临时聊天')
+    }
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
   test('hydrates a stale source address from the runtime work list', () => {
     expect(
       resolveTemporaryChatSource(
@@ -2146,6 +2276,24 @@ describe('prepareRuntimeAttachmentsForDevice', () => {
       expect(upload).toHaveBeenCalledWith(localAttachment)
     }
   )
+
+  test('resolves attachments by remote alias and rejects an ambiguous target before upload', async () => {
+    const remote = { ...device('primary', 'remote'), execution_target_id: 'target' }
+    const upload = vi.fn().mockResolvedValue(attachment({ id: 42, local_path: undefined }))
+    const local = attachment()
+    const result = await prepareRuntimeAttachmentsForDevice('target', [remote], [], [local], upload)
+    expect(result.attachmentIds).toEqual([42])
+    await expect(
+      prepareRuntimeAttachmentsForDevice(
+        'target',
+        [remote, { ...device('secondary', 'local'), execution_target_id: 'target' }],
+        [],
+        [local],
+        upload
+      )
+    ).rejects.toThrow(i18n.t('standIn.errors.executor_ambiguous'))
+    expect(upload).toHaveBeenCalledTimes(1)
+  })
 
   test('blocks cloud sending when local attachment upload is unavailable', async () => {
     await expect(

@@ -21,12 +21,21 @@ import {
   type WorkspaceStandInSettings,
 } from '@wegent/collaboration'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
-import { LOCAL_MODEL_SETTINGS_CHANGED_EVENT } from '@/features/model-settings/localModelSettings'
+import {
+  conversationProviderEvents,
+  LOCAL_MODEL_SETTINGS_CHANGED_EVENT,
+  matchesProviderDevice,
+  readProviderInventory,
+  type ConversationProviderChange,
+} from '@/features/model-settings/localModelSettings'
 import type { ModelOptions, UnifiedModel } from '@/types/api'
 
 type CatalogSource = 'native' | 'cloud'
 interface SourceState {
   nativeModels?: RunnerModel[]
+  useAppKey?: boolean
+  billingPending?: boolean
+  billingFailed?: boolean
   valid: boolean
   pending: boolean
   error: string | null
@@ -35,6 +44,7 @@ interface SourceState {
 }
 interface CatalogResult {
   nativeModels?: RunnerModel[]
+  useAppKey?: boolean
   error?: unknown
   runtimes?: Set<RunnerModelIdentity['runtime']>
   cloudModels?: UnifiedModel[]
@@ -78,6 +88,7 @@ function publishedSource(previous: SourceState, result: CatalogResult): SourceSt
   const baseline = isAuthorizationFailure(result.error) ? emptySource() : previous
   const nativeModels = result.error && baseline.valid ? baseline.nativeModels : undefined
   return {
+    useAppKey: result.useAppKey ?? baseline.useAppKey,
     nativeModels:
       nativeModels && result.nativeModels?.length
         ? [
@@ -113,12 +124,13 @@ function createStandInModelCatalog(
   const loadSource = async (
     source: CatalogSource,
     read: () => Promise<CatalogResult>,
-    invalidate = false
+    invalidate: boolean | 'billing' = false
   ) => {
     const revision = ++revisions[source]
     publish(source, {
-      ...(invalidate ? emptySource() : snapshot[source]),
-      pending: true,
+      ...(invalidate === true ? emptySource() : snapshot[source]),
+      pending: invalidate !== 'billing',
+      billingPending: invalidate === 'billing',
       error: null,
     })
     let result: CatalogResult
@@ -131,7 +143,16 @@ function createStandInModelCatalog(
     }
     if (listeners.size && revision === revisions[source]) {
       if (result.error) reportStandInError(`load_${source}_model_catalog`, result.error, deviceId)
-      publish(source, publishedSource(snapshot[source], result))
+      if (invalidate === 'billing' && result.error) {
+        publish(source, {
+          ...snapshot[source],
+          billingPending: false,
+          billingFailed: true,
+          error: getStandInErrorMessage(result.error),
+        })
+      } else {
+        publish(source, publishedSource(snapshot[source], result))
+      }
     }
   }
   const loadNative = (invalidate = false) => {
@@ -149,6 +170,9 @@ function createStandInModelCatalog(
         const code = !runtimes?.size ? response.errors?.[0] : undefined
         return {
           nativeModels: response.models,
+          useAppKey:
+            response.provider_instances?.find(item => item.id === 'antigravity_app')
+              ?.use_for_new_chats === true,
           runtimes,
           error: code ? { code } : undefined,
         }
@@ -166,6 +190,46 @@ function createStandInModelCatalog(
   return {
     getSnapshot: () => snapshot,
     invalidateNative: () => loadNative(true),
+    onProviderChange(event: ConversationProviderChange) {
+      const { detail } = event
+      if (!deviceId || !matchesProviderDevice(deviceId, detail.deviceId)) return
+      const { native } = snapshot
+      const read = services?.standInApi?.catalog
+      if (read && detail.billingOnly && native.valid && !native.pending) {
+        void loadSource(
+          'native',
+          async () => {
+            const inventory = await readProviderInventory(event, read, deviceId)
+            if (inventory.errors?.length) return { error: { code: inventory.errors[0] } }
+            if (typeof inventory.antigravity_app_key !== 'boolean')
+              return { error: { code: 'acp_provider_store_unavailable' } }
+            return {
+              nativeModels: native.nativeModels,
+              runtimes: native.runtimes,
+              useAppKey: inventory.antigravity_app_key,
+            }
+          },
+          'billing'
+        )
+        return
+      }
+      if (detail.useAppKey === undefined || native.pending || !native.valid) {
+        loadNative(true)
+      } else if (
+        native.billingPending ||
+        native.billingFailed ||
+        native.useAppKey !== detail.useAppKey
+      ) {
+        revisions.native++
+        publish('native', {
+          ...native,
+          billingPending: false,
+          billingFailed: false,
+          error: native.billingFailed ? null : native.error,
+          useAppKey: detail.useAppKey,
+        })
+      }
+    },
     refreshCloud: () => loadCloud(true),
     refresh() {
       loadNative()
@@ -216,7 +280,8 @@ export function useStandInModels(
   services: WorkbenchServices | undefined,
   draft: WorkspaceStandInSettings,
   active = true,
-  backgroundPurpose?: 'review' | 'learning' | 'cloudOnly'
+  backgroundPurpose?: 'review' | 'learning' | 'cloudOnly',
+  boundProvider: string | null = null
 ) {
   const cloudOnly = backgroundPurpose === 'cloudOnly'
   const deviceId = cloudOnly ? undefined : draft.executionDeviceId
@@ -232,9 +297,21 @@ export function useStandInModels(
     store.getSnapshot,
     store.getSnapshot
   )
-  useDOMEvent('window', LOCAL_MODEL_SETTINGS_CHANGED_EVENT, store.invalidateNative, {
-    enabled: active,
-  })
+  useDOMEvent<ConversationProviderChange>(
+    conversationProviderEvents,
+    'change',
+    store.onProviderChange,
+    { enabled: active && !cloudOnly }
+  )
+  useDOMEvent<CustomEvent<{ providerDeviceId?: string }>>(
+    'window',
+    LOCAL_MODEL_SETTINGS_CHANGED_EVENT,
+    event => {
+      // Provider changes already arrived through the device-scoped event.
+      if (!event.detail?.providerDeviceId) store.invalidateNative()
+    },
+    { enabled: active && !cloudOnly }
+  )
   const refresh = () => {
     if (active) store.refresh()
   }
@@ -261,15 +338,19 @@ export function useStandInModels(
             provider => supportsPurposeCloud(provider.id) && runtimes?.has(provider.id)
           )?.id
   const reportedModels = readyCatalog?.native.nativeModels
+  const useAppKey =
+    boundProvider === 'antigravity_app' ||
+    (boundProvider !== 'antigravity' && readyCatalog?.native.useAppKey === true)
   const nativeCatalog = useMemo(() => {
+    const nativeModels = reportedModels ?? []
     const entries = runnerModelCatalog(
-      reportedModels ?? [],
+      nativeModels,
       [],
       backgroundPurpose ? defaultRuntimeId : undefined
     )
     const models = backgroundPurpose
       ? entries.map(entry => entry.model)
-      : conversationRunnerModels(reportedModels ?? [])
+      : conversationRunnerModels(nativeModels)
     return { entries, models }
   }, [backgroundPurpose, defaultRuntimeId, reportedModels])
   const nativeValid = Boolean(readyCatalog?.native.valid)
@@ -283,12 +364,11 @@ export function useStandInModels(
     !cloudValid &&
     !readyCatalog.cloud.error
   )
-  const { models, byIdentity, bySelection, defaultIdentity } = useMemo(() => {
+  const { byIdentity, bySelection, view } = useMemo(() => {
     const cloudEntries = cloudRuntime ? runnerModelCatalog([], cloudModels ?? [], cloudRuntime) : []
     const byIdentity = new Map<string, RunnerModelCatalogEntry>()
     const bySelection = new Map<string, RunnerModelCatalogEntry>()
-    let defaultIdentity: RunnerModelIdentity | null = null
-    let defaultCount = 0
+    const defaults: RunnerModelCatalogEntry[] = []
     const add = (entries: RunnerModelCatalogEntry[], valid: boolean) => {
       for (const entry of entries) {
         if (!active || !valid) continue
@@ -298,10 +378,7 @@ export function useStandInModels(
           bySelection,
           identityKey: runnerModelKey,
         })
-        if (entry.isDefault) {
-          defaultIdentity = entry.identity
-          defaultCount++
-        }
+        if (entry.isDefault) defaults.push(entry)
       }
     }
     add(nativeCatalog.entries, nativeValid)
@@ -310,14 +387,27 @@ export function useStandInModels(
       active && cloudValid && cloudProvider?.modelPolicy.waitsForCloudCatalogDefault
         ? preferredCloudModel(cloudEntries)
         : null
-    return {
-      models: [...nativeCatalog.models, ...cloudEntries.map(entry => entry.model)],
-      byIdentity,
-      bySelection,
-      defaultIdentity: waitingForCloud
-        ? null
-        : (preferred ?? (defaultCount === 1 ? defaultIdentity : null)),
+    // Both billing choices share the converted models and identity indexes.
+    const all = [...nativeCatalog.models, ...cloudEntries.map(entry => entry.model)]
+    const buildView = (hidden: string) => {
+      const visible = (model: UnifiedModel) => model.config?.providerInstanceId !== hidden
+      const candidates = defaults.filter(entry => visible(entry.model))
+      return {
+        models: all.filter(visible),
+        defaultIdentity: waitingForCloud
+          ? null
+          : (preferred ?? (candidates.length === 1 ? candidates[0].identity : null)),
+      }
     }
+    const views = new Map<string, ReturnType<typeof buildView>>()
+    const view = (hidden: string) => {
+      const cached = views.get(hidden)
+      if (cached) return cached
+      const result = buildView(hidden)
+      views.set(hidden, result)
+      return result
+    }
+    return { byIdentity, bySelection, view }
   }, [
     active,
     cloudModels,
@@ -328,8 +418,20 @@ export function useStandInModels(
     nativeValid,
     waitingForCloud,
   ])
+  const hiddenProvider = useAppKey ? 'antigravity' : 'antigravity_app'
+  const billingPending = !boundProvider && readyCatalog?.native.billingPending
+  const billingFailed = !boundProvider && readyCatalog?.native.billingFailed
+  const { models, defaultIdentity } = view(hiddenProvider)
   const identity = draft.model ?? defaultIdentity
-  const selectedEntry = identity ? byIdentity.get(runnerModelKey(identity)) : undefined
+  const visibleIdentity = (value: RunnerModelIdentity | null) =>
+    value?.runtime === 'acp' &&
+    (value.provider === hiddenProvider ||
+      ((billingPending || billingFailed) &&
+        (value.provider === 'antigravity' || value.provider === 'antigravity_app')))
+      ? null
+      : value
+  const selectedEntry =
+    identity && visibleIdentity(identity) ? byIdentity.get(runnerModelKey(identity)) : undefined
   const selectedModel = useMemo(
     () =>
       identity
@@ -353,10 +455,12 @@ export function useStandInModels(
   )
   const resolve = (model: UnifiedModel | null, options?: ModelOptions) => {
     if (!model) return null
-    return resolveRuntimeProvider(model.runtime?.family).standInPolicy.resolveModelIdentity(
-      model,
-      options,
-      { byIdentity, bySelection, identityKey: runnerModelKey }
+    return visibleIdentity(
+      resolveRuntimeProvider(model.runtime?.family).standInPolicy.resolveModelIdentity(
+        model,
+        options,
+        { byIdentity, bySelection, identityKey: runnerModelKey }
+      )
     )
   }
   const isSourceLoading = (source: CatalogSource) => {
@@ -372,6 +476,11 @@ export function useStandInModels(
   }
   const isLoadingModel = (model: UnifiedModel | null) => {
     if (!active) return true
+    if (billingPending) {
+      const provider =
+        model === selectedModel ? identity?.provider : model?.config?.providerInstanceId
+      if (provider === 'antigravity' || provider === 'antigravity_app') return true
+    }
     if (cloudOnly) return isSourceLoading('cloud')
     if (!model && !draft.model && waitingForCloud) return true
     if (model && resolve(model)) return false
@@ -386,7 +495,10 @@ export function useStandInModels(
     return isSourceLoading(source)
   }
   const errors = {
-    native: readyCatalog?.native.error ?? null,
+    native:
+      readyCatalog?.native.billingFailed && (boundProvider || selectedEntry)
+        ? null
+        : (readyCatalog?.native.error ?? null),
     cloud: readyCatalog?.cloud.error ?? null,
   }
   return {

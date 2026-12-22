@@ -5,8 +5,12 @@ import { modelSelectionKey, withoutPersistentMode } from '@/lib/model-ui'
 import { modelCatalogIndex } from '@wegent/collaboration/controls/model-selector-utils'
 import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
 import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
+import type { StandInExecutorApi } from '@/api/standIn'
+import { currentAntigravityBilling } from './useConversationToolSelection'
+import { billingModel, followsAntigravityBilling } from './antigravityBillingPicker'
 import {
   modelFromTaskSnapshot,
+  providerExecutionToolId,
   restoreNativeModelOptions,
 } from '@wegent/chat-core/runtime-model-selection'
 import type {
@@ -43,6 +47,7 @@ interface RuntimeTaskModelStore {
 }
 
 interface UseRuntimeTaskModelSelectionOptions {
+  readCatalog?: StandInExecutorApi['catalog']
   userId: number
   resolveTask: (address: RuntimeTaskAddress) => RuntimeTaskSummary | null
   modelStore: RuntimeTaskModelStore
@@ -59,6 +64,7 @@ function runtimeTaskModelScopeKey(userId: number, address: RuntimeTaskAddress): 
 }
 
 export function useRuntimeTaskModelSelection({
+  readCatalog,
   userId,
   resolveTask,
   modelStore,
@@ -158,6 +164,29 @@ export function useRuntimeTaskModelSelection({
       // validation instead of treating the absent catalog entry as unavailable.
       const activeTaskSelectionReady = resolveActiveTaskSelectionReady?.(address) === true
       const savedOptions = restoreNativeModelOptions(taskModel, taskOptions)
+      const selectedModelOptions =
+        scopedModelOptions === null
+          ? savedOptions
+          : hasScopedModel
+            ? scopedModelOptions
+            : { ...savedOptions, ...scopedModelOptions }
+      const handle = task?.runtimeHandle ?? address.runtimeHandle
+      const owner = handle?.providerInstanceId
+      const billing =
+        typeof owner === 'string' &&
+        followsAntigravityBilling(
+          providerExecutionToolId(owner),
+          address,
+          handle,
+          effectiveModel,
+          taskOptions
+        )
+          ? currentAntigravityBilling(readCatalog, address.deviceId)
+          : undefined
+      const selectedModel =
+        billing !== undefined && typeof owner === 'string'
+          ? billingModel(models, billing, owner, effectiveModel, selectedModelOptions)
+          : effectiveModel
       return {
         // A model chosen in this pane is authoritative even before the task
         // summary arrives. An empty scoped entry is not.
@@ -165,20 +194,20 @@ export function useRuntimeTaskModelSelection({
         // A resolved conversation whose saved model was deleted is not ready
         // to send, but it must stay recoverable: the selector remains usable
         // so the user can choose a replacement.
-        selectionReady: activeTaskSelectionReady || (hasUsableSelection && selectedModelAvailable),
+        selectionReady:
+          billing === undefined
+            ? activeTaskSelectionReady || (hasUsableSelection && selectedModelAvailable)
+            : hasUsableSelection && Boolean(selectedModel),
+        ...(billing !== undefined && !selectedModel && { billingModelUnavailable: true }),
         taskSelection,
         activeModel: taskModel,
         ...((task?.runtimeHandle ?? address.runtimeHandle)?.modelProviderRouting === 'thread'
           ? { supportsModelProviderSwitch: true }
           : {}),
-        selectedModel: effectiveModel,
-        // An options-only scoped entry must not drop saved routing options.
-        selectedModelOptions:
-          scopedModelOptions === null
-            ? savedOptions
-            : hasScopedModel
-              ? scopedModelOptions
-              : { ...savedOptions, ...scopedModelOptions },
+        // A pane can retain these controls while billing changes. Keep the
+        // original choice available for re-resolution without enabling send.
+        selectedModel: selectedModel ?? effectiveModel,
+        selectedModelOptions,
       }
     },
     [
@@ -186,6 +215,8 @@ export function useRuntimeTaskModelSelection({
       getSelectedModelOptionsForScope,
       hasSelectionForScope,
       modelIndex,
+      models,
+      readCatalog,
       persistentModeEnabled,
       resolveActiveTaskSelectionReady,
       resolveTask,

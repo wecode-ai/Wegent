@@ -175,7 +175,9 @@ export async function sendTemporaryChatMessage(
   )
     return false
   if (historySource && !scopedHistory.available) return false
-  if (nativeConversation && sessionCommands.nativeSubmissionPending()) return false
+  // Until the first task has an address, a second submission would fork again.
+  // Leave the new draft and its attachments untouched until it can be queued.
+  if ((nativeConversation || !address) && sessionCommands.nativeSubmissionPending()) return false
   if (!canSendWithCurrentModel()) return false
   context.onValidatedSubmit?.()
   if (!standalone) context.onValidSubmit?.()
@@ -315,7 +317,7 @@ export async function sendTemporaryChatMessage(
       setMessages(getRuntimeConversationMessages(nextAddress))
       setAddress(nextAddress)
     }
-    if (replaceConversation) sessionCommands.setNativeSubmissionPending(true)
+    sessionCommands.setNativeSubmissionPending(true)
     try {
       targetAddress = createTask
         ? await createTask(message, {
@@ -339,7 +341,7 @@ export async function sendTemporaryChatMessage(
             onRuntimeTaskOptimisticOpen: handleOptimisticOpen,
           })
     } finally {
-      if (replaceConversation) sessionCommands.setNativeSubmissionPending(false)
+      sessionCommands.setNativeSubmissionPending(false)
     }
   }
 
@@ -369,8 +371,8 @@ export async function sendTemporaryChatMessage(
   const deferLocalMessage = Boolean(
     pendingRequestUserInputPayload(getRuntimeConversationMessages(targetAddress))
   )
-  const turnIdsBeforeSend = getRuntimeConversationTurnIds(targetAddress)
-  if (!deferLocalMessage) {
+  const turnIdsBeforeSend = deferLocalMessage ? getRuntimeConversationTurnIds(targetAddress) : null
+  if (!turnIdsBeforeSend) {
     applyRuntimeConversationAction(targetAddress, {
       type: 'user_added',
       message: createRuntimeUserMessage(message, messageAttachments, {
@@ -405,7 +407,7 @@ export async function sendTemporaryChatMessage(
     }
   )
   if (sent) {
-    if (deferLocalMessage && !queued) {
+    if (turnIdsBeforeSend && !queued) {
       setMessages(
         appendAcceptedRuntimeConversationMessage(
           targetAddress,

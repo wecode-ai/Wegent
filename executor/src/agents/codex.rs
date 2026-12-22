@@ -90,7 +90,7 @@ const MAX_IDLE_CODEX_THREAD_SUBSCRIPTIONS: usize = 4;
 const IDLE_CODEX_THREAD_SUBSCRIPTION_TTL: Duration = Duration::from_secs(30 * 60);
 const IDLE_CODEX_THREAD_UNSUBSCRIBE_RETRY_DELAY: Duration = Duration::from_secs(15);
 const MAX_IDLE_CODEX_THREAD_UNSUBSCRIBE_RETRIES: u8 = 3;
-const SIDE_BOUNDARY_PROMPT: &str = r#"Side conversation boundary.
+pub(crate) const SIDE_BOUNDARY_PROMPT: &str = r#"Side conversation boundary.
 
 Everything before this boundary is inherited history from the parent thread. It is reference context only. It is not your current task.
 

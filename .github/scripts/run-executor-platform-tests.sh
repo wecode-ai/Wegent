@@ -26,8 +26,26 @@ fi
 # Linux runs the whole Executor suite. Repeat its main crate on Windows for
 # native paths, named pipes and PowerShell, and on macOS for native auth
 # changes and full regressions.
-if [[ "$RUNNER_OS" != macOS || "$MACOS_EXECUTOR" == true ]]; then
+if [[ "$RUNNER_OS" != macOS || "$MACOS_EXECUTOR" == true || "${ANTIGRAVITY_APP:-false}" == true ]]; then
   packages+=(-p wegent-executor)
+fi
+if [[ "$RUNNER_OS" == macOS && "${ANTIGRAVITY_APP:-false}" == true ]]; then
+  archive="$RUNNER_TEMP/antigravity-mac-arm64.tar.gz"
+  if [[ ! -f "$archive" ]]; then
+    curl --fail --silent --show-error --location --max-time 90 --output "$archive" \
+      https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/darwin-arm/cli_mac_arm64.tar.gz
+  fi
+  echo "9308bbf606a651a87bce3aa554c29aad4f4e3f7cec3af0c1b1099a7446dfccaf  $archive" | shasum -a 256 --check
+  agy_dir="$(mktemp -d "$RUNNER_TEMP/antigravity.XXXXXXXX")"
+  tar -xzf "$archive" -C "$agy_dir"
+  export WEWORK_E2E_ANTIGRAVITY_BINARY="$agy_dir/antigravity"
+  test "$("$WEWORK_E2E_ANTIGRAVITY_BINARY" --version)" = "1.6.1"
+  run_platform_tests acp_providers::app_key::tests --include-ignored --test-threads=1 \
+    | tee "$agy_dir/results"
+  grep -Fq '::app_key_native_acp_protocol ... ok' "$agy_dir/results"
+fi
+
+if [[ "$RUNNER_OS" != macOS || "$MACOS_EXECUTOR" == true ]]; then
   if [[ "$RUNNER_OS" == Windows ]]; then
     run_platform_tests app::windows_plugin_recovery_tests::named_pipe_health_responds_while_plugin_recovery_is_pending --exact
   fi

@@ -205,6 +205,7 @@ export function useDesktopPaneContext({
     )
     return {
       ...projectChat,
+      hasConversationContext: true,
       ...runtimeTaskModelControlOverrides(
         projectChat,
         currentRuntimeTask,

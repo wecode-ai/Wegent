@@ -1,0 +1,488 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react'
+import { afterEach, expect, test, vi } from 'vitest'
+import { requestLocalExecutor } from '@/desktop/localExecutor'
+import { conversationRunnerModels } from '@wegent/collaboration'
+import { useRuntimeTaskModelSelection } from '@/features/workbench/useRuntimeTaskModelSelection'
+import {
+  conversationExecutionTools,
+  selectedModelExecutionFields,
+} from '@/features/workbench/runtimeModelSelection'
+import {
+  antigravitySideDraft,
+  useAntigravityBillingPicker,
+} from '@/features/workbench/antigravityBillingPicker'
+import {
+  useConversationToolCatalog,
+  useConversationToolSelection,
+} from '@/features/workbench/useConversationToolSelection'
+import {
+  conversationProviderEvents,
+  LOCAL_MODEL_SETTINGS_CHANGED_EVENT,
+} from '@/features/model-settings/localModelSettings'
+import type { StandInExecutorApi } from '@/api/standIn'
+import { useStandInConversationModel } from '@/features/todo/useStandInConversationModel'
+import { useStandInModels } from '@/features/todo/useStandInModels'
+import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { ConversationProvidersSettings } from './ConversationProvidersSettings'
+
+vi.mock('@/desktop/localExecutor', () => ({ requestLocalExecutor: vi.fn() }))
+vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+
+afterEach(() => {
+  cleanup()
+  vi.resetAllMocks()
+})
+
+test('one Antigravity row switches billing directly and remembers the configured executable', async () => {
+  const sub = {
+    id: 'antigravity',
+    kind: 'antigravity',
+    runtime: 'acp' as const,
+    label: 'Antigravity',
+    executable: '/opt/tools/agy',
+    available: true,
+  }
+  const id = 'antigravity_app'
+  const app = {
+    id,
+    kind: id,
+    runtime: 'acp' as const,
+    label: 'Antigravity · App Key',
+    executable: 'agy',
+    available: false,
+    error: 'not_configured' as string | undefined,
+    use_for_new_chats: false,
+  }
+  const rpc = vi.mocked(requestLocalExecutor)
+  const writes: unknown[] = []
+  let grant!: () => void
+  const authorization = new Promise<void>(resolve => {
+    grant = resolve
+  })
+  rpc.mockImplementation(async (method, params) => {
+    if (method === 'runtime.runner.acp_provider.list')
+      return { device_id: 'local', provider_instances: [sub, { ...app }] }
+    if (method === 'runtime.runner.acp_provider.remove' && params?.id === id) {
+      app.available = false
+      app.error = 'not_configured'
+      return { removed: true }
+    }
+    if (method !== 'runtime.runner.acp_provider.save' || params?.kind !== id)
+      throw new Error('Unexpected authentication flow')
+    writes.push(params)
+    if (params.useForNewChats === true) await authorization
+    app.use_for_new_chats = params.useForNewChats !== false
+    if (app.use_for_new_chats && !app.available) {
+      app.available = true
+      app.executable = String(params.executable)
+      app.error = undefined
+    }
+    return { ...app }
+  })
+  type Catalog = Awaited<ReturnType<StandInExecutorApi['catalog']>>
+  const inventory = (): Catalog => ({
+    models: [],
+    provider_instances: [
+      { ...sub, runtime: 'acp' },
+      { ...app, runtime: 'acp' },
+    ],
+  })
+  const original = inventory()
+  let complete!: (value: Catalog) => void
+  const pending = new Promise<Catalog>(resolve => {
+    complete = resolve
+  })
+  const read = vi
+    .fn<
+      StandInExecutorApi['catalog']
+    >(async (_, options) => (options?.billingOnly ? { models: [], antigravity_app_key: app.use_for_new_chats } : inventory()))
+    .mockReturnValueOnce(pending)
+  const { result } = renderHook(() => [
+    useConversationToolCatalog('local', read, true),
+    useConversationToolCatalog('local', read, true),
+    useConversationToolCatalog('remote', read, true),
+  ])
+  const bound = renderHook(() => useConversationToolCatalog('local', read, true, false))
+  const page = render(<ConversationProvidersSettings />)
+  await screen.findByTestId('antigravity-billing-app')
+  fireEvent(window, new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT))
+  // Two panes on the same device share the still-pending inventory read.
+  expect(read.mock.calls.map(([device]) => device)).toEqual(['local', 'remote'])
+  const onlyOnApp = 'gemini-4-neon-medium'
+  const models = conversationRunnerModels(
+    [sub, app].map(instance => ({
+      runtime: instance.runtime,
+      provider: instance.id,
+      provider_instance_id: instance.id,
+      account_label: instance.label,
+      label: 'Gemini 4 Neon',
+      is_default: true,
+      model_id: instance === app ? onlyOnApp : 'gemini-4-neon-high',
+      local_model_id: instance === app ? onlyOnApp : 'gemini-4-neon-high',
+    }))
+  )
+  const originalName = 'acp:["antigravity","gemini-4-neon-medium"]'
+  const source = {
+    taskId: 'example',
+    deviceId: 'local',
+    runtime: 'acp',
+    runtimeHandle: {
+      providerInstanceId: sub.id,
+      modelSelection: {
+        modelName: originalName,
+        modelType: 'runtime',
+        options: { providerInstanceId: sub.id, nativeModelId: onlyOnApp },
+      },
+    },
+  }
+  const reopened = renderHook(() =>
+    useRuntimeTaskModelSelection({
+      userId: 1,
+      readCatalog: read,
+      resolveTask: () => null,
+      modelStore: {
+        models,
+        hasSelectionForScope: () => false,
+        getSelectedModelForScope: () => null,
+        getSelectedModelOptionsForScope: () => ({}),
+        setSelectionForScope: vi.fn(),
+        setSelectedModelForScope: vi.fn(),
+        setSelectedModelAndOptionsForScope: vi.fn(),
+        setSelectedModelOptionForScope: vi.fn(),
+      },
+    })
+  )
+  expect(writes).toHaveLength(0)
+  const catalog = vi.fn<StandInExecutorApi['catalog']>(async (deviceId, options) => {
+    if (options?.billingOnly) return { models: [], antigravity_app_key: app.use_for_new_chats }
+    const data = inventory()
+    const providers = deviceId === 'local' ? data.provider_instances : original.provider_instances
+    return {
+      provider_instances: providers,
+      models: (providers ?? [])
+        .filter(item => item.available)
+        .map(item => ({
+          runtime: item.runtime,
+          provider: item.id,
+          provider_instance_id: item.id,
+          account_label: item.label,
+          model_id: 'gemini-4-neon-high',
+          local_model_id: 'gemini-4-neon-high',
+          label: 'Gemini 4 Neon',
+          is_default: true,
+        })),
+    }
+  })
+  const services = {
+    standInApi: { catalog },
+    modelApi: { listModels: async () => ({ data: [] }) },
+  } as unknown as WorkbenchServices
+  const settings = { executionDeviceId: 'local', prompt: '', enabled: true, version: 0 }
+  const draft = renderHook(() =>
+    useStandInModels(services, {
+      ...settings,
+      model: { runtime: 'acp', provider: sub.id, model_id: 'gemini-4-neon-high' },
+    })
+  )
+  const assistants = renderHook(() => [
+    useStandInConversationModel(services, settings),
+    useStandInConversationModel(services, settings, true, undefined, sub.id),
+    useStandInConversationModel(services, { ...settings, executionDeviceId: 'remote' }),
+  ])
+  const assistantProviders = () =>
+    assistants.result.current.map(control =>
+      control.models.map(model => model.config?.providerInstanceId)
+    )
+  await waitFor(() => expect(assistantProviders()).toEqual([[sub.id], [sub.id], [sub.id]]))
+  let boundInstances: typeof bound.result.current.instances
+  for (const mode of ['app', 'subscription', 'app', 'subscription']) {
+    const next = mode === 'app' ? id : sub.id
+    fireEvent.click(screen.getByTestId('antigravity-billing-' + mode))
+    if (writes.length === 3) {
+      try {
+        page.unmount()
+        render(<ConversationProvidersSettings />)
+        await screen.findByTestId('conversation-provider-refresh-' + sub.id)
+      } finally {
+        await act(async () => {
+          grant()
+        })
+      }
+    }
+    await screen.findByTestId('conversation-provider-refresh-' + next)
+    if (mode === 'app' && writes.length === 1)
+      await act(async () => {
+        complete(original)
+        await pending
+      })
+    expect(result.current.map(catalog => catalog.instances?.[1].use_for_new_chats)).toEqual([
+      mode === 'app',
+      mode === 'app',
+      false,
+    ])
+    expect(read.mock.calls.map(([device]) => device)).toEqual(['local', 'remote'])
+    expect(bound.result.current.useAppKey).toBe(mode === 'app')
+    boundInstances ??= bound.result.current.instances
+    expect(bound.result.current.instances).toBe(boundInstances)
+    const gateway = reopened.result.current.resolveRuntimeTaskModelSelection({
+      taskId: 'gateway',
+      deviceId: 'local',
+      runtime: 'acp',
+      runtimeHandle: {
+        providerInstanceId: sub.id,
+        modelSelection: {
+          modelName: 'removed',
+          modelType: 'runtime',
+          options: {
+            providerInstanceId: sub.id,
+            nativeModelId: 'removed',
+            weworkAntigravityModel: 'removed',
+          },
+        },
+      },
+    })
+    expect(gateway.selectionReady).toBe(false)
+    expect(gateway.billingModelUnavailable).toBeUndefined()
+    const selection = reopened.result.current.resolveRuntimeTaskModelSelection(source)
+    expect(selection.selectionReady).toBe(mode === 'app')
+    if (mode === 'app') {
+      const fields = selectedModelExecutionFields(
+        selection.selectedModel,
+        selection.selectedModelOptions
+      )
+      expect(fields).toMatchObject({
+        modelId: originalName,
+        modelOptions: { providerInstanceId: sub.id, nativeModelId: onlyOnApp },
+      })
+      const draft = antigravitySideDraft(
+        source,
+        null,
+        reopened.result.current.resolveRuntimeTaskModelSelection
+      )!
+      const tools = conversationExecutionTools(models, boundInstances!)
+      const controls = {
+        ...draft.selection,
+        models: tools.get(draft.tool)!.models,
+        setSelectedModelOption: vi.fn(),
+        onModelSelectorOpenChange: vi.fn(),
+      }
+      const side = renderHook(() =>
+        useAntigravityBillingPicker(
+          controls,
+          tools,
+          draft.tool,
+          draft.source,
+          draft.handle,
+          models,
+          bound.result.current.useAppKey
+        )
+      )
+      act(() => side.result.current.onModelSelectorOpenChange(true))
+      const visible = side.result.current.models
+      expect(visible[0].modelId).toBe(onlyOnApp)
+      act(() => side.result.current.onModelSelectorOpenChange(false))
+      expect(side.result.current.models).toBe(visible)
+      expect(
+        selectedModelExecutionFields(
+          side.result.current.selectedModel,
+          side.result.current.selectedModelOptions
+        )
+      ).toEqual(fields)
+      side.unmount()
+    } else {
+      expect(selection.billingModelUnavailable).toBe(true)
+      expect(selection.selectedModel?.name).toBe(originalName)
+    }
+    await waitFor(() => expect(assistantProviders()).toEqual([[next], [sub.id], [sub.id]]))
+    expect(assistants.result.current[0].selectedIdentity?.provider).toBe(next)
+    expect(draft.result.current.models.map(model => model.config?.providerInstanceId)).toEqual([
+      next,
+    ])
+    expect(catalog.mock.calls.filter(([device]) => device === 'remote')).toHaveLength(1)
+    expect(screen.getAllByText('Antigravity')).toHaveLength(1)
+    expect(screen.queryByText(app.label)).toBeNull()
+    expect(screen.queryByTestId('conversation-provider-form')).toBeNull()
+  }
+  const connect = expect.objectContaining({
+    kind: id,
+    executable: sub.executable,
+    expectedAppKey: false,
+  })
+  const disconnect = { kind: id, id, useForNewChats: false }
+  expect(writes).toEqual([connect, disconnect, { kind: id, id, useForNewChats: true }, disconnect])
+  expect(app.executable).toBe(sub.executable)
+  const initialReads = catalog.mock.calls.length
+  for (const enabled of [true, false]) {
+    app.use_for_new_chats = enabled
+    act(() => {
+      conversationProviderEvents.dispatchEvent(
+        new CustomEvent('change', { detail: { deviceId: 'local', billingOnly: true } })
+      )
+    })
+    await screen.findByTestId('conversation-provider-refresh-' + (enabled ? id : sub.id))
+    await waitFor(() =>
+      expect(assistantProviders()).toEqual([[enabled ? id : sub.id], [sub.id], [sub.id]])
+    )
+    expect(result.current[0].instances?.[1].use_for_new_chats).toBe(enabled)
+  }
+  expect(catalog.mock.calls.slice(initialReads)).toEqual([
+    ['local', { inventoryOnly: true, billingOnly: true }],
+    ['local', { inventoryOnly: true, billingOnly: true }],
+  ])
+  catalog.mockResolvedValueOnce({ models: [], errors: ['acp_provider_store_unavailable'] })
+  act(() => {
+    conversationProviderEvents.dispatchEvent(
+      new CustomEvent('change', { detail: { deviceId: 'local', billingOnly: true } })
+    )
+  })
+  await waitFor(() => expect(assistants.result.current[0].error).toBeTruthy())
+  expect(assistants.result.current[0].selectedIdentity).toBeNull()
+  expect(assistants.result.current[1].selectedIdentity?.provider).toBe(sub.id)
+  expect(assistants.result.current[1].error).toBeNull()
+  expect(assistants.result.current[2].selectedIdentity?.provider).toBe(sub.id)
+  rpc.mockImplementationOnce(async () => {
+    app.available = false
+    app.error = 'app_key_unavailable'
+    return { error: app.error }
+  })
+  fireEvent.click(screen.getByTestId('antigravity-billing-app'))
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'workbench.antigravity_app_key_unavailable'
+  )
+  fireEvent.click(screen.getByTestId('conversation-provider-remove'))
+  fireEvent.click(screen.getByTestId('conversation-provider-remove'))
+  await waitFor(() => expect(screen.queryByTestId('conversation-provider-form')).toBeNull())
+  expect(app.error).toBe('not_configured')
+  expect(app.use_for_new_chats).toBe(false)
+})
+
+test('a hidden draft cannot use old App Key billing while inventory reloads or fails', async () => {
+  const id = 'antigravity_app'
+  const model = {
+    name: 'gemini',
+    type: 'runtime' as const,
+    runtime: { family: 'acp' as const },
+    config: { providerInstanceId: id },
+  }
+  const read = vi
+    .fn<StandInExecutorApi['catalog']>()
+    .mockResolvedValueOnce({
+      models: [],
+      provider_instances: [
+        {
+          id,
+          runtime: 'acp',
+          label: 'Antigravity · App Key',
+          available: true,
+          use_for_new_chats: true,
+        },
+      ],
+    })
+    .mockRejectedValueOnce(new Error('Inventory unavailable'))
+    .mockResolvedValueOnce({
+      models: [],
+      provider_instances: [{ id: 'codex', runtime: 'codex', label: 'Codex', available: true }],
+      errors: ['acp_provider_store_unavailable'],
+    })
+    .mockResolvedValueOnce({
+      models: [],
+      provider_instances: [
+        {
+          id,
+          runtime: 'acp',
+          label: 'Antigravity · App Key',
+          available: true,
+          use_for_new_chats: true,
+        },
+      ],
+    })
+  const { result, rerender } = renderHook(
+    (visible: boolean) =>
+      useConversationToolSelection({
+        enabled: true,
+        catalogEnabled: visible,
+        canSwitchTools: true,
+        scopeKey: 'draft',
+        ownershipKey: 'local',
+        deviceId: 'local',
+        readCatalog: read,
+        models: [model],
+        selectedModel: model,
+        onSelectModel: vi.fn(),
+      }),
+    { initialProps: true }
+  )
+  await waitFor(() => expect(result.current.selectedModel).toBe(model))
+  expect(result.current.requiresToolSelection).toBe(false)
+  rerender(false)
+  rerender(true)
+  expect(result.current.selectedModel).toBeNull()
+  expect(result.current.requiresToolSelection).toBe(true)
+  await waitFor(() => expect(result.current.catalogError).toBe(true))
+  expect(result.current.requiresToolSelection).toBe(true)
+  expect(result.current.selectedModel).toBeNull()
+  act(() => result.current.retryCatalog())
+  await waitFor(() => expect(result.current.conversationTools[0]?.id).toBe('codex'))
+  expect(result.current.catalogError).toBe(true)
+  expect(result.current.requiresToolSelection).toBe(true)
+  act(() => result.current.retryCatalog())
+  await waitFor(() => expect(result.current.selectedModel).toBe(model))
+  expect(result.current.catalogError).toBe(false)
+})
+
+test('App Key requires opt-in and can reconnect after the key disappears without starting OAuth', async () => {
+  const id = 'antigravity_app'
+  const rpc = vi.mocked(requestLocalExecutor)
+  const app = { id, kind: id, label: 'Antigravity · App Key', executable: 'agy', args: ['acp'] }
+  const connected = { ...app, available: true }
+  const unavailable = { ...app, available: false, error: 'app_key_unavailable' }
+  let current: typeof unavailable | typeof connected = { ...unavailable, error: 'not_configured' }
+  let hasKey = true
+  const writes: unknown[] = []
+  let reloads = 0
+  rpc.mockImplementation(async (method, params) => {
+    if (method === 'runtime.runner.acp_provider.list') {
+      reloads++
+      return { provider_instances: [current] }
+    }
+    writes.push({ method, params })
+    if (method !== 'runtime.runner.acp_provider.save' || params?.kind !== id) {
+      throw new Error('Unexpected authentication flow')
+    }
+    current = hasKey ? connected : unavailable
+    return current
+  })
+  render(<ConversationProvidersSettings />)
+  const edit = 'conversation-provider-edit-' + id
+  const refresh = 'conversation-provider-refresh-' + id
+  fireEvent.click(await screen.findByTestId(edit))
+  expect(writes).toEqual([])
+  fireEvent.click(screen.getByTestId('conversation-provider-save'))
+  await screen.findByTestId(refresh)
+  hasKey = false
+  fireEvent.click(screen.getByTestId(refresh))
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'workbench.antigravity_app_key_unavailable'
+  )
+  await waitFor(() => expect(screen.queryByTestId(refresh)).toBeNull())
+  fireEvent.click(screen.getByTestId(edit))
+  const beforeRetry = reloads
+  fireEvent.click(screen.getByTestId('conversation-provider-save'))
+  expect((await screen.findByRole('alert')).textContent).toBe(
+    'workbench.antigravity_app_key_unavailable'
+  )
+  expect(reloads).toBe(beforeRetry)
+  hasKey = true
+  fireEvent.click(screen.getByTestId('conversation-provider-save'))
+  await screen.findByTestId(refresh)
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(writes).toHaveLength(4)
+})

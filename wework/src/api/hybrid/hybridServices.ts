@@ -657,6 +657,11 @@ export function createHybridWorkbenchServices(
           data: RuntimeTaskCreateRequest,
           beforeDispatch?: () => Promise<void>
         ) {
+          // The App HTTP create contract drops sideSource. Never bill a fresh
+          // conversation when the user asked to inherit the native ACP session.
+          if (data.sideSource?.runtime === 'acp') {
+            throw new Error('remote-app-side-source-unsupported')
+          }
           try {
             return await cloudServices.runtimeWorkApi!.createRuntimeTask(data, beforeDispatch)
           } catch (error) {

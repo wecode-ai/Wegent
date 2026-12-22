@@ -302,7 +302,7 @@ pub(in crate::runtime_work::handler) fn search(
     }
     let mut db = provider_db()?;
     let overlay = if stale_models::should_check_provider(provider) {
-        stale_models::ensure_antigravity_clean(&mut db, &path)
+        stale_models::ensure_antigravity_clean(&mut db, &path)?
     } else {
         None
     };
@@ -326,7 +326,7 @@ pub(in crate::runtime_work::handler) fn pinned_model(
     }
     let mut db = provider_db()?;
     let overlay = if provider == ANTIGRAVITY_ID {
-        let overlay = stale_models::ensure_antigravity_clean(&mut db, &path);
+        let overlay = stale_models::ensure_antigravity_clean(&mut db, &path)?;
         if overlay
             .as_deref()
             .is_some_and(|overlay| overlay.is_stale(model_id))
@@ -423,7 +423,7 @@ fn read_pinned_model(provider: &str, model_id: &str) -> Result<Option<PinnedMode
     }
     let mut db = provider_db()?;
     if provider == ANTIGRAVITY_ID
-        && stale_models::ensure_antigravity_clean(&mut db, &path)
+        && stale_models::ensure_antigravity_clean(&mut db, &path)?
             .as_deref()
             .is_some_and(|overlay| overlay.is_stale(model_id))
     {
@@ -528,7 +528,7 @@ pub(in crate::runtime_work::handler) fn default_model(
     }
     let mut db = provider_db()?;
     let overlay = if stale_models::should_check_provider(provider) {
-        stale_models::ensure_antigravity_clean(&mut db, &path)
+        stale_models::ensure_antigravity_clean(&mut db, &path)?
     } else {
         None
     };

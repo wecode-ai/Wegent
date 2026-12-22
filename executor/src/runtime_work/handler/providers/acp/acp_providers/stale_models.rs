@@ -461,14 +461,16 @@ pub(super) fn prune_discovery(discovery: &mut Discovery) -> bool {
 
 /// Read-only O(log n) lookup of stale Antigravity overlay. Reuses the bounded
 /// per-(path, generation) cache and coalesces concurrent cold detections so
-/// steady-state and deferred-heal reads perform only a single PK lookup.
+/// steady-state and deferred-heal reads perform only a single index lookup.
 pub(super) fn detect_stale_antigravity_models(
     db: &Connection,
     path: &Path,
-) -> Option<Arc<StaleAntigravityOverlay>> {
-    let generation = read_antigravity_generation(db)?;
+) -> Result<Option<Arc<StaleAntigravityOverlay>>, AppIpcError> {
+    let Some(generation) = generation_in(db, ANTIGRAVITY_ID)? else {
+        return Ok(None);
+    };
     let now = Instant::now();
-    match claim_flight(path, &generation, false, now) {
+    Ok(match claim_flight(path, &generation, false, now) {
         ClaimDecision::Clean => None,
         ClaimDecision::Deferred(overlay) => Some(overlay),
         ClaimDecision::Wait(flight) => flight.wait(),
@@ -496,7 +498,7 @@ pub(super) fn detect_stale_antigravity_models(
                 }
             }
         }
-    }
+    })
 }
 
 /// Ensures stale legacy Antigravity orchestrator models are pruned once per
@@ -507,8 +509,16 @@ pub(super) fn detect_stale_antigravity_models(
 pub(super) fn ensure_antigravity_clean(
     db: &mut Connection,
     path: &Path,
+) -> Result<Option<Arc<StaleAntigravityOverlay>>, AppIpcError> {
+    Ok(generation_in(db, ANTIGRAVITY_ID)?
+        .and_then(|generation| ensure_generation_clean(db, path, generation)))
+}
+
+fn ensure_generation_clean(
+    db: &mut Connection,
+    path: &Path,
+    generation: String,
 ) -> Option<Arc<StaleAntigravityOverlay>> {
-    let generation = read_antigravity_generation(db)?;
     let now = Instant::now();
     let (guard, overlay) = match claim_flight(path, &generation, true, now) {
         ClaimDecision::Clean => return None,
@@ -564,16 +574,6 @@ pub(super) fn ensure_antigravity_clean(
             }),
         ),
     }
-}
-
-fn read_antigravity_generation(db: &Connection) -> Option<String> {
-    db.query_row(
-        "SELECT generation FROM providers WHERE id = ?1",
-        [ANTIGRAVITY_ID],
-        |row| row.get(0),
-    )
-    .optional()
-    .ok()?
 }
 
 enum DetectResult {

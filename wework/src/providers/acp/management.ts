@@ -17,9 +17,10 @@ export const acpInstanceManagementService: RuntimeProviderInstanceManagementServ
   customKind: 'acp',
 
   listInstances() {
-    return requestLocalExecutor<{ provider_instances?: ManagedProviderInstance[] }>(
-      'runtime.runner.acp_provider.list'
-    )
+    return requestLocalExecutor<{
+      device_id?: string
+      provider_instances?: ManagedProviderInstance[]
+    }>('runtime.runner.acp_provider.list')
   },
 
   saveInstance(input: ManagedProviderSaveInput) {
@@ -30,12 +31,25 @@ export const acpInstanceManagementService: RuntimeProviderInstanceManagementServ
         ? { id: input.id, kind: input.kind }
         : {
             id: input.id,
+            ...(input.expectedAppKey !== undefined && { expectedAppKey: input.expectedAppKey }),
             kind: input.kind,
             label: input.label?.trim() ?? '',
             executable: input.executable?.trim() ?? '',
             args: input.args ?? [],
           }
     )
+  },
+
+  async setAntigravityBilling(useAppKey) {
+    const result = await requestLocalExecutor<{ use_for_new_chats?: boolean; error?: string }>(
+      'runtime.runner.acp_provider.save',
+      { id: 'antigravity_app', kind: 'antigravity_app', useForNewChats: useAppKey }
+    )
+    if (result.error === 'app_key_pending' || result.error === 'app_key_unavailable')
+      return result.error
+    if (result.use_for_new_chats !== useAppKey)
+      throw new Error('Failed to change Antigravity billing')
+    return undefined
   },
 
   async removeInstance(id: string) {
@@ -47,8 +61,9 @@ export const acpInstanceManagementService: RuntimeProviderInstanceManagementServ
   },
 
   connectedStatus(kind: ManagedProviderKind): string {
+    const capabilities = findAcpSubAdapter(kind)?.managedCapabilities
     return (
-      findAcpSubAdapter(kind)?.managedCapabilities.account?.connectedStatus ?? DEFAULT_STATUS_KEY
+      capabilities?.account?.connectedStatus ?? capabilities?.connectedStatus ?? DEFAULT_STATUS_KEY
     )
   },
 

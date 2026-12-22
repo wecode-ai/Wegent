@@ -45,6 +45,7 @@ interface ComposerToolbarProps extends Pick<
   models: UnifiedModel[]
   selectedModel: UnifiedModel | null
   activeModel?: UnifiedModel | null
+  hasConversationContext?: boolean
   selectedModelOptions: ModelOptions
   parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
@@ -121,7 +122,9 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
         hideFeatureActions={voiceActive}
         onDraw={openDrawing}
         translate={(key, fallback, options) => t(key, fallback ?? key, options)}
-        renderModelSelector={modelProps => <ModelSelector {...modelProps} />}
+        renderModelSelector={modelProps => (
+          <ModelSelector {...modelProps} hasConversationContext={props.hasConversationContext} />
+        )}
         statusActions={
           appPreferences?.preferences.runtimeTokenMetricsEnabled &&
           props.runtimeTokenMetricsAddress ? (

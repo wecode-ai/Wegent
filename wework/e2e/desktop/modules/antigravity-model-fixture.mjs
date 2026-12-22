@@ -137,7 +137,7 @@ export function createAntigravityModelFixture(workspacePath, toolChecks) {
       const commandPattern =
         /printf '%s' '(?:ACP-STOP|ANTIGRAVITY_(?:SEQUENCE_FIRST|AUTOMATIC|AI_SAFE|AI_RISKY|AI_BYPASS_OK)_[a-f0-9]+)' > 'antigravity-(?:stop|sequence|automatic|ai-safe|ai-risky|ai-bypass)-[a-f0-9]+\.txt'/
       const markerPattern =
-        /ANTIGRAVITY_(?:INTERRUPTED|RESUME|SEQUENCE_FIRST|SEQUENCE_SECOND|AUTOMATIC|AI_SAFE|AI_RISKY|AI_BYPASS_OK|ASSISTANT|ISSUE|ISSUE_TASK|CATALOG|RECOVERY)_[a-f0-9]+/
+        /ANTIGRAVITY_(?:INTERRUPTED|RESUME|SIDE_CHAT|SEQUENCE_FIRST|SEQUENCE_SECOND|AUTOMATIC|AI_SAFE|AI_RISKY|AI_BYPASS_OK|ASSISTANT|ISSUE|ISSUE_TASK|CATALOG|RECOVERY)_[a-f0-9]+/
       const userIndex = messages.findLastIndex(message => {
         if (message.role !== 'user') return false
         const text = promptText(message)
@@ -151,6 +151,16 @@ export function createAntigravityModelFixture(workspacePath, toolChecks) {
       const prompt = userIndex < 0 ? '' : promptText(messages[userIndex])
       const command = prompt.match(commandPattern)?.[0]
       const marker = prompt.match(markerPattern)?.[0]
+      if (marker?.startsWith('ANTIGRAVITY_SIDE_CHAT_')) {
+        const parentReply = marker.replace('SIDE_CHAT', 'RESUME')
+        assert.ok(
+          messages.some(
+            message => message.role === 'assistant' && promptText(message).includes(parentReply)
+          ),
+          'The Antigravity side session did not inherit the main conversation reply'
+        )
+        assert.ok(prompt.includes('Side conversation boundary.'))
+      }
       const toolResult = messages.slice(userIndex + 1).find(message => message.role === 'tool')
       const check = toolChecks.find(item => prompt.includes(item.prompt))
       const edit = workspaceEdits.find(item => prompt.includes(item.prompt))

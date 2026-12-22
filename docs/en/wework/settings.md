@@ -279,6 +279,12 @@ code in Settings and select **Finish sign-in**. Once the tool is available, sele
 conversation model picker. Use **Cancel sign-in** to stop waiting. The first successful sign-in
 saves the configuration. For an already connected instance, use **Save** to apply configuration changes.
 
+On macOS, save a Gemini API key in the Antigravity App under **Settings → Models**. In Wework, choose **Subscription** or **App Key** under **Conversation tools → Antigravity**. App Key reads the key from Keychain and uses separate Gemini API billing. Check the requester if Keychain prompts for access.
+
+Once both methods are configured, switch either way and send your next message in the same local Antigravity personal chat. The conversation keeps its context. Replies already in progress keep their original billing method. If the selected method is unavailable, Wework reports an error without charging the other method. Chats using Wework model interfaces are unaffected.
+
+Wework reads the key from the local Keychain each turn. Replacing it takes effect on the next turn. Deleting it or denying access blocks this connection. **Edit → Remove** disconnects it from Wework and preserves the key in the App.
+
 If a conversation reports that Antigravity requires sign-in, go to **Conversation tools → Antigravity → Edit → Sign in again**, then start a new conversation. Existing conversations remain bound to their original instance configuration and their history remains readable.
 
 For other compatible tools, select **Add ACP tool**. Enter the instance name, executable, and one

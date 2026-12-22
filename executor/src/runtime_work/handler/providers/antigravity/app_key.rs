@@ -1,0 +1,414 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+use super::{model_index, provider_db, store_error, stored_provider, AppIpcError, Discovery};
+use crate::server::local_model_proxy::HarnessTurnRoute;
+use rusqlite::{Connection, OptionalExtension};
+use std::{sync::Mutex, time::Duration};
+use wegent_acp_harness::Launch;
+
+#[path = "app_key/turn.rs"]
+pub(in crate::runtime_work::handler) mod turn;
+
+#[cfg(test)]
+#[path = "app_key/tests.rs"]
+mod tests;
+
+// Older executors accept only ASCII alphanumerics and hyphens. They must
+// reject this binding instead of launching a generic ACP session with OAuth.
+pub(in crate::runtime_work::handler) const ID: &str = "antigravity_app";
+pub(in crate::runtime_work::handler) const LABEL: &str = "Antigravity · App Key";
+pub(in crate::runtime_work::handler) const UNAVAILABLE: &str =
+    "Antigravity App Key is unavailable. Check the Gemini API key in Antigravity and allow Keychain access.";
+
+impl super::AcpProvider {
+    pub(super) fn antigravity_app() -> Self {
+        Self {
+            id: ID.into(),
+            kind: ID.into(),
+            label: LABEL.into(),
+            ..Self::antigravity()
+        }
+    }
+}
+
+// An explicit App Key setup predating the selector is already opted in.
+// Keep billing outside providers so changing it preserves paged model cursors.
+pub(super) fn billing(db: &Connection) -> Result<(bool, i64), AppIpcError> {
+    if !model_index::table_exists(db, "antigravity_billing").map_err(store_error)? {
+        return Ok((true, 0));
+    }
+    let row = db
+        .query_row(
+            "SELECT enabled, version FROM antigravity_billing WHERE id=?1",
+            [ID],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .map_err(store_error)?;
+    match row {
+        None => Ok((true, 0)),
+        Some((enabled @ (0 | 1), version)) if version > 0 => Ok((enabled == 1, version)),
+        _ => Err(super::invalid_provider(
+            "Invalid Antigravity billing preference",
+        )),
+    }
+}
+
+// A quick-chat window can submit an old draft before a settings notification
+// reaches it. A new chat must start with the explicitly selected billing method.
+pub(super) fn new_chat_revision(id: &str) -> Result<String, AppIpcError> {
+    let mut db = provider_db()?;
+    let tx = db.transaction().map_err(store_error)?;
+    let provider = stored_provider(&tx, id)?
+        .filter(|p| p.id == id && p.kind == id)
+        .ok_or_else(|| AppIpcError::new("provider_unavailable", "Antigravity is not configured"))?;
+    if turn::selection(&tx)?.0 != (id == ID) {
+        return Err(AppIpcError::new(
+            "provider_binding_changed",
+            "Antigravity billing changed. Select Antigravity again.",
+        ));
+    }
+    Ok(provider.revision())
+}
+
+pub(super) fn prepare_save(
+    provider: &mut super::AcpProvider,
+    input: &super::SaveProvider,
+) -> Result<Option<String>, AppIpcError> {
+    if provider.id != ID {
+        return super::provider_generation(&provider.id);
+    }
+    let (generation, enabled, version) = current_versions()?;
+    // A form opened before a switch to subscription must not opt back in.
+    // Discovery is separately guarded by the captured generation and version.
+    if input.expected_app_key != Some(generation.is_some() && enabled)
+        || input.id.is_some() != generation.is_some()
+    {
+        return Err(AppIpcError::new(
+            "acp_provider_update_conflict",
+            "Antigravity configuration changed. Reopen settings to retry.",
+        ));
+    }
+    provider.billing_version = version;
+    Ok(generation)
+}
+
+fn current_versions() -> Result<(Option<String>, bool, i64), AppIpcError> {
+    let mut db = provider_db()?;
+    let tx = db.transaction().map_err(store_error)?;
+    let generation = super::generation_in(&tx, ID)?;
+    let (enabled, version) = billing(&tx)?;
+    Ok((generation, enabled, version))
+}
+
+// Cross-window billing changes do not invalidate the model snapshots.
+pub(in crate::runtime_work::handler) async fn billing_snapshot(
+) -> Result<serde_json::Value, AppIpcError> {
+    let (generation, enabled, _) = tokio::task::spawn_blocking(current_versions)
+        .await
+        .map_err(store_error)??;
+    Ok(serde_json::json!({"models": [], "antigravity_app_key": generation.is_some() && enabled}))
+}
+
+pub(super) fn write_billing(
+    tx: &rusqlite::Transaction<'_>,
+    enabled: bool,
+    expected: Option<i64>,
+) -> Result<(), AppIpcError> {
+    let (current, version) = billing(tx)?;
+    if expected.is_some_and(|expected| version != expected) {
+        return Err(AppIpcError::new(
+            "acp_provider_update_conflict",
+            "Antigravity billing changed",
+        ));
+    }
+    if enabled == current {
+        return Ok(());
+    }
+    if version == 0 {
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS antigravity_billing (
+            id TEXT PRIMARY KEY REFERENCES providers(id) ON DELETE CASCADE,
+            enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), version INTEGER NOT NULL CHECK(version > 0))").map_err(store_error)?;
+    }
+    tx.execute(
+        "INSERT INTO antigravity_billing(id,enabled,version) VALUES (?1,?2,1)
+        ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled, version=version+1",
+        rusqlite::params![ID, enabled],
+    )
+    .map_err(store_error)?;
+    Ok(())
+}
+
+// A connected account only needs a fresh Keychain check. Do not launch agy
+// or replace the model index when changing billing.
+pub(super) async fn select_billing(
+    input: super::SaveProvider,
+    enabled: bool,
+) -> Result<serde_json::Value, AppIpcError> {
+    if !cfg!(target_os = "macos") || input.id.as_deref() != Some(ID) || input.kind != ID {
+        return Err(super::invalid_provider("Invalid App Key provider identity"));
+    }
+    let verified = if enabled {
+        let (generation, _, billing_version) = tokio::task::spawn_blocking(current_versions)
+            .await
+            .map_err(store_error)??;
+        let generation =
+            generation.ok_or_else(|| super::invalid_provider("App Key is not configured"))?;
+        match read_current_key(Some(&generation)).await {
+            Ok((_, version)) => Some((generation, billing_version, version)),
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "app_key_unavailable" | "app_key_pending"
+                ) =>
+            {
+                return Ok(serde_json::json!({"error":error.code}))
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
+    tokio::task::spawn_blocking(move || persist_billing(verified))
+        .await
+        .map_err(store_error)??;
+    Ok(serde_json::json!({"use_for_new_chats":enabled}))
+}
+
+fn persist_billing(verified: Option<(String, i64, ReadVersion)>) -> Result<(), AppIpcError> {
+    let mut db = provider_db()?;
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(store_error)?;
+    stored_provider(&tx, ID)?
+        .filter(|p| p.id == ID && p.kind == ID)
+        .ok_or_else(|| super::invalid_provider("Invalid App Key provider identity"))?;
+    if let Some((generation, _, _)) = &verified {
+        let ready: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM providers WHERE id=?1 AND generation=?2
+             AND EXISTS(SELECT 1 FROM provider_models WHERE provider_id=?1))",
+                [ID, generation],
+                |row| row.get(0),
+            )
+            .map_err(store_error)?;
+        if !ready {
+            return Err(AppIpcError::new(
+                "acp_provider_update_conflict",
+                "Refresh App Key before switching",
+            ));
+        }
+    }
+    match verified {
+        Some((_, expected, version)) => {
+            write_billing(&tx, true, Some(expected))?;
+            version.commit(tx)
+        }
+        None => {
+            write_billing(&tx, false, None)?;
+            tx.commit().map_err(store_error)
+        }
+    }
+}
+
+pub(super) async fn discover_models(
+    launch: &mut Launch,
+    generation: Option<&str>,
+) -> Result<Discovery, AppIpcError> {
+    let binding = match bind(launch, generation).await {
+        Ok(binding) => binding,
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "app_key_unavailable" | "app_key_pending"
+            ) =>
+        {
+            return Ok(Discovery {
+                error: Some(error.code),
+                ..Discovery::default()
+            })
+        }
+        Err(error) => return Err(error),
+    };
+    let mut discovery = super::discover(launch).await;
+    discovery.app_key_read = Some(binding.version);
+    Ok(discovery)
+}
+
+fn pending() -> AppIpcError {
+    AppIpcError::new(
+        "app_key_pending",
+        "Check the pending macOS Keychain access prompt and try again.",
+    )
+}
+
+// A first setup has no database generation yet. An already disconnected row
+// also does not change on repeated failures. In both cases invalidate any
+// outstanding probes when a later Keychain read fails.
+static FAILED_READS: Mutex<u64> = Mutex::new(0);
+
+// The App IPC deadline is 75s. Reserve 20s for discovery and 10s for
+// queuing, opening the catalog and committing the model index.
+const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(45);
+
+pub(in crate::runtime_work::handler) struct Binding {
+    _route: HarnessTurnRoute,
+    pub(super) version: ReadVersion,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ReadVersion(u64);
+
+impl ReadVersion {
+    fn observe(failed: bool) -> Result<Self, AppIpcError> {
+        let mut version = FAILED_READS.lock().map_err(store_error)?;
+        if failed {
+            *version += 1;
+        }
+        Ok(Self(*version))
+    }
+
+    // Serialize only the final commit against failure observations. Never
+    // hold this lock during a Keychain prompt, discovery or index update.
+    pub(super) fn commit(self, tx: rusqlite::Transaction<'_>) -> Result<(), AppIpcError> {
+        let version = FAILED_READS.lock().map_err(store_error)?;
+        if self.0 != *version {
+            return Err(AppIpcError::new("app_key_unavailable", UNAVAILABLE));
+        }
+        tx.commit().map_err(store_error)
+    }
+}
+
+pub(in crate::runtime_work::handler) async fn bind(
+    launch: &mut Launch,
+    generation: Option<&str>,
+) -> Result<Binding, AppIpcError> {
+    if !launch.is_antigravity() {
+        return Err(super::invalid_provider("Expected an Antigravity launcher"));
+    }
+    let (key, version) = read_current_key(generation).await?;
+    #[cfg(not(all(test, target_os = "macos")))]
+    let route = HarnessTurnRoute::gemini(&key).map_err(store_error)?;
+    #[cfg(all(test, target_os = "macos"))]
+    let route = HarnessTurnRoute::gemini_for_test(&key, tests::model_port().map_err(store_error)?)
+        .map_err(store_error)?;
+    launch.use_gemini_proxy(route.base_url());
+    Ok(Binding {
+        _route: route,
+        version,
+    })
+}
+
+async fn read_current_key(generation: Option<&str>) -> Result<(Vec<u8>, ReadVersion), AppIpcError> {
+    // Bound waits behind a native prompt separately. A cancelled blocking read
+    // holds the permit until macOS returns, but cannot change the catalog.
+    static ACCESS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let guard = tokio::time::timeout(Duration::from_secs(2), ACCESS.acquire())
+        .await
+        .map_err(|_| pending())?
+        .map_err(|_| pending())?;
+    let read = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        let key = read_key();
+        let version = ReadVersion::observe(key.is_err())?;
+        Ok::<_, AppIpcError>((key, version))
+    });
+    let (result, version) = tokio::time::timeout(KEYCHAIN_TIMEOUT, read)
+        .await
+        .map_err(|_| pending())?
+        .map_err(store_error)??;
+    let key = match result {
+        Ok(value) => value,
+        Err(message) => {
+            if let Some(generation) = generation.map(str::to_owned) {
+                tokio::task::spawn_blocking(move || mark_unavailable(&generation))
+                    .await
+                    .map_err(store_error)??;
+            }
+            return Err(AppIpcError::new("app_key_unavailable", message));
+        }
+    };
+    Ok((key, version))
+}
+
+// Advance the discovery generation, keeping the executable revision intact.
+// Both a stale probe and a late failure must lose to a newer connection.
+fn mark_unavailable(generation: &str) -> Result<(), AppIpcError> {
+    let mut db = provider_db()?;
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(store_error)?;
+    let unavailable = Discovery {
+        error: Some("app_key_unavailable".into()),
+        ..Discovery::default()
+    };
+    let snapshot = serde_json::to_string(&unavailable).map_err(store_error)?;
+    let changed = tx
+        .execute(
+            "UPDATE providers SET snapshot=?3, generation=?4
+             WHERE id=?1 AND generation=?2 AND snapshot<>?3",
+            rusqlite::params![ID, generation, snapshot, uuid::Uuid::new_v4().to_string()],
+        )
+        .map_err(store_error)?;
+    if changed == 1 {
+        let provider = stored_provider(&tx, ID)?
+            .filter(|p| p.id == ID && p.kind == ID)
+            .ok_or_else(|| super::invalid_provider("Invalid App Key provider identity"))?;
+        model_index::replace(&tx, &provider, &unavailable)?;
+    }
+    tx.commit().map_err(store_error)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_key() -> Result<Vec<u8>, &'static str> {
+    Err(UNAVAILABLE)
+}
+
+#[cfg(target_os = "macos")]
+fn read_key() -> Result<Vec<u8>, &'static str> {
+    #[cfg(not(test))]
+    let keychain =
+        security_framework::os::macos::keychain::SecKeychain::default().map_err(|_| UNAVAILABLE)?;
+    #[cfg(test)]
+    let keychain =
+        security_framework::os::macos::keychain::SecKeychain::open(tests::keychain_path()?)
+            .map_err(|_| UNAVAILABLE)?;
+    read_from(&keychain)
+}
+
+#[cfg(target_os = "macos")]
+fn read_from(
+    keychain: &security_framework::os::macos::keychain::SecKeychain,
+) -> Result<Vec<u8>, &'static str> {
+    use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
+    // Ask Keychain as this process so macOS enforces the item's access policy.
+    let items = ItemSearchOptions::new()
+        .keychains(std::slice::from_ref(keychain))
+        .class(ItemClass::generic_password())
+        .service("antigravity.byok")
+        .limit(2)
+        .load_data(true)
+        .search()
+        .map_err(|_| UNAVAILABLE)?;
+    let [SearchResult::Data(data)] = items.as_slice() else {
+        return Err(UNAVAILABLE);
+    };
+    decode_key(data)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn decode_key(data: &[u8]) -> Result<Vec<u8>, &'static str> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let encoded = data
+        .strip_prefix(b"go-keyring-base64:")
+        .ok_or(UNAVAILABLE)?;
+    if encoded.len() > 4096 {
+        return Err(UNAVAILABLE);
+    }
+    let key = STANDARD.decode(encoded).map_err(|_| UNAVAILABLE)?;
+    if key.is_empty() || !key.iter().all(u8::is_ascii_graphic) {
+        return Err(UNAVAILABLE);
+    }
+    Ok(key)
+}

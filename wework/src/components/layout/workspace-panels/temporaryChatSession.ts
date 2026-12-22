@@ -397,13 +397,15 @@ export function createTemporaryChatSession() {
     if (!options) return
     const requested = options
     updateViewed()
-    requested.queue.reconcileGuidance(
-      new Set(
-        state.messages
-          .filter(message => message.role === 'user' && message.runtimeGuidance)
-          .map(message => message.id)
+    if (requested.queue.getSnapshot().some(message => message.deliveryMode === 'guidance')) {
+      requested.queue.reconcileGuidance(
+        new Set(
+          state.messages
+            .filter(message => message.role === 'user' && message.runtimeGuidance)
+            .map(message => message.id)
+        )
       )
-    )
+    }
     const scoped = requested.historySource
       ? selectPrivateHistory(state.turns, requested.historySource, state.acceptedSourceMessageIds)
       : { available: true, messages: state.messages, turns: state.turns }
