@@ -472,6 +472,16 @@ async function verifySitesAccessConfiguration(control) {
     ['e2e-viewer-a', 'e2e-viewer-b'],
     'Saving Site access did not persist through the Backend fixture'
   )
+  assert.deepEqual(
+    control.siteAccessUpdateRequests.at(-1),
+    {
+      audience: 'custom',
+      subjects: ['e2e-viewer-a', 'e2e-viewer-b'],
+      department_ids: [],
+      expected_revision_number: 2,
+    },
+    'Saving Site access did not send the loaded policy revision'
+  )
   await captureVerificationScreenshot(control, 'plugins-06-site-access.png')
   await control.command('click', '[data-testid="site-access-close"]')
   await control.command('waitFor', '[data-testid="site-access-dialog"]', {
@@ -485,7 +495,232 @@ async function verifySitesAccessConfiguration(control) {
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
   }
+
+  await control.command('fill', '[data-testid="site-access-search"]', { value: 'team' })
+  for (const departmentId of [7001, 7002]) {
+    await control.command(
+      'waitFor',
+      `[data-testid="site-access-search-department-${departmentId}"]`,
+      { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+    )
+  }
+  const departmentResults = await control.command(
+    'getText',
+    '[data-testid="site-access-search-results"]'
+  )
+  for (const expected of ['engineering/team', '#7001', 'design/team', '#7002']) {
+    assert.ok(
+      departmentResults.includes(expected),
+      `Same-name Site departments must show their path and ID: ${expected}`
+    )
+  }
+  assert.deepEqual(
+    control.siteAccessGroupSearchRequests.at(-1),
+    { query: 'team', includeOrganization: true, includeMemberCounts: false },
+    'Site department search must request organization results without member counts'
+  )
+  await control.command('clickWhenEnabled', '[data-testid="site-access-search-department-7001"]')
+  await control.command('waitFor', '[data-testid="site-access-department-remove-7001"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const selectedTargets = await control.command(
+    'getText',
+    '[data-testid="site-access-selected-targets"]'
+  )
+  assert.ok(
+    selectedTargets.includes('Team · #7001'),
+    'The selected Site department tag must keep its namespace ID'
+  )
+
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="site-access-member-remove-e2e-viewer-b"]'
+  )
+  await control.command('waitFor', '[data-testid="site-access-member-remove-e2e-viewer-b"]', {
+    visible: false,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  control.setSiteDirectoryUnavailable(true)
+  await control.command('fill', '[data-testid="site-access-search"]', { value: 'e2e' })
+  await control.command('waitFor', '[data-testid="site-access-member-select-e2e-viewer-b"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', '[data-testid="site-access-search-retry"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const failedDepartmentSearch = await control.command(
+    'getText',
+    '[data-testid="site-access-search-results"]'
+  )
+  assert.ok(
+    /Department search failed|部门搜索失败/.test(failedDepartmentSearch),
+    'A failed Site department lookup must leave member results available and offer retry'
+  )
+  const userSearchCountBeforeRetry = control.siteAccessUserSearchRequests.length
+  const groupSearchCountBeforeRetry = control.siteAccessGroupSearchRequests.length
+  control.setSiteDirectoryUnavailable(false)
+  await control.command('clickWhenEnabled', '[data-testid="site-access-search-retry"]')
+  await control.command('waitFor', '[data-testid="site-access-search-department-7003"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(
+    control.siteAccessUserSearchRequests.length,
+    userSearchCountBeforeRetry,
+    'Retrying a failed Site department search must not repeat the member search'
+  )
+  assert.ok(
+    control.siteAccessGroupSearchRequests.length > groupSearchCountBeforeRetry,
+    'Retrying a failed Site department search must repeat the department search'
+  )
+  assert.deepEqual(
+    control.siteAccessGroupSearchRequests.at(-1),
+    { query: 'e2e', includeOrganization: true, includeMemberCounts: false },
+    'Retrying Site department search must keep the Sites directory query contract'
+  )
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="site-access-member-select-e2e-viewer-b"]'
+  )
+  await control.command('waitFor', '[data-testid="site-access-member-remove-e2e-viewer-b"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+
+  const revisionBeforeDepartmentSave = control.siteAccessPolicy.revision_number
+  control.setSiteDirectoryUnavailable(true)
+  await control.command('clickWhenEnabled', '[data-testid="site-access-save"]')
+  await waitForSnapshot(
+    control,
+    snapshot =>
+      snapshot.testIds.includes('site-access-dialog') &&
+      /department directory is unavailable|暂时无法连接部门目录/i.test(snapshot.text),
+    'A Site department save must fail closed when the directory is unavailable',
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  assert.equal(
+    control.siteAccessPolicy.revision_number,
+    revisionBeforeDepartmentSave,
+    'A failed Site department save must not change the stored policy'
+  )
+  control.setSiteDirectoryUnavailable(false)
+  await control.command('clickWhenEnabled', '[data-testid="site-access-save"]')
+  await waitForSnapshot(
+    control,
+    snapshot =>
+      snapshot.testIds.includes('site-access-dialog') &&
+      /访问权限已保存|Access permissions saved/.test(snapshot.text),
+    'Saving Site access with a department did not update the access dialog',
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  assert.deepEqual(
+    control.siteAccessPolicy.subjects,
+    ['e2e-viewer-a', 'e2e-viewer-b'],
+    'Saving a mixed Site access policy dropped the selected members'
+  )
+  assert.deepEqual(
+    control.siteAccessPolicy.department_ids,
+    ['7001'],
+    'Saving Site access did not persist the selected department'
+  )
+  assert.equal(
+    control.siteAccessPolicy.department_names['7001'],
+    'Team',
+    'Saving Site access did not persist the department display name'
+  )
+  assert.equal(
+    control.siteAccessPolicy.revision_number,
+    revisionBeforeDepartmentSave + 1,
+    'Saving a Site department grant did not advance the policy revision'
+  )
+  assert.deepEqual(
+    control.siteAccessUpdateRequests.at(-1),
+    {
+      audience: 'custom',
+      subjects: ['e2e-viewer-a', 'e2e-viewer-b'],
+      department_ids: ['7001'],
+      expected_revision_number: revisionBeforeDepartmentSave,
+    },
+    'Saving Site access did not use the expected policy revision'
+  )
   await control.command('click', '[data-testid="site-access-close"]')
+  await control.command('waitFor', '[data-testid="site-access-dialog"]', {
+    visible: false,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await openSiteAccessDialog(control)
+  for (const selector of [
+    '[data-testid="site-access-member-remove-e2e-viewer-a"]',
+    '[data-testid="site-access-member-remove-e2e-viewer-b"]',
+    '[data-testid="site-access-department-remove-7001"]',
+  ]) {
+    await control.command('waitFor', selector, {
+      visible: true,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+  }
+  assert.ok(
+    (await control.command('getText', '[data-testid="site-access-selected-targets"]')).includes(
+      'Team · #7001'
+    ),
+    'Reopening Site access must restore the department namespace ID'
+  )
+
+  control.siteAccessPolicy = {
+    ...control.siteAccessPolicy,
+    subjects: ['e2e-viewer-a'],
+    revision_number: control.siteAccessPolicy.revision_number + 1,
+  }
+  const conflictingRevision = control.siteAccessPolicy.revision_number
+  await control.command('clickWhenEnabled', '[data-testid="site-access-save"]')
+  await waitForSnapshot(
+    control,
+    snapshot =>
+      snapshot.testIds.includes('site-access-dialog') &&
+      /saved access policy has changed|访问权限已被更新/i.test(snapshot.text),
+    'A stale Site access revision must surface a conflict',
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  assert.equal(
+    await control.command('clickIfPresent', '[data-testid="site-access-save"]:not([disabled])'),
+    'missing',
+    'A conflicted Site access save must stay disabled until the policy is reloaded'
+  )
+  assert.equal(
+    control.siteAccessPolicy.revision_number,
+    conflictingRevision,
+    'A conflicted Site access save must not overwrite the newer policy'
+  )
+  assert.deepEqual(
+    control.siteAccessPolicy.subjects,
+    ['e2e-viewer-a'],
+    'A conflicted Site access save must leave the newer policy intact'
+  )
+  await control.command('waitFor', '[data-testid="site-access-retry"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('clickWhenEnabled', '[data-testid="site-access-retry"]')
+  await control.command('waitFor', '[data-testid="site-access-member-remove-e2e-viewer-b"]', {
+    visible: false,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', '[data-testid="site-access-department-remove-7001"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', '[data-testid="site-access-retry"]', {
+    visible: false,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', '[data-testid="site-access-close"]')
+  await control.command('waitFor', '[data-testid="site-access-dialog"]', {
+    visible: false,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
 
   await control.command('clickWhenEnabled', '[data-testid="site-more-prj_e2e_product"]')
   await control.command(
