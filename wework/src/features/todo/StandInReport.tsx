@@ -23,6 +23,7 @@ import {
 } from '@wegent/collaboration/controls/SelectParts'
 import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 import { SegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
+import { TextField } from '@wegent/collaboration/controls/TextField'
 import { formatDuration } from '@wegent/collaboration/conversation/blocks/processingDuration'
 import { standInIssueLink } from '@/features/notifications/standInNotifications'
 import { openWeworkScheme } from '@/features/notifications/schemeEvents'
@@ -609,10 +610,12 @@ function WorkTable({
             }}
           />
           <label className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg border border-border px-2 focus-within:ring-2 focus-within:ring-focus md:min-h-8">
-            <Search className="size-4 text-text-secondary" />
-            <input
+            <Search aria-hidden="true" className="size-4 shrink-0 text-text-secondary" />
+            <TextField
+              appearance="plain"
+              density="dense"
               type="search"
-              className="w-32 min-w-0 bg-transparent text-sm outline-none"
+              className="w-32 keyboard:focus-visible:ring-0"
               data-testid="stand-in-report-search"
               aria-label={t('standIn.report.search')}
               value={query}
