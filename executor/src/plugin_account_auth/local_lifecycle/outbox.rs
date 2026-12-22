@@ -187,7 +187,8 @@ fn open(directory: &Path, create: bool) -> Result<Option<Connection>, AuthError>
                  wave INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0,
                  revoke_first INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (installation,slug)
              );
-             CREATE INDEX IF NOT EXISTS due ON intents (wave,due) WHERE pending=1;",
+             CREATE INDEX IF NOT EXISTS due ON intents (wave,due) WHERE pending=1;
+             CREATE INDEX IF NOT EXISTS local_login ON intents (root,slug) WHERE pending=1 AND logout=0;",
         )
         .map_err(|_| STORAGE)?;
     }
@@ -281,6 +282,27 @@ fn device_state(directory: &Path, id: u64, slug: &str) -> Result<DeviceState, Au
     .optional()
     .map(Option::unwrap_or_default)
     .map_err(|_| STORAGE)
+}
+
+// A cheap prefilter for passive reads. The caller must still validate the
+// current installation after probing, since a package path can be reused.
+pub(crate) async fn pending_at(root: &Path, slug: &str) -> Result<bool, AuthError> {
+    let scope = AuthorizationScope::capture();
+    if scope.account.is_none() || scope.home.is_none() {
+        return Ok(false);
+    }
+    let directory = owner(&scope)?;
+    let (root, slug) = (root.to_owned(), slug.to_owned());
+    authorization::blocking(move || {
+        let Some(db) = open(&directory, false)? else {return Ok(false)};
+        let pending = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM intents WHERE root=?1 AND slug=?2 AND pending=1 AND logout=0)",
+            params![root.to_str().ok_or(STORAGE)?, slug],
+            |row| row.get(0),
+        ).map_err(|_| STORAGE)?;
+        scope.ensure_current()?;
+        Ok(pending)
+    }).await
 }
 
 pub(super) async fn device_login(id: u64, slug: &str) -> Result<DeviceState, AuthError> {

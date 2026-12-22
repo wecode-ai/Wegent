@@ -134,7 +134,7 @@ pub(super) async fn managed_health(
     spec: &LocalAuthSpec,
     payload: &Value,
 ) -> Result<Value, AppIpcError> {
-    let pending = local_lifecycle::login_pending(root, &spec.connector_slug);
+    let pending = || local_lifecycle::login_pending(root, &spec.connector_slug);
     let local = if prefers_local_login(spec, payload) {
         let result = probe_local_health(root, spec, payload).await?;
         if independent_local_profile(&result)
@@ -144,11 +144,24 @@ pub(super) async fn managed_health(
             return Ok(result);
         }
         Some(Ok(result))
-    } else if payload["prepareRuntime"] != true && unbound_profile(spec, payload) && pending {
-        // A passive detail read must not queue behind the in-flight cloud write.
+    } else if payload["prepareRuntime"] != true
+        && unbound_profile(spec, payload)
+        && (pending()
+            || local_lifecycle::pending_at(root, &spec.connector_slug)
+                .await
+                .unwrap_or(false))
+    {
+        // A failed delivery drops its in-memory reservation during backoff.
+        // Check the current installation after probing, before contacting the broker.
         let mut result = probe_local_health(root, spec, payload).await;
         if let Ok(local) = &mut result {
-            if local["status"] == "ok" && independent_local_profile(local) {
+            if local["status"] == "ok"
+                && independent_local_profile(local)
+                && (pending()
+                    || local_lifecycle::device_state(root, &spec.connector_slug)
+                        .await
+                        .is_ok_and(|device| device.login_pending))
+            {
                 local["localSyncPending"] = json!(true);
                 return result;
             }
@@ -175,10 +188,8 @@ pub(super) async fn managed_health(
             json!({"status":"error","managedState":"unavailable","probeOutcome":"retryable_failure","reasonCode":error.code,"actionScope":"managed"})
         }
     };
-    if pending {
-        projected["localSyncPending"] = json!(true);
-    }
-    projected["localAvailable"] = if projected["localSyncPending"] == true
+    projected["localAvailable"] = if pending()
+        || projected["localSyncPending"] == true
         || projected["managedState"] == "needs_auth"
         || projected["status"] == "need_login" && projected["managedState"].is_null()
         || payload["actionScope"] == "managed"
@@ -194,6 +205,9 @@ pub(super) async fn managed_health(
     } else {
         Value::Null
     };
+    if pending() {
+        projected["localSyncPending"] = json!(true);
+    }
     Ok(projected)
 }
 

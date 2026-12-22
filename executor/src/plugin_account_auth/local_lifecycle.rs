@@ -30,6 +30,7 @@ pub(crate) use background::queue_logout;
 pub(super) use background::resume;
 pub(crate) use background::{login_pending, prepare_login, queue_login, PreparedLogin};
 pub(super) use outbox::logged_out;
+pub(crate) use outbox::pending_at;
 
 pub(super) struct Request {
     payload: Value,
@@ -323,18 +324,22 @@ pub(crate) async fn revoke(
             return Ok(None);
         };
         scope.ensure_current()?;
-        let _hold = background::Delivery::hold(root, slug);
+        let hold = background::Delivery::hold(root, slug);
         let revision = outbox::revision(&connector.scope, connector.id, slug).await?;
         let cleanup = authorization::prepare_disconnect(connector.id, slug, scope).await?;
         let response = connector.exchange("logout", &Value::Null, None).await?;
-        outbox::clear(&connector.scope, revision).await?;
-        Ok(Some((response, cleanup)))
+        Ok(Some((response, cleanup, connector.scope, revision, hold)))
     })
     .await?;
-    let Some((response, cleanup)) = revoked else {
+    let Some((response, cleanup, scope, revision, _hold)) = revoked else {
         return Ok(None);
     };
-    Ok(Some((response, authorization::disconnect(cleanup).await?)))
+    // Keep the generation fenced until its binding has been retired.
+    let unchanged = authorization::disconnect(cleanup).await?;
+    if unchanged {
+        outbox::clear(&scope, revision).await?;
+    }
+    Ok(Some((response, unchanged)))
 }
 
 struct ResolvedConnector<'a> {
@@ -488,6 +493,7 @@ fn project_managed_response(response: &Value, action: &str) -> Result<Value, Aut
 
 #[derive(Default)]
 pub(crate) struct DeviceStatus<'a> {
+    pub login_pending: bool,
     pub disconnected: bool,
     pub needs_reconnect: bool,
     transferred: Option<ResolvedConnector<'a>>,
@@ -524,6 +530,7 @@ pub(crate) async fn device_state<'a>(
     let state = outbox::device_login(connector.id, slug).await?;
     connector.scope.ensure_current()?;
     Ok(DeviceStatus {
+        login_pending: state.login_pending,
         disconnected: state.login == Some(false),
         needs_reconnect: !state.login_pending
             && connector
