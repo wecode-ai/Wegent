@@ -6,7 +6,7 @@
 use super::{Document, FastApiError, TeamsState, bad, check_group, replace_members, response};
 use crate::{
     auth::SessionUser,
-    create::{NewKind, created, exists, insert},
+    create::{NewKind, created, exists, flush},
 };
 use brz_http_server::Response;
 
@@ -46,8 +46,15 @@ async fn create_team(
         name: &doc.metadata.name,
         document: doc.create_document()?,
     };
-    let [id] = insert(state, owner, &doc.metadata.namespace, [row]).await?;
-    created(response::refresh(state, id).await?)
+    let saved = state
+        .mysql
+        .with_transaction(async |tx| {
+            let ids = flush(state, tx, owner, &doc.metadata.namespace, &[row]).await?;
+            response::refresh(tx, ids[0]).await
+        })
+        .await
+        .map_err(super::internal)?;
+    created(response::summary(state, saved).await?)
 }
 #[cfg(test)]
 mod tests {

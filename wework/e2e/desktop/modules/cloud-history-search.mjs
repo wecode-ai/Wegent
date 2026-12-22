@@ -463,6 +463,40 @@ export function createCloudHistorySearchVerification() {
         await control.command('clickWhenEnabled', FIND_RETRY)
         await assertRecovered('2 / 2', MATCH_TURNS[1])
 
+        // Navigate 2 -> 1 -> 2 -> 1 -> 2 while the first real page is still in flight.
+        const nextMatch = () =>
+          control.command('clickWhenEnabled', '[data-testid="conversation-find-next-button"]')
+        const pendingMatch = arm(
+          'rapid match navigation',
+          (entry, read) =>
+            entry.path === TRANSCRIPT_PATH &&
+            read.beforeCursor === results.matches[0].cursor &&
+            read.limit === 5,
+          'hold-response'
+        )
+        const start = proxy.requests.length
+        await nextMatch()
+        const firstPage = await waitForValue(
+          () => pendingMatch.request,
+          entry => entry?.committedResponseHeld,
+          'The first match did not reach the real Backend during rapid navigation',
+          DEFAULT_STEP_TIMEOUT_MS
+        )
+        try {
+          assert.equal(firstPage.status, 200)
+          await nextMatch()
+          await nextMatch()
+          await nextMatch()
+        } finally {
+          assert.equal(await firstPage.release(), true, 'Navigation cancelled the active read')
+        }
+        await assertRecovered('2 / 2', MATCH_TURNS[1])
+        const pages = proxy.requests
+          .slice(start)
+          .filter(entry => entry.projectBound && entry.stage === 'before')
+        assert.equal(pages.length, 2, 'Only the first and final match pages should be read')
+        evidence.push({ stage: pendingMatch.name, pages })
+
         const contextFault = arm(
           'context pagination',
           (entry, read) =>

@@ -13,6 +13,8 @@ import {
 } from "@wegent/chat-core/codex-catalog";
 import { getCloudModelReasoning } from "@wegent/chat-core/model-execution";
 import type { ModelOptions, UnifiedModel } from "@wegent/chat-core/models";
+import { formatModelName, getConfigUi, getModelNameParts } from './model-name'
+export { getModelBaseLabel } from './model-name'
 import {
   MODEL_INTERFACE_REASONING_OPTIONS,
   OPENAI_REASONING_CONTROL,
@@ -77,12 +79,6 @@ interface ModelUiMetadata {
 }
 
 type LabelResolver = (key: string, fallback: string) => string;
-
-const REGION_LABELS: Record<string, string> = {
-  intranet: "内网",
-  public: "公网",
-  overseas: "海外",
-};
 
 const FAMILY_ORDER = [
   "codex-official",
@@ -194,13 +190,6 @@ export const MODEL_FAMILY_CONFIGS: ModelFamilyConfig[] = [
   { id: "minimax", label: "MiniMax", order: 80, controls: [] },
   { id: "other", label: "其他", order: 100, controls: [] },
 ];
-
-function getConfigUi(model: UnifiedModel): Record<string, unknown> {
-  const ui = model.config?.ui;
-  return ui && typeof ui === "object" && !Array.isArray(ui)
-    ? (ui as Record<string, unknown>)
-    : {};
-}
 
 export function isModelPickerDefault(model: UnifiedModel | null): boolean {
   if (!model) return false;
@@ -389,24 +378,6 @@ function familyOrderValue(familyId: string, configuredOrder: number): number {
   return baseOrder >= 0 ? baseOrder : configuredOrder;
 }
 
-function inferRegion(model: UnifiedModel): string | undefined {
-  const explicit = getConfigUi(model).region;
-  if (typeof explicit === "string" && explicit.trim()) return explicit.trim();
-
-  const text = [model.displayName, model.name, model.modelId]
-    .filter(Boolean)
-    .join(" ");
-  if (text.includes("海外") || /overseas/i.test(text)) return "overseas";
-  if (text.includes("公网") || /public/i.test(text)) return "public";
-  if (text.includes("内网") || /intranet|internal/i.test(text))
-    return "intranet";
-  return undefined;
-}
-
-function stripRegionPrefix(label: string): string {
-  return label.replace(/^(内网|公网|海外)\s*[:：]\s*/, "").trim();
-}
-
 function getExplicitSupportedControls(
   ui: Record<string, unknown>,
 ): Set<string> {
@@ -546,10 +517,6 @@ export function getModelUiMetadata(model: UnifiedModel): ModelUiMetadata {
   const defaultReasoningEffort =
     ui.defaultReasoningEffort ?? getCloudModelReasoning(model).effort;
   const reasoningEfforts = ui.reasoningEfforts ?? ui.supportedReasoningEfforts;
-  const modelLabel =
-    typeof ui.modelLabel === "string" && ui.modelLabel.trim()
-      ? ui.modelLabel.trim()
-      : stripRegionPrefix(model.displayName || model.modelId || model.name);
   const sortOrder = typeof ui.sortOrder === "number" ? ui.sortOrder : 100;
   const familyLabel =
     typeof ui.familyLabel === "string" && ui.familyLabel.trim()
@@ -559,8 +526,7 @@ export function getModelUiMetadata(model: UnifiedModel): ModelUiMetadata {
   return {
     family: inferModelFamily(model),
     familyLabel,
-    region: inferRegion(model),
-    modelLabel,
+    ...getModelNameParts(model, model.modelId || model.name, ui),
     sortOrder,
     supportedControls: getExplicitSupportedControls(ui),
     reasoningEffortsDeclared: Array.isArray(reasoningEfforts),
@@ -694,9 +660,6 @@ export function getModelDisplayLabel(
 
   const metadata = getModelUiMetadata(model);
   const controls = getControlsForModel(model);
-  const regionLabel = metadata.region
-    ? (REGION_LABELS[metadata.region] ?? metadata.region)
-    : "";
   const controlLabels = controls
     .filter((control) => control.includeInLabel !== "never")
     .map((control) => {
@@ -714,10 +677,7 @@ export function getModelDisplayLabel(
     })
     .filter(Boolean);
 
-  return [
-    regionLabel ? `${regionLabel}:${metadata.modelLabel}` : metadata.modelLabel,
-    ...controlLabels,
-  ].join(" ");
+  return [formatModelName(metadata), ...controlLabels].join(' ')
 }
 
 function resolveOptionLabel(
@@ -788,9 +748,6 @@ export function getSelectedModelDisplayLabel(
   const controls = getControlsForModel(model).filter(
     (control) => control.id !== "reasoning",
   );
-  const regionLabel = metadata.region
-    ? (REGION_LABELS[metadata.region] ?? metadata.region)
-    : "";
   const controlLabels = controls
     .map((control) => {
       const selected = selectedControlValue(control, options);
@@ -813,9 +770,7 @@ export function getSelectedModelDisplayLabel(
   const providerLabel = includeProvider
     ? modelConfigString(model, "harnessProviderLabel")
     : "";
-  const modelLabel = regionLabel
-    ? `${regionLabel}:${metadata.modelLabel}`
-    : metadata.modelLabel;
+  const modelLabel = formatModelName(metadata)
   return [
     providerLabel ? `${providerLabel} · ${modelLabel}` : modelLabel,
     resolveOptionSummaryLabel(

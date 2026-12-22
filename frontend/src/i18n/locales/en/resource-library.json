@@ -255,6 +255,7 @@
     "placeholder": "Search resources",
     "agent_placeholder": "Search agents or descriptions",
     "skill_placeholder": "Search skills",
+    "team_skill_placeholder": "Search by skill name prefix",
     "model_placeholder": "Search model names",
     "shell_placeholder": "Search executor names",
     "retriever_placeholder": "Search retriever names",

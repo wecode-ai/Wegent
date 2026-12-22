@@ -255,6 +255,7 @@
     "placeholder": "搜索资源",
     "agent_placeholder": "搜索智能体或描述",
     "skill_placeholder": "搜索技能",
+    "team_skill_placeholder": "按技能名称前缀搜索",
     "model_placeholder": "搜索模型名称",
     "shell_placeholder": "搜索执行器名称",
     "retriever_placeholder": "搜索检索器名称",

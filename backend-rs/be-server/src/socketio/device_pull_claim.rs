@@ -198,7 +198,7 @@ fn claim_preparation(execution_id: i64, intent: Value, runner: Option<i64>) -> C
 /// Resolve a group device only through the root agent's live project grant.
 /// A revoked offer must not fall back to a personal device with the same alias.
 pub(super) async fn resolve_claim_runner_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     execution: &model::Execution,
     owner: i64,
     alias: &str,

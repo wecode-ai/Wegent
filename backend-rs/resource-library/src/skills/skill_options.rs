@@ -350,7 +350,7 @@ enum SkillSpec {
     Full(Box<FullSpec>),
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FullSpec {
     description: String,

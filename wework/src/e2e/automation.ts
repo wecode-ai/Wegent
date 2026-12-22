@@ -3468,6 +3468,9 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'getElementMetricsSample': {
       const sample = activeElementMetricsSample
       if (!sample) throw new Error('Element metrics sampling has not started')
+      if (command.action === 'getElementMetricsSample' && command.value === 'recentFrames') {
+        return JSON.stringify({ done: sample.done, frames: sample.frames.slice(-3) })
+      }
       if (command.action === 'getElementMetricsSample' && command.value === 'recentWidths') {
         return JSON.stringify({
           done: sample.done,

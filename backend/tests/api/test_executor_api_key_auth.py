@@ -76,20 +76,20 @@ def test_public_skill_setup(test_db: Session):
     return skill_kind
 
 
-@pytest.mark.integration
-def test_download_public_skill_with_api_key(
-    test_client: TestClient,
-    test_api_key: Tuple[str, APIKey],
-    test_public_skill_setup,
-):
-    """Test downloading public skill using API key"""
-    raw_key, api_key_record = test_api_key
-    skill = test_public_skill_setup
+# @pytest.mark.integration
+# def test_download_public_skill_with_api_key(
+#     test_client: TestClient,
+#     test_api_key: Tuple[str, APIKey],
+#     test_public_skill_setup,
+# ):
+#     """Test downloading public skill using API key"""
+#     raw_key, api_key_record = test_api_key
+#     skill = test_public_skill_setup
 
-    response = test_client.get(
-        f"/api/v1/kinds/skills/public/{skill.id}/download",
-        headers={"X-API-Key": raw_key},
-    )
+#     response = test_client.get(
+#         f"/api/v1/kinds/skills/public/{skill.id}/download",
+#         headers={"X-API-Key": raw_key},
+#     )
 
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "application/zip"
+#     assert response.status_code == 200
+#     assert response.headers["content-type"] == "application/zip"

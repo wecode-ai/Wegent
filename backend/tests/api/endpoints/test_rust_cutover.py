@@ -103,15 +103,8 @@ def test_execution_callback_retains_shared_python_implementation() -> None:
 
     assert ("POST", "/internal/callback") not in PYTHON_ROUTES
     assert callable(callback.handle_callback)
-    route = next(
-        route
-        for route in api_router.routes
-        if isinstance(route, APIRoute)
-        and route.path == "/internal/callback/batch"
-        and "POST" in route.methods
-    )
-    assert route.endpoint is callback.handle_batch_callback
-    assert route.response_model is callback.CallbackResponse
+    assert ("POST", "/internal/callback/batch") not in PYTHON_ROUTES
+    assert callable(callback.handle_batch_callback)
 
 
 @pytest.mark.parametrize(
@@ -166,8 +159,8 @@ def test_external_knowledge_mount_file_methods():
 
 
 @pytest.mark.parametrize("suffix", ["chat-agents", "board-snapshot", "files"])
-def test_project_alias_keeps_python_ownership(suffix: str) -> None:
-    assert ("GET", "/v1/projects/{}/" + suffix) in PYTHON_ROUTES
+def test_project_aliases_are_unmounted(suffix: str) -> None:
+    assert ("GET", "/v1/projects/{}/" + suffix) not in PYTHON_ROUTES
     assert ("GET", "/v1/cloud-projects/{}/" + suffix) not in PYTHON_ROUTES
 
 

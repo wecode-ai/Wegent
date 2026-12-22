@@ -13,6 +13,7 @@ import { DshSlotSurface } from '@/features/dsh-runtime/DshSlotSurface'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { SystemDragPanel } from '@/features/system-drag/SystemDragPanel'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
+import { DesktopDownloadNotice } from '@/desktop/DesktopDownloadNotice'
 import { TelemetryBridge } from '@/telemetry/TelemetryBridge'
 import type { ReactNode } from 'react'
 import { AppShell } from './AppShell'
@@ -65,6 +66,7 @@ function MainApp() {
       <CloudConnectionProvider>
         <AuthProvider>
           <TelemetryBridge />
+          <DesktopDownloadNotice />
           <ProjectProgramProvider>
             <AppShell />
           </ProjectProgramProvider>

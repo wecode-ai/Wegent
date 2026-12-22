@@ -43,7 +43,11 @@ from executor_manager.common.distributed_lock import (
     DistributedLockUnavailableError,
 )
 from executor_manager.common.singleton import SingletonMeta
-from executor_manager.config.config import EXECUTOR_DISPATCHER_MODE, TASK_API_DOMAIN
+from executor_manager.config.config import (
+    EXECUTOR_DISPATCHER_MODE,
+    INTERNAL_SERVICE_TOKEN,
+    TASK_API_DOMAIN,
+)
 from executor_manager.executors.dispatcher import ExecutorDispatcher
 from executor_manager.executors.docker.executor import DockerExecutor
 from executor_manager.models.sandbox import (
@@ -2000,12 +2004,19 @@ class SandboxManager(metaclass=SingletonMeta):
         sandbox: Sandbox,
     ) -> Dict[str, Any] | None:
         """Post a sandbox archive/restore request to backend without raising."""
+        if not INTERNAL_SERVICE_TOKEN:
+            logger.error(
+                "[SandboxManager] Cannot %s sandbox %s without INTERNAL_SERVICE_TOKEN",
+                action,
+                sandbox.sandbox_id,
+            )
+            return None
         try:
             async with httpx.AsyncClient(timeout=130.0) as client:
                 response = await client.post(
                     url,
                     json=payload,
-                    headers={"Content-Type": "application/json"},
+                    headers={"Authorization": f"Bearer {INTERNAL_SERVICE_TOKEN}"},
                 )
                 if (
                     action == "archive"
@@ -2019,20 +2030,18 @@ class SandboxManager(metaclass=SingletonMeta):
                 if not success:
                     logger.warning(
                         "[SandboxManager] Sandbox %s callback returned success=false "
-                        "sandbox_id=%s response=%s",
+                        "sandbox_id=%s",
                         action,
                         sandbox.sandbox_id,
-                        data,
                     )
                 return data if success else None
         except httpx.HTTPStatusError as exc:
             logger.warning(
                 "[SandboxManager] Sandbox %s callback failed sandbox_id=%s "
-                "status=%s body=%s",
+                "status=%s",
                 action,
                 sandbox.sandbox_id,
                 exc.response.status_code,
-                exc.response.text[:500],
             )
             return None
         except Exception as exc:
@@ -2040,7 +2049,7 @@ class SandboxManager(metaclass=SingletonMeta):
                 "[SandboxManager] Sandbox %s callback error sandbox_id=%s error=%s",
                 action,
                 sandbox.sandbox_id,
-                exc,
+                type(exc).__name__,
             )
             return None
 

@@ -27,7 +27,7 @@ from app.schemas.api_key import (
 router = APIRouter()
 
 
-@standalone_route(router.get("", response_model=APIKeyListResponse))
+# @standalone_route(router.get("", response_model=APIKeyListResponse))
 async def list_api_keys(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),
@@ -48,11 +48,11 @@ async def list_api_keys(
     )
 
 
-@standalone_route(
-    router.post(
-        "", response_model=APIKeyCreatedResponse, status_code=status.HTTP_201_CREATED
-    )
-)
+# @standalone_route(
+#     router.post(
+#         "", response_model=APIKeyCreatedResponse, status_code=status.HTTP_201_CREATED
+#     )
+# )
 async def create_api_key(
     api_key_create: APIKeyCreate,
     db: Session = Depends(get_db),
@@ -101,7 +101,7 @@ async def create_api_key(
     )
 
 
-@router.post("/{key_id}/toggle-status", response_model=APIKeyResponse)
+# @router.post("/{key_id}/toggle-status", response_model=APIKeyResponse)
 async def toggle_api_key_status(
     key_id: int,
     db: Session = Depends(get_db),
@@ -132,7 +132,7 @@ async def toggle_api_key_status(
     return APIKeyResponse.model_validate(api_key)
 
 
-@standalone_route(router.delete("/{key_id}", status_code=status.HTTP_204_NO_CONTENT))
+# @standalone_route(router.delete("/{key_id}", status_code=status.HTTP_204_NO_CONTENT))
 async def delete_api_key(
     key_id: int,
     db: Session = Depends(get_db),

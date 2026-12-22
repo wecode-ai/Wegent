@@ -109,14 +109,20 @@ async fn create_project(
 ) -> Result<Response, FastApiError> {
     let input = Create::decode(body)?;
     let owner = i64::from(current_user.id);
-    let (id, reused) = transaction_outcome::run(
+    let (project, reused) = transaction_outcome::run(
         &state.mysql,
         async |tx| {
             if let Some(id) = reuse::restore(state, tx, owner, &input)
                 .await
                 .map_err(super::super::dependency_error)?
             {
-                return Ok(Completion::Commit((id, true)));
+                return Ok(Completion::Commit((
+                    refresh_project(tx, id)
+                        .await
+                        .map_err(super::super::dependency_error)?
+                        .ok_or_else(FastApiError::internal)?,
+                    true,
+                )));
             }
             let max: Option<(Option<i64>,)> = tx
                 .fetch_optional(
@@ -148,19 +154,21 @@ async fn create_project(
                 .map_err(super::super::dependency_error)?;
             let id =
                 i64::try_from(inserted.last_insert_id).map_err(|_| FastApiError::internal())?;
-            Ok(Completion::Commit((id, false)))
+            Ok(Completion::Commit((
+                refresh_project(tx, id)
+                    .await
+                    .map_err(super::super::dependency_error)?
+                    .ok_or_else(FastApiError::internal)?,
+                false,
+            )))
         },
         FastApiError::internal,
     )
     .await?;
-    let project = refresh_project(&state.mysql, id)
-        .await
-        .map_err(super::super::dependency_error)?
-        .ok_or_else(FastApiError::internal)?;
     let count = if reused {
         state
             .task_store
-            .count_active_project_tasks(id, Some(owner), Some("wework"), None)
+            .count_active_project_tasks(project.id, Some(owner), Some("wework"), None)
             .await
             .map_err(super::super::dependency_error)?
     } else {

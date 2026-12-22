@@ -65,25 +65,6 @@ pub(crate) fn keys(kind: &str, id: i64, owner: i64, scope: &str, name: &str) -> 
     keys
 }
 
-/// All rows are flushed before the first invalidation. MySQL assigns the ids
-/// and timestamps. Creation responses are loaded after the commit.
-pub(crate) async fn insert<const N: usize>(
-    state: &TeamsState,
-    owner: i64,
-    scope: &str,
-    rows: [NewKind<'_>; N],
-) -> Result<[i64; N], FastApiError> {
-    state
-        .mysql
-        .with_transaction(async |tx| {
-            let ids = flush(state, tx, owner, scope, &rows).await?;
-            let ids = std::array::from_fn(|i| ids[i]);
-            Ok(ids)
-        })
-        .await
-        .map_err(db)
-}
-
 pub(crate) async fn flush(
     state: &TeamsState,
     tx: &mut impl MysqlTransaction,

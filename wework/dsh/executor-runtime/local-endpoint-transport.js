@@ -6,6 +6,9 @@ const MAX_FRAME_BYTES = 16 * 1024 * 1024
 const MAX_DECOMPRESSED_RESPONSE_BYTES = 64 * 1024 * 1024
 const COMPRESSED_ENCODING = 'gzip+base64+json'
 const DEFAULT_START_TIMEOUT_MS = 30_000
+const MAX_DEFERRED_RECONNECT_DELAY_MS = 2_000
+const SLOW_DEFERRED_RECONNECT_DELAY_MS = 15_000
+const FAST_DEFERRED_RECONNECT_ATTEMPTS = 30
 
 export class LocalEndpointTransport extends EventEmitter {
   constructor(options) {
@@ -13,6 +16,8 @@ export class LocalEndpointTransport extends EventEmitter {
     this.endpoint = options.endpoint
     this.token = options.token
     this.reconnectDelayMs = options.reconnectDelayMs ?? 250
+    this.deferredRetryDelayMs = this.reconnectDelayMs
+    this.deferredAttempts = 0
     this.startTimeoutMs = options.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS
     this.socket = null
     this.running = false
@@ -32,6 +37,14 @@ export class LocalEndpointTransport extends EventEmitter {
     } finally {
       this.startPromise = null
     }
+  }
+
+  startDeferred() {
+    if (this.authenticated || this.running) return
+    this.running = true
+    this.deferredRetryDelayMs = this.reconnectDelayMs
+    this.deferredAttempts = 0
+    this.scheduleDeferredConnect(0)
   }
 
   send(message) {
@@ -108,26 +121,30 @@ export class LocalEndpointTransport extends EventEmitter {
               return
             }
             this.authenticated = true
+            this.deferredRetryDelayMs = this.reconnectDelayMs
+            this.deferredAttempts = 0
             const reconnected = this.hasConnected
             this.hasConnected = true
             if (!settled) {
               settled = true
               resolve()
             }
-            if (reconnected) this.emit('reconnected')
+            this.emit(reconnected ? 'reconnected' : 'connected')
             continue
           }
           this.emit('message', decodeResponse(message))
         }
       })
       socket.once('error', error => {
+        const wasSettled = settled
         failStart(error)
-        this.emit('transportError', error)
+        if (wasSettled) this.emit('transportError', error)
       })
       socket.once('close', () => {
         const wasAuthenticated = this.authenticated
         this.authenticated = false
         if (this.socket === socket) this.socket = null
+        failStart(new Error('Local executor transport closed before authentication'))
         if (wasAuthenticated) this.emit('close')
         if (this.running && this.hasConnected) this.scheduleReconnect()
       })
@@ -158,6 +175,27 @@ export class LocalEndpointTransport extends EventEmitter {
         if (this.running) this.scheduleReconnect()
       })
     }, this.reconnectDelayMs)
+    this.reconnectTimer.unref()
+  }
+
+  scheduleDeferredConnect(delayMs) {
+    if (!this.running || this.authenticated || this.reconnectTimer) return
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      if (!this.running || this.authenticated) return
+      void this.connect().catch(error => {
+        if (!this.running) return
+        this.emit('transportError', error)
+        this.deferredAttempts += 1
+        const nextDelay = this.deferredRetryDelayMs
+        const ceiling =
+          this.deferredAttempts >= FAST_DEFERRED_RECONNECT_ATTEMPTS
+            ? SLOW_DEFERRED_RECONNECT_DELAY_MS
+            : MAX_DEFERRED_RECONNECT_DELAY_MS
+        this.deferredRetryDelayMs = Math.min(this.deferredRetryDelayMs * 2, ceiling)
+        this.scheduleDeferredConnect(nextDelay)
+      })
+    }, delayMs)
     this.reconnectTimer.unref()
   }
 }

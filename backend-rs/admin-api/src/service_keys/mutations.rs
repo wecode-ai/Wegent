@@ -23,7 +23,7 @@ async fn toggle_service_key_status(
     #[auth] _admin: AdminUser,
     key_id: i64,
 ) -> Result<ServiceKeyItem, FastApiError> {
-    let (id, creator) = transaction_outcome::run(
+    let (row, creator) = transaction_outcome::run(
         &state.mysql,
         async |tx| {
             let sql = format!(
@@ -46,19 +46,19 @@ async fn toggle_service_key_status(
                 .await
                 .map_err(|_| FastApiError::unhandled())?;
             let creator = row.creator_name.map(|_| row.owner_id);
-            Ok(Completion::Commit((row.id, creator)))
+            let id = row.id;
+            let saved = tx
+                .fetch_one(
+                    format!("{} WHERE api_keys.id = {id}", personal_key::REFRESH_SELECT),
+                    (),
+                )
+                .await
+                .map_err(|_| FastApiError::unhandled())?;
+            Ok(Completion::Commit((saved, creator)))
         },
         FastApiError::unhandled,
     )
     .await?;
-    let row = state
-        .mysql
-        .fetch_one(
-            format!("{} WHERE api_keys.id = {id}", personal_key::REFRESH_SELECT),
-            (),
-        )
-        .await
-        .map_err(|_| FastApiError::unhandled())?;
     refreshed_item(state, row, creator).await
 }
 
@@ -129,7 +129,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn toggles_both_ways_and_refreshes_only_a_joined_creator_after_commit() {
+    async fn toggles_and_reads_key_before_commit_then_loads_only_a_joined_creator() {
         for initial in [0, 1] {
             let db = MysqlRows::start(move |sql| {
                 if sql.contains("LEFT OUTER JOIN users") {
@@ -190,9 +190,9 @@ mod tests {
                     1 - initial
                 )
             );
-            assert_eq!(sql[2], "COMMIT");
-            assert!(sql[3].starts_with("SELECT api_keys.id, api_keys.user_id,"));
-            assert!(sql[3].ends_with("FROM api_keys WHERE api_keys.id = 42"));
+            assert!(sql[2].starts_with("SELECT api_keys.id, api_keys.user_id,"));
+            assert!(sql[2].ends_with("FROM api_keys WHERE api_keys.id = 42"));
+            assert_eq!(sql[3], "COMMIT");
             assert_eq!(sql.len(), if initial == 1 { 5 } else { 4 });
             if initial == 1 {
                 assert!(sql[4].ends_with("FROM users WHERE users.id = 18"));

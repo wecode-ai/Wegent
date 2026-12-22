@@ -24,6 +24,29 @@ pub(super) struct ModelSelection {
 }
 
 impl ModelSelection {
+    pub(super) fn same_cloud_resource(&self, other: &Self) -> bool {
+        self.model_name == other.model_name
+            && self.model_type == other.model_type
+            && [
+                "weworkCloudModelNamespace",
+                "weworkCloudModelResourceUserId",
+            ]
+            .iter()
+            .all(|key| {
+                self.options
+                    .get(*key)
+                    .is_some_and(|v| Some(v) == other.options.get(*key))
+            })
+    }
+
+    pub(super) fn apply_cloud_options(&self, config: &mut Value) {
+        let reasoning = merged_reasoning(config, &self.options);
+        runtime_rpc::apply_model_options(config, &Value::Object(self.options.clone()));
+        if let Some(reasoning) = reasoning {
+            config["reasoning"] = reasoning;
+        }
+    }
+
     pub(super) fn to_value(&self) -> Value {
         json!({
             "modelName": self.model_name,
@@ -438,11 +461,7 @@ pub(super) async fn cloud_model_config(
         Some(&user.preferences),
     )
     .await?;
-    let reasoning = merged_reasoning(&model_config, &selection.options);
-    runtime_rpc::apply_model_options(&mut model_config, &Value::Object(selection.options.clone()));
-    if let Some(reasoning) = reasoning {
-        model_config["reasoning"] = reasoning;
-    }
+    selection.apply_cloud_options(&mut model_config);
     Ok(model_config)
 }
 

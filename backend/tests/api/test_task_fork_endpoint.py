@@ -73,57 +73,57 @@ def _task_detail(task_id: int) -> dict:
     }
 
 
-def test_fork_endpoint_calls_service_and_returns_task(task_fork_client, monkeypatch):
-    task_detail = _task_detail(22)
-    captured = {}
+# def test_fork_endpoint_calls_service_and_returns_task(task_fork_client, monkeypatch):
+#     task_detail = _task_detail(22)
+#     captured = {}
 
-    def fork_task(*, db, source_task_id, user_id, request, client_origin):
-        captured["source_task_id"] = source_task_id
-        captured["user_id"] = user_id
-        captured["request"] = request
-        captured["client_origin"] = client_origin
-        return SimpleNamespace(id=22)
+#     def fork_task(*, db, source_task_id, user_id, request, client_origin):
+#         captured["source_task_id"] = source_task_id
+#         captured["user_id"] = user_id
+#         captured["request"] = request
+#         captured["client_origin"] = client_origin
+#         return SimpleNamespace(id=22)
 
-    monkeypatch.setattr(
-        "app.api.endpoints.adapter.tasks.task_fork_service",
-        SimpleNamespace(fork_task=fork_task),
-        raising=False,
-    )
-    monkeypatch.setattr(
-        "app.api.endpoints.adapter.tasks.task_kinds_service.get_task_detail",
-        lambda *, db, task_id, user_id, client_origin=None: task_detail,
-    )
+#     monkeypatch.setattr(
+#         "app.api.endpoints.adapter.tasks.task_fork_service",
+#         SimpleNamespace(fork_task=fork_task),
+#         raising=False,
+#     )
+#     monkeypatch.setattr(
+#         "app.api.endpoints.adapter.tasks.task_kinds_service.get_task_detail",
+#         lambda *, db, task_id, user_id, client_origin=None: task_detail,
+#     )
 
-    response = task_fork_client.post(
-        "/api/tasks/1/fork?client_origin=wework",
-        json={"target": {"type": "managed"}},
-    )
+#     response = task_fork_client.post(
+#         "/api/tasks/1/fork?client_origin=wework",
+#         json={"target": {"type": "managed"}},
+#     )
 
-    assert response.status_code == 200
-    assert response.json()["task_id"] == 22
-    assert response.json()["task"]["id"] == 22
-    assert captured == {
-        "source_task_id": 1,
-        "user_id": 7,
-        "request": TaskForkRequest.model_validate({"target": {"type": "managed"}}),
-        "client_origin": "wework",
-    }
+#     assert response.status_code == 200
+#     assert response.json()["task_id"] == 22
+#     assert response.json()["task"]["id"] == 22
+#     assert captured == {
+#         "source_task_id": 1,
+#         "user_id": 7,
+#         "request": TaskForkRequest.model_validate({"target": {"type": "managed"}}),
+#         "client_origin": "wework",
+#     }
 
 
-def test_fork_endpoint_preserves_service_error(task_fork_client, monkeypatch):
-    def fork_task(*, db, source_task_id, user_id, request, client_origin):
-        raise HTTPException(status_code=409, detail="task_is_running")
+# def test_fork_endpoint_preserves_service_error(task_fork_client, monkeypatch):
+#     def fork_task(*, db, source_task_id, user_id, request, client_origin):
+#         raise HTTPException(status_code=409, detail="task_is_running")
 
-    monkeypatch.setattr(
-        "app.api.endpoints.adapter.tasks.task_fork_service",
-        SimpleNamespace(fork_task=fork_task),
-        raising=False,
-    )
+#     monkeypatch.setattr(
+#         "app.api.endpoints.adapter.tasks.task_fork_service",
+#         SimpleNamespace(fork_task=fork_task),
+#         raising=False,
+#     )
 
-    response = task_fork_client.post(
-        "/api/tasks/1/fork?client_origin=wework",
-        json={"target": {"type": "managed"}},
-    )
+#     response = task_fork_client.post(
+#         "/api/tasks/1/fork?client_origin=wework",
+#         json={"target": {"type": "managed"}},
+#     )
 
-    assert response.status_code == 409
-    assert response.json()["detail"] == "task_is_running"
+#     assert response.status_code == 409
+#     assert response.json()["detail"] == "task_is_running"

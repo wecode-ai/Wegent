@@ -33,6 +33,8 @@ from tests.utils.collaboration import (
     authorize_resource,
 )
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 def _make_execution(db: Session, user: User):
     public_id = str(uuid.uuid4())

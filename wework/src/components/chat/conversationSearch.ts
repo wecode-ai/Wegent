@@ -12,6 +12,7 @@ import {
 import {
   getAssistantSearchRegions,
   getUserMessageTextProjection,
+  isStandInActivityMessage,
   projectConversationSearchRegion,
 } from '@wegent/collaboration/conversation'
 
@@ -52,7 +53,7 @@ export function getConversationSearchProjection(
   message: WorkbenchMessage,
   replyQuestions?: AsyncRequestUserInputReply[]
 ): ConversationSearchRegion[] {
-  if (message.role === 'system') return []
+  if (message.role === 'system' || isStandInActivityMessage(message)) return []
   if (!replyQuestions?.length) {
     const cached = projectionsByMessage.get(message)
     if (cached) return cached

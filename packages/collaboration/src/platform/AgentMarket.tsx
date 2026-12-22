@@ -379,13 +379,15 @@ export function AgentMarket({
           >
             {scope === 'mine' && !profile && <AgreementListView view="inbox" />}
             {discover && showCategories && (
-              <SegmentedControl
-                className={styles.categories}
-                label={copy.category}
-                value={selected}
-                options={options}
-                onChange={select}
-              />
+              <div className={styles.categories}>
+                <SegmentedControl
+                  className="w-max min-w-full md:w-max"
+                  label={copy.category}
+                  value={selected}
+                  options={options}
+                  onChange={select}
+                />
+              </div>
             )}
             {(loadError || unavailableSource) && (
               <div

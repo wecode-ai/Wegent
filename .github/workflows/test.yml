@@ -413,6 +413,8 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-workbench-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-coordination cloud_projects::agent_deletion_mysql_tests \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-deletion-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-coordination cloud_projects::agent_writes::agreements::lists::count_and_inbox_accept_alternate_index_names \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-agreements-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-coordination cloud_projects::agent_writes::tests::write_handler_retries_a_deadlock_and_publishes_only_the_committed_attempt \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-write-retry-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-coordination cloud_projects::agent_writes::tests::write_deadlock_retries_are_bounded_and_ordinary_errors_do_not_retry \

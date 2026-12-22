@@ -228,7 +228,7 @@ export function CollaborationPlatformNavigation({
     <ControlButton
       variant="unstyled"
       type="button"
-      className="collaboration-workspace-section-create"
+      className="collaboration-sidebar-action"
       aria-label={messages.createWorkspace}
       data-testid="collaboration-workspace-create"
       onClick={onCreateWorkspace}
@@ -245,6 +245,7 @@ export function CollaborationPlatformNavigation({
   ) => (
     <ActionMenu
       ariaLabel={messages.settings}
+      density="dense"
       icon={Ellipsis}
       items={[
         {
@@ -293,7 +294,7 @@ export function CollaborationPlatformNavigation({
           ? 'collaboration-workspace-actions'
           : `collaboration-workspace-actions-${candidate.id}`
       }
-      triggerClassName="collaboration-workspace-action-trigger"
+      triggerClassName="collaboration-sidebar-action collaboration-workspace-action-trigger"
     />
   )
   const renderWorkspaceGroup = ({
@@ -368,7 +369,7 @@ export function CollaborationPlatformNavigation({
             <ControlButton
               variant="unstyled"
               type="button"
-              className="collaboration-workspace-toggle"
+              className="collaboration-sidebar-action collaboration-workspace-toggle"
               aria-expanded={expanded}
               aria-label={expanded ? messages.collapseWorkspace : messages.expandWorkspace}
               data-testid={`collaboration-workspace-toggle-${candidate.id}`}
@@ -653,7 +654,7 @@ function ProjectNavigationRow({
           <ControlButton
             variant="unstyled"
             type="button"
-            className="collaboration-project-offline"
+            className="collaboration-sidebar-action collaboration-project-offline"
             data-testid={`collaboration-project-convert-${project.id}`}
             aria-label={messages.convertProjectToCloud}
             onClick={() => host.convertLocalProjectToCloud?.(project)}
@@ -663,7 +664,7 @@ function ProjectNavigationRow({
         ) : (
           <Tooltip label={messages.offlineProject ?? ''} onlyWhenTruncated="not-full">
             <span
-              className="collaboration-project-offline"
+              className="collaboration-sidebar-action collaboration-project-offline"
               role="img"
               aria-label={messages.offlineProject}
             >
@@ -679,7 +680,7 @@ function ProjectNavigationRow({
             testId={`collaboration-project-menu-${project.id}`}
             density="dense"
             showTriggerTooltip={false}
-            triggerClassName="collaboration-project-new-conversation"
+            triggerClassName="collaboration-sidebar-action"
             items={[
               ...(pinAction ? [pinAction] : []),
               ...(canManage

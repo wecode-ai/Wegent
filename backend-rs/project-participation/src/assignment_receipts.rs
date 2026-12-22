@@ -359,7 +359,7 @@ async fn public_result_on(
 }
 
 async fn confirmed_result_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     item_id: &str,
     message_id: &str,
     binding_id: &str,
@@ -381,7 +381,7 @@ async fn confirmed_result_on(
 }
 
 async fn delivered_result_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     item_id: &str,
     assignment_id: &str,
     owner: i32,

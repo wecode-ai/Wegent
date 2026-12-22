@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Weibo, Inc.
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+
+# Share loopback with the test's database, gateway and dynamically bound mocks.
+# Only pass application settings, never CI credentials.
+image=$(cat "$(dirname "$0")/legacy-image.txt")
+name=${1:?container name required}
+port=${2:?port required}
+network=host
+if [[ -f /.dockerenv ]]; then network="container:$(hostname)"; fi
+args=()
+for key in DATABASE_URL REDIS_URL SECRET_KEY ALGORITHM ENVIRONMENT INTERNAL_SERVICE_TOKEN \
+    BACKEND_INTERNAL_URL WEGENT_BACKEND_PUBLIC_URL CONNECTOR_OAUTH_REDIRECT_URI \
+    GIT_TOKEN_AES_KEY GIT_TOKEN_AES_IV FRONTEND_URL CHAT_SHELL_URL CHAT_SHELL_TOKEN \
+    CHAT_SHELL_MODE EXECUTOR_MANAGER_URL WEGENT_SOCKET_URL ATTACHMENT_S3_ENDPOINT \
+    ATTACHMENT_S3_ACCESS_KEY ATTACHMENT_S3_SECRET_KEY ATTACHMENT_S3_USE_SSL \
+    WEWORK_PLUGIN_CREDENTIAL_ACTIVE_KEY_ID WEWORK_PLUGIN_CREDENTIAL_KEYS \
+    WEWORK_FEEDBACK_PROJECT_ID PLUGIN_LOCAL_SYNC_ENABLED PLUGIN_LEGACY_UPLOAD_ENABLED NEVIS_BASE_URL NEVIS_MANAGER_ID NEVIS_IMAGE_ID \
+    CLOUD_DEVICE_RESTART_BASE_URL CLOUD_DEVICE_RESTART_TOKEN KNOWLEDGE_RUNTIME_URL; do
+    if [[ -v "$key" ]]; then args+=(-e "$key"); fi
+done
+docker run -d --name "$name" --network "$network" "${args[@]}" \
+    -e PORT="$port" -e LEGACY_API_ONLY=true -e SCHEDULED_TASKS_ENABLED=false \
+    -e EMBEDDED_CELERY_ENABLED=false -e DB_AUTO_MIGRATE=false "$image" \
+    python3 -c "$(cat "$(dirname "$0")/../../docker/backend-python-legacy/serve.py")"
+for ((i=0; i<90; i++)); do
+    # Desktop creates the first user after startup. /api/ready requires a nonempty users table.
+    if curl -fs "http://127.0.0.1:$port/api/health" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"healthy"'; then exit 0; fi
+    [[ $(docker inspect -f '{{.State.Running}}' "$name") == true ]] || break
+    sleep 1
+done
+docker logs --tail 60 "$name" >&2
+docker rm -f "$name"
+exit 1

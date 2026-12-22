@@ -527,7 +527,8 @@ export function createDesktopScenario({
         }
       } else if (input.includes(FOLLOWUP)) {
         followupObserved = true
-        events = [assistantMessage('后续消息仍在第二段执行会话中。')]
+        // Keep the older session beyond automatic prefetch when restoring this conversation.
+        events = [assistantMessage('后续消息仍在第二段执行会话中。' + '\n\n记录明细。'.repeat(100))]
       } else if (input.includes(SECOND)) {
         assert.ok(
           !input.includes(FIRST),
@@ -872,6 +873,65 @@ export function createDesktopScenario({
       await restartDesktopApp()
       await bundledRuntime(control)
       await openStoryPrimary(control)
+      // Both the hidden completion notice and the visible reply contain this phrase.
+      const findInput = '[data-testid="conversation-find-input"]'
+      const scroller = CHAT + ' [data-testid="right-workspace-chat-scroll-area"]'
+      const older = scroller + ' [data-testid="load-older-runtime-transcript-button"]'
+      const measure = async selector =>
+        JSON.parse(await control.command('getElementMetrics', selector))[0]
+      const viewport = await storyUntil(
+        () => measure(scroller),
+        area => area?.scrollTop > 0 && area.scrollHeight - area.scrollTop - area.clientHeight <= 1,
+        uiTimeoutMs,
+        'The restored assistant history must be scrolled to the latest messages'
+      )
+      await control.command('nativePress', editor, {
+        key: process.platform === 'darwin' ? 'Meta+F' : 'Control+F',
+      })
+      await control.command('waitFor', findInput + ':focus', { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', older, { timeoutMs: uiTimeoutMs })
+      const opened = await measure(scroller)
+      assert.equal(opened.scrollHeight, viewport.scrollHeight, 'Find must not resize the history')
+      assert.equal(opened.scrollTop, viewport.scrollTop, 'Find must preserve the reading position')
+      assert.ok(
+        (await measure(older)).bottom <= opened.top,
+        'Older history must scroll out of view'
+      )
+      await control.command('scrollToRatioAsUser', scroller, { value: '0' })
+      await storyUntil(
+        () => measure(older),
+        button => button && button.top >= opened.top && button.bottom <= opened.bottom,
+        uiTimeoutMs,
+        'The older history action must be reachable at the top'
+      )
+      await control.command('fill', findInput, { value: '独立工作' })
+      await storyUntil(
+        async () =>
+          JSON.parse(
+            await control.command(
+              'getConversationSearchHighlightMetrics',
+              CHAT + ' [data-testid="assistant-message-content"]',
+              { text: '独立工作的结果已回到同一个助理入口。' }
+            )
+          ),
+        metrics =>
+          metrics.ranges.some(
+            range =>
+              range.text === '独立工作' &&
+              range.height > 0 &&
+              range.top >= opened.top &&
+              range.bottom <= opened.bottom
+          ),
+        uiTimeoutMs,
+        'The first search hit must highlight the visible reply without stepping'
+      )
+      assert.match(
+        (await control.command('getText', '[data-testid="conversation-find-count"]')).trim(),
+        /^1 \/ 1 (?:results|个结果)$/,
+        'The hidden activity notification must not count as a search hit'
+      )
+      await control.command('nativePress', findInput, { key: 'Escape' })
+      await control.command('waitFor', findInput, { visible: false, timeoutMs: uiTimeoutMs })
       await readRuntimeSkillInConversation(control, editor, 'after', current.threadId)
       // The skill checks add turns, so navigate to the now-virtualized follow-up.
       const previews = `${CHAT} [data-testid="message-turn-navigation-preview"]`

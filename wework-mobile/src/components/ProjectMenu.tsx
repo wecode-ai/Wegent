@@ -1,5 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { View } from 'react-native'
 import { Button, Dialog, Portal, TextInput, useTheme } from 'react-native-paper'
 import type { RuntimeProjectWork } from '@/types/runtime'
@@ -14,11 +14,13 @@ export interface ProjectMenuActions {
   onArchive: (project: RuntimeProjectWork) => Promise<void>
 }
 
-export function ProjectMenu({
+export const ProjectMenu = memo(function ProjectMenu({
   project,
+  hasTasks,
   actions,
 }: {
   project: RuntimeProjectWork
+  hasTasks: boolean
   actions: ProjectMenuActions
 }) {
   const theme = useTheme()
@@ -74,8 +76,7 @@ export function ProjectMenu({
             id: 'project-archive',
             title: '归档项目全部聊天',
             icon: 'archivebox',
-            disabled:
-              busy || !project.deviceWorkspaces.some(workspace => workspace.tasks.length > 0),
+            disabled: busy || !hasTasks,
             section: 'conversation',
           },
           {
@@ -171,4 +172,4 @@ export function ProjectMenu({
       ) : null}
     </>
   )
-}
+})

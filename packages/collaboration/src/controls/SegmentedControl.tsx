@@ -21,7 +21,6 @@ export function SegmentedControl<T extends string>({
   disabled,
   onChange,
   className,
-  appearance = 'default',
 }: {
   label: string
   value: T
@@ -29,16 +28,23 @@ export function SegmentedControl<T extends string>({
   disabled?: boolean
   onChange(value: T): void
   className?: string
-  appearance?: 'default' | 'sliding'
 }) {
-  const sliding = appearance === 'sliding'
-  const selectedIndex = sliding ? options.findIndex(option => option.value === value) : -1
-  const itemClassName = cn(
-    'flex min-h-11 min-w-11 flex-1 items-center justify-center text-sm font-medium text-text-secondary outline-none hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 data-[checked]:text-text-primary data-[disabled]:opacity-40 md:min-h-8',
-    sliding
-      ? 'rounded-[9px] px-1 transition-colors hover:bg-text-primary/5 data-[checked]:hover:bg-transparent motion-reduce:transition-none'
-      : 'rounded-md px-2 data-[checked]:bg-background data-[checked]:shadow-sm'
-  )
+  let selectedIndex = -1
+  const items = options.map((option, index) => {
+    if (option.value === value) selectedIndex = index
+    return (
+      <Tooltip key={option.value} label={option.title ?? ''} onlyWhenTruncated="not-full">
+        <SegmentedControlItem
+          value={option.value}
+          disabled={option.disabled}
+          data-testid={option.testId}
+          className="flex min-h-11 min-w-11 items-center justify-center rounded-[9px] px-1 text-sm font-medium text-text-secondary outline-none transition-colors hover:bg-text-primary/5 hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 data-[checked]:text-text-primary data-[checked]:hover:bg-transparent data-[disabled]:opacity-40 motion-reduce:transition-none md:min-h-8"
+        >
+          <span className="truncate">{option.label}</span>
+        </SegmentedControlItem>
+      </Tooltip>
+    )
+  })
   return (
     <UiSegmentedControl
       aria-label={label}
@@ -48,10 +54,7 @@ export function SegmentedControl<T extends string>({
         if (next !== null) onChange(next)
       }}
       className={cn(
-        'flex w-full shrink-0 md:w-[300px]',
-        sliding
-          ? 'relative isolate gap-0 rounded-xl border-0 bg-text-primary/5 p-[3px] dark:bg-black/20'
-          : 'gap-0.5 rounded-lg border border-border bg-muted p-0.5',
+        'relative isolate grid w-full shrink-0 auto-cols-fr grid-flow-col gap-0 rounded-xl border-0 bg-text-primary/5 p-[3px] md:w-[300px] dark:bg-black/20',
         className
       )}
     >
@@ -66,18 +69,7 @@ export function SegmentedControl<T extends string>({
           />
         </span>
       )}
-      {options.map(option => (
-        <Tooltip key={option.value} label={option.title ?? ''} onlyWhenTruncated="not-full">
-          <SegmentedControlItem
-            value={option.value}
-            disabled={option.disabled}
-            data-testid={option.testId}
-            className={itemClassName}
-          >
-            <span className="truncate">{option.label}</span>
-          </SegmentedControlItem>
-        </Tooltip>
-      ))}
+      {items}
     </UiSegmentedControl>
   )
 }

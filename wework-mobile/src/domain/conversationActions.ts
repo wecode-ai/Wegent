@@ -27,7 +27,7 @@ export function conversationPinTarget(work: RuntimeWorkListResponse, address: Ru
 }
 
 // Match PC workbenchRuntimeHelpers.getRuntimeTaskThreadId, including pending tasks.
-function runtimeTaskThreadId(task: RuntimeTaskSummary): string | null {
+export function runtimeTaskThreadId(task: RuntimeTaskSummary): string | null {
   const explicit = task.threadId?.trim()
   if (explicit) return explicit
   const handle = [task.runtimeHandle?.threadId, task.runtimeHandle?.thread_id].find(

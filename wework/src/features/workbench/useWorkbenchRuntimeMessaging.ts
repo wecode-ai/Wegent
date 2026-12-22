@@ -32,6 +32,7 @@ import {
   remoteAttachmentIds,
 } from '@/lib/runtime-attachments'
 import { normalizeRuntimeWorkspacePath, runtimeProjectUiId } from '@/lib/runtime-project'
+import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
 import { findRuntimeProjectWorkByUiId } from '@wegent/chat-core/runtime-task-lookup'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import {
@@ -325,6 +326,16 @@ export function runtimeSendError(error: unknown, fallback: string): string {
   return isRuntimeTaskBusyError(message)
     ? i18n.t('workbench.runtime_task_running_message')
     : formatOperationError(error, fallback)
+}
+
+function runtimeRejectionError(
+  response: { error?: string | null; code?: string | null; errorCode?: string | null },
+  fallback: string
+): Error {
+  return Object.assign(new Error(response.error || fallback), {
+    ...(response.code ? { code: response.code } : {}),
+    ...(response.errorCode ? { errorCode: response.errorCode } : {}),
+  })
 }
 
 export function runtimeThreadId(address?: RuntimeTaskAddress | null): string | null {
@@ -865,7 +876,7 @@ export function useWorkbenchRuntimeMessaging({
         }
         if (!isCurrent()) return false
         if (!response.accepted) {
-          throw Object.assign(new Error(response.error || '发送失败'), { code: response.code })
+          throw runtimeRejectionError(response, '发送失败')
         }
         if (response.sequenceQueued) {
           if (sendRequested) lifecycleStore.sendRejected(outboundRequest.address)
@@ -981,7 +992,7 @@ export function useWorkbenchRuntimeMessaging({
         sendRequested = true
         const response =
           await executorClient.runtime.interruptAndSendRuntimeMessage(outboundRequest)
-        if (!response.accepted) throw new Error(response.error || '打断并发送失败')
+        if (!response.accepted) throw runtimeRejectionError(response, '打断并发送失败')
         lifecycleStore.sendAccepted(outboundRequest.address)
         void refreshWorkLists().catch(error => {
           console.warn('[Wework] Interrupt-and-send accepted but work list refresh failed', {
@@ -1807,6 +1818,13 @@ export function useWorkbenchRuntimeMessaging({
       const optimisticWorkspacePath = requestedManagedWorkspace
         ? undefined
         : (sourceWorkspacePath ?? selectedProjectWorkspace?.workspacePath)
+      const optimisticProjectId =
+        selectedProjectWorkspace?.projectId ??
+        (selectedRuntimeProject && !isDeviceRuntimeProject(selectedRuntimeProject)
+          ? (projectId ?? undefined)
+          : !selectedRuntimeProject && !selectedProjectWorkspace
+            ? (projectId ?? undefined)
+            : undefined)
       const optimisticWorkspace =
         !options.ephemeral && optimisticWorkspacePath && optimisticDeviceId
           ? buildOptimisticRuntimeWorkspace({
@@ -1814,7 +1832,8 @@ export function useWorkbenchRuntimeMessaging({
               devices: state.devices,
               deviceId: optimisticDeviceId,
               workspacePath: optimisticWorkspacePath,
-              projectId,
+              projectId: optimisticProjectId ?? null,
+              hasProject: projectId != null,
               workspaceKind: undefined,
             })
           : null
@@ -2014,7 +2033,7 @@ export function useWorkbenchRuntimeMessaging({
           accepted: response.accepted,
         })
         if (!response.accepted) {
-          throw new Error(response.error || '发送失败')
+          throw runtimeRejectionError(response, '发送失败')
         }
         const runtimeHandle = mergeRuntimeTaskHandles(
           response.runtimeHandle,
@@ -2063,7 +2082,8 @@ export function useWorkbenchRuntimeMessaging({
               devices: state.devices,
               deviceId: address.deviceId,
               workspacePath: resolvedWorkspacePath,
-              projectId,
+              projectId: optimisticProjectId ?? null,
+              hasProject: projectId != null,
               workspaceKind: workspaceExecution?.workspace?.source,
             }),
             task: buildOptimisticRuntimeTask({
@@ -2632,12 +2652,13 @@ export function useWorkbenchRuntimeMessaging({
   }
 }
 
-function buildOptimisticRuntimeWorkspace({
+export function buildOptimisticRuntimeWorkspace({
   baseWorkspace,
   devices,
   deviceId,
   workspacePath,
   projectId,
+  hasProject = projectId != null,
   workspaceKind,
 }: {
   baseWorkspace?: RuntimeDeviceWorkspace | null
@@ -2645,19 +2666,20 @@ function buildOptimisticRuntimeWorkspace({
   deviceId: string
   workspacePath: string
   projectId: number | null
+  hasProject?: boolean
   workspaceKind?: RuntimeDeviceWorkspace['workspaceKind']
 }): RuntimeDeviceWorkspace {
   const device = findWorkbenchDevice(devices, deviceId)
   return {
     ...baseWorkspace,
-    projectId: projectId ?? baseWorkspace?.projectId,
+    projectId: baseWorkspace ? baseWorkspace.projectId : (projectId ?? undefined),
     deviceId,
     deviceName: device?.name ?? baseWorkspace?.deviceName ?? null,
     deviceStatus: device?.status ?? baseWorkspace?.deviceStatus ?? null,
     workspacePath,
     workspaceKind:
-      workspaceKind ?? baseWorkspace?.workspaceKind ?? (projectId ? 'workspace' : 'chat'),
-    mapped: baseWorkspace?.mapped ?? Boolean(projectId),
+      workspaceKind ?? baseWorkspace?.workspaceKind ?? (hasProject ? 'workspace' : 'chat'),
+    mapped: baseWorkspace?.mapped ?? hasProject,
     available: baseWorkspace?.available ?? (device ? device.status !== 'offline' : true),
     tasks: [],
   }

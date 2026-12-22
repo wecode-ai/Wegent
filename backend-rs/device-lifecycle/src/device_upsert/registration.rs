@@ -8,7 +8,7 @@ use super::{
     DEVICE_BY_ID_QUERY, DeviceKindRow, RegisterPayload, pre_transaction_rejection,
     rejection_message, upsert_registration,
 };
-use brz_mysql::MysqlService;
+use brz_mysql::{MysqlService, MysqlTransaction};
 
 /// Upserts a non-cloud device CRD (`upsert_device_crd` update/create branch).
 pub async fn upsert_device(
@@ -27,29 +27,26 @@ pub async fn upsert_device(
     // path for the same observable end state instead of committing nothing.
     let outcome = mysql
         .with_transaction(async |transaction| {
-            upsert_registration(
+            let (id, changed) = upsert_registration(
                 &mut *transaction,
                 user_id,
                 payload,
                 runtime_transfer_host,
                 client_ip,
             )
-            .await
+            .await?;
+            let row = transaction
+                .fetch_one(DEVICE_BY_ID_QUERY, (id, user_id))
+                .await?;
+            Ok((row, changed))
         })
         .await;
-    let (row_id, aliases_changed) = match outcome {
+    let (row, aliases_changed) = match outcome {
         Ok(registration) => registration,
         Err(error) => return Err(rejection_message(error)),
     };
     if aliases_changed && let Some(redis) = redis {
         wegent_devices::device_identity_lock::invalidate_aliases(redis, user_id).await;
     }
-    // `device_service.upsert_device_crd`: `db.commit(); db.refresh(device_kind)`
-    // then the caller reads the fresh `displayName`/name and route. The refresh
-    // is one request-owned read after the commit, never inside it.
-    let refreshed: Option<DeviceKindRow> = mysql
-        .fetch_optional(DEVICE_BY_ID_QUERY, (row_id, user_id))
-        .await
-        .map_err(|error| error.to_string())?;
-    refreshed.ok_or_else(|| "device refresh returned no row".to_owned())
+    Ok(row)
 }

@@ -9,8 +9,8 @@ use super::super::project::{
 };
 use super::{ProjectCancellations, model::Execution};
 use crate::{AppState, device_identity::DeviceKindRow};
+use brz_mysql::MysqlExecutor;
 use std::sync::Arc;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_project_coordination::loop_item_executions::{SweepAuthority, sweep_revoked_work};
 
 #[async_trait::async_trait]
@@ -76,7 +76,7 @@ pub(crate) struct ClaimingDevice<'a> {
 
 pub(crate) async fn authorized_for_claim_on(
     app: &AppState,
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     row: &Execution,
     locked_issue: Option<&Node>,
     project_reads: Option<&authority::ProjectReads>,
@@ -89,7 +89,7 @@ pub(crate) async fn authorized_for_claim_on(
 /// writer transaction when preparing or claiming a row.
 pub(crate) async fn authorized_on(
     app: &AppState,
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     row: &Execution,
     locked_issue: Option<&Node>,
 ) -> Result<bool> {
@@ -98,7 +98,7 @@ pub(crate) async fn authorized_on(
 
 async fn check_authority(
     app: &AppState,
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     row: &Execution,
     locked_issue: Option<&Node>,
     project_reads: Option<&authority::ProjectReads>,
@@ -129,7 +129,7 @@ fn provider_unavailable(error: &anyhow::Error) -> bool {
 
 async fn require_on(
     app: &AppState,
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     row: &Execution,
     locked_issue: Option<&Node>,
     project_reads: Option<&authority::ProjectReads>,
@@ -271,7 +271,7 @@ fn require_device(
 
 async fn agent_use_on(
     app: &AppState,
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     row: &Execution,
     workspace_id: i64,
     agent_id: &str,
@@ -338,7 +338,7 @@ async fn agent_use_on(
 
 async fn group_on(
     app: &AppState,
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     row: &Execution,
     workspace: i64,
 ) -> Result<()> {

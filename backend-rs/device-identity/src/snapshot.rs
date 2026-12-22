@@ -151,7 +151,7 @@ impl DeviceIdentitySnapshot {
         Self::load_for_user_on(&mut &*mysql, user_id).await
     }
 
-    pub async fn load_for_user_on<Q: wegent_backend_persistence::mysql_query::MysqlQuery>(
+    pub async fn load_for_user_on<Q: brz_mysql::MysqlExecutor>(
         mysql: &mut Q,
         user_id: i64,
     ) -> MysqlResult<Self> {
@@ -163,7 +163,7 @@ impl DeviceIdentitySnapshot {
         Ok(Self::from_devices_by_user(devices_by_user))
     }
 
-    pub async fn load_on<Q: wegent_backend_persistence::mysql_query::MysqlQuery>(
+    pub async fn load_on<Q: brz_mysql::MysqlExecutor>(
         mysql: &mut Q,
         identities: Vec<(i64, String)>,
     ) -> MysqlResult<Self> {
@@ -271,7 +271,7 @@ impl DeviceIdentitySnapshot {
     }
 
     /// Check active device ownership for a batch of role binding destinations.
-    pub async fn binding_routes_on<Q: wegent_backend_persistence::mysql_query::MysqlQuery>(
+    pub async fn binding_routes_on<Q: brz_mysql::MysqlExecutor>(
         mysql: &mut Q,
         user_id: i64,
         bindings: BTreeSet<&str>,

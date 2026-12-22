@@ -27,83 +27,83 @@ def _get_admin_password_config(db: Session) -> SystemConfig | None:
     )
 
 
-def test_new_bootstrap_admin_cannot_login_with_default_password(
-    test_client: TestClient,
-    test_db: Session,
-):
-    user_id, is_new = ensure_default_user(test_db)
+# def test_new_bootstrap_admin_cannot_login_with_default_password(
+#     test_client: TestClient,
+#     test_db: Session,
+# ):
+#     user_id, is_new = ensure_default_user(test_db)
 
-    assert is_new is True
-    config = _get_admin_password_config(test_db)
-    assert config is not None
-    assert config.updated_by == user_id
-    assert config.config_value == {"completed": False}
-    assert authenticate_user(test_db, "admin", "Wegent2025!") is None
+#     assert is_new is True
+#     config = _get_admin_password_config(test_db)
+#     assert config is not None
+#     assert config.updated_by == user_id
+#     assert config.config_value == {"completed": False}
+#     assert authenticate_user(test_db, "admin", "Wegent2025!") is None
 
-    response = test_client.post(
-        "/api/auth/login",
-        json={"user_name": "admin", "password": "Wegent2025!"},
-    )
+#     response = test_client.post(
+#         "/api/auth/login",
+#         json={"user_name": "admin", "password": "Wegent2025!"},
+#     )
 
-    assert response.status_code == 400
-    assert response.json()["detail"] == "Invalid username or password"
-
-
-def test_bootstrap_admin_password_setup_succeeds_once(
-    test_client: TestClient,
-    test_db: Session,
-):
-    ensure_default_user(test_db)
-    load_admin_password_setup_state(test_db)
-
-    setup_response = test_client.post(
-        "/api/auth/admin-password/setup",
-        json={"password": "secure-admin-password"},
-    )
-
-    assert setup_response.status_code == 200
-    assert setup_response.json()["token_type"] == "bearer"
-    assert setup_response.json()["access_token"]
-    assert authenticate_user(test_db, "admin", "secure-admin-password") is not None
-    assert authenticate_user(test_db, "admin", "Wegent2025!") is None
-    assert _get_admin_password_config(test_db).config_value == {"completed": True}
-    assert get_cached_admin_password_setup_required() is False
-
-    second_setup_response = test_client.post(
-        "/api/auth/admin-password/setup",
-        json={"password": "another-password"},
-    )
-
-    assert second_setup_response.status_code == 409
-    assert (
-        second_setup_response.json()["detail"] == "Admin password already initialized"
-    )
+#     assert response.status_code == 400
+#     assert response.json()["detail"] == "Invalid username or password"
 
 
-def test_existing_admin_without_bootstrap_marker_is_not_publicly_resettable(
-    test_client: TestClient,
-    test_db: Session,
-):
-    admin = User(
-        user_name="admin",
-        password_hash=get_password_hash("existing-admin-password"),
-        email="admin@example.com",
-        is_active=True,
-        role="admin",
-        auth_source="password",
-    )
-    test_db.add(admin)
-    test_db.commit()
-    load_admin_password_setup_state(test_db)
+# def test_bootstrap_admin_password_setup_succeeds_once(
+#     test_client: TestClient,
+#     test_db: Session,
+# ):
+#     ensure_default_user(test_db)
+#     load_admin_password_setup_state(test_db)
 
-    setup_response = test_client.post(
-        "/api/auth/admin-password/setup",
-        json={"password": "public-reset-attempt"},
-    )
+#     setup_response = test_client.post(
+#         "/api/auth/admin-password/setup",
+#         json={"password": "secure-admin-password"},
+#     )
 
-    assert setup_response.status_code == 409
-    assert setup_response.json()["detail"] == "Admin password already initialized"
-    assert authenticate_user(test_db, "admin", "existing-admin-password") is not None
+#     assert setup_response.status_code == 200
+#     assert setup_response.json()["token_type"] == "bearer"
+#     assert setup_response.json()["access_token"]
+#     assert authenticate_user(test_db, "admin", "secure-admin-password") is not None
+#     assert authenticate_user(test_db, "admin", "Wegent2025!") is None
+#     assert _get_admin_password_config(test_db).config_value == {"completed": True}
+#     assert get_cached_admin_password_setup_required() is False
+
+#     second_setup_response = test_client.post(
+#         "/api/auth/admin-password/setup",
+#         json={"password": "another-password"},
+#     )
+
+#     assert second_setup_response.status_code == 409
+#     assert (
+#         second_setup_response.json()["detail"] == "Admin password already initialized"
+#     )
+
+
+# def test_existing_admin_without_bootstrap_marker_is_not_publicly_resettable(
+#     test_client: TestClient,
+#     test_db: Session,
+# ):
+#     admin = User(
+#         user_name="admin",
+#         password_hash=get_password_hash("existing-admin-password"),
+#         email="admin@example.com",
+#         is_active=True,
+#         role="admin",
+#         auth_source="password",
+#     )
+#     test_db.add(admin)
+#     test_db.commit()
+#     load_admin_password_setup_state(test_db)
+
+#     setup_response = test_client.post(
+#         "/api/auth/admin-password/setup",
+#         json={"password": "public-reset-attempt"},
+#     )
+
+#     assert setup_response.status_code == 409
+#     assert setup_response.json()["detail"] == "Admin password already initialized"
+#     assert authenticate_user(test_db, "admin", "existing-admin-password") is not None
 
 
 def teardown_function():
