@@ -526,7 +526,7 @@ export function getModelUiMetadata(model: UnifiedModel): ModelUiMetadata {
   return {
     family: inferModelFamily(model),
     familyLabel,
-    ...getModelNameParts(model, ui),
+    ...getModelNameParts(model, model.modelId || model.name, ui),
     sortOrder,
     supportedControls: getExplicitSupportedControls(ui),
     reasoningEffortsDeclared: Array.isArray(reasoningEfforts),

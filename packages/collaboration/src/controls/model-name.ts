@@ -28,12 +28,16 @@ function stripRegionPrefix(label: string): string {
   return label.replace(/^(内网|公网|海外)\s*[:：]\s*/, '').trim()
 }
 
-export function getModelNameParts(model: UnifiedModel, ui = getConfigUi(model)) {
+export function getModelNameParts(
+  model: UnifiedModel,
+  fallbackLabel: string,
+  ui = getConfigUi(model)
+) {
   const region = inferRegion(model, ui.region)
   const label =
     typeof ui.modelLabel === 'string' && ui.modelLabel.trim()
       ? ui.modelLabel.trim()
-      : model.displayName || model.modelId || model.name
+      : model.displayName || fallbackLabel
   return { region, modelLabel: region ? stripRegionPrefix(label) : label.trim() }
 }
 
@@ -41,7 +45,7 @@ export function formatModelName({ region, modelLabel }: { region?: string; model
   return region ? `${REGION_LABELS[region] ?? region}:${modelLabel}` : modelLabel
 }
 
-/** Routing menus show the model name without resolving chat-specific controls. */
+/** Distinct cloud resources can share an upstream model ID. */
 export function getModelBaseLabel(model: UnifiedModel): string {
-  return formatModelName(getModelNameParts(model))
+  return formatModelName(getModelNameParts(model, model.name))
 }

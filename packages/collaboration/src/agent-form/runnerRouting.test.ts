@@ -67,6 +67,7 @@ describe('runner routing', () => {
   })
   it('offers cloud models to both native runtimes through the executor protocol bridge', () => {
     expect(cloudModels.map(model => model.runtime)).toEqual(['codex', 'claude_code'])
+    expect(cloudModels[0].label).toBe('cloud-x')
     expect(JSON.stringify(cloudModels)).not.toContain('must-not-be-copied')
   })
   it('distinguishes cloud routes with the same display name without changing their identity', () => {
