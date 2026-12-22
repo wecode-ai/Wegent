@@ -42,7 +42,13 @@ async fn run() -> Result<(), wegent_backend_rs::BoxError> {
     let application = Application::build(Arc::clone(&state))
         .await?
         .with_background_jobs(|registry| {
-            wegent_backend_rs::background_jobs::register_managed_issues(registry, state.clone())
+            let observations = std::env::var("WEGENT_RS_RUNTIME_OBSERVATION_JOBS_ENABLED")
+                .is_ok_and(|value| value.eq_ignore_ascii_case("true") || value == "1");
+            wegent_backend_rs::background_jobs::register_standalone_jobs(
+                registry,
+                state.clone(),
+                observations,
+            )
         })?;
     serve_with_dingtalk(
         state,

@@ -12,6 +12,7 @@ sidebar_position: 20
 | --- | --- | --- |
 | `SCHEDULED_TASKS_ENABLED` | `true` | 调度全部已注册的周期与启动任务 |
 | `EMBEDDED_CELERY_ENABLED` | `true` | 启动原生 worker，消费所有已注册类型 |
+| `WEGENT_RS_RUNTIME_OBSERVATION_JOBS_ENABLED` | `false` | 在开源版独立后端注册连接事件采集和投递任务，调度器和工作进程需同时设置 |
 | `WEGENT_RS_JOBS_SHUTDOWN_GRACE_SECONDS` | `30` | 停止取任务后允许协作退出的时间 |
 
 Rust 根据注册表启用任务，保留各业务自身的开关。两个开关均关闭时不启动任务运行时。Rust 不消费 Celery 队列。
