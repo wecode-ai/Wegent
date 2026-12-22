@@ -55,6 +55,7 @@ import type {
 } from "./runtime-conversation";
 import { findHistoryTurn } from "./runtime-history-index";
 import { isTerminalTurnStatus } from "./runtime-turn-merge";
+import { RUNTIME_RECONNECTING_TOOL_NAME } from "./runtime-turn-helpers";
 
 import {
   mergeTurnFileChanges,
@@ -414,8 +415,11 @@ export function createRuntimeTaskStreamHandlers(
   const settledAssistantTurnIds = new Set<string>();
   const blockKinds = new Map<string, "thinking" | "text" | "tool">();
   const settledToolBlocks = new Set<string>();
-  const nestedBlocks = createSubtaskBlockSet();
-  const toolContentBlocks = createSubtaskBlockSet();
+  // Blocks whose output must not contribute to model-call timing: nested
+  // subagent output and synthetic runtime retry status blocks.
+  const excludedBlocks = createSubtaskBlockSet();
+  const observedToolBlocks = createSubtaskBlockSet();
+  const toolInputBlocks = createSubtaskBlockSet();
   const startedTurnIds = new Set<string>();
   const startAssistantTurn = (turnId: string) => {
     if (startedTurnIds.has(turnId)) return;
@@ -580,10 +584,12 @@ export function createRuntimeTaskStreamHandlers(
     startedTurnIds.delete(lifecycleTurnId);
     clearTokenMetricBlockStateForTurn(lifecycleTurnId);
     clearTokenMetricBlockStateForTurn(terminalTurnId);
-    nestedBlocks.clear(lifecycleTurnId);
-    nestedBlocks.clear(terminalTurnId);
-    toolContentBlocks.clear(lifecycleTurnId);
-    toolContentBlocks.clear(terminalTurnId);
+    excludedBlocks.clear(lifecycleTurnId);
+    excludedBlocks.clear(terminalTurnId);
+    observedToolBlocks.clear(lifecycleTurnId);
+    observedToolBlocks.clear(terminalTurnId);
+    toolInputBlocks.clear(lifecycleTurnId);
+    toolInputBlocks.clear(terminalTurnId);
     rememberSettledAssistantTurn(terminalTurnId);
     rememberSettledAssistantTurn(lifecycleTurnId);
     if (errorType) {
@@ -594,8 +600,9 @@ export function createRuntimeTaskStreamHandlers(
   };
   const recoverAssistantTurn = (turnId: string) => {
     clearTokenMetricBlockStateForTurn(turnId);
-    nestedBlocks.clear(turnId);
-    toolContentBlocks.clear(turnId);
+    excludedBlocks.clear(turnId);
+    observedToolBlocks.clear(turnId);
+    toolInputBlocks.clear(turnId);
     unsettledAssistantTurnIds.delete(turnId);
     firstTokenSent.delete(turnId);
     startedTurnIds.delete(turnId);
@@ -982,14 +989,24 @@ export function createRuntimeTaskStreamHandlers(
             ? rawBlock.parentToolUseId
             : "");
       const nested = parentToolUseId.length > 0;
-      if (nested) {
-        const nestedBlockId =
+      const retryStatus =
+        (block?.type === "tool" &&
+          block.toolName === RUNTIME_RECONNECTING_TOOL_NAME) ||
+        (rawBlock.type === "tool" &&
+          (rawBlock.toolName === RUNTIME_RECONNECTING_TOOL_NAME ||
+            rawBlock.tool_name === RUNTIME_RECONNECTING_TOOL_NAME));
+      const excluded = nested || retryStatus;
+      if (excluded) {
+        const excludedBlockId =
           block?.id ??
           (typeof rawBlock.id === "string" ? rawBlock.id : undefined);
         const completed =
           rawBlock.status === "done" || rawBlock.status === "error";
-        if (nestedBlockId && !completed)
-          nestedBlocks.add(identity.subtaskId, nestedBlockId);
+        if (excludedBlockId) {
+          if (completed)
+            excludedBlocks.delete(identity.subtaskId, excludedBlockId);
+          else excludedBlocks.add(identity.subtaskId, excludedBlockId);
+        }
       }
       const completesModelCall =
         rawBlock.type === "file_changes" ||
@@ -1001,8 +1018,8 @@ export function createRuntimeTaskStreamHandlers(
       // A late completed block from an already settled turn must not clear
       // the generation key: that would make the next delta of the currently
       // streaming turn start a new model call.
-      if (completesModelCall && !settled && !nested) generationKey = "";
-      if (completesModelCall && !settled && !nested && completionBlockId)
+      if (completesModelCall && !settled && !excluded) generationKey = "";
+      if (completesModelCall && !settled && !excluded && completionBlockId)
         markToolSettled(identity.subtaskId, completionBlockId);
       if (!block) return;
       // A settled turn must not be reopened by a block that arrives late, but
@@ -1011,22 +1028,31 @@ export function createRuntimeTaskStreamHandlers(
       if (!settled) startAssistantTurn(identity.subtaskId);
       if (
         !settled &&
-        !nested &&
+        !excluded &&
         (block.type === "thinking" ||
           block.type === "text" ||
           block.type === "tool")
       ) {
-        rememberBlockKind(block.id, block.type);
-        generationStarted(identity.subtaskId);
-        recordBlockCreatedOutput(identity.subtaskId, block);
-        if (
-          block.type === "tool" &&
-          block.status !== "done" &&
-          block.status !== "error" &&
+        const isTool = block.type === "tool";
+        const hasToolInput =
+          isTool &&
           block.toolInput !== undefined &&
-          Object.keys(block.toolInput).length > 0
-        ) {
-          toolContentBlocks.add(identity.subtaskId, block.id);
+          Object.keys(block.toolInput).length > 0;
+        const repeatedToolSnapshot =
+          isTool &&
+          observedToolBlocks.has(identity.subtaskId, block.id) &&
+          (toolInputBlocks.has(identity.subtaskId, block.id) ||
+            !hasToolInput ||
+            block.status === "done" ||
+            block.status === "error");
+        if (!repeatedToolSnapshot) {
+          rememberBlockKind(block.id, block.type);
+          generationStarted(identity.subtaskId);
+          recordBlockCreatedOutput(identity.subtaskId, block);
+          if (isTool) {
+            observedToolBlocks.add(identity.subtaskId, block.id);
+            if (hasToolInput) toolInputBlocks.add(identity.subtaskId, block.id);
+          }
         }
       }
       if (block.type === "file_changes") {
@@ -1068,16 +1094,21 @@ export function createRuntimeTaskStreamHandlers(
       if (!settled) startAssistantTurn(identity.subtaskId);
       const snapshotBlock =
         snapshot && normalizeChatBlock(identity.subtaskId, snapshot);
-      const nested =
+      const completed = payload.status === "done" || payload.status === "error";
+      const retryStatus =
+        snapshotBlock?.type === "tool" &&
+        snapshotBlock.toolName === RUNTIME_RECONNECTING_TOOL_NAME;
+      const excluded =
         (payload.parentToolUseId?.length ?? 0) > 0 ||
         (snapshotBlock?.parentToolUseId?.length ?? 0) > 0 ||
-        nestedBlocks.has(identity.subtaskId, payload.blockId);
-      if (nested) {
-        if (payload.status === "done" || payload.status === "error")
-          nestedBlocks.delete(identity.subtaskId, payload.blockId);
-        else nestedBlocks.add(identity.subtaskId, payload.blockId);
+        retryStatus ||
+        excludedBlocks.has(identity.subtaskId, payload.blockId);
+      if (excluded) {
+        if (completed)
+          excludedBlocks.delete(identity.subtaskId, payload.blockId);
+        else excludedBlocks.add(identity.subtaskId, payload.blockId);
       }
-      if (!nested) {
+      if (!excluded) {
         // The decoder permits a first tool snapshot to reach onBlockUpdated
         // without a prior block.created event.
         if (snapshotBlock?.type === "tool" && !blockKinds.has(payload.blockId))
@@ -1096,19 +1127,15 @@ export function createRuntimeTaskStreamHandlers(
       }
       const completedToolBlock =
         !settled &&
-        !nested &&
+        !excluded &&
         blockKinds.get(payload.blockId) === "tool" &&
-        (payload.status === "done" || payload.status === "error");
+        completed;
       if (completedToolBlock) {
         generationKey = "";
         markToolSettled(identity.subtaskId, payload.blockId);
       }
-      if (
-        !nested &&
-        (payload.status === "done" || payload.status === "error")
-      ) {
-        toolContentBlocks.delete(identity.subtaskId, payload.blockId);
-      }
+      if (completed)
+        toolInputBlocks.delete(identity.subtaskId, payload.blockId);
       debugRuntimeStreamEvent(
         diagnostics,
         "block:updated",
@@ -1132,7 +1159,7 @@ export function createRuntimeTaskStreamHandlers(
         },
       );
       const fileChanges = normalizeTurnFileChanges(payload.fileChanges);
-      if (!settled && !nested) {
+      if (!settled && !excluded) {
         // A provider can resume the next model call by streaming into an
         // existing block, without a new block.created and without chat chunks.
         // Real output on a block therefore also marks the generation start,
@@ -1145,18 +1172,21 @@ export function createRuntimeTaskStreamHandlers(
             payload.contentDelta,
           );
           recordToolInputDelta(identity.subtaskId, payload.toolInputDelta);
-          if (payload.toolInputDelta)
-            toolContentBlocks.add(identity.subtaskId, payload.blockId);
+          if (payload.toolInputDelta) {
+            observedToolBlocks.add(identity.subtaskId, payload.blockId);
+            toolInputBlocks.add(identity.subtaskId, payload.blockId);
+          }
         } else if (
           payload.toolInput !== undefined &&
           blockKinds.get(payload.blockId) === "tool" &&
           payload.status !== "done" &&
           payload.status !== "error" &&
-          !toolContentBlocks.has(identity.subtaskId, payload.blockId)
+          !toolInputBlocks.has(identity.subtaskId, payload.blockId)
         ) {
           generationStarted(identity.subtaskId);
           handlers.onAssistantOutputObserved?.(identity.subtaskId);
-          toolContentBlocks.add(identity.subtaskId, payload.blockId);
+          observedToolBlocks.add(identity.subtaskId, payload.blockId);
+          toolInputBlocks.add(identity.subtaskId, payload.blockId);
         }
       }
       if (fileChanges) {
