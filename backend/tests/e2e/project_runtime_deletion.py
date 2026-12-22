@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import httpx
 from redis import Redis
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.core.security import create_access_token
 from app.db.session import SessionLocal
@@ -118,10 +118,13 @@ def runtime_fixture(user_id, name):
         if containers:
             docker("rm", "-f", *containers)
         with SessionLocal() as db:
-            for model in (SubtaskContext, Subtask):
-                db.query(model).filter_by(task_id=task_id).delete(
-                    synchronize_session=False
-                )
+            subtasks = select(Subtask.id).where(Subtask.task_id == task_id)
+            db.query(SubtaskContext).filter(
+                SubtaskContext.subtask_id.in_(subtasks)
+            ).delete(synchronize_session=False)
+            db.query(Subtask).filter_by(task_id=task_id).delete(
+                synchronize_session=False
+            )
             db.query(TaskResource).filter_by(id=task_id).delete()
             db.query(Project).filter_by(id=project_id).delete()
             db.commit()
