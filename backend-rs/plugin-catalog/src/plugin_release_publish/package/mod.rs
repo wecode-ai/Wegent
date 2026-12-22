@@ -180,12 +180,26 @@ fn validate_connection_bundle(
     manifest: &Value,
     connections: &Value,
 ) -> Result<(), FastApiError> {
-    if connections["apiVersion"] != 1
-        || connections["providers"]
-            .as_array()
-            .is_none_or(Vec::is_empty)
-    {
+    let invalid = || bad_request("Invalid DSH connection declaration");
+    let providers = connections["providers"].as_array().ok_or_else(invalid)?;
+    if connections["apiVersion"] != 1 || providers.is_empty() {
         return Err(bad_request("Invalid DSH connection declaration"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for provider in providers {
+        let id = provider
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(invalid)?;
+        if !(1..=128).contains(&id.len())
+            || !id.as_bytes()[0].is_ascii_alphanumeric()
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            || !seen.insert(id)
+        {
+            return Err(invalid());
+        }
     }
     for entry in [&manifest["main"], &manifest["dsh"]["bundle"]["patch"]] {
         let missing = || bad_request("DSH connection entry or bundle patch is missing");

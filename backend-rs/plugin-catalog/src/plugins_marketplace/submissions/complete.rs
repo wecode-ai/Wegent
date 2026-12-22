@@ -78,6 +78,7 @@ async fn complete_plugin_submission(
     ).await?;
     let mut created = None;
     let mut scanning = None;
+    let mut abandoned = Vec::new();
     let result = transaction_outcome::run(
         &state.mysql,
         async |tx| {
@@ -103,7 +104,7 @@ async fn complete_plugin_submission(
                     return Err(super::private_install::conflict());
                 }
                 super::private_install::check_identity(&plugin)?;
-                super::private_install::check_access(tx, plugin.id).await?;
+                abandoned = super::private_install::check_access(tx, plugin.id, uid).await?;
                 if plugin.status == "deleted" {
                     plugin.latest_release_id = 0;
                 }
@@ -134,6 +135,7 @@ async fn complete_plugin_submission(
     ).await;
     let (row, published, private) = match result {
         Ok((cleanup, row, published, private)) => {
+            Storage::discard_staging(abandoned);
             if let Some(key) = cleanup {
                 delete(&key).await;
             }

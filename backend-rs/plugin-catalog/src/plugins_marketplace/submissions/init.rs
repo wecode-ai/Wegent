@@ -303,7 +303,7 @@ async fn init_plugin_submission(
     let input: Init =
         serde_json::from_slice(body).map_err(|_| invalid("Invalid submission metadata"))?;
     input.validate()?;
-    let t = transaction_outcome::run(
+    let mut t = transaction_outcome::run(
         &state.mysql,
         async |tx| {
             create(tx, user.id.into(), &input)
@@ -313,8 +313,8 @@ async fn init_plugin_submission(
         FastApiError::internal,
     )
     .await?;
-    if let Some(key) = &t.abandoned_upload {
-        super::complete::delete(key).await;
+    if let Some(key) = t.abandoned_upload.take() {
+        wegent_storage::plugin_package::Storage::discard_staging(vec![key]);
     }
     Ok(HttpResponse::new(t).status(StatusCode::CREATED))
 }

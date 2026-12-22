@@ -34,7 +34,7 @@ fn error(e: MysqlError) -> FastApiError {
             _ => {}
         }
     }
-    legacy::install_error(e)
+    map_install_error(e)
 }
 
 #[derive(Deserialize, serde::Serialize, Default)]

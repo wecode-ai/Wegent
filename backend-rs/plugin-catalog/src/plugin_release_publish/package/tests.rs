@@ -71,8 +71,15 @@ fn connection_bundle_requires_declared_files_and_release_confirmation() {
         assert!(parse(&bundle(&manifest)).is_err());
     }
     manifest["main"] = json!("index.js");
-    manifest["wework"]["connections"]["providers"] = json!([]);
-    assert!(parse(&bundle(&manifest)).is_err());
+    for providers in [
+        json!([]),
+        json!([null]),
+        json!([{"id":".."}]),
+        json!([{"id":"one"},{"id":"one"}]),
+    ] {
+        manifest["wework"]["connections"]["providers"] = providers;
+        assert!(parse(&bundle(&manifest)).is_err());
+    }
 }
 
 #[test]

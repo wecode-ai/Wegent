@@ -9,6 +9,7 @@ mod grants;
 mod init;
 mod notify;
 mod private_install;
+pub use private_install::{conflict as private_install_conflict, restore_private_install};
 mod ticket;
 
 use super::db::{PluginReleaseRow, RELEASE_COLUMNS};

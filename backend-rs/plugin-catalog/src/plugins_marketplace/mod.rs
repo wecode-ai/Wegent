@@ -33,3 +33,4 @@ pub mod service;
 mod submissions;
 
 pub use service::{MarketplaceQuery, list_plugins};
+pub use submissions::{private_install_conflict, restore_private_install};

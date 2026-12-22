@@ -34,9 +34,13 @@ pub(super) async fn legacy_install(
     let app = state.clone();
     let plugin=complete_plugin_write(&state.write_tracker, async move {
         let mut held=None;
+        let mut abandoned=Vec::new();
         let result=app.mysql.with_transaction_options(
             MysqlTransactionOptions::default().with_isolation_level(MysqlIsolationLevel::ReadCommitted),
             async |tx| {
+                if request.restore_deleted {
+                    abandoned=restore(tx,marketplace_id,user_id).await?;
+                }
                 let mut q=&mut *tx;
                 reconcile_for_install(&mut q,app.redis.as_ref(),&app.entity_resolvers,user_id,marketplace_id).await?;
                 let plugin=required_plugin(&mut q,marketplace_id).await?;
@@ -50,6 +54,7 @@ pub(super) async fn legacy_install(
         ).await;
         if let Some(lease)=held {lease.release().await}
         let id=result?;
+        wegent_storage::plugin_package::Storage::discard_staging(abandoned);
         let sql = format!(
             "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, \
              kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at \nFROM kinds \nWHERE kinds.id = {id}"
@@ -57,7 +62,7 @@ pub(super) async fn legacy_install(
         let row:MysqlRow=app.mysql.fetch_one(sql,()).await?;
         let document:brz_mysql::Json<Value>=row.get_required("json")?;
         kind_to_item(&super::super::KindRow{id,json:document.0}).ok_or_else(conflict)
-    }).await.map_err(install_error)?;
+    }).await.map_err(map_install_error)?;
     sync::finish(state, user_id, plugin, params.device_id.clone()).await
 }
 
@@ -132,41 +137,9 @@ async fn mutate(
         return Err(conflict());
     }
     let plugin = published_plugin(&mut &mut *tx, &app.entity_resolvers, user, &plugin).await?;
-    if let Some(id) = params.release_id {
-        if existing.as_ref().is_some_and(|row| {
-            row.is_active || plugin.visibility != "personal" || plugin.owner_user_id != user
-        }) {
-            return Err(coordination_error(UPGRADE));
-        }
-        if id != plugin.latest_release_id {
-            return Err(coordination_error(LATEST));
-        }
-    }
+    check_release(params, existing.as_ref(), &plugin, user)?;
     let release = installable_release(&mut &mut *tx, &plugin, params.release_id).await?;
-    let prior = existing.as_ref().map(|row| row.json.0.to_value());
-    let connection = release.scan_report_json.0.to_value()["connectionBundle"] == true;
-    let confirmed = verified(
-        &release,
-        params.confirmation.as_ref(),
-        prior.as_ref(),
-        connection,
-    )?;
-    let mut payload = match prior.as_ref() {
-        Some(old)
-            if existing.as_ref().is_some_and(|r| r.is_active)
-                || old.pointer("/spec/sourcePayload/builtinCloud") == Some(&Value::Bool(true)) =>
-        {
-            installed_release_payload(old, &plugin, &release)
-        }
-        _ => installed_payload(&plugin, &release),
-    };
-    if connection {
-        payload["spec"]["sourcePayload"]["connectionBundle"] = json!(true)
-    }
-    if let Some(confirmed) = confirmed {
-        payload["spec"]["updatePolicy"] = json!("manual");
-        payload["spec"]["sourcePayload"]["confirmedRelease"] = confirmed;
-    }
+    let payload = install_payload(params, existing.as_ref(), &plugin, &release)?;
     lease.verify_owned().await?;
     let id = if let Some(row) = existing {
         write_kind(&mut &mut *tx, &row, &payload, Some(name), Some(true)).await?;
@@ -190,27 +163,8 @@ async fn mutate(
     Ok(id)
 }
 
-const UPGRADE: &str = "Use PUT /plugins/installed/{id} to upgrade an installed plugin";
-const LATEST: &str = "New installs must use the latest marketplace release";
-
-pub(super) fn install_error(error: MysqlError) -> FastApiError {
-    if let MysqlError::InvalidQuery { reason } = &error {
-        match reason.as_str() {
-            UPGRADE | LATEST => return FastApiError::detail(StatusCode::BAD_REQUEST, reason),
-            "PLUGIN_RELEASE_CONFIRMATION_CHANGED" | "PLUGIN_RELEASE_CONFIRMATION_REQUIRED" => {
-                return FastApiError::detail(StatusCode::CONFLICT, reason);
-            }
-            "MARKETPLACE_PLUGIN_NOT_FOUND" => {
-                return FastApiError::not_found("Marketplace plugin not found");
-            }
-            "INSTALLABLE_RELEASE_NOT_FOUND" => {
-                return FastApiError::not_found("Installable release not found");
-            }
-            _ => {}
-        }
-    }
-    map_install_error(error)
-}
+pub(super) const UPGRADE: &str = "Use PUT /plugins/installed/{id} to upgrade an installed plugin";
+pub(super) const LATEST: &str = "New installs must use the latest marketplace release";
 
 pub(super) fn confirmation(
     id: Option<i64>,
@@ -304,4 +258,72 @@ fn account_auth_is_appended_in_declaration_order() {
         components["connectors"][0].to_string(),
         r#"{"slug":"sample","accountAuth":{"protocolVersion":1,"credentialType":"token","adapter":"abc"}}"#
     );
+}
+
+pub(super) async fn restore(
+    tx: &mut MysqlTransactionService,
+    plugin: i64,
+    user: i64,
+) -> MysqlResult<Vec<String>> {
+    crate::plugins_marketplace::restore_private_install(tx, plugin, user)
+        .await
+        .map_err(|err| {
+            coordination_error(match err.status() {
+                StatusCode::NOT_FOUND => "MARKETPLACE_PLUGIN_NOT_FOUND",
+                StatusCode::CONFLICT => "PRIVATE_FIRST_INSTALL_CONFLICT",
+                _ => "PRIVATE_INSTALL_FAILED",
+            })
+        })
+}
+
+pub(super) fn check_release(
+    params: &InstallParams,
+    existing: Option<&InstalledKindRow>,
+    plugin: &PluginRow,
+    user: i64,
+) -> MysqlResult<()> {
+    if let Some(id) = params.release_id {
+        if existing.is_some_and(|row| {
+            row.is_active || plugin.visibility != "personal" || plugin.owner_user_id != user
+        }) {
+            return Err(coordination_error(UPGRADE));
+        }
+        if id != plugin.latest_release_id {
+            return Err(coordination_error(LATEST));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn install_payload(
+    params: &InstallParams,
+    existing: Option<&InstalledKindRow>,
+    plugin: &PluginRow,
+    release: &PluginReleaseRow,
+) -> MysqlResult<Value> {
+    let prior = existing.map(|row| row.json.0.to_value());
+    let connection = release.scan_report_json.0.to_value()["connectionBundle"] == true;
+    let confirmed = verified(
+        release,
+        params.confirmation.as_ref(),
+        prior.as_ref(),
+        connection,
+    )?;
+    let mut payload = match prior.as_ref() {
+        Some(old)
+            if existing.is_some_and(|r| r.is_active)
+                || old.pointer("/spec/sourcePayload/builtinCloud") == Some(&Value::Bool(true)) =>
+        {
+            installed_release_payload(old, plugin, release)
+        }
+        _ => installed_payload(plugin, release),
+    };
+    if connection {
+        payload["spec"]["sourcePayload"]["connectionBundle"] = json!(true)
+    }
+    if let Some(confirmed) = confirmed {
+        payload["spec"]["updatePolicy"] = json!("manual");
+        payload["spec"]["sourcePayload"]["confirmedRelease"] = confirmed;
+    }
+    Ok(payload)
 }
