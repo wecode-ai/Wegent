@@ -36,3 +36,4 @@ export * from './ProcessingDurationLabel'
 export { AutomaticRetryStatus } from './AutomaticRetryStatus'
 
 export type { MessageSelectionContext, ConversationShareSelectionContext } from './messageTextSelectionState'
+export { isStandInActivityMessage } from './standInActivity'

@@ -1,5 +1,6 @@
 import { getCloudModelUpstreamApiFormat } from '@wegent/chat-core/model-execution'
 import type { UnifiedModel } from '@wegent/chat-core/models'
+import { getModelBaseLabel } from '../controls/model-name'
 
 export type AgentExecutionPolicy =
   | { mode: 'project_pool' | 'user_select'; environment_id?: never }
@@ -139,14 +140,15 @@ export function cloudRunnerModelIdentity(
 /** Resource references and account labels only; never persist a model config. */
 export function cloudRunnerModels(models: UnifiedModel[]): RunnerModel[] {
   const runtimes: RunnerModelIdentity['runtime'][] = ['codex', 'claude_code']
-  return models.flatMap(model =>
-    runtimes.flatMap(runtime => {
+  return models.flatMap(model => {
+    const label = getModelBaseLabel(model)
+    return runtimes.flatMap(runtime => {
       const identity = cloudRunnerModelIdentity(model, runtime)
       return identity
         ? [
             {
               ...identity,
-              label: model.displayName || model.name,
+              label,
               local_model_id: '',
               account_label: 'cloud_gateway',
               is_default: false,
@@ -154,7 +156,7 @@ export function cloudRunnerModels(models: UnifiedModel[]): RunnerModel[] {
           ]
         : []
     })
-  )
+  })
 }
 
 export function runnerSupportsModel(
