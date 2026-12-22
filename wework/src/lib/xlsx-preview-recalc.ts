@@ -133,6 +133,9 @@ type Evaluation = { state: 'pending' } | { state: 'done'; value: Scalar } | { st
 // ---------------------------------------------------------------------------
 // Formula parser
 
+const MAX_ROW = 1_048_576
+const MAX_COL = 16_384
+
 const DELIMITERS = new Set([...' \t\r\n+-*/^&=<>%,;(){}"\'!:'])
 
 function parseCellAddress(text: string): RefPoint | null {
@@ -140,7 +143,7 @@ function parseCellAddress(text: string): RefPoint | null {
   if (!match) return null
   const col = columnNumber(match[2])
   const row = Number(match[4])
-  if (col < 1 || col > 16_384 || row < 1 || row > 1_048_576) return null
+  if (col < 1 || col > MAX_COL || row < 1 || row > MAX_ROW) return null
   return { colAbs: match[1] === '$', col, rowAbs: match[3] === '$', row }
 }
 
@@ -373,9 +376,10 @@ class WorkbookEvaluator {
     if (cell.opaque) throw new Unsupported('opaque formula')
     if (!cell.formula) {
       if (cell.cached === undefined) return null
-      if (typeof cell.cached === 'string' && cell.element.getAttribute('t') === 'e') {
-        throw new Unsupported('error value')
-      }
+      const type = cell.element.getAttribute('t')
+      if (type === 'e') throw new Unsupported('error value')
+      // ISO dates would need the workbook's date system to become serial numbers.
+      if (type === 'd') throw new Unsupported('date value')
       return cell.cached
     }
     return this.formulaValue(sheet, cell)
@@ -579,7 +583,9 @@ function isRange(value: Value): value is RangeValue {
 function shift(point: RefPoint, dRow: number, dCol: number) {
   const row = point.rowAbs ? point.row : point.row + dRow
   const col = point.colAbs ? point.col : point.col + dCol
-  if (row < 1 || col < 1) throw new Unsupported('reference out of range')
+  if (row < 1 || col < 1 || row > MAX_ROW || col > MAX_COL) {
+    throw new Unsupported('reference out of range')
+  }
   return { row, col }
 }
 
@@ -672,8 +678,12 @@ function writeCachedValue(cell: Element, value: Scalar) {
   let v = firstChild(cell, 'v')
   if (!v) {
     v = cell.ownerDocument.createElementNS(cell.namespaceURI, qualified(cell, 'v'))
-    cell.appendChild(v)
+    // CT_Cell order is f, v, is, extLst.
+    insertBefore(cell, v, ['is', 'extLst'])
   }
+  // The cached result now lives in v; a leftover inline string would contradict it.
+  const inline = firstChild(cell, 'is')
+  if (inline) cell.removeChild(inline)
   if (typeof value === 'number') {
     cell.removeAttribute('t')
     v.textContent = String(Object.is(value, -0) ? 0 : value)
@@ -684,6 +694,12 @@ function writeCachedValue(cell: Element, value: Scalar) {
     cell.setAttribute('t', 'str')
     v.textContent = value ?? ''
   }
+}
+
+/** Inserts child before the first existing child named in `before`, keeping schema order. */
+function insertBefore(parent: Element, child: Element, before: string[]) {
+  const next = Array.from(parent.children).find(item => before.includes(item.localName))
+  parent.insertBefore(child, next ?? null)
 }
 
 function qualified(sibling: Element, localName: string) {
@@ -843,14 +859,17 @@ function recalculateCharts(
         document.createElementNS(namespace, qualified(numRef, localName))
       if (!cache) {
         cache = create('numCache')
-        numRef.appendChild(cache)
+        // CT_NumRef order is f, numCache, extLst.
+        insertBefore(numRef, cache, ['extLst'])
       }
       for (const child of Array.from(cache.children)) {
         if (child.localName === 'pt' || child.localName === 'ptCount') cache.removeChild(child)
       }
       const count = create('ptCount')
       count.setAttribute('val', String(values.length))
-      cache.appendChild(count)
+      // CT_NumData order is formatCode, ptCount, pt*, extLst.
+      const tail = firstChild(cache, 'extLst') ?? null
+      cache.insertBefore(count, tail)
       values.forEach((value, index) => {
         if (value === null) return
         const point = create('pt')
@@ -858,7 +877,7 @@ function recalculateCharts(
         const v = create('v')
         v.textContent = String(value)
         point.appendChild(v)
-        cache.appendChild(point)
+        cache.insertBefore(point, tail)
       })
       report.recalculatedChartSeries += 1
       changed.add(path)
@@ -872,16 +891,20 @@ function recalculateCharts(
  * workbook's stored results are stale. The returned report lists what could not
  * be verified; the caller must surface it.
  */
-export async function recalculateXlsxForPreview(
-  file: File
-): Promise<{ file: File; report: SpreadsheetRecalcReport }> {
-  const report: SpreadsheetRecalcReport = {
+function emptyReport(): SpreadsheetRecalcReport {
+  return {
     status: 'checked',
     recalculatedFormulas: 0,
     unverifiedFormulas: 0,
     recalculatedChartSeries: 0,
     unverifiedChartSeries: 0,
   }
+}
+
+export async function recalculateXlsxForPreview(
+  file: File
+): Promise<{ file: File; report: SpreadsheetRecalcReport }> {
+  const report = emptyReport()
   let archive: JSZip
   let sheets: Map<string, SheetModel>
   const charts = new Map<string, Document>()
@@ -909,6 +932,10 @@ export async function recalculateXlsxForPreview(
         continue
       }
       if (!cell.formula) continue
+      if (cell.element.getAttribute('t') === 'd') {
+        report.unverifiedFormulas += 1
+        continue
+      }
       let value: Scalar
       try {
         value = evaluator.formulaValue(sheet, cell)
@@ -926,15 +953,21 @@ export async function recalculateXlsxForPreview(
 
   const changedCharts = recalculateCharts(charts, evaluator, report)
 
-  const serializer = new XMLSerializer()
-  for (const sheet of sheets.values()) {
-    if (sheet.changed) archive.file(sheet.path, serializer.serializeToString(sheet.document))
-  }
-  for (const path of changedCharts) {
-    archive.file(path, serializer.serializeToString(charts.get(path) as Document))
-  }
   if (!report.recalculatedFormulas && !changedCharts.size) return { file, report }
-  const bytes = await archive.generateAsync({ type: 'arraybuffer' })
+  let bytes: ArrayBuffer
+  try {
+    const serializer = new XMLSerializer()
+    for (const sheet of sheets.values()) {
+      if (sheet.changed) archive.file(sheet.path, serializer.serializeToString(sheet.document))
+    }
+    for (const path of changedCharts) {
+      archive.file(path, serializer.serializeToString(charts.get(path) as Document))
+    }
+    bytes = await archive.generateAsync({ type: 'arraybuffer' })
+  } catch {
+    // Nothing was rewritten, so report no recalculation alongside the original file.
+    return { file, report: { ...emptyReport(), status: 'skipped' } }
+  }
   return {
     file: new File([bytes], file.name, { type: file.type, lastModified: file.lastModified }),
     report,

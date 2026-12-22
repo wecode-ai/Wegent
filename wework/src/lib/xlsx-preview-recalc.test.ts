@@ -1,5 +1,5 @@
 import JSZip from 'jszip'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { recalculateXlsxForPreview } from './xlsx-preview-recalc'
 
 const MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -198,6 +198,101 @@ describe('recalculateXlsxForPreview', () => {
       B4: '7',
       C4: '7',
     })
+  })
+
+  it('keeps saved results it cannot reproduce: off-sheet references and dates', async () => {
+    const source = await singleSheetWorkbook(
+      // C1 shifts the shared XFD1 one column past the last one, so its saved #REF! is right.
+      '<row r="1"><c r="B1"><f t="shared" ref="B1:C1" si="0">XFD1</f><v>0</v></c>' +
+        '<c r="C1" t="e"><f t="shared" si="0"/><v>#REF!</v></c></row>' +
+        // Dates need the workbook date system; COUNT and date results stay as saved.
+        '<row r="2"><c r="A2" t="d"><v>2026-01-01T00:00:00</v></c><c r="B2"><f>COUNT(A2)</f><v>1</v></c>' +
+        '<c r="D2" t="d"><f>1+1</f><v>2026-01-02T00:00:00</v></c><c r="E2"><f>1+1</f><v>5</v></c></row>'
+    )
+
+    const { file, report } = await recalculateXlsxForPreview(source)
+
+    expect(report.recalculatedFormulas).toBe(1)
+    expect(report.unverifiedFormulas).toBe(3)
+    expect(await readCells(file, 'xl/worksheets/sheet1.xml')).toEqual({
+      B1: '0',
+      C1: '#REF!',
+      A2: '2026-01-01T00:00:00',
+      B2: '1',
+      D2: '2026-01-02T00:00:00',
+      E2: '2',
+    })
+  })
+
+  it('writes rebuilt caches in schema order, before any extension list', async () => {
+    const archive = await JSZip.loadAsync(
+      await (
+        await staleWorkbook(
+          dataRows(row => `<f>B${row}-C${row}</f>`).replace(
+            '<c r="D8"><f>SUM(D2:D7)</f><v>501</v></c>',
+            '<c r="D8"><f>SUM(D2:D7)</f><is><t>old</t></is><extLst/></c>'
+          )
+        )
+      ).arrayBuffer()
+    )
+    const chart = await archive.file('xl/charts/chart1.xml')!.async('string')
+    archive.file('xl/charts/chart1.xml', chart.replace('</c:numCache>', '<c:extLst/></c:numCache>'))
+    // A second series with no cache yet, whose numRef already carries an extension.
+    archive.file(
+      'xl/charts/chart2.xml',
+      `<c:chartSpace xmlns:c="${CHART}"><c:chart><c:plotArea><c:lineChart><c:ser><c:val><c:numRef><c:f>Data!$C$2:$C$3</c:f><c:extLst/></c:numRef></c:val></c:ser></c:lineChart></c:plotArea></c:chart></c:chartSpace>`
+    )
+    const source = new File([await archive.generateAsync({ type: 'arraybuffer' })], 'order.xlsx')
+
+    const { file } = await recalculateXlsxForPreview(source)
+
+    const result = await JSZip.loadAsync(await file.arrayBuffer())
+    const parse = async (path: string) =>
+      new DOMParser().parseFromString(await result.file(path)!.async('string'), 'application/xml')
+    const names = (element: Element) => Array.from(element.children).map(child => child.localName)
+    const sheet = await parse('xl/worksheets/sheet2.xml')
+    const d8 = Array.from(sheet.getElementsByTagNameNS(MAIN, 'c')).find(
+      cell => cell.getAttribute('r') === 'D8'
+    )!
+    expect(names(d8)).toEqual(['f', 'v', 'extLst'])
+    expect(d8.textContent).toBe('SUM(D2:D7)638')
+    const cache = (await parse('xl/charts/chart1.xml')).getElementsByTagNameNS(CHART, 'numCache')[0]
+    expect(names(cache)).toEqual([
+      'formatCode',
+      'ptCount',
+      'pt',
+      'pt',
+      'pt',
+      'pt',
+      'pt',
+      'pt',
+      'extLst',
+    ])
+    const numRef = (await parse('xl/charts/chart2.xml')).getElementsByTagNameNS(CHART, 'numRef')[0]
+    expect(names(numRef)).toEqual(['f', 'numCache', 'extLst'])
+    expect(names(numRef.children[1])).toEqual(['ptCount', 'pt', 'pt'])
+  })
+
+  it('returns the original file and no counts when the rewritten package cannot be built', async () => {
+    const source = await staleWorkbook(dataRows(row => `<f>B${row}-C${row}</f>`))
+    const generate = vi
+      .spyOn(JSZip.prototype, 'generateAsync')
+      .mockRejectedValueOnce(new Error('zip failed'))
+
+    try {
+      const result = await recalculateXlsxForPreview(source)
+
+      expect(result.file).toBe(source)
+      expect(result.report).toEqual({
+        status: 'skipped',
+        recalculatedFormulas: 0,
+        unverifiedFormulas: 0,
+        recalculatedChartSeries: 0,
+        unverifiedChartSeries: 0,
+      })
+    } finally {
+      generate.mockRestore()
+    }
   })
 
   it('skips files that are not readable workbooks without throwing', async () => {
