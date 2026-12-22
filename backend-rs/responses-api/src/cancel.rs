@@ -10,7 +10,7 @@
 //! fixed-window limit, `resp_{task_id}` parsing, the owner-or-member task
 //! lookup (`task_store.get_task_by_states(states=[ACTIVE], owner)`, then the
 //! member fallback with `task_access_store.is_member`), the `source=chat_shell`
-//! branch (`session_manager.get_streaming_content` + `cancel_stream`, a
+//! branch (`session_manager.get_streaming_content` + locked intent, a
 //! subtask/task terminal-state write, `db.commit`, then `db.refresh`), the
 //! executor branch (`task_kinds_service.cancel_task`), and finally
 //! `task_kinds_service.get_task_by_id` + `_task_to_response_object`.
@@ -29,7 +29,7 @@ use super::responses_repository as repo;
 use crate::ResponsesState;
 use crate::json_compat::python_json_value;
 use crate::task_store::task_update_timestamp;
-use wegent_execution_runtime::stream_state::{cancel_stream, streaming_content};
+mod chat_shell;
 
 /// `resp_` prefix of the response id format.
 const RESPONSE_ID_PREFIX: &str = "resp_";
@@ -41,6 +41,22 @@ const RUNNING_ASSISTANT_STATUSES: [&str; 2] = ["PENDING", "RUNNING"];
 /// `TaskStatus` terminal states (`cancel_task`'s `final_states`).
 const FINAL_STATES: [&str; 4] = ["COMPLETED", "FAILED", "CANCELLED", "DELETE"];
 
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Cancellation {
+    Legacy(ResponseObject),
+    Native(Value),
+}
+
+// Responses created on a device also carry the chat_shell source label.
+fn device_placement(task: &crate::crd::CrdDocument) -> bool {
+    task.spec
+        .as_ref()
+        .and_then(|spec| spec.device_id.as_ref())
+        .and_then(|id| id.project::<String>())
+        .is_some_and(|id| !id.trim().is_empty())
+}
+
 /// POST /api/v1/responses/{response_id}/cancel.
 #[brz_http_server::post("/api/v1/responses/:response_id/cancel")]
 async fn cancel_response(
@@ -48,10 +64,12 @@ async fn cancel_response(
     response_id: &str,
     #[auth] current_user: ResponsesUser,
     #[header("x-forwarded-for")] x_forwarded_for: Option<&str>,
-) -> Result<ResponseObject, ResponseError> {
+    #[header("x-api-key")] key: Option<&str>,
+    #[header("authorization")] auth: Option<&str>,
+) -> Result<Cancellation, ResponseError> {
     // Rate limit (`@limiter.limit(settings.RATE_LIMIT_CANCEL_RESPONSE)`).
     let limit = RateLimit::cancel_response();
-    let client_ip = client_ip(x_forwarded_for);
+    let client_ip = crate::rate_limit::client_ip(x_forwarded_for);
     let limit_key = current_user
         .rate_limit_key
         .clone()
@@ -61,17 +79,16 @@ async fn cancel_response(
         return Err(rate_limit_exceeded(limit).into());
     }
 
-    // `is_wework_response_id(response_id)`: the native wework response family
-    // (`wework_api.cancel_response`) reads turns from the native runtime
-    // transcript and cancels a runtime turn. That subsystem is not migrated
-    // here and no recorded case of this API reaches it; it is deferred rather
-    // than silently answered with a wrong body.
     if response_id.starts_with(WEWORK_RESPONSE_ID_PREFIX) {
-        return Err(HttpError::new(
-            StatusCode::NOT_IMPLEMENTED,
-            "wework response cancellation is not implemented",
-        )
-        .into());
+        let user = wegent_identity::flexible_auth::wework_api_user(&state.mysql, key, auth)
+            .await
+            .map_err(ResponseError::Native)?;
+        return state
+            .commands
+            .cancel_native(user.id, response_id)
+            .await
+            .map(Cancellation::Native)
+            .map_err(ResponseError::Native);
     }
 
     // Extract task_id from response_id.
@@ -84,13 +101,14 @@ async fn cancel_response(
 
     // `task_store.get_task_by_states(states=[STATE_ACTIVE],
     // owner_user_id=current_user.id)`, then the approved-member fallback.
-    let task_kind = match repo::get_task_by_states_active_owned(
-        state.task_store.as_ref(),
-        task_id,
-        current_user.id,
-    )
-    .await
-    .map_err(internal)?
+    let tables = state
+        .task_store
+        .message_edit_tables(task_id)
+        .await
+        .map_err(internal)?;
+    let task_kind = match chat_shell::owned_task(state, &tables.tasks, task_id, current_user.id)
+        .await
+        .map_err(internal)?
     {
         Some(task) => Some(task),
         None => {
@@ -127,8 +145,20 @@ async fn cancel_response(
         .and_then(|labels| labels.source.clone());
     let is_chat_shell = source_label.as_deref() == Some("chat_shell");
 
-    if is_chat_shell {
-        cancel_chat_shell_response(state, &task_kind, task_id, current_user.id).await?;
+    if device_placement(&task_crd) {
+        state
+            .commands
+            .cancel_device(i64::from(current_user.id), task_id)
+            .await
+            .map_err(|e| {
+                if e.status().as_u16() == 404 {
+                    ResponseError::from(HttpError::response_not_found(response_id))
+                } else {
+                    ResponseError::Native(e)
+                }
+            })?;
+    } else if is_chat_shell {
+        chat_shell::cancel(state, &tables, &task_kind, current_user.id).await?;
     } else {
         cancel_executor_response(state, &task_kind, response_id).await?;
     }
@@ -136,111 +166,13 @@ async fn cancel_response(
     // `task_kinds_service.get_task_by_id` -> `convert_to_task_dict` +
     // `subtask_store.list_by_task_for_user_ordered`.
     match load_cancelled_response(state, task_id, current_user.id, response_id).await? {
-        Some(response) => Ok(response),
+        Some(response) => Ok(Cancellation::Legacy(response)),
         // `except HTTPException`: a task that vanished after the cancel still
         // returns the source's minimal cancelled object.
-        None => Ok(minimal_cancelled_response(response_id)),
+        None => Ok(Cancellation::Legacy(minimal_cancelled_response(
+            response_id,
+        ))),
     }
-}
-
-/// `is_chat_shell` branch of `cancel_response`.
-///
-/// Finds the running assistant subtask, reads its partial streamed content
-/// from Redis, sets the cancellation flag, then writes the subtask and task
-/// terminal state and commits. `db.refresh(task)`/`db.refresh(subtask)` follow
-/// the commit because SQLAlchemy expires both ORM objects.
-async fn cancel_chat_shell_response(
-    state: &ResponsesState,
-    task_kind: &repo::TaskRow,
-    task_id: i64,
-    user_id: i32,
-) -> Result<(), HttpError> {
-    let running = state
-        .task_store
-        .latest_assistant_for_user_by_statuses(task_id, user_id, &RUNNING_ASSISTANT_STATUSES)
-        .await
-        .map_err(internal)?;
-    let Some(running) = running else {
-        return Ok(());
-    };
-    let subtask_id: i64 = running.get_required("id").map_err(internal)?;
-
-    // `session_manager.get_streaming_content(running_subtask.id)`.
-    let partial_content = streaming_content(state.redis.as_ref(), subtask_id)
-        .await
-        .unwrap_or_default();
-
-    // `session_manager.cancel_stream(running_subtask.id)`.
-    cancel_stream(state.redis.as_ref(), subtask_id).await;
-
-    // `subtask_store.update_fields(status=COMPLETED, progress=100,
-    // completed_at=now, result={"value": partial_content or ""})`. The session
-    // listener also keeps the flush-time clock read (`_before_flush`'s
-    // `state_changed_at`) that the after-commit metrics publish consumes.
-    let subtask_completed_at = task_update_timestamp();
-    let subtask_updated_at = task_update_timestamp();
-    let state_changed_at = chrono::Local::now().naive_local();
-    let result = json!({ "value": &partial_content });
-    let result_json = python_json_value(&result);
-    state
-        .task_store
-        .update_subtask_completed(
-            task_id,
-            subtask_id,
-            &result_json,
-            &subtask_updated_at,
-            &subtask_completed_at,
-        )
-        .await
-        .map_err(internal)?;
-
-    // `task_crd.status` terminal write + `task_store.update_json`.
-    let status_updated_at = crd_timestamp();
-    let status_completed_at = crd_timestamp();
-    let payload = dump_cancelled_task(
-        task_kind,
-        &TaskWrite::ChatShell {
-            partial_content: &partial_content,
-        },
-        &status_updated_at,
-        &status_completed_at,
-    );
-    let task_updated_at = task_update_timestamp();
-    state
-        .task_store
-        .update_task_json(
-            task_id,
-            i64::from(task_kind.user_id),
-            &payload,
-            &task_updated_at,
-        )
-        .await
-        .map_err(internal)?;
-
-    // `db.commit()`. The `after_commit` session listener publishes the
-    // committed subtask state before the endpoint refreshes the ORM objects.
-    if let Err(error) = state.mysql.execute("COMMIT", ()).await {
-        tracing::error!(%error, "[cancel] task commit failed");
-        return Err(internal(error));
-    }
-    publish_subtask_metric(state, &running, subtask_id, &result, state_changed_at).await;
-
-    // `db.refresh(task_kind)` / `db.refresh(running_subtask)`, then the
-    // expired auth-user reload (`current_user.id` read below).
-    let _ = state
-        .task_store
-        .refresh_task(task_id, i64::from(task_kind.user_id))
-        .await
-        .map_err(internal)?;
-    let _ = state
-        .task_store
-        .refresh_subtask(task_id, subtask_id)
-        .await
-        .map_err(internal)?;
-    super::auth::reload_current_user(&state.mysql, user_id)
-        .await
-        .map_err(internal)?;
-    Ok(())
 }
 
 /// `TaskRunMetricHooks._after_commit` for the assistant-subtask status change
@@ -256,10 +188,15 @@ async fn publish_subtask_metric(
     let Some(redis) = state.redis.as_ref() else {
         return;
     };
-    let Ok(created_at) = running.get::<NaiveDateTime>("created_at") else {
+    let Ok(created_at) = running.get_at::<Option<NaiveDateTime>>(
+        crate::task_store::subtask_column_index("created_at").unwrap(),
+    ) else {
         return;
     };
-    let error_message = running.get::<String>("error_message").ok().flatten();
+    let error_message = running
+        .get_at::<Option<String>>(crate::task_store::subtask_column_index("error_message").unwrap())
+        .ok()
+        .flatten();
     let Some(event) = subtask_metric_event(
         created_at,
         subtask_id,
@@ -381,15 +318,16 @@ async fn load_cancelled_response(
     _response_id: &str,
 ) -> Result<Option<ResponseObject>, HttpError> {
     let task_store = state.task_store.as_ref();
-    let task = repo::get_active_non_deleted_task(task_store, task_id)
+    let task = chat_shell::active_task(state, task_id)
         .await
         .map_err(internal)?;
     let Some(task) = task else {
         return Ok(None);
     };
-    if !repo::is_member(task_store, &state.mysql, task_id, user_id)
-        .await
-        .map_err(internal)?
+    if repo::json_status_is_delete(&task.json.0)
+        || !chat_shell::member(state, task_id, user_id)
+            .await
+            .map_err(internal)?
     {
         return Ok(None);
     }
@@ -401,14 +339,14 @@ async fn load_cancelled_response(
         .as_ref()
         .and_then(|spec| spec.workspace_ref.as_ref())
     {
-        let _ = repo::get_workspace_by_ref(
-            task_store,
-            i64::from(task.user_id),
-            workspace_ref.name(),
-            workspace_ref.namespace(),
-        )
-        .await
-        .map_err(internal)?;
+        let _ = task_store
+            .workspace_for_edit(
+                i64::from(task.user_id),
+                workspace_ref.name(),
+                workspace_ref.namespace(),
+            )
+            .await
+            .map_err(internal)?;
     }
     let _ = repo::resolve_team(&state.mysql, &task, user_id)
         .await
@@ -421,7 +359,7 @@ async fn load_cancelled_response(
         })?;
 
     // `subtask_store.list_by_task_for_user_ordered`.
-    let subtasks = repo::list_subtasks_for_user_ordered(task_store, task_id, user_id)
+    let subtasks = repo::list_subtasks_for_user_ordered_labeled(task_store, task_id, user_id)
         .await
         .map_err(internal)?;
 
@@ -460,7 +398,10 @@ fn crd_timestamp() -> String {
 enum TaskWrite<'a> {
     /// `chat_shell` branch: `status.status = COMPLETED` with the partial
     /// streamed result (`task_crd.model_dump(mode="json")`).
-    ChatShell { partial_content: &'a str },
+    ChatShell {
+        subtask_id: i64,
+        partial_content: &'a str,
+    },
     /// Executor branch: `update_task(status=CANCELLED)`.
     Cancelled,
 }
@@ -489,7 +430,11 @@ fn dump_cancelled_task(
         "status".to_owned(),
         render_status(&source, write, updated_at, completed_at),
     );
-    python_json_value(&Value::Object(out))
+    let mut document = Value::Object(out);
+    if let TaskWrite::ChatShell { subtask_id, .. } = write {
+        wegent_task_store::task_store_pipeline::settle_pipeline_handoff(&mut document, *subtask_id);
+    }
+    python_json_value(&document)
 }
 
 /// `ObjectMeta` in declaration order: `name`, `namespace`, `displayName`,
@@ -619,7 +564,9 @@ fn render_status(
     );
     out.insert("message".to_owned(), field_or_null(Some(status), "message"));
     match write {
-        TaskWrite::ChatShell { partial_content } => {
+        TaskWrite::ChatShell {
+            partial_content, ..
+        } => {
             out.insert("status".to_owned(), Value::String("COMPLETED".to_owned()));
             out.insert("progress".to_owned(), progress_or_zero(status));
             out.insert("result".to_owned(), json!({ "value": partial_content }));
@@ -680,16 +627,6 @@ fn field_or_null(parent: Option<&Value>, key: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// The client IP used by the rate-limit fallback key.
-fn client_ip(x_forwarded_for: Option<&str>) -> String {
-    x_forwarded_for
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("unknown")
-        .to_string()
-}
-
 fn internal(error: impl std::fmt::Display) -> HttpError {
     tracing::error!(%error, "[cancel] dependency failure");
     HttpError::internal("database query failed")
@@ -702,6 +639,16 @@ mod tests {
 
     /// The stored task JSON in the source's pre-dump order (spec/status/
     /// metadata/apiVersion), as read from the shard table.
+    #[test]
+    fn device_placement_overrides_chat_shell_label() {
+        for (device, expected) in [("device-42", true), ("  ", false)] {
+            let mut task = stored_chat_shell_task();
+            task["spec"]["device_id"] = json!(device);
+            let doc = crate::crd::CrdDocument::project_opaque(&OpaqueJson::from(task));
+            assert_eq!(device_placement(&doc), expected);
+        }
+    }
+
     fn stored_chat_shell_task() -> Value {
         json!({
             "spec": {
@@ -742,6 +689,7 @@ mod tests {
         let payload = dump_cancelled_task(
             &task_row(stored_chat_shell_task()),
             &TaskWrite::ChatShell {
+                subtask_id: 1,
                 partial_content: "",
             },
             "2026-10-10T14:21:49.917575",
@@ -796,6 +744,7 @@ mod tests {
         let payload = dump_cancelled_task(
             &task_row(stored_chat_shell_task()),
             &TaskWrite::ChatShell {
+                subtask_id: 1,
                 partial_content: "hello 世界",
             },
             "2026-10-10T14:21:49.917575",

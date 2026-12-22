@@ -14,7 +14,7 @@ use std::time::Duration;
 use wegent_python_compat::json_compat::{
     python_json_value, python_json_value_no_ascii, python_str, python_truthy,
 };
-use wegent_runtime_work::unix_seconds;
+use wegent_runtime_work::{OwnedTranscript, TranscriptPurpose, unix_seconds};
 
 const RETENTION: u64 = 7 * 86400;
 const STALE: &str = "这个问题已回答、已取消或已过期，请查看任务中的最新问题。";
@@ -25,7 +25,7 @@ const RELEASE: &str = "if redis.call('get',KEYS[1]) == ARGV[1] then return redis
 type Document = Map<String, Value>;
 
 async fn locked<T>(
-    session: &Session<'_>,
+    session: &Session<'_, impl Sync>,
     op: impl AsyncFnOnce(&mut Document) -> Result<Option<T>>,
 ) -> Result<Option<T>> {
     let redis = session.redis;
@@ -139,14 +139,21 @@ fn is_live(turns: &[Value], payload: &Value) -> bool {
             .is_none_or(|end| end > unix_seconds() * 1000.)
 }
 
-async fn live(session: &Session<'_>, entry: &mut Value) -> Result<bool> {
-    let history = session.transcript(&entry["address"], false).await?;
+async fn live_task(
+    session: &Session<'_, impl Sync>,
+    entry: &mut Value,
+) -> Result<Option<OwnedTranscript>> {
+    let mut history = session
+        .transcript(&entry["address"], TranscriptPurpose::ImQuestion)
+        .await?;
     if is_live(&history.turns, &entry["payload"]) {
-        return Ok(true);
+        // Only the verified task identity is needed while awaiting the reply RPC.
+        history.turns = Vec::new();
+        return Ok(Some(history));
     }
     entry["status"] = json!("expired");
     entry["settled_at"] = json!(unix_seconds());
-    Ok(false)
+    Ok(None)
 }
 
 fn next(entry: &Value) -> Option<&Value> {
@@ -157,7 +164,7 @@ fn next(entry: &Value) -> Option<&Value> {
     })
 }
 
-async fn deliver_next(session: &Session<'_>, entry: &mut Value) -> Result<()> {
+async fn deliver_next(session: &Session<'_, impl Sync>, entry: &mut Value) -> Result<()> {
     let Some(question) = next(entry) else {
         return Ok(());
     };
@@ -208,7 +215,11 @@ fn answer_id(user: i64, entry: &Value) -> String {
     )
 }
 
-async fn submit(session: &Session<'_>, entry: &Value) -> Result<bool> {
+async fn submit(
+    session: &Session<'_, impl Sync>,
+    entry: &Value,
+    history: &OwnedTranscript,
+) -> Result<bool> {
     let payload = &entry["payload"];
     let mut response = json!({"answers":entry["answers"]});
     for key in [
@@ -223,13 +234,9 @@ async fn submit(session: &Session<'_>, entry: &Value) -> Result<bool> {
         }
     }
     let mut request = entry["address"].clone();
-    let device = request["deviceId"]
-        .as_str()
-        .context("Missing owner device")?
-        .to_owned();
     if payload["delivery"] == "async" {
         response["delivery"] = json!("async");
-        cards::resolve_continuation(session, &mut request).await?;
+        cards::apply_continuation(session, &mut request, history).await?;
         request["queueIfBusy"] = json!(true);
     }
     let text = payload["questions"]
@@ -253,9 +260,14 @@ async fn submit(session: &Session<'_>, entry: &Value) -> Result<bool> {
     if entry["source"]["source"] == "im" && python_truthy(&entry["source"]["external_id"]) {
         request["source"] = entry["source"].clone()
     }
-    let result = session
-        .rpc(&device, "runtime.tasks.send", request, 600)
-        .await?;
+    let result = wegent_runtime_work::send_im_question_answer(
+        &crate::runtime_work::request_services(session.state),
+        session.user,
+        &entry["address"],
+        request,
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("IM question submission failed"))?;
     Ok(result["accepted"] == true && result["success"] != false)
 }
 
@@ -270,15 +282,23 @@ fn selected_answer(question: &Value, text: &str) -> String {
         .unwrap_or_else(|| text.to_owned())
 }
 
-async fn apply(session: &Session<'_>, entry: &mut Value, qid: &str) -> Result<String> {
-    if entry["status"] != "pending" || !live(session, entry).await? {
+async fn apply(
+    session: &Session<'_, impl Sync>,
+    entry: &mut Value,
+    qid: &str,
+    text: &str,
+) -> Result<String> {
+    if entry["status"] != "pending" {
         return Ok(STALE.into());
     }
+    let Some(history) = live_task(session, entry).await? else {
+        return Ok(STALE.into());
+    };
     if entry["answers"].get(qid).is_some() {
         deliver_next(session, entry).await?;
         return Ok("这个问题的答案已记录，请继续回答下一题。".into());
     }
-    let text = session.message.message().text().trim();
+
     if text.is_empty() {
         return Ok("请用文字回答这个问题。".into());
     }
@@ -295,7 +315,7 @@ async fn apply(session: &Session<'_>, entry: &mut Value, qid: &str) -> Result<St
         deliver_next(session, entry).await?;
         return Ok(String::new());
     }
-    if !submit(session, &proposed).await? {
+    if !submit(session, &proposed, &history).await? {
         return Ok("回答未被任务接受，请检查任务状态后重试。".into());
     }
     *entry = proposed;
@@ -331,7 +351,14 @@ pub(super) async fn answer(session: &Session<'_>, quote: &str) -> Result<Option<
             else {
                 continue;
             };
-            match apply(session, entry, &qid).await {
+            match apply(
+                session,
+                entry,
+                &qid,
+                session.message.message().text().trim(),
+            )
+            .await
+            {
                 Ok(reply) => {
                     if let Some(receipt) = &receipt
                         && (entry["answers"].get(&qid).is_some() || entry["status"] != "pending")
@@ -373,7 +400,7 @@ pub(super) async fn pending_context(
             if entry["status"] != "pending"
                 || !python_truthy(&entry["deliveries"][&session.key])
                 || !business_question(&entry["payload"])
-                || !live(session, entry).await.unwrap_or(false)
+                || live_task(session, entry).await.ok().flatten().is_none()
             {
                 continue;
             }
@@ -451,4 +478,150 @@ mod tests {
         assert_eq!(selected_answer(&q, "1"), "yes");
         assert_eq!(selected_answer(&q, "3"), "3");
     }
+}
+
+fn actor_allowed(grant: &Value, task: &str, logical: &str, runtime: &str, question: &str) -> bool {
+    grant["actorTaskId"] == task
+        && grant["questions"].get(question).is_some()
+        && grant["actorDevices"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|id| id == logical || id == runtime))
+}
+
+/// Authenticate a model-interpreted answer with the server's single-message grant.
+/// The actor address is never used as the destination of the submitted answer.
+pub(crate) async fn interpreted(
+    state: &AppState,
+    user: i64,
+    body: &Value,
+) -> std::result::Result<Value, wegent_http_compat::FastApiError> {
+    use brz_http_server::StatusCode;
+    use wegent_http_compat::FastApiError;
+    let forbidden = || FastApiError::forbidden("This IM message cannot answer that question");
+    let invalid = || {
+        FastApiError::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "An IM question answer is required",
+        )
+    };
+    let answer = &body["imQuestionAnswer"];
+    let field = |key: &str, alias: &str| {
+        answer
+            .get(key)
+            .or_else(|| answer.get(alias))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid)
+    };
+    let token = field("replyToken", "reply_token")?;
+    let question = field("questionId", "question_id")?;
+    let redis = state.redis.as_ref().ok_or_else(FastApiError::internal)?;
+    let cache_key = format!(
+        "channel:im_question_reply:{user}:{:x}",
+        Sha256::digest(token.as_bytes())
+    );
+    let grant = cache_value(redis, &cache_key)
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    if !grant.is_object() {
+        return Err(forbidden());
+    }
+    let address = &body["address"];
+    let identity = resolve_runtime_route_identity(
+        &state.mysql,
+        user,
+        address["deviceId"].as_str().ok_or_else(forbidden)?,
+    )
+    .await
+    .map_err(|_| FastApiError::internal())?
+    .ok_or_else(forbidden)?;
+    if !actor_allowed(
+        &grant,
+        address["taskId"].as_str().ok_or_else(forbidden)?,
+        &identity.logical_device_id,
+        &identity.runtime_device_id,
+        question,
+    ) {
+        return Err(forbidden());
+    }
+    let key = grant["sessionKey"].as_str().ok_or_else(forbidden)?;
+    let saved = cache_value(redis, &private_session_key(key))
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    if saved["session_key"] != key
+        || saved["user_id"] != user
+        || saved["sender_id"].is_null()
+        || saved["sender_id"] != grant["senderId"]
+    {
+        return Err(FastApiError::forbidden(
+            "The private IM sender is no longer authorized",
+        ));
+    }
+    let reference = &grant["questions"][question];
+    let entry_key = reference["entry"].as_str().ok_or_else(forbidden)?;
+    let qid = reference["question"].as_str().ok_or_else(forbidden)?;
+    let session = Session {
+        state,
+        redis,
+        message: (),
+        user,
+        key: key.into(),
+    };
+    let text = body["message"].as_str().unwrap_or_default().trim();
+    let outcome = locked(&session, async |document| {
+        let Some(entry) = document.get_mut(entry_key) else {
+            return Ok(None);
+        };
+        if !python_truthy(&entry["deliveries"][key]) || !business_question(&entry["payload"]) {
+            return Ok(None);
+        }
+        if let Some(prior) = entry["answers"].get(qid) {
+            let Some(question) = entry["payload"]["questions"]
+                .as_array()
+                .and_then(|qs| qs.iter().find(|q| q["id"] == qid))
+            else {
+                return Ok(None);
+            };
+            if prior != &json!({"answers":[selected_answer(question,text)]}) {
+                return Ok(Some(Err(
+                    "This question already has a different answer".to_owned()
+                )));
+            }
+            if entry["status"] == "pending" {
+                deliver_next(&session, entry).await?;
+            }
+        } else {
+            let reply = apply(&session, entry, qid, text).await?;
+            if entry["answers"].get(qid).is_none() {
+                return Ok(Some(Err(if reply.is_empty() {
+                    STALE.to_owned()
+                } else {
+                    reply
+                })));
+            }
+        }
+        Ok(Some(Ok(entry["address"]["taskId"].clone())))
+    })
+    .await
+    .map_err(|error| {
+        tracing::warn!(user_id = user, %error, "Interpreted IM question submission failed");
+        FastApiError::internal()
+    })?;
+    let task = outcome
+        .unwrap_or_else(|| Err(STALE.to_owned()))
+        .map_err(|e| FastApiError::detail(StatusCode::CONFLICT, e))?;
+    Ok(
+        json!({"accepted":true,"taskId":task,"status":null,"queuePosition":null,"turnId":null,"guidanceId":null,"sequenceQueued":null,"sequenceRevision":null,"code":null,"error":null}),
+    )
+}
+
+#[test]
+fn interpreted_replies_require_all_three_grant_dimensions() {
+    let grant = json!({"actorTaskId":"task","actorDevices":["device","runtime"],"questions":{"allowed":{}}});
+    assert!(actor_allowed(&grant, "task", "other", "runtime", "allowed"));
+    assert!(!actor_allowed(&grant, "task", "other", "new", "allowed"));
+    assert!(!actor_allowed(
+        &grant, "other", "device", "runtime", "allowed"
+    ));
+    assert!(!actor_allowed(&grant, "task", "device", "runtime", "other"));
 }

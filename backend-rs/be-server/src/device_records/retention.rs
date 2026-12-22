@@ -98,9 +98,10 @@ async fn prune_record<T: MysqlTransaction, R: Redis>(
         return Ok(false);
     }
     if expired(&device.json, now) {
-        tx.execute(UPDATE_DEVICE_INACTIVE_QUERY, (now.naive_utc(), record_id))
+        let update = tx
+            .execute(UPDATE_DEVICE_INACTIVE_QUERY, (record_id,))
             .await?;
-        return Ok(true);
+        return Ok(update.rows_affected == 1);
     }
     if device.json["status"]["lastSeenAt"]
         .as_str()

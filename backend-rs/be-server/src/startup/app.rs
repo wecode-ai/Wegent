@@ -121,10 +121,11 @@ async fn build_with_startup_state(
         .map(|_| wegent_backend_config::SocketIoRedisConfig::from_env())
         .transpose()
         .context("failed to configure Socket.IO Redis")?;
-    // The adapter subscription and its callback probe share one process lifetime.
-    let socketio_rpc = Some(crate::socketio_rpc::SocketIoRpc::start_with_ack_probe(
+    // Subscribe during adapter setup. The first probe belongs to the end of
+    // startup, after the initial background scans and terminal subscription.
+    let socketio_rpc = Some(crate::socketio_rpc::SocketIoRpc::start_subscriber(
         &redis_config,
-        socketio_config.zip(redis.clone()),
+        socketio_config,
     ));
     // The Socket.IO Redis adapter keeps its own connection, like the source's
     // `ObservedRedisManager`; adapter publishes must not share the shared
@@ -167,6 +168,7 @@ async fn build_with_startup_state(
         builtin_history: Default::default(),
         plugin_write_tracker: Arc::default(),
         recovery_mode: crate::internal_callback::recovery::RecoveryMode::from_env(),
+        project_service: std::sync::OnceLock::new(),
         completion_app: std::sync::OnceLock::new(),
         issue_page_cache: Default::default(),
         issue_creation_notices: Default::default(),
@@ -177,15 +179,13 @@ async fn build_with_startup_state(
         seed_tasks: crate::new_user_resources::default_tasks(mysql.clone()),
         user_profile: Arc::new(crate::user_profile::DefaultUserViewExtension),
         user_git_info: Arc::new(crate::user_profile::StoredGitInfo),
+        dingtalk_channels: Default::default(),
         user_git_info_mask: Arc::new(crate::user_profile::NoGitInfoMasking),
         user_info_extension: Arc::new(crate::user_profile::NoUserInfoExtension),
         media_policy: Arc::new(crate::media_policy::DefaultMediaPolicy),
         external_media: Arc::new(crate::attachments::external_media::NoExternalMediaRelay),
         attachment_upload: Arc::new(crate::attachments::upload::MySqlStorageBackend),
         external_playback: Arc::new(crate::attachments::external_media::NoExternalPlaybackResolver),
-        document_download_policy: Arc::new(
-            crate::knowledge_download_policy::DefaultDocumentDownloadPolicy,
-        ),
         task_store: Arc::new(crate::task_store::DefaultTaskStore::new(mysql.clone())),
         workspace_repository: Arc::new(crate::subscription_workspaces::BaseWorkspaceRepository),
         user_reader: Arc::new(PublicUserReader::new(mysql.clone())),
@@ -194,6 +194,7 @@ async fn build_with_startup_state(
         jwt_secret_keys,
         jwt_algorithm,
         mysql,
+        kind_cache_redis: None,
         admin_password_setup_required_at_startup,
         redis,
         socketio_redis,
@@ -206,15 +207,18 @@ async fn build_with_startup_state(
         shutdown: Arc::new(ShutdownState::default()),
         attachment_http,
         decision_http,
+        model_discovery_http: crate::models_available::client()?,
+        image_http: crate::mcp::image::client()?,
         url_metadata_http,
         erp: Arc::new(NoopErpProvider),
         issue_im_recipient: None,
         video_result_urls: Arc::new(crate::video_result_urls::NoVideoResultUrlRefresh),
-        cloud_runtime_features: Arc::new(crate::devices::NoCloudRuntimeFeatures),
+        cloud_runtime_features: wegent_devices::device_upgrade::cloud_restart::from_env()?,
         cloud_device_destroyer: None,
         skill_market: crate::skill_market::SkillMarketRegistry::default(),
         mcp_providers: Arc::default(),
         interactive_form: crate::InteractiveFormRegistry::default(),
+        card_tools: crate::CardTools::default(),
         executor_version,
         executor_manager: crate::executor_manager::ExecutorManager::from_env()
             .context("failed to build the executor-manager client")?,
@@ -228,7 +232,6 @@ async fn build_with_startup_state(
         // The outbound token issuer's `_collect_extra_claims` seam: the
         // open-source core contributes no extra claims.
         token_issuer_extra_claims: Arc::new(crate::token_issuers::NoExtraClaims),
-        external_knowledge_auth: Arc::new(crate::PersonalApiKeyAuth),
         // `create_response`'s background dispatch worker is spawned here so the
         // fire-and-forget executor/chat-shell dispatch is initialization-owned.
         responses_dispatch: Arc::new(crate::responses::dispatch::spawn()),

@@ -11,10 +11,8 @@
 //! with `404 "Capability not found"`, and renders the single-listing
 //! `ResourceLibraryListing` body.
 //!
-//! The body is the same `to_listing` projection the discovery listing renders,
-//! so this item endpoint reuses that parent module instead of duplicating it.
-//! The only endpoint-specific reads are the `_get_source` Kind lookup and
-//! `_listing_install_count`'s `marketplace_resources` row.
+//! Resolve the publisher before fetching installation information, reusing
+//! the authenticated user when they own the listing.
 
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
@@ -27,19 +25,18 @@ use wegent_access::group_membership::ErpContext;
 
 use super::super::models::{JsonScalar, Listing};
 use super::super::repository::{KIND_COLUMNS, KindRow};
-use super::{Source, internal_error, to_listing};
-
-/// `RESOURCE_TYPE_BY_KIND`: `_get_source` restricts the lookup to the five
-/// capability CRD Kinds.
-const SOURCE_KINDS: &str = "'Team', 'Skill', 'Model', 'Shell', 'Retriever'";
+use super::{ListingContext, Source, internal_error, project_listing};
 
 /// `_get_source`: `db.query(Kind).filter(Kind.id == id, Kind.is_active == True,
 /// Kind.kind.in_(RESOURCE_TYPE_BY_KIND)).first()`.
 #[must_use]
-fn source_statement(listing_id: i64) -> String {
+pub(super) fn source_statement(listing_id: i64) -> String {
+    let kinds = super::ALL_KINDS
+        .map(super::super::repository::quote_literal)
+        .join(", ");
     format!(
         "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.id = {listing_id} AND \
-         kinds.is_active = true AND kinds.kind IN ({SOURCE_KINDS}) \n LIMIT 1"
+         kinds.is_active = true AND kinds.kind IN ({kinds}) \n LIMIT 1"
     )
 }
 
@@ -47,7 +44,7 @@ fn source_statement(listing_id: i64) -> String {
 /// primary key is `kind_id`; the full mapped column list keeps the statement
 /// identical to the recorded exchange.
 #[must_use]
-fn install_count_statement(listing_id: i64) -> String {
+pub(super) fn install_count_statement(listing_id: i64) -> String {
     format!(
         "SELECT marketplace_resources.kind_id AS marketplace_resources_kind_id, \
          marketplace_resources.owner_user_id AS marketplace_resources_owner_user_id, \
@@ -68,6 +65,17 @@ struct InstallCountRow {
     install_count: i64,
 }
 
+/// `_get_source`'s collaboration-template gate: an active `Template` whose
+/// `spec.category` is not `collaboration` is reported exactly like a missing
+/// capability, before any permission check or listing render.
+pub(super) fn is_capability_source(row: &KindRow) -> bool {
+    row.kinds_kind != "Template"
+        || Source::from(row)
+            .payload
+            .and_then(|payload| payload.spec.category.as_ref())
+            .is_some_and(|category| category.text() == "collaboration")
+}
+
 /// The capability Kind behind one listing id, or `None` when no active
 /// capability carries that id. Shared with the publication endpoint, whose
 /// `_get_source` renders the same five-Kind lookup.
@@ -75,7 +83,10 @@ pub(super) async fn fetch_source<M>(mysql: &M, listing_id: i64) -> MysqlResult<O
 where
     M: Mysql,
 {
-    mysql.fetch_optional(source_statement(listing_id), ()).await
+    let row = mysql
+        .fetch_optional(source_statement(listing_id), ())
+        .await?;
+    Ok(row.filter(is_capability_source))
 }
 
 /// `_listing_install_count`; a missing publication row means zero installs.
@@ -92,7 +103,7 @@ where
 
 /// `_is_public`. A system Kind (`user_id == 0`) defaults to the public and
 /// published values; a user Kind must carry both members explicitly.
-fn is_public(source: &Source<'_>) -> bool {
+pub(super) fn is_public(source: &Source<'_>) -> bool {
     let capability = source
         .payload
         .and_then(|payload| payload.spec.capability.as_ref());
@@ -115,7 +126,7 @@ pub(super) async fn get_public_listing<M>(
     mysql: &M,
     erp: &ErpContext<'_, impl brz_redis::Redis>,
     listing_id: i64,
-    user_id: i64,
+    user: &SessionUser,
 ) -> Result<Listing, FastApiError>
 where
     M: Mysql,
@@ -136,12 +147,17 @@ where
             "Capability not found",
         ));
     }
-    let install_count = fetch_install_count(mysql, source.id)
-        .await
-        .map_err(internal_error)?;
-    to_listing(mysql, erp, &source, user_id, install_count)
-        .await
-        .map_err(internal_error)
+    project_listing(
+        mysql,
+        erp,
+        &source,
+        i64::from(user.id),
+        ListingContext::CurrentUser {
+            current_user_name: &user.user_name,
+        },
+    )
+    .await
+    .map_err(internal_error)
 }
 
 /// GET /api/resource-library/listings/{listing_id}: the listing detail free
@@ -159,7 +175,7 @@ async fn get_resource_library_listing(
         erp: state.erp.as_ref(),
         redis: state.redis.as_ref(),
     };
-    get_public_listing(&state.mysql, &erp, listing_id, i64::from(user.id)).await
+    get_public_listing(&state.mysql, &erp, listing_id, &user).await
 }
 
 /// FastAPI's 422 body for an unparsable integer path parameter
@@ -217,7 +233,7 @@ mod tests {
         assert!(sql.starts_with("SELECT kinds.id AS kinds_id"));
         assert!(sql.contains(
             "WHERE kinds.id = 269955 AND kinds.is_active = true AND kinds.kind IN \
-             ('Team', 'Skill', 'Model', 'Shell', 'Retriever')"
+             ('Team', 'Skill', 'Model', 'Shell', 'Retriever', 'Template')"
         ));
         assert!(sql.ends_with("\n LIMIT 1"));
     }

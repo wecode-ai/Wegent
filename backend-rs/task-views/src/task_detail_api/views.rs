@@ -353,7 +353,7 @@ pub(crate) async fn build_team_response(
     entity_resolvers: &wegent_access::permissions::EntityResolvers,
     kinds: &KindStore<'_, brz_mysql::MysqlService, impl brz_redis::Redis>,
     team: &wegent_capabilities::kind_store::KindRecord,
-    user_id: i64,
+    _user_id: i64,
 ) -> Result<TeamResponse, wegent_capabilities::read_error::ApiError> {
     let team_crd = wegent_resource_store::crd::CrdDocument::project(&team.json.0);
     let spec = team_crd
@@ -362,8 +362,6 @@ pub(crate) async fn build_team_response(
         .and_then(|_| team.json.0.get("spec"))
         .and_then(|spec| JsonProjection::<TeamViewSpec>::from_json(spec).value)
         .unwrap_or_default();
-    let is_group_resource = !team.namespace.is_empty() && team.namespace != "default";
-
     let mut members_with_bots = Vec::new();
     if let Some(members) = spec.members.as_ref() {
         for member in members.iter().filter_map(|member| member.as_ref()) {
@@ -373,21 +371,13 @@ pub(crate) async fn build_team_response(
             let Some((name, namespace)) = bot_ref.nonempty_parts() else {
                 continue;
             };
-            let bot = if is_group_resource {
-                kinds.get_group("Bot", &namespace, &name).await?
-            } else {
-                kinds
-                    .get_by_name_and_namespace(team.user_id, "Bot", &namespace, &name)
-                    .await?
-            };
-            let Some(bot) = bot else {
+            let Some(bot) = kinds
+                .get_by_name_and_namespace_text(team.user_id, "Bot", &namespace, &name)
+                .await?
+            else {
                 continue;
             };
-            let summary_user_id = if is_group_resource {
-                bot.user_id
-            } else {
-                user_id
-            };
+            let summary_user_id = bot.user_id;
             members_with_bots.push((member, bot, summary_user_id));
         }
     }
@@ -395,12 +385,28 @@ pub(crate) async fn build_team_response(
         .iter()
         .filter_map(|(_, bot, owner)| bot_shell_key(bot, *owner))
         .collect();
-    let shells = resolve_shells(mysql, entity_resolvers, redis, &shell_refs)
+    let (default_refs, scoped): (Vec<_>, Vec<_>) =
+        shell_refs.into_iter().partition(|key| key.2 == "default");
+    let mut shells = resolve_shells(mysql, entity_resolvers, redis, &scoped)
         .await
         .map_err(|error| {
             tracing::warn!(%error, "[task_detail] shell query failed");
             wegent_capabilities::read_error::ApiError::internal("kind query failed")
         })?;
+    for key in default_refs
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        if let Some(row) =
+            wegent_capabilities::shell_lookup::resolve_default_shell(mysql, key.0, &key.1)
+                .await
+                .map_err(|_| {
+                    wegent_capabilities::read_error::ApiError::internal("kind query failed")
+                })?
+        {
+            shells.insert(key, std::sync::Arc::new(row));
+        }
+    }
     let mut bots = Vec::new();
     for (member, bot, owner) in members_with_bots {
         let shell_type = bot_shell_key(&bot, owner)
@@ -568,7 +574,7 @@ async fn build_bot_summary(
         .and_then(|reference| reference.nonempty_parts())
     {
         let model = kinds
-            .get_by_name_and_namespace(user_id, "Model", &namespace, &name)
+            .get_by_name_and_namespace_text(user_id, "Model", &namespace, &name)
             .await?;
         // `is_public_model_allowed_for_user_id` (`_get_bot_summary`): a
         // public model row (owner user 0) is gated through its
@@ -762,20 +768,29 @@ pub fn context_brief_fields(context: &ContextRow) -> ContextBriefResponse {
         .as_ref()
         .and_then(|value| value.0.project::<ContextTypeData>())
         .unwrap_or_default();
-    let context_type = context.subtask_contexts_context_type.as_str();
-    let attachment = context_type == "attachment";
-    let artifact = context_type == "remote_workspace_artifact";
-    let knowledge = context_type == "knowledge_base";
-    let external = context_type == "external_knowledge";
+    render_context(context, Some(&data))
+}
+
+mod context_attributes;
+pub(crate) use context_attributes::context_from_attributes;
+
+fn render_context(context: &ContextRow, display: Option<&ContextTypeData>) -> ContextBriefResponse {
+    let empty = ContextTypeData::default();
+    let data = display.unwrap_or(&empty);
+    let context_type = display.map(|_| context.subtask_contexts_context_type.as_str());
+    let attachment = context_type == Some("attachment");
+    let artifact = context_type == Some("remote_workspace_artifact");
+    let knowledge = context_type == Some("knowledge_base");
+    let external = context_type == Some("external_knowledge");
     // `build_context_display_fields` renders `selected_documents` as the
     // stored document-id count (`len(document_ids)` when it is a list, else
     // `0`), and leaves every other display field at its schema default.
-    let selected_documents = context_type == "selected_documents";
-    let conversation = context_type == "conversation";
+    let selected_documents = context_type == Some("selected_documents");
+    let conversation = context_type == Some("conversation");
 
     ContextBriefResponse {
         id: context.subtask_contexts_id,
-        context_type: context_type.to_owned(),
+        context_type: context.subtask_contexts_context_type.clone(),
         name: context.subtask_contexts_name.clone(),
         status: context.subtask_contexts_status.clone(),
         file_extension: context_field(&data.file_extension, attachment || artifact),

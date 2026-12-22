@@ -240,6 +240,11 @@ impl RuntimeWorkRpcHandler {
             if let Some(keys) = args.get("resource_event_keys") {
                 payload["resourceEventKeys"] = keys.clone();
             }
+        } else if !use_backend {
+            // No composer submitted this message in the receiving pane. Publish
+            // it with the actual turn start, including after queue admission.
+            payload["source"] = json!({"source": "wework_control"});
+            payload["restoreUserMessageContent"] = json!(true);
         }
         let mut receipt = json!({"operation_id":operation_id,"conversation_id":args["conversation_id"],
             "device_id":device,"task_id":link.local_task_id,"fingerprint":fingerprint,"delivery_status":"pending","created_at":now_ms()});

@@ -2,7 +2,7 @@
 use super::history;
 use crate::{
     request_sql::{RequestSql, RouteKey, StatementArgs},
-    responses::create::session::load_existing_subtasks,
+    responses::create::session::{load_existing_subtasks, load_memory_history},
     sql_test_support::KindQueryCapture,
     task_store::DefaultTaskStore,
     task_store_statements::StatementArg,
@@ -92,6 +92,38 @@ async fn subscription_preparation_bounds_the_production_read() {
             assert!(!statement.contains("status"));
             assert!(!statement.contains("result"));
         }
+    }
+}
+
+#[tokio::test]
+async fn disabled_subscription_history_still_loads_the_independent_memory_window() {
+    let store = DefaultTaskStore::new(KindQueryCapture::default());
+    let mut sql = RecordedSql::default();
+    assert!(
+        load_memory_history(&store, &mut sql, 123, 7, None, 3)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for count in [0, 1] {
+        assert!(
+            load_memory_history(&store, &mut sql, 123, 7, Some(0), count)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(sql.calls.is_empty());
+    for window in [0, 10] {
+        let mut sql = RecordedSql::default();
+        let rows = load_memory_history(&store, &mut sql, 123, 7, Some(window), 3)
+            .await
+            .unwrap();
+        assert!(rows.unwrap().is_empty());
+        assert_window(&sql, 2, None);
+        assert!(sql.calls[0].1.contains("status IN ('COMPLETED')"));
+        assert!(sql.calls[0].1.contains("`role` IN ('USER', 'ASSISTANT')"));
     }
 }
 

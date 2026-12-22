@@ -249,6 +249,25 @@ WEGENT_CODEX_STREAM_DEBUG=1          # enable raw Codex delta / classification d
 WEGENT_CODEX_STREAM_MAPPING_DEBUG=1  # enable runtime work cache/emit mapping details
 ```
 
+<a id="window-activation-logs"></a>
+
+## Window Activation Logs
+
+Window Activation Logs is an opt-in Electron **main-process** diagnostics switch for attributing which code path presented or activated a window. It is a general attribution facility (not a one-off trace for a single bug): internal presentation requests are recorded with a bounded correlation id before the window is shown/focused, and app activation events observed by the existing application handlers are recorded alongside. An activation with no matching attributed request is recorded as uncorrelated — that means no instrumented presentation request was pending, which is consistent with (but not proof of) an external or system trigger, since not every internal path is instrumented. The primary use case is the intermittent macOS foreground switch in [#5013](https://github.com/wecode-ai/Wegent/issues/5013).
+
+The switch is **off by default** and persisted per installation. When disabled, the facility records nothing and owns no listeners; activation observation stays with the existing application handlers either way (zero cost while disabled).
+
+To toggle it, open the **Developer Commands** menu (the hidden shortcut from [Enabling Diagnostics](#enabling-diagnostics)) and select **Enable Window Activation Logs** / **Disable Window Activation Logs**. The setting persists across restarts.
+
+When enabled, the facility writes bounded, redacted, one-line records to the existing `wework-main.log` with a stable `[window-activation]` prefix, for example:
+
+```text
+[window-activation] event="present-request" requestId=1 source="workbench-reactivate" windowLabel="main" appActive=false dockVisible=true
+[window-activation] event="app-did-become-active" correlated=true requestId=1 source="workbench-reactivate" windowLabel="main" appActive=true dockVisible=true
+```
+
+Recorded fields are fixed: `event`, `requestId`, `source`, `windowLabel`, `appActive`, `dockVisible`, plus `pending` on `present-request` and `correlated` on `app-did-become-active`. `appActive` and `dockVisible` are sampled when each record is written. A `present-request` recorded while the app is already active is marked `pending=false` and does not join the correlation queue, because a later activation transition cannot explain it; pending requests older than 10 seconds expire (`expired=true`) instead of correlating a much later activation. One activation correlates at most one request; any other requests still queued when that activation arrives are superseded (`superseded=true`) so a later activation cannot misattribute them. The `window-focus` event is a marker written by the presentation path right after it focuses the window — it is not a subscription to native window-focus events. `correlated=false` on `app-did-become-active` marks an activation with no matching attributed request. The facility never logs URLs, scheme arguments, command arguments, paths, credentials, or user content, and a logging failure never blocks the presentation being described.
+
 ## Streaming Message Rendering
 
 The desktop conversation cache keeps the full executor text as deltas arrive and coalesces high-frequency presentation notifications. Shared Markdown batches appended text before passing it to Streamdown. Terminal and interactive updates publish immediately. The inline visualization callback changes only when its renderer or file-change summary changes, so text deltas do not cause extra Markdown renders.

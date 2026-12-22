@@ -22,6 +22,7 @@ use crate::AppState;
 
 mod cards;
 mod questions;
+pub(crate) use questions::interpreted;
 mod stand_in;
 
 pub(super) enum Device {
@@ -61,10 +62,10 @@ pub(super) async fn device(
     ))
 }
 
-struct Session<'a> {
+struct Session<'a, M = &'a ResolvedChatbotMessage> {
     state: &'a AppState,
     redis: &'a RedisService,
-    message: &'a ResolvedChatbotMessage,
+    message: M,
     user: i64,
     key: String,
 }
@@ -97,13 +98,15 @@ impl<'a> Session<'a> {
         );
         Ok(mode == "stand_in")
     }
-
+}
+impl<M: Sync> Session<'_, M> {
     async fn transcript(
         &self,
         address: &Value,
-        identity_only: bool,
+        purpose: wegent_runtime_work::TranscriptPurpose,
     ) -> Result<wegent_runtime_work::OwnedTranscript> {
         let state = wegent_runtime_work::RuntimeWorkState {
+            compiler: None,
             devices: std::sync::Arc::new(self.state.devices_state()),
             issue_http: self.state.attachment_http.clone(),
             auth: self.state.auth.clone(),
@@ -115,15 +118,9 @@ impl<'a> Session<'a> {
         let task = address["taskId"]
             .as_str()
             .context("Missing local task id")?;
-        wegent_runtime_work::owned_transcript(
-            &state,
-            self.user.try_into()?,
-            device,
-            task,
-            identity_only,
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("Runtime transcript unavailable"))
+        wegent_runtime_work::owned_transcript(&state, self.user.try_into()?, device, task, purpose)
+            .await
+            .map_err(|_| anyhow::anyhow!("Runtime transcript unavailable"))
     }
 
     async fn rpc(&self, device: &str, method: &str, payload: Value, seconds: i64) -> Result<Value> {
@@ -140,7 +137,8 @@ impl<'a> Session<'a> {
         .await
         .map_err(|_| anyhow::anyhow!("IM runtime request failed: {method}"))
     }
-
+}
+impl Session<'_> {
     fn source(&self) -> Value {
         let message = self.message.message();
         json!({

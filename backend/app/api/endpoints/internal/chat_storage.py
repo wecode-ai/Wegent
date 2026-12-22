@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.config import settings
 from app.models.knowledge import KnowledgeDocument
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
@@ -954,7 +955,9 @@ async def get_chat_history(
     return HistoryResponse(session_id=session_id, messages=messages)
 
 
-@router.get("/history/{session_id}/subtasks", response_model=SubtaskListResponse)
+@standalone_route(
+    router.get("/history/{session_id}/subtasks", response_model=SubtaskListResponse)
+)
 @trace_async(
     "internal.chat_storage.list_subtasks",
     "internal.chat_storage",
@@ -1001,9 +1004,11 @@ async def list_history_subtasks(
     )
 
 
-@router.get(
-    "/history/{session_id}/subtasks/{subtask_id}",
-    response_model=SubtaskRecordResponse,
+@standalone_route(
+    router.get(
+        "/history/{session_id}/subtasks/{subtask_id}",
+        response_model=SubtaskRecordResponse,
+    )
 )
 @trace_async(
     "internal.chat_storage.read_subtask",

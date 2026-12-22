@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.api.endpoints.connector_oauth_page import connector_oauth_result_page
+from app.api.router import standalone_route
 from app.core.security import RuntimeAccount, get_current_user, get_runtime_account
 from app.models.user import User
 from app.schemas.connector import (
@@ -101,7 +102,9 @@ async def connector_oauth_callback(
     )
 
 
-@router.delete("/{slug}/connection", status_code=status.HTTP_204_NO_CONTENT)
+@standalone_route(
+    router.delete("/{slug}/connection", status_code=status.HTTP_204_NO_CONTENT)
+)
 async def disconnect_connector(
     slug: str,
     db: Session = Depends(get_db),

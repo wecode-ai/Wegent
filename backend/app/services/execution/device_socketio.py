@@ -7,7 +7,7 @@
 import asyncio
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any
 
@@ -43,6 +43,9 @@ class ProjectDeviceRoutes:
     """One owner's historical route snapshot for a deletion batch."""
 
     aliases: dict[str, tuple[str, ...]] | None = None
+    _alias_load: asyncio.Task[dict[str, tuple[str, ...]]] | None = field(
+        default=None, init=False, repr=False
+    )
 
     async def online(self, user_id: int, device_id: str) -> dict[str, Any] | None:
         from app.services.device.identity import (
@@ -63,7 +66,10 @@ class ProjectDeviceRoutes:
                 with SessionLocal() as db:
                     return owned_device_route_map(db, user_id)
 
-            self.aliases = await run_plugin_sync_db(load_aliases)
+            if self._alias_load is None:
+                self._alias_load = asyncio.create_task(run_plugin_sync_db(load_aliases))
+                self._alias_load.add_done_callback(self._observe_alias_load)
+            self.aliases = await asyncio.shield(self._alias_load)
         routes = self.aliases.get(device_id, ())
         if len(routes) > 1:
             from app.core.cache import cache_manager
@@ -84,6 +90,12 @@ class ProjectDeviceRoutes:
         if routes and routes[0] != device_id:
             return await device_service.get_device_online_info(user_id, routes[0])
         return None
+
+    @staticmethod
+    def _observe_alias_load(task: asyncio.Task[dict[str, tuple[str, ...]]]) -> None:
+        # A batch may end before the last waiter observes a database failure.
+        if not task.cancelled():
+            task.exception()
 
 
 async def close_project_task_devices(

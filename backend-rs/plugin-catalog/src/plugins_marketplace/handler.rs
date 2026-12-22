@@ -4,6 +4,8 @@
 
 //! `GET /api/plugins/marketplace` handlers (source
 //! `app/api/endpoints/installed_plugins.py` + `PluginMarketplaceService`).
+#[path = "access_update.rs"]
+mod access_update;
 use brz_http_server::{HttpResponse, StatusCode};
 use serde_json::json;
 
@@ -198,4 +200,99 @@ mod tests {
         let body = raw.split_once("\r\n\r\n").map_or("", |(_, body)| body);
         assert_eq!(body, "{\"items\":[]}", "{raw}");
     }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccessTarget {
+    entity_type: String,
+    entity_id: String,
+    display_name: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PluginAccess {
+    plugin_id: i64,
+    scope: &'static str,
+    targets: Vec<AccessTarget>,
+    allow_copy: bool,
+    revocation_pending_count: usize,
+}
+
+fn access_view(plugin_id: i64, allow_copy: bool, targets: Vec<AccessTarget>) -> PluginAccess {
+    let restricted = !targets.is_empty();
+    PluginAccess {
+        plugin_id,
+        scope: if restricted { "restricted" } else { "private" },
+        targets,
+        allow_copy: restricted && allow_copy,
+        revocation_pending_count: 0,
+    }
+}
+
+#[brz_http_server::get("/api/plugins/marketplace/:plugin_id/access")]
+async fn get_marketplace_plugin_access(
+    #[inject(state)] state: &CatalogState,
+    #[auth] user: crate::auth::SessionUser,
+    plugin_id: i64,
+    #[header("x-request-id")] request_id: Option<&str>,
+) -> Result<HttpResponse<PluginAccess>, FastApiError> {
+    use super::db::UserRepository;
+    let plugin = UserRepository::find_plugin_by_id(&state.mysql, plugin_id)
+        .await
+        .map_err(|e| detail_error(e.into()))?
+        .filter(|plugin| plugin.owner_user_id == i64::from(user.id))
+        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Owned plugin not found"))?;
+    if plugin.status != "published" || plugin.visibility != "personal" {
+        return Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "Plugin is not shareable",
+        ));
+    }
+    let targets = UserRepository::list_plugin_grants_for_plugin(&state.mysql, plugin.id)
+        .await
+        .map_err(|e| detail_error(e.into()))?
+        .into_iter()
+        .map(|grant| AccessTarget {
+            entity_type: grant.entity_type,
+            entity_id: grant.entity_id,
+            display_name: grant.entity_display_name,
+        })
+        .collect();
+    attach_request_id(
+        HttpResponse::new(access_view(plugin.id, plugin.allow_copy, targets)),
+        request_id,
+    )
+}
+
+#[test]
+fn private_access_disables_copy_and_grants_preserve_display_order() {
+    let private = access_view(1, true, vec![]);
+    assert_eq!(private.scope, "private");
+    assert!(!private.allow_copy);
+    let shared = access_view(
+        1,
+        true,
+        vec![
+            AccessTarget {
+                entity_type: "org_department".into(),
+                entity_id: "d".into(),
+                display_name: "a".into(),
+            },
+            AccessTarget {
+                entity_type: "user".into(),
+                entity_id: "u".into(),
+                display_name: "z".into(),
+            },
+        ],
+    );
+    assert_eq!(
+        serde_json::to_value(shared).unwrap(),
+        json!({
+            "pluginId":1,"scope":"restricted","allowCopy":true,"revocationPendingCount":0,
+            "targets":[{"entityType":"org_department","entityId":"d","displayName":"a"},
+                       {"entityType":"user","entityId":"u","displayName":"z"}]
+        })
+    );
 }

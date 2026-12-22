@@ -127,6 +127,18 @@ pub fn quote_sql_literal(value: &str) -> String {
     out
 }
 
+/// MySQL right-hand side of SQLAlchemy contains(value, autoescape=True).
+pub fn contains_pattern(value: &str) -> String {
+    let escaped = value
+        .replace('/', "//")
+        .replace('%', "/%")
+        .replace('_', "/_");
+    format!(
+        "concat('%', {}, '%') ESCAPE '/'",
+        quote_sql_literal(&escaped)
+    )
+}
+
 fn write_sql_literal(out: &mut String, value: &str) {
     out.push('\'');
     for character in value.chars() {

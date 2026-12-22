@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ApiError, apiClient } from '@/apis/client'
+import { getToken, removeToken } from '@/apis/user'
+import { getApiBaseUrl } from '@/lib/runtime-config'
 
 jest.mock('@/apis/user', () => ({
   getToken: jest.fn(() => null),
@@ -30,7 +32,30 @@ describe('apiClient', () => {
   beforeEach(() => {
     fetchMock.mockReset()
     global.fetch = fetchMock
+    jest.mocked(getToken).mockReturnValue(null)
+    jest.mocked(getApiBaseUrl).mockReturnValue('/api')
+    jest.mocked(removeToken).mockClear()
   })
+
+  test.each(['account', 'backend'])(
+    'keeps the current session after a stale 401 from another %s',
+    async change => {
+      jest.mocked(getToken).mockReturnValue('original-account')
+      let respond!: (response: { status: number; text: () => Promise<string> }) => void
+      fetchMock.mockReturnValue(
+        new Promise(resolve => {
+          respond = resolve
+        })
+      )
+      const pending = apiClient.get('/projects/1/tasks?deletion_scope=status')
+      if (change === 'account') jest.mocked(getToken).mockReturnValue('new-account')
+      else jest.mocked(getApiBaseUrl).mockReturnValue('/other-api')
+
+      respond({ status: 401, text: async () => '{"detail":"Authentication failed"}' })
+      await expect(pending).rejects.toMatchObject({ status: 401 })
+      expect(removeToken).not.toHaveBeenCalled()
+    }
+  )
 
   test('extracts structured validation error code from detail payload', async () => {
     fetchMock.mockResolvedValue({

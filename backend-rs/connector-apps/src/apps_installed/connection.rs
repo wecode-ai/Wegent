@@ -312,9 +312,10 @@ pub(crate) fn has_oauth_client(connection: &ConnectorConnection) -> bool {
 
 fn is_expired(connection: &ConnectorConnection) -> bool {
     !has_oauth_client(connection)
-        || connection
-            .expires_at
-            .is_some_and(|at| at <= Utc::now().naive_utc())
+        || connection.expires_at.is_some_and(|at| {
+            let now = Utc::now();
+            at <= now.naive_utc()
+        })
 }
 
 /// `_parse_last_error`: an object's non-empty `message`, or a non-empty string.

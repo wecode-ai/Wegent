@@ -599,7 +599,7 @@ fn is_automated_source(source: &Value) -> bool {
             .get("source")
             .or_else(|| source.get("type"))
             .and_then(Value::as_str),
-        Some("connection_event" | "connection_work" | "stand_in_activity")
+        Some("connection_event" | "connection_work" | "stand_in_activity" | "wework_control")
     )
 }
 
@@ -809,7 +809,12 @@ mod reply_tests {
             json!(now_ms() + 60_000);
         assert!(pending_async_question(&expired, &response));
 
-        for source in ["connection_work", "connection_event", "stand_in_activity"] {
+        for source in [
+            "connection_work",
+            "connection_event",
+            "stand_in_activity",
+            "wework_control",
+        ] {
             let mut with_source_followup = transcript();
             with_source_followup["turns"]
                 .as_array_mut()
@@ -948,7 +953,12 @@ mod reply_tests {
             .unwrap());
 
         // Automated follow-ups and blocking approvals must not settle pending async questions.
-        for source in ["connection_work", "connection_event", "stand_in_activity"] {
+        for source in [
+            "connection_work",
+            "connection_event",
+            "stand_in_activity",
+            "wework_control",
+        ] {
             assert!(!payload_settles_pending_async_questions(
                 &json!({"message":"auto","source":{"source":source}}),
                 false,

@@ -84,6 +84,48 @@ fn config_metadata(raw: &Value) -> Value {
     config
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Readiness {
+    Execution,
+    QueueScan,
+}
+
+impl Readiness {
+    async fn member_kind(
+        self,
+        state: &AppState,
+        owner: i64,
+        kind: &str,
+        namespace: &str,
+        name: &str,
+    ) -> Result<Option<wegent_capabilities::kind_store::KindRecord>> {
+        use wegent_capabilities::kind_store::KindStore;
+        match self {
+            Self::QueueScan => {
+                // Only deployments registering the cache extension supply this client.
+                // A database failure must abort the sweep, not revoke the assignment.
+                let reader = KindStore {
+                    mysql: &state.mysql,
+                    redis: state.kind_cache_redis.as_ref(),
+                };
+                reader
+                    .get_by_name_and_namespace_text(owner, kind, namespace, name)
+                    .await
+                    .map_err(|error| {
+                        brz_mysql::MysqlError::InvalidQuery {
+                            reason: format!("kind read failed: {}", error.detail()),
+                        }
+                        .into()
+                    })
+            }
+            Self::Execution => KindStore::<_, brz_redis::RedisService>::sql(&state.mysql)
+                .get_by_name_and_namespace(owner, kind, namespace, name)
+                .await
+                .map_err(|error| anyhow::anyhow!("kind read failed: {}", error.detail())),
+        }
+    }
+}
+
 /// `validate_team_execution_readiness` (`execution/team_readiness.py`): every
 /// Team member's Bot, Ghost, Shell and (when the Bot declares no execution
 /// policy) Model must resolve for an authorized Team. Authorization itself is
@@ -94,22 +136,38 @@ pub(crate) async fn readiness(
     execution_user: i64,
     override_model: Option<&str>,
 ) -> Result<()> {
+    check_readiness(
+        state,
+        team,
+        execution_user,
+        override_model,
+        Readiness::Execution,
+    )
+    .await
+}
+
+pub(crate) async fn scan_readiness(
+    state: &AppState,
+    team: &resolution::KindRow,
+    execution_user: i64,
+) -> Result<()> {
+    check_readiness(state, team, execution_user, None, Readiness::QueueScan).await
+}
+
+async fn check_readiness(
+    state: &AppState,
+    team: &resolution::KindRow,
+    execution_user: i64,
+    override_model: Option<&str>,
+    policy: Readiness,
+) -> Result<()> {
     let resolvers = state.entity_resolvers.for_execution();
-    let directory = state
-        .entity_resolvers
-        .execution_directory(state.erp.as_ref());
     let members = team.json.0["spec"]["members"]
         .as_array()
         .context("Team has no members")?;
     if members.is_empty() {
         bail!("Team has no members")
     }
-    let cache = crate::task_skills::kinds::KindCacheStore::new(
-        &state.mysql,
-        state.redis.as_ref(),
-        directory,
-        &resolvers,
-    );
     // `_validate_team_member` reads the Bot and its single Ghost reference
     // through `kindReader.get_by_name_and_namespace` (cached version/value
     // reads), never the whole Ghost chain, then resolves the Shell and, when
@@ -122,47 +180,66 @@ pub(crate) async fn readiness(
         if !checked.insert((namespace, name)) {
             continue;
         }
-        let bot = cache
-            .get_by_name_and_namespace_row(team.user_id, "Bot", namespace, name)
-            .await
-            .map_err(|error| anyhow::anyhow!("{error}"))?
+        let bot = policy
+            .member_kind(state, team.user_id, "Bot", namespace, name)
+            .await?
             .with_context(|| format!("Team member Bot '{namespace}/{name}' is unavailable"))?;
-        let bot_json = serde_json::to_value(&bot.kinds_json.0).unwrap_or_else(|_| json!({}));
-        let spec = &bot_json["spec"];
-        let ghost_namespace = spec["ghostRef"]["namespace"]
-            .as_str()
-            .unwrap_or("default")
-            .to_owned();
-        let ghost_name = spec["ghostRef"]["name"].as_str().unwrap_or("").to_owned();
-        cache
-            .get_by_name_and_namespace_row(team.user_id, "Ghost", &ghost_namespace, &ghost_name)
-            .await
-            .map_err(|error| anyhow::anyhow!("{error}"))?
+        let spec = &bot.json.0["spec"];
+        let ghost_namespace = spec["ghostRef"]["namespace"].as_str().unwrap_or("default");
+        let ghost_name = spec["ghostRef"]["name"].as_str().unwrap_or("");
+        policy
+            .member_kind(state, team.user_id, "Ghost", ghost_namespace, ghost_name)
+            .await?
             .with_context(|| {
                 format!(
                     "Bot '{namespace}/{name}' Ghost '{ghost_namespace}/{ghost_name}' is unavailable"
                 )
             })?;
-        shell::resolve_shell(
-            &state.mysql,
-            &resolvers,
-            state.redis.as_ref(),
-            team.user_id,
-            spec["shellRef"]["name"].as_str().unwrap_or(""),
-            spec["shellRef"]["namespace"].as_str().unwrap_or("default"),
-        )
-        .await?
-        .context("Wegent Team member Shell is unavailable")?;
-        if !spec["execution_policy"].is_object() && override_model.is_none() {
-            let name = resolution::resolve_model_name(spec, false, None).unwrap_or_default();
-            let model = resolution::resolve_execution_model(
+        let shell_name = spec["shellRef"]["name"].as_str().unwrap_or("");
+        let shell_namespace = spec["shellRef"]["namespace"].as_str().unwrap_or("default");
+        if policy == Readiness::QueueScan && shell_namespace == "default" {
+            wegent_capabilities::shell_lookup::resolve_default_shell(
+                &state.mysql,
+                team.user_id,
+                shell_name,
+            )
+            .await?
+        } else {
+            shell::resolve_shell(
                 &state.mysql,
                 &resolvers,
                 state.redis.as_ref(),
-                execution_user,
-                &name,
+                team.user_id,
+                shell_name,
+                shell_namespace,
             )
-            .await
+            .await?
+        }
+        .context("Wegent Team member Shell is unavailable")?;
+        if !spec["execution_policy"].is_object() && override_model.is_none() {
+            let name = resolution::resolve_model_name(spec, false, None).unwrap_or_default();
+            let model = match policy {
+                Readiness::QueueScan => {
+                    resolution::resolve_scan_model(
+                        &state.mysql,
+                        &resolvers,
+                        state.redis.as_ref(),
+                        execution_user,
+                        &name,
+                    )
+                    .await
+                }
+                Readiness::Execution => {
+                    resolution::resolve_execution_model(
+                        &state.mysql,
+                        &resolvers,
+                        state.redis.as_ref(),
+                        execution_user,
+                        &name,
+                    )
+                    .await
+                }
+            }
             .map_err(|error| match error {
                 resolution::ModelResolutionError::Mysql(error) => anyhow::Error::from(error),
                 resolution::ModelResolutionError::Invalid(message) => anyhow::Error::msg(message),

@@ -20,7 +20,9 @@ pub(super) async fn find_model_with_namespace<R: Redis>(
         redis,
         user_id,
         name,
-        enforce_public_whitelist,
+        super::Visibility::Request {
+            enforce_public_whitelist,
+        },
         None,
     )
     .await
@@ -47,7 +49,9 @@ pub async fn resolve_recorded_model<R: Redis>(
         redis,
         user_id,
         recorded.name,
-        true,
+        super::Visibility::Request {
+            enforce_public_whitelist: true,
+        },
         Some(recorded),
     )
     .await

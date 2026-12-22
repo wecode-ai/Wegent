@@ -3,20 +3,23 @@
 
 use std::collections::BTreeMap;
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlRow, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_backend_persistence::sql_support::quote_sql_literal as literal;
 use wegent_project_coordination::cloud_projects::{members, project_permission_statement};
+use wegent_project_coordination::loop_tasks::{
+    loop_columns::TASK_ITEM_COLUMNS, loop_repository::TaskItemFullRow,
+};
 use wegent_project_coordination::{project_issues::NEXT_ISSUE_NUMBER_SQL, project_store};
 
 use super::input::Input;
 use crate::issue_write_schema::{LoopNodeSchema, json_literal};
 
 pub(super) async fn project_priority_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: i64,
     user_id: i32,
 ) -> MysqlResult<Option<i64>> {
@@ -99,14 +102,22 @@ pub(super) async fn existing_issue(
     project_id: i64,
     user_id: i32,
     request_id: &str,
-) -> MysqlResult<Option<(String, Option<NaiveDateTime>)>> {
-    tx.fetch_optional(
-        "SELECT id, deleted_at FROM loop_items WHERE cloud_project_id = ? \
+) -> MysqlResult<Option<(TaskItemFullRow, Option<NaiveDateTime>)>> {
+    let row: Option<MysqlRow> = tx
+        .fetch_optional(
+            format!(
+                "SELECT {TASK_ITEM_COLUMNS}, deleted_at FROM loop_items WHERE cloud_project_id = ? \
          AND created_by_user_id = ? AND resource_type = 'task' \
-         AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.creation_request_id')) = ? LIMIT 1 FOR UPDATE",
-        (project_id.to_string(), user_id, request_id),
-    )
-    .await
+         AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.creation_request_id')) = ? LIMIT 1 FOR UPDATE"
+            ),
+            (project_id.to_string(), user_id, request_id),
+        )
+        .await?;
+    row.map(|row| {
+        let deleted = row.get("deleted_at")?;
+        Ok((TaskItemFullRow::from_mysql_row(row)?, deleted))
+    })
+    .transpose()
 }
 
 pub(super) async fn insert_issue(
@@ -170,17 +181,40 @@ pub(super) async fn record_assignment(
     assignee_name: &str,
     notify: bool,
     trigger: &str,
-) -> MysqlResult<String> {
-    let _: MysqlRow = tx
+) -> MysqlResult<(String, TaskItemFullRow)> {
+    let item = tx
         .fetch_one(
             format!(
-                "SELECT loop_items.id AS loop_items_id FROM loop_items \
+                "SELECT {TASK_ITEM_COLUMNS} FROM loop_items \
                  WHERE loop_items.id = {} AND loop_items.resource_type IN ('task') FOR UPDATE",
                 literal(&issue.id)
             ),
             (),
         )
         .await?;
+    let id = insert_assignment(
+        tx,
+        schema,
+        project_id,
+        issue,
+        assignee_name,
+        notify,
+        trigger,
+    )
+    .await?;
+    Ok((id, item))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn insert_assignment(
+    tx: &mut impl MysqlTransaction,
+    schema: &LoopNodeSchema,
+    project_id: &str,
+    issue: &NewIssue<'_>,
+    assignee_name: &str,
+    notify: bool,
+    trigger: &str,
+) -> MysqlResult<String> {
     let id = project_store::id();
     let mut event = json!({
         "event_type": "assignment",
@@ -209,6 +243,7 @@ pub(super) async fn record_assignment(
         )
         .await?;
     if notify {
+        let now = Utc::now();
         event["dispatch_receipt"] = json!({
             "projectId": project_id,
             "issueId": issue.id,
@@ -218,7 +253,7 @@ pub(super) async fn record_assignment(
             "reasonCode": "awaiting_device_ack",
             "runtimeTaskId": null,
             "deliveryId": null,
-            "updatedAt": wegent_python_compat::py_json::utc_isoformat(Utc::now()),
+            "updatedAt": wegent_python_compat::py_json::utc_isoformat(now),
         });
         tx.execute(
             format!(

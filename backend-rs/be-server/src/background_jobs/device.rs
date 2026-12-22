@@ -12,8 +12,12 @@ use crate::{AppState, task_store_maintenance::MaintenanceScan};
 const JOB: &str = "device_heartbeat_monitor";
 pub(super) const RETENTION_JOB: &str = "device_registration_retention";
 
-pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
-    let retention_state = state.clone();
+// Pause both startup and periodic retention without disabling heartbeat checks.
+pub(super) fn register_native(
+    registry: &mut BackgroundJobRegistry,
+    state: Arc<AppState>,
+) -> Result<()> {
+    let retention_state = state;
     registry.register(RETENTION_JOB, move |context, _| {
         let state = retention_state.clone();
         async move {
@@ -27,6 +31,10 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
     registry.timeout(RETENTION_JOB, None)?;
     registry.startup(RETENTION_JOB, Duration::from_secs(60))?;
     registry.interval(RETENTION_JOB, Duration::from_secs(3600), false)?;
+    Ok(())
+}
+
+pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
     registry.register(JOB, move |context, _| {
         let state = state.clone();
         async move {
@@ -58,15 +66,24 @@ struct Candidate {
 
 impl Candidate {
     fn from_row(row: &MysqlRow) -> Result<Option<Self>> {
-        let name = row.get::<String>("executor_name")?.unwrap_or_default();
-        let namespace = row.get::<String>("executor_namespace")?.unwrap_or_default();
+        // Column labels include the physical shard, but mapper order is stable.
+        let column = |name| {
+            wegent_task_store::task_store_statements::subtask_column_index(name)
+                .expect("mapped subtask field")
+        };
+        let name = row
+            .get_at::<Option<String>>(column("executor_name"))?
+            .unwrap_or_default();
+        let namespace = row
+            .get_at::<Option<String>>(column("executor_namespace"))?
+            .unwrap_or_default();
         let Some((owner_id, device_id)) = identity(&name, &namespace) else {
             return Ok(None);
         };
         Ok(Some(Self {
-            id: row.get_required("id")?,
-            task_id: row.get_required("task_id")?,
-            message_id: row.get_required("message_id")?,
+            id: row.get_at(column("id"))?,
+            task_id: row.get_at(column("task_id"))?,
+            message_id: row.get_at(column("message_id"))?,
             owner_id,
             device_id,
         }))
@@ -92,21 +109,35 @@ async fn check_devices(state: &AppState, context: &JobContext) -> Result<Value> 
         let Some(candidate) = Candidate::from_row(&row)? else {
             continue;
         };
-        let online = crate::device_online_state::read_online_state::<Value>(
-            state.redis.as_ref(),
-            candidate.owner_id,
-            &candidate.device_id,
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("failed to read authoritative device online state"))?;
-        if online.is_some() {
-            continue;
-        }
-        if emit_timeout(state, &candidate).await? {
-            failed += 1;
+        // The source settles each candidate independently: one device whose
+        // online-state read or terminal write fails must not abort the sweep
+        // for the remaining candidates.
+        match settle(state, &candidate).await {
+            Ok(true) => failed += 1,
+            Ok(false) => {}
+            Err(error) => tracing::error!(
+                %error,
+                task_id = candidate.task_id,
+                subtask_id = candidate.id,
+                "device heartbeat timeout settlement failed"
+            ),
         }
     }
     Ok(json!({"failed":failed}))
+}
+
+async fn settle(state: &AppState, candidate: &Candidate) -> Result<bool> {
+    let online = crate::device_online_state::read_online_state::<Value>(
+        state.redis.as_ref(),
+        candidate.owner_id,
+        &candidate.device_id,
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("failed to read authoritative device online state"))?;
+    if online.is_some() {
+        return Ok(false);
+    }
+    emit_timeout(state, candidate).await
 }
 
 async fn emit_timeout(state: &AppState, candidate: &Candidate) -> Result<bool> {

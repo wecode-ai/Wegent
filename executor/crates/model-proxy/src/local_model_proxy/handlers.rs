@@ -410,17 +410,25 @@ impl AuthorizedRequest {
     pub(super) async fn prepare(
         &self,
         body: &[u8],
+        headers: &HeaderMap,
         forked: bool,
     ) -> Result<request_policy::PreparedRequest, HttpError> {
         log_stale_requested_model(&self.upstream, body);
+        let text_only_body = || {
+            let responses_lite = self.upstream.api_format == "openai-responses"
+                && headers
+                    .get(RESPONSES_LITE_HEADER)
+                    .is_some_and(|value| value == "true");
+            text_only_request(body, responses_lite)
+        };
         let body = if self.require_text_only {
-            std::borrow::Cow::Owned(text_only_request(body)?)
+            std::borrow::Cow::Owned(text_only_body()?)
         } else if self.upstream.codex_request_mode == CodexRequestMode::Passthrough {
             std::borrow::Cow::Borrowed(body)
         } else {
             let text_only;
             let body = if self.text_only {
-                text_only = text_only_request(body)?;
+                text_only = text_only_body()?;
                 &text_only[..]
             } else {
                 body
@@ -462,7 +470,7 @@ pub(super) async fn handle_for_token(
         normalized_reasoning_items,
         foreign_history_keys,
     } = request
-        .prepare(&body, forked_from_thread_id.is_some())
+        .prepare(&body, &headers, forked_from_thread_id.is_some())
         .await?;
     let AuthorizedRequest {
         upstream,

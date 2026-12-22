@@ -21,6 +21,7 @@ fn run_native_control(cloud_bound: bool) {
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
+            let _sqlite = (!cloud_bound).then(|| EnvGuard::set("WEWORK_DESKTOP_DATA_SCHEMA", "3"));
             let _native_env: Vec<_> = [
                 "CODEX_HOME",
                 "WEGENT_CODEX_HOME",
@@ -35,6 +36,13 @@ fn run_native_control(cloud_bound: bool) {
             let binary = root.path().join("codex-test.sh");
             fs::write(&binary, crate::test_env::with_codex_bundled_catalog(&format!(r#"#!/bin/sh
         active_thread=thread-target
+        pending=
+        send_turn_receipt() {{
+          printf '%s\n' '{{"id":'"$1"',"result":{{"turn":{{"id":"turn-control"}}}}}}'
+        }}
+        complete_turn() {{
+          printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"'"$active_thread"'","turn":{{"id":"turn-control","status":"completed"}}}}}}'
+        }}
         while IFS= read -r line; do
           printf '%s\n' "$line" >> '{}'
           request_id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -45,10 +53,26 @@ fn run_native_control(cloud_bound: bool) {
             *'"method":"thread/resume"'*) active_thread=thread-target; printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-target"}}}}}}' ;;
             *'"method":"thread/start"'*) active_thread=thread-automation; printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-automation"}}}}}}' ;;
             *'"method":"thread/read"'*) printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-target","cwd":"/tmp","status":"idle","turns":[]}}}}}}' ;;
+            *'"method":"test/release"'*)
+              printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
+              [ -n "$pending" ] || continue
+              send_turn_receipt "$pending"
+              pending=
+              complete_turn
+              ;;
             *'"method":"turn/start"'*)
-              printf '%s\n' '{{"id":'"$request_id"',"result":{{"turn":{{"id":"turn-control"}}}}}}'
+              if [ "$active_thread" = thread-target ] && [ '{cloud_bound}' = false ]; then
+                pending=$request_id
+              else
+                send_turn_receipt "$request_id"
+              fi
               printf '%s\n' '{{"method":"turn/started","params":{{"threadId":"'"$active_thread"'","turn":{{"id":"turn-control","status":"inProgress"}}}}}}'
-              printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"'"$active_thread"'","turn":{{"id":"turn-control","status":"completed"}}}}}}'
+              if [ "$active_thread" = thread-target ]; then
+                printf '%s\n' '{{"method":"item/completed","params":{{"threadId":"thread-target","turnId":"turn-control","item":{{"id":"native-user","type":"userMessage","content":[{{"type":"text","text":"Fix failed checks in this workspace"}}]}}}}}}'
+                printf '%s\n' '{{"method":"item/started","params":{{"threadId":"thread-target","turnId":"turn-control","item":{{"id":"answer","type":"agentMessage","phase":"final_answer","text":""}}}}}}'
+                printf '%s\n' '{{"method":"item/agentMessage/delta","params":{{"threadId":"thread-target","turnId":"turn-control","itemId":"answer","delta":"First"}}}}'
+              fi
+              [ -n "$pending" ] || complete_turn
               ;;
             *) [ -z "$request_id" ] || printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}' ;;
           esac
@@ -110,7 +134,11 @@ fn run_native_control(cloud_bound: bool) {
             let mut ctx = context("caller");
             ctx.request.backend_url = Some(backend);
             ctx.request.auth_token = Some("synthetic-token".into());
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", binary.to_str().unwrap());
+            let (events, mut received) = tokio::sync::broadcast::channel(128);
+            let mut progress = received.resubscribe();
+            let handler = RuntimeWorkRpcHandler::with_event_sender(
+                "control-test-device", binary.to_str().unwrap(), events,
+            );
             seed(&handler, "caller");
             let mut target = seed(&handler, "target");
             target.workspace_path = root.path().to_string_lossy().into_owned();
@@ -123,11 +151,59 @@ fn run_native_control(cloud_bound: bool) {
                 "target",
                 &json!({"model_id":"test","protocol":"openai-responses"}),
             );
-            let args = json!({"conversation_id":workbench_control::conversation_id("control-test-device","target"),"message":"Fix failed checks in this workspace","request_key":"repo:pr:head:run:attempt"});
+            let question = json!({"delivery":"async","itemId":"choice","interactionScope":"previous"});
+            handler.persist_async_question_interaction("target", &json!({
+                "method":"item/completed",
+                "params":{"threadId":"thread-target","turnId":"previous","item":{
+                    "id":"choice","type":"agentMessage",
+                    "questions":[{"title":"Which project?", "options":["A","B"]}]
+                }}
+            }).into());
+            assert!(handler.has_pending_async_question("target", &question).await.unwrap());
+            let message = "    Fix failed checks in this workspace\n";
+            let args = json!({"conversation_id":workbench_control::conversation_id("control-test-device","target"),"message":message,"request_key":"repo:pr:head:run:attempt"});
             let first = handler
                 .control_operation(&ctx, "continue_conversation", args.clone())
                 .await
                 .unwrap();
+            if !cloud_bound {
+                // Hold the turn/start receipt until the independent native stream has delivered text.
+                let delta = tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        let event = progress.recv().await.unwrap();
+                        if event["payload"]["taskId"] == "target" && event["event"] == "response.output_text.delta" {
+                            break;
+                        }
+                    }
+                }).await;
+                let refresh = tokio::time::timeout(Duration::from_secs(5),
+                    handler.read_thread_transcript(json!({
+                        "taskId":"target", "refresh":true, "transcriptProtocolVersion":2,
+                    }), None),
+                ).await;
+                let matching = rusqlite::Connection::open_with_flags(
+                    handler.task_store_path.as_path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                ).and_then(|db| db.query_row(
+                    "SELECT count(*) FROM runtime_work_presentations
+                     WHERE task_id = 'target' AND client_id = ?1 AND json_extract(CAST(payload AS TEXT), '$.turnId') = 'turn-control'",
+                    [first["operation"]["operation_id"].as_str()], |row| row.get::<_, usize>(0),
+                ));
+                handler.codex_app_server.request("test/release", json!({})).await.unwrap();
+                delta.expect("the main chat must receive text while the native receipt is outstanding");
+                assert_eq!(matching.unwrap(), 1);
+                let transcript = refresh.expect("refresh before turn/start receipt").unwrap();
+                let users: Vec<_> = transcript["messages"].as_array().unwrap().iter()
+                    .filter(|row| row["role"] == "user").collect();
+                assert_eq!(users.len(), 1, "{transcript}");
+                assert_eq!(users[0]["id"], "native-user");
+                assert_eq!(users[0]["source"]["source"], "wework_control");
+                assert_eq!(users[0]["turnId"], "turn-control");
+                assert_eq!(users[0]["clientUserMessageId"], first["operation"]["operation_id"]);
+                assert_eq!(users[0]["content"], message);
+                let items = &transcript["turns"][0]["items"];
+                assert_eq!(items[0]["message"]["clientUserMessageId"], first["operation"]["operation_id"]);
+                assert_eq!(items[1]["content"], "First");
+            }
             assert_eq!(first["operation"]["delivery_status"], "accepted");
             let second = handler
                 .control_operation(&ctx, "continue_conversation", args)
@@ -164,6 +240,42 @@ fn run_native_control(cloud_bound: bool) {
                     .count(),
                 1
             );
+            // A control continuation has no optimistic user bubble in the receiving pane.
+            let operation = &first["operation"]["operation_id"];
+            let mut started = false;
+            let mut received_text = false;
+            let mut completed = false;
+            while !received.is_empty() {
+                let event = received.try_recv().unwrap();
+                let payload = &event["payload"];
+                if payload["taskId"] != "target" {
+                    continue;
+                }
+                if event["event"] == "response.created" {
+                    assert!(!started);
+                    started = true;
+                    assert_eq!(payload["subtaskId"], "turn-control");
+                    assert_eq!(&payload["clientUserMessageId"], operation);
+                    let user = &payload["runtimeGeneratedUserMessage"];
+                    assert_eq!(&user["id"], operation);
+                    assert_eq!(user["message"], message);
+                    assert_eq!(user["source"]["source"], "wework_control");
+                } else if event["event"] == "response.output_text.delta"
+                    || event["event"] == "response.completed"
+                {
+                    assert!(started, "the main chat received {} before the summary", event["event"]);
+                    received_text |= event["event"] == "response.output_text.delta";
+                    completed |= event["event"] == "response.completed";
+                    assert!(payload.get("runtimeGeneratedUserMessage").is_none());
+                }
+            }
+            assert!(received_text && completed);
+            assert!(handler.has_pending_async_question("target", &question).await.unwrap());
+            {
+                let routing = handler.thread_event_routing.lock().unwrap();
+                let route = &routing.routes["thread-target"];
+                assert!(!route.request.extra.contains_key("runtime_generated_user_message"));
+            }
             let resumed = calls
                 .iter()
                 .find(|call| call["method"] == "thread/resume")

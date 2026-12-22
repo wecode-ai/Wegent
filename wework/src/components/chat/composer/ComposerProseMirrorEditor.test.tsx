@@ -1,8 +1,16 @@
 import type { PluginReference } from '@/features/plugins/pluginNavigation'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { EditorState } from 'prosemirror-state'
+import { AssistantMarkdown } from '@wegent/collaboration/markdown'
 import { Activity, Suspense, createRef, startTransition, useState } from 'react'
 import { describe, expect, test, vi } from 'vitest'
+import type { ChatInputHandle } from '@/components/chat/ChatInput'
+import { ScopedDraftChatInput } from '@/components/layout/BufferedChatInput'
+import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
+import {
+  dispatchPendingWorkbenchComposerFocusRequest,
+  requestWorkbenchComposerFocus,
+} from '@/lib/workbenchComposerFocus'
 import { ComposerProseMirrorEditor, type ComposerEditorHandle } from './ComposerProseMirrorEditor'
 import {
   materializeComposerReferences,
@@ -90,7 +98,500 @@ function renderEditor(
   return { editorRef, onChange, unmount }
 }
 
+function mountMainDraft(store: ReturnType<typeof createScopedDraftStore>, scope = 'main') {
+  const input = createRef<ChatInputHandle>()
+  const onSubmit = vi.fn()
+  const { unmount } = render(
+    <div data-active-workbench-pane="true">
+      <ScopedDraftChatInput
+        variant="desktop"
+        draftStore={store}
+        draftScope={scope}
+        inputRef={input}
+        writeDraft={store.write}
+        onSubmit={onSubmit}
+        disabled={false}
+      />
+    </div>
+  )
+  return { input, onSubmit, unmount }
+}
+
 describe('ComposerProseMirrorEditor', () => {
+  test.each(['ordinary', 'superseded'])('preserves a live caret on a %s focus request', mode => {
+    const scope = 'main-focus-' + mode
+    const store = createScopedDraftStore()
+    store.append(scope, 'ab')
+    const { input } = mountMainDraft(store, scope)
+    const editor = input.current!.element!
+    act(() => input.current!.setValue('ab', 1))
+    if (mode === 'superseded') {
+      requestWorkbenchComposerFocus(scope, { appendRevision: store.read(scope).revision })
+      pasteMarkdown(editor, 'x')
+    } else {
+      requestWorkbenchComposerFocus(scope)
+    }
+    act(() => dispatchPendingWorkbenchComposerFocusRequest())
+    expect(editor).toHaveFocus()
+    pasteMarkdown(editor, '!')
+    expect(input.current?.getValue()).toBe(mode === 'ordinary' ? 'a!b' : 'ax!b')
+  })
+
+  test('keeps prior indentation and block boundaries when forwarding into a mounted or restored draft', ({
+    onTestFinished,
+  }) => {
+    const storageScope = 'main-draft-restore'
+    const draftStore = createScopedDraftStore({ storageScope })
+    onTestFinished(() => draftStore.replace('main', ''))
+    const original = 'if ok:\n  run()'
+    draftStore.write('main', original)
+    const split = mountMainDraft(draftStore)
+    const { input } = split
+    expect(input.current?.getValue()).toBe(original)
+    act(() => draftStore.append('main', '**fix**'))
+    expect(input.current?.getValue()).toBe(original + '\n\n**fix**')
+    expect(input.current?.element?.querySelector('strong')?.textContent).toBe('fix')
+    const edited = original + '\n\n**fix**!'
+    act(() => input.current!.setValue(edited, edited.length))
+    split.unmount()
+    draftStore.append('main', '---')
+    draftStore.flush()
+    const restored = createScopedDraftStore({ storageScope })
+    const reopened = mountMainDraft(restored)
+    const editor = reopened.input.current!
+    expect(editor.getValue()).toBe(edited + '\n\n---')
+    expect(editor.element?.querySelector('strong')?.textContent).toBe('fix')
+    expect(editor.element?.querySelector('h2')).toBeNull()
+    expect(editor.element?.querySelector('hr')).not.toBeNull()
+    act(() => restored.append('main', '_literal_'))
+    expect(reopened.input.current?.getValue()).toBe(edited + '\n\n---\n\n_literal_')
+    expect(reopened.input.current?.element?.querySelector('strong')?.textContent).toBe('fix')
+    expect(reopened.input.current?.element?.querySelector('hr')).not.toBeNull()
+    reopened.unmount()
+    restored.flush()
+  })
+
+  test.each([
+    ['1. existing item', 'ol'],
+    ['    run()', 'pre'],
+    ['curl "https://example.org/a_b"', 'p'],
+    ['curl "https://github.com/example/a_b"', 'p'],
+  ])('keeps forwarded prose separate from %s', (original, selector) => {
+    const store = createScopedDraftStore()
+    store.write('main', original)
+    const { input } = mountMainDraft(store)
+    act(() => store.append('main', 'Review this'))
+    expect(input.current?.getValue()).toBe(original + '\n\nReview this')
+    const first = input.current?.element?.querySelector(selector)
+    expect(first).not.toBeNull()
+    expect(first?.textContent).not.toContain('Review this')
+  })
+
+  test('serializes the shortened repository label when pasting next to a forwarded chip', () => {
+    const url = 'https://github.com/example/project'
+    const label = 'example/project'
+    const store = createScopedDraftStore()
+    const { input, onSubmit } = mountMainDraft(store)
+    act(() => store.append('main', url))
+    const editor = input.current!
+    expect(editor.getValue()).toBe(url)
+    act(() => editor.setValue(url, url.length))
+    pasteMarkdown(editor.element!, '后续文字')
+    expect(input.current?.getValue()).toBe(`[${label}](${url})后续文字`)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ['', '[notes](file:///notes)', ''],
+    ['', 'abc', ', then continue'],
+    ['.', 'Next', ''],
+  ])('keeps a forwarded URL separate from %s%s%s after reopening', (before, addition, after) => {
+    const store = createScopedDraftStore()
+    const url = 'https://github.com/example/repo'
+    const split = mountMainDraft(store)
+    const source = url + before + after
+    act(() => store.append('main', source))
+    expect(split.input.current?.getValue()).toBe(source)
+    act(() => split.input.current!.setValue(source, url.length + before.length))
+    pasteMarkdown(split.input.current!.element!, addition)
+    const expected = `[example/repo](${url})${before}${addition}${after}`
+    expect(split.input.current?.getValue()).toBe(expected)
+    split.unmount()
+    const restored = createScopedDraftStore()
+    restored.restore(store.exportInputs())
+    const { input } = mountMainDraft(restored)
+    expect(input.current?.getValue()).toBe(expected)
+    expect(screen.getByTestId('composer-link-chip')).toHaveAttribute('data-composer-link-url', url)
+    if (addition.includes('file:///')) {
+      expect(input.current?.element?.querySelector('.composer-mention-node')?.textContent).toBe(
+        'notes'
+      )
+    }
+  })
+
+  test('edits a forwarded link without changing its label, neighboring references or code', () => {
+    const store = createScopedDraftStore()
+    const { input } = mountMainDraft(store)
+    const source = [
+      '* [docs](https://example.org/path) _highlight_ [notes](file:///notes)',
+      '* https://github.com/example/project',
+      '* `https://github.com/example/code`',
+    ].join('\n')
+    act(() => store.append('main', source))
+    const editor = input.current!.element!
+    expect(input.current?.getValue()).toBe(source)
+    expect(editor.querySelector('.composer-mention-node')?.textContent).toBe('notes')
+    expect(screen.getAllByTestId('composer-link-chip')).toHaveLength(1)
+    expect(screen.getByTestId('composer-link-chip')).toHaveAttribute(
+      'data-composer-link-url',
+      'https://github.com/example/project'
+    )
+    const link = screen.getByTestId('composer-text-link')
+    expect(link.textContent).toBe('docs')
+    fireEvent.click(link)
+    fireEvent.click(screen.getByTestId('link-edit-edit-url'))
+    fireEvent.change(screen.getByTestId('link-edit-url-input'), {
+      target: { value: 'https://example.org/updated' },
+    })
+    fireEvent.click(screen.getByTestId('link-edit-confirm-url'))
+    expect(input.current?.getValue()).toBe(source.replace('/path', '/updated'))
+  })
+
+  test.each([
+    '[https://example.org]',
+    '>',
+    '> >',
+    '> ```sh\n> echo x\n42. Check',
+    '> ```sh\n> echo x\n> ```\n42. Check',
+    '- item\n    ~~~sh\n\t\techo x\n    ~~~',
+    ' ```sh\n    ```\n ```',
+    '| a | b |\n| --- | --- |\n| 1 | 2 | 3 |',
+    '| a | b |\n| --- | --- |\n| 1 |',
+  ])('keeps Markdown source intact when forwarding and reopening %s', source => {
+    const store = createScopedDraftStore()
+    store.write('main', 'keep')
+    const split = mountMainDraft(store)
+    act(() => store.append('main', source))
+    const expected = 'keep\n\n' + source
+    expect(split.input.current?.getValue()).toBe(expected)
+    expect(split.input.current?.element?.querySelector('table')).toBeNull()
+    split.unmount()
+    const restored = createScopedDraftStore()
+    restored.restore(store.exportInputs())
+    const reopened = mountMainDraft(restored)
+    expect(reopened.input.current?.getValue()).toBe(expected)
+  })
+
+  test('keeps punctuation outside forwarded links and preserves the spelling of their labels', () => {
+    const store = createScopedDraftStore()
+    const { input } = mountMainDraft(store)
+    const url = 'https://github.com/example/repo'
+    const references = `[item_0](${url}/issues/1).\n\n[**Example**](${url}/pull/3) [](${url}/pull/4)`
+    const source = `**See** ${url}, then ${references}`
+    act(() => store.append('main', source))
+    expect(input.current?.getValue()).toBe(source)
+    expect(input.current?.element?.querySelector('strong')?.textContent).toBe('See')
+    const chips = screen.getAllByTestId('composer-link-chip')
+    expect(chips.map(chip => chip.getAttribute('data-composer-link-url'))).toEqual([
+      url,
+      url + '/issues/1',
+      url + '/pull/3',
+      url + '/pull/4',
+    ])
+    expect(chips[1]).toHaveTextContent('item_0')
+    expect(chips[2].textContent).toBe('Example')
+    expect(chips[3].textContent).toBe('example/repo#4')
+    fireEvent.click(chips[0])
+    fireEvent.click(screen.getByTestId('link-edit-edit-url'))
+    fireEvent.change(screen.getByTestId('link-edit-url-input'), {
+      target: { value: url + '/issues/2' },
+    })
+    fireEvent.click(screen.getByTestId('link-edit-confirm-url'))
+    expect(input.current?.getValue()).toBe(
+      `**See** [example/repo](${url}/issues/2), then ${references}`
+    )
+  })
+
+  test('keeps a URL inside fenced code literal through forwarding, reopening and submission', async () => {
+    const store = createScopedDraftStore()
+    const command = ['```sh', 'curl https://github.com/example/project', '```'].join('\n')
+    store.write('main', command)
+    const split = mountMainDraft(store)
+    act(() => store.append('main', 'review'))
+    const expected = command + '\n\nreview'
+    expect(split.input.current?.getValue()).toBe(expected)
+    expect(split.input.current?.element?.querySelector('pre code')?.textContent).toBe(
+      'curl https://github.com/example/project'
+    )
+    expect(split.onSubmit).not.toHaveBeenCalled()
+    split.unmount()
+    const restored = createScopedDraftStore()
+    restored.restore(store.exportInputs())
+    const reopened = mountMainDraft(restored)
+    expect(reopened.input.current?.getValue()).toBe(expected)
+    fireEvent.keyDown(reopened.input.current!.element!, { key: 'Enter', code: 'Enter' })
+    await waitFor(() => expect(reopened.onSubmit).toHaveBeenCalledTimes(1))
+    expect(reopened.onSubmit.mock.calls[0][0]).toBe(expected)
+  })
+
+  test('keeps source positions when a draft starts with a byte order mark', async () => {
+    const store = createScopedDraftStore()
+    const original = '\uFEFFKeep'
+    const addition = '确认\n~~~sh\nrun\n~~~\n\n[docs](https://github.com/example/docs)'
+    const expected = original + '\n\n' + addition
+    store.write('main', original)
+    const split = mountMainDraft(store)
+    act(() => store.append('main', addition))
+    expect(split.input.current?.getValue()).toBe(expected)
+    split.unmount()
+    const restored = createScopedDraftStore()
+    restored.restore(store.exportInputs())
+    const { input, onSubmit } = mountMainDraft(restored)
+    expect(input.current?.getValue()).toBe(expected)
+    expect(screen.getByTestId('composer-link-chip')).toHaveTextContent('docs')
+    fireEvent.keyDown(input.current!.element!, { key: 'Enter', code: 'Enter' })
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit.mock.calls[0][0]).toBe(expected)
+  })
+
+  test('reopens a forwarded code sample as one block with its original fence and trailing newline', () => {
+    const store = createScopedDraftStore()
+    const body = 'run()\n'.repeat(128) + 'done'
+    const sample = `Example\n~~~sh title\n${body}\n~~~\n`
+    store.write('main', 'Review')
+    store.append('main', sample)
+    const restored = createScopedDraftStore()
+    restored.restore(store.exportInputs())
+    const { input } = mountMainDraft(restored)
+    expect(input.current?.getValue()).toBe('Review\n\n' + sample)
+    const blocks = input.current!.element!.querySelectorAll('pre code')
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0].textContent).toBe(body)
+  })
+
+  test('retains adjacent references and the indentation of a forwarded script through submission', async () => {
+    const store = createScopedDraftStore()
+    const original = '[notes](file:///notes)https://example.org/path'
+    const sample = '  ~~~py\n  if flag:\n      run()\n  ~~~'
+    store.write('main', original)
+    const split = mountMainDraft(store)
+    act(() => store.append('main', sample))
+    const expected = original + '\n\n' + sample
+    expect(split.input.current?.getValue()).toBe(expected)
+    split.unmount()
+    const restored = createScopedDraftStore()
+    restored.restore(store.exportInputs())
+    const { input, onSubmit } = mountMainDraft(restored)
+    const editor = input.current!.element!
+    expect(input.current?.getValue()).toBe(expected)
+    expect(editor.querySelector('.composer-mention-node')?.textContent).toBe('notes')
+    expect(editor.querySelector('pre code')?.textContent).toBe('if flag:\n    run()')
+    fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' })
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit.mock.calls[0][0]).toBe(expected)
+  })
+
+  test('editing and removing forwarded links preserves quote and list continuation prefixes', () => {
+    const store = createScopedDraftStore()
+    const { input, onSubmit } = mountMainDraft(store)
+    const url = 'https://github.com/example/project'
+    const source = '> before\n> [docs](https://example.org/path)\n\n- item\n  ' + url + ' end'
+    act(() => store.append('main', source))
+    fireEvent.click(screen.getByTestId('composer-text-link'))
+    fireEvent.click(screen.getByTestId('link-edit-edit-url'))
+    fireEvent.change(screen.getByTestId('link-edit-url-input'), {
+      target: { value: 'https://example.org/revised' },
+    })
+    fireEvent.click(screen.getByTestId('link-edit-confirm-url'))
+    const revised = source.replace('/path', '/revised')
+    expect(input.current?.getValue()).toBe(revised)
+    fireEvent.click(screen.getByTestId('composer-link-chip'))
+    fireEvent.click(screen.getByTestId('link-edit-remove'))
+    expect(input.current?.getValue()).toBe(revised.replace(url + ' ', ''))
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  test('deleting a draft URL keeps the Chinese instruction and adjacent file after forwarding', () => {
+    const store = createScopedDraftStore()
+    const url = 'https://github.com/example/repo/blob/main/plan_(v2)'
+    const file = '[notes](file:///notes)'
+    store.write('main', url + '，请修复这个问题')
+    const { input, onSubmit } = mountMainDraft(store)
+    act(() => store.append('main', url + '，' + file))
+    const editor = input.current!.element!
+    const value = url + '，请修复这个问题\n\n' + url + '，' + file
+    expect(input.current?.getValue()).toBe(value)
+    expect(
+      screen.getAllByTestId('composer-link-chip').map(chip => chip.dataset.composerLinkUrl)
+    ).toEqual([url, url])
+    expect(editor.querySelector('.composer-mention-node')?.textContent).toBe('notes')
+    act(() => input.current!.setValue(value, url.length))
+    fireEvent.keyDown(editor, { key: 'Backspace', code: 'Backspace', keyCode: 8 })
+    expect(input.current?.getValue()).toBe(value.slice(url.length))
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    'https://example.org/path，',
+    'https://example.org/a,b;',
+    'https://github.com/example/project，https://github.com/example/x，',
+  ])('edits and removes a complete labeled link after %s', prefix => {
+    const store = createScopedDraftStore()
+    const { input, onSubmit } = mountMainDraft(store)
+    const updated = 'https://github.com/example/revised'
+    act(() => store.append('main', prefix + '[资料](https://github.com/example/notes)'))
+    const chip = () => screen.getByLabelText('资料')
+    expect(chip()).toHaveAttribute('data-testid', 'composer-link-chip')
+    fireEvent.click(chip())
+    fireEvent.click(screen.getByTestId('link-edit-edit-url'))
+    fireEvent.change(screen.getByTestId('link-edit-url-input'), { target: { value: updated } })
+    fireEvent.click(screen.getByTestId('link-edit-confirm-url'))
+    expect(input.current?.getValue()).toBe(prefix + '[资料](' + updated + ')')
+    fireEvent.click(chip())
+    fireEvent.click(screen.getByTestId('link-edit-remove'))
+    expect(input.current?.getValue()).toBe(prefix)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  test('removes only the chosen link when the same URL touches another label in both drafts', () => {
+    const store = createScopedDraftStore()
+    const url = 'https://example.org/a,b'
+    const reference = '[docs](https://github.com/example/repo)'
+    store.write('main', url + ',' + reference)
+    const { input, onSubmit } = mountMainDraft(store)
+    act(() => store.append('main', url + reference))
+    fireEvent.click(screen.getAllByTestId('composer-text-link')[0])
+    fireEvent.click(screen.getByTestId('link-edit-remove'))
+    expect(input.current?.getValue()).toBe(',' + reference + '\n\n' + url + reference)
+    fireEvent.click(screen.getAllByTestId('composer-link-chip')[1])
+    fireEvent.click(screen.getByTestId('link-edit-remove'))
+    expect(input.current?.getValue()).toBe(',' + reference + '\n\n' + url)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  test('removes only the URL inside prose delimiters and keeps paired URL characters', () => {
+    const store = createScopedDraftStore()
+    const { input, onSubmit } = mountMainDraft(store)
+    const url = 'https://github.com/example/repo/issues/1?ref=plan_(v2)'
+    const file = '[notes](src/Review Plan.md)'
+    const script = '[module](src/My Project/__init__.py)'
+    const text = `参见(${url})并修复。{${url}}要保留。“${url}”请检查。${url}${file}\n\n${url}${script}\n\n${url}!${script}`
+    act(() => store.append('main', text))
+    for (let index = 0; index < 6; index++) {
+      const chip = screen.getAllByTestId('composer-link-chip')[0]
+      expect(chip).toHaveAttribute('data-composer-link-url', url)
+      fireEvent.click(chip)
+      fireEvent.click(screen.getByTestId('link-edit-remove'))
+    }
+    expect(input.current?.getValue()).toBe(
+      `参见()并修复。{}要保留。“”请检查。${file}\n\n${script}\n\n!${script}`
+    )
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  test.each([',', '，'])('keeps bracketed link labels separate across %s', comma => {
+    const store = createScopedDraftStore()
+    const { input, onSubmit } = mountMainDraft(store)
+    const url = 'https://example.org/a'
+    const escaped = '[\\[P1\\]重要](https://github.com/example/docs)'
+    const nested = '[[P2]补充](https://github.com/example/docs)'
+    act(() => store.append('main', url + comma + escaped + '\n\n' + url + comma + nested))
+    fireEvent.click(screen.getAllByTestId('composer-text-link')[0])
+    fireEvent.click(screen.getByTestId('link-edit-remove'))
+    expect(input.current?.getValue()).toBe(comma + escaped + '\n\n' + url + comma + nested)
+    fireEvent.click(screen.getByLabelText('[P2]补充'))
+    fireEvent.click(screen.getByTestId('link-edit-remove'))
+    expect(input.current?.getValue()).toBe(comma + escaped + '\n\n' + url + comma)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  test.each(['[docs](https://example.org/docs)', '[notes](file:///notes)'])(
+    'removes a URL typed directly before a forwarded %s without consuming its label',
+    async reference => {
+      const store = createScopedDraftStore()
+      const { input, onSubmit } = mountMainDraft(store)
+      act(() => store.append('main', reference))
+      const editor = input.current!.element!
+      const url = 'https://example.org/a'
+      act(() => {
+        input.current!.setValue(reference, 0)
+        input.current!.focus()
+      })
+      for (const data of url + ',') {
+        await act(async () => {
+          const anchor = editor.querySelector(
+            '[aria-label="https://example.org/docs"], .composer-mention-node'
+          )!
+          const text = document.createTextNode(data)
+          anchor.before(text)
+          window.getSelection()!.collapse(text, data.length)
+          fireEvent.input(editor, { inputType: 'insertText', data })
+        })
+      }
+      expect(input.current?.getValue()).toBe(url + ',' + reference)
+      fireEvent.click(screen.getByLabelText(url))
+      fireEvent.click(screen.getByTestId('link-edit-remove'))
+      expect(input.current?.getValue()).toBe(',' + reference)
+      expect(onSubmit).not.toHaveBeenCalled()
+    }
+  )
+
+  test('preserves punctuation between existing and forwarded URLs after reopening and submitting', async () => {
+    const store = createScopedDraftStore()
+    const line = [
+      'https://example.org/path，[test](https://example.org/b)',
+      '[docs](https://example.org/docs),https://example.org/api',
+      '[](https://example.org/path)',
+      '<https://example.org/guide> [notes_1](https://example.org/file) [docs](https://example.org/a "title")',
+    ].join('\n')
+    const existing = '# Sources\n\n' + line + '\nAnother line'
+    store.write('main', existing)
+    const split = mountMainDraft(store)
+    const originalLinks = screen.getAllByTestId('composer-text-link')
+    act(() => store.append('main', line))
+    const expected = existing + '\n\n' + line
+    expect(split.input.current?.getValue()).toBe(expected)
+    const links = screen.getAllByTestId('composer-text-link')
+    expect(links).toHaveLength(2 * originalLinks.length)
+    originalLinks.forEach((link, index) => expect(links[index]).toBe(link))
+    split.unmount()
+    const restored = createScopedDraftStore()
+    restored.restore(store.exportInputs())
+    const { input, onSubmit } = mountMainDraft(restored)
+    expect(input.current?.getValue()).toBe(expected)
+    fireEvent.keyDown(input.current!.element!, { key: 'Enter', code: 'Enter' })
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit.mock.calls[0][0]).toBe(expected)
+  })
+
+  test('keeps forwarded prose outside the table in the sent message and retains draft references', async () => {
+    const store = createScopedDraftStore()
+    const file = '[notes](file:///notes)'
+    const table = '| A | B |\n| --- | --- |\n| one | two |'
+    const text = 'first | second | third'
+    const url = 'https://github.com/example/project'
+    store.write('main', file + '\n\n' + table)
+    const { input, onSubmit } = mountMainDraft(store)
+    act(() => store.append('main', text))
+    act(() => store.append('main', '_literal_'))
+    act(() => store.append('main', url))
+    const editor = input.current!.element!
+    expect(
+      editor
+        .querySelector('[data-testid="composer-link-chip"]')
+        ?.getAttribute('data-composer-link-url')
+    ).toBe(url)
+    expect(editor.querySelector('.composer-mention-label')?.textContent).toBe('notes')
+    expect(editor.querySelector('table')?.textContent).not.toContain('first')
+    fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' })
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    const submitted = onSubmit.mock.calls[0][0]
+    expect(submitted).toBe([file, table, text, '_literal_', url].join('\n\n'))
+    const sent = render(<AssistantMarkdown variant="user" content={submitted} />)
+    expect(sent.container.querySelector('table')).not.toBeNull()
+    expect(sent.getByText(text).closest('table')).toBeNull()
+  })
+
   test('maps a tracked position through an identical-prefix edit and preserves a live selection on insertion', () => {
     const { editorRef, onChange } = renderEditor(
       'aaaa tail',
@@ -597,6 +1098,18 @@ describe('ComposerProseMirrorEditor', () => {
     expect(editorRef.current!.getSnapshot().selectionStart).toBe(
       editorRef.current!.getSnapshot().value.indexOf('中文内容')
     )
+  })
+
+  test('replaces a linked cell and adds a row without splitting the table into extra columns', () => {
+    const before = '| a |\n| --- |\n| [doc](https://example.org/a) |'
+    const after = '| col |\n| --- |\n| a |\n| b |'
+    const { editorRef } = renderEditor(before)
+    const editor = screen.getByTestId('composer-editor')
+    act(() => editorRef.current!.setValue(after))
+    expect(editorRef.current!.getSnapshot().value).toBe(after)
+    expect(Array.from(editor.querySelectorAll('td'), cell => cell.textContent)).toEqual(['a', 'b'])
+    fireEvent.keyDown(editor, { key: 'z', ctrlKey: true })
+    expect(editorRef.current!.getSnapshot().value).toBe(before)
   })
 
   test('copies the rendered table as Markdown and undoes/redoes the whole paste', () => {

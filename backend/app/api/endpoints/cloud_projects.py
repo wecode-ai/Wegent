@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_db
 from app.api.endpoints.adapter.attachments import _build_content_disposition
 from app.api.endpoints.issue_assignment_actions import assign_project_issue
+from app.api.router import standalone_route
 from app.core.security import (
     get_current_user,
     get_current_user_jwt_apikey_tasktoken,
@@ -80,6 +81,7 @@ from app.services.project_chat.service import project_chat_service
 from app.stores.tasks import subtask_store, task_access_store, task_store
 
 router = APIRouter()
+cloud_only_router = APIRouter()
 reference_router = APIRouter()
 legacy_router = APIRouter()
 
@@ -194,7 +196,12 @@ def import_chat_messages(
     )
 
 
-@router.post(
+@standalone_route(
+    reference_router.post(
+        "", response_model=CloudProjectResponse, status_code=status.HTTP_201_CREATED
+    )
+)
+@cloud_only_router.post(
     "", response_model=CloudProjectResponse, status_code=status.HTTP_201_CREATED
 )
 def create_cloud_project(
@@ -218,7 +225,10 @@ def get_cloud_project(
     return _project_response(db, project, current_user)
 
 
-@router.patch("/{project_id}", response_model=CloudProjectResponse)
+@standalone_route(
+    cloud_only_router.patch("/{project_id}", response_model=CloudProjectResponse)
+)
+@reference_router.patch("/{project_id}", response_model=CloudProjectResponse)
 def update_cloud_project(
     project_id: int,
     values: CloudProjectUpdate,
@@ -642,7 +652,12 @@ def upload_cloud_file(
     return CloudFileResponse.model_validate(uploaded)
 
 
-@router.get("/files/{file_id}/access", response_model=CloudFileAccessResponse)
+@standalone_route(
+    cloud_only_router.get(
+        "/files/{file_id}/access", response_model=CloudFileAccessResponse
+    )
+)
+@reference_router.get("/files/{file_id}/access", response_model=CloudFileAccessResponse)
 def access_cloud_file(
     file_id: int,
     db: Session = Depends(get_db),

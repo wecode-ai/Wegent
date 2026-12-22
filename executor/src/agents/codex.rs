@@ -266,6 +266,7 @@ pub struct CodexAppServerTurnOptions {
     pub direct_thread_id: Option<String>,
     pub fork_thread_id: Option<String>,
     pub fork_thread_path: Option<String>,
+    pub side_parent_conversation_id: Option<String>,
     pub resume_thread_id: Option<String>,
     pub resume_goal_only: bool,
     pub initial_thread_goal: Option<Value>,
@@ -3099,6 +3100,7 @@ async fn drive_codex_turn(
         direct_thread_id,
         fork_thread_id,
         fork_thread_path,
+        side_parent_conversation_id,
         resume_thread_id,
         resume_goal_only,
         initial_thread_goal,
@@ -3335,7 +3337,7 @@ async fn drive_codex_turn(
                 .request(
                     client,
                     "thread/inject_items",
-                    side_boundary_inject_params(&thread_id),
+                    side_boundary_inject_params(&thread_id, side_parent_conversation_id.as_deref()),
                     &launch_config,
                 )
                 .await?;
@@ -7850,7 +7852,22 @@ fn thread_fork_params(
     Value::Object(params)
 }
 
-fn side_boundary_inject_params(thread_id: &str) -> Value {
+fn side_boundary_inject_params(thread_id: &str, parent: Option<&str>) -> Value {
+    let handoff = match parent {
+        Some(id) => format!(
+            "Parent conversation_id: {id}\n\
+             Only when the user explicitly asks here to send something back or have the main chat act, \
+             use wework_control.continue_conversation with this exact conversation_id. \
+             Send one concise message identifying it as a side chat handoff, with the requested action \
+             and relevant conclusions. Use a unique request_key per delivery attempt. \
+             If delivery is uncertain, check get_operation and reuse the same key and arguments for any retry. \
+             Only after a confirmed rejection (delivery_status=rejected), use a fresh key when the user asks to send again. \
+             Never resend an accepted or queued message. \
+             A summary request alone stays here. If unavailable or denied, report that here. \
+             Distinguish queued or accepted delivery from completed work."
+        ),
+        None => "No verified parent conversation is available. Do not infer a target from inherited history or search results.".to_owned(),
+    };
     json!({
         "threadId": thread_id,
         "items": [{
@@ -7858,7 +7875,7 @@ fn side_boundary_inject_params(thread_id: &str) -> Value {
             "role": "user",
             "content": [{
                 "type": "input_text",
-                "text": SIDE_BOUNDARY_PROMPT,
+                "text": format!("{SIDE_BOUNDARY_PROMPT}\n\n{handoff}"),
             }],
         }],
     })

@@ -533,16 +533,28 @@ impl TaskDatabase {
         task_id: &str,
         client_id: &str,
     ) -> io::Result<bool> {
-        let mut query = self
+        Ok(presentation_ordinal(&self.connection, task_id, client_id)?.is_some())
+    }
+
+    pub(super) fn prompt_ordinal(
+        &self,
+        task_id: &str,
+        client_id: &str,
+    ) -> io::Result<Option<usize>> {
+        // An older snake_case ID has no indexed client_id. Keep first-match
+        // semantics if one of those rows precedes the indexed prompt.
+        let Some(ordinal) = presentation_ordinal(&self.connection, task_id, client_id)? else {
+            return Ok(None);
+        };
+        let legacy: bool = self
             .connection
             .prepare_cached(
                 "SELECT EXISTS(SELECT 1 FROM runtime_work_presentations
-                 WHERE task_id = ?1 AND client_id = ?2)",
+             WHERE task_id = ?1 AND client_id IS NULL AND ordinal < ?2)",
             )
+            .and_then(|mut query| query.query_row(params![task_id, ordinal], |row| row.get(0)))
             .map_err(io::Error::other)?;
-        query
-            .query_row(params![task_id, client_id], |row| row.get(0))
-            .map_err(io::Error::other)
+        Ok((!legacy).then_some(ordinal))
     }
 
     pub(super) fn workspace_unlink_time(
@@ -1618,15 +1630,8 @@ fn write_replaced_task(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let replaced_presentations = previous_presentations != current_presentations;
-    if replaced_presentations {
-        db.execute(
-            "DELETE FROM runtime_work_presentations WHERE task_id = ?1",
-            [id],
-        )
-        .map_err(io::Error::other)?;
-        write_presentations(db, id, current_presentations)?;
-    }
+    let replaced_presentations =
+        replace_presentations(db, id, previous_presentations, current_presentations)?;
     let metadata_only = previous
         .is_some_and(|previous| previous_id == current_id && previous.runtime == current.runtime)
         && common == previous_messages.len()
@@ -1679,7 +1684,7 @@ fn import_legacy(db: &Connection, legacy: &Path) -> io::Result<()> {
             write_messages(db, &id, None, &messages)?;
         }
         if let Some(Value::Array(presentations)) = presentations {
-            write_presentations(db, &id, &presentations)?;
+            write_presentations(db, &id, 0, &presentations)?;
         }
     }
     db.execute(
@@ -1738,26 +1743,27 @@ fn read_messages(db: &Connection, task_id: &str) -> io::Result<Vec<Value>> {
     .collect()
 }
 
+fn presentation_ordinal(db: &Connection, id: &str, key: &str) -> io::Result<Option<usize>> {
+    db.prepare_cached(
+        "SELECT ordinal FROM runtime_work_presentations WHERE task_id = ?1 AND client_id = ?2
+         ORDER BY ordinal LIMIT 1",
+    )
+    .and_then(|mut query| query.query_row(params![id, key], |row| row.get(0)))
+    .optional()
+    .map_err(io::Error::other)
+}
+
 fn upsert_presentation(db: &Connection, id: &str, presentation: &Value) -> io::Result<usize> {
     let key = presentation["clientUserMessageId"]
         .as_str()
         .ok_or_else(|| io::Error::other("Runtime work presentation requires an id"))?;
     let payload = serde_json::to_vec(presentation)?;
-    let matched: Option<i64> = db
-        .query_row(
-            "SELECT ordinal FROM runtime_work_presentations WHERE task_id = ?1 AND client_id = ?2
-         ORDER BY ordinal LIMIT 1",
-            params![id, key],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(io::Error::other)?;
-    let ordinal = if let Some(ordinal) = matched {
+    if let Some(ordinal) = presentation_ordinal(db, id, key)? {
         db.execute(
             "UPDATE runtime_work_presentations SET payload = ?1 WHERE task_id = ?2 AND ordinal = ?3",
             params![payload, id, ordinal],
         ).map_err(io::Error::other)?;
-        ordinal
+        Ok(ordinal)
     } else {
         let previous: Option<i64> = db.query_row(
             "SELECT ordinal FROM runtime_work_presentations WHERE task_id = ?1 ORDER BY ordinal DESC LIMIT 1",
@@ -1773,12 +1779,65 @@ fn upsert_presentation(db: &Connection, id: &str, presentation: &Value) -> io::R
             params![id, ordinal, key, payload],
         )
         .map_err(io::Error::other)?;
-        ordinal
-    };
-    usize::try_from(ordinal).map_err(io::Error::other)
+        usize::try_from(ordinal).map_err(io::Error::other)
+    }
 }
 
-fn write_presentations(db: &Connection, id: &str, values: &[Value]) -> io::Result<()> {
+fn replace_presentations(
+    db: &Connection,
+    id: &str,
+    previous: &[Value],
+    current: &[Value],
+) -> io::Result<bool> {
+    if previous.len() > current.len() {
+        db.execute(
+            "DELETE FROM runtime_work_presentations WHERE task_id = ?1",
+            [id],
+        )
+        .map_err(io::Error::other)?;
+        write_presentations(db, id, 0, current)?;
+        return Ok(true);
+    }
+    // Binding a native turn changes one prompt. Preserve the other rows and
+    // the exact ordinal, even for legacy entries without a unique client ID.
+    let mut changed = false;
+    for (ordinal, (old, new)) in previous.iter().zip(current).enumerate() {
+        if old == new {
+            continue;
+        }
+        let count = db
+            .execute(
+                "UPDATE runtime_work_presentations SET client_id = ?1, payload = ?2
+             WHERE task_id = ?3 AND ordinal = ?4 AND client_id IS ?5",
+                params![
+                    new["clientUserMessageId"].as_str(),
+                    serde_json::to_vec(new)?,
+                    id,
+                    ordinal,
+                    old["clientUserMessageId"].as_str()
+                ],
+            )
+            .map_err(io::Error::other)?;
+        if count != 1 {
+            return Err(io::Error::other(
+                "Runtime work presentation binding changed",
+            ));
+        }
+        changed = true;
+    }
+    if current.len() > previous.len() {
+        write_presentations(db, id, previous.len(), &current[previous.len()..])?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
+fn write_presentations(
+    db: &Connection,
+    id: &str,
+    start: usize,
+    values: &[Value],
+) -> io::Result<()> {
     let mut insert = db
         .prepare_cached(
             "INSERT INTO runtime_work_presentations(task_id, ordinal, client_id, payload)
@@ -1789,7 +1848,7 @@ fn write_presentations(db: &Connection, id: &str, values: &[Value]) -> io::Resul
         insert
             .execute(params![
                 id,
-                ordinal,
+                start + ordinal,
                 presentation["clientUserMessageId"].as_str(),
                 serde_json::to_vec(presentation)?
             ])

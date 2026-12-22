@@ -219,7 +219,8 @@ mod tests {
     async fn reads_required_connections_in_one_query_in_catalog_order() {
         let fixture = MysqlRows::start_results(|sql| {
             if sql.contains("ConnectorOAuthRegistration") {
-                let row = vec![("registration_id", SqlValue::I64(42)), ("app_id", SqlValue::I64(8))];
+                assert!(sql.contains("kinds.id IN (42)") && !sql.contains("JOIN"));
+                let row = vec![("kinds_id", SqlValue::I64(42)), ("anon_1", SqlValue::Bytes(b"8".to_vec())), ("anon_2", SqlValue::Bytes(br#""""#.to_vec()))];
                 (row.clone(), vec![row])
             } else if sql.contains("'ConnectorApp'") {
                 let alpha = app_row(7, "alpha", json!({"authType": "oauth2"}));

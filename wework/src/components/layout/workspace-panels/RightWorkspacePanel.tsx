@@ -3,6 +3,7 @@ import { isMcpAppPanelTab, useMcpAppPanels } from '@/features/mcp-apps/workspace
 import { isQuestionDiscussionTab } from '@/features/notifications/questionDiscussion'
 import { QuestionDiscussionTabPanel } from '@/features/notifications/QuestionDiscussionScope'
 import { TabsList, TabsRoot } from '@wegent/collaboration/controls/Tabs'
+import { MainComposerActionContext } from '@wegent/collaboration/conversation'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   File,
@@ -166,11 +167,19 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   onOpenReviewSourceFile,
   onApplyReviewPatch,
   onRestoreConversation,
+  onForwardToMainComposer,
   getChatInitialInput,
   getChatInitialAddress,
   onChatAddressChange,
 }: RightWorkspacePanelProps) {
   const { t } = useTranslation('common')
+  const mainComposerAction = useMemo(
+    () =>
+      onForwardToMainComposer
+        ? { label: t('workbench.add_to_main_composer'), append: onForwardToMainComposer }
+        : null,
+    [onForwardToMainComposer, t]
+  )
   const mcpAppPanels = useMcpAppPanels(currentRuntimeTask)
   const filePanelRef = useRef<FileWorkspacePanelHandle>(null)
   const activeFileTab = isWorkspaceFileTab(activeView) ? fileTabs[activeView] : undefined
@@ -529,25 +538,29 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
               activeView === tab ? 'flex' : 'hidden'
             )}
           >
-            <TemporaryChatPanel
-              currentProject={currentProject}
-              source={currentRuntimeTask}
-              instanceId={tab}
-              initialInput={getChatInitialInput?.(tab)}
-              initialAddress={getChatInitialAddress?.(tab)}
-              onAddressChange={address => onChatAddressChange?.(tab, address)}
-              searchActive={visible && activeView === tab}
-              requireFindFocus={!expanded}
-              expanded={expanded && activeView === tab}
-              showWorkbenchBackground={showWorkbenchBackground}
-              onRestoreConversation={onRestoreConversation}
-              onOpenWorkspaceFile={onOpenWorkspaceFile}
-              testId={
-                activeView === tab
-                  ? 'right-workspace-chat-panel'
-                  : `right-workspace-chat-panel-${getRightWorkspaceChatTabSuffix(tab)}`
-              }
-            />
+            <MainComposerActionContext.Provider
+              value={visible && activeView === tab ? mainComposerAction : null}
+            >
+              <TemporaryChatPanel
+                currentProject={currentProject}
+                source={currentRuntimeTask}
+                instanceId={tab}
+                initialInput={getChatInitialInput?.(tab)}
+                initialAddress={getChatInitialAddress?.(tab)}
+                onAddressChange={address => onChatAddressChange?.(tab, address)}
+                searchActive={visible && activeView === tab}
+                requireFindFocus={!expanded}
+                expanded={expanded && activeView === tab}
+                showWorkbenchBackground={showWorkbenchBackground}
+                onRestoreConversation={onRestoreConversation}
+                onOpenWorkspaceFile={onOpenWorkspaceFile}
+                testId={
+                  activeView === tab
+                    ? 'right-workspace-chat-panel'
+                    : `right-workspace-chat-panel-${getRightWorkspaceChatTabSuffix(tab)}`
+                }
+              />
+            </MainComposerActionContext.Provider>
           </div>
         ))}
         {openTabs.filter(isRightWorkspaceTerminalTab).map(tab => (

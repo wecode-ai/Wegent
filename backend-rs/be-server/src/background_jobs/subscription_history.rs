@@ -7,14 +7,12 @@ use serde_json::{Value, json};
 
 pub(super) async fn initialize(
     app: &AppState,
+    tx: &mut brz_mysql::MysqlTransactionService,
+    rows: &super::context::SessionRows,
     task: i64,
-    user: i64,
-    before: i64,
-    limit: i64,
+    previous: &[MysqlRow],
+    mut refreshed: std::collections::HashMap<i64, MysqlRow>,
 ) -> Result<()> {
-    if limit <= 0 {
-        return Ok(());
-    }
     let redis = app
         .redis
         .as_ref()
@@ -26,15 +24,30 @@ pub(super) async fn initialize(
     {
         return Ok(());
     }
-    let entries = load_entries(
-        app.task_store.as_ref(),
-        &mut &app.mysql,
-        task,
-        user,
-        before,
-        limit,
-    )
-    .await?;
+    // Cold cache: reuse rows refreshed for memory and load the remaining window.
+    let mut entries = Vec::with_capacity(previous.len());
+    for old in previous {
+        let current;
+        let row = if old.get_at::<i64>(2)? == task {
+            current = rows
+                .history_subtask(tx, task, old.get_at(0)?, &mut refreshed)
+                .await?;
+            &current
+        } else {
+            // Never re-read inherited rows by id against the child's shard.
+            old
+        };
+        entries.push((
+            column::<i64>(row, "message_id").context("missing history message id")?,
+            column::<String>(row, "status").context("missing history status")?,
+            column::<String>(row, "role").context("missing history role")?,
+            column::<String>(row, "prompt").unwrap_or_default(),
+            column::<Json<Value>>(row, "result")
+                .map(|v| v.0)
+                .unwrap_or(Value::Null),
+        ));
+    }
+    entries.sort_by_key(|entry| entry.0);
     let messages = rebuild(
         entries,
         super::model::setting("CHAT_HISTORY_MAX_MESSAGES", 50) as usize,
@@ -91,6 +104,7 @@ pub(crate) async fn initialize_from_subtasks<R: brz_redis::Redis>(
 }
 
 /// Read only the completed history window needed for a cold cache.
+#[cfg(test)]
 pub(super) async fn load_entries(
     store: &dyn crate::task_store::TaskStore,
     sql: &mut dyn crate::request_sql::RequestSql,

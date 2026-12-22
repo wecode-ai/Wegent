@@ -1,10 +1,10 @@
 //! Recipient-owned durable Issue wakeups are independent of human notifications.
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{
     FromMysqlRow, Json, MysqlIsolationLevel, MysqlResult, MysqlTransaction, MysqlTransactionOptions,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use crate::{
     http_compat::FastApiError, stand_in_comment_events::CommentEventRequest, state::AppState,
@@ -160,7 +160,7 @@ async fn list_stand_in_issue_events(
 }
 
 async fn read_inbox_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     user_id: i32,
     after: i64,
 ) -> MysqlResult<Value> {
@@ -199,7 +199,7 @@ struct EventPoll {
 }
 
 async fn poll_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     user_id: i32,
     body: &EventPoll,
 ) -> MysqlResult<Value> {
@@ -273,19 +273,6 @@ pub(crate) async fn test_poll(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn both_poll_methods_use_the_existing_rust_route() {
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let table =
-            crate::RouteTable::compile(crate::hybrid::load_routes_config(&file).unwrap()).unwrap();
-        assert!(table.matches(&http::Method::GET, "/api/v1/stand-in-issue-events"));
-        assert!(table.matches(&http::Method::POST, "/api/v1/stand-in-issue-events"));
-        assert!(!table.matches(
-            &http::Method::POST,
-            "/api/v1/stand-in-issue-comment-events/query"
-        ));
-    }
 
     #[test]
     fn recipient_and_sequence_are_exact_and_bounded() {

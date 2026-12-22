@@ -109,9 +109,10 @@ async fn download_marketplace_artifact(
     Ok(response.content_length(u64::try_from(artifact.size_bytes).unwrap_or(0)))
 }
 
-/// FastAPI's 422 body for a missing required query parameter.
+/// FastAPI's 422 body for a missing required query parameter, reformatted by
+/// the app's `validation_exception_handler`.
 fn query_missing(field: &str) -> FastApiError {
-    FastApiError::validation(serde_json::json!([
+    FastApiError::request_validation(serde_json::json!([
         {
             "type": "missing",
             "loc": ["query", field],

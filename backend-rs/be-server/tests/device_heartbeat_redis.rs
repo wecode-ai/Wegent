@@ -55,7 +55,6 @@ async fn device_heartbeat_refreshes_presence_for_string_task_ids() {
         wegent_backend_rs::background_jobs::config::BackgroundJobsConfig {
             scheduler_enabled: false,
             worker_enabled: true,
-            job_allowlist: ["device_heartbeat_monitor".to_owned()].into(),
             shutdown_grace: Duration::from_secs(3),
         },
     );

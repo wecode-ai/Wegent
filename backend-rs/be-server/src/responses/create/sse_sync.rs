@@ -79,6 +79,10 @@ pub(crate) async fn collect<M: Mysql, R: Redis + Clone>(
     request_id: &str,
     message_id: Option<i64>,
 ) -> Result<Collected, String> {
+    let _stream = ctx
+        .app
+        .filter(|_| super::package_runtime::is_image_target(target_url))
+        .map(|app| app.shutdown.register(request.subtask_id));
     let consumer = sse_sync::ConsumerContext {
         host: ctx,
         local: ProcessLocalEmit,
@@ -121,7 +125,7 @@ impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M,
     }
 
     /// `StatusUpdatingEmitter`'s terminal branch: collect, persist, publish.
-    async fn complete(&self, event: &ExecutionEvent) -> Result<(), Failure> {
+    async fn complete(&self, event: &ExecutionEvent, subscription: bool) -> Result<(), Failure> {
         if self.package_mode || self.recover_terminal {
             return self.emit_package_event(event).await;
         }
@@ -141,7 +145,7 @@ impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M,
         // `StatusUpdatingEmitter`'s terminal branch. The create flow wraps an
         // `SSEResultEmitter`, so the callback's `task:status` owner pre-read does
         // not run here.
-        let committed = completion::complete_terminal_event(
+        let committed = completion::finish_terminal_event(
             &completion,
             event.task_id,
             event.subtask_id,
@@ -151,6 +155,9 @@ impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M,
             event.error_code.as_deref(),
             None,
             None,
+            None,
+            None,
+            subscription,
         )
         .await
         .map_err(|_| Failure::terminal_persistence("Could not save the execution result"))?;
@@ -238,7 +245,7 @@ impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M,
         // `result.error_type` from the classified error code, so the persisted
         // terminal row carries the Source's result payload instead of a NULL one.
         let result = failure.result();
-        let Ok(Some(committed)) = completion::complete_terminal_event(
+        let Ok(Some(committed)) = completion::finish_terminal_event(
             &completion,
             request.task_id,
             request.subtask_id,
@@ -248,6 +255,9 @@ impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M,
             failure.error_code,
             None,
             None,
+            None,
+            None,
+            request.is_subscription,
         )
         .await
         else {

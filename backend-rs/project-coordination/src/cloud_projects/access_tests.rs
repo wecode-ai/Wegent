@@ -192,15 +192,18 @@ fn point_form_renders_the_unified_permission_contract() {
     assert!(sql.contains("anon_3.priority AS anon_3_priority"));
     assert!(sql.contains("EXISTS (SELECT users.id"));
     assert!(sql.contains("users.id = 52 AND users.is_active IS true"));
-    // All three grant sources must use the same byte representation.
     assert_eq!(
         sql.matches("CAST(resource_members.resource_id AS BINARY) AS project_id")
             .count(),
         2
     );
     assert!(sql.contains("UNION ALL SELECT CAST(loop_items.id AS BINARY) AS project_id,"));
+    assert_eq!(
+        sql.matches("AND loop_items.id = '8308220868516891581'")
+            .count(),
+        2
+    );
     assert_eq!(sql.matches("AS BINARY) AS project_id").count(), 3);
-    assert!(sql.contains("AND loop_items.id = '8308220868516891581'"));
 }
 
 /// `ROLES_BY_PRIORITY` maps the aggregated priorities and nothing else.
@@ -242,4 +245,18 @@ fn the_permission_check_statement_keeps_the_authority_classes() {
     assert!(sql.contains("3 AS authority"));
     assert_eq!(sql.matches("AS BINARY) AS project_id").count(), 3);
     assert!(!sql.contains("WITH parents AS ("));
+}
+
+#[test]
+fn runner_check_constrains_the_outer_project_and_uses_binary_keys_for_all_grants() {
+    let query = normalize(&project_access_point_statement(23, 47));
+    assert_eq!(
+        query
+            .matches("CAST(resource_members.resource_id AS BINARY) AS project_id")
+            .count(),
+        2
+    );
+    assert!(query.contains("UNION ALL SELECT CAST(loop_items.id AS BINARY) AS project_id"));
+    assert!(query.ends_with("AND users.is_active IS true)) AND loop_items.id = '47' AND loop_items.resource_type IN ('project') LIMIT 1"));
+    assert_eq!(query.matches("AS BINARY) AS project_id").count(), 3);
 }

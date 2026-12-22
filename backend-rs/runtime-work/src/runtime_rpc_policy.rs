@@ -6,6 +6,7 @@
 
 use serde_json::Value;
 
+use crate::device_identity::DeviceType;
 use crate::remote_control_is_enabled;
 
 use super::runtime_rpc::Route;
@@ -130,9 +131,51 @@ const STAND_IN_ROLE_METHODS: [&str; 7] = [
 pub(super) enum TaskGrant {
     Unscoped,
     ProjectRead,
+    ImQuestionAnswer,
     StandInRole,
     AssistantShareDefinition,
     StandInOwner,
+}
+
+pub(super) enum TaskScope {
+    Personal,
+    ProjectRead,
+    ImQuestionAnswer,
+}
+
+impl TaskScope {
+    pub(super) fn for_read(project_read: bool) -> Self {
+        if project_read {
+            Self::ProjectRead
+        } else {
+            Self::Personal
+        }
+    }
+
+    pub(super) fn authorize(
+        self,
+        route: &Route,
+        method: &str,
+        payload: &Value,
+    ) -> Option<TaskGrant> {
+        match self {
+            Self::ImQuestionAnswer => {
+                if method != "runtime.tasks.send"
+                    || !payload["requestUserInputResponse"]["answers"]
+                        .as_object()
+                        .is_some_and(|answers| !answers.is_empty())
+                {
+                    return None;
+                }
+                if route.device_type == DeviceType::App {
+                    return Some(TaskGrant::ImQuestionAnswer);
+                }
+                authorize(route, method, false)
+            }
+            Self::Personal => authorize(route, method, false),
+            Self::ProjectRead => authorize(route, method, true),
+        }
+    }
 }
 
 pub(super) fn authorize(route: &Route, method: &str, project_read: bool) -> Option<TaskGrant> {
@@ -154,12 +197,7 @@ pub(super) fn authorize(route: &Route, method: &str, project_read: bool) -> Opti
     if project_read && PROJECT_READ_METHODS.contains(&method) {
         return Some(TaskGrant::ProjectRead);
     }
-    let access = route
-        .online
-        .get("runtime_features")
-        .and_then(|features| features.get("remoteTaskAccess"))
-        .unwrap_or(&Value::Null);
-    if access["version"].as_i64() == Some(1) && access["enabled"] == Value::Bool(true) {
+    if personal_task_access(&route.online) {
         if STAND_IN_OWNER_METHODS.contains(&method)
             || stand_in_device_method(method)
             || stand_in_calendar_method(method)
@@ -177,10 +215,17 @@ pub fn personal_events_allowed(is_app: bool, marker: Option<&Value>) -> bool {
     !is_app || marker == Some(&Value::Bool(true))
 }
 
+pub(super) fn personal_task_access(online: &serde_json::Map<String, Value>) -> bool {
+    let access = online
+        .get("runtime_features")
+        .and_then(|features| features.get("remoteTaskAccess"))
+        .unwrap_or(&Value::Null);
+    access["version"].as_i64() == Some(1) && access["enabled"] == Value::Bool(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device_identity::DeviceType;
     use serde_json::json;
 
     fn route(access: Value) -> Route {
@@ -317,6 +362,35 @@ mod tests {
         ] {
             assert!(authorize(&target, method, false).is_none(), "{method}");
         }
+    }
+
+    #[test]
+    fn im_answers_are_scoped_to_the_verified_reply_path() {
+        let target = route(json!({"version":1,"enabled":false}));
+        let reply = json!({"requestUserInputResponse":{"answers":{"scope":{"answers":["yes"]}}}});
+        let send = "runtime.tasks.send";
+        assert_eq!(
+            TaskScope::ImQuestionAnswer.authorize(&target, send, &reply),
+            Some(TaskGrant::ImQuestionAnswer)
+        );
+        for scope in [TaskScope::Personal, TaskScope::ProjectRead] {
+            assert!(scope.authorize(&target, send, &reply).is_none());
+        }
+        for payload in [
+            json!({"message":"unrelated"}),
+            json!({"requestUserInputResponse":{"answers":{}}}),
+        ] {
+            assert!(
+                TaskScope::ImQuestionAnswer
+                    .authorize(&target, send, &payload)
+                    .is_none()
+            );
+        }
+        assert!(
+            TaskScope::ImQuestionAnswer
+                .authorize(&target, "runtime.tasks.create", &reply)
+                .is_none()
+        );
     }
 
     #[test]

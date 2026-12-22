@@ -13,6 +13,7 @@ use super::{
     events,
     store::{self, COLUMNS, LIVE, Node, UNSET, iso},
 };
+use wegent_backend_persistence::transaction_outcome::{self, Completion};
 use wegent_project_polling::sources;
 
 pub(super) mod native;
@@ -111,7 +112,7 @@ impl ContinuationQueue {
     }
 }
 
-struct ClaimedEvent {
+pub struct ClaimedEvent {
     event: Node,
     internal_id: Option<String>,
 }
@@ -244,34 +245,47 @@ pub(super) fn retry_at(attempts: i64, now: NaiveDateTime) -> Option<NaiveDateTim
 }
 
 pub async fn process(state: &Scheduler<'_>, event_id: &str) -> Result<usize> {
-    let claimed = state
-        .mysql
-        .with_transaction(async |tx| {
-            let Some(event) = store::locked(tx, "incoming_event", event_id).await? else {
-                return Ok(None);
-            };
-            let now = Utc::now().naive_utc();
-            let leased = event.metadata.0["collection_mode"] == "internal"
-                || event.metadata.0.get("continuation_wait").is_some()
-                || (event.source == "github" && event.metadata.0["collection_mode"] == "webhook");
-            if matches!(
-                event.status.as_str(),
-                "processing" | "dispatching" | "retrying"
-            ) && !(leased
-                && event
-                    .due_at
-                    .is_some_and(|at| at.and_utc().timestamp() > 1 && at <= now))
-            {
-                return Ok(None);
-            }
-            claim(tx, event, now).await
-        })
-        .await?;
+    let claimed = transaction_outcome::run(
+        state.mysql,
+        async |tx| claim_on(tx, event_id).await,
+        || anyhow::anyhow!("project event claim transaction failed"),
+    )
+    .await?;
     if let Some(event) = claimed {
         process_claimed(state, event).await
     } else {
         Ok(0)
     }
+}
+
+/// A skipped claim keeps the current snapshot available to the caller.
+/// Exhausted retry handling can write a failure even without dispatch.
+pub async fn claim_on(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    event_id: &str,
+) -> Result<Completion<Option<ClaimedEvent>>> {
+    let Some(event) = store::locked(tx, "incoming_event", event_id).await? else {
+        return Ok(Completion::Rollback(None));
+    };
+    let now = Utc::now().naive_utc();
+    let leased = event.metadata.0["collection_mode"] == "internal"
+        || event.metadata.0.get("continuation_wait").is_some()
+        || (event.source == "github" && event.metadata.0["collection_mode"] == "webhook");
+    if matches!(
+        event.status.as_str(),
+        "processing" | "dispatching" | "retrying"
+    ) && !(leased
+        && event
+            .due_at
+            .is_some_and(|at| at.and_utc().timestamp() > 1 && at <= now))
+    {
+        return Ok(Completion::Rollback(None));
+    }
+
+    if matches!(event.status.as_str(), "processed" | "ignored") {
+        return Ok(Completion::Rollback(None));
+    }
+    Ok(Completion::Commit(claim(tx, event, now).await?))
 }
 
 pub async fn pending(state: &Scheduler<'_>) -> Result<usize> {
@@ -291,7 +305,7 @@ pub async fn pending(state: &Scheduler<'_>) -> Result<usize> {
     Ok(processed)
 }
 
-async fn process_claimed(state: &Scheduler<'_>, claimed: ClaimedEvent) -> Result<usize> {
+pub async fn process_claimed(state: &Scheduler<'_>, claimed: ClaimedEvent) -> Result<usize> {
     let ClaimedEvent { event, internal_id } = claimed;
     let id = event.id.as_str();
     // Keep the provider-specific dispatch futures out of every parent
@@ -683,6 +697,9 @@ async fn health(state: &Scheduler<'_>, hook_id: &str, error: Option<&str>) -> Re
     }).await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod write_tests;
 
 #[cfg(test)]
 mod tests {

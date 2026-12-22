@@ -7,11 +7,7 @@ import {
   type ComposerLinkEditRange,
   type ComposerLinkPayload,
 } from "./composerLinks";
-import {
-  isPositionInTableCell,
-  serializeComposerLinkNode,
-  serializedOffsetFromPosition,
-} from "./composerMarkdownSerializer";
+import { serializeMarkdownDocument } from './composerMarkdownSerializer'
 
 export interface ComposerLinkNodeViewCallbacks {
   onEditLink?: (
@@ -100,38 +96,22 @@ export class ComposerLinkNodeView implements NodeView {
   private readonly handleClick = (event: MouseEvent): void => {
     event.preventDefault();
     event.stopPropagation();
-    const position = this.getPos();
-    const range =
-      position === undefined
-        ? undefined
-        : computeSerializedRange(this.view, position, this.node);
-    this.callbacks.onEditLink?.(this.payload(), this.dom, range);
+    this.editLink()
   };
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
     event.stopPropagation();
-    const position = this.getPos();
-    const range =
-      position === undefined
-        ? undefined
-        : computeSerializedRange(this.view, position, this.node);
-    this.callbacks.onEditLink?.(this.payload(), this.dom, range);
+    this.editLink()
   };
-}
 
-function computeSerializedRange(
-  view: EditorView,
-  position: number,
-  node: ProseMirrorNode,
-): ComposerLinkEditRange {
-  const doc = view.state.doc;
-  const inCell = isPositionInTableCell(doc, position);
-  const start = serializedOffsetFromPosition(doc, position);
-  return {
-    start,
-    end: start + serializeComposerLinkNode(node, { inCell }).length,
-    inCell,
-  };
+  private editLink() {
+    const position = this.getPos()
+    if (position === undefined) return
+    const { positions, links } = serializeMarkdownDocument(this.view.state.doc)
+    const offset = positions.get(position)
+    const range = offset === undefined ? undefined : links.chips?.get(offset)
+    this.callbacks.onEditLink?.(this.payload(), this.dom, range)
+  }
 }

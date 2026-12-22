@@ -13,9 +13,9 @@
 //! new committed value.
 
 use brz_json::OpaqueJson;
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult};
 use serde_json::{Map, Value};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use crate::json_compat::{python_json_compact, python_json_value};
 
@@ -40,11 +40,23 @@ const REVISION_INCREMENT_SQL: &str = "coalesce(CASE JSON_EXTRACT(JSON_EXTRACT(ki
 /// A missing row is the source's `lock_plugin_sync_state` default document: the
 /// same transaction persists the advanced document, so there is nothing to
 /// patch or read back.
-pub(super) async fn flush_merged_sync_state<Q: MysqlQuery>(
+pub(super) async fn flush_merged_sync_state<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     state: &mut PluginSyncState,
     document: &Value,
+) -> MysqlResult<()> {
+    flush_acknowledgement(query, user_id, state, document, &[]).await
+}
+
+/// Merge an ACK only if neither a complete snapshot nor a newer dispatch for
+/// this plugin has advanced the target's watermark.
+pub(in crate::plugins_installed) async fn flush_acknowledgement<Q: MysqlExecutor>(
+    query: &mut Q,
+    user_id: i64,
+    state: &mut PluginSyncState,
+    document: &Value,
+    ack: &[(&str, i64, i64)],
 ) -> MysqlResult<()> {
     let Some(state_id) = state.id else {
         super::write_sync_state_document(query, None, user_id, &python_json_value(document), true)
@@ -55,7 +67,10 @@ pub(super) async fn flush_merged_sync_state<Q: MysqlQuery>(
     let mut changes = merged_document_patch(&state.json, document)?;
     let watermarks = pop_watermarks(&mut changes)?;
     let patch = python_json_compact(&changes);
-    let statement = merged_update_statement(state_id, user_id, &patch, &watermarks);
+    let mut statement = merged_update_statement(state_id, user_id, &patch, &watermarks);
+    for &(device, id, generation) in ack {
+        append_ack_guard(&mut statement, device, id, generation);
+    }
     let updated = query.execute(statement, ()).await?;
     if updated.rows_affected != 1 {
         return Err(coordination_error("plugin_write_conflict"));
@@ -67,6 +82,17 @@ pub(super) async fn flush_merged_sync_state<Q: MysqlQuery>(
         .ok_or_else(|| coordination_error("plugin_write_conflict"))?;
     state.json = row.json.0.to_value();
     Ok(())
+}
+
+fn append_ack_guard(sql: &mut String, device: &str, id: i64, generation: i64) {
+    let base = format!("$.spec.devices.{}", json_path_key(device));
+    for key in [
+        format!("{base}.complete_generation"),
+        format!("{base}.plugins.{}", json_path_key(&id.to_string())),
+    ] {
+        let path = crate::plugins_installed::sql_text::quote(&key);
+        sql.push_str(&format!(" AND coalesce(CAST(json_extract(kinds.json, {path}) AS SIGNED INTEGER), 0) <= {generation}"));
+    }
 }
 
 /// Source `_merge_patch`: removed keys first, then every changed key in the
@@ -211,6 +237,14 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn acknowledgement_fences_both_watermarks() {
+        let mut sql = String::new();
+        append_ack_guard(&mut sql, "node", 9, 18);
+        assert!(sql.contains("complete_generation"));
+        assert!(sql.contains(r#"plugins.\"9\""#));
+        assert_eq!(sql.matches("<= 18").count(), 2);
+    }
     #[test]
     fn the_patch_carries_only_changed_paths_in_document_order() {
         let original = json!({

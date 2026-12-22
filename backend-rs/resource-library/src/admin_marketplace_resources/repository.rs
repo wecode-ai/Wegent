@@ -20,7 +20,7 @@ use super::models::KindPayload;
 
 /// The `kinds` column projection rendered by `db.query(Kind)` (SQLAlchemy
 /// labels every column `kinds_<name>`).
-const KIND_COLUMNS: &str = "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+pub(super) const KIND_COLUMNS: &str = "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
      kinds.kind AS kinds_kind, kinds.name AS kinds_name, kinds.namespace AS kinds_namespace, \
      kinds.json AS kinds_json, kinds.is_active AS kinds_is_active, kinds.created_at AS \
      kinds_created_at, kinds.updated_at AS kinds_updated_at";
@@ -36,6 +36,19 @@ pub struct SystemRow {
     pub kinds_name: String,
     kinds_json: Option<Json<JsonProjection<KindPayload>>>,
     pub kinds_updated_at: NaiveDateTime,
+}
+
+impl SystemRow {
+    pub(super) fn refreshed(row: brz_mysql::MysqlRow) -> MysqlResult<Self> {
+        Ok(Self {
+            kinds_id: row.get_required("id")?,
+            kinds_user_id: row.get_required("user_id")?,
+            kinds_kind: row.get_required("kind")?,
+            kinds_name: row.get_required("name")?,
+            kinds_json: row.get("json")?,
+            kinds_updated_at: row.get_required("updated_at")?,
+        })
+    }
 }
 
 /// One published row: the `kinds` columns plus the publisher name and the

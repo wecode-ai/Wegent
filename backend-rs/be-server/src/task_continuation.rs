@@ -8,6 +8,7 @@ use crate::device_identity::resolve_runtime_route_identity;
 use crate::task_pipeline_stage_info_repo::get_active_task;
 use crate::{http_compat::FastApiError, state::AppState, task_routing::ByTaskId};
 use wegent_identity::runtime_model_auth::RuntimeModelUser;
+use wegent_task_views::task_detail_api::SubtaskMessage;
 
 #[derive(FromMysqlRow)]
 struct SessionEvidence {
@@ -65,18 +66,52 @@ async fn task_continuation(
         .await
         .map_err(|_| FastApiError::internal())?
         .body;
-        context["messages"] = Value::Array(detail.into_subtask_messages().filter_map(|row| {
-            if row.status == "DELETE" { return None; }
-            let (role, content) = match row.role.as_str() {
-                "USER" => ("user", row.prompt.unwrap_or_default()),
-                "ASSISTANT" => ("assistant", crate::socketio::chat_references::assistant_text(&serde_json::from_str(row.result.get()).unwrap_or_default())),
-                _ => return None,
-            };
-            Some(json!({"role":role,"content":content, "id":format!("platform-{role}-{}",row.id),
-                "subtaskId":row.id.to_string(),"status":row.status.to_ascii_lowercase(),"createdAt":row.created_at}))
-        }).collect());
+        context["messages"] = continuation_messages(detail.into_subtask_messages())?;
     }
     Ok(context)
+}
+
+fn continuation_messages(
+    rows: impl Iterator<Item = SubtaskMessage>,
+) -> Result<Value, FastApiError> {
+    let mut rows = rows.filter(|row| row.status != "DELETE").peekable();
+    let mut messages = Vec::new();
+    while let Some(row) = rows.next() {
+        let (role, content) = match row.role.as_str() {
+            "USER" => ("user", row.prompt.unwrap_or_default()),
+            "ASSISTANT" => {
+                let result =
+                    serde_json::from_str(row.result.get()).map_err(|_| FastApiError::internal())?;
+                (
+                    "assistant",
+                    crate::socketio::chat_references::assistant_text(&result),
+                )
+            }
+            _ => continue,
+        };
+        let mut message = json!({"role": role, "content": content, "id": format!("platform-{role}-{}", row.id),
+            "subtaskId": row.id.to_string(), "status": row.status.to_ascii_lowercase(), "createdAt": row.created_at});
+        if role == "user" && row.result.get() != "null" {
+            let result: Value =
+                serde_json::from_str(row.result.get()).map_err(|_| FastApiError::internal())?;
+            if result["source"]["source"] == "wework_control" {
+                message["source"] = json!({"source":"wework_control"});
+            }
+        }
+        // A platform reply points to the user's message sequence number.
+        // Keep both subtask IDs, but restore the same turn as the live executor.
+        if role == "user"
+            && let Some(reply) = rows.peek().filter(|reply| {
+                reply.role == "ASSISTANT"
+                    && reply.task_id == row.task_id
+                    && reply.parent_id == Some(row.message_id)
+            })
+        {
+            message["turnId"] = json!(reply.id.to_string());
+        }
+        messages.push(message);
+    }
+    Ok(Value::Array(messages))
 }
 
 pub(crate) async fn continuation_for(
@@ -146,6 +181,46 @@ fn dependency(error: brz_mysql::MysqlError) -> FastApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuation_pairs_only_the_declared_reply_and_preserves_message_ids() {
+        let row = |task_id, id, role: &str, message_id, parent_id| SubtaskMessage {
+            task_id,
+            id,
+            message_id,
+            parent_id,
+            role: role.into(),
+            status: "COMPLETED".into(),
+            prompt: Some("Summary".into()),
+            result: brz_json::raw_json(&if id == 101 {
+                json!({"source":{"source":"wework_control","extra":"ignored"}})
+            } else {
+                json!({"value":"Reply"})
+            }),
+            created_at: None,
+        };
+        let history = continuation_messages(
+            [
+                row(1, 101, "USER", 5, None),
+                row(1, 220, "ASSISTANT", 6, Some(5)),
+                row(1, 311, "USER", 7, None),
+                row(1, 425, "ASSISTANT", 8, Some(5)),
+                row(1, 513, "USER", 9, None),
+                row(2, 632, "ASSISTANT", 10, Some(9)),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        assert_eq!(history[0]["id"], "platform-user-101");
+        assert_eq!(history[0]["subtaskId"], "101");
+        assert_eq!(history[0]["turnId"], "220");
+        assert_eq!(history[0]["source"], json!({"source":"wework_control"}));
+        assert!(history[2].get("source").is_none());
+        assert_eq!(history[1]["subtaskId"], "220");
+        assert_eq!(history[1]["content"], "Reply");
+        assert!(history[2].get("turnId").is_none());
+        assert!(history[4].get("turnId").is_none());
+    }
 
     #[test]
     fn native_thread_requires_dispatch_bot_and_matching_native_identifier() {

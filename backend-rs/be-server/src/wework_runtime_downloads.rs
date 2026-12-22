@@ -211,20 +211,12 @@ mod tests {
     }
 
     #[test]
-    fn protected_route_is_registered_and_selected_by_the_gateway() {
+    fn protected_route_is_registered() {
         use brz_http_server::__private::inventory;
         let routes: Vec<_> = inventory::iter::<crate::__http_registry_http_apis::Entry>()
             .flat_map(|entry| (entry.0.routes)())
             .filter(|route| route.path == "/api/wework/runtime-downloads")
             .collect();
         assert_eq!(routes.len(), 1);
-        let table = crate::load_routes_config(std::path::Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../config/routes.toml"
-        )))
-        .unwrap();
-        let table = crate::RouteTable::compile(table).unwrap();
-        assert!(table.matches(&http::Method::POST, "/api/wework/runtime-downloads"));
-        assert!(!table.matches(&http::Method::GET, "/api/wework/runtime-downloads"));
     }
 }

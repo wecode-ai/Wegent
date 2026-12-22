@@ -1,12 +1,13 @@
 //! Resolve one effective project roster from three bounded database reads.
 
 mod add;
+pub use add::invite_member;
 
 use std::collections::{HashMap, HashSet};
 
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 use super::{
     MemberResponse, PermissionSource, collaboration_role, effective_project_role, has_permission,
@@ -164,17 +165,18 @@ fn participant_order_for_role(
 
 /// Project and workspace grants in membership order.
 async fn grants(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: i64,
     workspace_id: i64,
 ) -> MysqlResult<Vec<Grant>> {
+    let columns = "resource_members.id AS resource_members_id, \
+         resource_members.resource_type AS resource_members_resource_type, \
+         resource_members.entity_id AS resource_members_entity_id, \
+         resource_members.`role` AS resource_members_role, resource_members.status AS resource_members_status";
     query
         .fetch_all(
             format!(
-                "SELECT resource_members.id AS resource_members_id, \
-                 resource_members.resource_type AS resource_members_resource_type, \
-                 resource_members.entity_id AS resource_members_entity_id, \
-                 resource_members.`role` AS resource_members_role, resource_members.status AS resource_members_status \nFROM resource_members \n\
+                "SELECT {columns} \nFROM resource_members \n\
                  WHERE resource_members.entity_type = 'user' AND \
                  (resource_members.resource_type = 'CloudProject' AND resource_members.resource_id = {project_id} \
                  OR resource_members.resource_type = 'Workspace' AND resource_members.resource_id = {workspace_id})"
@@ -185,10 +187,12 @@ async fn grants(
 }
 
 /// Active participant identities for display, ordered by user id.
-async fn users(query: &mut impl MysqlQuery, ids: &[i32]) -> MysqlResult<Vec<User>> {
+async fn users(query: &mut impl MysqlExecutor, ids: &[i32]) -> MysqlResult<Vec<User>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
+    let columns =
+        { "users.id AS users_id, users.user_name AS users_user_name, users.email AS users_email" };
     let ids = ids
         .iter()
         .map(i32::to_string)
@@ -197,9 +201,8 @@ async fn users(query: &mut impl MysqlQuery, ids: &[i32]) -> MysqlResult<Vec<User
     query
         .fetch_all(
             format!(
-                "SELECT users.id AS users_id, users.user_name AS users_user_name, users.email AS users_email \nFROM users \n\
+                "SELECT {columns} \nFROM users \n\
                  WHERE users.id IN ({ids}) AND users.is_active IS true ORDER BY users.id",
-
             ),
             (),
         )
@@ -226,7 +229,7 @@ pub(crate) async fn active_project_participant_ids(
 
 /// Check membership using the caller's transaction and its visibility snapshot.
 pub async fn active_project_participant_ids_on(
-    mysql: &mut impl MysqlQuery,
+    mysql: &mut impl MysqlExecutor,
     project_id: i64,
     workspace_id: Option<i64>,
     membership_mode: &str,
@@ -280,7 +283,7 @@ pub async fn list_project_members<M: Mysql>(
 }
 
 pub async fn list_project_members_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: i64,
     workspace_id: Option<i64>,
     membership_mode: &str,
@@ -417,6 +420,15 @@ mod tests {
             assert_eq!(member.capability_description, "Review");
             assert_eq!(member.permission_sources.len(), if inherit { 2 } else { 1 });
         }
+    }
+
+    #[tokio::test]
+    async fn scoped_roster_reads_only_contact_fields_in_participant_order() {
+        let mysql = KindQueryCapture::default();
+        users(&mut &mysql, &[3, 463, 86]).await.unwrap();
+        let sql = &mysql.queries()[0].sql;
+        assert!(sql.starts_with("SELECT users.id AS users_id, users.user_name AS users_user_name, users.email AS users_email "));
+        assert!(sql.contains("users.id IN (3, 463, 86)"));
     }
 
     #[tokio::test]

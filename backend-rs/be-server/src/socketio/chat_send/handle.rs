@@ -42,17 +42,44 @@ pub async fn handle(
         return Ok(Reply::payload(ack));
     }
 
+    let turn = match persist_turn(state, user_id, session.user_name(), payload, false, None).await {
+        Ok(turn) => turn,
+        Err(ack) => return Ok(Reply::payload(ack)),
+    };
+    observation.accept();
+    if let Err(error) =
+        chat_trigger::after_commit(state, &turn, user_id, session.user_name(), socket_id).await
+    {
+        tracing::error!(
+            ?error,
+            task_id = turn.task_id,
+            "chat:send post-commit trigger failed"
+        );
+        return Ok(Reply::payload(error_ack("Internal server error")));
+    }
+    let ack = success_ack(turn.task_id, turn.user_subtask_id, turn.user_message_id);
+    Ok(Reply::payload(ack).join(task_room(turn.task_id, session.is_wework())))
+}
+
+pub(super) async fn persist_turn(
+    state: &Arc<AppState>,
+    user_id: i64,
+    user_name: &str,
+    payload: ChatSendPayload,
+    device_rest: bool,
+    echo_task: Option<i64>,
+) -> Result<ChatTurn, Value> {
     let references =
         match chat_references::validate(state, user_id, payload.task_id, payload.context_items())
             .await
         {
             Ok(references) => references,
-            Err(message) => return Ok(Reply::payload(error_ack(message))),
+            Err(message) => return Err(error_ack(message)),
         };
     let external_refs =
         match crate::responses::create::contexts::chat_external_refs(payload.context_items()) {
             Ok(refs) => refs,
-            Err(message) => return Ok(Reply::payload(error_ack(message))),
+            Err(message) => return Err(error_ack(message)),
         };
     let knowledge_acl = wegent_execution_knowledge::knowledge::AclContextSource::new(
         &state.mysql,
@@ -70,9 +97,9 @@ pub async fn handle(
             Ok(contexts) => contexts,
             Err(error) => {
                 tracing::warn!(?error, user_id, "chat:send invalid knowledge context");
-                return Ok(Reply::payload(error_ack(
+                return Err(error_ack(
                     error.detail_message().unwrap_or("Internal server error"),
-                )));
+                ));
             }
         };
     let additional_skills = payload
@@ -96,7 +123,7 @@ pub async fn handle(
     let initial_knowledge_base_refs =
         match wegent_execution_knowledge::kb_context_creation::build_initial_task_knowledge_base_refs(
             &knowledge_acl,
-            (user_id, session.user_name()),
+            (user_id, user_name),
             payload
                 .knowledge_base_id
                 .filter(|_| payload.task_id.is_none()),
@@ -111,10 +138,9 @@ pub async fn handle(
                     user_id,
                     "chat:send initial knowledge binding failed"
                 );
-                return Ok(Reply::payload(error_ack("Internal server error")));
+                return Err(error_ack("Internal server error"));
             }
         };
-    let wework = session.is_wework();
 
     // The Source runs `on_chat_send`'s reads, guards and
     // `prepare_execution_session` on one SQLAlchemy session, so every
@@ -127,14 +153,16 @@ pub async fn handle(
             let sql: &mut MysqlTransactionService = transaction;
             tracing::debug!(user_id, elapsed_ms = setup_started.elapsed().as_millis(), stage = "transaction_started", "chat send setup progress");
             let mut payload = payload.clone();
-            let mut scope = match resolve_scope_on(
+            let mut scope = match if device_rest {
+                device_rest::scope(state, &mut *sql, user_id, &mut payload).await
+            } else { resolve_scope_on(
                 &mut *sql,
                 user_id,
                 payload.team_id,
                 payload.task_id,
                 state.task_store.table_templates().tasks,
             )
-            .await
+            .await }
             {
                 Ok(Ok(scope)) => scope,
                 Ok(Err(ack)) => return Ok(Completion::Rollback(Err(ack))),
@@ -228,7 +256,7 @@ pub async fn handle(
                         ))));
                     }
                 }
-                if let Some(task_id) = payload.task_id {
+                if !device_rest && let Some(task_id) = payload.task_id {
                     match validate_interactive_form_answer_on(
                         &mut *sql,
                         state.task_store.table_templates().subtasks,
@@ -250,14 +278,12 @@ pub async fn handle(
                 }
             }
 
-            // `should_trigger_ai_response`: group chats only run on an @team
-            // mention.
-            let should_trigger_ai = confirming_pipeline || should_trigger_ai_response(
-                &scope.task_json,
-                &payload.message,
-                &team.name,
-                payload.is_group_chat,
-            );
+            let should_trigger_ai = confirming_pipeline || match payload.trigger_reply(
+                &scope.task_json, &team.name, echo_task,
+            ) {
+                Ok(trigger) => trigger,
+                Err(ack) => return Ok(Completion::Rollback(Err(ack))),
+            };
 
             let rag_prompt = match process_context_and_rag(
                 state,
@@ -278,7 +304,7 @@ pub async fn handle(
             // before `create_chat_task`'s savepoint, like the Source session.
             let existing_task = payload.task_id.is_some().then_some(&scope.task_json);
             let mut device_query = &mut *sql;
-            let resolved_device_id = match crate::socketio::chat_device_resolution::
+            let mut device_result = crate::socketio::chat_device_resolution::
                 resolve_chat_task_device_id(
                     &mut device_query,
                     user_id,
@@ -287,8 +313,23 @@ pub async fn handle(
                     payload.project_id.unwrap_or(0),
                     &payload.client_origin,
                 )
-                .await
-            {
+                .await;
+            if device_rest && matches!(device_result, Ok(None)) && existing_task.is_none()
+                && payload.device_id.as_deref().is_none_or(str::is_empty) {
+                if payload.client_origin==CLIENT_ORIGIN_WEWORK {
+                    let selected=device_rest::selected_device(state,user_id).await;
+                    if let Some(device_id)=selected{
+                        device_result=crate::socketio::chat_device_resolution::resolve_chat_task_device_id(
+                            &mut device_query,user_id,Some(&device_id),None,0,CLIENT_ORIGIN_WEWORK,
+                        ).await;
+                    }
+                }
+                if matches!(device_result,Ok(None)){
+                    device_result = crate::socketio::chat_device_resolution::default_local(&mut device_query,user_id).await;
+                }
+            }
+            let resolved_device_id = match device_result {
+                Ok(None) if device_rest => return Ok(Completion::Rollback(Err(error_ack("Default local device is not configured")))),
                 Ok(device_id) => device_id,
                 Err(crate::socketio::chat_device_resolution::DeviceResolutionError::Ambiguous) => {
                     return Ok(Completion::Rollback(Err(error_ack(&format!(
@@ -306,7 +347,7 @@ pub async fn handle(
 
             // `get_bot_ids_from_team`: one cached reader lookup per team
             // member.
-            let cache = crate::task_skills::kinds::KindCacheStore::new(&state.mysql, state.redis.as_ref(), state.erp.as_ref(), &state.entity_resolvers);
+            let cache = bot_reader(state, device_rest);
             if pipeline {
                 crate::responses::create::request::authorize_pipeline(state,user_id,&team,payload.task_id.map(|id|(id,&scope.task_json))).await?;
             }
@@ -315,8 +356,11 @@ pub async fn handle(
             {
                 return Ok(Completion::Rollback(Err(error_ack(&error.to_string()))));
             }
-            let bots = match resolution::resolve_team_bots(&cache, team.user_id, bot_team).await
-            {
+            let bots = match if device_rest {
+                resolution::resolve_team_bots_on(&mut *sql, &cache, team.user_id, bot_team).await
+            } else {
+                resolution::resolve_team_bots(&cache, team.user_id, bot_team).await
+            } {
                 Ok(bots) => bots,
                 Err(error) => {
                     tracing::error!(%error, team_id = team.id, "chat:send bot resolution failed");
@@ -336,9 +380,10 @@ pub async fn handle(
             // `bot_ids_override` the Source still resolves the first
             // available member Bot independently, after the id collection and
             // before the task reads. The resolved pair is carried as the
-            // session's `bot_name`/`bot_namespace`; nothing on this path reads
-            // it afterwards.
-            let first_bot = match resolve_first_available_bot(&cache, team.user_id, bot_team)
+            // fallback for the device request builder.
+            let first_bot = match resolve_first_available_bot(
+                &cache, team.user_id, bot_team, device_rest.then_some(&mut *sql as &mut dyn RequestSql),
+            )
                 .await
             {
                 Ok(bot) => bot,
@@ -402,7 +447,12 @@ pub async fn handle(
                 return Ok(Completion::Rollback(Err(error_ack("Project not found"))));
             }
             let generation = payload.generation_options();
-            let user_result = payload.image_result(generation.as_ref());
+            let user_result = payload.user_result(generation.as_ref(), echo_task);
+            let initial = if device_rest && continuation.is_none() {
+                Some(session::InitialSession::new(should_trigger_ai).await.map_err(|_| FastApiError::internal())?)
+            } else {
+                None
+            };
             let input = SetupChatSessionInput {
                 user_id,
                 // `owner_user_id` is the authenticated principal the Source
@@ -439,8 +489,8 @@ pub async fn handle(
                     omit_mcp_binary_output: false,
                     device_id: resolved_device_id.as_deref(),
                     git_workspace,
-                    created_at: &crd_ts,
-                    updated_at: &crd_ts,
+                    created_at: initial.as_ref().map_or(&crd_ts, |v| &v.crd_created),
+                    updated_at: initial.as_ref().map_or(&crd_ts, |v| &v.crd_updated),
                 },
                 repository,
                 client_origin: &payload.client_origin,
@@ -450,15 +500,18 @@ pub async fn handle(
                 // `status.updatedAt` keeps the `isoformat()` "T" shape
                 // (`input.crd.updated_at`). The OpenAPI create path passes
                 // the row shape here for the same reason.
-                created_at: &row_ts,
-                updated_at: &row_ts,
-                completed_at: &row_ts,
+                created_at: initial.as_ref().map_or(&row_ts, |v| &v.created),
+                updated_at: initial.as_ref().map_or(&row_ts, |v| &v.updated),
+                completed_at: initial.as_ref().map_or(&row_ts, |v| &v.user_completed),
             };
             let _ = rag_prompt;
-            let mut setup =
-                match session::setup_chat_session(state.task_store.as_ref(), &mut *sql, &input)
-                    .await
-                {
+            let setup_result = match initial.as_ref() {
+                Some(values) => session::setup_with_writes(
+                    state.task_store.as_ref(), &mut *sql, &input, &values.writes()
+                ).await,
+                None => session::setup_chat_session(state.task_store.as_ref(), &mut *sql, &input).await,
+            };
+            let mut setup = match setup_result {
                     Ok(setup) => setup,
                     Err(error) => {
                         tracing::error!(
@@ -504,7 +557,7 @@ pub async fn handle(
             if !knowledge_contexts.is_empty() {
                 setup.task_json = wegent_execution_knowledge::kb_context_creation::link_chat_contexts(
                     &mut *sql, state.task_store.as_ref(), (setup.task_id, setup.user_subtask_id),
-                    (user_id, session.user_name()), scope.task_owner_user_id, &row_ts,
+                    (user_id, user_name), scope.task_owner_user_id, &row_ts,
                     &knowledge_contexts,
                 ).await.map_err(|error| {
                     tracing::error!(%error, user_id, "chat:send knowledge context link failed");
@@ -588,7 +641,7 @@ pub async fn handle(
             let created_git_repository =
                 (setup.workspace_id != 0 && git_workspace).then(|| input.repository.to_json());
             let turn = ChatTurn {
-
+                device_bot: device_rest.then(|| Arc::new(first_bot)),
                 task_id: setup.task_id,
                 is_subscription: scope.is_subscription,
                 user_subtask_id: setup.user_subtask_id,
@@ -628,6 +681,16 @@ pub async fn handle(
                 // Filled by the post-commit refresh pair before the ACK.
                 user_created_at: String::new(),
             };
+            // Releasing the subtask savepoint publishes insert metrics before
+            // the enclosing session commits, using the captured database row.
+            if device_rest && turn.assistant_subtask_id != 0
+                && let (Some(redis), Some(created)) = (state.redis.as_ref(), turn.assistant_created_at)
+                && let Err(error) = crate::task_run_metrics::record_inserted_assistant_subtask(
+                    redis, turn.assistant_subtask_id, created
+                ).await
+            {
+                tracing::warn!(%error, "device chat insert metrics failed");
+            }
             Ok(Completion::Commit(Ok(turn)))
         },
         FastApiError::internal,
@@ -636,7 +699,6 @@ pub async fn handle(
 
     match outcome {
         Ok(Ok(turn)) => {
-            observation.accept();
             // Source's two post-commit refresh pairs, each at its own commit
             // point and in its own order:
             //  * `lifecycle.py:421-429` (`prepare_execution_session`):
@@ -656,11 +718,11 @@ pub async fn handle(
                         task_id = turn.task_id,
                         "chat:send task refresh lost the row"
                     );
-                    return Ok(Reply::payload(error_ack("Internal server error")));
+                    return Err(error_ack("Internal server error"));
                 }
                 Err(error) => {
                     tracing::error!(%error, task_id = turn.task_id, "chat:send task refresh failed");
-                    return Ok(Reply::payload(error_ack("Internal server error")));
+                    return Err(error_ack("Internal server error"));
                 }
             }
             let user_row = match refresh_subtask_from_writer(
@@ -677,7 +739,7 @@ pub async fn handle(
                         subtask_id = turn.user_subtask_id,
                         "chat:send user subtask refresh lost the row"
                     );
-                    return Ok(Reply::payload(error_ack("Internal server error")));
+                    return Err(error_ack("Internal server error"));
                 }
                 Err(error) => {
                     tracing::error!(
@@ -686,7 +748,7 @@ pub async fn handle(
                         subtask_id = turn.user_subtask_id,
                         "chat:send user subtask refresh failed"
                     );
-                    return Ok(Reply::payload(error_ack("Internal server error")));
+                    return Err(error_ack("Internal server error"));
                 }
             };
             // `user_subtask.created_at` feeds `_broadcast_user_message`; the
@@ -699,7 +761,7 @@ pub async fn handle(
                     subtask_id = turn.user_subtask_id,
                     "chat:send could not decode the user subtask created_at"
                 );
-                return Ok(Reply::payload(error_ack("Internal server error")));
+                return Err(error_ack("Internal server error"));
             };
             if turn.assistant_subtask_id != 0 {
                 match refresh_subtask_from_writer(state, turn.task_id, turn.assistant_subtask_id)
@@ -712,7 +774,7 @@ pub async fn handle(
                             subtask_id = turn.assistant_subtask_id,
                             "chat:send assistant refresh lost the row"
                         );
-                        return Ok(Reply::payload(error_ack("Internal server error")));
+                        return Err(error_ack("Internal server error"));
                     }
                     Err(error) => {
                         tracing::error!(
@@ -721,7 +783,7 @@ pub async fn handle(
                             subtask_id = turn.assistant_subtask_id,
                             "chat:send assistant refresh failed"
                         );
-                        return Ok(Reply::payload(error_ack("Internal server error")));
+                        return Err(error_ack("Internal server error"));
                     }
                 }
             }
@@ -733,7 +795,7 @@ pub async fn handle(
                         task_id = turn.task_id,
                         "chat:send second task refresh lost the row"
                     );
-                    return Ok(Reply::payload(error_ack("Internal server error")));
+                    return Err(error_ack("Internal server error"));
                 }
                 Err(error) => {
                     tracing::error!(
@@ -741,7 +803,7 @@ pub async fn handle(
                         task_id = turn.task_id,
                         "chat:send second task refresh failed"
                     );
-                    return Ok(Reply::payload(error_ack("Internal server error")));
+                    return Err(error_ack("Internal server error"));
                 }
             }
             if turn.assistant_subtask_id != 0 {
@@ -755,7 +817,7 @@ pub async fn handle(
                             subtask_id = turn.assistant_subtask_id,
                             "chat:send second assistant refresh lost the row"
                         );
-                        return Ok(Reply::payload(error_ack("Internal server error")));
+                        return Err(error_ack("Internal server error"));
                     }
                     Err(error) => {
                         tracing::error!(
@@ -764,7 +826,7 @@ pub async fn handle(
                             subtask_id = turn.assistant_subtask_id,
                             "chat:send second assistant refresh failed"
                         );
-                        return Ok(Reply::payload(error_ack("Internal server error")));
+                        return Err(error_ack("Internal server error"));
                     }
                 }
             }
@@ -778,11 +840,11 @@ pub async fn handle(
                     Ok(Some(user)) => user,
                     Ok(None) => {
                         tracing::error!(user_id, "chat:send memory user refresh lost the row");
-                        return Ok(Reply::payload(error_ack("Internal server error")));
+                        return Err(error_ack("Internal server error"));
                     }
                     Err(error) => {
                         tracing::error!(%error, user_id, "chat:send memory user refresh failed");
-                        return Ok(Reply::payload(error_ack("Internal server error")));
+                        return Err(error_ack("Internal server error"));
                     }
                 };
             let memory_enabled = is_memory_enabled_for_user(&memory_user.preferences);
@@ -797,7 +859,7 @@ pub async fn handle(
                     Ok(tables) => tables,
                     Err(error) => {
                         tracing::error!(%error, task_id = turn.task_id, "chat:send memory table lookup failed");
-                        return Ok(Reply::payload(error_ack("Internal server error")));
+                        return Err(error_ack("Internal server error"));
                     }
                 };
                 let memory_statement =
@@ -806,28 +868,35 @@ pub async fn handle(
                     );
                 let memory_ids =
                     memory_reload_ids(turn.user_subtask_id, &turn.existing_subtask_ids);
+                let mut history = Vec::new();
                 for subtask_id in memory_ids {
+                    let (statement, args) =
+                        { (&memory_statement, vec![StatementArg::Int(subtask_id)]) };
                     match state
                         .mysql
                         .with_transaction(async |tx| {
                             fetch_optional_as::<brz_mysql::MysqlRow>(
                                 tx,
                                 RouteKey::None,
-                                &memory_statement,
-                                vec![StatementArg::Int(subtask_id)],
+                                statement,
+                                args,
                             )
                             .await
                         })
                         .await
                     {
-                        Ok(Some(_)) => {}
+                        Ok(Some(row)) => {
+                            if device_rest && subtask_id != turn.user_subtask_id {
+                                history.push(row);
+                            }
+                        }
                         Ok(None) => {
                             tracing::error!(
                                 task_id = turn.task_id,
                                 subtask_id,
                                 "chat:send memory subtask reload lost the row"
                             );
-                            return Ok(Reply::payload(error_ack("Internal server error")));
+                            return Err(error_ack("Internal server error"));
                         }
                         Err(error) => {
                             tracing::error!(
@@ -836,9 +905,17 @@ pub async fn handle(
                                 subtask_id,
                                 "chat:send memory subtask reload failed"
                             );
-                            return Ok(Reply::payload(error_ack("Internal server error")));
+                            return Err(error_ack("Internal server error"));
                         }
                     }
+                }
+                if device_rest {
+                    device_rest::save_memory(state, &turn, user_id, user_name, &history)
+                        .await
+                        .map_err(|error| {
+                            tracing::error!(%error, "device chat memory preparation failed");
+                            error_ack("Internal server error")
+                        })?;
                 }
             }
             let turn = ChatTurn {
@@ -848,7 +925,7 @@ pub async fn handle(
             // `TaskRunMetricHooks._after_commit` for the paired insert: the
             // run totals are recorded after the setup transaction commits and
             // before the turn is broadcast or triggered.
-            if turn.assistant_subtask_id != 0 {
+            if !device_rest && turn.assistant_subtask_id != 0 {
                 crate::responses::create::publish_inserted_assistant_subtask_metrics(
                     state,
                     turn.task_id,
@@ -870,24 +947,28 @@ pub async fn handle(
             {
                 tracing::warn!(%error, task_id = turn.task_id, "chat history init failed");
             }
-            if let Err(error) =
-                chat_trigger::after_commit(state, &turn, user_id, session.user_name(), socket_id)
-                    .await
-            {
-                tracing::error!(
-                    ?error,
-                    task_id = turn.task_id,
-                    "chat:send post-commit trigger failed"
-                );
-                return Ok(Reply::payload(error_ack("Internal server error")));
-            }
-            let ack = success_ack(turn.task_id, turn.user_subtask_id, turn.user_message_id);
-            Ok(Reply::payload(ack).join(task_room(turn.task_id, wework)))
+            Ok(turn)
         }
-        Ok(Err(ack)) => Ok(Reply::payload(ack)),
+        Ok(Err(ack)) => Err(ack),
         Err(error) => {
             tracing::error!(?error, user_id, "chat:send transaction failed");
-            Ok(Reply::payload(error_ack("Internal server error")))
+            Err(error_ack("Internal server error"))
         }
     }
+}
+
+/// Device chat uses the deployment's invalidated Kind cache. A general
+/// Redis connection alone does not establish that invalidation contract.
+pub(super) fn bot_reader(
+    state: &AppState,
+    device_rest: bool,
+) -> crate::task_skills::kinds::KindCacheStore<'_, brz_mysql::MysqlService> {
+    let mut cache = crate::task_skills::kinds::KindCacheStore::new(
+        &state.mysql,
+        state.kind_cache_redis.as_ref(),
+        state.erp.as_ref(),
+        &state.entity_resolvers,
+    );
+    cache.use_kind_cache = device_rest && state.kind_cache_redis.is_some();
+    cache
 }

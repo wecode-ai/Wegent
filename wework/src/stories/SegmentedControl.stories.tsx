@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ComponentProps } from 'react'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useTranslation } from '@/hooks/useTranslation'
 import { SegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
@@ -16,11 +16,12 @@ const meta = {
 } satisfies Meta<typeof SegmentedControl>
 export default meta
 type Story = StoryObj<Record<string, never>>
-function Example() {
+function Example({ appearance }: Pick<ComponentProps<typeof SegmentedControl>, 'appearance'>) {
   const { t } = useTranslation('componentCatalog')
   const [value, setValue] = useState('first')
   return (
     <SegmentedControl
+      appearance={appearance}
       label={t('name')}
       value={value}
       onChange={setValue}
@@ -38,3 +39,4 @@ function Example() {
   )
 }
 export const Default: Story = { render: () => <Example /> }
+export const Sliding: Story = { render: () => <Example appearance="sliding" /> }

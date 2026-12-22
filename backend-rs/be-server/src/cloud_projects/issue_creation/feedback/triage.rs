@@ -359,12 +359,6 @@ mod tests {
 
     #[test]
     fn classification_is_rust_owned_and_post_only() {
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let routes =
-            crate::RouteTable::compile(crate::hybrid::load_routes_config(&file).unwrap()).unwrap();
-        let path = "/api/v1/cloud-projects/1001/loop-items/WEWORK-1/feedback-classification";
-        assert!(routes.matches(&http::Method::POST, path));
-        assert!(!routes.matches(&http::Method::GET, path));
         let registered = brz_http_server::__private::inventory::iter::<
             crate::__http_registry_http_apis::Entry,
         >()

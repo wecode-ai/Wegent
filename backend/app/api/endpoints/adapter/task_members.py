@@ -13,6 +13,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.models.resource_member import MemberStatus as DBMemberStatus
 from app.models.user import User
@@ -125,7 +126,9 @@ def convert_to_group_chat(
     }
 
 
-@router.get("/{task_id}/members", response_model=TaskMemberListResponse)
+@standalone_route(
+    router.get("/{task_id}/members", response_model=TaskMemberListResponse)
+)
 def get_task_members(
     task_id: int,
     current_user: User = Depends(security.get_current_user),

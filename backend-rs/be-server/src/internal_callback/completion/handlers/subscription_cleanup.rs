@@ -141,10 +141,10 @@ impl CleanupJob {
     }
 }
 
-pub(super) struct RuntimeReference {
-    pub(super) id: i64,
-    pub(super) name: Option<String>,
-    pub(super) namespace: Option<String>,
+pub(crate) struct RuntimeReference {
+    pub(crate) id: i64,
+    pub(crate) name: Option<String>,
+    pub(crate) namespace: Option<String>,
 }
 
 pub(super) struct CleanupPlan {
@@ -225,6 +225,38 @@ pub(super) async fn prepare_auto_delete<T: MysqlTransaction>(
         .await
     } else {
         Ok(None)
+    }
+}
+
+/// Prepare cleanup in a short transaction, then admit its owned HTTP job.
+pub(super) async fn release_finished_executor<M: Mysql, R: Redis>(
+    ctx: &Completion<'_, M, R>,
+    mysql: &M,
+    execution: &Execution,
+    event: &TaskCompletedEvent<'_>,
+) {
+    // An already-terminal execution may still have runtime bindings. Finish
+    // inline cleanup in the same event, even after a no-op status CAS.
+    if event.inline_cleanup() {
+        if let Err(error) =
+            crate::internal_callback::completion::cleanup_inline_execution(ctx, event, execution)
+                .await
+        {
+            tracing::warn!(%error, task_id=event.task_id, "subscription runtime cleanup failed");
+        }
+        return;
+    }
+    match mysql
+        .with_transaction(async |tx| {
+            prepare_subscription(tx, ctx.tables, execution, event.task_id, event.subtask_id).await
+        })
+        .await
+    {
+        Ok(Some(plan)) => submit(ctx, event, plan),
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(%error, task_id = event.task_id, "runtime cleanup preparation failed; administrative cleanup may be required");
+        }
     }
 }
 
@@ -424,55 +456,65 @@ impl CleanupJob {
     }
 
     async fn delete_runtimes(&self) -> (bool, Vec<(String, String)>) {
-        let sandbox_id = self.plan.task_id.to_string();
-        let mode = self.executor_manager.get_sandbox(&sandbox_id).await;
-        let sandbox_deleted = if matches!(mode, SandboxLookup::Found | SandboxLookup::Failed) {
-            self.executor_manager.delete_sandbox(&sandbox_id).await.0
-        } else {
-            false
-        };
-        let mut successful_keys = Vec::new();
-        if matches!(mode, SandboxLookup::NotFound) {
-            // A terminal assistant may bind only the task sandbox. A confirmed
-            // 404 makes its empty runtime reference safe to acknowledge too.
-            successful_keys.extend(
-                self.plan
-                    .subtasks
-                    .iter()
-                    .filter(|row| row.name.as_deref().is_none_or(str::is_empty))
-                    .map(|row| {
-                        (
-                            row.namespace.clone().unwrap_or_default(),
-                            row.name.clone().unwrap_or_default(),
-                        )
-                    }),
-            );
-        }
-        if matches!(mode, SandboxLookup::NotFound | SandboxLookup::Failed) {
-            let mut attempted = Vec::new();
-            for row in &self.plan.subtasks {
-                let Some(name) = row.name.as_deref().filter(|name| !name.is_empty()) else {
-                    continue;
-                };
-                let key = (row.namespace.clone().unwrap_or_default(), name.to_string());
-                if attempted.contains(&key) {
-                    continue;
-                }
-                attempted.push(key.clone());
-                match self
-                    .executor_manager
-                    .delete_executor_task(&key.1, &key.0)
-                    .await
-                {
-                    Ok(()) => successful_keys.push(key),
-                    Err(error) => {
-                        tracing::warn!(%error, task_id = self.task_id, "executor delete failed")
-                    }
+        delete_bindings(
+            &self.executor_manager,
+            self.plan.task_id,
+            &self.plan.subtasks,
+            true,
+        )
+        .await
+    }
+}
+
+pub(crate) async fn delete_bindings(
+    manager: &ExecutorManager,
+    task_id: i64,
+    subtasks: &[RuntimeReference],
+    acknowledge_absent: bool,
+) -> (bool, Vec<(String, String)>) {
+    let sandbox_id = task_id.to_string();
+    let mode = manager.get_sandbox(&sandbox_id).await;
+    let sandbox_deleted = if matches!(mode, SandboxLookup::Found | SandboxLookup::Failed) {
+        manager.delete_sandbox(&sandbox_id).await.0
+    } else {
+        false
+    };
+    let mut successful_keys = Vec::new();
+    if acknowledge_absent && matches!(mode, SandboxLookup::NotFound) {
+        // A terminal assistant may bind only the task sandbox. A confirmed
+        // 404 makes its empty runtime reference safe to acknowledge too.
+        successful_keys.extend(
+            subtasks
+                .iter()
+                .filter(|row| row.name.as_deref().is_none_or(str::is_empty))
+                .map(|row| {
+                    (
+                        row.namespace.clone().unwrap_or_default(),
+                        row.name.clone().unwrap_or_default(),
+                    )
+                }),
+        );
+    }
+    if matches!(mode, SandboxLookup::NotFound | SandboxLookup::Failed) {
+        let mut attempted = Vec::new();
+        for row in subtasks {
+            let Some(name) = row.name.as_deref().filter(|name| !name.is_empty()) else {
+                continue;
+            };
+            let key = (row.namespace.clone().unwrap_or_default(), name.to_string());
+            if attempted.contains(&key) {
+                continue;
+            }
+            attempted.push(key.clone());
+            match manager.delete_executor_task(&key.1, &key.0).await {
+                Ok(()) => successful_keys.push(key),
+                Err(error) => {
+                    tracing::warn!(%error, task_id, "executor delete failed")
                 }
             }
         }
-        (sandbox_deleted, successful_keys)
     }
+    (sandbox_deleted, successful_keys)
 }
 
 pub(super) fn deleted_statement(tables: Tables) -> String {
@@ -510,8 +552,11 @@ async fn active_task<T: MysqlTransaction>(
     tables: Tables,
     task_id: i64,
 ) -> MysqlResult<Option<MysqlRow>> {
-    tx.fetch_optional(sql::resolve_owner_statement(tables.tasks), (task_id,))
-        .await
+    tx.fetch_optional(
+        crate::task_store_statements::active_task_projection_statement(tables.tasks),
+        (task_id,),
+    )
+    .await
 }
 
 async fn is_finished_turn<T: MysqlTransaction>(

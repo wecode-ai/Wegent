@@ -18,6 +18,7 @@ use wegent_project_coordination::{
     loop_item_pages::{
         PageIssue, get_issue,
         projection::{issue_response_with_on, priority_from_labels},
+        with_parent,
     },
     loop_tasks::{
         http_error::HttpError,
@@ -74,21 +75,7 @@ fn status(input: &Input) -> Result<&str, FastApiError> {
     Ok(value)
 }
 
-fn with_parent(description: &str, parent: Option<&str>) -> String {
-    let content = description
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("Wegent-Parent:"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    match parent.filter(|s| !s.is_empty()) {
-        Some(id) => format!("{}\n\nWegent-Parent: {id}", content.trim_end())
-            .trim()
-            .to_owned(),
-        None => content.trim_end().to_owned(),
-    }
-}
-
-fn labels(
+pub(super) fn labels(
     input: &Input,
     creator: i32,
     name: &str,
@@ -288,7 +275,7 @@ pub(super) async fn create(
     ))
 }
 
-async fn persist_index(
+pub(super) async fn persist_index(
     tx: &mut Tx,
     board: &ProjectRow,
     id: &str,
@@ -297,17 +284,23 @@ async fn persist_index(
     issue: &PageIssue,
 ) -> Result<(), FastApiError> {
     let project = board.id.as_str();
+    use wegent_backend_persistence::sql_support::quote_sql_literal as quote;
+    use wegent_project_coordination::cloud_projects::LOOP_ITEMS_COLUMNS;
     let existing: Option<MysqlRow> = tx
         .fetch_optional(
-            "SELECT metadata FROM loop_items WHERE id=? AND cloud_project_id=? \
-             AND resource_type='task' FOR UPDATE",
-            (id, project),
+            format!(
+                "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items WHERE loop_items.id = {} AND \
+             loop_items.cloud_project_id = {} AND loop_items.resource_type IN ('task') FOR UPDATE",
+                quote(id),
+                quote(project)
+            ),
+            (),
         )
         .await
         .map_err(HttpError::internal)?;
     let mut metadata = match &existing {
         Some(row) => row
-            .get::<Json<Value>>("metadata")
+            .get::<Json<Value>>("loop_items_metadata")
             .map_err(HttpError::internal)?
             .map(|value| value.0)
             .filter(Value::is_object)

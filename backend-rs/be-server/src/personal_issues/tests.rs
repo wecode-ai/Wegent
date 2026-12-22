@@ -85,65 +85,6 @@ fn unknown_permission_fields_and_invalid_dates_are_rejected() {
 }
 
 #[test]
-fn active_route_inventory_selects_all_independent_issue_operations() {
-    let config = crate::load_routes_config(std::path::Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../config/routes.toml"
-    )))
-    .unwrap();
-    let routes = crate::RouteTable::compile(config).unwrap();
-    for (method, path) in [
-        (http::Method::GET, "/api/v1/personal-issues"),
-        (http::Method::GET, "/api/v1/me/issue-assignment-count"),
-        (
-            http::Method::DELETE,
-            "/api/v1/loop-items/one/collaborators/8",
-        ),
-        (http::Method::POST, "/api/v1/personal-issues"),
-        (http::Method::POST, "/api/v1/loop-items"),
-        (http::Method::POST, "/api/v1/personal-issues/share"),
-        (http::Method::GET, "/api/v1/personal-issues/shared-from"),
-        (http::Method::GET, "/api/v1/personal-issues/one/source"),
-        (
-            http::Method::GET,
-            "/api/v1/personal-issues/one/attachments/file",
-        ),
-        (http::Method::GET, "/api/v1/personal-issues/one"),
-        (
-            http::Method::GET,
-            "/api/v1/personal-issues/one/agents/7/binding",
-        ),
-        (
-            http::Method::PATCH,
-            "/api/v1/personal-issues/one/agent-bindings",
-        ),
-        (
-            http::Method::GET,
-            "/api/v1/personal-issues/one/agents/7/runs",
-        ),
-        (
-            http::Method::POST,
-            "/api/v1/personal-issues/one/agents/7/runs",
-        ),
-        (
-            http::Method::GET,
-            "/api/v1/personal-issues/one/agents/7/runs/abc",
-        ),
-        (http::Method::PATCH, "/api/v1/personal-issues/one"),
-        (http::Method::DELETE, "/api/v1/personal-issues/one"),
-        (http::Method::GET, "/api/v1/personal-issues/one/comments"),
-        (http::Method::POST, "/api/v1/personal-issues/one/comments"),
-        (http::Method::POST, "/api/v1/personal-issues/one/project"),
-        (
-            http::Method::GET,
-            "/api/v1/personal-issues/one/resources/agent/12",
-        ),
-    ] {
-        assert!(routes.matches(&method, path), "{method} {path}");
-    }
-}
-
-#[test]
 fn resource_invitations_are_explicit_and_do_not_grant_human_access() {
     let mut row = issue();
     row.metadata

@@ -1240,12 +1240,41 @@ struct RevisionInput<'a> {
     user: Value,
 }
 
+struct NativePrompt<'a> {
+    client_id: &'a str,
+    snapshot: &'a mut dyn FnMut(&RuntimeTaskLink),
+}
+
+impl NativePrompt<'_> {
+    fn take_binding(
+        &self,
+        task: &mut RuntimeTaskLink,
+        original: &Value,
+    ) -> io::Result<Option<Value>> {
+        let mut projected = task
+            .runtime_handle
+            .as_object_mut()
+            .and_then(|handle| handle.remove("userMessagePresentations"));
+        let row = projected
+            .as_mut()
+            .and_then(Value::as_array_mut)
+            .filter(|rows| rows.len() == 1)
+            .and_then(Vec::pop)
+            .filter(|row| row["clientUserMessageId"] == self.client_id)
+            .ok_or_else(|| {
+                io::Error::other("Native update changed the selected prompt identity")
+            })?;
+        Ok((row != *original).then_some(row))
+    }
+}
+
 struct PendingTurnWrite<'a> {
     turn_id: &'a str,
     guard: &'a dyn Fn(&RuntimeTaskLink) -> bool,
     message: Option<Value>,
     revision: Option<RevisionInput<'a>>,
     presentation: Option<Value>,
+    native_prompt: Option<NativePrompt<'a>>,
     terminal_status: Option<PortableTurnStatus>,
 }
 
@@ -2593,6 +2622,53 @@ impl RuntimeWorkStore {
         self.update_task_with_persistence(local_task_id, updater, true, |_| ())
     }
 
+    /// Bind a native turn to one saved prompt alongside the task metadata.
+    /// The updater may be staged again after a peer write. The event snapshot
+    /// only needs the opening prompt, never the rest of the transcript.
+    pub(super) fn update_native_prompt<T>(
+        &self,
+        task_id: &str,
+        client_id: Option<&str>,
+        mut update: impl FnMut(&mut RuntimeTaskLink),
+        snapshot: impl Fn(&RuntimeTaskLink) -> T,
+    ) -> Option<T> {
+        if let Some(client_id) =
+            client_id.filter(|id| self.sqlite.is_some() && !id.is_empty() && id.trim() == *id)
+        {
+            let mut result = None;
+            let write = self.write_task_rows_incrementally_result(
+                task_id,
+                PendingTurnWrite {
+                    turn_id: "",
+                    guard: &|_| true,
+                    message: None,
+                    revision: None,
+                    presentation: None,
+                    native_prompt: Some(NativePrompt {
+                        client_id,
+                        snapshot: &mut |task| result = Some(snapshot(task)),
+                    }),
+                    terminal_status: None,
+                },
+                |task| {
+                    update(task);
+                    (false, None)
+                },
+                || (),
+            );
+            match write {
+                Ok(Some(())) => return result,
+                Err(error) => {
+                    log_incremental_task_write_error(error);
+                    return None;
+                }
+                // Unindexed legacy prompts and identity-only sends need the full handle.
+                Ok(None) => {}
+            }
+        }
+        self.update_task_with_persistence(task_id, update, true, snapshot)
+    }
+
     /// A thread-binding update can append to the closed-session history.
     pub(super) fn update_task_thread(
         &self,
@@ -2600,6 +2676,25 @@ impl RuntimeWorkStore {
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<()> {
         self.update_task_indexed(local_task_id, |task, _| updater(task), true, true, |_| ())
+    }
+
+    /// Platform Codex history belongs to the provider. Keep its local echo
+    /// available for pane refreshes without creating a durable Shell row.
+    pub(super) fn append_codex_platform_input(&self, task_id: &str, message: Value) -> Option<()> {
+        self.refresh_index_from_disk_if_changed();
+        if self.persistence_unavailable {
+            return None;
+        }
+        let mut index = self.index.lock().expect("runtime work index poisoned");
+        let task = index.tasks.get_mut(task_id)?;
+        if task.runtime != "codex" {
+            return None;
+        }
+        super::runtime_handle_messages::append_runtime_handle_message(
+            &mut task.runtime_handle,
+            message,
+        );
+        Some(())
     }
 
     /// Append the current Shell turn without cloning or comparing earlier messages.
@@ -2619,6 +2714,7 @@ impl RuntimeWorkStore {
                 message,
                 revision: None,
                 presentation,
+                native_prompt: None,
                 terminal_status: None,
             },
             |task| {
@@ -2669,6 +2765,7 @@ impl RuntimeWorkStore {
                 message: Some(message),
                 revision: None,
                 presentation: None,
+                native_prompt: None,
                 terminal_status,
             },
             |task| {
@@ -2729,6 +2826,7 @@ impl RuntimeWorkStore {
                     user,
                 }),
                 presentation,
+                native_prompt: None,
                 terminal_status: Some(PortableTurnStatus::Completed),
             },
             |task| {
@@ -2873,6 +2971,7 @@ impl RuntimeWorkStore {
                 message: None,
                 revision: None,
                 presentation: None,
+                native_prompt: None,
                 terminal_status: None,
             },
             update,
@@ -2985,6 +3084,7 @@ impl RuntimeWorkStore {
             message,
             revision,
             presentation,
+            native_prompt,
             terminal_status,
         } = turn_write;
         self.refresh_index_from_disk_if_changed();
@@ -2998,6 +3098,30 @@ impl RuntimeWorkStore {
         if !guard(task) {
             return Ok(None);
         }
+        let selected = if let Some(prompt) = native_prompt.as_ref() {
+            let state = sqlite
+                .lock()
+                .map_err(|_| io::Error::other("Runtime work SQLite lock is poisoned"))?;
+            let ordinal = state.database.prompt_ordinal(task_id, prompt.client_id)?;
+            if state.database.generation()? != state.generation {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "Native prompt changed on another writer",
+                ));
+            }
+            let Some(ordinal) = ordinal else {
+                return Ok(None);
+            };
+            let row = &task.runtime_handle["userMessagePresentations"][ordinal];
+            if row["clientUserMessageId"] != prompt.client_id {
+                return Err(io::Error::other(
+                    "Native prompt index does not match the selected input",
+                ));
+            }
+            Some(ordinal)
+        } else {
+            None
+        };
         let Some(handle) = task.runtime_handle.as_object_mut() else {
             return Ok(None);
         };
@@ -3012,7 +3136,21 @@ impl RuntimeWorkStore {
         let mut next = task.clone();
         let before = MetadataSnapshot::capture(task);
         let lifecycle_before = task_lifecycle(task);
+        let selected_prompt =
+            selected.and_then(|index| presentations.as_ref().map(|rows| &rows[index]));
+        if let Some(row) = selected_prompt {
+            next.runtime_handle["userMessagePresentations"] = Value::Array(vec![row.clone()]);
+        }
         let (clear_messages, role_receipt) = update(&mut next);
+        let binding = native_prompt
+            .as_ref()
+            .zip(selected_prompt)
+            .map(|(prompt, row)| {
+                prompt
+                    .take_binding(&mut next, row)
+                    .map(|bound| *presentation = bound)
+            })
+            .transpose();
         let clear_messages = clear_messages && messages.is_some();
         let lifecycle_changed = lifecycle_before != task_lifecycle(&next);
         let metadata_changed = before.advance(&mut next);
@@ -3047,7 +3185,9 @@ impl RuntimeWorkStore {
                 .as_str()
                 .map(|operation| (operation, *turn_id, message))
         });
-        let written = if changed || role_receipt.is_some() {
+        let written = if let Err(error) = binding {
+            Err(error)
+        } else if changed || role_receipt.is_some() {
             sqlite
                 .lock()
                 .map_err(|_| io::Error::other("Runtime work SQLite lock is poisoned"))
@@ -3080,6 +3220,12 @@ impl RuntimeWorkStore {
         };
         match written {
             Ok(Some(presentation_index)) => {
+                if let (Some(prompt), Some(original)) = (native_prompt, selected_prompt) {
+                    let row = presentation.as_ref().unwrap_or(original);
+                    next.runtime_handle["userMessagePresentations"] =
+                        Value::Array(vec![row.clone()]);
+                    (prompt.snapshot)(&next);
+                }
                 // The thread tag owns its transient completed cache.
                 if let Some(completed) = completed_transcript.filter(|_| {
                     revision.is_none()

@@ -240,6 +240,8 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
             .extra
             .insert("client_user_message_id".to_owned(), client_user_message_id);
     }
+    // A saved execution request may describe the previous turn.
+    request.extra.remove("runtime_generated_user_message");
     if let Some(generated_user_message) = runtime_generated_user_message(payload) {
         request.extra.insert(
             "runtime_generated_user_message".to_owned(),
@@ -324,13 +326,16 @@ fn runtime_generated_user_message(payload: &Value) -> Option<Value> {
     let source = payload.get("source").filter(|value| value.is_object())?;
     if !matches!(
         string_field(source, "source").as_deref(),
-        Some("im" | "connection_event" | "connection_work")
+        Some("im" | "connection_event" | "connection_work" | "wework_control")
     ) {
         return None;
     }
     let id = string_field(payload, "clientUserMessageId")
         .or_else(|| string_field(payload, "client_user_message_id"))?;
-    let message = string_field(payload, "message").or_else(|| string_field(payload, "content"))?;
+    let message = ["message", "content"]
+        .into_iter()
+        .filter_map(|key| raw_string_field_ref(payload, key))
+        .find(|text| !text.trim().is_empty())?;
     let created_at = payload
         .get("createdAt")
         .or_else(|| payload.get("created_at"))
@@ -1329,6 +1334,12 @@ mod tests {
             })
         );
         assert_eq!(request.prompt, "Internal event delivery payload");
+
+        apply_runtime_payload_metadata(
+            &mut request,
+            &json!({"clientUserMessageId": "manual", "message": "Next request"}),
+        );
+        assert!(!request.extra.contains_key("runtime_generated_user_message"));
     }
 
     #[test]

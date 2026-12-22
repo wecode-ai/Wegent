@@ -48,6 +48,7 @@ def list_project_task_summaries(
         model.project_id,
         model.created_at,
         model.updated_at,
+        model.is_active,
         model.json[("spec", "title")].label("title"),
         model.json[("spec", "device_id")].label("device_id"),
         model.json[("spec", "is_group_chat")].label("is_group_chat"),
@@ -87,5 +88,6 @@ def _project_task_summary(row: Row) -> ProjectTaskSummary:
         project_id=row.project_id,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        is_active=row.is_active,
         json={"spec": spec, "status": status},
     )

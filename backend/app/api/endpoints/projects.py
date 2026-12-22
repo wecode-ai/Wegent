@@ -11,9 +11,11 @@ Projects are containers for organizing tasks. Each task can belong to one projec
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
+from pydantic import Field
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.constants import CLIENT_ORIGIN_FRONTEND, SUPPORTED_CLIENT_ORIGINS
 from app.core.security import get_current_user
 from app.models.user import User
@@ -30,13 +32,14 @@ from app.schemas.project import (
     ProjectTaskCreate,
     ProjectTaskDeletionCount,
     ProjectTaskDeletionScope,
+    ProjectTaskDeletionStatus,
     ProjectTaskListResponse,
     ProjectWithTasksResponse,
     ProjectWorktreeDeleteResponse,
     ProjectWorktreeListResponse,
     RemoveTaskFromProjectResponse,
 )
-from app.schemas.task import TaskArchiveBatchResponse
+from app.schemas.task import MAX_TASK_DELETE_BATCH_SIZE, TaskArchiveBatchResponse
 from app.services import (
     project_device_session_service,
     project_service,
@@ -54,7 +57,9 @@ ClientOriginQuery = Annotated[
 ]
 
 
-@router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
+@standalone_route(
+    router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
+)
 def create_project_endpoint(
     project_create: ProjectCreate,
     current_user: User = Depends(get_current_user),
@@ -180,7 +185,7 @@ async def delete_project_worktree_endpoint(
         )
 
 
-@router.get("/{project_id}", response_model=ProjectWithTasksResponse)
+@standalone_route(router.get("/{project_id}", response_model=ProjectWithTasksResponse))
 def get_project_endpoint(
     project_id: int = Path(..., description="Project ID"),
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
@@ -206,7 +211,9 @@ def get_project_endpoint(
     return project
 
 
-@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+@standalone_route(
+    router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+)
 def delete_project_endpoint(
     project_id: int = Path(..., description="Project ID"),
     require_empty: bool = Query(
@@ -352,11 +359,14 @@ async def start_project_code_server_session_endpoint(
 # ============================================================================
 
 
-@router.get(
-    "/{project_id}/tasks",
-    response_model=ProjectTaskListResponse
-    | ProjectTaskDeletionScope
-    | ProjectTaskDeletionCount,
+@standalone_route(
+    router.get(
+        "/{project_id}/tasks",
+        response_model=ProjectTaskListResponse
+        | ProjectTaskDeletionScope
+        | ProjectTaskDeletionCount
+        | ProjectTaskDeletionStatus,
+    )
 )
 def list_project_tasks_endpoint(
     project_id: int = Path(..., description="Project ID"),
@@ -367,14 +377,26 @@ def list_project_tasks_endpoint(
     include_total: bool = Query(
         True, description="Whether to count all matching tasks"
     ),
-    deletion_scope: Literal["count", "ids"] | None = Query(
-        None, description="Preview or capture the task deletion scope as project owner"
+    include_pending_cleanup: bool = Query(
+        False, description="Include the owner's tasks awaiting deletion cleanup"
+    ),
+    deletion_scope: Literal["count", "ids", "status"] | None = Query(
+        None, description="Preview, capture, or verify deletion as project owner"
+    ),
+    task_id: list[Annotated[int, Field(gt=0, le=2**63 - 1)]] | None = Query(
+        None, min_length=1, max_length=MAX_TASK_DELETE_BATCH_SIZE
     ),
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """List one page of active tasks in an accessible project."""
+    if deletion_scope == "status":
+        if not task_id:
+            raise HTTPException(status_code=422, detail="Task IDs are required")
+        return project_service.project_task_deletion_status(
+            db, project_id, current_user.id, client_origin, task_id
+        )
     if deletion_scope is not None:
         if deletion_scope == "ids" and cursor is not None:
             raise HTTPException(
@@ -398,13 +420,16 @@ def list_project_tasks_endpoint(
         title=title,
         client_origin=client_origin,
         include_total=include_total,
+        include_pending_cleanup=include_pending_cleanup,
     )
 
 
-@router.post(
-    "/{project_id}/tasks",
-    response_model=AddTaskToProjectResponse,
-    status_code=status.HTTP_201_CREATED,
+@standalone_route(
+    router.post(
+        "/{project_id}/tasks",
+        response_model=AddTaskToProjectResponse,
+        status_code=status.HTTP_201_CREATED,
+    )
 )
 def add_task_to_project_endpoint(
     project_id: int = Path(..., description="Project ID"),
@@ -437,9 +462,11 @@ def add_task_to_project_endpoint(
         )
 
 
-@router.delete(
-    "/{project_id}/tasks/{task_id}",
-    response_model=RemoveTaskFromProjectResponse,
+@standalone_route(
+    router.delete(
+        "/{project_id}/tasks/{task_id}",
+        response_model=RemoveTaskFromProjectResponse,
+    )
 )
 def remove_task_from_project_endpoint(
     project_id: int = Path(..., description="Project ID"),

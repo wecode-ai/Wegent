@@ -12,6 +12,7 @@ import {
 } from '@/components/chat/requestUserInputMessages'
 import type { WorkbenchMessage } from '@/types/workbench'
 import { isDeliveredRequestUserInputReply } from '@wegent/chat-core/runtime-user-input'
+import { lastHistoryIndex } from '@wegent/chat-core/runtime-conversation-turns'
 
 type QuestionTarget = { payload: RequestUserInputPayload; questionId: string }
 type GroupedInput = RequestUserInputPayload & { questionTargets?: Record<string, QuestionTarget> }
@@ -98,15 +99,15 @@ export function pendingRequestUserInputPayloads(
   const asyncPayloads: RequestUserInputPayload[] = []
   let planPayload: RequestUserInputPayload | null = null
   let humanReplySeen = false
-  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
-    const message = messages[messageIndex]
+  const blocking: RequestUserInputPayload[] = []
+  lastHistoryIndex(messages, message => {
     if (isDeliveredRequestUserInputReply(message)) {
       if (message.runtimeGuidance === true) {
         // Steered guidance can answer async questions without settling a still-blocking approval.
         humanReplySeen = true
-        continue
+        return false
       }
-      break
+      return true
     }
 
     const blocks = message.blocks
@@ -115,7 +116,10 @@ export function pendingRequestUserInputPayloads(
         const block = blocks[blockIndex]
         if (!isPendingRequestUserInputBlock(block, hiddenRequestUserInputIds)) continue
         const payload = block.renderPayload
-        if (!isAsyncRequestUserInputPayload(payload)) return [payload]
+        if (!isAsyncRequestUserInputPayload(payload)) {
+          blocking.push(payload)
+          return true
+        }
         if (!humanReplySeen) asyncPayloads.push(payload)
       }
     }
@@ -123,7 +127,9 @@ export function pendingRequestUserInputPayloads(
     if (!humanReplySeen) {
       planPayload ??= pendingImplementationPlanPayload(message, hiddenRequestUserInputIds)
     }
-  }
+    return false
+  })
+  if (blocking.length) return blocking
   if (asyncPayloads.length === 0) return planPayload ? [planPayload] : []
   const seen = new Set<string>()
   return asyncPayloads.reverse().filter(payload => {

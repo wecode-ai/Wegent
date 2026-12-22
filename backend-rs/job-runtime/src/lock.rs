@@ -11,6 +11,8 @@ use super::{BackgroundJobsClient, client::random_id};
 #[path = "lock_tests.rs"]
 mod tests;
 
+pub use with_lock_watchdog as with_delivery_lock;
+
 /// The key is complete and application-owned; this helper adds no prefix.
 pub async fn with_lock_watchdog<T, F>(
     client: &BackgroundJobsClient,

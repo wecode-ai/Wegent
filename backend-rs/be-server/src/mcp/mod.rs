@@ -11,14 +11,13 @@
 //! explicit session termination (not used in stateless mode). This module owns
 //! the shared transport framing and the per-server JSON-RPC behavior.
 
-mod cards;
-mod image;
+pub(crate) mod cards;
+pub(crate) mod image;
 pub mod interactive_form_question;
-#[cfg(test)]
-mod knowledge_external_route_tests;
 mod media_understanding;
 mod media_understanding_tool;
 mod prompt_optimization;
 mod system;
+mod wework_space;
 
 use wegent_mcp_transport::{protocol, tools, transport};

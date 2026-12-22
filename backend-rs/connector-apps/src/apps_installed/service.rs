@@ -36,6 +36,7 @@ pub struct ConnectorApp {
     pub(crate) visibility: String,
     pub(crate) allowed_roles: Vec<String>,
     pub(crate) auth_type: String,
+    pub(crate) oauth_epoch: String,
     pub(crate) transport: String,
     pub(crate) mcp_url: String,
     pub tool_loading_mode: String,
@@ -60,6 +61,8 @@ pub struct ConnectorApp {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct AppSpec {
+    #[serde(rename = "oauthClientEpoch")]
+    oauth_epoch: serde_json::Value,
     #[serde(deserialize_with = "brz_json::adapters::null_as_default")]
     name: String,
     #[serde(deserialize_with = "brz_json::adapters::null_as_default")]
@@ -79,6 +82,18 @@ struct AppSpec {
         deserialize_with = "brz_json::adapters::null_as_default"
     )]
     auth_type: String,
+    /// `spec.get("oauthScope")`, echoed as-is by the administrator view.
+    #[serde(rename = "oauthScope")]
+    oauth_scope: Option<String>,
+    /// `spec.get("oauthClientEncrypted")`: the administrator view only reads
+    /// its truthiness.
+    #[serde(rename = "oauthClientEncrypted")]
+    #[json(presence, lenient)]
+    oauth_client_encrypted: serde_json::Value,
+    /// `spec.get("oauthClientRegistered")`, ORed with the encrypted client.
+    #[serde(rename = "oauthClientRegistered")]
+    #[json(presence, lenient)]
+    oauth_client_registered: serde_json::Value,
     #[serde(deserialize_with = "brz_json::adapters::null_as_default")]
     transport: String,
     #[serde(
@@ -150,6 +165,11 @@ pub fn row_to_app(row: &KindRow) -> ConnectorApp {
     let spec = AppSpec::from_row(row);
     ConnectorApp {
         id: row.kinds_id,
+        oauth_epoch: if json_truthy(&spec.oauth_epoch) {
+            wegent_python_compat::json_compat::python_str(&spec.oauth_epoch)
+        } else {
+            String::new()
+        },
         slug: row.kinds_name.clone(),
         // `str(spec.get("name") or row.name)`: an empty spec name falls back
         // to the slug.
@@ -205,6 +225,39 @@ pub fn row_to_app(row: &KindRow) -> ConnectorApp {
         http_tools: spec.http_tools.into_value().unwrap_or_default(),
         created_at: row.kinds_created_at,
         updated_at: row.kinds_updated_at,
+    }
+}
+
+/// The OAuth members of the administrator connector view
+/// (`ConnectorAppService.admin_response`).
+pub struct OAuthAdminFields {
+    pub oauth_scope: Option<String>,
+    pub oauth_client_registered: bool,
+}
+
+/// Project `spec["oauthScope"]` and
+/// `bool(spec["oauthClientEncrypted"] or spec["oauthClientRegistered"])` from
+/// the raw stored row, which is where the source's `admin_response` reads them.
+pub fn oauth_admin_fields(row: &KindRow) -> OAuthAdminFields {
+    let spec = AppSpec::from_row(row);
+    let encrypted = spec.oauth_client_encrypted.into_value();
+    let registered = spec.oauth_client_registered.into_value();
+    OAuthAdminFields {
+        oauth_scope: spec.oauth_scope,
+        oauth_client_registered: encrypted.as_ref().is_some_and(json_truthy)
+            || registered.as_ref().is_some_and(json_truthy),
+    }
+}
+
+/// Python truthiness for a decoded JSON value.
+fn json_truthy(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(flag) => *flag,
+        serde_json::Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        serde_json::Value::String(text) => !text.is_empty(),
+        serde_json::Value::Array(items) => !items.is_empty(),
+        serde_json::Value::Object(fields) => !fields.is_empty(),
     }
 }
 
@@ -292,38 +345,42 @@ pub(crate) async fn available_app_ids<'a, M: Mysql>(
     user_id: i64,
 ) -> MysqlResult<HashSet<i64>> {
     let mut available = HashSet::new();
-    let mut oauth_apps = HashMap::new();
+    let mut oauth_apps = std::collections::BTreeMap::new();
     for app in apps {
         if app.auth_type == "none" {
             available.insert(app.id);
         } else {
-            oauth_apps.insert(app.slug.as_str(), app.id);
+            oauth_apps.insert(app.slug.as_str(), app);
         }
     }
     if oauth_apps.is_empty() {
         return Ok(available);
     }
-    let mut registrations = HashMap::new();
     let rows = db::list_connector_connections(mysql, user_id, oauth_apps.keys().copied()).await?;
-    for row in rows {
-        let Some(app_id) = oauth_apps.remove(row.kinds_name.as_str()) else {
+    let grants = rows
+        .iter()
+        .map(ConnectorConnection::from_row)
+        .collect::<Vec<_>>();
+    let owners = db::binding_owners(
+        mysql,
+        grants
+            .iter()
+            .filter(|g| g.slug != "github")
+            .filter_map(|g| g.oauth_registration_id),
+    )
+    .await?;
+    for grant in grants {
+        let Some(app) = oauth_apps.remove(grant.slug.as_str()) else {
             continue;
         };
-        let grant = ConnectorConnection::from_row(&row);
-        if !connection::is_usable(Some(&grant)) {
-            continue;
-        }
-        if grant.slug == "github" {
-            available.insert(app_id);
-        } else if let Some(id) = grant.oauth_registration_id {
-            registrations.insert(app_id, id);
-        }
-    }
-    let owners =
-        db::oauth_registration_owners(mysql, registrations.values().copied().collect()).await?;
-    for owner in owners {
-        if registrations.get(&owner.app_id) == Some(&owner.registration_id) {
-            available.insert(owner.app_id);
+        if connection::is_usable(Some(&grant))
+            && (grant.slug == "github"
+                || grant
+                    .oauth_registration_id
+                    .and_then(|id| owners.get(&id))
+                    .is_some_and(|(id, epoch)| *id == app.id && *epoch == app.oauth_epoch))
+        {
+            available.insert(app.id);
         }
     }
     Ok(available)
@@ -458,7 +515,7 @@ where
             .is_some_and(|stored| connection::response(Some(stored)).status == "expired")
         {
             let started = Instant::now();
-            match super::refresh::refresh(mysql, app, user.user_id()).await {
+            match super::refresh::refresh_observed(mysql, app, user.user_id(), row.as_ref()).await {
                 Ok(refreshed) => {
                     refreshed.log(&app.slug, "automatic", started);
                     connection = Some(refreshed.connection);
@@ -722,18 +779,16 @@ where
         }
         stored_apps.push((app, stored, validate_registration));
     }
-    let owners: HashMap<_, _> = db::oauth_registration_owners(mysql, registration_ids)
-        .await?
-        .into_iter()
-        .map(|owner| (owner.registration_id, owner.app_id))
-        .collect();
+    let owners = db::binding_owners(mysql, registration_ids).await?;
     let mut items = Vec::with_capacity(stored_apps.len());
     for (app, mut stored, validate_registration) in stored_apps {
         if validate_registration && let Some(grant) = stored.as_mut() {
             // Project the invalid binding as expired without changing the saved grant.
-            grant.oauth_registration_id = grant
-                .oauth_registration_id
-                .filter(|id| owners.get(id) == Some(&app.id));
+            grant.oauth_registration_id = grant.oauth_registration_id.filter(|id| {
+                owners
+                    .get(id)
+                    .is_some_and(|(owner, epoch)| *owner == app.id && *epoch == app.oauth_epoch)
+            });
         }
         let live_tools = tools_by_app.get(app.slug.as_str()).map(Vec::as_slice);
         if let Some(item) = installed_app_projection(app, stored.as_ref(), live_tools, compact) {

@@ -248,13 +248,14 @@ it('coalesces streamed Markdown appends with a desktop flush interval', async ()
     windowMarkdown: true,
     streamingTextFlushIntervalMs: 125,
   }
-  const render = (content: string, isStreaming = true) =>
+  const render = (content: string, isStreaming = true, batched = false) =>
     act(async () =>
       root.render(
         <MarkdownServicesProvider value={services}>
           <AssistantMarkdown
             content={content}
             isStreaming={isStreaming}
+            textBatched={batched}
             renderVisualization={() => null}
           />
         </MarkdownServicesProvider>
@@ -291,6 +292,15 @@ it('coalesces streamed Markdown appends with a desktop flush interval', async ()
   expect(container.querySelector('p')).toBe(paragraph)
   await advance(250)
   expect(container.textContent).toBe('Rewritten text with the final tail')
+
+  for (const suffix of [' three', ' three four']) {
+    const published = 'Rewritten text with the final tail' + suffix
+    await render(published, true, true)
+    expect(container.textContent).toBe(published)
+    await render(published + ' pending')
+    expect(container.textContent).toBe(published)
+    expect(container.querySelector('p')).toBe(paragraph)
+  }
 })
 
 it('renders tables and following paragraphs in completed desktop Markdown', async () => {

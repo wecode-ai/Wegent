@@ -23,11 +23,12 @@
 //!    raises `409 "Cloud project changed"`.
 //! 5. `db.refresh(project)` re-reads the row with the unlabeled entity
 //!    projection; `_project_response` re-runs `require_cloud_project_role`
-//!    (`Viewer`), resolves `_parent_contexts` and `_all_user_grant_roles`, and
-//!    renders `CloudProjectResponse`.
+//!    (`Viewer`) and resolves the workspace, public access and permission
+//!    sources with the same authorized projection as a point read.
 //!
 //! The post-commit `users` reload reproduces SQLAlchemy's `expire_on_commit`:
 //! the response path re-reads the caller by primary key before its first read.
+mod create;
 mod fields;
 pub(crate) use fields::workflow_definition_value;
 mod metadata;
@@ -35,6 +36,7 @@ pub use metadata::metadata_board_statuses;
 mod provider;
 mod request;
 mod statements;
+mod views;
 
 use chrono::Utc;
 use serde_json::{Map, Value};
@@ -47,10 +49,10 @@ use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
 use crate::json_compat::python_json_value;
 
-use super::response::{self, CloudProjectBody};
+use super::collaboration_access::{CollaborativeProject, updated_project_response};
 use super::{
-    ProjectListRow, all_user_grant_roles, cloud_project_not_found, internal_error, parent_contexts,
-    parse_project_id, project_access, project_access_point_statement, role_for_priority,
+    ProjectListRow, cloud_project_not_found, internal_error, parse_project_id,
+    project_access_point_statement, role_for_priority,
 };
 use request::CloudProjectUpdate;
 
@@ -80,7 +82,7 @@ async fn update_cloud_project(
     project_id: &str,
     #[auth] current_user: SessionUser,
     body: Value,
-) -> Result<CloudProjectBody, FastApiError> {
+) -> Result<CollaborativeProject, FastApiError> {
     update_project(state, project_id, &current_user, &body).await
 }
 
@@ -112,6 +114,12 @@ fn map_update_error(error: brz_mysql::MysqlError) -> FastApiError {
         if let Some(message) = reason.strip_prefix(REJECTION_PREFIX) {
             return FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message.to_owned());
         }
+        if let Some(message) = reason
+            .strip_prefix(CONFLICT_PREFIX)
+            .filter(|s| !s.is_empty())
+        {
+            return FastApiError::detail(StatusCode::CONFLICT, message.to_owned());
+        }
         if reason == CONFLICT_PREFIX {
             return FastApiError::detail(StatusCode::CONFLICT, "Cloud project changed");
         }
@@ -125,7 +133,7 @@ async fn update_project(
     project_id: &str,
     current_user: &SessionUser,
     body: &Value,
-) -> Result<CloudProjectBody, FastApiError> {
+) -> Result<CollaborativeProject, FastApiError> {
     // FastAPI validates the path parameter and the body before the endpoint
     // body runs; either failure is a 422 without dependency traffic.
     let project_number = parse_project_id(project_id)?;
@@ -143,20 +151,30 @@ async fn update_project(
     }
 
     let jwt_key = provider::jwt_key();
-    state
+    let (pending, project) = state
         .mysql
         .with_transaction(async |transaction| {
-            apply_update(transaction, &update, &target, user_id, &jwt_key).await
+            apply_update(transaction, &update, &target, user_id, &jwt_key).await?;
+            let project = refresh_project(&mut *transaction, project_number).await?;
+            if update.tag_change.is_some() {
+                return Ok((None, project));
+            }
+            crate::loop_item_executions::recheck_updated_project(
+                transaction,
+                state,
+                project_number,
+                user_id,
+            )
+            .await
+            .map(|pending| (Some(pending), project))
         })
         .await
         .map_err(map_update_error)?;
+    if let Some(pending) = pending {
+        pending.publish(state).await.map_err(internal_error)?;
+    }
 
-    // `db.refresh(project)`: the unlabeled entity projection re-reads the
-    // committed row.
-    let project = refresh_project(&state.mysql, project_number)
-        .await
-        .map_err(internal_error)?
-        .ok_or_else(cloud_project_not_found)?;
+    let project = project.ok_or_else(cloud_project_not_found)?;
 
     // `expire_on_commit` reloads the caller through a `Session.get` before the
     // response path dereferences `current_user.id`.
@@ -165,29 +183,19 @@ async fn update_project(
         .map_err(internal_error)?
         .unwrap_or_else(|| current_user.0.user_name.clone());
 
-    // `_project_response` -> `require_cloud_project_role(..., Viewer)`.
-    let (_, response_priority) = project_access(&state.mysql, project_number, user_id)
-        .await
-        .map_err(internal_error)?
-        .ok_or_else(cloud_project_not_found)?;
-    let response_role = role_for_priority(response_priority).unwrap_or("RestrictedAnalyst");
-
-    let project_ids = [project.id.clone()];
-    let contexts = parent_contexts(&state.mysql, &project_ids)
-        .await
-        .map_err(internal_error)?;
-    let all_user_roles = all_user_grant_roles(&state.mysql, &project_ids)
-        .await
-        .map_err(internal_error)?;
-
-    Ok(response::project_response(
-        &project,
+    // Reauthorize after the commit. Keep the refreshed entity for the body,
+    // just as the source session does, and derive both permission fields from
+    // the caller's current grants, never from the pre-update role.
+    updated_project_response(
+        &state.mysql,
+        project_number,
         user_id,
         &reloaded_name,
-        response_role,
-        all_user_roles.get(&project.id).map(String::as_str),
-        contexts.get(&project.id),
-    ))
+        project,
+    )
+    .await
+    .map_err(internal_error)?
+    .ok_or_else(cloud_project_not_found)
 }
 
 /// `require_cloud_project_role`'s row: the requested project id, its stored
@@ -211,11 +219,24 @@ async fn update_target<M: Mysql>(
         id: String,
         #[mysql(rename = "loop_items_metadata")]
         metadata: Option<Json<brz_json::OpaqueJson>>,
+        #[mysql(rename = "anon_1")]
+        workspace_id: Option<i64>,
         #[mysql(rename = "anon_3_priority")]
         priority: i64,
     }
     let statement = project_access_point_statement(user_id, project_id);
     let row: Option<Row> = mysql.fetch_optional(statement, ()).await?;
+    if let Some(row) = &row {
+        super::members::record_project_sources(
+            mysql,
+            project_id,
+            user_id,
+            row.workspace_id,
+            user_id,
+            super::AccessSession::Request,
+        )
+        .await?;
+    }
     Ok(row.map(|row| UpdateTarget {
         id: row.id,
         metadata: row
@@ -241,7 +262,30 @@ async fn apply_update<T: MysqlTransaction>(
     let values: Vec<&str> = direct.iter().map(|(_, value)| value.as_str()).collect();
 
     let project_number: i64 = target.id.parse().unwrap_or_default();
-    let metadata = if update.touches_metadata() {
+    if update.board_views.is_some()
+        && target
+            .metadata
+            .get("board_views")
+            .is_some_and(|v| v.is_object() && v["schema_version"] != 1)
+    {
+        return Err(brz_mysql::MysqlError::InvalidQuery {
+            reason: format!(
+                "{CONFLICT_PREFIX}Board views were saved by a newer version. Upgrade before editing."
+            ),
+        });
+    }
+    let metadata = if let Some((source, to)) = &update.tag_change {
+        let change = views::Change {
+            source,
+            target: to.as_deref(),
+        };
+        let metadata =
+            views::change_tags(transaction, &target.id, update.version, user_id, change).await?;
+        Some(metadata::MergeOutcome {
+            metadata,
+            grant_role: None,
+        })
+    } else if update.touches_metadata() {
         match metadata::merge_metadata(
             transaction,
             target.metadata.clone(),
@@ -341,8 +385,8 @@ fn render_python_datetime(value: chrono::NaiveDateTime) -> String {
 
 /// `db.refresh(project)`: re-read the project through the unlabeled entity
 /// projection and adapt it to the shared response row.
-async fn refresh_project<M: Mysql>(
-    mysql: &M,
+async fn refresh_project(
+    mut mysql: impl brz_mysql::MysqlExecutor,
     project_id: i64,
 ) -> Result<Option<ProjectListRow>, brz_mysql::MysqlError> {
     #[derive(Debug, FromMysqlRow)]
@@ -395,21 +439,17 @@ async fn reload_user<M: Mysql>(
 ) -> Result<Option<String>, brz_mysql::MysqlError> {
     #[derive(Debug, FromMysqlRow)]
     struct ReloadedUser {
-        #[mysql(rename = "id")]
-        id: i64,
-        #[mysql(rename = "user_name")]
+        #[mysql(rename = "users_user_name")]
         user_name: String,
     }
+    let columns = "users.user_name AS users_user_name";
     let row: Option<ReloadedUser> = mysql
         .fetch_optional(
-            crate::user_reader::USER_ENTITY_BY_ID_QUERY,
-            (i64::from(user_id),),
+            format!("SELECT {columns} FROM users WHERE users.id = {user_id}"),
+            (),
         )
         .await?;
-    Ok(row.map(|row| {
-        let _ = row.id;
-        row.user_name
-    }))
+    Ok(row.map(|row| row.user_name))
 }
 
 #[cfg(test)]

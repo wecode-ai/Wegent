@@ -924,6 +924,7 @@ export interface ProjectTask {
   task_id: number
   task_title: string
   task_status: TaskStatus
+  pending_cleanup?: boolean
   device_id?: string | null
   execution_workspace_source?: string | null
   execution_workspace_path?: string | null

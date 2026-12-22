@@ -16,6 +16,7 @@ use chrono::NaiveDateTime;
 use brz_json::JsonProjection;
 
 use crate::cloud_projects::LOOP_ITEMS_COLUMNS;
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 /// `LoopItem.metadata_json` fields consumed by the item access check
 /// (`app.services.loop_items.access.item_security`).
@@ -29,17 +30,28 @@ pub struct ItemSecurityMetadata {
 /// row plus the metadata needed by the `item_security` view gate. The full
 /// labeled `loop_items` projection matches the source ORM's `db.query(LoopItem)`
 /// rendering.
-#[derive(Debug, FromMysqlRow)]
+#[derive(Debug)]
 pub struct AttachmentTaskRow {
-    #[mysql(rename = "loop_items_id")]
     pub id: String,
-    #[mysql(rename = "loop_items_cloud_project_id")]
     pub cloud_project_id: String,
-    #[mysql(rename = "loop_items_metadata")]
     pub metadata: Option<Json<JsonProjection<ItemSecurityMetadata>>>,
 }
 
+impl FromMysqlRow for AttachmentTaskRow {
+    fn from_mysql_row(row: brz_mysql::MysqlRow) -> MysqlResult<Self> {
+        Ok(Self {
+            id: row.get_required("loop_items_id")?,
+            cloud_project_id: row.get("loop_items_cloud_project_id")?.unwrap_or_default(),
+            metadata: row.get("loop_items_metadata")?,
+        })
+    }
+}
+
 impl AttachmentTaskRow {
+    pub(super) fn project(&self) -> Option<&str> {
+        (!self.cloud_project_id.is_empty()).then_some(&self.cloud_project_id)
+    }
+
     /// `LoopItem.metadata_json["security_level"]` when present.
     pub fn security_level(&self) -> Option<&str> {
         self.metadata
@@ -53,6 +65,8 @@ impl AttachmentTaskRow {
 /// `LoopItemAttachmentResponse`.
 #[derive(Debug, FromMysqlRow)]
 pub struct AttachmentRow {
+    #[mysql(rename = "loop_items_metadata")]
+    pub metadata: Option<Json<serde_json::Value>>,
     #[mysql(rename = "loop_items_id")]
     pub id: String,
     #[mysql(rename = "loop_items_loop_item_id")]
@@ -81,12 +95,13 @@ pub async fn get_task_item<M: Mysql>(
         .fetch_optional(
             format!(
                 "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
-                 WHERE loop_items.id = ? \n\
+                 WHERE loop_items.id = {} \n\
                  AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
                      ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \n\
-                 AND loop_items.resource_type IN ('task') \n LIMIT 1"
+                 AND loop_items.resource_type IN ('task') \n LIMIT 1",
+                quote_sql_literal(item_id)
             ),
-            (item_id,),
+            (),
         )
         .await
 }
@@ -96,9 +111,13 @@ pub async fn get_task_item<M: Mysql>(
 /// is the `resource_type='attachment'` polymorphic child of `loop_items`).
 #[derive(Debug, FromMysqlRow)]
 pub struct AttachmentContentRow {
+    #[mysql(rename = "loop_items_loop_item_id")]
     pub loop_item_id: Option<String>,
+    #[mysql(rename = "loop_items_object_key")]
     pub object_key: Option<String>,
+    #[mysql(rename = "loop_items_content_type")]
     pub content_type: Option<String>,
+    #[mysql(rename = "loop_items_display_name")]
     pub display_name: Option<String>,
 }
 
@@ -111,11 +130,8 @@ pub async fn get_attachment<M: Mysql>(
 ) -> MysqlResult<Option<AttachmentContentRow>> {
     mysql
         .fetch_optional(
-            "SELECT loop_item_id, object_key, content_type, display_name \
-             FROM loop_items \
-             WHERE id = ? \
-             AND resource_type IN ('attachment')",
-            (attachment_id,),
+            format!("SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items WHERE loop_items.id = {} AND loop_items.resource_type IN ('attachment')",quote_sql_literal(attachment_id)),
+            (),
         )
         .await
 }
@@ -130,11 +146,12 @@ pub async fn list_attachments<M: Mysql>(
         .fetch_all(
             format!(
                 "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
-                 WHERE loop_items.loop_item_id = ? \n\
+                 WHERE loop_items.loop_item_id = {} \n\
                  AND loop_items.resource_type IN ('attachment') \n\
-                 ORDER BY loop_items.created_at DESC"
+                 ORDER BY loop_items.created_at DESC",
+                quote_sql_literal(item_id)
             ),
-            (item_id,),
+            (),
         )
         .await
 }
@@ -184,12 +201,12 @@ mod tests {
         assert!(item.is_none());
         let queries = mysql.queries();
         assert_eq!(queries.len(), 1);
-        assert_eq!(queries[0].args, 1);
+        assert_eq!(queries[0].args, 0);
         assert_eq!(
             normalize(&queries[0].sql),
             normalize(&format!(
                 "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items \
-                 WHERE loop_items.id = ? \
+                 WHERE loop_items.id = 'WEWORK2D8526-22' \
                  AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
                      ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
                  AND loop_items.resource_type IN ('task') LIMIT 1"
@@ -208,12 +225,12 @@ mod tests {
         assert!(rows.is_empty());
         let queries = mysql.queries();
         assert_eq!(queries.len(), 1);
-        assert_eq!(queries[0].args, 1);
+        assert_eq!(queries[0].args, 0);
         assert_eq!(
             normalize(&queries[0].sql),
             normalize(&format!(
                 "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items \
-                 WHERE loop_items.loop_item_id = ? \
+                 WHERE loop_items.loop_item_id = 'WEWORK2D8526-22' \
                  AND loop_items.resource_type IN ('attachment') \
                  ORDER BY loop_items.created_at DESC"
             ))

@@ -456,10 +456,13 @@ Use one height within an action group. A visible icon can remain `16px` inside
 a larger hit area. Mobile targets remain at least `44px × 44px` even though the
 desktop UI is denser.
 
-Tabs are compact neutral containers: `28px` high, `10px` outer radius, `8px`
-inner hover/active surface, `8px` horizontal padding, `8px` icon-label gap, and
-`14px` text. Inactive text is secondary; active text is primary. Close controls
-may reveal on hover/focus but must remain keyboard accessible.
+App-shell tabs are `28px` high with a `10px` outer radius, an `8px` inner radius
+for hover and selection, `8px` horizontal padding, an `8px` icon-label gap and
+`14px` text. Use secondary text for inactive tabs and primary text for the
+active tab. Close controls may reveal on hover or focus and must remain
+keyboard accessible.
+For mutually exclusive filters within one view, see
+[sliding segmented controls](#68-sliding-segmented-controls).
 
 ### 5.3 Sidebar
 
@@ -1031,6 +1034,41 @@ Neither scrollbar may add a permanent footer gutter or change the column width.
 Constrain third-party intrinsic measurement wrappers to the viewport width so a
 long unbroken card title cannot widen or clip the card, and reserve a small
 content inset so card edges do not overlap the vertical thumb.
+
+### 6.8 Sliding segmented controls
+
+Use the shared [`SegmentedControl`](../packages/collaboration/src/controls/SegmentedControl.tsx)
+with `appearance="sliding"` for a small set of mutually exclusive filters that
+fit on one line and update the same view. Keep page navigation in tabs and
+use the default appearance for compact settings. Compare `Default` and
+`Sliding` in [Storybook](src/stories/SegmentedControl.stories.tsx).
+
+- **Track.** Use equal-width segments with no gap, a borderless neutral track,
+  a `12px` outer radius and a `3px` inset. Each segment is at least `32px` high
+  on desktop. Preserve a minimum `44px × 44px` touch target on mobile.
+- **Selection.** Place one rounded surface behind the selected label. Use a
+  `9px` radius, a subtle `1px` ring and `shadow-sm`. Use the background token
+  on a lightly tinted track in light mode and a translucent light surface on
+  a darker track in dark mode. Give the active label primary text contrast.
+  Hover may tint an inactive segment without moving the selection.
+- **Motion.** Apply the filter immediately. Slide only the selection surface
+  using `translateX` in steps of its own width over `300ms` with
+  `cubic-bezier(0.32, 0, 0.2, 1)`. Keep labels, icons, counts and the surrounding
+  layout stationary. Resizing must keep the surface aligned with the selected
+  segment. With reduced motion, switch immediately.
+- **Keyboard and accessibility.** Give the group an accessible name. Keep the
+  shared radio group semantics, one Tab stop, visible keyboard focus and
+  arrow-key selection that skips disabled options. Hide the decorative
+  indicator and redundant icons from assistive technology.
+
+In [Cloud Work](dsh/ui-cloud-work/src/CloudWorkDevices.tsx), Online, Offline
+and All filter the same device list. Pair each label with a `14px` line icon
+and a secondary count in tabular numerals. At a control content width of
+`275px` or less, reduce the gap from `6px` to `4px`. At `255px` or less, hide
+the icons and retain labels and counts. Switch between short, long and empty
+lists during review. The page must stay horizontally aligned as scrollbars
+appear or disappear. The filter row and list origin must stay at the same
+height when the selected device details change.
 
 ## 7. Interaction and state
 
@@ -2253,6 +2291,9 @@ Codex motion is short and functional:
 - dialog content height adjustment: `200ms ease-out`;
 - deliberate composer footer entry may use a soft `350ms` spring with very low
   bounce when it explains continuity.
+
+The [segmented control indicator](#68-sliding-segmented-controls) uses a
+longer transition to show which selection changed.
 
 Use motion for continuity, hierarchy, or active status. Do not animate merely
 to make a screen feel lively. Avoid large full-window slides, decorative loops,

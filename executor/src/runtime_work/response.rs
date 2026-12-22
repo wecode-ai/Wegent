@@ -88,7 +88,7 @@ fn default_supervisor_interval_seconds() -> u64 {
     30
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct ExecutionBackend {
     #[serde(default)]
     pub task_id: Option<String>,
@@ -574,18 +574,50 @@ impl RuntimeTaskLink {
         self.project_list_summary(true)
     }
 
+    pub(super) fn control_continuation_snapshot(&self) -> Self {
+        if self.has_platform_history() {
+            // The authenticated platform thread provides the history, not the caller.
+            self.shell_execution_snapshot()
+        } else {
+            self.continuation_snapshot()
+        }
+    }
+
+    pub(super) fn continuation_snapshot(&self) -> Self {
+        // Platform sends and unbound Codex recovery can require the buffered history.
+        if !self.has_platform_history() {
+            if super::util::is_codex_runtime(&self.runtime) && self.thread_id.is_some() {
+                // Native resume uses the thread ID. Retry resolves turn mappings in the store.
+                return self.execution_snapshot_without(&[
+                    "turnIdsBySubtask",
+                    "supersededTranscriptTurnIds",
+                    super::native_transcript::SUPERSEDED_TRANSCRIPT_RESTORES,
+                ]);
+            }
+            if matches!(self.runtime.as_str(), "claude_code" | "acp") {
+                return self.shell_execution_snapshot();
+            }
+        }
+        self.clone()
+    }
+
     pub(crate) fn shell_execution_snapshot(&self) -> Self {
+        self.execution_snapshot_without(&[])
+    }
+
+    fn execution_snapshot_without(&self, excluded: &[&str]) -> Self {
         let handle = self.runtime_handle.as_object().map(|handle| {
             handle
                 .iter()
                 .filter(|(field, _)| {
-                    !matches!(
-                        field.as_str(),
-                        "messages"
-                            | "completedTranscriptMessages"
-                            | "transcriptSnapshotMessages"
-                            | "userMessagePresentations"
-                    )
+                    !excluded.contains(&field.as_str())
+                        && !matches!(
+                            field.as_str(),
+                            "messages"
+                                | "completedTranscriptMessages"
+                                | "transcriptSnapshotMessages"
+                                | "userMessagePresentations"
+                        )
                 })
                 .map(|(field, value)| (field.clone(), value.clone()))
                 .collect()

@@ -9,6 +9,7 @@ description = "Plugin marketplace and release publication"
 [dependencies]
 anyhow.workspace = true
 base64.workspace = true
+brz-collections.workspace = true
 brz-http = { workspace = true, features = ["json"] }
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-json.workspace = true

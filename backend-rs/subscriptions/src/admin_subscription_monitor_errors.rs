@@ -78,7 +78,7 @@ impl ErrorsQuery {
 
 /// Parse an optional integer query parameter with FastAPI-compatible
 /// validation. The default is used when the parameter is absent.
-fn parse_i64(
+pub(super) fn parse_i64(
     raw: Option<&str>,
     field: &str,
     default: i64,
@@ -268,7 +268,8 @@ async fn subscription_monitor_errors(
     }
     .validated()?;
 
-    let where_clause = build_where_clause(&params);
+    let now = chrono::Utc::now();
+    let where_clause = build_where_clause(&params, now.naive_utc());
     let total = count_errors(&state.mysql, &where_clause)
         .await
         .map_err(internal_error)?;
@@ -293,8 +294,8 @@ fn ensure_admin(role: &str) -> Result<(), FastApiError> {
 /// The time threshold renders `datetime.utcnow() - timedelta(hours=hours)` as
 /// an inlined literal (microsecond precision, naive UTC), matching the
 /// recorded `COM_QUERY`.
-fn build_where_clause(params: &ErrorsParams) -> String {
-    let threshold = (chrono::Utc::now().naive_utc() - chrono::Duration::hours(params.hours))
+fn build_where_clause(params: &ErrorsParams, now: NaiveDateTime) -> String {
+    let threshold = (now - chrono::Duration::hours(params.hours))
         .format("%Y-%m-%d %H:%M:%S%.6f")
         .to_string();
     let mut clause = format!("background_executions.created_at >= '{threshold}'");
@@ -469,16 +470,33 @@ mod tests {
         assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
+    fn utc_sample() -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 1, 1)
+            .unwrap()
+            .and_hms_micro_opt(2, 30, 45, 123456)
+            .unwrap()
+    }
+
+    #[test]
+    fn errors_share_one_microsecond_utc_cutoff_across_count_and_page() {
+        let mut input = params(None);
+        input.hours = 3;
+        let clause = build_where_clause(&input, utc_sample());
+        let expected = "background_executions.created_at >= '2025-12-31 23:30:45.123456'";
+        assert!(count_sql(&clause).contains(expected));
+        assert!(select_sql(&clause, 20, 20).contains(expected));
+    }
+
     #[test]
     fn where_clause_defaults_to_error_statuses() {
-        let clause = build_where_clause(&params(None));
+        let clause = build_where_clause(&params(None), utc_sample());
         assert!(clause.contains("background_executions.created_at >= '"));
         assert!(clause.contains("background_executions.status IN ('FAILED', 'CANCELLED')"));
     }
 
     #[test]
     fn where_clause_uses_single_status_filter() {
-        let clause = build_where_clause(&params(Some("CANCELLED")));
+        let clause = build_where_clause(&params(Some("CANCELLED")), utc_sample());
         assert!(clause.contains("background_executions.status = 'CANCELLED'"));
         assert!(!clause.contains(" IN ("));
     }
@@ -627,3 +645,4 @@ mod tests {
         assert!(ensure_admin("admin").is_ok());
     }
 }
+mod stats;

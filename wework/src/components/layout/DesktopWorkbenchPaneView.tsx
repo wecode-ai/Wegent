@@ -615,6 +615,11 @@ export function DesktopWorkbenchPaneView({
                     : undefined
                 }
                 onRestoreConversation={() => setRightPanelExpanded(false)}
+                onForwardToMainComposer={
+                  !assistantSurface && !model.isBootstrapping && !model.activeLocalHarnessSession
+                    ? model.addSelectionToConversation
+                    : undefined
+                }
                 getChatInitialInput={tab => temporaryChatInitialInputsRef.current.get(tab)}
                 getChatInitialAddress={tab => temporaryChatAddresses[tab]}
                 onChatAddressChange={(tab, address) => {

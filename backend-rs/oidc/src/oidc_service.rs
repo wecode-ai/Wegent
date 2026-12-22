@@ -323,6 +323,11 @@ impl OidcService {
             .post(endpoint.as_str())
             .map_err(|error| OidcError::Provider(error.to_string()))?
             .basic_auth(client_id, Some(client_secret))
+            .header("accept", "application/json")
+            .header(
+                "content-type",
+                "application/x-www-form-urlencoded;charset=UTF-8",
+            )
             .form(form)
             .send()
             .await
@@ -605,6 +610,12 @@ mod tests {
                 format!(
                     r#"{{"issuer":"https://issuer.invalid/dex","jwks_uri":"http://{host}/dex/keys"}}"#
                 )
+            } else if request.path() == "/token" {
+                serde_json::json!({
+                    "accept": request.header("accept").map(String::from_utf8_lossy),
+                    "type": request.header("content-type").map(String::from_utf8_lossy),
+                })
+                .to_string()
             } else {
                 self.jwks.clone()
             };
@@ -629,6 +640,25 @@ mod tests {
             let _ = server.serve_until(std::future::pending::<()>()).await;
         });
         (address, task)
+    }
+
+    #[tokio::test]
+    async fn token_request_declares_json_and_utf8_form() {
+        let (address, task) = stub_idp().await;
+        let service = service();
+        service.store_metadata(
+            serde_json::json!({"token_endpoint":format!("http://{address}/token")}).into(),
+        );
+        let headers = service
+            .request_tokens("test", "stub", &[("code", "test")])
+            .await
+            .unwrap();
+        task.abort();
+        assert_eq!(headers["accept"], "application/json");
+        assert_eq!(
+            headers["type"],
+            "application/x-www-form-urlencoded;charset=UTF-8"
+        );
     }
 
     #[tokio::test]

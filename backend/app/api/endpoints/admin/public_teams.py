@@ -22,6 +22,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.kind import Kind
 from app.models.subtask_context import SubtaskContext
@@ -250,7 +251,7 @@ def _team_to_response(team: Kind) -> PublicTeamResponse:
     )
 
 
-@router.get("/public-teams", response_model=PublicTeamListResponse)
+@standalone_route(router.get("/public-teams", response_model=PublicTeamListResponse))
 @trace_async()
 async def list_public_teams(
     page: int = Query(1, ge=1),
@@ -283,10 +284,12 @@ async def list_public_teams(
     )
 
 
-@router.post(
-    "/public-teams",
-    response_model=PublicTeamResponse,
-    status_code=status.HTTP_201_CREATED,
+@standalone_route(
+    router.post(
+        "/public-teams",
+        response_model=PublicTeamResponse,
+        status_code=status.HTTP_201_CREATED,
+    )
 )
 @trace_async()
 async def create_public_team(
@@ -338,7 +341,9 @@ async def create_public_team(
     return _team_to_response(new_team)
 
 
-@router.put("/public-teams/{team_id}", response_model=PublicTeamResponse)
+@standalone_route(
+    router.put("/public-teams/{team_id}", response_model=PublicTeamResponse)
+)
 @trace_async()
 async def update_public_team(
     team_data: PublicTeamUpdate,
@@ -405,7 +410,9 @@ async def update_public_team(
     return _team_to_response(team)
 
 
-@router.delete("/public-teams/{team_id}", status_code=status.HTTP_204_NO_CONTENT)
+@standalone_route(
+    router.delete("/public-teams/{team_id}", status_code=status.HTTP_204_NO_CONTENT)
+)
 @trace_async()
 async def delete_public_team(
     team_id: int = Path(..., description="Team ID"),

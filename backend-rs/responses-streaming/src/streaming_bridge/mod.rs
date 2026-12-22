@@ -313,15 +313,9 @@ impl Bridge {
             // after the first buffered piece. The cancel-poll tick has its own
             // phase, so it cannot drive the flush without changing the batch
             // boundaries persisted to Redis.
-            let flush_at = self
-                .emitter
-                .as_ref()
-                .and_then(StatusUpdatingEmitter::flush_deadline);
             let flush = async {
-                match flush_at {
-                    Some(at) => {
-                        tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
-                    }
+                match self.emitter.as_mut() {
+                    Some(emitter) => emitter.wait_for_flush().await,
                     None => std::future::pending::<()>().await,
                 }
             };

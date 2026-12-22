@@ -20,29 +20,24 @@ use crate::background_jobs::subscription::{
 use crate::internal_callback::completion::Completion;
 use crate::internal_callback::completion::TaskCompletedEvent;
 use crate::internal_callback::completion::sql;
+use crate::transaction_outcome::{self, Completion as End};
 
 #[path = "subscription_cleanup.rs"]
 mod cleanup;
-pub(crate) use cleanup::CleanupJob;
+pub(crate) use cleanup::{CleanupJob, RuntimeReference, delete_bindings};
 
 #[cfg(test)]
 #[path = "subscription_boundary_tests.rs"]
 pub(crate) mod boundary_tests;
 
-/// `handle_task_completed`.
-///
-/// `on_task_completed` opens one `get_db_session()` block
-/// (`task_completion_handler.py:78-181`) and resolves the execution, applies the
-/// status CAS and writes the subscription statistics inside it; the source
-/// commits at the end of `update_execution_status`, which closes that block. One
-/// explicit transaction reproduces the boundary, so the lookup and the status
-/// update are covered by the same commit.
+/// `on_task_completed` resolves the execution, writes its status and updates
+/// subscription statistics in one database session. A locally cancelled turn
+/// with no matching execution or cleanup only reads the task.
 pub(crate) async fn handle_task_completed<M: Mysql, R: Redis>(
     ctx: &Completion<'_, M, R>,
     event: &TaskCompletedEvent<'_>,
+    subscription_stream: bool,
 ) {
-    // `on_task_completed` logs the event identity before the lookup
-    // (`task_completion_handler.py:72-76`).
     tracing::info!(
         task_id = event.task_id,
         subtask_id = event.subtask_id,
@@ -55,19 +50,44 @@ pub(crate) async fn handle_task_completed<M: Mysql, R: Redis>(
     let mut reached_status_write = false;
     let mut selected_execution_id = None;
     let mut auto_delete = None;
-    let outcome = mysql
-        .with_transaction(async |transaction| {
+    let outcome = transaction_outcome::run(
+        &mysql,
+        async |transaction| {
             let Some(execution) = find_execution_by_task_id(transaction, event).await? else {
                 auto_delete = cleanup::prepare_auto_delete(transaction, ctx.tables, event).await?;
-                return Ok(None);
+                return Ok(if event.status == "CANCELLED" && auto_delete.is_none() {
+                    End::Rollback(None)
+                } else {
+                    End::Commit(None)
+                });
             };
             selected_execution_id = Some(execution.id);
             let result = completion::terminal_result(event);
             reached_status_write = true;
-            let applied = completion::apply_status(transaction, event, &execution, &result).await?;
-            Ok(Some((execution, applied, result)))
-        })
-        .await;
+            let applied = if (event.dispatch_rejected || subscription_stream)
+                && !model::terminal(&execution.status)
+            {
+                state::transition_cached_in(
+                    transaction,
+                    Some(ctx.redis),
+                    execution.id,
+                    result.status,
+                    result.summary(),
+                    event.error,
+                )
+                .await?
+            } else {
+                completion::apply_status(transaction, event, &execution, &result).await?
+            };
+            Ok(End::Commit(Some((execution, applied, result))))
+        },
+        || brz_mysql::MysqlError::Database {
+            code: None,
+            sql_state: None,
+            message: "task completion transaction failed".into(),
+        },
+    )
+    .await;
     let failure_message: String;
     let failed_event: TaskCompletedEvent<'_>;
     let (event, execution, result) = match outcome {
@@ -95,6 +115,7 @@ pub(crate) async fn handle_task_completed<M: Mysql, R: Redis>(
                 return;
             };
             failed_event = TaskCompletedEvent {
+                dispatch_rejected: false,
                 status: "FAILED",
                 error: Some(&failure_message),
                 ..*event
@@ -113,8 +134,8 @@ pub(crate) async fn handle_task_completed<M: Mysql, R: Redis>(
     };
     // Admit cleanup after commit; slow runtime deletion must not delay inbox,
     // follower delivery or subsequent completion handlers.
-    if releases_executor(result.status) {
-        release_finished_executor(ctx, &mysql, &execution, event).await;
+    if releases_executor(result.status) && !event.inline_cleanup() {
+        cleanup::release_finished_executor(ctx, &mysql, &execution, event).await;
     }
     if let Err(error) = completion::after_status(ctx, event, &execution, &result).await {
         tracing::error!(%error, task_id=event.task_id, "subscription completion failed")
@@ -171,12 +192,12 @@ async fn fail_unsaved_result<M: Mysql, R: Redis>(
         })
         .await;
     match outcome {
-        Ok(Some((_, Some(applied)))) => {
+        Ok(Some((_, Some((applied, at))))) => {
             // The guarded FAILED state is committed before retrying the CRD
             // write that may have caused the original result transaction to fail.
             if let Err(error) = mysql
                 .with_transaction(async |tx| {
-                    state::update_statistics_in(tx, &applied, "", message).await
+                    state::update_statistics_in(tx, &applied, "", message, at).await
                 })
                 .await
             {
@@ -226,37 +247,10 @@ async fn release_after_status_noop<M: Mysql, R: Redis>(
         }
     };
     if model::terminal(&execution.status) && releases_executor(event.status) {
-        release_finished_executor(ctx, mysql, &execution, event).await;
+        cleanup::release_finished_executor(ctx, mysql, &execution, event).await;
     }
 }
 
-/// Prepare cleanup in a short transaction, then admit its owned HTTP job.
-async fn release_finished_executor<M: Mysql, R: Redis>(
-    ctx: &Completion<'_, M, R>,
-    mysql: &M,
-    execution: &Execution,
-    event: &TaskCompletedEvent<'_>,
-) {
-    match mysql
-        .with_transaction(async |tx| {
-            cleanup::prepare_subscription(
-                tx,
-                ctx.tables,
-                execution,
-                event.task_id,
-                event.subtask_id,
-            )
-            .await
-        })
-        .await
-    {
-        Ok(Some(plan)) => cleanup::submit(ctx, event, plan),
-        Ok(None) => {}
-        Err(error) => {
-            tracing::warn!(%error, task_id = event.task_id, "runtime cleanup preparation failed; administrative cleanup may be required");
-        }
-    }
-}
 /// `_find_execution_by_task_id`: the active execution, the newest execution,
 /// then the code-wiki scheduled-execution recovery read. The resolved row is
 /// the handler's single read for the whole completion: the source keeps the ORM
@@ -464,6 +458,7 @@ mod tests {
             executor_manager: &manager,
         };
         let event = TaskCompletedEvent {
+            dispatch_rejected: false,
             subtask_id: 0,
             result: None,
             error: None,
@@ -471,7 +466,7 @@ mod tests {
             user_id: 7,
             status: "COMPLETED",
         };
-        handle_task_completed(&ctx, &event).await;
+        handle_task_completed(&ctx, &event, false).await;
         assert_eq!(capture.transaction_count(), 1);
         let statements = capture.statements();
         assert_eq!(statements.len(), 4, "{statements:?}");
@@ -482,7 +477,7 @@ mod tests {
         assert!(
             statements[3]
                 .sql
-                .contains("WHERE id = ? AND kind = 'Task' AND is_active IN (1, 2)"),
+                .contains("WHERE tasks_0030.id = ? AND tasks_0030.kind = 'Task' AND tasks_0030.is_active IN (1, 2)"),
             "{statements:?}"
         );
     }
@@ -709,6 +704,7 @@ mod tests {
             executor_manager: &manager,
         };
         let event = TaskCompletedEvent {
+            dispatch_rejected: false,
             task_id: 501_652_180_355_339,
             subtask_id: 42,
             user_id: 3650,
@@ -743,7 +739,12 @@ mod tests {
             .position(|q| q.sql.starts_with("UPDATE kinds"))
             .unwrap();
         assert!(bind < status && status < stats);
-        assert!(statements[status].sql.contains("version = ?"));
+        assert_eq!(statements[status].args, 0);
+        assert!(
+            statements[status]
+                .sql
+                .ends_with("background_executions.version = 0")
+        );
         assert!(
             !statements.iter().any(|q| q.sql.contains("ORDER BY")),
             "never select a newer execution"
@@ -955,6 +956,7 @@ mod tests {
         transaction.reader = Some(rows.mysql.clone());
         transaction.fail_runtime_page = true;
         let event = TaskCompletedEvent {
+            dispatch_rejected: false,
             task_id: 42,
             user_id: 7,
             subtask_id: 0,

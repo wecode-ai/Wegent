@@ -16,34 +16,61 @@ struct Row {
     status: String,
 }
 
+// Celery delivers the count before this attempt. Reading the cursor must not
+// advance it: provider errors can retry the same delivery before any write.
+fn accepts_attempt(status: &str, result: &Value, poll: &Poll) -> bool {
+    accepts_cursor(status, result, poll, poll.poll_count)
+}
+
+fn accepts_cursor(status: &str, result: &Value, poll: &Poll, cursor: u32) -> bool {
+    status == "RUNNING"
+        && result.pointer("/video_job/job_id").and_then(Value::as_str) == Some(&poll.job_id)
+        && result
+            .pointer("/video_job/poll_count")
+            .and_then(Value::as_u64)
+            .is_some_and(|count| count <= u64::from(cursor))
+}
+
 pub async fn claim(state: &VideoJobs, poll: &mut Poll) -> Result<bool> {
-    let tables = state.task_store.table_templates();
-    let mysql = state.mysql.route(ByTaskId(poll.task_id as u64));
-    let claimed=mysql.with_transaction(async |tx|{
-        let row:Option<Row>=tx.fetch_optional(format!("SELECT s.result,s.status FROM {} s JOIN {} t ON t.id=s.task_id WHERE s.id=? AND s.task_id=? AND t.user_id=? AND t.is_active=1 AND s.role='ASSISTANT' FOR UPDATE",tables.subtasks,tables.tasks),(poll.subtask_id,poll.task_id,poll.user_id)).await?;
-        let Some(row)=row else{return Ok(None)};
-        let result=row.result.map(|v|v.0).unwrap_or_else(||json!({}));
-        if row.status!="RUNNING"||result.pointer("/video_job/job_id").and_then(Value::as_str).is_some_and(|id|id!=poll.job_id){return Ok(None)}
-        // An abandoned delivery can have committed a heartbeat before Redis ACK.
-        // Rebase on durable state instead of treating that delivery as completion.
-        let count=poll.poll_count.max(result.pointer("/video_job/poll_count").and_then(Value::as_u64).unwrap_or(0).min(u32::MAX as u64) as u32).saturating_add(1);
-        let progress=poll.last_progress.max(result.pointer("/video_job/progress").and_then(Value::as_i64).unwrap_or(0));
-        let mut next=poll.clone();next.poll_count=count;next.last_progress=progress;
-        let result=merge(result,&tracking(&next,"polling",progress),None);
-        tx.execute(format!("UPDATE {} SET result=?,updated_at=NOW() WHERE id=? AND status='RUNNING'",tables.subtasks),(Json(result),poll.subtask_id)).await?;
-        Ok(Some((count,progress)))
-    }).await?;
-    if let Some((count, progress)) = claimed {
-        poll.poll_count = count;
-        poll.last_progress = progress;
-        Ok(true)
-    } else {
-        Ok(false)
+    use wegent_task_store::task_store_statements::{subtask_by_id_statement, subtask_column_index};
+    let tables = state.task_store.message_edit_tables(poll.task_id).await?;
+    let sql =
+        subtask_by_id_statement(&tables.subtasks).replacen('?', &poll.subtask_id.to_string(), 1);
+    let Some(row) = state
+        .mysql
+        .fetch_optional::<_, _, MysqlRow>(sql, ())
+        .await?
+    else {
+        return Ok(false);
+    };
+    let col = |name| subtask_column_index(name).expect("mapped subtask field");
+    if row.get_at::<i64>(col("task_id"))? != poll.task_id
+        || row.get_at::<i64>(col("user_id"))? != poll.user_id
+        || row.get_at::<String>(col("role"))? != "ASSISTANT"
+    {
+        return Ok(false);
     }
+    let result = row
+        .get_at::<Option<Json<Value>>>(col("result"))?
+        .map_or(Value::Null, |v| v.0);
+    if !accepts_attempt(&row.get_at::<String>(col("status"))?, &result, poll) {
+        return Ok(false);
+    }
+    poll.poll_count = poll.poll_count.saturating_add(1);
+    Ok(true)
 }
 
 pub fn tracking(poll: &Poll, status: &str, progress: i64) -> Value {
-    let mut value = json!({"job_id":poll.job_id,"provider":poll.provider_protocol,"status":status,"progress":progress,"video_block_id":poll.video_block_id,"last_poll_at":chrono::Utc::now().to_rfc3339(),"poll_count":poll.poll_count,"intent_result":poll.intent_result});
+    tracking_at(poll, status, progress, chrono::Utc::now())
+}
+
+fn tracking_at(
+    poll: &Poll,
+    status: &str,
+    progress: i64,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Value {
+    let mut value = json!({"job_id":poll.job_id,"provider":poll.provider_protocol,"status":status,"progress":progress,"video_block_id":poll.video_block_id,"last_poll_at":wegent_python_compat::py_json::utc_isoformat(now),"poll_count":poll.poll_count,"intent_result":poll.intent_result});
     if let Some(card) = &poll.card_context {
         for key in ["query_url", "card_type", "preview_title", "progress_text"] {
             value[key] = card[key].clone();
@@ -61,17 +88,43 @@ pub async fn save(
     error: Option<&str>,
 ) -> Result<bool> {
     let tables = state.task_store.table_templates();
-    let updated=state.mysql.route(ByTaskId(poll.task_id as u64)).with_transaction(async |tx|{
-        let row:Option<Row>=tx.fetch_optional(format!("SELECT s.result,s.status FROM {} s JOIN {} t ON t.id=s.task_id WHERE s.id=? AND s.task_id=? AND t.user_id=? AND s.role='ASSISTANT' FOR UPDATE",tables.subtasks,tables.tasks),(poll.subtask_id,poll.task_id,poll.user_id)).await?;
-        let Some(row)=row else{return Ok(false)};
-        let current=row.result.map(|v|v.0).unwrap_or_else(||json!({}));
-        if !can_write(&row.status,&current,poll){return Ok(false)}
-        let job_status=match status {Some("COMPLETED")=>"completed",Some("FAILED")=>"failed",Some("CANCELLED")=>"cancelled",_=>"polling"};
-        let result=merge(current,&tracking(poll,job_status,progress),block);
-        if let Some(status)=status {
-            tx.execute(format!("UPDATE {} SET status=?,result=?,error_message=COALESCE(?,error_message),completed_at=NOW(),updated_at=NOW() WHERE id=?",tables.subtasks),(status,Json(result),error,poll.subtask_id)).await?;
-        }else{
-            tx.execute(format!("UPDATE {} SET result=?,updated_at=NOW() WHERE id=?",tables.subtasks),(Json(result),poll.subtask_id)).await?;
+    let now = chrono::Utc::now();
+    let completed_at = if status.is_some() {
+        Some(chrono::Local::now().naive_local())
+    } else {
+        None
+    };
+    let updated_at = chrono::Local::now().naive_local();
+    let mysql = state.mysql.route(ByTaskId(poll.task_id as u64));
+    let updated = mysql.with_transaction(async |tx| {
+        let row: Option<Row> = tx.fetch_optional(
+            format!("SELECT s.result,s.status FROM {} s JOIN {} t ON t.id=s.task_id WHERE s.id=? AND s.task_id=? AND t.user_id=? AND t.is_active=1 AND s.role='ASSISTANT' FOR UPDATE", tables.subtasks, tables.tasks),
+            (poll.subtask_id, poll.task_id, poll.user_id),
+        ).await?;
+        let Some(row) = row else { return Ok(false) };
+        let current = row.result.map_or(Value::Null, |v| v.0);
+        // A terminal update can follow a progress write for this same attempt.
+        let cursor = if status.is_some() {poll.poll_count} else {poll.poll_count.saturating_sub(1)};
+        if !accepts_cursor(&row.status, &current, poll, cursor) {
+            return Ok(false);
+        }
+        let job_status = match status {
+            Some("COMPLETED") => "completed",
+            Some("FAILED") => "failed",
+            Some("CANCELLED") => "cancelled",
+            _ => "polling",
+        };
+        let result = merge(current, &tracking_at(poll, job_status, progress, now), block);
+        if let Some(status) = status {
+            tx.execute(
+                format!("UPDATE {} SET status=?,result=?,error_message=COALESCE(?,error_message),completed_at=?,updated_at=? WHERE id=?", tables.subtasks),
+                (status, Json(result), error, completed_at, updated_at, poll.subtask_id),
+            ).await?;
+        } else {
+            tx.execute(
+                format!("UPDATE {} SET result=?,updated_at=? WHERE id=?", tables.subtasks),
+                (Json(result), updated_at, poll.subtask_id),
+            ).await?;
         }
         Ok(true)
     }).await?;
@@ -81,6 +134,8 @@ pub async fn save(
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("video polling requires Redis"))?;
         let ctx = wegent_execution_completion::CompletionStore {
+            dispatch_rejected: false,
+            subscription_stream: false,
             task_store: Some(state.task_store.as_ref()),
             mysql: &state.mysql,
             redis,
@@ -112,6 +167,8 @@ pub async fn save_video_completion(state: &VideoJobs, poll: &Poll, result: &Valu
         .redis
         .as_ref()
         .context("Video polling requires Redis")?;
+    let completed_at = chrono::Local::now().naive_local();
+    let updated_at = chrono::Local::now().naive_local();
     let tables = state.task_store.message_edit_tables(poll.task_id).await?;
     let (tasks, subtasks) = (tables.tasks.as_str(), tables.subtasks.as_str());
     with_delivery_lock(
@@ -141,8 +198,8 @@ pub async fn save_video_completion(state: &VideoJobs, poll: &Poll, result: &Valu
                     return Ok(false);
                 }
                 tx.execute(
-                    format!("UPDATE {subtasks} SET status='COMPLETED',result=?,completed_at=NOW(),updated_at=NOW() WHERE id=?"),
-                    (Json(result), poll.subtask_id),
+                    format!("UPDATE {subtasks} SET status='COMPLETED',result=?,completed_at=?,updated_at=? WHERE id=?"),
+                    (Json(result), completed_at, updated_at, poll.subtask_id),
                 ).await?;
                 let advance = persist::update_video_completion_on(
                     tx, tasks, subtasks, task, poll.task_id, poll.subtask_id, poll.message_id, result,
@@ -243,15 +300,19 @@ mod tests {
         .unwrap();
         let mut result = json!({"video_job": {"job_id": "current", "poll_count": 3}});
         assert!(can_write("RUNNING", &result, &poll));
+        assert!(accepts_attempt("RUNNING", &result, &poll));
+        assert!(!accepts_attempt("RUNNING", &json!({}), &poll));
+        assert!(!accepts_attempt("CANCELLED", &result, &poll));
         assert!(!can_write("CANCELLED", &result, &poll));
         result["video_job"]["poll_count"] = 4.into();
+        assert!(!accepts_attempt("RUNNING", &result, &poll));
         assert!(!can_write("RUNNING", &result, &poll));
         result["video_job"] = json!({"job_id": "replacement", "poll_count": 3});
         assert!(!can_write("RUNNING", &result, &poll));
     }
 
     #[test]
-    fn claim_heartbeat_keeps_provider_card_content() {
+    fn progress_update_keeps_provider_card_content() {
         let card = json!({"id":"b","type":"card","timestamp":1,"card_data":{"title":"Research","body":"Keep me"},"card_preview_data":{"cover_url":"https://example.test"}});
         let result = merge(
             json!({"blocks":[card.clone()],"video_job":{"job_id":"generation","video_block_id":"b","progress":5}}),

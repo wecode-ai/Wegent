@@ -37,7 +37,7 @@ if __name__ == "__main__":
         "errors": len(result.errors),
         "skipped": len(result.skipped),
         "success": result.wasSuccessful()
-        and result.testsRun == 13
+        and result.testsRun == 17
         and not result.skipped,
     }
     (REPORT / "result.json").write_text(json.dumps(report, indent=2) + "\n")
