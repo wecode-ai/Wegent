@@ -1,3 +1,4 @@
+import { createMarkdownImageLoader } from './markdownImages'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installReactNativeAbortGlobals } from '../../test/reactNativeAbortController'
 import type { Attachment } from '../../../packages/chat-core/src/runtime'
@@ -634,6 +635,48 @@ describe('MobileFileStore', () => {
       load(store, { kind: 'image', dataUri, name: 'image.png' }, options())
     ).rejects.toThrow()
     expect(native.files.size).toBe(0)
+  })
+
+  it('shares a completed inline image with the file preview and cancels obsolete reads', async () => {
+    const { store, api } = setup()
+    const loadImage = createMarkdownImageLoader(store)
+    const owner = { deviceId: 'device', path: '/repo', taskId: 'task' }
+    const image = await loadImage('plot.png', owner, '', options().signal)
+    expect(
+      await load(store, workspace('/repo/plot.png', { target: owner }), options())
+    ).toMatchObject({ uri: image.document.uri })
+    image.release()
+    expect(api.readWorkspaceFileChunk).toHaveBeenCalledOnce()
+    expect(api.readWorkspaceFileChunk).toHaveBeenCalledWith(
+      'device',
+      '/repo/plot.png',
+      0,
+      '/repo',
+      'task',
+      expect.anything()
+    )
+
+    const otherTask = await loadImage(
+      'plot.png',
+      { ...owner, taskId: 'other' },
+      '',
+      options().signal
+    )
+    expect(otherTask.document.uri).not.toBe(image.document.uri)
+    otherTask.release()
+    const started = Promise.withResolvers<void>()
+    api.readWorkspaceFileChunk.mockImplementation(
+      (_device, _path, _offset, _root, _task, signal: AbortSignal) =>
+        new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('cancelled')))
+          started.resolve()
+        })
+    )
+    const controller = new AbortController()
+    const pending = loadImage('old.png', owner, '', controller.signal)
+    await started.promise
+    controller.abort()
+    await expect(pending).rejects.toThrow('cancelled')
   })
 
   it('limits unknown text previews without truncating the native file or falsely claiming a full preview', async () => {

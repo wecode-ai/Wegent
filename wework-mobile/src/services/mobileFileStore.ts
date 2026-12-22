@@ -249,8 +249,14 @@ export class MobileFileStore {
   private cacheFile(key: string, loaded: NativeFileRead, complete: boolean) {
     const previous = this.cache.get(key)
     const current = { ...previous }
-    if (complete) current.complete = loaded
-    else {
+    if (complete) {
+      current.complete = loaded
+      if (
+        loaded.document.mimeType.startsWith('image/') &&
+        workspaceFilePreviewKind(loaded.document.name, loaded.document.mimeType) === 'binary'
+      )
+        current.preview = loaded
+    } else {
       current.preview = loaded
       if (loaded.complete) current.complete = loaded
     }
@@ -436,7 +442,15 @@ export class MobileFileStore {
     const handle = file.open()
     try {
       await copyWorkspaceFileChunks(
-        offset => this.api.readWorkspaceFileChunk(deviceId, request.path, offset, root, taskId),
+        offset =>
+          this.api.readWorkspaceFileChunk(
+            deviceId,
+            request.path,
+            offset,
+            root,
+            taskId,
+            options.signal
+          ),
         bytes => handle.writeBytes(bytes),
         options
       )
