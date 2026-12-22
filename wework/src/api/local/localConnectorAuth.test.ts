@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { GITHUB_CLI_TARGET, githubVerificationUrl } from './githubCli'
 import {
   clearLocalConnectorAuthHealthCache,
+  deviceAuthTarget,
   isLocalBrowserConnector,
   isLocalConnector,
   isLocalConnectorAuthBusy,
@@ -15,6 +16,7 @@ import {
   localConnectorAuthLogout,
   LocalConnectorAuthLogoutError,
   localQrManageActionFromHealth,
+  pluginDetailAuthState,
   pluginLocalConnectorAuthTarget,
 } from './localConnectorAuth'
 import { LOCAL_CONNECTOR_AUTH_CHANGED_EVENT } from './localConnectorAuthEvents'
@@ -112,6 +114,77 @@ describe('localQrManageActionFromHealth', () => {
         probeOutcome: 'reauth_required',
       })
     ).toBe('local_only')
+  })
+})
+
+describe('pluginDetailAuthState', () => {
+  const target = {
+    pluginKey: 'gitlab',
+    connectorSlug: 'gitlab',
+    purpose: 'managed_recovery' as const,
+    localAuth: {
+      health: ['health'],
+      start: ['login'],
+      poll: [],
+      managedRecovery: { sourceDirectoryEnvironment: 'GLAB_CONFIG_DIR' },
+    },
+  }
+
+  test('uses device login only when the action has no managed account target', () => {
+    expect(deviceAuthTarget(target)).toMatchObject({
+      purpose: 'local_with_sync',
+      preferLocalLogin: true,
+    })
+    for (const binding of [{ accountId: 'alice' }, { connectionId: 'site' }]) {
+      const recovery = { ...target, ...binding }
+      expect(deviceAuthTarget(recovery)).toEqual(recovery)
+    }
+  })
+
+  test('keeps logout available across failed enrollment, recovery and a failed cloud probe', () => {
+    const health = {
+      status: 'need_login',
+      managedState: 'needs_auth',
+      localAvailable: true,
+      probeOutcome: 'reauth_required',
+    } as const
+    expect(localConnectorAuthDisplayState(health)).toBe('local_only')
+    expect(pluginDetailAuthState(health, target)).toBe('connected')
+    expect(pluginDetailAuthState({ ...health, localAvailable: false }, target)).toBe('disconnected')
+    const recovery = { status: 'recovering', managedState: 'recovering' } as const
+    expect(pluginDetailAuthState(recovery, target)).toBe('pending')
+    expect(pluginDetailAuthState({ ...recovery, localAvailable: true }, target)).toBe('connected')
+    const unavailable = {
+      status: 'error',
+      managedState: 'unavailable',
+      probeOutcome: 'retryable_failure',
+      localAvailable: true,
+    } as const
+    expect(pluginDetailAuthState(unavailable, target)).toBe('connected')
+    expect(pluginDetailAuthState(unavailable, target, 'disabled')).toBeNull()
+    expect(
+      pluginDetailAuthState(
+        { ...unavailable, reasonCode: 'plugin_auth_account_selection_required' },
+        target
+      )
+    ).toBeNull()
+  })
+
+  test('keeps an independent CLI profile from undoing explicit logout until a new login', () => {
+    const disabled = {
+      status: 'need_login',
+      managedState: 'disabled',
+      reasonCode: 'plugin_auth_sync_disabled',
+      localAvailable: true,
+    } as const
+    expect(pluginDetailAuthState(disabled, target)).toBe('disabled')
+    expect(pluginDetailAuthState({ ...disabled, localSyncPending: true }, target)).toBe('connected')
+    expect(
+      pluginDetailAuthState({ ...disabled, reasonCode: 'plugin_auth_disconnected' }, target)
+    ).toBe('connected')
+    expect(
+      pluginDetailAuthState({ ...disabled, reasonCode: 'plugin_auth_device_not_granted' }, target)
+    ).toBe('disabled')
   })
 })
 

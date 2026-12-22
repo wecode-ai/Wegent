@@ -506,7 +506,13 @@ pub(super) fn activate(
     let path = directory.join("attempts").join(&name);
     let mut retired = RetiredSource::default();
     let lock = lock_attempt(&path)?;
-    if read_generation(&lock)? != generation {
+    if read_generation(&lock)? != generation
+        || super::local_lifecycle::logged_out(
+            &directory,
+            package.installed_plugin_id,
+            &package.connector_slug,
+        )?
+    {
         return Ok(());
     }
     let attempt = read_attempt(&path)?;
@@ -721,9 +727,13 @@ pub(crate) fn remember(
             &[("code", error.0.to_owned())],
         );
     }
-    let path = directory(home, scope)
-        .join("bindings")
-        .join(target_name(id, slug)?);
+    let owner = directory(home, scope);
+    let name = target_name(id, slug)?;
+    let _lock = lock_attempt(&owner.join("attempts").join(&name))?;
+    if super::local_lifecycle::logged_out(&owner, id, slug)? {
+        return Ok(());
+    }
+    let path = owner.join("bindings").join(name);
     let value = json!({"connection_id":connection,"account_id":account});
     if read_binding(&path)?.as_ref() != Some(&value) {
         write(&path, &value)?;

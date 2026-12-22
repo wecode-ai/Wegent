@@ -6,6 +6,20 @@ use serde_json::{json, Value};
 
 use crate::local::app_ipc::AppIpcError;
 
+pub(super) async fn on_device(
+    root: &std::path::Path,
+    spec: &super::LocalAuthSpec,
+) -> Result<Value, AppIpcError> {
+    let scope = super::AuthorizationScope::capture();
+    super::local_lifecycle::queue_logout(root, &spec.connector_slug, scope.clone())
+        .await
+        .map_err(|error| AppIpcError::new(error.0, error.0))?;
+    scope
+        .ensure_current()
+        .map_err(|error| AppIpcError::new(error.0, error.0))?;
+    super::logout_local(root, spec).await
+}
+
 pub(super) async fn complete(
     account: impl Future<Output = Result<Option<Value>, AppIpcError>>,
     local: impl Future<Output = Result<Value, AppIpcError>>,

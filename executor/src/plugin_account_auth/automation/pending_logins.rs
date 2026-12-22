@@ -20,6 +20,7 @@ const LOCAL_TARGET_LIMIT: usize = 256;
 pub(in crate::plugin_account_auth) struct PendingLogins {
     state: Mutex<PendingLoginState>,
     ready: Notify,
+    pub(in crate::plugin_account_auth) sync_ready: Notify,
     owner: watch::Sender<u64>,
     pub(in crate::plugin_account_auth) retry_local: watch::Sender<()>,
 }
@@ -29,6 +30,7 @@ impl Default for PendingLogins {
         Self {
             state: Mutex::default(),
             ready: Notify::new(),
+            sync_ready: Notify::new(),
             owner: watch::channel(0).0,
             retry_local: watch::channel(()).0,
         }
@@ -141,7 +143,7 @@ impl Drop for ActionGate {
 struct PendingLoginState {
     revision: u64,
     entries: HashMap<Target, PendingLogin>,
-    local: HashMap<LocalTarget, watch::Sender<()>>,
+    local: HashMap<LocalTarget, (watch::Sender<()>, bool)>,
     probes: HashMap<LocalTarget, watch::Sender<()>>,
     unbound: BTreeMap<Target, Instant>,
     processing: HashSet<Target>,
@@ -157,20 +159,8 @@ struct PendingLoginState {
     completed: HashMap<Target, Weak<Notify>>,
 }
 
-pub(in crate::plugin_account_auth) struct LocalProbe {
-    owner: Arc<PendingLogins>,
-    pub(in crate::plugin_account_auth) key: LocalTarget,
-    ticket: watch::Receiver<()>,
-}
-
-impl Drop for LocalProbe {
-    fn drop(&mut self) {
-        let mut state = self.owner.state.lock().expect("pending plugin logins");
-        if self.ticket.has_changed().is_ok() {
-            state.probes.remove(&self.key);
-        }
-    }
-}
+mod local;
+pub(in crate::plugin_account_auth) use local::LocalProbe;
 
 struct RegistrationWait<'a> {
     logins: &'a PendingLogins,
@@ -446,69 +436,6 @@ impl PendingLogins {
             .is_some_and(|until| until > Instant::now())
     }
 
-    // Reuse must not displace an interactive login or a verified delivery.
-    pub(in crate::plugin_account_auth) fn probe_local(
-        self: &Arc<Self>,
-        revision: u64,
-        key: LocalTarget,
-        reuse: bool,
-    ) -> Option<LocalProbe> {
-        let mut state = self.state.lock().expect("pending plugin logins");
-        if state.revision != revision
-            || (reuse && (state.local.contains_key(&key) || state.probes.contains_key(&key)))
-            || (state.probes.len() >= LOCAL_TARGET_LIMIT && !state.probes.contains_key(&key))
-        {
-            return None;
-        }
-        let (cancel, ticket) = watch::channel(());
-        state.probes.insert(key.clone(), cancel);
-        Some(LocalProbe {
-            owner: self.clone(),
-            key,
-            ticket,
-        })
-    }
-
-    pub(in crate::plugin_account_auth) fn begin_local(
-        &self,
-        revision: u64,
-        probe: &LocalProbe,
-    ) -> Option<watch::Receiver<()>> {
-        let mut state = self.state.lock().expect("pending plugin logins");
-        if state.revision != revision
-            || probe.ticket.has_changed().is_err()
-            || (state.local.len() >= LOCAL_TARGET_LIMIT && !state.local.contains_key(&probe.key))
-        {
-            return None;
-        }
-        let (cancel, ticket) = watch::channel(());
-        state.probes.remove(&probe.key);
-        state.local.insert(probe.key.clone(), cancel);
-        Some(ticket)
-    }
-
-    pub(in crate::plugin_account_auth) fn finish_local(
-        &self,
-        key: &LocalTarget,
-        ticket: Option<&watch::Receiver<()>>,
-    ) {
-        let mut state = self.state.lock().expect("pending plugin logins");
-        if ticket.is_none() {
-            state.probes.remove(key);
-        }
-        if ticket.is_none_or(|ticket| ticket.has_changed().is_ok()) {
-            state.local.remove(key);
-        }
-    }
-
-    pub(in crate::plugin_account_auth) fn local_pending(&self, key: &LocalTarget) -> bool {
-        self.state
-            .lock()
-            .expect("pending plugin logins")
-            .local
-            .contains_key(key)
-    }
-
     pub(in crate::plugin_account_auth) fn registering(&self, id: u64, slug: &str) -> bool {
         let state = self.state.lock().expect("pending plugin logins");
         state.registering(&(id, slug.to_owned()))
@@ -553,7 +480,13 @@ impl PendingLogins {
         self.ready.notified().await;
     }
 
-    pub(in crate::plugin_account_auth) fn wake(&self) {
+    pub(in crate::plugin_account_auth) fn wake(&self, transport_restored: bool) {
+        // A new route can deliver an old failure immediately. Ordinary queue
+        // inserts and routine token renewals must respect the existing backoff.
+        if transport_restored {
+            self.retry_local.send_replace(());
+        }
+        self.sync_ready.notify_one();
         self.ready.notify_one();
     }
 
@@ -765,10 +698,10 @@ mod tests {
         assert!(!logins.local_pending(&key));
         logins.finish_local(&key, None);
         let fresh = logins.probe_local(0, key.clone(), true).unwrap();
-        assert!(logins.begin_local(0, &stale).is_none());
+        assert!(logins.begin_local(0, &stale, false).is_none());
         drop(stale);
-        assert!(logins.begin_local(0, &current).is_some());
-        let active = logins.begin_local(0, &fresh).unwrap();
+        assert!(logins.begin_local(0, &current, false).is_some());
+        let active = logins.begin_local(0, &fresh, false).unwrap();
         assert!(logins.probe_local(0, key.clone(), true).is_none());
         assert!(active.has_changed().is_ok());
         logins.finish_local(&key, None);
@@ -781,14 +714,27 @@ mod tests {
         let key = (PathBuf::from("plugin"), "mail".into());
         let first = logins.probe_local(0, key.clone(), false).unwrap();
         assert!(logins.probe_local(0, key.clone(), true).is_none());
-        let active = logins.begin_local(0, &first).unwrap();
+        let active = logins.begin_local(0, &first, false).unwrap();
         drop(logins.probe_local(0, key.clone(), false).unwrap());
         let next = logins.probe_local(0, key.clone(), false).unwrap();
         assert!(active.has_changed().is_ok());
-        let replacement = logins.begin_local(0, &next).unwrap();
+        let replacement = logins.begin_local(0, &next, false).unwrap();
         assert!(active.has_changed().is_err());
         logins.finish_local(&key, Some(&active));
         assert!(replacement.has_changed().is_ok());
+    }
+
+    #[test]
+    fn replay_never_replaces_a_device_action_even_during_logout() {
+        let logins = Arc::new(PendingLogins::default());
+        let key = (PathBuf::from("plugin"), "mail".to_owned());
+        let logout = logins.probe_local(0, key.clone(), false).unwrap();
+        assert!(logins.resume_local(0, &key, false).is_none());
+        let ticket = logins.begin_local(0, &logout, true).unwrap();
+        assert!(logins.resume_local(0, &key, false).is_none());
+        assert!(ticket.has_changed().is_ok());
+        logins.finish_local(&key, Some(&ticket));
+        assert!(logins.resume_local(0, &key, true).is_some());
     }
 
     #[tokio::test(start_paused = true)]

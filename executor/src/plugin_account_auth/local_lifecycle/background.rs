@@ -1,5 +1,5 @@
-//! Owner-scoped, in-memory handoff from a completed local login to the broker.
-use super::*;
+//! Owner-scoped, durable handoff from a completed local login to the broker.
+use super::{outbox::Intent, *};
 use crate::plugin_account_auth::{automation, broker};
 
 pub(crate) fn login_pending(root: &Path, slug: &str) -> bool {
@@ -28,101 +28,219 @@ pub(crate) fn prepare_login(root: &Path, slug: &str, reuse: bool) -> PreparedLog
     PreparedLogin { scope, probe }
 }
 
-pub(crate) fn queue_login(login: PreparedLogin) {
-    let PreparedLogin { scope, probe } = login;
-    let (Some(probe), Some((logins, revision))) = (probe, scope.epoch.clone()) else {
-        return;
-    };
-    let Ok(sender) = broker::lifecycle_sender() else {
-        return;
-    };
-    if scope.ensure_current().is_err() || scope.account.is_none() {
-        return;
+pub(super) struct Delivery {
+    scope: AuthorizationScope,
+    key: (PathBuf, String),
+    ticket: watch::Receiver<()>,
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        if let Some((logins, _)) = &self.scope.epoch {
+            logins.finish_local(&self.key, Some(&self.ticket));
+        }
     }
-    let Some(mut ticket) = logins.begin_local(revision, &probe) else {
+}
+
+impl PreparedLogin {
+    fn reserve(self, logout: bool) -> Option<Delivery> {
+        let probe = self.probe?;
+        let (logins, revision) = self.scope.epoch.as_ref()?;
+        self.scope.ensure_current().ok()?;
+        self.scope.account.as_ref()?;
+        let ticket = logins.begin_local(*revision, &probe, logout)?;
+        Some(Delivery {
+            scope: self.scope,
+            key: probe.key.clone(),
+            ticket,
+        })
+    }
+}
+
+// Acknowledge only the local transaction. No transport call runs on the UI request.
+pub(crate) async fn queue_login(login: PreparedLogin) {
+    let Some(delivery) = login.reserve(false) else {
         return;
     };
-    let key = probe.key.clone();
-    let mut retry = logins.retry_local.subscribe();
+    let result = stage_login(&delivery).await;
     tokio::spawn(async move {
-        let mut installation = None;
-        let mut login = None;
-        let mut failures = 0_u32;
-        loop {
-            retry.borrow_and_update();
-            let current = ticket.clone();
-            let attempt = deliver(
-                &key.0,
-                &key.1,
-                &scope,
-                &current,
-                &mut installation,
-                &mut login,
-            );
-            let result = tokio::time::timeout(Duration::from_secs(15), attempt);
-            let outcome = tokio::select! {
-                biased;
-                _ = sender.closed() => break,
-                _ = ticket.changed() => break,
-                result = result => result.unwrap_or(Err(AuthError("plugin_auth_timeout"))),
-            };
-            let Err(error) = outcome else { break };
+        let mut staged = result;
+        let mut failures = 0u32;
+        while let Err(error) = staged {
             log_failure(error);
             if !retryable(error) {
-                break;
+                return;
             }
             failures = failures.saturating_add(1);
+            let mut ticket = delivery.ticket.clone();
             tokio::select! {
-                _ = ticket.changed() => break,
-                _ = sender.closed() => break,
-                _ = retry.changed() => {},
+                _ = ticket.changed()=>return,
                 _ = tokio::time::sleep(automation::retry_delay(failures)) => {},
             }
+            staged = stage_login(&delivery).await;
         }
-        logins.finish_local(&key, Some(&ticket));
+        delivery.notify();
     });
 }
 
-async fn deliver(
+async fn stage_login(delivery: &Delivery) -> Result<(), AuthError> {
+    let (root, slug) = &delivery.key;
+    let Some(connector) = resolve(root, slug, false, true).await? else {
+        // Never replay a local-only login into a future managed installation.
+        return Ok(());
+    };
+    delivery.scope.ensure_current()?;
+    let target = if outbox::device_login(connector.id, slug).await?.revoking {
+        Value::Null
+    } else {
+        connector.payload("login", &Value::Null, None).await?
+    };
+    let intent = Intent::new(&connector, false, target);
+    intent
+        .save(&delivery.scope, delivery.ticket.clone())
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn queue_logout(
     root: &Path,
     slug: &str,
-    scope: &AuthorizationScope,
-    ticket: &watch::Receiver<()>,
-    installation: &mut Option<u64>,
-    login: &mut Option<Value>,
+    scope: AuthorizationScope,
 ) -> Result<(), AuthError> {
-    scope.ensure_current()?;
-    let Some(connector) = resolve(root, slug, false, true).await? else {
-        // There is no managed installation for this owner. Do not replay a
-        // local-only login into a future installation.
+    let Some(connector) = resolve(root, slug, true, true).await? else {
         return Ok(());
     };
     scope.ensure_current()?;
-    if *installation.get_or_insert(connector.id) != connector.id {
+    cancel(root, slug);
+    let delivery = prepare_login(root, slug, false)
+        .reserve(true)
+        .ok_or(AuthError("plugin_auth_owner_unavailable"))?;
+    let intent = Intent::new(&connector, true, Value::Null);
+    intent.save(&scope, delivery.ticket.clone()).await?;
+    if let (Some(home), Some(account)) = (&scope.home, &scope.account) {
+        admission::invalidate(&authorization::directory(home, account), connector.id, slug);
+    }
+    if let Some((logins, revision)) = &scope.epoch {
+        logins.disconnect(*revision, (connector.id, slug.to_owned()));
+    }
+    // Escrow and isolated attempts must survive until the server accepts revocation.
+    delivery.notify();
+    Ok(())
+}
+
+impl Delivery {
+    pub(super) fn hold(root: &Path, slug: &str) -> Option<Self> {
+        prepare_login(root, slug, false).reserve(false)
+    }
+
+    fn resume(scope: &AuthorizationScope, intent: &Intent) -> Option<Self> {
+        let key = (intent.root.clone(), intent.slug.clone());
+        let (logins, revision) = scope.epoch.as_ref()?;
+        let ticket = logins.resume_local(*revision, &key, intent.logout)?;
+        Some(Self {
+            key,
+            scope: scope.clone(),
+            ticket,
+        })
+    }
+
+    fn notify(self) {
+        let epoch = self.scope.epoch.clone();
+        drop(self);
+        if let Some((logins, _)) = epoch {
+            logins.sync_ready.notify_one();
+        }
+    }
+
+    async fn run(mut self, intent: Intent, wave: i64) -> Result<(), AuthError> {
+        let ticket = self.ticket.clone();
+        let attempt = deliver(&intent, &self.scope, &ticket);
+        let outcome = tokio::select! {
+            biased;
+            _ = self.ticket.changed() => return Ok(()),
+            result = tokio::time::timeout(Duration::from_secs(35), attempt) =>
+                result.unwrap_or(Err(AuthError("plugin_auth_timeout"))),
+        };
+        if let Err(error) = outcome {
+            log_failure(error);
+            if error == AuthError("plugin_auth_transfer_pending") {
+                broker::request_reconcile(Some(intent.id));
+            }
+            if retryable(error) {
+                let delay = automation::retry_delay(intent.failures.saturating_add(1));
+                return intent.reschedule(&self.scope, wave, delay, true).await;
+            }
+        }
+        intent.finish(&self.scope).await
+    }
+}
+
+async fn deliver(
+    intent: &Intent,
+    scope: &AuthorizationScope,
+    ticket: &watch::Receiver<()>,
+) -> Result<(), AuthError> {
+    scope.ensure_current()?;
+    if !intent.current(scope).await? {
         return Err(AuthError("plugin_auth_execution_cancelled"));
     }
-    let payload = match login {
-        Some(payload) => payload,
-        None => {
-            let payload = login_payload(&connector).await?;
-            authorization::mark_login(connector.id, slug, scope.clone(), Some(ticket.clone()))
-                .await?;
-            login.insert(payload)
+    if intent.logout || intent.revoke_first {
+        // The recorded installation still needs revocation if the package moved or was removed.
+        let connector = ResolvedConnector {
+            id: intent.id,
+            root: &intent.root,
+            slug: &intent.slug,
+            scope: scope.clone(),
+        };
+        let cleanup =
+            authorization::prepare_disconnect(intent.id, &intent.slug, scope.clone()).await?;
+        let payload =
+            json!({"installed_plugin_id":intent.id,"connector_slug":intent.slug,"action":"logout"});
+        send(&connector, payload, ticket).await?;
+        if !intent.current(scope).await? || !authorization::disconnect(cleanup).await? {
+            return Err(AuthError("plugin_auth_execution_cancelled"));
         }
+        if intent.logout {
+            return Ok(());
+        }
+        intent.revoked(scope).await?;
+    }
+    let Some(connector) = resolve(&intent.root, &intent.slug, false, true).await? else {
+        return Err(AuthError("plugin_auth_package_sync_required"));
     };
-    // Retry the original public target, never a different account discovered later.
     scope.ensure_current()?;
-    let response = connector
-        .send(payload.clone(), Some(ticket.clone()))
-        .await?;
+    if connector.id != intent.id {
+        return Err(AuthError("plugin_auth_invalid_package"));
+    }
+    let mut target =
+        json!({"installed_plugin_id":intent.id, "connector_slug":intent.slug,"action":"login"});
+    for field in ["account_id", "connection_id"] {
+        if let Some(value) = intent.target[field].as_str() {
+            target[field] = json!(value);
+        }
+    }
+    let target = login_payload(&connector, target).await?;
+    intent.pin(scope, &target).await?;
+    authorization::mark_login(intent.id, &intent.slug, scope.clone(), Some(ticket.clone())).await?;
+    send(&connector, target, ticket).await
+}
+
+async fn send(
+    connector: &ResolvedConnector<'_>,
+    target: Value,
+    ticket: &watch::Receiver<()>,
+) -> Result<(), AuthError> {
+    let response = connector.send(target, Some(ticket.clone())).await?;
     if response["status"] != "ok" {
         return Err(AuthError("plugin_auth_invalid_response"));
     }
     Ok(())
 }
 
-async fn login_payload(connector: &ResolvedConnector<'_>) -> Result<Value, AuthError> {
-    let mut payload = connector.payload("login", &Value::Null, None).await?;
+async fn login_payload(
+    connector: &ResolvedConnector<'_>,
+    mut payload: Value,
+) -> Result<Value, AuthError> {
     if payload["account_id"].is_string()
         || payload["connection_id"].is_string()
         || broker::authorization_epoch()
@@ -130,7 +248,6 @@ async fn login_payload(connector: &ResolvedConnector<'_>) -> Result<Value, AuthE
     {
         return Ok(payload);
     }
-    // The UI probe may still be outstanding when local login finishes.
     payload["action"] = json!("status");
     let status = connector.send(payload.clone(), None).await?;
     if status["reasonCode"] == "plugin_auth_account_selection_required" {
@@ -146,6 +263,83 @@ async fn login_payload(connector: &ResolvedConnector<'_>) -> Result<Value, AuthE
     Ok(payload)
 }
 
+// Scope changes drop the entire set of active requests before opening the next owner's queue.
+pub(in crate::plugin_account_auth) async fn resume(
+    logins: Arc<automation::PendingLogins>,
+    available: impl Fn() -> bool,
+) {
+    let mut owner = logins.subscribe_owner();
+    loop {
+        let revision = *owner.borrow_and_update();
+        let scope = AuthorizationScope::capture();
+        let current = scope
+            .epoch
+            .as_ref()
+            .is_some_and(|(active, epoch)| Arc::ptr_eq(active, &logins) && *epoch == revision);
+        // A cached profile can stage local work before either transport is ready.
+        // Wait for registration or native authorization before consuming a retry.
+        let ready = current && scope.account.is_some() && available();
+        tokio::select! {
+            _ = owner.changed() => continue,
+            result = run_owner(&scope, &logins), if ready => {
+                if let Err(error) = result { log_failure(error); }
+            }
+            _ = logins.sync_ready.notified(), if !ready => continue,
+            _ = tokio::time::sleep(Duration::from_secs(30)), if !ready => continue,
+        }
+        tokio::select! {
+            _ = owner.changed() => {},
+            _ = logins.sync_ready.notified() => {},
+            _ = tokio::time::sleep(Duration::from_secs(30)) => {},
+        }
+    }
+}
+
+async fn run_owner(
+    scope: &AuthorizationScope,
+    logins: &Arc<automation::PendingLogins>,
+) -> Result<(), AuthError> {
+    use futures_util::{stream::FuturesUnordered, StreamExt};
+    const CONCURRENCY: usize = 4;
+    let mut active = Vec::with_capacity(CONCURRENCY);
+    let mut jobs = FuturesUnordered::new();
+    let mut retry = logins.retry_local.subscribe();
+    let mut wave = outbox::now_ms();
+    loop {
+        let mut wait = None;
+        if active.len() < CONCURRENCY {
+            if let Some(intent) = outbox::next(scope, active.clone()).await? {
+                let delay = intent.due.saturating_sub(outbox::now_ms());
+                if intent.wave >= wave && delay > 0 {
+                    wait = Some(Duration::from_millis((delay as u64).min(300_000)));
+                } else if let Some(delivery) = Delivery::resume(scope, &intent) {
+                    scope.ensure_current()?;
+                    active.push(intent.revision.clone());
+                    jobs.push(async move {
+                        let revision = intent.revision.clone();
+                        (revision, delivery.run(intent, wave).await)
+                    });
+                    continue;
+                } else {
+                    intent
+                        .reschedule(scope, wave, Duration::from_secs(1), false)
+                        .await?;
+                    continue;
+                }
+            }
+        }
+        tokio::select! {
+            Some((revision, result)) = jobs.next(), if !jobs.is_empty() => {
+                active.retain(|item| item != &revision);
+                result?;
+            }
+            _ = retry.changed() => wave = outbox::now_ms().max(wave+1),
+            _ = logins.sync_ready.notified() => {},
+            _ = tokio::time::sleep(wait.unwrap_or_default()), if wait.is_some()=>{},
+        }
+    }
+}
+
 fn retryable(error: AuthError) -> bool {
     matches!(
         error.0,
@@ -156,6 +350,9 @@ fn retryable(error: AuthError) -> bool {
             | "plugin_auth_background_deferred"
             | "plugin_auth_package_sync_required"
             | "plugin_auth_exchange_failed"
+            | "plugin_auth_transfer_pending"
+            | "plugin_auth_source_busy"
+            | "plugin_auth_source_unavailable"
             | "plugin_auth_device_not_registered"
             | "plugin_auth_owner_unavailable"
             | "plugin_auth_stale_device_socket"
@@ -167,7 +364,7 @@ fn retryable(error: AuthError) -> bool {
 
 fn log_failure(error: AuthError) {
     crate::logging::log_executor_event(
-        "plugin auth background login failed",
+        "plugin auth background synchronization failed",
         &[("code", error.0.to_owned())],
     );
 }

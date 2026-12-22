@@ -832,8 +832,13 @@ export function connectLocalExecutorToBackend(
   })
 }
 
-export function disconnectLocalExecutorFromBackend(): Promise<LocalExecutorStatus> {
-  return configureLocalExecutorBackend({})
+export function disconnectLocalExecutorFromBackend(offlinePluginScope?: {
+  backendUrl: string
+  userId: number
+}): Promise<LocalExecutorStatus> {
+  return configureLocalExecutorBackend(
+    offlinePluginScope ? { offline_plugin_scope: offlinePluginScope } : {}
+  )
 }
 
 function configureLocalExecutorBackend(

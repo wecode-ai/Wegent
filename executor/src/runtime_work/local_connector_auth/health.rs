@@ -11,6 +11,20 @@ pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
     }
     let (plugin_root, spec) = resolve_request(&payload).await?;
     let intent = AuthIntent::from_request(&payload);
+    if spec.account_auth && intent == AuthIntent::LocalWithSync {
+        if local_lifecycle::locally_disconnected(&plugin_root, &spec.connector_slug)
+            .await
+            .map_err(|e| AppIpcError::new(e.0, e.0))?
+        {
+            return Ok(json!({"status":"need_login","managedState":"disabled",
+                "probeOutcome":"confirmed","reasonCode":"plugin_auth_sync_disabled","actionScope":"managed"}));
+        }
+        if spec.managed_recovery_environment.is_some() {
+            let mut local = payload;
+            local["preferLocalLogin"] = json!(true);
+            return managed_health(&plugin_root, &spec, &local).await;
+        }
+    }
     if spec.account_auth && intent == AuthIntent::ManagedRecovery {
         return managed_health(&plugin_root, &spec, &payload).await;
     }

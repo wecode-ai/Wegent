@@ -293,7 +293,7 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
             health::probe_local_health(&root, &spec, &probe).await?
         };
         if local["status"] == "ok" && can_register_local_login(&spec, &local) {
-            local_lifecycle::queue_login(sync);
+            local_lifecycle::queue_login(sync).await;
         }
         return Ok(local);
     }
@@ -387,6 +387,9 @@ pub async fn logout(payload: Value) -> Result<Value, AppIpcError> {
     .await;
     if !managed {
         return logout_local_with_scope(&plugin_root, &spec, "local").await;
+    }
+    if AuthIntent::from_request(&payload) == AuthIntent::LocalWithSync {
+        return logout::on_device(&plugin_root, &spec).await;
     }
     logout_with_spec(&plugin_root, &spec).await
 }
@@ -844,7 +847,7 @@ async fn complete_registration(
         if !can_register_local_login(spec, &fallback) {
             return browser_session_state("error", "plugin_auth_invalid_request", session_id);
         }
-        local_lifecycle::queue_login(login);
+        local_lifecycle::queue_login(login).await;
         return fallback;
     }
     // QR responses complete synchronously; browser sessions report progress separately.

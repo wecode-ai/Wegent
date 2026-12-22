@@ -22,8 +22,14 @@ use tokio::{
     task::JoinHandle,
 };
 
+mod admission;
 mod background;
+mod outbox;
+pub(crate) use admission::CommandPermit;
+pub(crate) use background::queue_logout;
+pub(super) use background::resume;
 pub(crate) use background::{login_pending, prepare_login, queue_login, PreparedLogin};
+pub(super) use outbox::logged_out;
 
 pub(super) struct Request {
     payload: Value,
@@ -266,12 +272,14 @@ pub(crate) async fn register(
             let connector = resolve(root, slug, false, true)
                 .await?
                 .ok_or(AuthError("plugin_auth_package_sync_required"))?;
-            background::cancel(root, slug);
+            let _hold = background::Delivery::hold(root, slug);
+            let revision = outbox::revision(&connector.scope, connector.id, slug).await?;
             if proof.is_none() {
                 authorization::mark_login(connector.id, slug, connector.scope.clone(), None)
                     .await?;
             }
             connector.exchange("login", target, proof).await?;
+            outbox::clear(&connector.scope, revision).await?;
             Ok(connector)
         })
         .await?;
@@ -295,9 +303,11 @@ pub(crate) async fn revoke(
             return Ok(None);
         };
         scope.ensure_current()?;
-        background::cancel(root, slug);
+        let _hold = background::Delivery::hold(root, slug);
+        let revision = outbox::revision(&connector.scope, connector.id, slug).await?;
         let cleanup = authorization::prepare_disconnect(connector.id, slug, scope).await?;
         let response = connector.exchange("logout", &Value::Null, None).await?;
+        outbox::clear(&connector.scope, revision).await?;
         Ok(Some((response, cleanup)))
     })
     .await?;
@@ -454,6 +464,19 @@ fn project_managed_response(response: &Value, action: &str) -> Result<Value, Aut
         })),
         _ => Err(AuthError("plugin_auth_invalid_response")),
     }
+}
+
+pub(crate) async fn locally_disconnected(root: &Path, slug: &str) -> Result<bool, AuthError> {
+    let scope = AuthorizationScope::capture();
+    if scope.account.is_none() {
+        return Ok(false);
+    }
+    let Some(connector) = resolve(root, slug, true, true).await? else {
+        return Ok(false);
+    };
+    let state = outbox::device_login(connector.id, slug).await?;
+    scope.ensure_current()?;
+    Ok(state.login == Some(false))
 }
 
 /// Resolve a managed installation ID for any connector with `accountAuth`,

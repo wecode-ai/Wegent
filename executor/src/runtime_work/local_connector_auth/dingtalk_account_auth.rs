@@ -199,36 +199,70 @@ pub(super) async fn try_run(
         return None;
     }
     match local_lifecycle::installed_plugin_id_for_connector(root, connector_slug).await {
-        Ok(Some(installed_plugin_id)) => Some(
-            run_dingtalk_account_auth_with(
-                root,
-                manifest,
-                connector_slug,
-                installed_plugin_id,
-                args,
-                |request| async move {
-                    broker::execute_local_checked(request, &|| {
-                        admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"))
-                    })
+        Ok(Some(installed_plugin_id)) => {
+            // Only unbound device commands can use the independently selected CLI profile.
+            // Registered sources and named profiles must keep their original authority.
+            let check = |error| map_plugin_auth_error(error, "dingtalk", connector_slug);
+            let permit =
+                match local_lifecycle::CommandPermit::acquire(installed_plugin_id, connector_slug)
                     .await
-                },
-                |id, slug| async move { broker::list_local_accounts(id, &slug).await },
-                || async {
-                    match prepare_connection_tool_from_manifest(
-                        root,
-                        manifest,
-                        "dingtalk",
-                        connector_slug,
-                    )
-                    .await
-                    {
-                        Ok(prepared) => Some(prepared.run_checked(args, admit).await),
-                        Err(_) => None,
-                    }
-                },
+                {
+                    Ok(permit) => permit,
+                    Err(error) => return Some(Err(check(error))),
+                };
+            let checked = || {
+                permit.check().map_err(check)?;
+                admit()
+            };
+            if permit.local
+                && !args
+                    .iter()
+                    .any(|arg| arg == "--profile" || arg.starts_with("--profile="))
+            {
+                let prepared = match prepare_connection_tool_from_manifest(
+                    root,
+                    manifest,
+                    "dingtalk",
+                    connector_slug,
+                )
+                .await
+                {
+                    Ok(prepared) => prepared,
+                    Err(error) => return Some(Err(error)),
+                };
+                return Some(prepared.run_checked(args, &checked).await);
+            }
+            Some(
+                run_dingtalk_account_auth_with(
+                    root,
+                    manifest,
+                    connector_slug,
+                    installed_plugin_id,
+                    args,
+                    |request| async move {
+                        broker::execute_local_checked(request, &|| {
+                            admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"))
+                        })
+                        .await
+                    },
+                    |id, slug| async move { broker::list_local_accounts(id, &slug).await },
+                    || async {
+                        match prepare_connection_tool_from_manifest(
+                            root,
+                            manifest,
+                            "dingtalk",
+                            connector_slug,
+                        )
+                        .await
+                        {
+                            Ok(prepared) => Some(prepared.run_checked(args, &checked).await),
+                            Err(_) => None,
+                        }
+                    },
+                )
+                .await,
             )
-            .await,
-        ),
+        }
         Ok(None) => None,
         Err(error) => Some(
             match prepare_connection_tool_from_manifest(root, manifest, "dingtalk", connector_slug)
