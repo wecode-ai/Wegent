@@ -36,26 +36,29 @@ export function useMessageRowMeasure(
     ) => {
       const index = Number(row.dataset.index)
       const observedBorder = entry?.borderBoxSize?.[0]
-      // TanStack can deliver resize entries in the next animation frame.
-      // A prior column width must not overwrite the newly measured row.
+      // A deferred observation may still describe a placeholder at the current width.
+      // Check a conflicting height against the live row before moving the reader.
+      const previousSize = cachedRowSize(virtualizer, index)
       const border =
         layoutWidth && observedBorder && Math.round(observedBorder.inlineSize) !== layoutWidth
           ? undefined
           : observedBorder
-      const rect = border ? null : (initialBounds.get(row) ?? row.getBoundingClientRect())
+      const rect =
+        border && previousSize === Math.round(border.blockSize)
+          ? null
+          : (initialBounds.get(row) ?? row.getBoundingClientRect())
       if (!entry) initialBounds.delete(row)
-      const width = border?.inlineSize ?? rect!.width
-      const height = border?.blockSize ?? rect!.height
+      const width = rect?.width ?? border!.inlineSize
+      const height = rect?.height ?? border!.blockSize
       const measuredSize = Math.round(height)
       if (width <= 0 || height <= 0) {
-        return cachedRowSize(virtualizer, index) ?? virtualizer.options.estimateSize(index)
+        return previousSize ?? virtualizer.options.estimateSize(index)
       }
       // Entries are delivered through rAF and may describe a placeholder that
       // has since rendered real Markdown, even at the same width. Only a live
       // DOM read may certify the geometry for conversation restoration.
       if (!border) onMeasured?.(row, width, measuredSize)
       if (!onMeasurement && !isConversationDiagnosticsEnabled()) return measuredSize
-      const previousSize = cachedRowSize(virtualizer, index)
       if (previousSize !== measuredSize) {
         const item = virtualizer.measurementsCache[index]
         const previousTotalSize = virtualizer.getTotalSize()

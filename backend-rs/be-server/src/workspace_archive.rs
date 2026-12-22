@@ -33,7 +33,11 @@ mod tests {
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const POST: u16 = 1 << 5;
 
-        for pattern in [ARCHIVE, RESTORE] {
+        for pattern in [
+            ARCHIVE,
+            RESTORE,
+            "/api/internal/workspace-archives/:task_id/archive",
+        ] {
             let registered = wegent_workspace_archive::registered_routes()
                 .into_iter()
                 .any(|(path, methods)| path == pattern && methods & POST != 0);

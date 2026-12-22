@@ -44,11 +44,11 @@ router = APIRouter()
 reference_router = APIRouter()
 
 
-@router.get(
-    "/{transcript_id}",
-    response_model=TranscriptResponse,
-    response_model_by_alias=True,
-)
+# @router.get(
+#     "/{transcript_id}",
+#     response_model=TranscriptResponse,
+#     response_model_by_alias=True,
+# )
 def get_transcript_endpoint(
     transcript_id: str,
     portable_archive_sequence: int | None = Query(
@@ -70,13 +70,13 @@ def get_transcript_endpoint(
     )
 
 
-@standalone_route(
-    router.put(
-        "/{transcript_id}/lease/{fencing_token}",
-        response_model=TranscriptLeaseResponse,
-        response_model_by_alias=True,
-    )
-)
+# @standalone_route(
+#     router.put(
+#         "/{transcript_id}/lease/{fencing_token}",
+#         response_model=TranscriptLeaseResponse,
+#         response_model_by_alias=True,
+#     )
+# )
 def renew_lease_endpoint(
     transcript_id: str,
     fencing_token: int,
@@ -130,11 +130,11 @@ def upload_segment_endpoint(
     }
 
 
-@router.get(
-    "/{transcript_id}/turns",
-    response_model=TranscriptTurnsResponse,
-    response_model_by_alias=True,
-)
+# @router.get(
+#     "/{transcript_id}/turns",
+#     response_model=TranscriptTurnsResponse,
+#     response_model_by_alias=True,
+# )
 def list_turns_endpoint(
     transcript_id: str,
     after_sequence: int = Query(default=0, ge=0, alias="after"),
@@ -163,11 +163,11 @@ def list_turns_endpoint(
     )
 
 
-@router.post(
-    "/{transcript_id}/archive",
-    response_model=TranscriptResponse,
-    response_model_by_alias=True,
-)
+# @router.post(
+#     "/{transcript_id}/archive",
+#     response_model=TranscriptResponse,
+#     response_model_by_alias=True,
+# )
 def archive_transcript_endpoint(
     transcript_id: str,
     request: TranscriptArchiveRequest,
@@ -185,7 +185,7 @@ def archive_transcript_endpoint(
     return _transcript_response(db, transcript)
 
 
-@standalone_route(router.get("/{transcript_id}/archives/{archive_id}/download"))
+# @standalone_route(router.get("/{transcript_id}/archives/{archive_id}/download"))
 def get_archive_download_endpoint(
     transcript_id: str,
     archive_id: int,

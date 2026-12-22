@@ -66,7 +66,7 @@ def _build_frontend_url(path: str, frontend_base_path: str | None = None) -> str
     return f"{base_url}{app_base_path}{normalized_path}"
 
 
-@standalone_route(router.get("/callback"))
+# @standalone_route(router.get("/callback"))
 async def oidc_callback(
     code: str = Query(..., description="Authorization code"),
     state: str = Query(..., description="State parameter"),
@@ -210,7 +210,7 @@ async def oidc_callback(
         return RedirectResponse(url=error_url, status_code=302)
 
 
-@router.get("/metadata")
+# @router.get("/metadata")
 async def get_oidc_metadata():
     """
     Get OIDC provider metadata
@@ -228,7 +228,7 @@ async def get_oidc_metadata():
 # CLI OIDC Login Endpoints
 
 
-@router.get("/user-auth-type", response_model=UserAuthTypeResponse)
+# @router.get("/user-auth-type", response_model=UserAuthTypeResponse)
 async def get_user_auth_type(
     username: str = Query(..., description="Username to query"),
     db: Session = Depends(get_db),

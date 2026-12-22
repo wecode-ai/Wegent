@@ -496,25 +496,38 @@ async function verifyLateInstallAcknowledgementRemoval({
 
 export function hasLateInstallCorrection(log, installedId, deviceId) {
   const allLines = log.split('\n')
-  const request = allLines.find(line =>
-    line.includes(
-      `request : POST /api/plugins/installed/${installedId}/sync-device device_id=${deviceId} `
-    )
-  )
-  const requestId = request?.match(/\bINFO \[([^\]]+)\]/)?.[1]
-  if (!requestId) return false
-  const lines = allLines.filter(line => line.includes(`[${requestId}]`))
-  const delivered = lines.findIndex(line =>
-    line.includes(
-      `Capability sync delivered: user_id=1 device_id=${deviceId} skills=0 plugins=1 mcps=0`
-    )
-  )
-  const retry = lines.findIndex(line =>
-    line.includes(
-      `Capability desired state changed during sync; retrying latest snapshot: user_id=1 device_id=${deviceId} attempt=1`
-    )
-  )
-  return delivered >= 0 && retry > delivered
+  // The forwarding backend and Legacy log the same request with distinct IDs.
+  // Both events must belong to one handling request, in delivery order.
+  const requests = new Set()
+  const delivered = new Set()
+  for (const line of allLines) {
+    const id = line.match(/\b(?:INFO|WARNING) \[([^\]]+)\]/)?.[1]
+    if (!id) continue
+    if (
+      line.includes(
+        `request : POST /api/plugins/installed/${installedId}/sync-device device_id=${deviceId} `
+      )
+    ) {
+      requests.add(id)
+    }
+    if (!requests.has(id)) continue
+    if (
+      line.includes(
+        `Capability sync delivered: user_id=1 device_id=${deviceId} skills=0 plugins=1 mcps=0`
+      )
+    ) {
+      delivered.add(id)
+    }
+    if (
+      delivered.has(id) &&
+      line.includes(
+        `Capability desired state changed during sync; retrying latest snapshot: user_id=1 device_id=${deviceId} attempt=1`
+      )
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 /** Account writes progress while another installation's lease is held. */

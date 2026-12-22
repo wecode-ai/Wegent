@@ -146,6 +146,19 @@ fn parse_params(query: &DiscoveryQuery) -> Result<DiscoveryParams, FastApiError>
 }
 
 /// FastAPI boolean decoding (`true/false`, `1/0`, `on/off`, `yes/no`, ...).
+pub(crate) fn parse_bool_query(
+    value: Option<&str>,
+    field: &'static str,
+) -> Result<bool, FastApiError> {
+    let mut errors = Vec::new();
+    let result = parse_bool(value, field, &mut errors, false);
+    if errors.is_empty() {
+        Ok(result)
+    } else {
+        Err(FastApiError::validation(errors))
+    }
+}
+
 fn parse_bool<'a>(
     value: Option<&'a str>,
     field: &'static str,
@@ -162,6 +175,23 @@ fn parse_bool<'a>(
             errors.push(ValidationEntry::bool_parsing(field, value));
             default
         }
+    }
+}
+
+/// FastAPI validation for an optional positive integer query parameter.
+pub(crate) fn parse_optional_positive_int(
+    field: &str,
+    value: Option<&str>,
+) -> Result<Option<i64>, FastApiError> {
+    let Some(value) = value else { return Ok(None) };
+    match value.trim().parse::<i64>() {
+        Ok(id) if id > 0 => Ok(Some(id)),
+        Ok(_) => Err(FastApiError::validation(vec![
+            ValidationEntry::greater_than_equal(field, value, 1),
+        ])),
+        Err(_) => Err(FastApiError::validation(vec![
+            ValidationEntry::int_parsing(field, value),
+        ])),
     }
 }
 

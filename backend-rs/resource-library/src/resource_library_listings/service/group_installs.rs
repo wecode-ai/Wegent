@@ -6,6 +6,8 @@
 
 #[path = "personal_installs.rs"]
 mod personal;
+#[path = "group_skills.rs"]
+mod team_skills;
 
 use brz_collections::BrzHashSet;
 use brz_http_server::{Query, StatusCode};
@@ -37,6 +39,7 @@ struct InstallQuery {
     resource_type: Option<String>,
     page: Option<String>,
     limit: Option<String>,
+    keyword: Option<String>,
 }
 
 #[derive(Debug)]
@@ -45,6 +48,7 @@ struct Params {
     resource_type: Option<&'static str>,
     page: i64,
     limit: i64,
+    keyword: Option<String>,
 }
 
 fn parse_query(query: &InstallQuery) -> Result<Params, FastApiError> {
@@ -101,6 +105,12 @@ fn parse_filters<'a>(
         resource_type,
         page,
         limit,
+        keyword: query
+            .keyword
+            .as_deref()
+            .map(str::trim)
+            .filter(|keyword| !keyword.is_empty())
+            .map(str::to_owned),
     })
 }
 
@@ -126,6 +136,10 @@ struct Install {
     error_message: Option<String>,
     installed_at: String,
     updated_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skill_actions: Option<team_skills::SkillActions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skill_author: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -207,6 +221,11 @@ async fn list_group_installs(
         user_id,
         user_name: &user.user_name,
     };
+    if params.resource_type == Some("skill") {
+        return team_skills::list(state, &reader, &params, &memberships, user.role == "admin")
+            .await
+            .map_err(internal_error);
+    }
     let mut items = Vec::new();
     for group in &params.groups {
         if !can_read(&memberships, group, true) {
@@ -350,6 +369,16 @@ impl<M: Mysql> Reader<'_, M> {
             },
         )
         .await?;
+        Ok(self.install_from_listing(group, source, origin, listing))
+    }
+
+    fn install_from_listing(
+        &self,
+        group: &str,
+        source: &KindRow,
+        origin: Origin,
+        listing: Listing,
+    ) -> Install {
         let id = source.kinds_id;
         let agent = origin.kind == "Team";
         let resource_type = if agent { "agent" } else { "skill" };
@@ -362,7 +391,7 @@ impl<M: Mysql> Reader<'_, M> {
             resource_type,
             ownership: origin.owned.then_some("group"),
         };
-        Ok(Install {
+        Install {
             id: origin.id,
             listing_id: id,
             version_id: id,
@@ -375,7 +404,9 @@ impl<M: Mysql> Reader<'_, M> {
             error_message: None,
             installed_at: format_datetime(origin.created),
             updated_at: format_datetime(origin.updated),
-        })
+            skill_actions: None,
+            skill_author: None,
+        }
     }
 
     async fn owned(&self, group: &str, kind: &'static str) -> MysqlResult<Vec<Install>> {
@@ -543,6 +574,7 @@ mod tests {
             resource_type: Some("bad".into()),
             page: Some("0".into()),
             limit: Some("101".into()),
+            keyword: None,
         })
         .unwrap_err();
         let errors: serde_json::Value = serde_json::from_str(&error.validation_detail()).unwrap();

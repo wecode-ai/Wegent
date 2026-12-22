@@ -89,6 +89,10 @@ impl<'a> AutomationGateway<'a> {
 
 #[async_trait::async_trait]
 impl AutomationHost for AutomationGateway<'_> {
+    fn generated_queue_prefix(&self) -> Option<&std::sync::OnceLock<bool>> {
+        Some(&self.state.issue_automation_events.generated_prefix)
+    }
+
     async fn handoff_feedback(
         &self,
         event: &scheduler::AutomationEvent,

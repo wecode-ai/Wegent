@@ -10,12 +10,14 @@ fn registers_subscription_sse_get_and_post() {
     const GET: u16 = 1 << 1;
     const POST: u16 = 1 << 5;
 
-    for bit in [GET, POST] {
-        assert!(
-            wegent_subscriptions::registered_routes()
-                .into_iter()
-                .any(|(path, methods)| path == PATH && methods & bit != 0)
-        );
+    for expected in [PATH, "/mcp/subscription/sse"] {
+        for bit in [GET, POST] {
+            assert!(
+                wegent_subscriptions::registered_routes()
+                    .into_iter()
+                    .any(|(path, methods)| path == expected && methods & bit != 0)
+            );
+        }
     }
 }
 

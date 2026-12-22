@@ -33,9 +33,9 @@ from app.services.subscription import subscription_market_service
 router = APIRouter()
 
 
-@standalone_route(
-    router.get("/subscriptions", response_model=MarketSubscriptionsListResponse)
-)
+# @standalone_route(
+#     router.get("/subscriptions", response_model=MarketSubscriptionsListResponse)
+# )
 def discover_market_subscriptions(
     sort_by: str = Query("rental_count", description="Sort by: rental_count or recent"),
     search: Optional[str] = Query(None, description="Search query"),
@@ -65,7 +65,7 @@ def discover_market_subscriptions(
     return MarketSubscriptionsListResponse(total=total, items=items)
 
 
-@router.get("/subscriptions/{subscription_id}", response_model=MarketSubscriptionDetail)
+# @router.get("/subscriptions/{subscription_id}", response_model=MarketSubscriptionDetail)
 def get_market_subscription_detail(
     subscription_id: int,
     db: Session = Depends(get_db),
@@ -84,10 +84,10 @@ def get_market_subscription_detail(
     )
 
 
-@router.post(
-    "/subscriptions/{subscription_id}/rent",
-    response_model=RentalSubscriptionResponse,
-)
+# @router.post(
+#     "/subscriptions/{subscription_id}/rent",
+#     response_model=RentalSubscriptionResponse,
+# )
 def rent_subscription(
     subscription_id: int,
     request: RentSubscriptionRequest,
@@ -116,9 +116,9 @@ def rent_subscription(
     )
 
 
-@standalone_route(
-    router.get("/users/me/rentals", response_model=RentalSubscriptionsListResponse)
-)
+# @standalone_route(
+#     router.get("/users/me/rentals", response_model=RentalSubscriptionsListResponse)
+# )
 def get_my_rentals(
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
@@ -139,9 +139,9 @@ def get_my_rentals(
     return RentalSubscriptionsListResponse(total=total, items=items)
 
 
-@router.get(
-    "/subscriptions/{subscription_id}/rental-count", response_model=RentalCountResponse
-)
+# @router.get(
+#     "/subscriptions/{subscription_id}/rental-count", response_model=RentalCountResponse
+# )
 def get_rental_count(
     subscription_id: int,
     db: Session = Depends(get_db),

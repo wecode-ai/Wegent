@@ -216,9 +216,9 @@ def _delivery_response(db: Session, delivery: Delivery) -> DeliveryResponse:
     )
 
 
-@standalone_route(
-    router.get("/cloud-work-items/my-work", response_model=MyWorkListResponse)
-)
+# @standalone_route(
+#     router.get("/cloud-work-items/my-work", response_model=MyWorkListResponse)
+# )
 def list_my_work(
     limit: int = Query(default=MY_WORK_ITEM_LIMIT, ge=1, le=MY_WORK_ITEM_LIMIT),
     cursor: str | None = Query(default=None, max_length=2048),
@@ -269,12 +269,12 @@ def _collaborator_user(
     return user
 
 
-@standalone_route(
-    router.get(
-        "/loop-items/{item_id}/collaborators",
-        response_model=list[LoopItemCollaboratorResponse],
-    )
-)
+# @standalone_route(
+#     router.get(
+#         "/loop-items/{item_id}/collaborators",
+#         response_model=list[LoopItemCollaboratorResponse],
+#     )
+# )
 def list_loop_item_collaborators(
     item_id: str,
     db: Session = Depends(get_db),
@@ -290,11 +290,11 @@ def list_loop_item_collaborators(
     ]
 
 
-@router.post(
-    "/loop-items/{item_id}/collaborators",
-    response_model=LoopItemCollaboratorResponse,
-    status_code=status.HTTP_201_CREATED,
-)
+# @router.post(
+#     "/loop-items/{item_id}/collaborators",
+#     response_model=LoopItemCollaboratorResponse,
+#     status_code=status.HTTP_201_CREATED,
+# )
 def add_loop_item_collaborator(
     item_id: str,
     values: LoopItemCollaboratorCreate,
@@ -308,9 +308,9 @@ def add_loop_item_collaborator(
     return LoopItemCollaboratorResponse.model_validate(collaborator)
 
 
-@standalone_route(
-    router.get("/runtime-tasks/loop-item", response_model=LoopItemResponse)
-)
+# @standalone_route(
+#     router.get("/runtime-tasks/loop-item", response_model=LoopItemResponse)
+# )
 def find_runtime_task_loop_item(
     device_id: str = Query(min_length=1),
     task_id: str = Query(min_length=1),
@@ -323,11 +323,11 @@ def find_runtime_task_loop_item(
     return _loop_item_response(db, item, current_user)
 
 
-@router.post(
-    "/cloud-projects/{project_id}/tasks",
-    response_model=LoopItemTaskBindingResponse,
-    status_code=status.HTTP_201_CREATED,
-)
+# @router.post(
+#     "/cloud-projects/{project_id}/tasks",
+#     response_model=LoopItemTaskBindingResponse,
+#     status_code=status.HTTP_201_CREATED,
+# )
 def bind_cloud_project_task(
     project_id: int,
     values: LoopItemTaskBind,
@@ -340,7 +340,7 @@ def bind_cloud_project_task(
     return LoopItemTaskBindingResponse.model_validate(binding)
 
 
-@router.delete("/runtime-tasks/cloud-context", status_code=status.HTTP_204_NO_CONTENT)
+# @router.delete("/runtime-tasks/cloud-context", status_code=status.HTTP_204_NO_CONTENT)
 def unbind_runtime_task_cloud_context(
     values: LoopItemTaskBind,
     db: Session = Depends(get_db),
@@ -524,10 +524,10 @@ async def create_loop_item(
     return response
 
 
-@router.post(
-    "/cloud-projects/{project_id}/loop-items/reorder",
-    response_model=LoopItemListResponse,
-)
+# @router.post(
+#     "/cloud-projects/{project_id}/loop-items/reorder",
+#     response_model=LoopItemListResponse,
+# )
 def reorder_loop_items(
     project_id: int,
     values: LoopItemReorder,
@@ -550,9 +550,9 @@ def reorder_loop_items(
     )
 
 
-@standalone_route(
-    router.get("/loop-items/{item_id}", response_model=LoopItemDetailResponse)
-)
+# @standalone_route(
+#     router.get("/loop-items/{item_id}", response_model=LoopItemDetailResponse)
+# )
 def get_loop_item(
     item_id: str,
     request: Request,
@@ -587,9 +587,9 @@ def get_loop_item(
     return response
 
 
-@standalone_route(
-    router.post("/loop-items/{item_id}/read", response_model=LoopItemReadResponse)
-)
+# @standalone_route(
+#     router.post("/loop-items/{item_id}/read", response_model=LoopItemReadResponse)
+# )
 def mark_loop_item_read(
     item_id: str,
     values: LoopItemRead | None = None,
@@ -616,12 +616,12 @@ def mark_loop_item_read(
     )
 
 
-@standalone_route(
-    router.patch(
-        "/loop-items/{item_id}",
-        response_model=LoopItemResponse | LoopItemDetailResponse,
-    )
-)
+# @standalone_route(
+#     router.patch(
+#         "/loop-items/{item_id}",
+#         response_model=LoopItemResponse | LoopItemDetailResponse,
+#     )
+# )
 async def update_loop_item(
     item_id: str,
     values: LoopItemUpdate,
@@ -879,9 +879,9 @@ async def update_loop_item(
     )
 
 
-@standalone_route(
-    router.delete("/loop-items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
-)
+# @standalone_route(
+#     router.delete("/loop-items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+# )
 def archive_loop_item(
     item_id: str,
     background_tasks: BackgroundTasks,
@@ -957,10 +957,10 @@ def list_archived_loop_items(
     )
 
 
-@router.post(
-    "/loop-items/{item_id}/restore",
-    response_model=LoopItemRestoreResponse,
-)
+# @router.post(
+#     "/loop-items/{item_id}/restore",
+#     response_model=LoopItemRestoreResponse,
+# )
 def restore_loop_item(
     item_id: str,
     db: Session = Depends(get_db),
@@ -981,11 +981,11 @@ def restore_loop_item(
     )
 
 
-@router.post(
-    "/loop-items/{item_id}/comments",
-    response_model=LoopItemCommentResponse,
-    status_code=status.HTTP_201_CREATED,
-)
+# @router.post(
+#     "/loop-items/{item_id}/comments",
+#     response_model=LoopItemCommentResponse,
+#     status_code=status.HTTP_201_CREATED,
+# )
 def add_loop_item_comment(
     item_id: str,
     values: LoopItemCommentCreate,
@@ -1003,12 +1003,12 @@ def add_loop_item_comment(
     )
 
 
-@standalone_route(
-    router.get(
-        "/loop-items/{item_id}/comments",
-        response_model=list[LoopItemCommentResponse],
-    )
-)
+# @standalone_route(
+#     router.get(
+#         "/loop-items/{item_id}/comments",
+#         response_model=list[LoopItemCommentResponse],
+#     )
+# )
 def list_loop_item_comments(
     item_id: str,
     db: Session = Depends(get_db),
@@ -1027,11 +1027,11 @@ def list_loop_item_comments(
     ]
 
 
-@router.post(
-    "/loop-items/{item_id}/assignments",
-    response_model=IssueAssignmentCreateResponse,
-    status_code=status.HTTP_201_CREATED,
-)
+# @router.post(
+#     "/loop-items/{item_id}/assignments",
+#     response_model=IssueAssignmentCreateResponse,
+#     status_code=status.HTTP_201_CREATED,
+# )
 async def create_issue_assignment(
     item_id: str,
     values: IssueAssignmentCreate,
@@ -1201,10 +1201,10 @@ async def create_issue_assignment(
     )
 
 
-@router.delete(
-    "/loop-items/{item_id}/assignments/{assignment_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
+# @router.delete(
+#     "/loop-items/{item_id}/assignments/{assignment_id}",
+#     status_code=status.HTTP_204_NO_CONTENT,
+# )
 def remove_issue_assignment(
     item_id: str,
     assignment_id: str,
@@ -1232,12 +1232,12 @@ def remove_issue_assignment(
     )
 
 
-@standalone_route(
-    router.get(
-        "/loop-items/{item_id}/attachments",
-        response_model=list[LoopItemAttachmentResponse],
-    )
-)
+# @standalone_route(
+#     router.get(
+#         "/loop-items/{item_id}/attachments",
+#         response_model=list[LoopItemAttachmentResponse],
+#     )
+# )
 def list_loop_item_attachments(
     item_id: str,
     db: Session = Depends(get_db),
@@ -1253,13 +1253,13 @@ def list_loop_item_attachments(
     return [LoopItemAttachmentResponse.model_validate(item) for item in attachments]
 
 
-@standalone_route(
-    router.post(
-        "/loop-items/{item_id}/attachments",
-        response_model=LoopItemAttachmentResponse,
-        status_code=status.HTTP_201_CREATED,
-    )
-)
+# @standalone_route(
+#     router.post(
+#         "/loop-items/{item_id}/attachments",
+#         response_model=LoopItemAttachmentResponse,
+#         status_code=status.HTTP_201_CREATED,
+#     )
+# )
 def add_loop_item_attachment(
     item_id: str,
     file: UploadFile = File(...),
@@ -1280,13 +1280,13 @@ def add_loop_item_attachment(
     return LoopItemAttachmentResponse.model_validate(attachment)
 
 
-@standalone_route(
-    router.post(
-        "/loop-items/{item_id}/attachments/import-contexts",
-        response_model=list[LoopItemAttachmentResponse],
-        status_code=status.HTTP_201_CREATED,
-    )
-)
+# @standalone_route(
+#     router.post(
+#         "/loop-items/{item_id}/attachments/import-contexts",
+#         response_model=list[LoopItemAttachmentResponse],
+#         status_code=status.HTTP_201_CREATED,
+#     )
+# )
 def import_loop_item_attachments(
     item_id: str,
     values: LoopItemAttachmentImport,
@@ -1304,10 +1304,10 @@ def import_loop_item_attachments(
     ]
 
 
-@router.get(
-    "/loop-item-attachments/{attachment_id}/access",
-    response_model=LoopItemAttachmentAccessResponse,
-)
+# @router.get(
+#     "/loop-item-attachments/{attachment_id}/access",
+#     response_model=LoopItemAttachmentAccessResponse,
+# )
 def access_loop_item_attachment(
     attachment_id: str,
     db: Session = Depends(get_db),
@@ -1322,7 +1322,7 @@ def access_loop_item_attachment(
     )
 
 
-@standalone_route(router.get("/loop-item-attachments/{attachment_id}/content"))
+# @standalone_route(router.get("/loop-item-attachments/{attachment_id}/content"))
 def read_loop_item_attachment(
     attachment_id: str,
     db: Session = Depends(get_db),
@@ -1342,9 +1342,9 @@ def read_loop_item_attachment(
     )
 
 
-@router.delete(
-    "/loop-item-attachments/{attachment_id}", status_code=status.HTTP_204_NO_CONTENT
-)
+# @router.delete(
+#     "/loop-item-attachments/{attachment_id}", status_code=status.HTTP_204_NO_CONTENT
+# )
 def delete_loop_item_attachment(
     attachment_id: str,
     db: Session = Depends(get_db),
@@ -1359,10 +1359,10 @@ def delete_loop_item_attachment(
     )
 
 
-@router.delete(
-    "/loop-items/{item_id}/tasks",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
+# @router.delete(
+#     "/loop-items/{item_id}/tasks",
+#     status_code=status.HTTP_204_NO_CONTENT,
+# )
 def unbind_loop_item_task(
     item_id: str,
     values: LoopItemTaskBind,
@@ -1373,13 +1373,13 @@ def unbind_loop_item_task(
     loop_item_service.unbind_task(db, item_id, values, account.user.id)
 
 
-@standalone_route(
-    router.post(
-        "/loop-items/{item_id}/tasks",
-        response_model=LoopItemTaskBindingResponse,
-        status_code=status.HTTP_201_CREATED,
-    )
-)
+# @standalone_route(
+#     router.post(
+#         "/loop-items/{item_id}/tasks",
+#         response_model=LoopItemTaskBindingResponse,
+#         status_code=status.HTTP_201_CREATED,
+#     )
+# )
 def bind_loop_item_task(
     item_id: str,
     values: LoopItemTaskBind,
@@ -1391,10 +1391,10 @@ def bind_loop_item_task(
     return LoopItemTaskBindingResponse.model_validate(binding)
 
 
-@router.post(
-    "/loop-items/{item_id}/tasks/{binding_id}/change-requests",
-    response_model=ChangeRequestBindingView,
-)
+# @router.post(
+#     "/loop-items/{item_id}/tasks/{binding_id}/change-requests",
+#     response_model=ChangeRequestBindingView,
+# )
 def bind_change_request(
     item_id: str,
     binding_id: int,
@@ -1414,11 +1414,11 @@ def bind_change_request(
     return ChangeRequestBindingView.model_validate(stored)
 
 
-@router.post(
-    "/loop-items/{item_id}/deliveries",
-    response_model=DeliveryResponse,
-    status_code=status.HTTP_201_CREATED,
-)
+# @router.post(
+#     "/loop-items/{item_id}/deliveries",
+#     response_model=DeliveryResponse,
+#     status_code=status.HTTP_201_CREATED,
+# )
 def create_delivery(
     item_id: str,
     values: DeliveryCreate,
@@ -1430,11 +1430,11 @@ def create_delivery(
     return _delivery_response(db, delivery)
 
 
-@router.post(
-    "/deliveries/{delivery_id}/assets",
-    response_model=DeliveryAssetResponse,
-    status_code=status.HTTP_201_CREATED,
-)
+# @router.post(
+#     "/deliveries/{delivery_id}/assets",
+#     response_model=DeliveryAssetResponse,
+#     status_code=status.HTTP_201_CREATED,
+# )
 def add_delivery_asset(
     delivery_id: str,
     file: UploadFile = File(...),
@@ -1454,10 +1454,10 @@ def add_delivery_asset(
     return DeliveryAssetResponse.model_validate(asset)
 
 
-@router.get(
-    "/delivery-assets/{asset_id}/access",
-    response_model=DeliveryAssetAccessResponse,
-)
+# @router.get(
+#     "/delivery-assets/{asset_id}/access",
+#     response_model=DeliveryAssetAccessResponse,
+# )
 def access_delivery_asset(
     asset_id: str,
     db: Session = Depends(get_db),
@@ -1468,7 +1468,7 @@ def access_delivery_asset(
     )
 
 
-@router.get("/delivery-assets/{asset_id}/content")
+# @router.get("/delivery-assets/{asset_id}/content")
 def read_delivery_asset(
     asset_id: str,
     db: Session = Depends(get_db),
@@ -1484,7 +1484,7 @@ def read_delivery_asset(
     )
 
 
-@router.delete("/deliveries/{delivery_id}", status_code=status.HTTP_204_NO_CONTENT)
+# @router.delete("/deliveries/{delivery_id}", status_code=status.HTTP_204_NO_CONTENT)
 def discard_delivery_draft(
     delivery_id: str,
     db: Session = Depends(get_db),
@@ -1493,7 +1493,7 @@ def discard_delivery_draft(
     delivery_service.discard_draft(db, delivery_id, current_user.id)
 
 
-@router.post("/deliveries/{delivery_id}/finalize", response_model=DeliveryResponse)
+# @router.post("/deliveries/{delivery_id}/finalize", response_model=DeliveryResponse)
 async def finalize_delivery(
     delivery_id: str,
     values: DeliveryFinalize | None = None,
@@ -1511,9 +1511,9 @@ async def finalize_delivery(
     return _delivery_response(db, delivery)
 
 
-@standalone_route(
-    router.get("/loop-items/{item_id}/deliveries", response_model=DeliveryListResponse)
-)
+# @standalone_route(
+#     router.get("/loop-items/{item_id}/deliveries", response_model=DeliveryListResponse)
+# )
 def list_deliveries(
     item_id: str,
     db: Session = Depends(get_db),
@@ -1525,9 +1525,9 @@ def list_deliveries(
     )
 
 
-@standalone_route(
-    router.get("/deliveries/{delivery_id}", response_model=DeliveryDetailResponse)
-)
+# @standalone_route(
+#     router.get("/deliveries/{delivery_id}", response_model=DeliveryDetailResponse)
+# )
 def get_delivery(
     delivery_id: str,
     db: Session = Depends(get_db),

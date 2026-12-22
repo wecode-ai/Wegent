@@ -395,7 +395,8 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
     });
     let resource_library = Arc::new(wegent_resource_library::ResourceLibraryState {
         git_http: brz_http::Client::builder()
-            // Keep archive reads within the provider timeout, not the 400 ms SDK default.
+            // Public Git providers and archive redirects require a WAN connection budget.
+            .connect_timeout(std::time::Duration::from_secs(10))
             .read_timeout(std::time::Duration::from_secs(120))
             .configure(|client| client.redirect(brz_http::reqwest::redirect::Policy::none()))
             .build()?,

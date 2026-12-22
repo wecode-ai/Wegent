@@ -1059,7 +1059,12 @@ mod tests {
             .unwrap();
     }
 
-    async fn with_agent_write_database<F, Fut>(verify: F)
+    pub(super) async fn setup_agent_project(mysql: &MysqlService) -> ProjectState {
+        create_write_tables(mysql).await;
+        test_project_state(mysql, Arc::default())
+    }
+
+    pub(super) async fn with_agent_write_database<F, Fut>(verify: F)
     where
         F: FnOnce(MysqlService) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,

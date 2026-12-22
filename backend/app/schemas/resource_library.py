@@ -163,6 +163,16 @@ class ResourceLibraryAgentBindings(BaseModel):
     group_names: list[str] = Field(default_factory=list)
 
 
+class ResourceLibrarySkillActions(BaseModel):
+    """Available actions on the canonical Skill behind a group card."""
+
+    can_edit: bool
+    can_edit_share_scope: bool
+    can_update_from_git: bool
+    can_download: bool
+    can_enable_default: bool
+
+
 class ResourceLibraryInstall(BaseModel):
     """Normalized installed or group-owned capability state."""
 
@@ -174,6 +184,8 @@ class ResourceLibraryInstall(BaseModel):
     listing: ResourceLibraryListing | None = None
     installed_kind_id: int | None = None
     installed_reference: dict[str, Any] = Field(default_factory=dict)
+    skill_actions: ResourceLibrarySkillActions | None = None
+    skill_author: str | None = None
     install_status: Literal["installed", "removed", "failed"] = "installed"
     error_message: str | None = None
     installed_at: datetime

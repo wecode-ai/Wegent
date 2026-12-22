@@ -233,12 +233,11 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                         },
                       }}
                       conversationActions={item => {
-                        const target = conversationPinTarget(runtime.work, item.address)
                         return {
-                          threadId: target?.threadId ?? item.address.threadId ?? null,
-                          canPin: Boolean(target),
-                          pinned: target?.pinned ?? false,
-                          onPin: () => runtime.setConversationPinned(item.address, !target?.pinned),
+                          threadId: item.pinThreadId ?? item.address.threadId ?? null,
+                          canPin: Boolean(item.pinThreadId),
+                          pinned: Boolean(item.pinThreadId && item.pinned),
+                          onPin: () => runtime.setConversationPinned(item.address, !item.pinned),
                           onRename: title => runtime.renameConversation(item.address, title),
                           onArchive: () => runtime.archiveConversation(item.address),
                           onSettings: () => openSettings(navigation),

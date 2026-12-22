@@ -34,7 +34,7 @@ def _raise_error(exc: OAuthProviderError) -> None:
     )
 
 
-@standalone_route(router.get("", response_model=OAuthClientListResponse))
+# @standalone_route(router.get("", response_model=OAuthClientListResponse))
 async def list_oauth_clients(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -43,11 +43,11 @@ async def list_oauth_clients(
     return OAuthClientListResponse(items=items, total=len(items))
 
 
-@router.post(
-    "",
-    response_model=OAuthClientResponse,
-    status_code=status.HTTP_201_CREATED,
-)
+# @router.post(
+#     "",
+#     response_model=OAuthClientResponse,
+#     status_code=status.HTTP_201_CREATED,
+# )
 async def create_oauth_client(
     request: OAuthClientCreateRequest,
     db: Session = Depends(get_db),
@@ -61,7 +61,7 @@ async def create_oauth_client(
         _raise_error(exc)
 
 
-@router.put("/{client_kind_id}", response_model=OAuthClientResponse)
+# @router.put("/{client_kind_id}", response_model=OAuthClientResponse)
 async def update_oauth_client(
     client_kind_id: int,
     request: OAuthClientUpdateRequest,
@@ -79,10 +79,10 @@ async def update_oauth_client(
         _raise_error(exc)
 
 
-@router.post(
-    "/{client_kind_id}/rotate-secret",
-    response_model=OAuthClientResponse,
-)
+# @router.post(
+#     "/{client_kind_id}/rotate-secret",
+#     response_model=OAuthClientResponse,
+# )
 async def rotate_oauth_client_secret(
     client_kind_id: int,
     db: Session = Depends(get_db),
@@ -98,7 +98,7 @@ async def rotate_oauth_client_secret(
         _raise_error(exc)
 
 
-@router.delete("/{client_kind_id}", status_code=status.HTTP_204_NO_CONTENT)
+# @router.delete("/{client_kind_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_oauth_client(
     client_kind_id: int,
     db: Session = Depends(get_db),
