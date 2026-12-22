@@ -1,5 +1,5 @@
 import type {
-  ModelApiFormat,
+  ModelProvider,
   ProviderModel,
 } from '../../../electron/src/host/model-configuration-contract'
 import {
@@ -22,10 +22,10 @@ export type {
 
 export function localModelSupportsImageInput(config: {
   catalogEntry?: ProviderModel['catalog_entry']
-  providerProfileId?: string
-  modelId: string
-  baseUrl: string
-  apiFormat: ModelApiFormat
+  providerProfileId?: ProviderModel['provider_profile_id']
+  modelId: ProviderModel['model_id']
+  baseUrl: ModelProvider['base_url']
+  apiFormat: ModelProvider['api_format']
 }): boolean {
   const declaredModalities = config.catalogEntry?.input_modalities
   if (Array.isArray(declaredModalities) && declaredModalities.includes('image')) return true

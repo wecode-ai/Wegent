@@ -20,6 +20,10 @@ const copy: Record<ChatErrorType, readonly [string, string]> = {
   model_unavailable: ['模型暂时不可用', '请稍后重试，或切换其他模型。'],
   llm_unsupported: ['模型不支持此请求', '请切换支持当前内容或附件类型的模型。'],
   invalid_parameter: ['请求内容有误', '请检查输入内容后重试。'],
+  team_tool_permissions_conflict: [
+    '团队工具权限无法隔离',
+    '请检查成员的工具配置，或调整协作方式后重新发起任务。',
+  ],
   forbidden: ['无法访问此资源', '请确认账号、设备或模型的访问权限。'],
   container_oom: ['执行环境内存不足', '请开始新对话重试，或检查执行环境的可用内存。'],
   container_error: ['执行环境不可用', '请检查执行设备的状态，稍后重试。'],
@@ -29,10 +33,6 @@ const copy: Record<ChatErrorType, readonly [string, string]> = {
   model_protocol_error: ['模型与运行协议不匹配', '请切换兼容的模型后重试。'],
   invalid_message_history: ['模型无法读取历史消息', '请新建对话后继续。'],
   invalid_role: ['消息格式不兼容', '请切换其他模型后重试。'],
-  team_tool_permissions_conflict: [
-    '团队工具权限无法隔离',
-    '请检查成员的工具配置，或调整团队协作方式后重新发起任务。',
-  ],
   permission_denied: ['访问权限不足', '请确认访问权限，或选择有权限的模型。'],
   authentication_expired: [
     '登录或凭据已失效',

@@ -6,6 +6,6 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["**/*.ts", "**/*.tsx", "../packages/collaboration/src/css.d.ts"],
+  "include": ["../packages/collaboration/src/css.d.ts", "**/*.ts", "**/*.tsx"],
   "exclude": ["preview", "node_modules", "dist"]
 }
