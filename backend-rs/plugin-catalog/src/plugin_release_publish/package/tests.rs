@@ -70,6 +70,16 @@ fn connection_bundle_requires_declared_files_and_release_confirmation() {
     assert_eq!(parsed.name, "sample");
     let report = super::super::scan_report(&parsed, &security, Value::Null);
     assert_eq!(report["connectionBundle"], true);
+    let mut with_cli = manifest.clone();
+    let source = json!({"marketplaceId":"tools","pluginId":"cli"});
+    with_cli["wework"]["connections"]["providers"][0]["uses"] = json!(["cli"]);
+    with_cli["wework"]["connections"]["dependencies"] = json!({"cli":null});
+    assert!(parse(&bundle(&with_cli)).is_err());
+    with_cli["wework"]["connections"]["dependencies"]["cli"] =
+        json!({"kind":"codexPlugin","version":"^1.0.0","source":source});
+    assert!(parse(&bundle(&with_cli)).is_ok());
+    with_cli["wework"]["connections"]["dependencies"]["cli"]["alternateSources"] = json!([source]);
+    assert!(parse(&bundle(&with_cli)).is_err());
     for path in ["missing.js", "../index.js", "/index.js", "index.js/"] {
         manifest["main"] = json!(path);
         assert!(parse(&bundle(&manifest)).is_err());

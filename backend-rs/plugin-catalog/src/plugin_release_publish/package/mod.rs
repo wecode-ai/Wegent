@@ -183,6 +183,34 @@ fn connection_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
+fn valid_dependency(alias: &str, dependency: &Value) -> bool {
+    if !connection_id(alias)
+        || dependency["kind"] != "codexPlugin"
+        || !dependency["version"].is_string()
+    {
+        return false;
+    }
+    let alternatives = match dependency.get("alternateSources") {
+        None => &[][..],
+        Some(Value::Array(sources)) => sources.as_slice(),
+        _ => return false,
+    };
+    let mut seen = std::collections::HashSet::new();
+    std::iter::once(&dependency["source"])
+        .chain(alternatives)
+        .all(|source| {
+            let (Some(marketplace), Some(plugin)) = (
+                source["marketplaceId"].as_str(),
+                source["pluginId"].as_str(),
+            ) else {
+                return false;
+            };
+            !marketplace.trim().is_empty()
+                && !plugin.trim().is_empty()
+                && seen.insert((marketplace, plugin))
+        })
+}
+
 fn valid_provider(provider: &Value, dependencies: &Value) -> bool {
     let named = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
     let Some(uses) = provider["uses"].as_array() else {
@@ -239,7 +267,13 @@ fn validate_connection_bundle(
         return Err(bad_request("Invalid DSH connection declaration"));
     }
     let dependencies = &connections["dependencies"];
-    if !(dependencies.is_null() || dependencies.is_object()) {
+    if !dependencies.is_null()
+        && !dependencies.as_object().is_some_and(|items| {
+            items
+                .iter()
+                .all(|(alias, value)| valid_dependency(alias, value))
+        })
+    {
         return Err(invalid());
     }
     let mut seen = std::collections::HashSet::new();
