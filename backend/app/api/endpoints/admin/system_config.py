@@ -29,6 +29,10 @@ from app.schemas.knowledge import (
     KnowledgeBaseRetrievalProfileResponse,
     KnowledgeBaseRetrievalProfileUpdate,
 )
+from app.schemas.knowledge_rerank import (
+    KnowledgeRerankPolicyResponse,
+    KnowledgeRerankPolicyUpdate,
+)
 from app.schemas.marketplace_tags import MarketplaceTagsResponse, MarketplaceTagsUpdate
 from app.schemas.quick_launch import (
     QuickLaunchFunctionsResponse,
@@ -45,6 +49,7 @@ from app.services.knowledge.code_wiki.generation_strategy import (
 )
 from app.services.knowledge.retrieval_profile import get_profile, save_profile
 from app.services.marketplace_tag_service import marketplace_tag_service
+from app.services.rag.rerank_policy import build_admin_response, save_system_policy
 
 router = APIRouter()
 
@@ -138,6 +143,32 @@ def update_knowledge_base_retrieval_profile(
         retrieval_config=retrieval_config,
         health=health,
     )
+
+
+@router.get(
+    "/system-config/knowledge-rerank",
+    response_model=KnowledgeRerankPolicyResponse,
+)
+def get_knowledge_rerank_policy(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_admin_user),
+) -> KnowledgeRerankPolicyResponse:
+    """Return the admin-managed knowledge rerank policy and approval health."""
+    del current_user
+    return build_admin_response(db)
+
+
+@router.put(
+    "/system-config/knowledge-rerank",
+    response_model=KnowledgeRerankPolicyResponse,
+)
+def update_knowledge_rerank_policy(
+    policy: KnowledgeRerankPolicyUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_admin_user),
+) -> KnowledgeRerankPolicyResponse:
+    """Replace the enabled state, default model and approved trusted models."""
+    return save_system_policy(db, policy, updated_by=current_user.id)
 
 
 def _code_wiki_generation_policy_response(

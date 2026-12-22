@@ -1,0 +1,222 @@
+{
+  "fingerprints": [
+    {
+      "name": "base",
+      "updated_at": null,
+      "model": {
+        "id": 7,
+        "kind": "Model",
+        "name": "rerank-a",
+        "namespace": "default",
+        "user_id": 0,
+        "updated_at": null,
+        "json": {
+          "metadata": {
+            "displayName": "Rerank A"
+          },
+          "spec": {
+            "modelType": "rerank",
+            "protocol": "custom",
+            "apiFormat": "openai",
+            "modelConfig": {
+              "env": {
+                "model": "custom",
+                "model_id": "m",
+                "base_url": "http://rerank.local/v1"
+              }
+            },
+            "rerankConfig": {
+              "top_n": 10
+            }
+          }
+        }
+      },
+      "expected": "a0bf48c4460b70b3e1275abcd0f740901549590b3447074cf46ff0fab1d16391"
+    },
+    {
+      "name": "microseconds",
+      "updated_at": "2026-12-22T01:02:03.123000",
+      "model": {
+        "id": 7,
+        "kind": "Model",
+        "name": "rerank-a",
+        "namespace": "default",
+        "user_id": 0,
+        "updated_at": "2026-12-22T01:02:03.123000",
+        "json": {
+          "metadata": {
+            "displayName": "Rerank A"
+          },
+          "spec": {
+            "modelType": "rerank",
+            "protocol": "custom",
+            "apiFormat": "openai",
+            "modelConfig": {
+              "env": {
+                "model": "custom",
+                "model_id": "m",
+                "base_url": "http://rerank.local/v1"
+              }
+            },
+            "rerankConfig": {
+              "top_n": 10
+            }
+          }
+        }
+      },
+      "expected": "54d5aa3a353481031fd521f934576dbf8607b49076e232d56f060b8c2e9c6317"
+    },
+    {
+      "name": "floats",
+      "updated_at": "2026-12-22T01:02:03",
+      "model": {
+        "id": 7,
+        "kind": "Model",
+        "name": "rerank-a",
+        "namespace": "default",
+        "user_id": 0,
+        "updated_at": "2026-12-22T01:02:03",
+        "json": {
+          "metadata": {
+            "displayName": "Rerank A"
+          },
+          "spec": {
+            "modelType": "rerank",
+            "protocol": "custom",
+            "modelConfig": {
+              "env": {
+                "model": "custom",
+                "model_id": "m",
+                "base_url": "http://rerank.local/v1"
+              }
+            },
+            "rerankConfig": {
+              "top_n": 10,
+              "score_threshold": 0.5,
+              "temperature": 1.0,
+              "weight": 0.25
+            }
+          }
+        }
+      },
+      "expected": "361d5c3da1c62f278d259efa4f58e9ec258760ecf2c8fab842c85b0a674366f4"
+    },
+    {
+      "name": "ipv6_address",
+      "updated_at": null,
+      "model": {
+        "id": 7,
+        "kind": "Model",
+        "name": "rerank-a",
+        "namespace": "default",
+        "user_id": 0,
+        "updated_at": null,
+        "json": {
+          "metadata": {
+            "displayName": "Rerank A"
+          },
+          "spec": {
+            "modelType": "rerank",
+            "modelConfig": {
+              "env": {
+                "model": "custom",
+                "model_id": "m",
+                "base_url": "http://[::1]:8080/v1"
+              }
+            },
+            "rerankConfig": {
+              "top_n": 1
+            }
+          }
+        }
+      },
+      "expected": "996a94da350fbc95daf75cd64d83ac9b8b19cb3dfa3b45dca89cee0443c2be22"
+    }
+  ],
+  "origins": [
+    {
+      "entry": "http://rerank.local",
+      "origin": [
+        "http",
+        "rerank.local",
+        80
+      ]
+    },
+    {
+      "entry": "https://RERANK.local:443/",
+      "origin": [
+        "https",
+        "rerank.local",
+        443
+      ]
+    },
+    {
+      "entry": "http://127.0.0.1:8081",
+      "origin": [
+        "http",
+        "127.0.0.1",
+        8081
+      ]
+    },
+    {
+      "entry": "http://[::1]:8080",
+      "origin": [
+        "http",
+        "::1",
+        8080
+      ]
+    },
+    {
+      "entry": "http://例子.测试:80",
+      "origin": [
+        "http",
+        "xn--fsqu00a.xn--0zwm56d",
+        80
+      ]
+    },
+    {
+      "entry": "http://EXAMPLE.com",
+      "origin": [
+        "http",
+        "example.com",
+        80
+      ]
+    }
+  ],
+  "invalid_origin_entries": [
+    "http://rerank.local/path",
+    "http://rerank.local?x=1",
+    "http://rerank.local#frag",
+    "http://user@rerank.local",
+    "ftp://rerank.local",
+    "rerank.local",
+    "http://rerank.local:99999"
+  ],
+  "capacity": {
+    "max_chars": 4096,
+    "accepted_length": 4096,
+    "rejected_length": 4097
+  },
+  "version_checks": [
+    {
+      "expected": null,
+      "version": 7,
+      "conflict": false
+    },
+    {
+      "expected": 3,
+      "version": 7,
+      "conflict": true
+    },
+    {
+      "expected": 7,
+      "version": 7,
+      "conflict": false
+    },
+    {
+      "expected": 0,
+      "version": 0,
+      "conflict": false
+    }
+  ]
+}

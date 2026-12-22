@@ -9,6 +9,7 @@
 mod credentials;
 mod im_channels;
 mod im_channels_status;
+mod knowledge_rerank;
 mod paging;
 mod service_keys;
 mod system_config_quick_launch;
@@ -107,8 +108,14 @@ async fn key_creation_and_inventory_routes_compose_with_admin_reads() {
     };
     const GET: u16 = 1 << 1;
     const POST: u16 = 1 << 5;
+    const PUT: u16 = 1 << 6;
     let keys = methods("/api/admin/service-keys");
     assert_eq!(keys & (GET | POST), GET | POST);
+    assert_eq!(
+        methods("/api/admin/system-config/knowledge-rerank") & (GET | PUT),
+        GET | PUT
+    );
+    assert_eq!(methods("/api/knowledge-bases/rerank-options") & GET, GET);
     for path in [
         "/api/admin/oauth-clients",
         "/api/admin/token-issuers",

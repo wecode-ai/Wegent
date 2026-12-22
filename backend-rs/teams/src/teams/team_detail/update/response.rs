@@ -39,6 +39,8 @@ pub(super) struct TeamInDb {
     display_config: conversion::DisplayConfig,
     #[serde(rename = "inputPlaceholder")]
     input_placeholder: RawJson,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    knowledge_rerank: Option<serde_json::Value>,
     requires_workspace: Option<bool>,
     id: i64,
     user_id: i64,
@@ -153,6 +155,7 @@ pub(super) async fn summary(
         icon: converted.icon,
         display_config: converted.display_config,
         input_placeholder: converted.input_placeholder,
+        knowledge_rerank: converted.knowledge_rerank,
         requires_workspace: converted.requires_workspace,
         id: team.id,
         user_id: team.user_id,

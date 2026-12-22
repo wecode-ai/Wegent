@@ -6,7 +6,7 @@ import type { CreateBotRequest, KnowledgeBaseDefaultRef, SkillRefMeta } from '@/
 import type { ModelTypeEnum } from '@/apis/models'
 import type { UnifiedSkill } from '@/apis/skills'
 import type { CreateTeamRequest } from '@/apis/team'
-import type { TaskType, TeamInputPlaceholder } from '@/types/api'
+import type { TaskType, TeamInputPlaceholder, TeamKnowledgeRerankPolicy } from '@/types/api'
 import { createPredefinedModelConfig } from '@/features/settings/services/bots'
 import { buildSkillRefsFromSelection } from '@/features/settings/utils/skillRefResolver'
 import { normalizeInputPlaceholder } from './InputPlaceholderEditor'
@@ -38,6 +38,7 @@ export interface SimpleTeamFormValue {
   icon?: string | null
   requiresWorkspace?: boolean | null
   namespace?: string
+  knowledgeRerank?: TeamKnowledgeRerankPolicy | null
 }
 
 type ResourceScope = 'personal' | 'group' | 'all' | 'public'
@@ -127,5 +128,6 @@ export function buildSimpleTeamRequest(
     namespace: form.namespace,
     icon: form.icon || undefined,
     requires_workspace: form.requiresWorkspace ?? undefined,
+    ...(form.knowledgeRerank ? { knowledge_rerank: form.knowledgeRerank } : {}),
   }
 }

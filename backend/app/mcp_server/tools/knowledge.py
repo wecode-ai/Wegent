@@ -153,6 +153,7 @@ async def search_knowledge_base(
         result = await knowledge_orchestrator.retrieve_knowledge(
             user_id=token_info.user_id,
             task_id=token_info.task_id,
+            execution_subtask_id=token_info.subtask_id,
             knowledge_base_id=knowledge_base_id,
             query=query,
             search_hints=search_hints,

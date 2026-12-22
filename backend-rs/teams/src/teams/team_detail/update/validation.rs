@@ -83,6 +83,89 @@ fn phrases(value: &mut Value) -> Result<(), Issue> {
     Ok(())
 }
 
+fn validate_model_ref(value: &mut Value) -> Result<(), Issue> {
+    let reference = value
+        .as_object_mut()
+        .ok_or_else(|| Issue::value("modelRef must be an object"))?;
+    if let Some(extra) = reference
+        .keys()
+        .find(|key| !matches!(key.as_str(), "name" | "namespace"))
+    {
+        return Err(Issue::value(format!(
+            "modelRef extra fields not permitted: {extra}"
+        )));
+    }
+    let name = reference
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && name.chars().count() <= 256)
+        .ok_or_else(|| Issue::value("modelRef.name must not be blank"))?
+        .to_string();
+    reference.insert("name".into(), Value::String(name));
+    match reference.get("namespace") {
+        None => {
+            reference.insert("namespace".into(), Value::String("default".into()));
+        }
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 256 {
+                return Err(Issue::value("modelRef.namespace must not be blank"));
+            }
+            if trimmed != text {
+                reference.insert("namespace".into(), Value::String(trimmed.to_string()));
+            }
+        }
+        Some(_) => {
+            return Err(Issue::value("modelRef.namespace must be a string"));
+        }
+    }
+    Ok(())
+}
+
+fn knowledge_rerank(value: &mut Value) -> Result<(), Issue> {
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| Issue::value("knowledge_rerank must be an object"))?;
+    if let Some(extra) = object
+        .keys()
+        .find(|key| !matches!(key.as_str(), "mode" | "modelRef"))
+    {
+        return Err(Issue::value(format!(
+            "knowledge_rerank extra fields not permitted: {extra}"
+        )));
+    }
+    let mode = match object.get("mode") {
+        None => {
+            object.insert("mode".into(), Value::String("inherit".into()));
+            "inherit"
+        }
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| Issue::value("mode must be a string"))?,
+    };
+    if !matches!(mode, "inherit" | "disabled" | "override") {
+        return Err(Issue::value("mode must be inherit, disabled or override"));
+    }
+    if mode == "override" {
+        let reference = object
+            .get_mut("modelRef")
+            .ok_or_else(|| Issue::value("Override mode requires modelRef"))?;
+        if reference.is_null() {
+            return Err(Issue::value("Override mode requires modelRef"));
+        }
+        validate_model_ref(reference)?;
+    } else {
+        if let Some(reference) = object.get_mut("modelRef")
+            && !reference.is_null()
+        {
+            validate_model_ref(reference)?;
+        }
+        object.remove("modelRef");
+    }
+    Ok(())
+}
+
 pub(super) fn decode(mut input: Value, create: bool) -> Result<Update, FastApiError> {
     let fields = [
         defaulted("quick_phrases", Check(phrases)),
@@ -111,6 +194,7 @@ pub(super) fn decode(mut input: Value, create: bool) -> Result<Update, FastApiEr
         optional("display_config", Model(DISPLAY)),
         optional("inputPlaceholder", Model(PROMPT)),
         optional("requires_workspace", Boolean),
+        optional("knowledge_rerank", Check(knowledge_rerank)),
         if create {
             defaulted("namespace", Text)
         } else {
@@ -157,5 +241,38 @@ mod tests {
         )
         .unwrap();
         assert_eq!(update.bots.unwrap().unwrap()[0].bot_id, 12);
+    }
+    #[test]
+    fn knowledge_rerank_matches_python_validation_and_normalization() {
+        let trimmed = decode(
+            json!({"name":"test","bots":[{"bot_id":1}],"knowledge_rerank":{"mode":"override","modelRef":{"name":" rerank-a ","namespace":" default "}}}),
+            true,
+        )
+        .unwrap();
+        let policy = trimmed.knowledge_rerank.unwrap().unwrap();
+        assert_eq!(policy.mode, "override");
+        let reference = policy.model_ref.unwrap();
+        assert_eq!(reference.name, "rerank-a");
+        assert_eq!(reference.namespace, "default");
+
+        let default_mode = decode(
+            json!({"name":"test","bots":[{"bot_id":1}],"knowledge_rerank":{"modelRef":{"name":"x"}}}),
+            true,
+        )
+        .unwrap();
+        let policy = default_mode.knowledge_rerank.unwrap().unwrap();
+        assert_eq!(policy.mode, "inherit");
+        assert!(policy.model_ref.is_none());
+
+        for invalid in [
+            json!({"name":"test","bots":[{"bot_id":1}],"knowledge_rerank":{"mode":"override"}}),
+            json!({"name":"test","bots":[{"bot_id":1}],"knowledge_rerank":{"mode":"override","modelRef":{"name":" "}}}),
+            json!({"name":"test","bots":[{"bot_id":1}],"knowledge_rerank":{"mode":"override","modelRef":{"name":"x","namespace":" "}}}),
+            json!({"name":"test","bots":[{"bot_id":1}],"knowledge_rerank":{"mode":"override","modelRef":{"name":"x","extra":1}}}),
+            json!({"name":"test","bots":[{"bot_id":1}],"knowledge_rerank":{"mode":"broken"}}),
+            json!({"name":"test","bots":[{"bot_id":1}],"knowledge_rerank":{"mode":"inherit","extra":1}}),
+        ] {
+            assert!(decode(invalid, true).is_err());
+        }
     }
 }

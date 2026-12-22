@@ -60,6 +60,7 @@ class KnowledgeSearchRunner:
         context_buffer_ratio: float,
         max_direct_chunks: int,
         search_hints: SearchHints | None,
+        execution_subtask_id: int | None = None,
     ) -> dict[str, Any]:
         """Prepare and execute a search using worker-owned database Sessions."""
         runtime_spec = await run_in_threadpool_with_cleanup(
@@ -90,7 +91,13 @@ class KnowledgeSearchRunner:
                 "total_estimated_tokens": 0,
             }
 
-        result = await self._execute(runtime_spec, user_id=user_id, task_id=task_id)
+        result = await self._execute(
+            runtime_spec,
+            user_id=user_id,
+            task_id=task_id,
+            execution_subtask_id=execution_subtask_id,
+            allow_rerank=route_mode != "direct_injection",
+        )
 
         return {
             "query": query,
@@ -106,7 +113,13 @@ class KnowledgeSearchRunner:
         tracer_name="app.services.knowledge.search_execution",
     )
     async def _execute(
-        self, runtime_spec: Any, *, user_id: int, task_id: int | None
+        self,
+        runtime_spec: Any,
+        *,
+        user_id: int,
+        task_id: int | None,
+        execution_subtask_id: int | None = None,
+        allow_rerank: bool = True,
     ) -> dict[str, Any]:
         """Resolve direct injection in the Backend, else retrieve remotely.
 
@@ -131,7 +144,21 @@ class KnowledgeSearchRunner:
             runtime_spec = runtime_spec.model_copy(
                 update={"authorized_resources": authorized}
             )
-        return await RemoteRagGateway().query(runtime_spec)
+        gateway = RemoteRagGateway()
+        if allow_rerank and getattr(runtime_spec, "rerank_enabled", False):
+            from app.services.rag.ranking import try_rank
+
+            ranked = await try_rank(
+                gateway,
+                [runtime_spec],
+                actor=user_id,
+                task_id=task_id,
+                execution_subtask_id=execution_subtask_id,
+                session_factory=SessionLocal,
+            )
+            if ranked is not None:
+                return ranked
+        return await gateway.query(runtime_spec)
 
     @staticmethod
     def _authorize_remote(
@@ -270,6 +297,15 @@ class KnowledgeSearchRunner:
                             )
                         )
                     }
+                )
+            if (
+                route_mode != "direct_injection"
+                and resolved_route_mode != "direct_injection"
+            ):
+                from app.services.rag.rerank_policy import system_rerank_enabled
+
+                runtime_spec = runtime_spec.model_copy(
+                    update={"rerank_enabled": system_rerank_enabled(db)}
                 )
             return runtime_spec
 

@@ -71,6 +71,8 @@ pub(crate) struct TeamDetail {
     pub display_config: DisplayConfig,
     #[serde(rename = "inputPlaceholder")]
     pub input_placeholder: RawJson,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub knowledge_rerank: Option<serde_json::Value>,
     pub requires_workspace: Option<bool>,
     pub id: i64,
     pub namespace: String,
@@ -117,6 +119,7 @@ pub(crate) struct TeamConversion {
     pub icon: Option<String>,
     pub display_config: DisplayConfig,
     pub input_placeholder: RawJson,
+    pub knowledge_rerank: Option<serde_json::Value>,
     pub requires_workspace: Option<bool>,
     pub quick_phrases: Vec<String>,
     pub publication_status: Option<String>,
@@ -155,6 +158,8 @@ struct SpecProjection {
     mode_spec: Option<ModeSpec>,
     #[serde(rename = "displayConfig")]
     display_config: Option<DisplayConfigSpec>,
+    #[serde(rename = "knowledgeRerank")]
+    knowledge_rerank: Option<serde_json::Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -264,6 +269,7 @@ pub(crate) fn team_conversion(team: &KindRow) -> TeamConversion {
             show_final_answer_only: display_config.show_final_answer_only,
         },
         input_placeholder,
+        knowledge_rerank: spec.knowledge_rerank,
         requires_workspace: bool_value(&crd.input.requires_workspace),
         quick_phrases: quick_phrases(&crd.input.quick_phrases),
         publication_status: crd
@@ -301,6 +307,7 @@ pub(crate) fn team_detail(
         icon: conversion.icon,
         display_config: conversion.display_config,
         input_placeholder: conversion.input_placeholder,
+        knowledge_rerank: conversion.knowledge_rerank,
         requires_workspace: conversion.requires_workspace,
         id: team.id,
         namespace: team.namespace.clone(),

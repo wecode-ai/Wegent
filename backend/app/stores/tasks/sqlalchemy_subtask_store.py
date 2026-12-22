@@ -801,6 +801,23 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
         query = self._filter_owner_user_id(query, owner_user_id=owner_user_id)
         return query.first()
 
+    def list_by_task_message_id_and_role(
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        message_id: int,
+        role: SubtaskRole,
+        owner_user_id: Optional[int] = None,
+    ) -> list[Subtask]:
+        query = db.query(Subtask).filter(
+            Subtask.task_id == task_id,
+            Subtask.message_id == message_id,
+            Subtask.role == role,
+        )
+        query = self._filter_owner_user_id(query, owner_user_id=owner_user_id)
+        return query.all()
+
     def get_by_task_parent_id_and_role(
         self,
         db: Session,

@@ -84,6 +84,7 @@ from app.schemas.knowledge import (
 )
 from app.schemas.knowledge_multimodal import DocumentReindexRequest
 from app.schemas.knowledge_qa_history import QAHistoryResponse
+from app.schemas.knowledge_rerank import TeamRerankOptionsResponse
 from app.schemas.summary import KnowledgeBaseSummaryUpdateRequest
 from app.services.knowledge import (
     KnowledgeFolderService,
@@ -403,6 +404,18 @@ def get_knowledge_base_retrieval_profile(
         "retrieval_config": retrieval_config,
         "health": health,
     }
+
+
+@router.get("/rerank-options", response_model=TeamRerankOptionsResponse)
+@trace_sync("get_team_rerank_options", "knowledge.api")
+def get_team_rerank_options(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+) -> TeamRerankOptionsResponse:
+    """Return approved trusted rerank model references for agent editors."""
+    from app.services.rag.rerank_policy import get_team_rerank_options as load_options
+
+    return load_options(db, current_user)
 
 
 # @router.get("/organization-namespace")

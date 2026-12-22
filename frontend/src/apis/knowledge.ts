@@ -33,6 +33,24 @@ import type {
   WebScrapeResponse,
 } from '@/types/knowledge'
 
+export interface KnowledgeRerankOptionModel {
+  id: number
+  name: string
+  namespace: string
+  display_name?: string | null
+}
+
+export interface TeamKnowledgeRerankOptions {
+  system_enabled: boolean
+  default_model?: KnowledgeRerankOptionModel | null
+  default_model_valid: boolean
+  models: KnowledgeRerankOptionModel[]
+}
+
+export async function getKnowledgeRerankOptions(): Promise<TeamKnowledgeRerankOptions> {
+  return apiClient.get<TeamKnowledgeRerankOptions>('/knowledge-bases/rerank-options')
+}
+
 // ============== Knowledge Base APIs ==============
 
 /**

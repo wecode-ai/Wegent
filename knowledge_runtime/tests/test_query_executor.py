@@ -749,3 +749,158 @@ class TestQueryExecutor:
         )
         assert result.records[0].knowledge_base_id == 1
         assert result.records[0].document_id == 100
+
+
+class TestCandidateProtocol:
+    """Versioned candidate protocol compatibility and local order."""
+
+    def test_candidate_query_requires_exact_window_keys_and_budget(self) -> None:
+        from pydantic import ValidationError
+
+        from shared.models import RemoteCandidateQuery
+
+        with pytest.raises(ValidationError):
+            RemoteCandidateQuery(
+                knowledge_base_ids=[1, 2],
+                user_id=42,
+                query="q",
+                authorized_resources=[_authorized(1), _authorized(2)],
+                windows={"1": 5},
+            )
+        with pytest.raises(ValidationError):
+            RemoteCandidateQuery(
+                knowledge_base_ids=[1, 2],
+                user_id=42,
+                query="q",
+                authorized_resources=[_authorized(1), _authorized(2)],
+                windows={"1": 200, "2": 1},
+            )
+
+    @pytest.mark.asyncio
+    async def test_execute_candidates_preserves_local_order_and_zero_receipt(
+        self,
+    ) -> None:
+        from shared.models import RemoteCandidateQuery
+
+        mock_storage_backend = MagicMock()
+        mock_embed_model = MagicMock()
+        mock_kb_executor = MagicMock()
+
+        async def execute(**kwargs):
+            if kwargs["knowledge_id"] == "1":
+                return {
+                    "records": [
+                        {
+                            "content": "second?",
+                            "title": "doc",
+                            "score": 0.4,
+                            "metadata": {"knowledge_id": "1", "doc_ref": "doc_10"},
+                        },
+                        {
+                            "content": "first",
+                            "title": "doc",
+                            "score": 0.9,
+                            "metadata": {"knowledge_id": "1", "doc_ref": "doc_10"},
+                        },
+                    ]
+                }
+            return {"records": []}
+
+        mock_kb_executor.execute = AsyncMock(side_effect=execute)
+        config_1 = _make_query_config(1)
+        config_1.retrieval_config = RuntimeRetrievalConfig(
+            top_k=5,
+            score_threshold=0.65,
+            retrieval_mode="hybrid",
+            vector_weight=0.8,
+            keyword_weight=0.2,
+        )
+        config_2 = _make_query_config(2)
+        config_2.scoped_document_ids = []
+        config_loader = _make_config_loader(config_1, config_2)
+        request = RemoteCandidateQuery(
+            knowledge_base_ids=[1, 2],
+            user_id=42,
+            query="order check",
+            max_results=2,
+            authorized_resources=[_authorized(1), _authorized(2)],
+            windows={"1": 8, "2": 4},
+        )
+
+        with (
+            patch(
+                "knowledge_runtime.services.query_executor.create_storage_backend_from_runtime_config",
+                return_value=mock_storage_backend,
+            ),
+            patch(
+                "knowledge_runtime.services.query_executor.create_embedding_model_from_runtime_config",
+                return_value=mock_embed_model,
+            ),
+            patch(
+                "knowledge_runtime.services.query_executor.KnowledgeQueryExecutor",
+                return_value=mock_kb_executor,
+            ),
+        ):
+            result = await QueryExecutor(
+                config_loader=config_loader
+            ).execute_candidates(request)
+
+        assert result.protocol == "candidate-v1"
+        assert [(group.knowledge_base_id, group.count) for group in result.groups] == [
+            (1, 2),
+            (2, 0),
+        ]
+        assert [record.content for record in result.records] == ["second?", "first"]
+        assert [record.document_id for record in result.records] == [10, 10]
+        mock_kb_executor.execute.assert_awaited_once()
+        call = mock_kb_executor.execute.await_args.kwargs
+        assert call["retrieval_config"].top_k == 8
+        assert call["retrieval_config"].score_threshold == 0.65
+        assert call["retrieval_config"].retrieval_mode == "hybrid"
+
+    @pytest.mark.asyncio
+    async def test_execute_candidates_rejects_out_of_scope_record(self) -> None:
+        from shared.models import RemoteCandidateQuery
+
+        mock_kb_executor = MagicMock()
+        mock_kb_executor.execute = AsyncMock(
+            return_value={
+                "records": [
+                    {
+                        "content": "wrong doc",
+                        "title": "doc",
+                        "score": 0.9,
+                        "metadata": {"knowledge_id": "1", "doc_ref": "doc_11"},
+                    }
+                ]
+            }
+        )
+        config_1 = _make_query_config(1)
+        config_1.scoped_document_ids = [10]
+        request = RemoteCandidateQuery(
+            knowledge_base_ids=[1],
+            user_id=42,
+            query="scope",
+            max_results=2,
+            authorized_resources=[_authorized(1)],
+            scope=RetrievalScope(document_ids=[10]),
+            windows={"1": 4},
+        )
+        with (
+            patch(
+                "knowledge_runtime.services.query_executor.create_storage_backend_from_runtime_config",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "knowledge_runtime.services.query_executor.create_embedding_model_from_runtime_config",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "knowledge_runtime.services.query_executor.KnowledgeQueryExecutor",
+                return_value=mock_kb_executor,
+            ),
+        ):
+            with pytest.raises(ValueError, match="provenance"):
+                await QueryExecutor(
+                    config_loader=_make_config_loader(config_1)
+                ).execute_candidates(request)

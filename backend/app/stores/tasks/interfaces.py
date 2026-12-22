@@ -940,6 +940,16 @@ class SubtaskStore(Protocol):
         owner_user_id: Optional[int] = None,
     ) -> Optional[Subtask]: ...
 
+    def list_by_task_message_id_and_role(
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        message_id: int,
+        role: SubtaskRole,
+        owner_user_id: Optional[int] = None,
+    ) -> list[Subtask]: ...
+
     def get_by_task_parent_id_and_role(
         self,
         db: Session,

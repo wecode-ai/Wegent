@@ -80,6 +80,7 @@ from .operations import (
     QueryAdapter,
     QueryTarget,
     manage_index,
+    query_candidates,
     query_documents,
 )
 from .query_planning import plan_query
@@ -95,6 +96,7 @@ __all__ = [
     "QueryTarget",
     "manage_index",
     "query_documents",
+    "query_candidates",
     # Adapter boundary
     "KnowledgeConfigAdapter",
     "RetrievalResource",

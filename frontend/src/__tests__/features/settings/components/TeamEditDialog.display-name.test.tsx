@@ -6,7 +6,7 @@ import '@testing-library/jest-dom'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import type { Bot, Team } from '@/types/api'
-import { updateTeam } from '@/features/settings/services/teams'
+import { createTeam, updateTeam } from '@/features/settings/services/teams'
 import TeamEditDialog from '@/features/settings/components/TeamEditDialog'
 
 const mockRefreshTeams = jest.fn()
@@ -122,6 +122,7 @@ jest.mock('@/features/settings/components/team-edit/SimpleTeamEditForm', () => (
 }))
 
 const mockedUpdateTeam = updateTeam as jest.MockedFunction<typeof updateTeam>
+const mockedCreateTeam = createTeam as jest.MockedFunction<typeof createTeam>
 
 const makeBot = (): Bot => ({
   id: 10,
@@ -255,6 +256,104 @@ describe('TeamEditDialog display name', () => {
         team.id,
         expect.objectContaining({
           bind_mode: ['knowledge'],
+        })
+      )
+    })
+  })
+
+  it('preserves an explicit disabled policy when copying from initialTeam', async () => {
+    const team = { ...makeTeam(), knowledge_rerank: { mode: 'disabled' as const, modelRef: null } }
+    mockedCreateTeam.mockResolvedValue({ ...team, id: 2 })
+    render(
+      <TeamEditDialog
+        open
+        onClose={jest.fn()}
+        teams={[]}
+        setTeams={jest.fn()}
+        editingTeamId={0}
+        initialTeam={team}
+        bots={[makeBot()]}
+        setBots={jest.fn()}
+        toast={jest.fn()}
+      />
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
+    await waitFor(() => {
+      expect(mockedCreateTeam).toHaveBeenCalledWith(
+        expect.objectContaining({
+          knowledge_rerank: { mode: 'disabled', modelRef: null },
+        })
+      )
+    })
+  })
+
+  it('preserves an explicit override policy when copying from initialTeam', async () => {
+    const team = {
+      ...makeTeam(),
+      knowledge_rerank: {
+        mode: 'override' as const,
+        modelRef: { name: 'rerank-a', namespace: 'default' },
+      },
+    }
+    mockedCreateTeam.mockResolvedValue({ ...team, id: 3 })
+    render(
+      <TeamEditDialog
+        open
+        onClose={jest.fn()}
+        teams={[]}
+        setTeams={jest.fn()}
+        editingTeamId={0}
+        initialTeam={team}
+        bots={[makeBot()]}
+        setBots={jest.fn()}
+        toast={jest.fn()}
+      />
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
+    await waitFor(() => {
+      expect(mockedCreateTeam).toHaveBeenCalledWith(
+        expect.objectContaining({
+          knowledge_rerank: {
+            mode: 'override',
+            modelRef: { name: 'rerank-a', namespace: 'default' },
+          },
+        })
+      )
+    })
+  })
+
+  it('saves the agent knowledge rerank policy with the team', async () => {
+    const team = makeTeam()
+    team.knowledge_rerank = {
+      mode: 'override',
+      modelRef: { name: 'rerank-a', namespace: 'default' },
+    }
+    mockedUpdateTeam.mockResolvedValue(team)
+
+    render(
+      <TeamEditDialog
+        open
+        onClose={jest.fn()}
+        teams={[team]}
+        setTeams={jest.fn()}
+        editingTeamId={team.id}
+        bots={[makeBot()]}
+        setBots={jest.fn()}
+        toast={jest.fn()}
+      />
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
+    await waitFor(() => {
+      expect(mockedUpdateTeam).toHaveBeenCalledWith(
+        team.id,
+        expect.objectContaining({
+          knowledge_rerank: {
+            mode: 'override',
+            modelRef: { name: 'rerank-a', namespace: 'default' },
+          },
         })
       )
     })

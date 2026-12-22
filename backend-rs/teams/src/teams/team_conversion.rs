@@ -66,6 +66,8 @@ pub(crate) struct TeamSpecInput {
     pub(crate) icon: Option<OpaqueJson>,
     #[serde(rename = "requiresWorkspace")]
     pub(crate) requires_workspace: Option<OpaqueJson>,
+    #[serde(rename = "knowledgeRerank")]
+    pub(crate) knowledge_rerank: Option<serde_json::Value>,
     pub(crate) capability: Option<TeamCapabilityInput>,
 }
 
@@ -390,6 +392,8 @@ pub(crate) struct TeamItem {
     quick_phrases: Vec<String>,
     #[serde(rename = "inputPlaceholder")]
     input_placeholder: RawJson,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    knowledge_rerank: Option<serde_json::Value>,
     requires_workspace: RawJson,
     publication_status: RawJson,
     access_source: String,
@@ -556,6 +560,7 @@ pub(crate) fn team_item(
         quick_phrases,
         input_placeholder: brz_json::to_raw_value(&input_placeholder)
             .expect("team configuration serializes"),
+        knowledge_rerank: crd.input.knowledge_rerank.clone(),
         requires_workspace: crd.input.requires_workspace.raw_or(()),
         publication_status: crd
             .input

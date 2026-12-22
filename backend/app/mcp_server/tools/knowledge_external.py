@@ -73,6 +73,7 @@ from app.services.knowledge.orchestrator import MAX_DOCUMENT_READ_LIMIT
 from app.services.rag.document_id_utils import extract_document_id
 from app.services.rag.gateway_factory import get_rag_gateway
 from app.services.rag.reporting import report_retrieval_request
+from app.services.rag.rerank import RerankAccessDenied
 from app.services.rag.runtime_resolver import RagRuntimeResolver
 from app.services.rag.runtime_specs import QueryRuntimeSpec
 
@@ -620,6 +621,9 @@ def _prepare_search_content_sync(
             user_id=user_id,
             user_name=user_name,
         )
+        from app.services.rag.rerank_policy import system_rerank_enabled
+
+        runtime_spec.rerank_enabled = system_rerank_enabled(db)
         return SearchPreparation(
             runtime_spec=runtime_spec,
             target_ids=target_ids,
@@ -633,6 +637,18 @@ def _prepare_search_content_sync(
 
 async def _query_content(runtime_spec: QueryRuntimeSpec) -> dict:
     gateway = get_rag_gateway()
+    if getattr(runtime_spec, "rerank_enabled", False):
+        from app.db.session import SessionLocal
+        from app.services.rag.ranking import try_rank
+
+        ranked = await try_rank(
+            gateway,
+            [runtime_spec],
+            actor=runtime_spec.user_id,
+            session_factory=SessionLocal,
+        )
+        if ranked is not None:
+            return ranked
     return await gateway.query(runtime_spec, db=None)
 
 
@@ -924,6 +940,8 @@ async def wegent_kb_search_content(
             execute=execute_search,
         )
         return format_response(response_payload)
+    except RerankAccessDenied as exc:
+        return format_response(_json_error(str(exc), "access_denied"))
     except SearchPreparationError as exc:
         return format_response(_json_error(str(exc), exc.code))
     except Exception as exc:

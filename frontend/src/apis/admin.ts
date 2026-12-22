@@ -40,6 +40,42 @@ export type {
   OAuthClientUpdateRequest,
 } from './oauthProvider'
 
+export interface KnowledgeRerankModelRef {
+  id: number
+  name: string
+  namespace: string
+  display_name?: string | null
+}
+
+export interface ApprovedKnowledgeRerankModel extends KnowledgeRerankModelRef {
+  valid: boolean
+  reason?: string | null
+  approved_at?: string | null
+}
+
+export interface AvailableKnowledgeRerankModel extends KnowledgeRerankModelRef {
+  approved: boolean
+  approval_valid: boolean
+  usable: boolean
+  reason?: string | null
+}
+
+export interface KnowledgeRerankPolicyResponse {
+  version: number
+  enabled: boolean
+  default_model?: KnowledgeRerankModelRef | null
+  default_model_valid: boolean
+  approved_models: ApprovedKnowledgeRerankModel[]
+  available_models: AvailableKnowledgeRerankModel[]
+}
+
+export interface KnowledgeRerankPolicyUpdate {
+  enabled: boolean
+  default_model?: KnowledgeRerankModelRef | null
+  approved_models: KnowledgeRerankModelRef[]
+  expected_version?: number
+}
+
 // Admin User Types
 export type UserRole = 'admin' | 'user'
 export type AuthSource = 'password' | 'oidc' | 'unknown'
@@ -1138,6 +1174,16 @@ export const adminApis = {
 
   async updateMarketplaceTagsConfig(data: MarketplaceTagsUpdate): Promise<MarketplaceTagsResponse> {
     return apiClient.put('/admin/system-config/marketplace-tags', data)
+  },
+
+  async getKnowledgeRerankPolicy(): Promise<KnowledgeRerankPolicyResponse> {
+    return apiClient.get('/admin/system-config/knowledge-rerank')
+  },
+
+  async updateKnowledgeRerankPolicy(
+    policy: KnowledgeRerankPolicyUpdate
+  ): Promise<KnowledgeRerankPolicyResponse> {
+    return apiClient.put('/admin/system-config/knowledge-rerank', policy)
   },
 
   // ==================== Chat Slogan & Tips Config ====================

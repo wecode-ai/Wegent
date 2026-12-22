@@ -107,6 +107,8 @@ class QueryRuntimeSpec(RuntimeSpecModel):
     )
     enabled_index_families: list[str] = Field(default_factory=lambda: ["chunk_vector"])
     retrieval_policy: RetrievalPolicy = "chunk_only"
+    query_deadline: Optional[float] = Field(default=None, exclude=True)
+    rerank_enabled: bool = Field(default=False, exclude=True)
 
 
 class DeleteRuntimeSpec(RuntimeSpecModel):
