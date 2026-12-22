@@ -26,6 +26,8 @@ use super::OfficeError;
 use super::xml::{Element, Tree};
 use super::zip::ZipArchive;
 
+const PRESENTATION_PART: &str = "ppt/presentation.xml";
+
 /// The extracted slide texts, before the smart-truncation pass.
 pub(crate) struct PowerPointText {
     pub slides: Vec<String>,
@@ -34,9 +36,7 @@ pub(crate) struct PowerPointText {
 /// Extract the slide texts from a `.pptx` package.
 pub(crate) fn extract(data: &[u8]) -> Result<PowerPointText, OfficeError> {
     let archive = ZipArchive::new(data).map_err(|_| OfficeError)?;
-    let presentation = archive
-        .read("ppt/presentation.xml")
-        .map_err(|_| OfficeError)?;
+    let presentation = archive.read(PRESENTATION_PART).map_err(|_| OfficeError)?;
     let presentation = std::str::from_utf8(&presentation).map_err(|_| OfficeError)?;
     let rels = archive
         .read("ppt/_rels/presentation.xml.rels")
@@ -53,9 +53,9 @@ pub(crate) fn extract(data: &[u8]) -> Result<PowerPointText, OfficeError> {
         let target = targets
             .iter()
             .find(|(id, _)| id == relation_id)
-            .map(|(_, target)| target.clone())
+            .map(|(_, target)| target.as_str())
             .ok_or(OfficeError)?;
-        let part_name = format!("ppt/{target}");
+        let part_name = resolve_part_path(PRESENTATION_PART, target).ok_or(OfficeError)?;
         let slide = archive.read(&part_name).map_err(|_| OfficeError)?;
         let slide = std::str::from_utf8(&slide).map_err(|_| OfficeError)?;
         if let Some(rendered) = slide_text(slide, position + 1)? {
@@ -63,6 +63,43 @@ pub(crate) fn extract(data: &[u8]) -> Result<PowerPointText, OfficeError> {
         }
     }
     Ok(PowerPointText { slides })
+}
+
+/// Resolve an OPC relationship target to its package part path.
+///
+/// Targets are relative to the directory containing the source part, unless
+/// they start with `/`, in which case they are relative to the package root.
+/// Normalize `.` and `..` segments and reject paths that climb beyond the root.
+fn resolve_part_path(source_part: &str, target: &str) -> Option<String> {
+    if target.is_empty() || target.contains('\\') {
+        return None;
+    }
+
+    let absolute = target.starts_with('/');
+    let mut segments = if absolute {
+        Vec::new()
+    } else {
+        source_part
+            .rsplit_once('/')
+            .map(|(directory, _)| directory.split('/').collect())
+            .unwrap_or_default()
+    };
+
+    for segment in target.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop()?;
+            }
+            segment => segments.push(segment),
+        }
+    }
+
+    if segments.is_empty() {
+        None
+    } else {
+        Some(segments.join("/"))
+    }
 }
 
 /// The `p:sldIdLst` `r:id` values in presentation order.
@@ -249,6 +286,34 @@ mod tests {
     }
 
     #[test]
+    fn relationship_targets_resolve_from_the_source_part() {
+        assert_eq!(
+            resolve_part_path(PRESENTATION_PART, "slides/slide1.xml").as_deref(),
+            Some("ppt/slides/slide1.xml")
+        );
+        assert_eq!(
+            resolve_part_path(PRESENTATION_PART, "/ppt/slides/slide1.xml").as_deref(),
+            Some("ppt/slides/slide1.xml")
+        );
+        assert_eq!(
+            resolve_part_path(PRESENTATION_PART, "./slides/slide1.xml").as_deref(),
+            Some("ppt/slides/slide1.xml")
+        );
+        assert_eq!(
+            resolve_part_path(PRESENTATION_PART, "../ppt/slides/slide1.xml").as_deref(),
+            Some("ppt/slides/slide1.xml")
+        );
+    }
+
+    #[test]
+    fn relationship_targets_cannot_escape_the_package_root() {
+        assert!(resolve_part_path(PRESENTATION_PART, "../../slide1.xml").is_none());
+        assert!(resolve_part_path(PRESENTATION_PART, "/../slide1.xml").is_none());
+        assert!(resolve_part_path(PRESENTATION_PART, "slides\\slide1.xml").is_none());
+        assert!(resolve_part_path(PRESENTATION_PART, "").is_none());
+    }
+
+    #[test]
     fn a_slide_renders_its_content_lines_under_the_header() {
         let slide = concat!(
             "<p:sld><p:cSld><p:spTree>",
@@ -330,5 +395,30 @@ mod tests {
         ]);
         let extracted = extract(&archive).expect("package parses");
         assert_eq!(extracted.slides, vec!["--- Slide 1 ---\none".to_string()]);
+    }
+
+    #[test]
+    fn an_absolute_slide_target_is_read_from_the_package_root() {
+        let presentation = concat!(
+            "<p:presentation><p:sldIdLst>",
+            "<p:sldId id=\"257\" r:id=\"rId2\"/>",
+            "</p:sldIdLst></p:presentation>"
+        );
+        let rels = concat!(
+            "<Relationships>",
+            "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"/ppt/slides/slide1.xml\"/>",
+            "</Relationships>"
+        );
+        let slide = "<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>absolute</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>";
+        let archive = stored_archive(&[
+            ("ppt/presentation.xml", presentation.as_bytes()),
+            ("ppt/_rels/presentation.xml.rels", rels.as_bytes()),
+            ("ppt/slides/slide1.xml", slide.as_bytes()),
+        ]);
+        let extracted = extract(&archive).expect("absolute target package parses");
+        assert_eq!(
+            extracted.slides,
+            vec!["--- Slide 1 ---\nabsolute".to_string()]
+        );
     }
 }
