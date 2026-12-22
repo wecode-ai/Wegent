@@ -1,4 +1,20 @@
 {
+  "cad": {
+    "processing": "Processing 3D model…",
+    "measure": "Measure",
+    "reset": "Reset view",
+    "canvas": "3D model. Arrow keys rotate, plus and minus zoom.",
+    "rotate": "Drag to rotate · Scroll to zoom · Right-drag to pan",
+    "first": "Choose a start point. Blue dots mark cylinder centers.",
+    "second": "Choose the end point for straight-line distance.",
+    "apply": "Apply and save",
+    "cancel": "Discard edits",
+    "download": "Export",
+    "build": "Cannot build a solid. Check dimensions, parameter references and modeling steps.",
+    "engine": "The CAD engine failed to start or timed out. Retry or simplify the model.",
+    "export": "Export failed. Check the model and try again.",
+    "graphics": "WebGL unavailable. Check graphics acceleration. Editing and export remain available."
+  },
   "operation_errors": {
     "sign_in": "Your account could not be verified. Check your account details and sign in again.",
     "authorize": "This connector needs authorization. Reconnect your account in connector settings and try again.",

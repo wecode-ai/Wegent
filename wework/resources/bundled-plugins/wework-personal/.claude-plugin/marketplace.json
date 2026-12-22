@@ -38,7 +38,7 @@
       "name": "wework-runtime",
       "description": "Wework host workflows loaded on demand.",
       "source": "./plugins/wework-runtime",
-      "version": "0.1.9",
+      "version": "0.1.10",
       "category": "Built-in Plugins"
     },
     {

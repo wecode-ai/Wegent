@@ -301,8 +301,8 @@ export function FileWorkspacePanel({
           editing={editing}
           editedContent={editedContent}
           loadVersion={loadVersion}
-          onEditedContentChange={source.edit}
-          onSave={() => void source.saveFile()}
+          onEditedContentChange={canEditPreview ? source.edit : undefined}
+          onSave={source.saveFile}
           previewMode={previewMode}
         />
         <div

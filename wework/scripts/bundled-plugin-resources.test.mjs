@@ -124,6 +124,7 @@ describe('bundled plugin resources', () => {
     expect(skills).not.toContain('coding')
     expect(skills).toEqual(
       expect.arrayContaining([
+        '3d-modeling',
         'artifacts',
         'browser',
         'computer',

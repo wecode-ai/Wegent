@@ -277,6 +277,17 @@ When no task is running, the Wework Popout Window uses a compact composer with a
 
 ## Files and terminals
 
+<a id="cad-modeling"></a>
+
+### 3D modeling and printing
+
+In a desktop task, type `$` and choose `wework-runtime:3d-modeling` with the bundled Wework Runtime plugin enabled. Describe a part and its dimensions. Try “Design an adjustable 60 × 24 × 4 mm plate with two 5 mm holes spaced 40 mm apart.” You can also open an existing `.cad.json` file under **Files** in the right workspace.
+
+1. Open the model from the reply. Drag to orbit, scroll to zoom, right-drag to pan, or choose **Reset view** to recenter. With the canvas focused, use arrow keys to rotate and plus or minus to zoom.
+2. In a writable workspace, edit dimensions and choose **Apply and save**. Only successful solid builds update the file. Correct invalid dimensions or choose **Discard edits**. Read-only attachments support measurement and export. Use the file toolbar to view the source or refresh after a chat revision.
+3. Choose **Measure** and pick two locations for straight-line distance. Blue points mark cylinder centers for checking hole spacing. Surface distances approximate the mesh and snap to nearby vertices. Pick again to start another measurement.
+4. Under **Export**, choose **STL**, **3MF**, or **STEP**. Desktop download preferences determine where the file goes. Use millimeters in the slicer for STL and 3MF. The 3MF contains geometry only. STEP preserves the CAD solid. Check placement, dimensions and support settings before printing.
+
 <a id="file-tree-path-menu-and-ide"></a>
 
 ### File tree, path menu and IDE

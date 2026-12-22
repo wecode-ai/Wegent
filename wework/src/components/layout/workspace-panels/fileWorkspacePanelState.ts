@@ -24,6 +24,7 @@ import type {
 } from '@/types/workspace-files'
 import type { FileWorkspacePanelProps } from './FileWorkspacePanel'
 import {
+  isCadFile,
   isHtmlFile,
   isLikelyTextContent,
   isPreviewableTextFile,
@@ -239,7 +240,9 @@ export function createFileWorkspacePanelState(
   const clearDocument = () => publish({ preview: null, editedContent: '', loadVersion: undefined })
   function readPreviewMode(file: WorkspaceTextFileResponse, options?: FileReadOptions) {
     if (options?.preserveView) return snapshot.previewMode
-    return isHtmlFile(file.name) && options?.lineStart !== undefined ? 'source' : 'preview'
+    return (isHtmlFile(file.name) || isCadFile(file.name)) && options?.lineStart !== undefined
+      ? 'source'
+      : 'preview'
   }
   function acceptRead(
     file: NonNullable<FileWorkspaceState['preview']>,

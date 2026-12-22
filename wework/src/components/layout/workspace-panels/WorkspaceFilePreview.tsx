@@ -1,3 +1,4 @@
+import { ExperienceErrorBoundary } from '@/components/common/ExperienceErrorBoundary'
 import { AssistantMarkdown } from '@/components/chat/AssistantMarkdown'
 import { DiagramImageActions } from '@/components/chat/DiagramImageActions'
 import { captureDiagramArtifact } from '@/components/chat/diagramImageExport'
@@ -28,6 +29,8 @@ import type { MarkdownFileOpenOptions } from '@wegent/collaboration/markdown'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { MessageSquare } from 'lucide-react'
 import {
+  lazy,
+  Suspense,
   memo,
   Profiler,
   useCallback,
@@ -43,7 +46,14 @@ import {
 import { WorkspaceXMindPreview } from './WorkspaceXMindPreview'
 import { installCodeViewTextDrag } from './codeViewTextDrag'
 import { useWorkspaceCodeEditor } from './useWorkspaceCodeEditor'
-import { isHtmlFile, isMarkdownFile, workspaceFileViewerType } from './workspaceFileTypes'
+import {
+  isCadFile,
+  isHtmlFile,
+  isMarkdownFile,
+  workspaceFileViewerType,
+} from './workspaceFileTypes'
+
+const CadPreview = lazy(() => import('@/features/cad/CadPreview'))
 
 const PIERRE_WORKSPACE_CODE_VIEW_CSS = `
   :host {
@@ -880,6 +890,34 @@ export function WorkspaceFilePreview({
       <section className="flex min-w-0 flex-1 items-center justify-center text-sm text-text-muted">
         {t('workbench.workspace_file_preview_empty', '选择文件查看内容')}
       </section>
+    )
+  }
+
+  if (!editing && isCadFile(file.name) && previewMode === 'preview') {
+    return (
+      <ExperienceErrorBoundary
+        key={file.path + ':' + loadVersion}
+        fallback={
+          <p role="alert" className="p-3 text-sm">
+            {t('cad.engine')}
+          </p>
+        }
+      >
+        <Suspense
+          fallback={
+            <p role="status" className="p-3 text-sm">
+              {t('cad.processing')}
+            </p>
+          }
+        >
+          <CadPreview
+            name={file.name}
+            content={file.content}
+            onSave={onSave}
+            onChange={file.editable && !file.truncated ? onEditedContentChange : undefined}
+          />
+        </Suspense>
+      </ExperienceErrorBoundary>
     )
   }
 

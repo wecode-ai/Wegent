@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "parameters": { "Width": 60, "Depth": 24, "Thickness": 4, "Pitch": 40, "Bore": 5 },
+  "features": [
+    { "op": "add", "shape": "box", "size": ["Width", "Depth", "Thickness"] },
+    {
+      "op": "cut",
+      "shape": "cylinder",
+      "diameter": "Bore",
+      "height": { "Thickness": 1, "$": 2 },
+      "center": [{ "Pitch": -0.5 }, 0, 0]
+    },
+    {
+      "op": "cut",
+      "shape": "cylinder",
+      "diameter": "Bore",
+      "height": { "Thickness": 1, "$": 2 },
+      "center": [{ "Pitch": 0.5 }, 0, 0]
+    }
+  ]
+}
