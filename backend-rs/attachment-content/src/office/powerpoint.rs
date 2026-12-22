@@ -138,7 +138,7 @@ fn slide_relationship_targets(rels: &str) -> Result<Vec<(String, String)>, Offic
             // External parts cannot be read from the package. OPC treats an
             // absent TargetMode as Internal, and an explicit Internal mode is
             // equally package-readable.
-            if !matches!(relationship.attr_local("TargetMode"), Some("External")) {
+            if !matches!(relationship.attr("TargetMode"), Some("External")) {
                 targets.push((id.to_string(), target.to_string()));
             }
         }
@@ -275,10 +275,10 @@ mod tests {
     #[test]
     fn slide_relationships_keep_only_package_slides() {
         let rels = concat!(
-            "<Relationships>",
+            "<Relationships xmlns:x=\"urn:example\">",
             "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster\" Target=\"slideMasters/slideMaster1.xml\"/>",
             "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide1.xml\"/>",
-            "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"https://example.test/slide\" TargetMode=\"External\"/>",
+            "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"https://example.test/slide\" x:TargetMode=\"Internal\" TargetMode=\"External\"/>",
             "<Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"/ppt/slides/slide2.xml\" TargetMode=\"Internal\"/>",
             "</Relationships>"
         );
