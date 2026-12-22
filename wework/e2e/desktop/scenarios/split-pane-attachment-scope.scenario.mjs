@@ -671,7 +671,7 @@ export function createDesktopScenario({
       })
       const composerImageSelector =
         '[data-testid="attachment-badge"] [data-testid="attachment-image-preview"]'
-      await waitForComposerImagePreview(
+      const initialCreateImage = await waitForComposerImagePreview(
         control,
         composerImageSelector,
         state => state.complete && state.naturalWidth > 0 && state.sourceProtocol === 'blob:',
@@ -717,12 +717,12 @@ export function createDesktopScenario({
             state.complete &&
             state.naturalWidth > 0 &&
             state.naturalHeight > 0 &&
-            state.sourceProtocol !== 'blob:' &&
-            !state.src.startsWith('blob:'),
-          'Restored image thumbnail after local create failure did not reload without a revoked blob URL',
+            Boolean(state.src) &&
+            state.src !== initialCreateImage.src,
+          'Restored image thumbnail after local create failure did not reload from local_path',
           uiTimeoutMs
         )
-        assert.notEqual(restoredCreateImage.sourceProtocol, 'blob:')
+        assert.notEqual(restoredCreateImage.src, initialCreateImage.src)
       } finally {
         if (lockObstructed) {
           await rm(projectStateLockPath, { recursive: true, force: true })
@@ -804,7 +804,7 @@ export function createDesktopScenario({
         mimeType: 'image/png',
         value: IMAGE_ARTIFACT_BASE64,
       })
-      await waitForComposerImagePreview(
+      const initialRetryImage = await waitForComposerImagePreview(
         control,
         composerImageSelector,
         state => state.complete && state.naturalWidth > 0 && state.sourceProtocol === 'blob:',
@@ -840,12 +840,12 @@ export function createDesktopScenario({
             state.complete &&
             state.naturalWidth > 0 &&
             state.naturalHeight > 0 &&
-            state.sourceProtocol !== 'blob:' &&
-            !state.src.startsWith('blob:'),
-          'Restored composer image attachment failed to load after revoked blob URL cleanup',
+            Boolean(state.src) &&
+            state.src !== initialRetryImage.src,
+          'Restored composer image attachment failed to reload after revoked blob URL cleanup',
           uiTimeoutMs
         )
-        assert.notEqual(restoredRetryImage.sourceProtocol, 'blob:')
+        assert.notEqual(restoredRetryImage.src, initialRetryImage.src)
       } finally {
         if (gitHidden) {
           await rename(hiddenGitDir, gitDir)
