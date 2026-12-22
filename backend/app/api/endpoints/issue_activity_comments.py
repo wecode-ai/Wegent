@@ -25,7 +25,6 @@ reference_router = APIRouter()
 COMMENT_PATH = "/cloud-projects/{project_id}/loop-items/{item_id}/activity-comments"
 
 
-# @router.get(COMMENT_PATH)  # Public route handled by Rust.
 @reference_router.get(COMMENT_PATH, response_model=list[IssueActivityCommentResponse])
 def list_activity_comments(
     project_id: str,
@@ -47,7 +46,6 @@ def list_activity_comments(
     )
 
 
-# @router.post(COMMENT_PATH)  # Public route handled by Rust.
 @reference_router.post(COMMENT_PATH, response_model=IssueActivityCommentResponse)
 def add_activity_comment(
     project_id: str,

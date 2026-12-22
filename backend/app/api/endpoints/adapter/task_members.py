@@ -13,7 +13,6 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.models.resource_member import MemberStatus as DBMemberStatus
 from app.models.user import User
@@ -95,7 +94,6 @@ async def _emit_task_invited(
 # ============ Member Management API ============
 
 
-# @router.post("/{task_id}/convert-to-group-chat")
 def convert_to_group_chat(
     task_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -126,9 +124,6 @@ def convert_to_group_chat(
     }
 
 
-# @standalone_route(
-#     router.get("/{task_id}/members", response_model=TaskMemberListResponse)
-# )
 def get_task_members(
     task_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -147,7 +142,6 @@ def get_task_members(
     return task_member_service.get_members(db, task_id)
 
 
-# @router.post("/{task_id}/members", response_model=TaskMemberResponse)
 async def add_task_member(
     task_id: int,
     request: AddMemberRequest,
@@ -240,7 +234,6 @@ async def add_task_member(
     )
 
 
-# @router.delete("/{task_id}/members/{user_id}", response_model=RemoveMemberResponse)
 def remove_task_member(
     task_id: int,
     user_id: int,
@@ -270,7 +263,6 @@ def remove_task_member(
     )
 
 
-# @router.post("/{task_id}/leave", response_model=RemoveMemberResponse)
 def leave_group_chat(
     task_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -308,7 +300,6 @@ def leave_group_chat(
 # ============ Invite Link API ============
 
 
-# @router.post("/{task_id}/invite-link", response_model=InviteLinkResponse)
 def generate_invite_link(
     task_id: int,
     expires_hours: int = Query(default=0, ge=0, le=720),
@@ -346,7 +337,6 @@ def generate_invite_link(
     )
 
 
-# @router.get("/invite/info", response_model=InviteInfoResponse)
 def get_invite_info(
     token: str = Query(..., description="Invite token from URL"),
     db: Session = Depends(get_db),
@@ -399,7 +389,6 @@ def get_invite_info(
     )
 
 
-# @router.post("/invite/join", response_model=JoinByInviteResponse)
 async def join_by_invite(
     token: str = Query(..., description="Invite token"),
     current_user: User = Depends(security.get_current_user),

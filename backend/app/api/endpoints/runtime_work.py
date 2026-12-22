@@ -8,7 +8,6 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, sta
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import (
     RuntimeAccount,
     get_current_user,
@@ -98,9 +97,6 @@ async def _runtime_worktree_rpc(
     )
 
 
-# @standalone_route(
-#     router.get("", response_model=RuntimeWorkListResponse, response_model_by_alias=True)
-# )
 async def list_runtime_work_endpoint(
     pending_only: bool = Query(False),
     device_id: str | None = Query(None),
@@ -117,7 +113,6 @@ async def list_runtime_work_endpoint(
     )
 
 
-# @standalone_route(router.post("/worktrees/capabilities"))
 async def get_runtime_worktree_capabilities_endpoint(
     request: RuntimeWorktreeDeviceRequest,
     current_user: User = Depends(get_current_user),
@@ -131,7 +126,6 @@ async def get_runtime_worktree_capabilities_endpoint(
     )
 
 
-# @standalone_route(router.post("/worktrees/preflight"))
 async def preflight_runtime_worktree_endpoint(
     request: RuntimeWorktreePreflightRequest,
     current_user: User = Depends(get_current_user),
@@ -145,7 +139,6 @@ async def preflight_runtime_worktree_endpoint(
     )
 
 
-# @router.post("/worktrees/settings")
 async def get_runtime_worktree_settings_endpoint(
     request: RuntimeWorktreeDeviceRequest,
     current_user: User = Depends(get_current_user),
@@ -159,7 +152,6 @@ async def get_runtime_worktree_settings_endpoint(
     )
 
 
-# @router.put("/worktrees/settings")
 async def update_runtime_worktree_settings_endpoint(
     request: RuntimeWorktreeSettingsPatch,
     current_user: User = Depends(get_current_user),
@@ -173,7 +165,6 @@ async def update_runtime_worktree_settings_endpoint(
     )
 
 
-# @router.post("/worktrees/list")
 async def list_runtime_worktrees_endpoint(
     request: RuntimeWorktreeDeviceRequest,
     current_user: User = Depends(get_current_user),
@@ -187,7 +178,6 @@ async def list_runtime_worktrees_endpoint(
     )
 
 
-# @router.post("/worktrees/prepare")
 async def prepare_runtime_worktree_endpoint(
     request: RuntimeWorktreePrepareRequest,
     current_user: User = Depends(get_current_user),
@@ -201,7 +191,6 @@ async def prepare_runtime_worktree_endpoint(
     )
 
 
-# @router.post("/worktrees/delete")
 async def delete_runtime_worktree_endpoint(
     request: RuntimeWorktreePathRequest,
     current_user: User = Depends(get_current_user),
@@ -215,7 +204,6 @@ async def delete_runtime_worktree_endpoint(
     )
 
 
-# @router.post("/worktrees/restore")
 async def restore_runtime_worktree_endpoint(
     request: RuntimeWorktreePathRequest,
     current_user: User = Depends(get_current_user),
@@ -229,11 +217,6 @@ async def restore_runtime_worktree_endpoint(
     )
 
 
-# @router.get(
-#     "/device-workspaces",
-#     response_model=list[DeviceWorkspaceResponse],
-#     response_model_by_alias=True,
-# )
 def list_device_workspaces_endpoint(
     project_id: int | None = Query(default=None, alias="project_id"),
     db: Session = Depends(get_db),
@@ -248,11 +231,6 @@ def list_device_workspaces_endpoint(
     )
 
 
-# @router.post(
-#     "/device-workspaces",
-#     response_model=DeviceWorkspaceResponse,
-#     response_model_by_alias=True,
-# )
 def upsert_device_workspace_endpoint(
     payload: DeviceWorkspaceUpsert = Body(...),
     db: Session = Depends(get_db),
@@ -267,13 +245,6 @@ def upsert_device_workspace_endpoint(
     )
 
 
-# @standalone_route(
-#     router.post(
-#         "/device-workspaces/prepare",
-#         response_model=DeviceWorkspacePrepareResponse,
-#         response_model_by_alias=True,
-#     )
-# )
 async def prepare_device_workspace_endpoint(
     payload: DeviceWorkspacePrepareRequest = Body(...),
     db: Session = Depends(get_db),
@@ -288,7 +259,6 @@ async def prepare_device_workspace_endpoint(
     )
 
 
-# @router.delete("/device-workspaces")
 def delete_device_workspace_endpoint(
     project_id: int = Query(..., ge=1),
     device_id: str = Query(..., min_length=1),
@@ -308,11 +278,6 @@ def delete_device_workspace_endpoint(
     return {"deleted": deleted}
 
 
-# @router.post(
-#     "/search",
-#     response_model=RuntimeWorkSearchResponse,
-#     response_model_by_alias=True,
-# )
 async def search_runtime_work_endpoint(
     request: RuntimeWorkSearchRequest = Body(...),
     db: Session = Depends(get_db),
@@ -327,11 +292,6 @@ async def search_runtime_work_endpoint(
     )
 
 
-# @router.post(
-#     "/workspace/search",
-#     response_model=RuntimeWorkspaceSearchResponse,
-#     response_model_by_alias=True,
-# )
 async def search_runtime_workspace_endpoint(
     request: RuntimeWorkspaceSearchRequest = Body(...),
     db: Session = Depends(get_db),
@@ -346,7 +306,6 @@ async def search_runtime_workspace_endpoint(
     )
 
 
-# @router.post('/transcript')  # Public route handled by Rust.
 @reference_router.post(
     "/transcript",
     response_model=RuntimeTranscriptResponse | RuntimeTranscriptChunkResponse,
@@ -368,11 +327,6 @@ async def get_runtime_transcript_endpoint(
     )
 
 
-# @router.post(
-#     "/file-changes/revert",
-#     response_model=RuntimeFileChangesRevertResponse,
-#     response_model_by_alias=True,
-# )
 async def revert_runtime_file_changes_endpoint(
     request: RuntimeFileChangesRevertRequest,
     db: Session = Depends(get_db),
@@ -387,13 +341,6 @@ async def revert_runtime_file_changes_endpoint(
     )
 
 
-# @standalone_route(
-#     router.post(
-#         "/send",
-#         response_model=RuntimeSendResponse,
-#         response_model_by_alias=True,
-#     )
-# )
 async def send_runtime_message_endpoint(
     request: RuntimeSendRequest,
     db: Session = Depends(get_db),
@@ -418,11 +365,6 @@ async def send_runtime_message_endpoint(
     )
 
 
-# @router.post(
-#     "/interrupt-and-send",
-#     response_model=RuntimeSendResponse,
-#     response_model_by_alias=True,
-# )
 async def interrupt_and_send_runtime_message_endpoint(
     request: RuntimeSendRequest,
     db: Session = Depends(get_db),
@@ -437,11 +379,6 @@ async def interrupt_and_send_runtime_message_endpoint(
     )
 
 
-# @router.post(
-#     "/guidance",
-#     response_model=RuntimeGuidanceResponse,
-#     response_model_by_alias=True,
-# )
 async def send_runtime_guidance_endpoint(
     request: RuntimeGuidanceRequest,
     db: Session = Depends(get_db),
@@ -456,11 +393,6 @@ async def send_runtime_guidance_endpoint(
     )
 
 
-# @router.put(
-#     "/im-notifications/global",
-#     response_model=RuntimeIMNotificationSettingsResponse,
-#     response_model_by_alias=True,
-# )
 @trace_async("runtime_work.im_notifications.global.update", "runtime_work.api")
 async def update_global_im_notification_endpoint(
     request: RuntimeGlobalIMNotificationUpdateRequest,
@@ -478,11 +410,6 @@ async def update_global_im_notification_endpoint(
     )
 
 
-# @router.put(
-#     "/im-notifications/runtime-task",
-#     response_model=RuntimeTaskIMNotificationSubscriptionResponse,
-#     response_model_by_alias=True,
-# )
 @trace_async("runtime_work.im_notifications.runtime_task.subscribe", "runtime_work.api")
 async def subscribe_runtime_task_im_notification_endpoint(
     request: RuntimeTaskIMNotificationSubscriptionRequest,
@@ -502,11 +429,6 @@ async def subscribe_runtime_task_im_notification_endpoint(
     )
 
 
-# @router.post(
-#     "/im-notifications/runtime-task/unsubscribe",
-#     response_model=RuntimeTaskIMNotificationSubscriptionResponse,
-#     response_model_by_alias=True,
-# )
 @trace_async(
     "runtime_work.im_notifications.runtime_task.unsubscribe", "runtime_work.api"
 )
@@ -527,11 +449,6 @@ async def unsubscribe_runtime_task_im_notification_endpoint(
     )
 
 
-# @router.post(
-#     "/archive",
-#     response_model=RuntimeTaskArchiveResponse,
-#     response_model_by_alias=True,
-# )
 @trace_async("runtime_work.archive_task", "runtime_work.api")
 async def archive_runtime_task_endpoint(
     address: RuntimeTaskArchiveRequest,
@@ -558,13 +475,6 @@ async def archive_runtime_task_endpoint(
     )
 
 
-# @standalone_route(
-#     router.post(
-#         "/cancel",
-#         response_model=RuntimeTaskCancelResponse,
-#         response_model_by_alias=True,
-#     )
-# )
 async def cancel_runtime_task_endpoint(
     address: RuntimeTaskAddress,
     db: Session = Depends(get_db),
@@ -579,11 +489,6 @@ async def cancel_runtime_task_endpoint(
     )
 
 
-# @router.post(
-#     "/force-start",
-#     response_model=RuntimeTaskCancelResponse,
-#     response_model_by_alias=True,
-# )
 async def force_start_runtime_task_endpoint(
     address: RuntimeTaskAddress,
     db: Session = Depends(get_db),
@@ -598,11 +503,6 @@ async def force_start_runtime_task_endpoint(
     )
 
 
-# @router.post(
-#     "/queue/reorder",
-#     response_model=RuntimeTaskQueueReorderResponse,
-#     response_model_by_alias=True,
-# )
 async def reorder_runtime_task_queue_endpoint(
     request: RuntimeTaskQueueReorderRequest,
     db: Session = Depends(get_db),
@@ -617,11 +517,6 @@ async def reorder_runtime_task_queue_endpoint(
     )
 
 
-# @router.post(
-#     "/rename",
-#     response_model=RuntimeTaskArchiveResponse,
-#     response_model_by_alias=True,
-# )
 async def rename_runtime_task_endpoint(
     request: RuntimeTaskRenameRequest,
     db: Session = Depends(get_db),
@@ -636,13 +531,6 @@ async def rename_runtime_task_endpoint(
     )
 
 
-# @standalone_route(
-#     router.post(
-#         "/archived-conversations/list",
-#         response_model=ArchivedConversationsListResponse,
-#         response_model_by_alias=True,
-#     )
-# )
 async def list_archived_conversations_endpoint(
     request: ArchivedConversationsListRequest | None = Body(default=None),
     db: Session = Depends(get_db),
@@ -657,11 +545,6 @@ async def list_archived_conversations_endpoint(
     )
 
 
-# @router.post(
-#     "/archived-conversations/archive",
-#     response_model=RuntimeTaskArchiveResponse,
-#     response_model_by_alias=True,
-# )
 async def archive_conversation_endpoint(
     address: RuntimeTaskArchiveRequest,
     db: Session = Depends(get_db),
@@ -676,11 +559,6 @@ async def archive_conversation_endpoint(
     )
 
 
-# @router.post(
-#     "/archived-conversations/archive-project",
-#     response_model=RuntimeArchivedConversationBulkResponse,
-#     response_model_by_alias=True,
-# )
 async def archive_project_conversations_endpoint(
     request: RuntimeArchiveProjectConversationsRequest,
     db: Session = Depends(get_db),
@@ -695,11 +573,6 @@ async def archive_project_conversations_endpoint(
     )
 
 
-# @router.post(
-#     "/archived-conversations/archive-all",
-#     response_model=RuntimeArchivedConversationBulkResponse,
-#     response_model_by_alias=True,
-# )
 async def archive_all_conversations_endpoint(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -712,11 +585,6 @@ async def archive_all_conversations_endpoint(
     )
 
 
-# @router.post(
-#     "/archived-conversations/unarchive",
-#     response_model=RuntimeTaskArchiveResponse,
-#     response_model_by_alias=True,
-# )
 async def unarchive_conversation_endpoint(
     address: RuntimeTaskAddress,
     db: Session = Depends(get_db),
@@ -731,11 +599,6 @@ async def unarchive_conversation_endpoint(
     )
 
 
-# @router.post(
-#     "/archived-conversations/delete",
-#     response_model=RuntimeTaskArchiveResponse,
-#     response_model_by_alias=True,
-# )
 async def delete_archived_conversation_endpoint(
     address: RuntimeTaskAddress,
     db: Session = Depends(get_db),
@@ -750,11 +613,6 @@ async def delete_archived_conversation_endpoint(
     )
 
 
-# @router.post(
-#     "/archived-conversations/delete-bulk",
-#     response_model=RuntimeArchivedConversationBulkResponse,
-#     response_model_by_alias=True,
-# )
 async def delete_archived_conversations_bulk_endpoint(
     request: RuntimeArchivedConversationBulkRequest,
     db: Session = Depends(get_db),
@@ -769,13 +627,6 @@ async def delete_archived_conversations_bulk_endpoint(
     )
 
 
-# @standalone_route(
-#     router.post(
-#         "/create",
-#         response_model=RuntimeTaskCreateResponse,
-#         response_model_by_alias=True,
-#     )
-# )
 @trace_async("runtime_work.create", "runtime_work.api")
 async def create_runtime_task_endpoint(
     request: RuntimeTaskCreateRequest,
@@ -791,14 +642,6 @@ async def create_runtime_task_endpoint(
     )
 
 
-# @standalone_route(
-#     router.post(
-#         "/materialize",
-#         response_model=RuntimeTaskMaterializeResponse,
-#         response_model_by_alias=True,
-#         response_model_exclude_none=True,
-#     )
-# )
 @trace_async("runtime_work.materialize", "runtime_work.api")
 async def materialize_runtime_task_endpoint(
     request: RuntimeTaskMaterializeRequest,
@@ -822,11 +665,8 @@ async def materialize_runtime_task_endpoint(
     )
 
 
-# @router.post('/llm-responses-proxy/chat/completions')  # Public route handled by Rust.
 @reference_router.post("/llm-responses-proxy/chat/completions")
-# @router.post('/llm-responses-proxy/messages')  # Public route handled by Rust.
 @reference_router.post("/llm-responses-proxy/messages")
-# @router.post("/llm-responses-proxy/v1/messages")
 @trace_async("runtime_work.llm_proxy", "runtime_work.api")
 async def llm_responses_proxy_endpoint(
     fastapi_request: Request,
@@ -848,11 +688,6 @@ async def llm_responses_proxy_endpoint(
     )
 
 
-# @router.post(
-#     "/workspaces/open",
-#     response_model=RuntimeWorkspaceOpenResponse,
-#     response_model_by_alias=True,
-# )
 async def open_runtime_workspace_endpoint(
     request: RuntimeWorkspaceOpenRequest,
     db: Session = Depends(get_db),
@@ -867,11 +702,6 @@ async def open_runtime_workspace_endpoint(
     )
 
 
-# @router.post(
-#     "/workspaces/rename",
-#     response_model=RuntimeWorkspaceOpenResponse,
-#     response_model_by_alias=True,
-# )
 async def rename_runtime_workspace_endpoint(
     request: RuntimeWorkspaceRenameRequest,
     db: Session = Depends(get_db),
@@ -886,11 +716,6 @@ async def rename_runtime_workspace_endpoint(
     )
 
 
-# @router.post(
-#     "/workspaces/remove",
-#     response_model=RuntimeWorkspaceOpenResponse,
-#     response_model_by_alias=True,
-# )
 async def remove_runtime_workspace_endpoint(
     request: RuntimeWorkspaceRemoveRequest,
     db: Session = Depends(get_db),
@@ -905,11 +730,6 @@ async def remove_runtime_workspace_endpoint(
     )
 
 
-# @router.post(
-#     "/fork",
-#     response_model=RuntimeTaskForkResponse,
-#     response_model_by_alias=True,
-# )
 async def fork_runtime_task_endpoint(
     request: RuntimeTaskForkRequest,
     db: Session = Depends(get_db),

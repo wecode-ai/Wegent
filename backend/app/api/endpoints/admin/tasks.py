@@ -20,11 +20,6 @@ from app.services.user import user_service
 router = APIRouter()
 
 
-# @router.post(
-#     "/users/{user_id}/tasks",
-#     response_model=TaskInDB,
-#     status_code=status.HTTP_201_CREATED,
-# )
 async def create_task_for_user_id(
     task: TaskCreate,
     task_id: Optional[int] = None,
@@ -44,11 +39,6 @@ async def create_task_for_user_id(
     )
 
 
-# @router.post(
-#     "/users/username/{user_name}/tasks",
-#     response_model=TaskInDB,
-#     status_code=status.HTTP_201_CREATED,
-# )
 async def create_task_for_user_by_username(
     task: TaskCreate,
     task_id: Optional[int] = None,
@@ -68,7 +58,6 @@ async def create_task_for_user_by_username(
     )
 
 
-# @router.post("/generate-admin-token", response_model=Token)
 async def generate_admin_token(
     db: Session = Depends(get_db), current_user: User = Depends(get_admin_user)
 ):

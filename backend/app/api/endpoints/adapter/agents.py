@@ -6,7 +6,6 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.agent import (
@@ -21,7 +20,6 @@ from app.services.adapters import public_shell_service
 router = APIRouter()
 
 
-# @standalone_route(router.get("", response_model=AgentListResponse))
 def list_agents(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(10, ge=1, le=100, description="Items per page"),
@@ -40,7 +38,6 @@ def list_agents(
     return {"total": total, "items": items}
 
 
-# @router.post("", response_model=AgentInDB, status_code=status.HTTP_201_CREATED)
 def create_agent(
     agent_create: AgentCreate,
     current_user: User = Depends(security.get_current_user),
@@ -54,7 +51,6 @@ def create_agent(
     )
 
 
-# @standalone_route(router.get("/{agent_id}", response_model=AgentDetail))
 def get_agent(
     agent_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -68,7 +64,6 @@ def get_agent(
     )
 
 
-# @router.put("/{agent_id}", response_model=AgentInDB)
 def update_agent(
     agent_id: int,
     agent_update: AgentUpdate,
@@ -83,7 +78,6 @@ def update_agent(
     )
 
 
-# @router.delete("/{agent_id}")
 def delete_agent(
     agent_id: int,
     current_user: User = Depends(security.get_current_user),

@@ -8,7 +8,6 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import get_personal_resource_user
 from app.models.user import User
 from app.schemas.token_issuer import TokenIssueRequest, TokenIssueResponse
@@ -22,7 +21,6 @@ from app.services.auth.outbound_token_service import (
 router = APIRouter(prefix="/token-issuers", tags=["token-issuers"])
 
 
-# @standalone_route(router.post("/{issuer_id}/issue", response_model=TokenIssueResponse))
 async def issue_outbound_token(
     issuer_id: int,
     request: TokenIssueRequest,

@@ -38,7 +38,6 @@ def _admin_user(
     return get_admin_user(current_user)
 
 
-# @router.get("/{device_id}/ip", response_model=AdminDeviceIpResponse)
 def get_device_ip(
     device_id: str,
     db: Session = Depends(get_db),

@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.api.marketplace_upload import read_marketplace_package
-from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.plugin_publication import (
@@ -37,11 +36,6 @@ from shared.telemetry.decorators import trace_async
 router = APIRouter(tags=["plugin-publications"])
 
 
-# @router.post(
-#     "/publication-requests",
-#     response_model=PluginPublicationUploadResponse,
-#     status_code=status.HTTP_201_CREATED,
-# )
 def create_plugin_publication_request(
     request: PluginPublicationCreateRequest,
     idempotency_key: str = Header(
@@ -71,11 +65,6 @@ def create_plugin_publication_request(
         ) from exc
 
 
-# @standalone_route(
-#     router.get(
-#         "/publication-requests", response_model=PluginPublicationRequestListResponse
-#     )
-# )
 def list_plugin_publication_requests(
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
@@ -99,12 +88,6 @@ def list_plugin_publication_requests(
     )
 
 
-# @standalone_route(
-#     router.get(
-#         "/publication-requests/{request_id}",
-#         response_model=PluginPublicationRequestDetail,
-#     )
-# )
 def get_plugin_publication_request(
     request_id: int,
     revision: int | None = Query(default=None, ge=1),
@@ -119,11 +102,6 @@ def get_plugin_publication_request(
     )
 
 
-# @router.post(
-#     "/publication-requests/{request_id}/revisions",
-#     response_model=PluginPublicationUploadResponse,
-#     status_code=status.HTTP_201_CREATED,
-# )
 def create_plugin_publication_revision(
     request_id: int,
     request: PluginPublicationRevisionCreateRequest,
@@ -157,10 +135,6 @@ def create_plugin_publication_revision(
         ) from exc
 
 
-# @router.put(
-#     "/publication-requests/{request_id}/revisions/{revision}/artifact",
-#     status_code=204,
-# )
 @trace_async("upload_plugin_publication_artifact", "marketplace.api")
 async def upload_plugin_publication_revision(
     request_id: int,
@@ -201,10 +175,6 @@ async def upload_plugin_publication_revision(
     return Response(status_code=204)
 
 
-# @router.post(
-#     "/publication-requests/{request_id}/revisions/{revision}/complete",
-#     response_model=PluginPublicationRequestDetail,
-# )
 def complete_plugin_publication_revision(
     request_id: int,
     revision: int,
@@ -238,10 +208,6 @@ def complete_plugin_publication_revision(
         ) from exc
 
 
-# @router.post(
-#     "/publication-requests/{request_id}/withdraw",
-#     response_model=PluginPublicationRequestDetail,
-# )
 def withdraw_plugin_publication_request(
     request_id: int,
     idempotency_key: str = Header(
