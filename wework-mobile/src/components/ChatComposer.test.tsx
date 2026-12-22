@@ -3,6 +3,7 @@ import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { createReplyPredictions } from '@/services/replyPredictions'
 import { ChatComposer } from './ChatComposer'
 import type { MobileFilePreviewActions } from './files/FilePreviewContext'
 
@@ -52,6 +53,8 @@ vi.mock('react-native-reanimated', () => {
     withSpring: (value: number) => value,
   }
 })
+vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null }))
+vi.mock('expo-crypto', () => ({ randomUUID: () => 'prediction-id' }))
 vi.mock('expo-document-picker', () => ({ getDocumentAsync: vi.fn() }))
 vi.mock('expo-image-picker', () => ({}))
 vi.mock('react-native', () => ({
@@ -142,6 +145,94 @@ describe('ChatComposer', () => {
     })
     return props
   }
+
+  const address = { deviceId: 'phone', taskId: 'chat', workspaceKind: 'chat' }
+  it.each(['space', 'tap'])('accepts once with %s and waits for explicit send', async method => {
+    const request = vi.fn().mockResolvedValue({ suggestion: '  请继续  ' })
+    const target = createReplyPredictions({ request }, null, () => '')
+    const props = await render({ replyPrediction: target(address, 'turn') })
+    const input = () => element('chat-input').props
+    expect(input().value).toBe('')
+    expect(element('composer-prediction').props.children).toBe('请继续')
+    await act(() => input().onFocus())
+    await act(() =>
+      method === 'space'
+        ? input().onChangeText(' ')
+        : element('composer-accept-prediction').props.onPress()
+    )
+    expect(input().value).toBe('请继续')
+    expect(props.onSend).not.toHaveBeenCalled()
+    await act(() => input().onChangeText('请继续 验证'))
+    await act(() => element('chat-send').props.onPress())
+    expect(props.onSend).toHaveBeenCalledWith('请继续 验证', expect.anything())
+    await act(() =>
+      renderer.update(<ChatComposer {...props} replyPrediction={target(address, 'turn')} />)
+    )
+    expect(element('composer-prediction')).toBeUndefined()
+    await act(() => input().onChangeText(' '))
+    expect(input().value).toBe(' ')
+    expect(request).toHaveBeenCalledOnce()
+  })
+
+  it('keeps one in-flight prediction through drafts and equivalent snapshots and ignores retired turns', async () => {
+    let finish!: (result: { suggestion: string }) => void
+    const request = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finish = resolve
+          })
+      )
+      .mockResolvedValueOnce({ cancelled: true })
+      .mockResolvedValueOnce({ suggestion: '下一轮' })
+    const target = createReplyPredictions({ request }, null, () => '')
+    const props = await render({ replyPrediction: target(address, 'one') })
+    const input = () => element('chat-input').props
+    await act(() => input().onChangeText(' '))
+    expect(input().value).toBe(' ')
+    await act(() => input().onChangeText(''))
+    await act(() =>
+      renderer.update(<ChatComposer {...props} replyPrediction={target({ ...address }, 'one')} />)
+    )
+    expect(request).toHaveBeenCalledOnce()
+    await act(() =>
+      renderer.update(<ChatComposer {...props} replyPrediction={target(address, 'two')} />)
+    )
+    expect(request).toHaveBeenCalledWith(
+      'runtime.text.cancel',
+      {
+        deviceId: address.deviceId,
+        taskId: 'reply-prediction-prediction-id',
+      },
+      address.deviceId
+    )
+    await act(() => finish({ suggestion: '过期' }))
+    expect(element('composer-prediction').props.children).toBe('下一轮')
+    for (const value of ['ni', '你 ', '', '  原样粘贴', '　']) {
+      await act(() => input().onChangeText(value))
+      expect(input().value).toBe(value)
+    }
+    expect(props.onSend).not.toHaveBeenCalled()
+  })
+
+  it('isolates prediction failures and recovers on a new turn', async () => {
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ suggestion: '恢复' })
+    const target = createReplyPredictions({ request }, null, () => '')
+    const props = await render({ replyPrediction: target(address, 'one'), running: true })
+    expect(request).not.toHaveBeenCalled()
+    await act(() => renderer.update(<ChatComposer {...props} running={false} />))
+    expect(element('chat-input').props.placeholder).toBe('跟进')
+    await act(() =>
+      renderer.update(
+        <ChatComposer {...props} running={false} replyPrediction={target(address, 'two')} />
+      )
+    )
+    expect(element('composer-prediction').props.children).toBe('恢复')
+  })
 
   it('retains the draft and a single send control when the input expands', async () => {
     await render({ emptyContextPlaceholder: '向 Wework 提问' })

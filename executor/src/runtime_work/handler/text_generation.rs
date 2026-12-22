@@ -4,6 +4,54 @@ use super::*;
 const MAX_STATELESS_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const SETTLING_LOCAL_TASK_PREDICTION_WAIT: Duration = Duration::from_secs(5);
 
+// The owning installation supplies all routing and execution settings. A remote
+// client can refresh only the stored cloud model's bearer and identity headers.
+pub(super) fn app_prediction_request(
+    source: &RuntimeTaskLink,
+    payload: &Value,
+) -> Result<ExecutionRequest, AppIpcError> {
+    let mut request = runtime_model_request(source, &Value::Null)?;
+    let config = &mut request.model_config;
+    let supplied = &payload["modelConfig"];
+    if config["wework_model_kind"] != "cloud" {
+        return Ok(request);
+    }
+    let invalid = || AppIpcError::new("bad_request", "Prediction model identity changed");
+    let selection = source
+        .runtime_handle
+        .get("modelSelection")
+        .or_else(|| source.runtime_handle.get("model_selection"))
+        .or_else(|| request.extra.get("modelSelection"))
+        .or_else(|| request.extra.get("model_selection"))
+        .ok_or_else(invalid)?;
+    let options = &selection["options"];
+    let reference = cloud_text_model_reference(supplied).ok_or_else(invalid)?;
+    if reference["name"] != config["model_id"]
+        || reference["type"] != selection["modelType"]
+        || reference["namespace"] != options["weworkCloudModelNamespace"]
+        || reference["resource_user_id"].to_string()
+            != id_field(options, "weworkCloudModelResourceUserId").ok_or_else(invalid)?
+    {
+        return Err(invalid());
+    }
+    config["api_key"] = Value::String(string_field(supplied, "api_key").ok_or_else(invalid)?);
+    let mut headers = json!({});
+    for key in [
+        "X-Wegent-Model-Type",
+        "X-Wegent-Model-Namespace",
+        "X-Wegent-Model-User-Id",
+    ] {
+        headers[key] = supplied["default_headers"][key].clone();
+    }
+    headers["X-Wegent-Upstream-Header-wecode-executor"] = json!("codex");
+    headers["X-Wegent-Upstream-Header-wecode-source"] = json!("wegent-local");
+    if let Some(interface) = config.get("wework_model_interface") {
+        headers["X-Wegent-Model-Interface"] = interface.clone();
+    }
+    config["default_headers"] = headers;
+    Ok(request)
+}
+
 struct TextGenerationGuard {
     requests: Arc<Mutex<HashMap<String, Option<oneshot::Sender<()>>>>>,
     task_id: String,
@@ -64,6 +112,8 @@ impl RuntimeWorkRpcHandler {
         let request_id = string_field(&payload, "requestId")
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| AppIpcError::new("bad_request", "requestId is required"))?;
+        let remote_app =
+            request_id.starts_with(super::super::remote_task_access::APP_PREDICTION_PREFIX);
         let (_guard, mut cancellation) = self.register_text_generation(request_id)?;
         let task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
@@ -95,8 +145,12 @@ impl RuntimeWorkRpcHandler {
                 None => None,
             };
             Some(
-                runtime_model_request(source, &payload)
-                    .map(|request| (thread_id, expected_turn_id, request)),
+                if remote_app {
+                    app_prediction_request(source, &payload)
+                } else {
+                    runtime_model_request(source, &payload)
+                }
+                .map(|request| (thread_id, expected_turn_id, request)),
             )
         });
         let Some(prediction) = prediction.flatten() else {
