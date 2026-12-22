@@ -69,6 +69,35 @@ describe('runner routing', () => {
     expect(cloudModels.map(model => model.runtime)).toEqual(['codex', 'claude_code'])
     expect(JSON.stringify(cloudModels)).not.toContain('must-not-be-copied')
   })
+  it('distinguishes cloud routes with the same display name without changing their identity', () => {
+    const model = {
+      type: 'public' as const,
+      namespace: 'default',
+      resourceUserId: 0,
+      modelId: 'deepseek-flash',
+      displayName: 'DeepSeek-V4.1-Flash',
+      config: { protocol: 'openai-responses' },
+    }
+    const routes = cloudRunnerModels([
+      { ...model, name: 'deepseek-flash-responses(公网)' },
+      { ...model, name: 'private-route', config: { ...model.config, ui: { region: 'intranet' } } },
+      { ...model, name: 'overseas-route', displayName: '海外:DeepSeek-V4.1-Flash' },
+      {
+        ...model,
+        name: 'configured',
+        config: { ...model.config, ui: { region: 'public', modelLabel: '公网：DeepSeek' } },
+      },
+      { ...model, name: 'unclassified' },
+    ])
+    const options = policyModels([], 'codex', { mode: 'project_pool' }, routes)
+    expect(options.map(option => [option.label, option.cloud_model?.name])).toEqual([
+      ['公网:DeepSeek-V4.1-Flash', 'deepseek-flash-responses(公网)'],
+      ['内网:DeepSeek-V4.1-Flash', 'private-route'],
+      ['海外:DeepSeek-V4.1-Flash', 'overseas-route'],
+      ['公网:DeepSeek', 'configured'],
+      ['DeepSeek-V4.1-Flash', 'unclassified'],
+    ])
+  })
   it('keeps native models distinct by stable provider identity', () => {
     const models = policyModels(environments, 'codex', {
       mode: 'fixed',
