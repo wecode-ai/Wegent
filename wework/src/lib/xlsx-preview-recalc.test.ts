@@ -201,19 +201,30 @@ describe('recalculateXlsxForPreview', () => {
   })
 
   it('keeps saved results it cannot reproduce: off-sheet references and dates', async () => {
-    const source = await singleSheetWorkbook(
+    const workbook = await singleSheetWorkbook(
       // C1 shifts the shared XFD1 one column past the last one, so its saved #REF! is right.
       '<row r="1"><c r="B1"><f t="shared" ref="B1:C1" si="0">XFD1</f><v>0</v></c>' +
         '<c r="C1" t="e"><f t="shared" si="0"/><v>#REF!</v></c></row>' +
         // Dates need the workbook date system; COUNT and date results stay as saved.
         '<row r="2"><c r="A2" t="d"><v>2026-01-01T00:00:00</v></c><c r="B2"><f>COUNT(A2)</f><v>1</v></c>' +
-        '<c r="D2" t="d"><f>1+1</f><v>2026-01-02T00:00:00</v></c><c r="E2"><f>1+1</f><v>5</v></c></row>'
+        '<c r="D2" t="d"><f>1+1</f><v>2026-01-02T00:00:00</v></c><c r="E2"><f>1+1</f><v>5</v></c>' +
+        // F2 reads the date formula, so it is as unverifiable as D2.
+        '<c r="F2"><f>D2+1</f><v>46025</v></c></row>'
     )
+    // A chart series over the date formula cannot be verified either.
+    const archive = await JSZip.loadAsync(await workbook.arrayBuffer())
+    archive.file(
+      'xl/charts/chart1.xml',
+      `<c:chartSpace xmlns:c="${CHART}"><c:chart><c:plotArea><c:lineChart><c:ser><c:val><c:numRef><c:f>Sheet1!$D$2:$D$2</c:f><c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>9</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:lineChart></c:plotArea></c:chart></c:chartSpace>`
+    )
+    const source = new File([await archive.generateAsync({ type: 'arraybuffer' })], 'dates.xlsx')
 
     const { file, report } = await recalculateXlsxForPreview(source)
 
     expect(report.recalculatedFormulas).toBe(1)
-    expect(report.unverifiedFormulas).toBe(3)
+    expect(report.unverifiedFormulas).toBe(4)
+    expect(report.unverifiedChartSeries).toBe(1)
+    expect(report.recalculatedChartSeries).toBe(0)
     expect(await readCells(file, 'xl/worksheets/sheet1.xml')).toEqual({
       B1: '0',
       C1: '#REF!',
@@ -221,6 +232,7 @@ describe('recalculateXlsxForPreview', () => {
       B2: '1',
       D2: '2026-01-02T00:00:00',
       E2: '2',
+      F2: '46025',
     })
   })
 

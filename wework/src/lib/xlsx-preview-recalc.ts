@@ -391,7 +391,8 @@ class WorkbookEvaluator {
     if (previous?.state === 'done') return previous.value
     if (previous) throw new Unsupported(previous.state === 'pending' ? 'circular' : 'dependency')
     const source = cell.formula?.source
-    if (!source?.ast || this.depth >= MAX_DEPTH) {
+    // A date-typed result is kept as saved, so its dependents and chart reads are unverifiable too.
+    if (!source?.ast || this.depth >= MAX_DEPTH || cell.element.getAttribute('t') === 'd') {
       this.evaluations.set(cell, { state: 'failed' })
       throw new Unsupported('formula')
     }
@@ -932,10 +933,6 @@ export async function recalculateXlsxForPreview(
         continue
       }
       if (!cell.formula) continue
-      if (cell.element.getAttribute('t') === 'd') {
-        report.unverifiedFormulas += 1
-        continue
-      }
       let value: Scalar
       try {
         value = evaluator.formulaValue(sheet, cell)
