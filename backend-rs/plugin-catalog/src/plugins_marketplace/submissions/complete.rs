@@ -8,8 +8,8 @@ use super::super::{
     service::{MarketplaceItemInput, marketplace_item, select_installed},
 };
 use super::{
-    FastApiError, SUBMISSION_COLUMNS, StatusCode, Submission, db_error, invalid, notify, owned,
-    release, storage_error, validate,
+    FastApiError, StatusCode, Submission, db_error, invalid, notify, owned, release, storage_error,
+    validate,
 };
 use crate::plugin_release_publish::{UploadInfo as Package, analyze_package, scan_report};
 use crate::{
@@ -85,7 +85,7 @@ async fn complete_plugin_submission(
             let plugin: PluginRow = tx.fetch_optional(sql, ()).await.map_err(db_error)?.ok_or_else(missing)?;
             let row = owned(tx, submission_id, uid).await?;
             if row.status == "approved" {
-                return Ok(Completion::Rollback(None));
+                return Ok(Completion::Rollback((None,row)));
             }
             if row.status != "scanning" {
                 return Err(conflict("Submission is not scanning"));
@@ -108,14 +108,22 @@ async fn complete_plugin_submission(
                 created = Some(key.clone());
             }
             let report = report(&package, &row, &current.scan_report_json.0.to_value(), &security);
+            if let Some(pending) = report.get("pendingAccess") {
+                super::grants::apply(tx, plugin.id, uid, pending).await?;
+            }
             publish(tx, &plugin, &current, &row, &package, &key, report).await?;
-            Ok(Completion::Commit((key != current.storage_key).then_some(current.storage_key)))
+            let approved = owned(tx, submission_id, uid).await?;
+            Ok(Completion::Commit(((key != current.storage_key).then_some(current.storage_key),approved)))
         },
         FastApiError::unhandled,
     ).await;
-    match result {
-        Ok(Some(key)) => delete(&key).await,
-        Ok(None) => {}
+    let row = match result {
+        Ok((cleanup, row)) => {
+            if let Some(key) = cleanup {
+                delete(&key).await;
+            }
+            row
+        }
         Err(err) => {
             if let Some(key) = created {
                 delete(&key).await;
@@ -125,8 +133,7 @@ async fn complete_plugin_submission(
             }
             return Err(err);
         }
-    }
-    let row:Submission=state.mysql.fetch_optional(format!("SELECT {SUBMISSION_COLUMNS} \nFROM plugin_submissions \nWHERE plugin_submissions.id = {submission_id}"),()).await.map_err(db_error)?.ok_or_else(missing)?;
+    };
     let plugin = match notify::notify(state, row.release_id).await {
         Some((plugin, release))
             if plugin.status == "published" && plugin.latest_release_id == release.id =>

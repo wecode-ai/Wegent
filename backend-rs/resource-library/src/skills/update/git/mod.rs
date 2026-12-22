@@ -6,6 +6,7 @@ use super::{
     BINARY_SELECT, FastApiError, ResourceLibraryState, SkillUpdate, bad, manageable, owned, store,
 };
 use crate::resource_library_listings::repository::quote_literal;
+use crate::skills::{sanitize_source, saved_git_location};
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
 use wegent_identity::auth::SessionUser;
@@ -30,13 +31,8 @@ async fn update_from_git(
     if source["type"] != "git" {
         return Err(bad("Skill was not imported from Git repository"));
     }
-    let field = |key: &str| {
-        source[key]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| bad("Skill source information is incomplete"))
-    };
-    let (repo, path) = (field("repo_url")?, field("skill_path")?);
+    let (repo, path) =
+        saved_git_location(source).ok_or_else(|| bad("Skill source information is incomplete"))?;
     // Reserve admission before downloading a potentially large archive.
     static DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let permit = DOWNLOADS.try_acquire().map_err(|_| {
@@ -68,7 +64,7 @@ async fn update_from_git(
     )
     .await?;
     Ok(
-        json!({"id":skill_id,"name":skill.kinds_name,"version":doc["spec"]["version"],"source":source}),
+        json!({"id":skill_id,"name":skill.kinds_name,"version":doc["spec"]["version"],"source":sanitize_source(source)}),
     )
 }
 
