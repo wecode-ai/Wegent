@@ -16,6 +16,14 @@ sidebar_position: 19
 
 普通 executor Pod 仍使用 code task 恢复链路。调用不传 `runtime_type` 时默认按 executor 行为处理。
 
+## 内部服务鉴权
+
+手动归档、沙箱归档和恢复请求都需要携带 `Authorization: Bearer <INTERNAL_SERVICE_TOKEN>`。Backend 和 Executor Manager 必须使用相同的 `INTERNAL_SERVICE_TOKEN`。Docker Compose 从根目录的 `.env` 读取该配置。
+
+升级前，请检查 Executor Manager 的 `TASK_API_DOMAIN`。归档和恢复回调会向这个地址发送共享令牌。Docker Compose 默认使用 `http://backend:8000`，此地址通过与执行器容器共享的 `wegent-network` 明文传输令牌。除本机回环连接外，所有回调（包括通过该共享网络的回调）都必须使用 HTTPS 或经过身份验证的加密隧道。请将 `TASK_API_DOMAIN` 设为受保护的地址，并确保执行器容器也能访问该地址。
+
+滚动升级时，先配置并升级所有 Executor Manager 实例，再升级 Backend。旧版 Manager 不发送凭证，升级后的 Backend 会拒绝这些回调并返回 401。
+
 ## 架构
 
 归档路径：
