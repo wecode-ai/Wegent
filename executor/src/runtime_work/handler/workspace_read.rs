@@ -177,10 +177,14 @@ async fn read_git(command_key: &str, path: String) -> CommandResult {
 
 async fn git_repository_is_within(root: &Path, path: &str) -> bool {
     let args = ["rev-parse", "--show-toplevel"].map(str::to_owned);
+    // Resolve Git like the device command, without inheriting repository overrides.
+    let search_path = crate::process_environment::normalized_process_path(
+        &std::env::var("PATH").unwrap_or_default(),
+    );
     let Ok(result) = run_git_capture(
         &args,
         Some(Path::new(path)),
-        &HashMap::new(),
+        &HashMap::from([("PATH".to_owned(), search_path)]),
         Duration::from_secs(10),
         4096,
     )
