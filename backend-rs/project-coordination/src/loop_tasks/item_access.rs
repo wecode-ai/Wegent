@@ -12,8 +12,8 @@ use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectAccess};
 use crate::cloud_projects::cloud_project_not_found;
 use crate::http_compat::FastApiError;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlRow, MysqlTransaction};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use super::http_error::HttpError;
 use super::loop_repository::{TaskItemFullRow, has_permission, is_related_item_on};
@@ -187,7 +187,7 @@ async fn require_project_item_access(
 }
 
 pub async fn require_project_collaborator_edit(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     issue_id: &str,
     project_id: &str,
     security_level: Option<&str>,
@@ -223,7 +223,7 @@ pub async fn require_project_collaborator_edit(
 }
 
 pub async fn require_project_item_access_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     issue_id: &str,
     project_number: i64,
     security_level: Option<&str>,

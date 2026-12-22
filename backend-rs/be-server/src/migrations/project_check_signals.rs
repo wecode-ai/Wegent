@@ -283,7 +283,7 @@ async fn interrupted_continuation(state: &Scheduler<'_>, device: &Device) -> Res
     let active = || {
         state.mysql.fetch_one::<_, _, (i64,)>(
             "SELECT COUNT(*) FROM loop_items WHERE resource_type='automation_run'
-         AND status='running' AND storage_prefix IS NOT NULL
+         AND status='running' AND storage_prefix<>''
          AND metadata->>'$.continuation.receipt_id'='solo'",
             (),
         )
@@ -355,6 +355,12 @@ async fn shared_alias_history(state: &Scheduler<'_>, device: &Device) -> Result<
         device.selection.lock().unwrap().as_ref().unwrap()["modelName"],
         "unique"
     );
+    Ok(())
+}
+
+async fn seed_pointer(mysql: &MysqlService) -> Result<()> {
+    mysql.execute("INSERT INTO loop_items (id,resource_type,cloud_project_id,parent_id,public_id,sort_order,metadata,description,created_at,updated_at) \
+            VALUES ('pointer','change_request_index','1001','binding','a02125b04e1338e3cb06eeb13313df4101d7',1,JSON_OBJECT(),'',NOW(),NOW())",()).await?;
     Ok(())
 }
 
@@ -530,8 +536,7 @@ async fn only_the_current_indexed_revision_can_resume_the_authorized_task_once()
         assert_eq!(deliver(&state,"legacy",12,SHA).await?,"unresolved");
         let (path,):(String,) = mysql.fetch_one("SELECT path FROM loop_items WHERE id='legacy'",()).await?;
         assert_eq!(path,format!("pr-wait:a02125b04e1338e3cb06eeb13313df4101d7:{SHA}"));
-        mysql.execute("INSERT INTO loop_items (id,resource_type,cloud_project_id,parent_id,public_id,sort_order,metadata,description,created_at,updated_at) \
-            VALUES ('pointer','change_request_index','1001','binding','a02125b04e1338e3cb06eeb13313df4101d7',1,JSON_OBJECT(),'',NOW(),NOW())",()).await?;
+        seed_pointer(mysql).await?;
         assert_eq!(deliver(&state,"stale",13,&"b".repeat(40)).await?,"unresolved");
         mysql.execute("UPDATE loop_items SET unlinked_at=NOW() WHERE id='binding'",()).await?;
         assert_eq!(deliver(&state,"unlinked",14,SHA).await?,"unresolved");
@@ -628,6 +633,47 @@ async fn only_the_current_indexed_revision_can_resume_the_authorized_task_once()
         revoked_during_preparation(&state, &device).await?;
         queued_continuations(&state, &device).await?;
         mixed_rules(&state).await?;
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
+async fn native_recovery_supports_generated_prefix_and_missing_status_index() -> Result<()> {
+    isolated(async |mysql| {
+        seed(mysql).await?;
+        mysql.execute(
+            "UPDATE loop_items SET storage_prefix=CONCAT('fixture:',id) WHERE storage_prefix IS NULL",
+            (),
+        ).await?;
+        mysql.execute(
+            "ALTER TABLE loop_items DROP INDEX storage_prefix, DROP INDEX idx_loop_items_status,
+             MODIFY storage_prefix VARCHAR(512) NOT NULL DEFAULT '',
+             ADD unique_storage_prefix VARCHAR(512) GENERATED ALWAYS AS (NULLIF(storage_prefix,'')) VIRTUAL,
+             ADD UNIQUE INDEX uniq_loop_items_storage_prefix (unique_storage_prefix)",
+            (),
+        ).await?;
+        mysql.execute(
+            "INSERT INTO loop_items(id,resource_type,status,description,metadata,created_at,updated_at)
+             VALUES ('receipt','incoming_event','received','',JSON_OBJECT('native_dispatch',true),NOW(),NOW()),
+                    ('other','incoming_event','processed','',JSON_OBJECT(),NOW(),NOW())",
+            (),
+        ).await?;
+        let device = Device::default();
+        let state = Scheduler { mysql, credential_key: "fixture", host: &device };
+        let mut recovery = NativeRecovery::default();
+        assert_eq!(recovery.index_outstanding(&state).await?, 1);
+        assert_eq!(recovery.ready(&state).await?, ["receipt"]);
+        mysql.execute("UPDATE loop_items SET status='processed' WHERE id='receipt'", ()).await?;
+        assert!(recovery.ready(&state).await?.is_empty());
+        let (empty,): (i64,) = mysql.fetch_one(
+            "SELECT COUNT(*) FROM loop_items WHERE id IN ('receipt','other')
+             AND storage_prefix='' AND unique_storage_prefix IS NULL",
+            (),
+        ).await?;
+        assert_eq!(empty, 2);
+        seed_pointer(mysql).await?;
+        queued_continuations(&state, &device).await?;
         Ok(())
     }).await
 }

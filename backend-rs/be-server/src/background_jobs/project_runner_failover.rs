@@ -1,10 +1,10 @@
 //! New project-pool sessions may move after the previous Runner goes offline.
 
 use anyhow::Result;
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json};
 use brz_redis::Redis;
 use serde_json::Value;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use crate::{
     AppState,
@@ -25,7 +25,7 @@ struct BoundDevice {
 
 pub(crate) async fn bound_device_offline(
     app: &AppState,
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     bound: &str,
 ) -> Result<bool> {
     let (Some(redis), Ok(id)) = (app.redis.as_ref(), bound.parse::<i64>()) else {
@@ -61,7 +61,7 @@ pub(crate) async fn bound_device_offline(
 
 pub(crate) async fn permits_on(
     app: &AppState,
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     execution: &Execution,
     bound: &str,
 ) -> Result<bool> {

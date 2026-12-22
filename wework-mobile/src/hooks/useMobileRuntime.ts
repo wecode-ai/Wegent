@@ -903,8 +903,12 @@ export function useMobileRuntime(
     () => flattenConversations(work, taskRunningByKey),
     [work, taskRunningByKey]
   )
-  const visibleDevices = devices.filter(
-    device => cloudConnection.connected || local?.ownsDevice(device.device_id)
+  const visibleDevices = useMemo(
+    () =>
+      cloudConnection.connected
+        ? devices
+        : devices.filter(device => local?.ownsDevice(device.device_id)),
+    [devices, cloudConnection.connected, local, local?.status.deviceId, local?.status.accountScope]
   )
   const listDevices = visibleDevices.filter(device => device.status !== 'offline')
   const listSnapshotReady = allDevicesSelected

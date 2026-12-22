@@ -196,7 +196,7 @@ pub async fn authorized_projects<M: Mysql>(
 }
 
 pub async fn authorized_projects_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     user_id: i32,
     project_id: Option<i64>,
     workspace_id: Option<i64>,
@@ -208,7 +208,7 @@ pub async fn authorized_projects_on(
 }
 
 pub(super) async fn authorized_project_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     user_id: i32,
     project_id: i64,
 ) -> Result<Option<AuthorizedProject>, brz_mysql::MysqlError> {

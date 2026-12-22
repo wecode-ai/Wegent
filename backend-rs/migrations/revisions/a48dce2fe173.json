@@ -1,0 +1,47 @@
+{
+  "revision": "a48dce2fe173",
+  "parents": [
+    "e58a37b2904c"
+  ],
+  "source": "20261221_a48dce2fe173_loop_items_status_index.py",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE loop_items ADD INDEX idx_loop_items_status (status) COMMENT 'a48dce2fe173:added', ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT IF(COUNT(*)=0,1,0) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND INDEX_NAME IN ('ix_loop_items_status','idx_loop_items_status') HAVING COUNT(*)=0 OR ( COUNT(*)=1 AND SUM(COLUMN_NAME='status' AND NON_UNIQUE=1 AND INDEX_TYPE='BTREE' AND IS_VISIBLE='YES' AND COLLATION='A' AND SUB_PART IS NULL AND EXPRESSION IS NULL AND (INDEX_NAME='idx_loop_items_status' OR OCTET_LENGTH(INDEX_COMMENT)=0))=1 )",
+        "nonzero": true
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE loop_items DROP INDEX ix_loop_items_status, ADD INDEX idx_loop_items_status (status) COMMENT 'a48dce2fe173:replaced', ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT IF(MAX(INDEX_NAME)='ix_loop_items_status',1,0) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND INDEX_NAME IN ('ix_loop_items_status','idx_loop_items_status') HAVING COUNT(*)=0 OR ( COUNT(*)=1 AND SUM(COLUMN_NAME='status' AND NON_UNIQUE=1 AND INDEX_TYPE='BTREE' AND IS_VISIBLE='YES' AND COLLATION='A' AND SUB_PART IS NULL AND EXPRESSION IS NULL AND (INDEX_NAME='idx_loop_items_status' OR OCTET_LENGTH(INDEX_COMMENT)=0))=1 )",
+        "nonzero": true
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE loop_items DROP INDEX idx_loop_items_status, ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT IF(MAX(INDEX_NAME)='idx_loop_items_status' AND CAST(MAX(INDEX_COMMENT) AS BINARY)='a48dce2fe173:added',1,0) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND INDEX_NAME IN ('ix_loop_items_status','idx_loop_items_status') HAVING COUNT(*)=0 OR ( COUNT(*)=1 AND SUM(COLUMN_NAME='status' AND NON_UNIQUE=1 AND INDEX_TYPE='BTREE' AND IS_VISIBLE='YES' AND COLLATION='A' AND SUB_PART IS NULL AND EXPRESSION IS NULL AND (INDEX_NAME='idx_loop_items_status' OR OCTET_LENGTH(INDEX_COMMENT)=0))=1 )",
+        "nonzero": true
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE loop_items DROP INDEX idx_loop_items_status, ADD INDEX ix_loop_items_status (status), ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT IF(MAX(INDEX_NAME)='idx_loop_items_status' AND CAST(MAX(INDEX_COMMENT) AS BINARY)='a48dce2fe173:replaced',1,0) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND INDEX_NAME IN ('ix_loop_items_status','idx_loop_items_status') HAVING COUNT(*)=0 OR ( COUNT(*)=1 AND SUM(COLUMN_NAME='status' AND NON_UNIQUE=1 AND INDEX_TYPE='BTREE' AND IS_VISIBLE='YES' AND COLLATION='A' AND SUB_PART IS NULL AND EXPRESSION IS NULL AND (INDEX_NAME='idx_loop_items_status' OR OCTET_LENGTH(INDEX_COMMENT)=0))=1 )",
+        "nonzero": true
+      }
+    }
+  ]
+}

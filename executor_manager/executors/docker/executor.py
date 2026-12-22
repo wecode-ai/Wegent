@@ -53,6 +53,7 @@ from executor_manager.executors.docker.utils import (
     get_running_task_details,
     inspect_reports_missing_container,
     renew_running_docker_callback_bindings,
+    validation_pull_failure,
 )
 from executor_manager.utils.executor_info import attach_executor_info
 from executor_manager.utils.executor_name import generate_executor_name
@@ -718,19 +719,25 @@ class DockerExecutor(Executor):
                 error_msg += f" (image {image})"
             # For validation tasks, report image pull or container start failure
             if is_validation_task:
-                stderr = (e.stderr or "").lower()
+                # Ignore long layer progress histories preceding the final error.
+                detail = (e.stderr or "")[-8192:].lower()
+                failure = validation_pull_failure(detail)
                 stage = (
                     "pulling_image"
-                    if "pull" in stderr or "not found" in stderr
+                    if failure or "pull" in detail or "not found" in detail
                     else "starting_container"
+                )
+                message, reason = failure or (
+                    f"Container start failed: {error_msg}",
+                    error_msg,
                 )
                 self._report_validation_stage(
                     task,
                     stage=stage,
                     status="failed",
                     progress=100,
-                    message=f"Container start failed: {error_msg}",
-                    error_message=error_msg,
+                    message=message,
+                    error_message=reason,
                     valid=False,
                 )
             if "is already in use by container" in (e.stderr or "").lower():

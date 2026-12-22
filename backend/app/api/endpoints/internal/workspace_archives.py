@@ -149,7 +149,11 @@ async def archive_sandbox_workspace(
     return SandboxArchiveResponse(task_id=task_id, archive=archive_info)
 
 
-@router.get("/{task_id}/download-url", response_model=ArchiveDownloadUrlResponse)
+@router.get(
+    "/{task_id}/download-url",
+    response_model=ArchiveDownloadUrlResponse,
+    dependencies=[Depends(verify_internal_service_token)],
+)
 async def get_workspace_archive_download_url(
     task_id: int,
     storage_key: str | None = None,

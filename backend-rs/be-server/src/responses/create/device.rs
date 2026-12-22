@@ -11,10 +11,10 @@ use crate::device_identity::{
     DeviceKindRow, device_connection_route_id, resolve_device_for_binding_on,
 };
 use crate::http_compat::FastApiError;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 /// Resolve current ownership before creating a turn; continuations retain placement.
-pub(super) async fn resolve<Q: MysqlQuery>(
+pub(super) async fn resolve<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     requested: Option<&str>,
@@ -42,7 +42,7 @@ pub(super) async fn resolve<Q: MysqlQuery>(
     Ok(Some(route))
 }
 
-async fn resolve_route<Q: MysqlQuery>(
+async fn resolve_route<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
