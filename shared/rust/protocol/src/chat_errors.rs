@@ -213,16 +213,6 @@ const MESSAGE_RULES: &[(&str, &[&str])] = &[
         &["rate limit", "rate_limit", "too many requests", "throttl"],
     ),
     (
-        "team_tool_permissions_conflict",
-        &[
-            "native subagents cannot isolate distinct bot tool grants",
-            "claudecode coordinate mcp roles require claudecode",
-            "recompile this team request to obtain current per-bot tool grants",
-            "claudecode cannot reliably exclude a parent mcp",
-            "claude native team cannot enforce the",
-        ],
-    ),
-    (
         "permission_denied",
         &[
             "无权限调用此模型",
@@ -340,8 +330,23 @@ const RUNTIME_WRAPPERS: &[&str] = &[
     "device disconnected",
 ];
 
+const TEAM_TOOL_CONFLICT_PATTERNS: &[&str] = &[
+    "native subagents cannot isolate distinct bot tool grants",
+    "claudecode coordinate mcp roles require claudecode",
+    "recompile this team request to obtain current per-bot tool grants",
+    "claudecode cannot reliably exclude a parent mcp",
+    "claude native team cannot enforce the",
+];
+
 fn classify_message(message: &str) -> ChatErrorInfo {
     let lower = message.to_lowercase();
+    // A member or server name may itself contain a provider error keyword.
+    if TEAM_TOOL_CONFLICT_PATTERNS
+        .iter()
+        .any(|pattern| lower.contains(pattern))
+    {
+        return known_error("team_tool_permissions_conflict").unwrap_or(UNKNOWN);
+    }
     if contains_delimited_token(&lower, "insufficient_quota")
         || contains_delimited_token(&lower, "billing_hard_limit_reached")
     {
@@ -413,6 +418,12 @@ mod tests {
             ),
             error
         );
+        for server in ["storage", "throttle", "insufficient_quota"] {
+            let message = format!(
+                "Claude native Team cannot enforce the required MCP configuration ({server})"
+            );
+            assert_eq!(classify_chat_error(None, Some(&message)), error);
+        }
         assert_eq!(error.retry_policy, "after_change");
         assert_eq!(error_stage(error.code), "prepare");
         assert_eq!(

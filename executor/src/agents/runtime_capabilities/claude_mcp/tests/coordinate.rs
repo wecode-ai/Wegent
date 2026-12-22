@@ -195,7 +195,10 @@ fn cloud_member_binds_safe_metadata_without_inheriting_host_credentials() {
                     "headers":{"X-User":"${{user.name}}","X-Repo":"${{git_repo}}"}}
             }},
             {"name":"planner","mcp_servers":{
-                "plan":{"url":"${{backend_api_url}}/plan"},
+                "plan":{"url":"${{backend_api_url}}/plan",
+                    "headers":{"X-Account":"${{task_data.user_mcps.plans.credentials.account}}"}},
+                "bundle":{"command":"fixture","args":["${{task_data.user_mcps.plans.credentials}}"]},
+                "list":{"command":"fixture","args":["${{task_data.user_mcps.plans.accounts}}"]},
                 "private":{"command":"git","args":["${{user.git_token}}"]},
                 "profile":{"command":"git","args":["${{user}}"]},
                 "remote":{"command":"git","args":["${{git_url}}"]}
@@ -212,6 +215,13 @@ fn cloud_member_binds_safe_metadata_without_inheriting_host_credentials() {
         json!({"name":"reviewer","git_token":"synthetic-git-token"}),
     );
     request.extra.insert("git_repo".into(), json!("owner/repo"));
+    request.extra.insert(
+        "task_data".into(),
+        json!({"user_mcps":{"plans":{
+            "credentials":{"account":"selected","key":"private-key"},
+            "accounts":[{"key":"private-key"}]
+        }}}),
+    );
     request.extra.insert(
         "git_url".into(),
         json!("https://user:secret@fixture.invalid/owner/repo.git"),
@@ -230,6 +240,10 @@ fn cloud_member_binds_safe_metadata_without_inheriting_host_credentials() {
         json!({"X-User":"reviewer","X-Repo":"owner/repo"})
     );
     assert_eq!(plan.member_mcps["planner"].len(), 1);
+    assert_eq!(
+        plan.member_mcps["planner"]["plan"]["headers"]["X-Account"],
+        "selected"
+    );
     assert_eq!(
         plan.member_mcps["planner"]["plan"]["url"],
         "https://fixture.invalid/api/plan"

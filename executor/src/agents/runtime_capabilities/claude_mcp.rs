@@ -281,7 +281,8 @@ fn member_transport_value<'a>(
 
     // Borrow only the requested metadata. Whole user and task objects can contain credentials.
     if let Some(key) = path.strip_prefix("task_data.user_mcps.") {
-        return get_nested_value(request.extra.get("task_data")?.get("user_mcps"), key);
+        return get_nested_value(request.extra.get("task_data")?.get("user_mcps"), key)
+            .filter(|value| value.is_string() || value.is_number() || value.is_boolean());
     }
     let value = match path {
         "user.id" | "user.name" | "user.email" | "user.git_domain" | "user.git_id"
