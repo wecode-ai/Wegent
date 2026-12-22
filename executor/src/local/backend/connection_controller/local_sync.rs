@@ -448,6 +448,9 @@ impl LocalBackendConnectionController {
             }
             let intent_order = next_intent_order(&mut journal)?;
             let mut request = json!({"intentOrder":intent_order,"action":action,"targetId":params["targetId"],"payload":params.get("payload").cloned().unwrap_or(json!({})),"operationId":uuid::Uuid::new_v4().to_string()});
+            if action == "install" {
+                request["installRequestVersion"] = json!(2);
+            }
             if let Some(progress_id) = params["progressId"]
                 .as_str()
                 .and_then(|value| uuid::Uuid::parse_str(value).ok())
@@ -788,6 +791,12 @@ mod tests {
                 assert_eq!(params["confirmed_sha256"], "a".repeat(64));
                 assert_eq!(params["release_id"], "3");
             }
+            if params["operation_id"] == "before-upgrade" {
+                assert_eq!(params["release_id"], "3");
+                for key in ["restore_deleted", "confirmed_version", "confirmed_sha256"] {
+                    assert!(!params.contains_key(key));
+                }
+            }
             if params["operation_id"] == "older" {
                 return (
                     axum::http::StatusCode::CONFLICT,
@@ -838,8 +847,17 @@ mod tests {
                 Some(code) => assert_eq!(result.unwrap_err().code, code),
             }
         }
-        let request = json!({"action":"install","targetId":7,"operationId":"restore","intentOrder":42,
+        let mut request = json!({"action":"install","targetId":7,"operationId":"restore","intentOrder":42,"installRequestVersion":2,
             "payload":{"restoreDeleted":true,"releaseId":3,"confirmedRelease":{"version":"1.0.0+local","sha256":"a".repeat(64)}}});
+        assert!(matches!(
+            submit(&connection, "native", &request, "").await.unwrap(),
+            SubmitOutcome::Accepted
+        ));
+        request
+            .as_object_mut()
+            .unwrap()
+            .remove("installRequestVersion");
+        request["operationId"] = json!("before-upgrade");
         assert!(matches!(
             submit(&connection, "native", &request, "").await.unwrap(),
             SubmitOutcome::Accepted

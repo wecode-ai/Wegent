@@ -89,7 +89,13 @@ pub(super) async fn submit(
         builder = builder.json(&request["payload"]);
     }
     if action == "install" {
-        let payload = &request["payload"];
+        // Old journals retained UI confirmation data but sent only release_id.
+        // Preserve the original request hash if the acknowledgement was lost.
+        let payload = match request.get("installRequestVersion") {
+            None => &Value::Null,
+            Some(version) if version == 2 => &request["payload"],
+            _ => return Err(error("plugin_local_journal_invalid")),
+        };
         if payload["restoreDeleted"] == true {
             builder = builder.query(&[("restore_deleted", true)]);
         }
@@ -103,7 +109,7 @@ pub(super) async fn submit(
             builder =
                 builder.query(&[("confirmed_version", version), ("confirmed_sha256", digest)]);
         }
-        if let Some(release) = payload["releaseId"].as_i64() {
+        if let Some(release) = request["payload"]["releaseId"].as_i64() {
             builder = builder.query(&[("release_id", release)]);
         }
     }
