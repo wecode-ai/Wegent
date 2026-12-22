@@ -5,9 +5,9 @@
 use std::collections::HashSet;
 use wegent_python_compat::py_str_set_order::PyStrSetOrder;
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlRow};
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_project_coordination::loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS;
 use wegent_project_coordination::project_chat_message::MessageRow;
 
@@ -30,7 +30,7 @@ pub(super) struct IssueScope {
 }
 
 pub(super) async fn issue_scope(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     item_id: &str,
     project_id: Option<&str>,
 ) -> MysqlResult<Option<IssueScope>> {
@@ -49,7 +49,7 @@ pub(super) async fn issue_scope(
 }
 
 pub(super) async fn load_messages(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     item_id: &str,
     page: CommentPage<'_>,
@@ -134,7 +134,7 @@ fn message_row(row: &MysqlRow) -> MysqlResult<MessageRow> {
 }
 
 pub(super) async fn trigger_owner(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     row: &MessageRow,
 ) -> MysqlResult<Option<i64>> {
     if row.trigger_message_id.is_empty() {
@@ -164,7 +164,7 @@ pub(super) struct AgentIdentity {
 }
 
 pub(super) async fn agent_identity(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     row: &MessageRow,
 ) -> MysqlResult<Option<AgentIdentity>> {
     if row.agent_id.is_empty() {
@@ -202,7 +202,7 @@ fn publication_sql(project_id: &str, item_id: &str, allowed: &str) -> String {
 }
 
 pub(super) async fn suppress_published_content(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     item_id: &str,
     views: &mut [Value],
@@ -280,7 +280,7 @@ pub(super) struct PageIdentities {
 }
 
 pub(super) async fn page_identities(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project: &str,
     task: &str,
     rows: &[MessageRow],
@@ -335,7 +335,7 @@ pub(super) async fn page_identities(
 }
 
 pub(super) async fn author_names(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     ids: std::collections::BTreeSet<i64>,
 ) -> MysqlResult<std::collections::HashMap<i64, String>> {
     if ids.is_empty() {

@@ -152,6 +152,11 @@ Rules:
   margins; fix or reuse the shared component.
 - Keep a single left and right content edge down a vertical flow so headings,
   metadata rows, containers, and body copy share one alignment axis.
+- Align visible glyphs optically. Check the edges of headings and the visual
+  center of single-line labels against adjacent icons and button surfaces in
+  Chinese and English. Font metrics can leave text visibly off-center even
+  when the line box is centered. Apply any measured correction to the shared
+  label style, keeping the hit area and focus ring stationary.
 - When a row begins with a borderless ghost control, offset its leading edge by
   its horizontal padding so the visible icon or label aligns optically with the
   heading and body text above and below.
@@ -472,6 +477,13 @@ For mutually exclusive filters within one view, see
   screenshot-matched review artifacts must use that width.
 - Sidebar rows are `30px` high with a `10px` radius, `8px–10px` horizontal
   padding, `14px` text, and an ordinary `16px` icon.
+- Align the title with the leading icon column and Search with the trailing
+  action column. Center adjacent menu and disclosure buttons on the row axis.
+  Their icon boxes, hit areas, and hover backgrounds must match in size and
+  stay aligned on hover, keyboard focus, selection, and expansion. Check the
+  rendered minimum dimensions of nested controls as well as their wrappers.
+- Reserve a leading icon column for optional project badges. Sibling labels
+  must start on the same vertical line with or without a badge.
 - Leading status icons may occupy reserved indentation only when their negative
   offset is fully contained by the row's left padding. Keep icons in the normal
   flex flow for shallow pinned and top-level task rows so the glyph and its hit

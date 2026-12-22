@@ -6,7 +6,7 @@
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn record<Q: MysqlQuery>(
+pub(super) async fn record<Q: MysqlExecutor>(
     session: &mut Q,
     user_id: i64,
     canonical_id: &str,
@@ -142,7 +142,7 @@ pub(super) async fn record<Q: MysqlQuery>(
 /// confirmed; an install that changed while the device was acknowledging is
 /// left to the next sync. The read is `_load_installed_plugins(only_ids=...)`
 /// over the dispatched installed ids, in the order the payload lists them.
-async fn current_legacy_plugin_ids<Q: MysqlQuery>(
+async fn current_legacy_plugin_ids<Q: MysqlExecutor>(
     session: &mut Q,
     user_id: i64,
     device_id: &str,

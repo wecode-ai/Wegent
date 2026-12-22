@@ -19,5 +19,4 @@ pub mod project_projection;
 #[cfg(test)]
 use wegent_backend_test_support as sql_test_support;
 
-pub mod mysql_query;
 pub mod redis_lock;

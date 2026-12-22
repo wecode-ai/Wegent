@@ -85,7 +85,7 @@ async fn old_managed_group_tokens_cannot_resolve_personal_connector_grants() {
     result.unwrap();
 }
 
-async fn assert_legacy_connector_scope(mysql: MysqlService) {
+async fn seed_connector_user(mysql: &MysqlService) {
     mysql
         .execute(
             "CREATE TABLE users (id BIGINT PRIMARY KEY, user_name VARCHAR(64),
@@ -96,6 +96,10 @@ async fn assert_legacy_connector_scope(mysql: MysqlService) {
         .await
         .unwrap();
     mysql.execute("INSERT INTO users VALUES (?, 'owner', '', NULL, NULL, 1, 'user', 'local', '{}', NOW(), NOW())", (USER_ID,)).await.unwrap();
+}
+
+async fn assert_legacy_connector_scope(mysql: MysqlService) {
+    seed_connector_user(&mysql).await;
     mysql.execute("CREATE TABLE managed_tasks (id BIGINT PRIMARY KEY, user_id BIGINT, kind VARCHAR(32), json JSON)", ()).await.unwrap();
     let mut state = crate::ConnectorState {
         redis: None,

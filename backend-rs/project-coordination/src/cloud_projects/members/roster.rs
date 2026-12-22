@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 use super::{
     MemberResponse, PermissionSource, collaboration_role, effective_project_role, has_permission,
@@ -165,7 +165,7 @@ fn participant_order_for_role(
 
 /// Project and workspace grants in membership order.
 async fn grants(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: i64,
     workspace_id: i64,
 ) -> MysqlResult<Vec<Grant>> {
@@ -187,7 +187,7 @@ async fn grants(
 }
 
 /// Active participant identities for display, ordered by user id.
-async fn users(query: &mut impl MysqlQuery, ids: &[i32]) -> MysqlResult<Vec<User>> {
+async fn users(query: &mut impl MysqlExecutor, ids: &[i32]) -> MysqlResult<Vec<User>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -229,7 +229,7 @@ pub(crate) async fn active_project_participant_ids(
 
 /// Check membership using the caller's transaction and its visibility snapshot.
 pub async fn active_project_participant_ids_on(
-    mysql: &mut impl MysqlQuery,
+    mysql: &mut impl MysqlExecutor,
     project_id: i64,
     workspace_id: Option<i64>,
     membership_mode: &str,
@@ -283,7 +283,7 @@ pub async fn list_project_members<M: Mysql>(
 }
 
 pub async fn list_project_members_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: i64,
     workspace_id: Option<i64>,
     membership_mode: &str,

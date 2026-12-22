@@ -349,7 +349,7 @@ async fn unconfirmed_claim(
 // Only the registered owner and instance can report a group device. Execution
 // still requires the specific project offer at selection and under the claim lock.
 async fn session_runner(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     command: &PullCommand<'_>,
 ) -> MysqlResult<Option<(DeviceKindRow, bool)>> {
     let target = command.execution_target_id;

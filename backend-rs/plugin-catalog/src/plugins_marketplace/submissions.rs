@@ -5,6 +5,7 @@
 
 mod artifact;
 mod complete;
+mod grants;
 mod init;
 mod notify;
 mod ticket;

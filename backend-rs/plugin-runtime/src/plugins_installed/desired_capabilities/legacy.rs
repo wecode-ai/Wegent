@@ -10,7 +10,7 @@ pub(super) enum Issue<'a> {
     Full(&'a mut PackageKeys),
 }
 
-pub(in crate::plugins_installed) async fn build_persisted<Q: MysqlQuery>(
+pub(in crate::plugins_installed) async fn build_persisted<Q: MysqlExecutor>(
     query: &mut Q,
     user: i64,
     device: &str,

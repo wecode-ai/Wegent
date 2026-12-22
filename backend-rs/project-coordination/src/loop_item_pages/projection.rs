@@ -19,8 +19,8 @@
 //! to the previous `serde_json::Value` path, where `order_item_fields`
 //! re-emitted all 47 fields and the defaults table filled every unset
 //! field with its schema default.
+use brz_mysql::MysqlExecutor;
 use serde::Serialize;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use crate::board_snapshot::repository::ProjectRow;
 use crate::loop_tasks::loop_repository::is_related_item_on;
@@ -150,7 +150,7 @@ impl LoopItemResponse {
     }
 
     async fn attach_badges_on(
-        mysql: &mut impl MysqlQuery,
+        mysql: &mut impl MysqlExecutor,
         responses: Vec<Self>,
     ) -> Result<Vec<Self>, brz_mysql::MysqlError> {
         let ids: Vec<String> = responses
@@ -190,7 +190,7 @@ impl LoopItemResponse {
     /// unchanged (every overlaid field keeps its `None` schema default).
     async fn with_execution_state(
         self,
-        mysql: &mut impl MysqlQuery,
+        mysql: &mut impl MysqlExecutor,
         item_id: &str,
         user_id: i32,
     ) -> Result<Self, brz_mysql::MysqlError> {
@@ -303,7 +303,7 @@ pub async fn selected_issue_response(
 
 /// Evaluate related-item visibility and resolve badges inside a caller's transaction.
 pub async fn selected_issue_response_on(
-    mysql: &mut impl MysqlQuery,
+    mysql: &mut impl MysqlExecutor,
     project: &ProjectRow,
     role: &str,
     caller_id: i32,
@@ -360,7 +360,7 @@ pub async fn issue_response_with(
     reason = "mirrors the source projection parameters"
 )]
 pub async fn issue_response_with_on(
-    mysql: &mut impl MysqlQuery,
+    mysql: &mut impl MysqlExecutor,
     project: &ProjectRow,
     role: &str,
     user_id: i32,
@@ -432,7 +432,7 @@ struct IssueProjection<'a> {
 }
 
 async fn project_issue(
-    mysql: &mut impl MysqlQuery,
+    mysql: &mut impl MysqlExecutor,
     project: &ProjectRow,
     role: &str,
     user_id: i32,
@@ -776,7 +776,7 @@ fn assignee_label(labels: &[String]) -> Option<AssigneeLabel<'_>> {
 /// label only).
 #[allow(clippy::type_complexity)]
 async fn resolve_assignee(
-    mysql: &mut impl MysqlQuery,
+    mysql: &mut impl MysqlExecutor,
     assignee: Option<AssigneeLabel<'_>>,
     assignee_caller: Option<(i32, &str)>,
 ) -> Result<(Option<i64>, Option<String>, Option<String>, Option<String>), brz_mysql::MysqlError> {
@@ -818,7 +818,7 @@ async fn resolve_assignee(
 /// the id inlined as an integer literal and no `LIMIT`, matching the recorded
 /// exchange.
 async fn user_name_by_id(
-    mysql: &mut impl MysqlQuery,
+    mysql: &mut impl MysqlExecutor,
     user_id: i64,
 ) -> Result<Option<String>, brz_mysql::MysqlError> {
     #[derive(Debug, brz_mysql::FromMysqlRow)]

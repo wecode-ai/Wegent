@@ -21,3 +21,5 @@ export {
   modelInterfaceProviderId,
   modelInterfaceRuntimeConfig,
 } from '../electron/src/host/model-interface-runtime.ts'
+export { getProjectWorkPreferenceKey } from '../../packages/chat-core/src/project-work-preferences.ts'
+export { ProjectWorkPreferences } from '../../wework-mobile/src/services/projectWorkPreferences.ts'

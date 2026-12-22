@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Join a shared Team. Reuse an existing pending or rejected membership
-//! and refresh the link after commit to render its approval policy.
+//! and refresh the link before commit to render its approval policy.
 use super::*;
-use brz_mysql::{MysqlRow, MysqlTransaction};
+use brz_mysql::MysqlTransaction;
 use wegent_access::group_queries::MEMBER_COLUMNS;
 
 #[derive(serde::Deserialize)]
@@ -44,12 +44,14 @@ async fn join_team(
     let grant = Grant::from_link(&link);
     let now = chrono::Local::now();
     let stamp = now.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
-    let member_id = state
+    state
         .mysql
-        .with_transaction(async |tx| grant.save(tx, user_id, previous.as_ref(), &stamp).await)
+        .with_transaction(async |tx| {
+            grant.save(tx, user_id, previous.as_ref(), &stamp).await?;
+            refresh(tx, link.share_links_id, info.team_id).await
+        })
         .await
-        .map_err(unhandled)?;
-    refresh(&state.mysql, member_id, link.share_links_id, info.team_id).await
+        .map_err(unhandled)
 }
 
 async fn membership(
@@ -156,32 +158,16 @@ impl<'a> Grant<'a> {
 }
 
 async fn refresh(
-    mysql: &impl Mysql,
-    member: i64,
+    mut mysql: impl brz_mysql::MysqlExecutor,
     link: i64,
     team_id: i64,
-) -> Result<JoinResponse, FastApiError> {
-    let columns = MEMBER_COLUMNS
-        .split(", ")
-        .map(|column| column.split(" AS ").next().unwrap_or(column))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let _: MysqlRow = mysql
-        .fetch_optional(
-            format!("SELECT {columns} FROM resource_members WHERE resource_members.id = ?"),
-            (member,),
-        )
-        .await
-        .map_err(unhandled)?
-        .ok_or_else(FastApiError::unhandled)?;
+) -> MysqlResult<JoinResponse> {
     let link: TeamShareLinkRow = mysql
-        .fetch_optional(
+        .fetch_one(
             format!("SELECT {LINK_COLUMNS} FROM share_links WHERE share_links.id = ?"),
             (link,),
         )
-        .await
-        .map_err(unhandled)?
-        .ok_or_else(FastApiError::unhandled)?;
+        .await?;
     Ok(JoinResponse {
         message: if link.share_links_require_approval {
             "Request submitted for approval"
@@ -210,7 +196,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn join_restricts_owner_and_refreshes_the_approval_policy_after_commit() {
+    async fn join_restricts_owner_and_refreshes_the_approval_policy_before_commit() {
         let db = MysqlRows::start_results(|sql| {
             if sql.contains("FROM share_links") {
                 let row = link_row(sql.contains("WHERE share_links.id ="));
@@ -232,22 +218,23 @@ mod tests {
         let grant = Grant::from_link(&link);
         assert_eq!((grant.role, grant.status), ("Reporter", "approved"));
         assert!(membership(&db.mysql, 42, 9).await.unwrap().is_none());
-        let id = db
+        let (id, response) = db
             .mysql
             .with_transaction(async |tx| {
-                grant.save(tx, 9, None, "2026-01-01 10:11:12.123456").await
+                let id = grant
+                    .save(tx, 9, None, "2026-01-01 10:11:12.123456")
+                    .await?;
+                Ok((id, refresh(tx, 8, 42).await?))
             })
             .await
             .unwrap();
         assert_eq!(id, 1);
-        let response = refresh(&db.mysql, id, 8, 42).await.unwrap();
         assert_eq!(response.message, "Request submitted for approval");
         let reads = db.queries();
         assert!(reads[1].contains("resource_members.status = 'approved'"));
         assert!(reads[2].ends_with("resource_members.entity_id = ? LIMIT 1"));
         assert!(reads[3].starts_with("INSERT INTO resource_members"));
-        assert!(reads[4].starts_with("SELECT resource_members.id, resource_members.resource_type"));
-        assert!(reads[5].ends_with("WHERE share_links.id = ?"));
+        assert!(reads[4].ends_with("WHERE share_links.id = ?"));
     }
 
     #[tokio::test]

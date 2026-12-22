@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! An offer is scoped to one active Project/Agent binding, never to the device pool.
+use brz_mysql::MysqlExecutor;
 use brz_mysql::MysqlResult;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_backend_persistence::sql_support::quote_sql_literal as literal;
 
 /// The matching Team grant is independent of the resource offer. This
@@ -119,7 +119,7 @@ struct OfferRow {
 }
 
 pub async fn offers_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project: &str,
     agent: &str,
 ) -> MysqlResult<AgentOffer> {
@@ -225,7 +225,7 @@ pub(super) struct DiscoveryOffers {
 
 impl DiscoveryOffers {
     pub(super) async fn load<'a>(
-        query: &mut impl MysqlQuery,
+        query: &mut impl MysqlExecutor,
         queued: impl Iterator<Item = &'a super::executions::QueueExecution>,
     ) -> MysqlResult<Self> {
         let mut ids = HashSet::new();
@@ -293,7 +293,7 @@ impl DeviceOffer {
     /// A name shared with another record cannot grant access to its owner.
     pub async fn bound_on(
         self,
-        query: &mut impl MysqlQuery,
+        query: &mut impl MysqlExecutor,
         owner: i64,
         alias: &str,
     ) -> MysqlResult<bool> {
@@ -302,7 +302,7 @@ impl DeviceOffer {
 
     pub async fn resolve_on(
         self,
-        query: &mut impl MysqlQuery,
+        query: &mut impl MysqlExecutor,
         owner: i64,
         alias: &str,
     ) -> MysqlResult<Option<wegent_device_identity::DeviceKindRow>> {
@@ -338,7 +338,7 @@ impl DeviceOffer {
 
 /// Exact offer identity prevents revoke/regrant from reviving old assignments.
 pub async fn checked_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project: &str,
     agent: &str,
     route: &Value,
