@@ -3,17 +3,20 @@ mod archive;
 mod batch;
 mod provider;
 
-use super::KindRow;
-use std::sync::Arc;
-
 use super::{
-    BINARY_SELECT, FastApiError, ResourceLibraryState, SkillUpdate, bad, manageable, owned, store,
+    BINARY_SELECT, FastApiError, KindRow, Package, ResourceLibraryState, SkillTarget, SkillUpdate,
+    bad, manageable, owned, store,
 };
+use crate::http_compat::validation::{Rule, required, validate};
 use crate::resource_library_listings::repository::quote_literal;
 use crate::skills::{sanitize_source, saved_git_location};
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use wegent_identity::auth::SessionUser;
+use wegent_python_compat::json_compat::python_str;
+
+const UPDATE_DENIED: &str = "You don't have permission to update this skill";
 
 #[brz_http_server::post("/api/v1/kinds/skills/:skill_id/update-from-git")]
 async fn update_from_git(
@@ -21,118 +24,172 @@ async fn update_from_git(
     #[auth] current: SessionUser,
     skill_id: i64,
 ) -> Result<Value, FastApiError> {
-    update_one(state, current, skill_id, None).await
-}
-
-#[derive(serde::Deserialize)]
-struct Selected {
-    repo_url: String,
-    skill_path: String,
-}
-
-#[brz_http_server::post("/api/v1/kinds/skills/git/update/:skill_id")]
-async fn update_selected(
-    #[inject(state)] state: &ResourceLibraryState,
-    #[auth] current: SessionUser,
-    skill_id: i64,
-    body: Selected,
-) -> Result<Value, FastApiError> {
-    update_one(state, current, skill_id, Some(body)).await
-}
-
-fn location<'a>(
-    source: &'a Value,
-    selected: Option<&'a Selected>,
-    name: &str,
-) -> Result<(&'a str, &'a str), FastApiError> {
-    if let Some(input) = selected {
-        let dir = archive::directory(&input.skill_path)?;
-        if dir.rsplit('/').next() != Some(name) {
-            return Err(bad(
-                "Repository skill name does not match the current skill",
-            ));
-        }
-        // Only the exact sanitized URL of this skill can reuse stored credentials.
-        let repo = saved_git_location(source)
-            .filter(|_| {
-                sanitize_source(source.clone())["repo_url"].as_str()
-                    == Some(input.repo_url.as_str())
-            })
-            .map_or(input.repo_url.as_str(), |(repo, _)| repo);
-        return Ok((repo, &input.skill_path));
-    }
-    if source["type"] != "git" {
-        return Err(bad("Skill was not imported from Git repository"));
-    }
-    saved_git_location(source).ok_or_else(|| bad("Skill source information is incomplete"))
-}
-
-async fn update_one(
-    state: &ResourceLibraryState,
-    current: SessionUser,
-    skill_id: i64,
-    selected: Option<Selected>,
-) -> Result<Value, FastApiError> {
     let skill = manageable(
         state,
         skill_id,
         i64::from(current.0.id),
         &current.0.role,
-        "You don't have permission to update this skill",
+        UPDATE_DENIED,
     )
     .await?;
     let owner = skill.kinds_user_id;
     let document = owned(state, skill_id, owner).await?;
     let source = &document["spec"]["source"];
-    let (repo, path) = location(source, selected.as_ref(), &skill.kinds_name)?;
-    let auth_id = if selected.is_some() {
-        i64::from(current.0.id)
-    } else {
-        owner
-    };
-    let download = download(state, auth_id, repo).await?;
-    apply(state, &skill, repo, path, &download).await
+    if source["type"] != "git" {
+        return Err(bad("Skill was not imported from Git repository"));
+    }
+    let (repo, path) =
+        saved_git_location(source).ok_or_else(|| bad("Skill source information is incomplete"))?;
+    update_one(state, &skill, owner, repo, path, false).await
 }
 
-struct Download {
-    content: Arc<[u8]>,
-    permit: Arc<tokio::sync::SemaphorePermit<'static>>,
-    user: String,
-    auth_id: i64,
+static DOWNLOADS: ArchiveSlots = ArchiveSlots::new();
+
+struct ArchiveSlots {
+    archives: Semaphore,
+    batches: Semaphore,
 }
 
-async fn download(
-    state: &ResourceLibraryState,
-    owner: i64,
-    repo: &str,
-) -> Result<Download, FastApiError> {
-    // Reserve admission before downloading a potentially large archive.
-    static DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-    let permit = DOWNLOADS.try_acquire().map_err(|_| {
-        FastApiError::detail(
-            brz_http_server::StatusCode::SERVICE_UNAVAILABLE,
-            "Repository download capacity exhausted",
-        )
-    })?;
-    let (content, user) = provider::download(state, owner, repo).await?;
-    Ok(Download {
-        content: content.into(),
-        permit: Arc::new(permit),
-        user,
-        auth_id: owner,
-    })
+struct ArchiveAdmission<'a> {
+    _archive: SemaphorePermit<'a>,
+    _batch: Option<SemaphorePermit<'a>>,
 }
 
-async fn apply(
+impl ArchiveSlots {
+    const fn new() -> Self {
+        Self {
+            archives: Semaphore::const_new(2),
+            batches: Semaphore::const_new(1),
+        }
+    }
+
+    fn reserve<'a>(
+        &'a self,
+        batch: Option<SemaphorePermit<'a>>,
+    ) -> Result<ArchiveAdmission<'a>, FastApiError> {
+        let archive = self.archives.try_acquire().map_err(|_| {
+            FastApiError::detail(
+                brz_http_server::StatusCode::SERVICE_UNAVAILABLE,
+                "Repository download capacity exhausted",
+            )
+        })?;
+        Ok(ArchiveAdmission {
+            _archive: archive,
+            _batch: batch,
+        })
+    }
+
+    async fn reserve_batch(&self) -> Result<ArchiveAdmission<'_>, FastApiError> {
+        // Batch writes can retain the input ZIP. Leave one archive slot available
+        // for a direct update without staging every packed skill in memory.
+        let batch = self
+            .batches
+            .acquire()
+            .await
+            .map_err(|_| FastApiError::internal())?;
+        self.reserve(Some(batch))
+    }
+}
+
+#[brz_http_server::post("/api/v1/kinds/skills/git/update/:skill_id")]
+async fn update_selected_git_source(
+    #[inject(state)] state: &ResourceLibraryState,
+    #[auth] current: SessionUser,
+    skill_id: i64,
+    mut body: Value,
+) -> Result<Value, FastApiError> {
+    let (repo, path) = selected_request(&mut body)?;
+    let actor = i64::from(current.0.id);
+    let skill = manageable(state, skill_id, actor, &current.0.role, UPDATE_DENIED).await?;
+    let document = owned(state, skill_id, skill.kinds_user_id).await?;
+    let source = &document["spec"]["source"];
+    update_one(
+        state,
+        &skill,
+        actor,
+        selected_repo(source, repo),
+        path,
+        true,
+    )
+    .await
+}
+
+fn selected_request(body: &mut Value) -> Result<(&str, &str), FastApiError> {
+    validate(
+        body,
+        &[
+            required("repo_url", Rule::Text),
+            required("skill_path", Rule::Text),
+        ],
+    )?;
+    Ok((
+        body["repo_url"].as_str().unwrap(),
+        body["skill_path"].as_str().unwrap(),
+    ))
+}
+
+fn selected_repo<'a>(source: &'a Value, submitted: &'a str) -> &'a str {
+    match saved_git_location(source) {
+        Some((saved, _)) if sanitize_source(source.clone())["repo_url"] == submitted => saved,
+        _ => submitted,
+    }
+}
+
+async fn update_one(
     state: &ResourceLibraryState,
     skill: &KindRow,
+    actor: i64,
     repo: &str,
     path: &str,
-    download: &Download,
+    require_same_name: bool,
 ) -> Result<Value, FastApiError> {
-    let skill_id = skill.kinds_id;
-    let (filename, package) =
-        archive::pack(download.content.clone(), path, download.permit.clone()).await?;
+    if require_same_name
+        && archive::directory(path)?.rsplit('/').next() != Some(skill.kinds_name.as_str())
+    {
+        return Err(bad(
+            "Repository skill name does not match the current skill",
+        ));
+    }
+    let permit = DOWNLOADS.reserve(None)?;
+    let (content, user_name) = provider::download(state, actor, repo).await?;
+    let repository = archive::open(content, permit, [path]).await?;
+    let (filename, package) = repository.pack(path).await?;
+    drop(repository);
+    let owner_name = if actor == skill.kinds_user_id {
+        user_name
+    } else {
+        // The credential lookup uses the actor, while invalidation targets the owner.
+        state
+            .user_reader
+            .get_by_id(skill.kinds_user_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|owner| owner.user_name)
+            .unwrap_or_default()
+    };
+    persist_git_skill(
+        state,
+        skill.into(),
+        repo,
+        path,
+        &filename,
+        package,
+        &owner_name,
+    )
+    .await
+}
+
+async fn persist_git_skill(
+    state: &ResourceLibraryState,
+    skill: SkillTarget<'_>,
+    repo: &str,
+    path: &str,
+    filename: &str,
+    package: Package<'static>,
+    owner_name: &str,
+) -> Result<Value, FastApiError> {
+    let (skill_id, name) = (skill.id, skill.name);
     let now = chrono::Utc::now();
     let imported = now.to_rfc3339_opts(
         if now.timestamp_subsec_micros() == 0 {
@@ -145,21 +202,24 @@ async fn apply(
     let source = json!({"type":"git","repo_url":repo,"skill_path":path,"imported_at":imported});
     let doc = store(
         state,
-        skill_id,
         skill,
-        &filename,
+        filename,
         package,
         source.clone(),
-        Some(if download.auth_id == skill.kinds_user_id {
-            &download.user
-        } else {
-            ""
-        }),
+        Some(owner_name),
     )
     .await?;
-    Ok(
-        json!({"id":skill_id,"name":skill.kinds_name,"version":doc["spec"]["version"],"source":sanitize_source(source)}),
-    )
+    Ok(git_update_response(
+        skill_id,
+        name,
+        &doc["spec"]["version"],
+        source,
+    ))
+}
+
+fn git_update_response(skill_id: i64, name: &str, version: &Value, source: Value) -> Value {
+    let version = (!version.is_null()).then(|| python_str(version));
+    json!({"id":skill_id,"name":name,"version":version,"source":sanitize_source(source)})
 }
 
 #[derive(FromMysqlRow)]
@@ -296,6 +356,71 @@ pub(super) async fn write(
 mod tests {
     use super::*;
     use brz_mysql::{MysqlArgs, MysqlExecution};
+
+    #[tokio::test]
+    async fn batch_archives_leave_capacity_for_direct_updates() {
+        let slots = ArchiveSlots::new();
+        let first_batch = slots.reserve_batch().await.unwrap();
+        let mut next_batch = std::pin::pin!(slots.reserve_batch());
+        assert!(futures_util::poll!(&mut next_batch).is_pending());
+        let direct = slots.reserve(None).unwrap();
+        assert!(slots.reserve(None).is_err());
+        drop(direct);
+        drop(first_batch);
+        drop(next_batch.await.unwrap());
+        let _first_direct = slots.reserve(None).unwrap();
+        let _second_direct = slots.reserve(None).unwrap();
+    }
+
+    #[test]
+    fn selected_update_reuses_only_the_matching_saved_repository() {
+        let saved = "https://example:placeholder@git.example.org/team/repo?ref=main";
+        let source = json!({"type":"git","repo_url":saved,"skill_path":"old/demo"});
+        let visible = "https://git.example.org/team/repo";
+        assert_eq!(selected_repo(&source, visible), saved);
+        let different = "https://git.example.org/team/other";
+        assert_eq!(selected_repo(&source, different), different);
+        let incomplete = json!({"type":"git","repo_url":saved,"skill_path":" "});
+        assert_eq!(selected_repo(&incomplete, visible), visible);
+    }
+
+    #[test]
+    fn git_update_result_preserves_python_version_and_source_fields() {
+        let source = json!({"repo_url":"https://example:placeholder@git.example.org/a/b?ref=1"});
+        let response = git_update_response(1, "demo", &json!(1), source);
+        assert_eq!(response["version"], "1");
+        assert_eq!(
+            git_update_response(1, "demo", &json!(0.0000001), json!({}))["version"],
+            "1e-07"
+        );
+        assert_eq!(
+            git_update_response(1, "demo", &json!("1e-7"), json!({}))["version"],
+            "1e-7"
+        );
+        assert_eq!(
+            response["source"]["repo_url"],
+            "https://git.example.org/a/b"
+        );
+        assert!(git_update_response(1, "demo", &Value::Null, json!({}))["version"].is_null());
+    }
+
+    #[test]
+    fn selected_update_registers_and_validates_python_request_fields() {
+        const POST: u16 = 1 << 5;
+        assert!(
+            crate::registered_routes()
+                .iter()
+                .any(
+                    |(path, methods)| *path == "/api/v1/kinds/skills/git/update/:skill_id"
+                        && methods & POST != 0
+                )
+        );
+        let error = selected_request(&mut json!({"skill_path": 1})).unwrap_err();
+        let detail = error.body_json();
+        assert_eq!(detail["errors"][0]["loc"], json!(["body", "repo_url"]));
+        assert_eq!(detail["errors"][1]["loc"], json!(["body", "skill_path"]));
+    }
+
     fn old() -> Option<Previous> {
         Some(Previous {
             skill_binaries_id: 7,

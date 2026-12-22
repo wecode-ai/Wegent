@@ -27,7 +27,6 @@ use wegent_backend_persistence::{
     sql_support::quote_sql_literal as q,
     transaction_outcome::{Completion, run},
 };
-use wegent_project_coordination::loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS;
 use wegent_task_views::ExecutorUser;
 
 use wegent_project_coordination::loop_tasks::task_binding::{
@@ -190,18 +189,24 @@ pub(super) async fn bind_task(
     values: &LoopItemTaskBind,
 ) -> Result<BindingResponse, FastApiError> {
     values.validate()?;
-    let external = LoopItemRepository::new(&state.mysql)
+    // Local items are checked under lock on the writer, even immediately after creation.
+    if LoopItemRepository::new(&state.mysql)
         .find_external_project(item_id)
         .await
-        .map_err(internal)?;
-    let stored:Option<brz_mysql::MysqlRow>=state.mysql.fetch_optional(format!(
-        "SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items WHERE loop_items.id = {} AND loop_items.resource_type IN ('task')",q(item_id)
-    ),()).await.map_err(internal)?;
-    if stored.is_none() {
-        if external.is_none() {
-            return Err(todo_not_found());
+        .map_err(internal)?
+        .is_some()
+    {
+        let shadow: Option<brz_mysql::MysqlRow> = state
+            .mysql
+            .fetch_optional(
+                "SELECT 1 FROM loop_items WHERE id = ? AND resource_type = 'task'",
+                (item_id,),
+            )
+            .await
+            .map_err(internal)?;
+        if shadow.is_none() {
+            ensure_shadow(state, item_id, user_id).await?;
         }
-        ensure_shadow(state, item_id, user_id).await?;
     }
     let metadata = binding_metadata(values);
     let input = TaskBindingInput {
