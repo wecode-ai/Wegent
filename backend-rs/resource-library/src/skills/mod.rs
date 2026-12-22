@@ -27,6 +27,12 @@ fn sanitize_source(mut source: serde_json::Value) -> serde_json::Value {
         }
         let start = url.find("://").map_or(0, |i| i + 3);
         let authority = url[start..].split('/').next().unwrap_or_default();
+        if authority.contains(['[', ']'])
+            && url::Url::parse(&format!("https://{authority}")).is_err()
+        {
+            source.as_object_mut().unwrap().remove("repo_url");
+            return source;
+        }
         if let Some(index) = authority.rfind('@') {
             url.replace_range(start..=start + index, "");
         }

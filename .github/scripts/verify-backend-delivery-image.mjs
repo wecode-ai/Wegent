@@ -332,7 +332,7 @@ function startLegacy(legacy, prefix, backendEnv, imageId) {
     "-e",
     `API_PREFIX=${legacyPrefix}`,
     "--health-cmd",
-    `curl -fsS http://127.0.0.1:8000${legacyPrefix}/ready`,
+    `curl -fsS http://127.0.0.1:8000/health`,
     "--health-interval",
     "2s",
     imageId,
@@ -521,7 +521,8 @@ export async function verifyDeliveryImage({ image, revision, evidence }) {
         // Reuse the built image and overlap API-only startup with the restart.
         containers.push(legacy);
         resources.push(["rm", "-f", "-v", legacy]);
-        startLegacy(legacy, prefix, backendEnv, imageInfo.Id);
+        const archive = readFileSync(new URL("./legacy-image.txt", import.meta.url), "utf8").trim();
+        startLegacy(legacy, prefix, backendEnv, archive);
         const started = inspect(name).State.StartedAt;
         docker("restart", "--time", "20", name);
         assert.notEqual(inspect(name).State.StartedAt, started);

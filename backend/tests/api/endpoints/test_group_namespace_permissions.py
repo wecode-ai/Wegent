@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -13,6 +14,8 @@ from app.models.user import User
 from app.services.external_entity_resolver import register_entity_resolver
 from app.services.group_member_helper import create_group_entity_member
 from tests.utils.mock_resolver import MockDepartmentResolver
+
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
 
 
 def _auth_header(token: str) -> dict[str, str]:

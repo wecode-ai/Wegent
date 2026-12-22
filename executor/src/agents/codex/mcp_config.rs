@@ -58,11 +58,12 @@ pub(super) fn configure_task_mcp(
     {
         launch.mcp_unavailable = configure_global_mcps(request, &mut launch.thread_config)?;
     }
-    launch
-        .config_overrides
-        .extend(computer_use_mcp_config_overrides(
-            super::super::task_identity::effective_local_task_id(request),
-        ));
+    let (computer_overrides, computer_environment) = computer_use_mcp_config_overrides(
+        request,
+        super::super::task_identity::effective_local_task_id(request),
+    );
+    launch.config_overrides.extend(computer_overrides);
+    launch.env.extend(computer_environment);
     let (overrides, environment) = cdp_browser_mcp_config_overrides(request)?;
     launch.config_overrides.extend(overrides);
     launch.env.extend(environment);

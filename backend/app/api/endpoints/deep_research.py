@@ -144,7 +144,7 @@ def _map_gemini_event_type(gemini_event: str) -> str:
 # ============================================================
 
 
-@router.post("", response_model=DeepResearchCreateResponse)
+# @router.post("", response_model=DeepResearchCreateResponse)
 @limiter.limit("10/minute")
 async def create_deep_research(
     request: Request,
@@ -192,7 +192,7 @@ async def create_deep_research(
         )
 
 
-@router.post("/{interaction_id}/status", response_model=DeepResearchStatusResponse)
+# @router.post("/{interaction_id}/status", response_model=DeepResearchStatusResponse)
 @limiter.limit("60/minute")
 async def get_deep_research_status(
     request: Request,
@@ -254,7 +254,7 @@ async def get_deep_research_status(
         )
 
 
-@router.post("/{interaction_id}/stream")
+# @router.post("/{interaction_id}/stream")
 @limiter.limit("10/minute")
 async def stream_deep_research_result(
     request: Request,

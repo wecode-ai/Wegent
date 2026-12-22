@@ -63,10 +63,10 @@ def _require_oauth_service(provider_id: str, service_id: str) -> None:
         )
 
 
-@router.post(
-    "/users/me/mcps/providers/{provider_id}/services/{service_id}/oauth/sessions",
-    response_model=MCPOAuthSessionCreateResponse,
-)
+# @router.post(
+#     "/users/me/mcps/providers/{provider_id}/services/{service_id}/oauth/sessions",
+#     response_model=MCPOAuthSessionCreateResponse,
+# )
 async def create_mcp_oauth_session(
     provider_id: str,
     service_id: str,
@@ -97,11 +97,11 @@ async def create_mcp_oauth_session(
     return MCPOAuthSessionCreateResponse(**session)
 
 
-@router.get(
-    "/users/me/mcps/providers/{provider_id}/services/{service_id}"
-    "/oauth/sessions/{session_id}/poll",
-    response_model=MCPOAuthSessionPollResponse,
-)
+# @router.get(
+#     "/users/me/mcps/providers/{provider_id}/services/{service_id}"
+#     "/oauth/sessions/{session_id}/poll",
+#     response_model=MCPOAuthSessionPollResponse,
+# )
 async def poll_mcp_oauth_session(
     provider_id: str,
     service_id: str,
@@ -123,10 +123,10 @@ async def poll_mcp_oauth_session(
     return MCPOAuthSessionPollResponse(**result)
 
 
-@router.delete(
-    "/users/me/mcps/providers/{provider_id}/services/{service_id}/oauth/connection",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
+# @router.delete(
+#     "/users/me/mcps/providers/{provider_id}/services/{service_id}/oauth/connection",
+#     status_code=status.HTTP_204_NO_CONTENT,
+# )
 async def disconnect_mcp_oauth(
     provider_id: str,
     service_id: str,
@@ -143,7 +143,7 @@ async def disconnect_mcp_oauth(
     )
 
 
-@public_router.get("/mcp-oauth/callback", response_class=HTMLResponse)
+# @public_router.get("/mcp-oauth/callback", response_class=HTMLResponse)
 async def mcp_oauth_callback(
     request: Request,
     state: str = Query(...),

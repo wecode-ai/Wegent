@@ -5,6 +5,11 @@ use crate::{mcp_utils::get_nested_value, protocol::ExecutionRequest};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::{collections::BTreeMap, sync::OnceLock};
+#[cfg(any(windows, test))]
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 
 pub const AVAILABILITY_INSTRUCTIONS: &str = "Connector availability: If an MCP is omitted, fails to initialize, times out, or returns an error, skip only that service and continue independent task work with available tools. Briefly explain any affected work to the user in their language. Do not repeat a failed business operation or claim that unavailable work succeeded. Preserve native approvals, connector authentication, and access boundaries.";
 
@@ -311,10 +316,221 @@ pub fn append_stdio_environment(
     Ok(())
 }
 
+/// Lazily resolves the Windows Electron Node helper runtime at most once per
+/// turn/batch, avoiding repeated env reads and filesystem stat calls across MCPs.
+#[derive(Default)]
+pub struct WindowsElectronNodeResolver {
+    #[cfg(windows)]
+    resolved: Option<Option<ResolvedElectronNode>>,
+}
+
+#[cfg(any(windows, test))]
+struct ResolvedElectronNode {
+    command: String,
+    bootstrap: Option<String>,
+}
+
+impl WindowsElectronNodeResolver {
+    /// On Windows, bypass the `node.cmd` batch shim for runtime-only stdio MCPs
+    /// when the Electron helper runtime is active, so Codex and ACP launch the
+    /// GUI executable directly without spawning a visible `cmd.exe`/`conhost.exe`.
+    pub fn apply(&mut self, server: &mut Value) {
+        #[cfg(windows)]
+        {
+            if !is_rewritable_node_stdio(server) {
+                return;
+            }
+            let resolved = self.resolved.get_or_insert_with(|| {
+                probe_electron_node_runtime(
+                    std::env::var_os("WEWORK_NODE_PATH").as_deref(),
+                    std::env::var("WEWORK_NODE_RUNTIME_KIND").ok().as_deref(),
+                    std::env::var_os("WEWORK_RUNTIME_BIN").as_deref(),
+                )
+            });
+            if let Some(resolved) = resolved.as_ref() {
+                apply_resolved_electron_node(server, resolved);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = server;
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn is_rewritable_node_stdio(server: &Value) -> bool {
+    if !crate::mcp_utils::is_stdio_mcp_server(server) {
+        return false;
+    }
+    let Some(command) = server["command"].as_str().map(str::trim) else {
+        return false;
+    };
+    if !command.eq_ignore_ascii_case("node") && !command.eq_ignore_ascii_case("node.exe") {
+        return false;
+    }
+    !has_explicit_node_environment(server)
+}
+
+#[cfg(any(windows, test))]
+fn probe_electron_node_runtime(
+    node_path: Option<&OsStr>,
+    runtime_kind: Option<&str>,
+    runtime_bin: Option<&OsStr>,
+) -> Option<ResolvedElectronNode> {
+    if runtime_kind != Some("electron") {
+        return None;
+    }
+    let node = node_path
+        .map(Path::new)
+        .filter(|path| path.is_absolute() && path.is_file())?;
+    let bootstrap = runtime_bin
+        .filter(|bin| !bin.is_empty())
+        .map(|bin| PathBuf::from(bin).join("electron-node-bootstrap.cjs"))
+        .filter(|path| path.is_file())
+        .map(|path| path.to_string_lossy().into_owned());
+    Some(ResolvedElectronNode {
+        command: node.to_string_lossy().into_owned(),
+        bootstrap,
+    })
+}
+
+#[cfg(any(windows, test))]
+fn apply_resolved_electron_node(server: &mut Value, resolved: &ResolvedElectronNode) {
+    let Some(object) = server.as_object_mut() else {
+        return;
+    };
+    if let Some(bootstrap) = resolved.bootstrap.as_ref() {
+        let args = object
+            .entry("args".to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(args) = args.as_array_mut() {
+            args.splice(
+                0..0,
+                [
+                    Value::String("--require".to_owned()),
+                    Value::String(bootstrap.clone()),
+                ],
+            );
+        } else {
+            return;
+        }
+    }
+    object.insert(
+        "command".to_owned(),
+        Value::String(resolved.command.clone()),
+    );
+    let env = object
+        .entry("env".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if env.is_null() {
+        *env = Value::Object(Map::new());
+    }
+    if let Some(env) = env.as_object_mut() {
+        env.insert(
+            "ELECTRON_RUN_AS_NODE".to_owned(),
+            Value::String("1".to_owned()),
+        );
+    }
+}
+
+#[cfg(test)]
+fn resolve_electron_node_runtime_from_env(
+    server: &mut Value,
+    node_path: Option<&OsStr>,
+    runtime_kind: Option<&str>,
+    runtime_bin: Option<&OsStr>,
+) {
+    if !is_rewritable_node_stdio(server) {
+        return;
+    }
+    if let Some(resolved) = probe_electron_node_runtime(node_path, runtime_kind, runtime_bin) {
+        apply_resolved_electron_node(server, &resolved);
+    }
+}
+
+#[cfg(any(windows, test))]
+fn has_explicit_node_environment(server: &Value) -> bool {
+    let explicit_key = |name: &str| {
+        name.eq_ignore_ascii_case("PATH") || name.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE")
+    };
+    server["env"]
+        .as_object()
+        .is_some_and(|env| env.keys().any(|name| explicit_key(name)))
+        || server["env_vars"].as_array().is_some_and(|env| {
+            env.iter().any(|entry| {
+                entry
+                    .as_str()
+                    .or_else(|| entry["name"].as_str())
+                    .is_some_and(explicit_key)
+            })
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn electron_node_runtime_rewrites_unqualified_node_stdio_without_overriding_explicit_env() {
+        let dir = std::env::temp_dir().join(format!(
+            "wegent-mcp-runtime-node-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let node = dir.join("WeWork.exe");
+        let runtime_bin = dir.join("runtime/bin");
+        std::fs::create_dir_all(&runtime_bin).unwrap();
+        let bootstrap = runtime_bin.join("electron-node-bootstrap.cjs");
+        std::fs::write(&node, b"exe").unwrap();
+        std::fs::write(&bootstrap, b"").unwrap();
+
+        let mut server = json!({
+            "command": "node",
+            "args": ["./mcp/server.mjs"],
+            "env": {"CUSTOM": "ok"}
+        });
+        resolve_electron_node_runtime_from_env(
+            &mut server,
+            Some(node.as_os_str()),
+            Some("electron"),
+            Some(runtime_bin.as_os_str()),
+        );
+        assert_eq!(server["command"], node.to_string_lossy().as_ref());
+        assert_eq!(
+            server["args"],
+            json!(["--require", bootstrap.to_string_lossy(), "./mcp/server.mjs"])
+        );
+        assert_eq!(server["env"]["ELECTRON_RUN_AS_NODE"], "1");
+        assert_eq!(server["env"]["CUSTOM"], "ok");
+
+        // Explicit PATH or non-electron runtimes must remain untouched.
+        let mut custom_path = json!({
+            "command": "node.exe",
+            "args": ["./mcp/server.mjs"],
+            "env": {"PATH": "C:\\custom\\node"}
+        });
+        resolve_electron_node_runtime_from_env(
+            &mut custom_path,
+            Some(node.as_os_str()),
+            Some("electron"),
+            Some(runtime_bin.as_os_str()),
+        );
+        assert_eq!(custom_path["command"], "node.exe");
+        assert_eq!(custom_path["args"], json!(["./mcp/server.mjs"]));
+        assert!(custom_path["env"].get("ELECTRON_RUN_AS_NODE").is_none());
+
+        let mut configured = json!({"command": "node", "args": ["./mcp/server.mjs"]});
+        resolve_electron_node_runtime_from_env(
+            &mut configured,
+            Some(node.as_os_str()),
+            None,
+            Some(runtime_bin.as_os_str()),
+        );
+        assert_eq!(configured["command"], "node");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn capability_binding_failures_preserve_other_servers_without_partial_credentials() {

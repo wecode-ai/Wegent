@@ -6,13 +6,13 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
 from app.api import dependencies
-from app.api.endpoints.plugin_connections import router
+from app.api.endpoints import plugin_connections
 from app.core.config import settings
 from app.core.security import create_access_token
 from app.models.kind import Kind
@@ -37,7 +37,13 @@ def client(context: Context, monkeypatch: pytest.MonkeyPatch):
         username = db.query(User.user_name).filter(User.id == context.user_id).scalar()
     token = create_access_token({"sub": username})
     app = FastAPI()
-    app.include_router(router, prefix="/plugin-connections")
+    # Exercise the archived HTTP handlers without registering production routes.
+    routes = APIRouter(dependencies=plugin_connections.router.dependencies)
+    routes.get("")(plugin_connections.list_connections)
+    routes.get("/automation")(plugin_connections.automation_policy)
+    routes.patch("/automation")(plugin_connections.configure_automation)
+    routes.delete("/{connection_id}")(plugin_connections.disconnect)
+    app.include_router(routes, prefix="/plugin-connections")
     with TestClient(app) as value:
         value.headers["Authorization"] = f"Bearer {token}"
         yield value

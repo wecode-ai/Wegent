@@ -15,9 +15,9 @@ from app.services.adapters import bot_kinds_service
 router = APIRouter()
 
 
-@standalone_route(
-    router.post("", response_model=BotInDB, status_code=status.HTTP_201_CREATED)
-)
+# @standalone_route(
+#     router.post("", response_model=BotInDB, status_code=status.HTTP_201_CREATED)
+# )
 def create_bot(
     bot_create: BotCreate,
     current_user: User = Depends(security.get_current_user),
@@ -30,7 +30,7 @@ def create_bot(
     return bot_dict
 
 
-@standalone_route(router.get("/{bot_id}", response_model=BotDetail))
+# @standalone_route(router.get("/{bot_id}", response_model=BotDetail))
 def get_bot(
     bot_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -43,7 +43,7 @@ def get_bot(
     return bot_dict
 
 
-@standalone_route(router.put("/{bot_id}", response_model=BotInDB))
+# @standalone_route(router.put("/{bot_id}", response_model=BotInDB))
 def update_bot(
     bot_id: int,
     bot_update: BotUpdate,
@@ -62,7 +62,7 @@ def update_bot(
     return bot_dict
 
 
-@router.delete("/{bot_id}")
+# @router.delete("/{bot_id}")
 def delete_bot(
     bot_id: int,
     force: bool = Query(
@@ -78,7 +78,7 @@ def delete_bot(
     return {"message": "Bot deleted successfully"}
 
 
-@router.get("/{bot_id}/running-tasks")
+# @router.get("/{bot_id}/running-tasks")
 def check_bot_running_tasks(
     bot_id: int,
     current_user: User = Depends(security.get_current_user),

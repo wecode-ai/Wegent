@@ -23,12 +23,12 @@ from shared.telemetry.decorators import trace_async
 im_router = APIRouter()
 
 
-@standalone_route(
-    im_router.get(
-        "/private-sessions",
-        response_model=IMPrivateSessionListResponse,
-    )
-)
+# @standalone_route(
+#     im_router.get(
+#         "/private-sessions",
+#         response_model=IMPrivateSessionListResponse,
+#     )
+# )
 @trace_async("list_private_im_sessions", "im.api")
 async def list_private_sessions(
     db: Session = Depends(get_db),

@@ -5,6 +5,7 @@ use super::{FastApiError, bad};
 use chrono::{Datelike, Timelike};
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
+use std::sync::Arc;
 use zip::{DateTime, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const MAX_PACKAGE: usize = 10 * 1024 * 1024;
@@ -14,7 +15,7 @@ fn corrupt() -> FastApiError {
     bad("Invalid ZIP file")
 }
 
-fn directory(path: &str) -> Result<String, FastApiError> {
+pub(super) fn directory(path: &str) -> Result<String, FastApiError> {
     if path.starts_with('/') {
         return Err(bad("Skill path must be relative to the repository"));
     }
@@ -74,7 +75,7 @@ async fn layout(count: usize) -> Result<Vec<(usize, DateTime)>, FastApiError> {
     Ok((0..count).map(|index| (index, stamp)).collect())
 }
 
-type Archive = ZipArchive<Cursor<Vec<u8>>>;
+type Archive = ZipArchive<Cursor<Arc<[u8]>>>;
 fn selected(zip: &mut Archive, path: &str) -> Result<Vec<(String, usize)>, FastApiError> {
     let dir = directory(path)?;
     let root = zip
@@ -152,9 +153,9 @@ fn write(
 }
 
 pub(super) async fn pack(
-    content: Vec<u8>,
+    content: Arc<[u8]>,
     path: &str,
-    permit: tokio::sync::SemaphorePermit<'static>,
+    permit: Arc<tokio::sync::SemaphorePermit<'static>>,
 ) -> Result<(String, Package<'static>), FastApiError> {
     let dir = directory(path)?;
     let (mut zip, files, dir, permit) = tokio::task::spawn_blocking(move || {
@@ -204,7 +205,7 @@ mod tests {
             builder.write_all(data.as_bytes()).unwrap();
         }
         let data = builder.finish().unwrap().into_inner();
-        let mut source = ZipArchive::new(Cursor::new(data)).unwrap();
+        let mut source = ZipArchive::new(Cursor::new(Arc::<[u8]>::from(data))).unwrap();
         let entries = selected(&mut source, "skills/demo").unwrap();
         let order = decode_layout("000000015ac11000000000005ac11000", 2).unwrap();
         let bytes = write(&mut source, "demo", &entries, &order).unwrap();

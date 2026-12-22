@@ -4,7 +4,7 @@
 
 use super::*;
 use std::pin::Pin;
-use wegent_backend_test_support::mysql_rows::MysqlRows;
+use wegent_backend_test_support::mysql_rows::{MysqlRows, Value};
 use wegent_identity::{
     AuthServices, auth::AuthFailure, runtime_model_auth::PersonalModelKeyReader,
     user_reader::PublicUserReader,
@@ -45,8 +45,15 @@ fn authenticator(mysql: brz_mysql::MysqlService) -> AppAuthenticator {
 }
 
 #[tokio::test]
-async fn sandbox_callbacks_require_internal_service_authentication() {
-    let fixture = MysqlRows::start(|_| Vec::new()).await;
+async fn archive_callbacks_require_internal_service_authentication() {
+    let fixture = MysqlRows::start_results(|sql| {
+        if sql.contains("FROM subtasks") {
+            return (vec![("executor_name", Value::Text(String::new()))], vec![]);
+        }
+        let row = vec![("id", Value::I64(1)), ("user_id", Value::I64(42))];
+        (row.clone(), vec![row])
+    })
+    .await;
     let router = routes(Arc::new(ArchiveState {
         mysql: fixture.mysql.clone(),
         http: wegent_storage::minio_client::build_client().unwrap(),
@@ -81,5 +88,31 @@ async fn sandbox_callbacks_require_internal_service_authentication() {
         }
     }
     assert!(fixture.queries().is_empty());
+    let url = format!("http://{address}/api/internal/workspace-archives/1/archive");
+    assert_eq!(
+        client
+            .post(url.as_str())
+            .unwrap()
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        401
+    );
+    for (token, expected) in [("invalid", 401), ("archive-test-token", 404)] {
+        let response = client
+            .post(url.as_str())
+            .unwrap()
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), expected);
+    }
+    let queries = fixture.queries();
+    assert_eq!(queries.len(), 2);
+    assert!(queries[1].contains("t.user_id = ?"));
+    assert!(queries[1].contains("s.executor_deleted_at = 0 ORDER BY s.id DESC LIMIT 1"));
     task.abort();
 }
