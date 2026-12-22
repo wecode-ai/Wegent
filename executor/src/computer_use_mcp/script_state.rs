@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use super::{bridge_request_with_record, read_bridge_record, BridgeClient, BridgeRecord};
+use super::{bridge_request_with_record, read_bridge_record_async, BridgeClient, BridgeRecord};
 
 const MAX_STATE_BYTES: usize = 4096;
 
@@ -39,7 +39,9 @@ impl ScriptState {
             .as_str()
             .ok_or("run_script requires a script string")?;
         let mut saved = self.0.lock().await;
-        let record = read_bridge_record(&client.runtime_path).inspect_err(|_| *saved = None)?;
+        let record = read_bridge_record_async(&client.runtime_path)
+            .await
+            .inspect_err(|_| *saved = None)?;
         if reset || saved.as_ref().is_some_and(|state| state.bridge != record) {
             *saved = None;
         }
