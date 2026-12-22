@@ -69,6 +69,33 @@ export const MAX_RUNTIME_TASK_STREAM_HANDLERS = 50;
 export const MAX_RUNTIME_SETTLED_ASSISTANT_TURN_IDS = 256;
 const MAX_TRACKED_STREAM_BLOCKS = 64;
 
+/** Track block identities by own subtask until the block or turn finishes. */
+function createSubtaskBlockSet() {
+  const blocksBySubtask = new Map<string, Set<string>>();
+  return {
+    add(subtaskId: string, blockId: string): void {
+      let blocks = blocksBySubtask.get(subtaskId);
+      if (!blocks) {
+        blocks = new Set<string>();
+        blocksBySubtask.set(subtaskId, blocks);
+      }
+      blocks.add(blockId);
+    },
+    delete(subtaskId: string, blockId: string): void {
+      const blocks = blocksBySubtask.get(subtaskId);
+      if (!blocks) return;
+      blocks.delete(blockId);
+      if (blocks.size === 0) blocksBySubtask.delete(subtaskId);
+    },
+    has(subtaskId: string, blockId: string): boolean {
+      return blocksBySubtask.get(subtaskId)?.has(blockId) ?? false;
+    },
+    clear(subtaskId: string): void {
+      blocksBySubtask.delete(subtaskId);
+    },
+  };
+}
+
 export type RuntimePaneMessageAction = WorkbenchMessageAction<
   Attachment,
   TurnFileChangesSummary
@@ -387,7 +414,8 @@ export function createRuntimeTaskStreamHandlers(
   const settledAssistantTurnIds = new Set<string>();
   const blockKinds = new Map<string, "thinking" | "text" | "tool">();
   const settledToolBlocks = new Set<string>();
-  const nestedBlockIdsBySubtask = new Map<string, Set<string>>();
+  const nestedBlocks = createSubtaskBlockSet();
+  const toolContentBlocks = createSubtaskBlockSet();
   const startedTurnIds = new Set<string>();
   const startAssistantTurn = (turnId: string) => {
     if (startedTurnIds.has(turnId)) return;
@@ -428,25 +456,6 @@ export function createRuntimeTaskStreamHandlers(
       if (oldest === undefined) break;
       blockKinds.delete(oldest);
     }
-  };
-  const rememberNestedBlock = (subtaskId: string, blockId: string) => {
-    let ids = nestedBlockIdsBySubtask.get(subtaskId);
-    if (!ids) {
-      ids = new Set<string>();
-      nestedBlockIdsBySubtask.set(subtaskId, ids);
-    }
-    ids.add(blockId);
-  };
-  const forgetNestedBlock = (subtaskId: string, blockId: string) => {
-    const ids = nestedBlockIdsBySubtask.get(subtaskId);
-    if (!ids) return;
-    ids.delete(blockId);
-    if (ids.size === 0) nestedBlockIdsBySubtask.delete(subtaskId);
-  };
-  const isNestedBlock = (subtaskId: string, blockId: string) =>
-    nestedBlockIdsBySubtask.get(subtaskId)?.has(blockId) ?? false;
-  const clearNestedBlocksForSubtask = (subtaskId: string) => {
-    nestedBlockIdsBySubtask.delete(subtaskId);
   };
   const markToolSettled = (subtaskId: string, blockId: string) => {
     const key = subtaskId + ":" + blockId;
@@ -571,8 +580,10 @@ export function createRuntimeTaskStreamHandlers(
     startedTurnIds.delete(lifecycleTurnId);
     clearTokenMetricBlockStateForTurn(lifecycleTurnId);
     clearTokenMetricBlockStateForTurn(terminalTurnId);
-    clearNestedBlocksForSubtask(lifecycleTurnId);
-    clearNestedBlocksForSubtask(terminalTurnId);
+    nestedBlocks.clear(lifecycleTurnId);
+    nestedBlocks.clear(terminalTurnId);
+    toolContentBlocks.clear(lifecycleTurnId);
+    toolContentBlocks.clear(terminalTurnId);
     rememberSettledAssistantTurn(terminalTurnId);
     rememberSettledAssistantTurn(lifecycleTurnId);
     if (errorType) {
@@ -583,7 +594,8 @@ export function createRuntimeTaskStreamHandlers(
   };
   const recoverAssistantTurn = (turnId: string) => {
     clearTokenMetricBlockStateForTurn(turnId);
-    clearNestedBlocksForSubtask(turnId);
+    nestedBlocks.clear(turnId);
+    toolContentBlocks.clear(turnId);
     unsettledAssistantTurnIds.delete(turnId);
     firstTokenSent.delete(turnId);
     startedTurnIds.delete(turnId);
@@ -977,7 +989,7 @@ export function createRuntimeTaskStreamHandlers(
         const completed =
           rawBlock.status === "done" || rawBlock.status === "error";
         if (nestedBlockId && !completed)
-          rememberNestedBlock(identity.subtaskId, nestedBlockId);
+          nestedBlocks.add(identity.subtaskId, nestedBlockId);
       }
       const completesModelCall =
         rawBlock.type === "file_changes" ||
@@ -1007,6 +1019,15 @@ export function createRuntimeTaskStreamHandlers(
         rememberBlockKind(block.id, block.type);
         generationStarted(identity.subtaskId);
         recordBlockCreatedOutput(identity.subtaskId, block);
+        if (
+          block.type === "tool" &&
+          block.status !== "done" &&
+          block.status !== "error" &&
+          block.toolInput !== undefined &&
+          Object.keys(block.toolInput).length > 0
+        ) {
+          toolContentBlocks.add(identity.subtaskId, block.id);
+        }
       }
       if (block.type === "file_changes") {
         rememberStreamedFileChanges(
@@ -1050,11 +1071,11 @@ export function createRuntimeTaskStreamHandlers(
       const nested =
         (payload.parentToolUseId?.length ?? 0) > 0 ||
         (snapshotBlock?.parentToolUseId?.length ?? 0) > 0 ||
-        isNestedBlock(identity.subtaskId, payload.blockId);
+        nestedBlocks.has(identity.subtaskId, payload.blockId);
       if (nested) {
         if (payload.status === "done" || payload.status === "error")
-          forgetNestedBlock(identity.subtaskId, payload.blockId);
-        else rememberNestedBlock(identity.subtaskId, payload.blockId);
+          nestedBlocks.delete(identity.subtaskId, payload.blockId);
+        else nestedBlocks.add(identity.subtaskId, payload.blockId);
       }
       if (!nested) {
         // The decoder permits a first tool snapshot to reach onBlockUpdated
@@ -1081,6 +1102,12 @@ export function createRuntimeTaskStreamHandlers(
       if (completedToolBlock) {
         generationKey = "";
         markToolSettled(identity.subtaskId, payload.blockId);
+      }
+      if (
+        !nested &&
+        (payload.status === "done" || payload.status === "error")
+      ) {
+        toolContentBlocks.delete(identity.subtaskId, payload.blockId);
       }
       debugRuntimeStreamEvent(
         diagnostics,
@@ -1118,14 +1145,18 @@ export function createRuntimeTaskStreamHandlers(
             payload.contentDelta,
           );
           recordToolInputDelta(identity.subtaskId, payload.toolInputDelta);
+          if (payload.toolInputDelta)
+            toolContentBlocks.add(identity.subtaskId, payload.blockId);
         } else if (
           payload.toolInput !== undefined &&
           blockKinds.get(payload.blockId) === "tool" &&
           payload.status !== "done" &&
-          payload.status !== "error"
+          payload.status !== "error" &&
+          !toolContentBlocks.has(identity.subtaskId, payload.blockId)
         ) {
           generationStarted(identity.subtaskId);
           handlers.onAssistantOutputObserved?.(identity.subtaskId);
+          toolContentBlocks.add(identity.subtaskId, payload.blockId);
         }
       }
       if (fileChanges) {
