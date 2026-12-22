@@ -79,6 +79,12 @@ pub(crate) async fn collect<M: Mysql, R: Redis + Clone>(
     request_id: &str,
     message_id: Option<i64>,
 ) -> Result<Collected, String> {
+    if super::package_runtime::is_target(target_url) {
+        let app = ctx
+            .app
+            .ok_or("Embedded Chat dispatch lost application state")?;
+        claim_embedded_dispatch(app, request).await?;
+    }
     let _stream = ctx
         .app
         .filter(|_| super::package_runtime::is_image_target(target_url))
@@ -94,6 +100,26 @@ pub(crate) async fn collect<M: Mysql, R: Redis + Clone>(
         acceptance: ctx.acceptance.as_ref(),
     };
     sse_sync::collect(&consumer, target_url, request, request_id, message_id).await
+}
+
+pub(super) async fn claim_embedded_dispatch(
+    app: &AppState,
+    request: &ExecutionRequest,
+) -> Result<(), String> {
+    let (task_id, subtask_id) = (request.task_id, request.subtask_id);
+    let tables = crate::internal_callback::tables(app);
+    let (tasks, subtasks) = completion::resolve_tables(Some(app), tables, task_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let ready = wegent_execution_completion::persist::claim_embedded_chat_dispatch(
+        &app.mysql, &tasks, &subtasks, task_id, subtask_id,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    if !ready {
+        return Err(wegent_responses_streaming::streaming_bridge::SUBTASK_NOT_DISPATCHABLE.into());
+    }
+    Ok(())
 }
 
 /// Package execution and automatic pipeline stages use the callback's durable

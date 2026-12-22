@@ -340,6 +340,22 @@ pub async fn dispatch_create(
     // SSE target (chat-shell): stream the transformed upstream events to the
     // caller (`raw_chat_stream` + `create_streaming_response`).
     if branch == CreateBranch::ChatShellStream {
+        if target
+            .url
+            .as_deref()
+            .is_some_and(super::package_runtime::is_target)
+        {
+            super::sse_sync::claim_embedded_dispatch(state, &request)
+                .await
+                .map_err(|error| {
+                    if error == wegent_responses_streaming::streaming_bridge::SUBTASK_NOT_DISPATCHABLE {
+                        FastApiError::detail(StatusCode::CONFLICT, error)
+                    } else {
+                        tracing::error!(%error, task_id = request.task_id, "embedded Chat dispatch claim failed");
+                        FastApiError::internal()
+                    }
+                })?;
+        }
         let events = super::streaming_bridge::stream(
             state,
             &request,

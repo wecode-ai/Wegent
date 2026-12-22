@@ -189,6 +189,7 @@ async fn write_delete(
 
 pub const INPROCESS_CHAT_NAMESPACE: &str = "standalone";
 pub const INPROCESS_CHAT_EXECUTORS: [&str; 2] = ["inprocess-chat", "inprocess_chat"];
+pub const EMBEDDED_CHAT_DISPATCH_PATH: &str = "$._embedded_chat_dispatch";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProjectDeletionRuntime {
@@ -232,14 +233,18 @@ pub async fn project_deletion_executor_refs(
     let [chat_executor, legacy_chat_executor] = INPROCESS_CHAT_EXECUTORS;
     let chat_names = format!("('{chat_executor}', '{legacy_chat_executor}')");
     let local_namespace = format!("({table}.executor_namespace <=> '{INPROCESS_CHAT_NAMESPACE}')");
-    let inprocess_chat = format!("({local_namespace} AND {table}.executor_name IN {chat_names})");
+    let inprocess_chat = format!(
+        "(({local_namespace} AND COALESCE({table}.executor_name IN {chat_names}, FALSE)) \
+          OR COALESCE(JSON_EXTRACT({table}.result, '{EMBEDDED_CHAT_DISPATCH_PATH}') = CAST('true' AS JSON), FALSE))"
+    );
     let sql = format!(
         "SELECT CASE WHEN {pending} THEN {table}.executor_namespace END AS pending_namespace,
                 CASE WHEN {pending} THEN {table}.executor_name END AS pending_executor,
                 MAX(CASE
                     WHEN NOT {unfinished} THEN 0
                     WHEN {pending} AND {table}.status = 'RUNNING'
-                        AND NOT {local_namespace} AND {table}.executor_name NOT IN {chat_names} THEN 1
+                        AND NOT {local_namespace} AND {table}.executor_name NOT IN {chat_names}
+                        AND NOT {inprocess_chat} THEN 1
                     ELSE 2 END) AS runtime_state,
                 MAX(CASE WHEN {unfinished} AND {inprocess_chat} THEN 1 ELSE 0 END)
                     AS has_unfinished_chat
@@ -325,7 +330,9 @@ mod tests {
                 ];
                 let mut rows = vec![chat.clone()];
                 if state != 0 {
-                    let name = if state == 1 {
+                    let name = if marked_chat {
+                        Value::Text("inherited-external".into())
+                    } else if state == 1 {
                         Value::Text("device-live".into())
                     } else {
                         // A cleared marker can still belong to an unfinished Chat.
@@ -367,7 +374,17 @@ mod tests {
                     .pending
                     .contains(&(Some("standalone".into()), "inprocess-chat".into()))
             );
-            assert_eq!(runtime.pending.len(), if state == 1 { 2 } else { 1 });
+            assert_eq!(
+                runtime.pending.len(),
+                if state == 1 || marked_chat { 2 } else { 1 }
+            );
+            if marked_chat {
+                assert!(
+                    runtime
+                        .pending
+                        .contains(&(None, "inherited-external".into()))
+                );
+            }
             assert_eq!(
                 runtime.running_devices,
                 if state == 1 { vec!["live"] } else { vec![] }
@@ -380,6 +397,8 @@ mod tests {
                 .unwrap();
             assert!(aggregate.contains(&format!("FROM {table}")));
             assert!(aggregate.contains("GROUP BY pending_namespace, pending_executor"));
+            assert!(aggregate.contains("JSON_EXTRACT("));
+            assert!(aggregate.contains(EMBEDDED_CHAT_DISPATCH_PATH));
             assert!(
                 aggregate.contains(".executor_name NOT IN ('inprocess-chat', 'inprocess_chat')")
             );
