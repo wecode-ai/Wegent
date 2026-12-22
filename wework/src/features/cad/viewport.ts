@@ -77,7 +77,7 @@ export function createViewport(renderer: THREE.WebGLRenderer, data: ViewMesh) {
     line.geometry = new THREE.BufferGeometry().setFromPoints(selected)
     render()
   }
-  function pick(x: number, y: number) {
+  function hitPoint(x: number, y: number) {
     const rect = canvas.getBoundingClientRect()
     const point = new THREE.Vector2(
       (2 * (x - rect.left)) / rect.width - 1,
@@ -102,30 +102,85 @@ export function createViewport(renderer: THREE.WebGLRenderer, data: ViewMesh) {
       for (const index of [a, b, c])
         snap(new THREE.Vector3().fromBufferAttribute(geometry.attributes.position, index))
     }
+    return result
+  }
+  function pick(x: number, y: number) {
+    const result = hitPoint(x, y)
     if (!result) return
     if (selected.length === 2) selected.length = 0
     selected.push(result)
     drawSelection()
     return selected.length === 2 ? selected[0].distanceTo(selected[1]) : null
   }
+  const outline = new THREE.Box3Helper(new THREE.Box3(), 0x367aea)
+  outline.visible = false
+  if (!Array.isArray(outline.material)) outline.material.depthTest = false
+  outline.renderOrder = 1
+  const grid = new THREE.GridHelper(1, 20, 0x8996aa, 0xc2c8d1)
+  grid.rotation.x = Math.PI / 2
+  grid.position.set(center.x, center.y, geometry.boundingBox.min.z - 0.01)
+  grid.visible = false
+  scene.add(outline, grid)
+  let fitRadius = radius
+  let width = 0,
+    height = 0
+  function resize(w: number, h: number) {
+    width = w
+    height = h
+    if (!w || !h) return
+    const scale = (1.13 * fitRadius) / Math.min(w, h)
+    camera.top = scale * h
+    camera.bottom = -camera.top
+    camera.right = scale * w
+    camera.left = -camera.right
+    camera.updateProjectionMatrix()
+    renderer.setSize(w, h, false)
+    render()
+  }
   return {
     mesh: data,
     pick,
-    resize(width: number, height: number) {
-      if (!width || !height) return
-      const scale = (1.13 * radius) / Math.min(width, height)
-      camera.top = scale * height
-      camera.bottom = -camera.top
-      camera.right = scale * width
-      camera.left = -camera.right
-      camera.updateProjectionMatrix()
-      renderer.setSize(width, height, false)
-      render()
-    },
-    measure(enabled: boolean) {
-      guides.visible = enabled
+    resize,
+    configure(mode: string, section: number, bed: number[], part: number) {
+      controls.enabled = mode !== 'change'
+      const clipping = mode === 'section'
+      renderer.localClippingEnabled = clipping
+      model.material.side = clipping ? THREE.DoubleSide : THREE.FrontSide
+      model.material.clippingPlanes = clipping
+        ? [new THREE.Plane(new THREE.Vector3(-1, 0, 0), center.x + (section * data.size[0]) / 100)]
+        : []
+      model.material.needsUpdate = true
+      outline.visible = part >= 0 && mode === 'design' && Boolean(data.parts[part])
+      if (outline.visible) {
+        const [low, high] = data.parts[part].bounds
+        outline.box.set(new THREE.Vector3(...low), new THREE.Vector3(...high))
+      }
+      const showGrid = mode === 'print'
+      const next = showGrid
+        ? Math.max(radius, Math.hypot(bed[0], bed[1], data.size[2]) / 2)
+        : radius
+      if (grid.visible !== showGrid) controls.reset()
+      grid.visible = showGrid
+      grid.scale.set(bed[0], 1, bed[1])
+      if (next !== fitRadius) {
+        fitRadius = next
+        resize(width, height)
+      }
+      guides.visible = mode === 'measure' || mode === 'change'
       selected.length = 0
       drawSelection()
+    },
+    annotate(x: number, y: number, pixels: number) {
+      const p = hitPoint(x, y)
+      if (!p) return
+      selected.splice(0, selected.length, p)
+      drawSelection()
+      const scale = (camera.right - camera.left) / camera.zoom / width
+      return {
+        point: p.toArray(),
+        normal: camera.getWorldDirection(new THREE.Vector3()).toArray(),
+        radius: scale * pixels,
+      }
     },
     reset() {
       controls.reset()
@@ -160,6 +215,8 @@ export function createViewport(renderer: THREE.WebGLRenderer, data: ViewMesh) {
     dispose() {
       controls.removeEventListener('change', render)
       controls.dispose()
+      grid.dispose()
+      outline.dispose()
       for (const item of [model, line, dots, guides]) {
         item.geometry.dispose()
         item.material.dispose()

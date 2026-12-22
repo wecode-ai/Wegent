@@ -1,3 +1,5 @@
+import { CadParts } from './CadParts'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
@@ -12,13 +14,35 @@ type Failure = Extract<Result, { error: string }>['error']
 interface Props {
   name: string
   content: string
+  source?: File
+  onValidated?: () => void
+  onDraft?: (dirty: boolean) => void
+  locked?: boolean
+  scratch?: boolean
+  append?: (request: string) => void
   onSave?: () => void
   onChange?: (content: string) => void
 }
 const formats: Format[] = ['stl', '3mf', 'step']
 
-export default function CadPreview({ name, content, onChange, onSave }: Props) {
+export default function CadPreview({
+  name,
+  content,
+  onChange,
+  onSave,
+  append,
+  locked,
+  scratch,
+  source,
+  onDraft,
+  onValidated,
+}: Props) {
   const { t } = useTranslation('common')
+  const [selected, select] = useState(-1)
+  const editedContent = useStableEvent((next: string) => {
+    onChange?.(next)
+    onSave?.()
+  })
   const [model, setModel] = useState<Model>()
   const [error, setError] = useState<Failure>()
   const [busy, setBusy] = useState(true)
@@ -31,26 +55,28 @@ export default function CadPreview({ name, content, onChange, onSave }: Props) {
         return
       }
       if ('blob' in data) {
-        void saveBlobToDownloads(data.blob, name.replace(/\.cad\.json$/i, '.' + data.format)).catch(
-          () => setError('export')
-        )
+        void saveBlobToDownloads(
+          data.blob,
+          name.replace(/(?:\.cad\.json|\.[^.]+)$/i, '.' + data.format)
+        ).catch(() => setError('export'))
         return
       }
+      onValidated?.()
+      if (edited) onDraft?.(false)
       setModel(data)
       setDraft({})
       if (edited) {
-        onChange?.(data.content)
-        onSave?.()
+        editedContent(data.content)
       }
     })
   )
   const request = useCallback(
-    (options: { format?: Format; parameters?: Record<string, number> } = {}) => {
+    (options: Parameters<typeof session.send>[0] = {}) => {
       setBusy(true)
       setError(undefined)
-      session.send(options)
+      session.send({ ...options, source })
     },
-    [session]
+    [session, source]
   )
   const mount = useCallback(
     (node: HTMLElement | null) => {
@@ -62,7 +88,7 @@ export default function CadPreview({ name, content, onChange, onSave }: Props) {
   )
 
   const pending = Object.keys(draft).length > 0
-  const disabled = busy || error === 'engine'
+  const disabled = locked || busy || error === 'engine'
   return (
     <section
       ref={mount}
@@ -70,7 +96,22 @@ export default function CadPreview({ name, content, onChange, onSave }: Props) {
       aria-busy={busy}
       className="flex min-w-0 flex-1 flex-col overflow-y-auto text-sm text-text-primary"
     >
-      {model && <CadViewport mesh={model.mesh} />}
+      {model && (
+        <CadViewport
+          part={model.exploded ? -1 : selected}
+          exploded={model.exploded}
+          explode={
+            model.parts.length > 1 && !disabled && !pending
+              ? () => {
+                  select(-1)
+                  request({ explode: !model.exploded })
+                }
+              : undefined
+          }
+          mesh={model.mesh}
+          append={model.exploded || pending || disabled ? undefined : append}
+        />
+      )}
       {busy && (
         <p role="status" className="p-3 text-text-secondary">
           {t('cad.processing')}
@@ -94,7 +135,17 @@ export default function CadPreview({ name, content, onChange, onSave }: Props) {
       )}
       {model && (
         <>
-          {Object.keys(model.parameters).length > 0 && (
+          {!source && !model.exploded && (
+            <CadParts
+              parts={model.parts}
+              selected={selected}
+              select={select}
+              disabled={Boolean(disabled || pending)}
+              append={append}
+              add={onChange ? feature => request({ feature }) : undefined}
+            />
+          )}
+          {!model.exploded && Object.keys(model.parameters).length > 0 && (
             <form
               className="flex max-h-56 shrink-0 flex-wrap items-end gap-2 overflow-y-auto px-3 py-2"
               onSubmit={event => {
@@ -106,7 +157,14 @@ export default function CadPreview({ name, content, onChange, onSave }: Props) {
               }}
             >
               {Object.entries(model.parameters).map(([key, n], i) => (
-                <label key={key} className="flex w-28 flex-col gap-1 text-xs text-text-secondary">
+                <label
+                  key={key}
+                  className={
+                    selected >= 0 && !model.mesh.parts[selected].parameters.includes(key)
+                      ? 'hidden'
+                      : 'flex w-28 flex-col gap-1 text-xs text-text-secondary'
+                  }
+                >
                   <span className="truncate" title={key}>
                     {key} (mm)
                   </span>
@@ -124,6 +182,7 @@ export default function CadPreview({ name, content, onChange, onSave }: Props) {
                     onChange={e => {
                       const next = { ...draft, [key]: e.target.value }
                       if (e.target.value !== '' && Number(e.target.value) === n) delete next[key]
+                      onDraft?.(Object.keys(next).length > 0)
                       setDraft(next)
                       if (error === 'build') setError(undefined)
                     }}
@@ -138,7 +197,7 @@ export default function CadPreview({ name, content, onChange, onSave }: Props) {
                     disabled={disabled || !pending}
                     data-testid="cad-apply"
                   >
-                    {t('cad.apply')}
+                    {t(scratch ? 'cad.applyLocal' : 'cad.apply')}
                   </Button>
                   {pending && (
                     <Button
@@ -148,6 +207,7 @@ export default function CadPreview({ name, content, onChange, onSave }: Props) {
                       disabled={busy}
                       data-testid="cad-cancel"
                       onClick={() => {
+                        onDraft?.(false)
                         setDraft({})
                         if (error === 'build') setError(undefined)
                       }}
@@ -161,19 +221,21 @@ export default function CadPreview({ name, content, onChange, onSave }: Props) {
           )}
           <div className="flex flex-wrap items-center gap-1 border-t border-border px-3 py-2">
             <span className="mr-1 text-text-secondary">{t('cad.download')}</span>
-            {formats.map(format => (
-              <Button
-                key={format}
-                size="sm"
-                type="button"
-                variant="outline"
-                disabled={disabled || pending}
-                data-testid={`cad-export-${format}`}
-                onClick={() => request({ format })}
-              >
-                {format.toUpperCase()}
-              </Button>
-            ))}
+            {formats
+              .filter(f => f !== 'step' || !source || /\.ste?p$/i.test(source.name))
+              .map(format => (
+                <Button
+                  key={format}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                  disabled={disabled || pending}
+                  data-testid={`cad-export-${format}`}
+                  onClick={() => request({ format })}
+                >
+                  {format.toUpperCase()}
+                </Button>
+              ))}
           </div>
         </>
       )}

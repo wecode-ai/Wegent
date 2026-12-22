@@ -121,6 +121,7 @@
     "remark-parse": "^11.0.0",
     "replicad": "1.2.2",
     "replicad-opencascadejs": "1.2.1",
+    "saxes": "6.0.0",
     "semver": "7.8.5",
     "sorted-btree": "2.1.0",
     "tailwind-merge": "^3.6.0",

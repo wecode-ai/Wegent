@@ -3,6 +3,8 @@ import {
   basicFaceExtrusion,
   makeBox,
   makeCylinder,
+  makeCompound,
+  isShape3D,
   makePolygon,
   makeSphere,
   measureVolume,
@@ -100,7 +102,12 @@ const valid = new Ajv({ ownProperties: true }).compile<Design>({
 
 const maxDesignLength = 256 * 1024
 
+function validateDesign(data: unknown): asserts data is Design {
+  if (!valid(data) || data.features[0].op !== 'add') throw Error('schema')
+}
+
 export function serializeDesign(design: Design): string {
+  validateDesign(design)
   const formatted = JSON.stringify(design, null, 2) + '\n'
   if (formatted.length <= maxDesignLength) return formatted
   const compact = JSON.stringify(design)
@@ -111,14 +118,16 @@ export function serializeDesign(design: Design): string {
 export function parseDesign(content: string): Design {
   if (content.length > maxDesignLength) throw Error('size')
   const data: unknown = JSON.parse(content)
-  if (!valid(data) || data.features[0].op !== 'add') throw Error('schema')
+  validateDesign(data)
   return data
 }
 
 function dimensions(params: Parameters) {
   const used = new Set<string>()
+  const current = new Set<string>()
   const reference = (key: string) => {
     if (!Object.hasOwn(params, key)) throw Error('reference')
+    current.add(key)
     used.add(key)
     return params[key]
   }
@@ -140,7 +149,7 @@ function dimensions(params: Parameters) {
     if (n < 0.001) throw Error('length')
     return n
   }
-  return { value, length, used }
+  return { value, length, used, current }
 }
 
 function primitive(f: Feature, { value, length }: ReturnType<typeof dimensions>): Shape3D {
@@ -168,11 +177,15 @@ const axes: SimplePoint[] = [
   [0, 1, 0],
   [0, 0, 1],
 ]
-export function buildModel(design: Design) {
+export function buildModel(design: Design, explode = false) {
+  const pieces: Shape3D[] = []
+  let level = 0
   const d = dimensions(design.parameters)
   let solid: Shape3D | undefined
   const centers: SimplePoint[] = []
+  const parts = []
   for (const f of design.features) {
+    d.current.clear()
     let tool = primitive(f, d)
     if (f.fillet !== undefined) tool = tool.fillet(d.length(f.fillet))
     f.rotate?.forEach((angle, i) => {
@@ -183,6 +196,13 @@ export function buildModel(design: Design) {
       : [0, 0, 0]
     if (f.shape === 'cylinder') centers.push(center)
     tool = tool.translate(center)
+    parts.push({ parameters: [...d.current], bounds: tool.boundingBox.bounds })
+    if (explode) {
+      const [low, high] = parts.at(-1)!.bounds
+      pieces.push(tool.translate([0, 0, level - low[2]]))
+      level += high[2] - low[2] + Math.max(2, (high[2] - low[2]) / 4)
+      continue
+    }
     solid = !solid
       ? tool
       : f.op === 'cut'
@@ -191,7 +211,21 @@ export function buildModel(design: Design) {
           ? solid.fuse(tool)
           : solid.intersect(tool)
   }
+  if (explode) {
+    const group = makeCompound(pieces)
+    if (!isShape3D(group)) throw Error('compound')
+    solid = group
+    centers.length = 0
+  }
   if (!solid || d.used.size !== Object.keys(design.parameters).length) throw Error('parameters')
+  return meshSolid(solid, centers, parts)
+}
+
+export function meshSolid(
+  solid: Shape3D,
+  centers: SimplePoint[] = [],
+  parts: { parameters: string[]; bounds: [SimplePoint, SimplePoint] }[] = []
+) {
   const volume = measureVolume(solid)
   if (!Number.isFinite(volume) || volume <= 0) throw Error('empty')
   const [low, high] = solid.boundingBox.bounds
@@ -204,6 +238,7 @@ export function buildModel(design: Design) {
     indices: new Uint32Array(triangles),
     normals: new Float32Array(normals),
     size,
+    parts,
     centers,
   }
   return { solid, mesh }

@@ -1,3 +1,5 @@
+import { createCadDeliveryObserver } from '@/features/cad/cadDelivery'
+import type { CadDocument } from '@/features/cad/cadDelivery'
 import type { RightWorkspaceTerminalTab } from './workspace-panels/RightWorkspacePanel'
 import {
   createDesktopPaneSidebarService,
@@ -75,6 +77,8 @@ export interface DesktopPaneWorkspaceInput
   rightPanelSessionKey: string
   startupSurfaceReady: boolean
   startupSurfaceSource: string
+  cadTarget?: CadDocument['target'] | null
+  paneBusy?: boolean
   paneMessages: WorkbenchMessage[]
   activeBottomPanelContext: BottomPanelRenderContext
   environmentInfoDocked: boolean
@@ -118,6 +122,7 @@ export function createDesktopPaneWorkspaceSession(
   }
   let committedPanels: DesktopPanePanelProjectionInput | null = null
   let sessionKey = initialSessionKey
+  const observeCadDelivery = createCadDeliveryObserver()
   let observers = 0
   let version = 0
   let scheduled = false
@@ -298,6 +303,7 @@ export function createDesktopPaneWorkspaceSession(
         rightPanelView: 'launcher',
         rightPanelTabs: [],
         rightPanelExpanded: false,
+        cadDocument: undefined,
         selectedAssistantPlan: null,
         reviewState: { loading: false, diff: '' },
       })
@@ -421,6 +427,15 @@ export function createDesktopPaneWorkspaceSession(
       input.tabs.getSessionSnapshot().state.activeTabId === input.workspaceTabId
     const active =
       input.paneActive && input.paneVisible && input.workbenchVisible && workspaceTabActive
+    const cadPath = observeCadDelivery(
+      input.paneKey,
+      input.paneMessages.at(-1),
+      input.cadTarget,
+      input.paneBusy
+    )
+    if (active && observers && cadPath && input.cadTarget && !snapshot.fileWorkspaceDirty) {
+      state.openCad(input.cadTarget, cadPath)
+    }
     if (observers) sidebarService.reconcile({ ...input.sidebar, active })
     else sidebarService.suspend()
     canRegisterView = active && observers > 0

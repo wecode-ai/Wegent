@@ -2,6 +2,7 @@ import { isQuestionDiscussionTab } from '@/features/notifications/questionDiscus
 import { getMcpAppPanel, isMcpAppPanelTab } from '@/features/mcp-apps/workspacePanels'
 import {
   Bot,
+  Box,
   File,
   FileDiff,
   Globe2,
@@ -120,6 +121,7 @@ export function getRightWorkspaceTabLabel(
     if (!descriptor) return t('workbench.workspace_tab_plugin', '插件')
     return titleOfWeworkWorkspaceSidebarTab(descriptor, t)
   }
+  if (tab === 'cad') return t('cad.title')
   if (tab === 'review') return t('workbench.workspace_tab_review', '审查')
   if (isRightWorkspaceTerminalTab(tab)) {
     const suffix = getRightWorkspaceTerminalTabSuffix(tab)
@@ -179,6 +181,7 @@ export function getRightWorkspaceTabIcon(tab: RightWorkspacePanelTab) {
   if (isQuestionDiscussionTab(tab)) return MessageCircle
   if (tab.startsWith('background-terminal:')) return SquareTerminal
   if (isRightWorkspaceExtensionTab(tab)) return PanelRight
+  if (tab === 'cad') return Box
   if (tab === 'review') return FileDiff
   if (isRightWorkspaceTerminalTab(tab)) return SquareTerminal
   if (isRightWorkspaceBrowserTab(tab)) return Globe2

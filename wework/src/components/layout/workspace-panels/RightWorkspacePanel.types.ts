@@ -1,3 +1,4 @@
+import type { CadDocument } from '@/features/cad/cadDelivery'
 import { type QuestionDiscussionTab } from '@/features/notifications/questionDiscussion'
 import { type McpAppPanelTab } from '@/features/mcp-apps/workspacePanels'
 
@@ -50,6 +51,7 @@ export type RightWorkspaceBackgroundTerminalTab = `background-terminal:${string}
 export type RightWorkspacePanelTab =
   | McpAppPanelTab
   | QuestionDiscussionTab
+  | 'cad'
   | 'review'
   | 'files'
   | 'plan'
@@ -98,6 +100,8 @@ export interface RightWorkspacePanelProps {
   renderTabsInAppTitlebar?: boolean
   expanded?: boolean
   allowTemporaryChat?: boolean
+  cadDocument?: CadDocument
+  cadOwner?: string
   activeView: RightWorkspacePanelView
   openTabs: RightWorkspacePanelTab[]
   currentProject: ProjectWithTasks | null

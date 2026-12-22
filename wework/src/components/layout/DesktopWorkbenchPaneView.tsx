@@ -1,3 +1,4 @@
+import { Box } from 'lucide-react'
 import { createDesktopWorkbenchPaneChrome } from './desktopWorkbenchPaneChrome'
 import { DesktopWorkbenchConversationView } from './DesktopWorkbenchConversationView'
 import { AttachmentPreviewContext } from '@/components/chat/AttachmentPreviewContext'
@@ -510,7 +511,22 @@ export function DesktopWorkbenchPaneView({
                 fileWorkspaceTargets={fileWorkspaceTargets}
                 preferLocalTerminal={workspacePanelPrefersLocalTerminal}
                 terminalContextTitle={workbenchTitle}
-                workspaceActions={rightHarnessWorkspaceActions}
+                cadOwner={model.cadOwner}
+                cadDocument={model.cadDocument}
+                workspaceActions={[
+                  {
+                    id: 'cad',
+                    testId: 'right-workspace-cad-option',
+                    label: t('cad.title'),
+                    icon: Box,
+                    onSelect: () =>
+                      model.navigateRightWorkspace(() => {
+                        setRightPanelExpanded(false)
+                        model.openRightPanelTab('cad')
+                      }),
+                  },
+                  ...rightHarnessWorkspaceActions,
+                ]}
                 harnessSessions={localHarnessSessions}
                 workspaceSessionApi={workspaceSessionApi}
                 workspaceFileApi={workspaceFileApi}

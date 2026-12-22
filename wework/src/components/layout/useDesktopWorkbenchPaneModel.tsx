@@ -273,6 +273,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     get selectedSubagentStatus() {
       return selectedSubagentBlock?.status
     },
+    get cadTarget() {
+      return paneContext.workspaceTarget
+    },
+    get paneBusy() {
+      return paneContext.paneSession.status.isBusy
+    },
     get paneMessages() {
       return paneContext.paneSession.transcript.getSnapshot().messages
     },
@@ -1020,6 +1026,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     setSelectedFileWorkspaceTargetKey: panelState.setSelectedFileWorkspaceTargetKey,
     setSelectedWorkspaceFile: panelState.setSelectedWorkspaceFile,
     setFileTabs: panelState.setFileTabs,
+    openCad: panelState.openCad,
     setReviewState: panelState.setReviewState,
     setOpenFileRequest,
     hasPreviousTurnReview,
@@ -1103,6 +1110,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   )
 
   return {
+    cadOwner: ownershipKey,
     ...panelSession.resources,
     observeInteractionView: panelSession.observeInteractionView,
     activeDeviceUnavailable,

@@ -19,7 +19,7 @@ import { WorkspaceFilePreview } from './WorkspaceFilePreview'
 import { WorkspaceFileRootSelector, WorkspaceFileToolbar } from './WorkspaceFileToolbar'
 import { WorkspaceFileTree } from './WorkspaceFileTree'
 import type { OpenWorkspaceFileTab } from './workspaceFileTabs'
-import { isPreviewableTextFile } from './workspaceFileTypes'
+import { isCadFile, isPreviewableTextFile } from './workspaceFileTypes'
 
 export interface FileWorkspacePanelSelection {
   path: string
@@ -237,6 +237,21 @@ export function FileWorkspacePanel({
               className="flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-40 md:h-8 md:w-8"
             />
           </Tooltip>
+        )}
+        {preview && isCadFile(preview.name) && onOpenFileTab && (
+          <ControlButton
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="workspace-open-cad"
+            onClick={() =>
+              navigateWithDirtyGuard(() =>
+                onOpenFileTab(stableTarget, preview.path, { independent: true })
+              )
+            }
+          >
+            {t('cad.title')}
+          </ControlButton>
         )}
         {preview && isPreviewableTextFile(preview.name) && (
           <ControlButton

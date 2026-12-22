@@ -35,7 +35,7 @@ export function cadSession(initial: string, receive: (result: Result, edited?: b
         if ('error' in data) stop()
         else idle = window.setTimeout(stop, 10000)
         if ('mesh' in data) content = data.content
-        receive(data, Boolean(job.parameters))
+        receive(data, Boolean(job.parameters || job.feature))
       }
       deadline = window.setTimeout(fail, 30000)
       worker.postMessage({ ...job, content })

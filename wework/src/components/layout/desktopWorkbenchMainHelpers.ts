@@ -1,3 +1,4 @@
+import type { CadDocument } from '@/features/cad/cadDelivery'
 import type { ReactNode } from 'react'
 import type { WorkspaceSessionApi } from '@/features/workbench/workbenchServices'
 import type { createDesktopWorkbenchWorkspaceSource } from './desktopWorkbenchWorkspaceSource'
@@ -119,6 +120,7 @@ export interface WorkbenchPaneWorkspaceState {
   rightPanelExpanded: boolean
   rightPanelView: RightWorkspacePanelView
   rightPanelTabs: RightWorkspacePanelTab[]
+  cadDocument?: CadDocument
   selectedAssistantPlan: SelectedAssistantPlan | null
   rightPanelExtensionTabs?: Partial<
     Record<RightWorkspaceExtensionTab, RightWorkspaceExtensionTabState>

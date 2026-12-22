@@ -22,6 +22,8 @@ import type { RightWorkspaceTerminalTab } from './RightWorkspacePanel.types'
 import { createRightWorkspaceExtensionCatalog } from './rightWorkspacePanelState'
 
 import {
+  lazy,
+  Suspense,
   memo,
   useCallback,
   useImperativeHandle,
@@ -102,6 +104,8 @@ export type {
   RightWorkspaceTerminalTab,
 } from './RightWorkspacePanel.types'
 
+const CadWorkspace = lazy(() => import('@/features/cad/CadWorkspace'))
+
 export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   ref,
   showWorkbenchBackground = false,
@@ -120,6 +124,8 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   fileWorkspaceTargets,
   preferLocalTerminal = false,
   terminalContextTitle,
+  cadOwner,
+  cadDocument,
   workspaceActions = [],
   harnessSessions = [],
   workspaceSessionApi,
@@ -444,6 +450,22 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
             onSelectChat={onSelectChat}
             showWorkbenchBackground={showWorkbenchBackground}
           />
+        ) : activeView === 'cad' ? (
+          <Suspense
+            fallback={
+              <p role="status" className="p-4">
+                {t('cad.processing')}
+              </p>
+            }
+          >
+            <CadWorkspace
+              key={JSON.stringify([cadOwner, cadDocument?.target.deviceId, cadDocument?.path])}
+              owner={cadOwner}
+              document={cadDocument}
+              api={workspaceFileApi}
+              append={onForwardToMainComposer}
+            />
+          </Suspense>
         ) : !isRightWorkspaceChatTab(activeView) && activeView === 'review' ? (
           <FileChangesReviewPanel
             loading={review.loading}

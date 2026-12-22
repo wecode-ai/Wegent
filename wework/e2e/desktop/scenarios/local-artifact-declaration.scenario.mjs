@@ -1,6 +1,8 @@
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { waitForValue } from '../modules/wait.mjs'
+import { readFile, writeFile } from 'node:fs/promises'
 
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
 import { waitForRuntimePaneReadyToSend } from '../modules/streaming-text-fixture.mjs'
@@ -43,6 +45,67 @@ export function createDesktopScenario({
   let active = false
   let requested = false
   let artifact
+  let cadPrompt
+  const cadPath = join(workspacePath, 'local-plate.cad.json')
+
+  async function verifyCadDelivery(control, composer) {
+    const fixture = JSON.parse(
+      await readFile(
+        new URL(
+          '../../../resources/bundled-plugins/wework-personal/plugins/wework-runtime/skills/3d-modeling/plate.cad.json',
+          import.meta.url
+        ),
+        'utf8'
+      )
+    )
+    const size = '[data-testid="cad-workspace"] [data-testid="cad-size"]'
+    for (const width of [60, 72]) {
+      fixture.parameters.Width = width
+      await writeFile(cadPath, JSON.stringify(fixture))
+      cadPrompt = 'WEWORK_SHOW_MODEL_' + width
+      await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
+      await control.command('fill', composer, { value: cadPrompt })
+      await control.command('clickWhenEnabled', PANE + ' [data-testid="send-message-button"]', {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', size, {
+        visible: true,
+        text: width + ' × 24 × 4 mm',
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', composer, { visible: true, timeoutMs: uiTimeoutMs })
+      assert.equal(
+        Number(await control.command('getElementCount', '[data-testid="right-workspace-cad-tab"]')),
+        1
+      )
+    }
+    cadPrompt = undefined
+    await control.command('waitFor', '[data-testid="cad-versions"] option[value="2"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('fill', '[data-testid="cad-versions"]', { value: '1' })
+    await control.command('waitFor', size, { text: '60 × 24 × 4 mm', timeoutMs: uiTimeoutMs })
+    assert.equal(JSON.parse(await readFile(cadPath, 'utf8')).parameters.Width, 72)
+    await control.command('clickWhenEnabled', '[data-testid="cad-restore"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await waitForValue(
+      () => readFile(cadPath, 'utf8'),
+      value => JSON.parse(value).parameters.Width === 60,
+      'Restoring CAD v1 did not update the workspace',
+      uiTimeoutMs
+    )
+    await control.command('waitFor', '[data-testid="cad-versions"] option[value="3"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="cad-print"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', '[data-testid="cad-fit"]', {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+  }
   let declarationDiagnostics = null
 
   async function verifyPreview(control) {
@@ -65,6 +128,18 @@ export function createDesktopScenario({
         return false
       const body = await readRequestBody(req)
       if (await pluginImage.handleModelRequest(body, res)) return true
+      if (cadPrompt && JSON.stringify(body).includes(cadPrompt)) {
+        const id = 'cad-' + Date.now()
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        res.end(
+          createSse([
+            responseCreated(id),
+            assistantMessage('[Plate](<' + encodeURI(cadPath) + '>)'),
+            responseCompleted(id),
+          ])
+        )
+        return true
+      }
       if (!JSON.stringify(body).includes(PROMPT)) return false
       const id = `local-artifact-${Date.now()}`
       let events
@@ -163,7 +238,10 @@ export function createDesktopScenario({
       await control.command('reloadMainWindow', 'body')
       await control.awaitReadyAfter(readyCount)
       await verifyPreview(control)
-      if (!expectedDeviceId) await pluginImage.verify(control)
+      if (!expectedDeviceId) {
+        await verifyCadDelivery(control, composer)
+        await pluginImage.verify(control)
+      }
     },
   }
 }

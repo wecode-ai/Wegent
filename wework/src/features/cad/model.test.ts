@@ -76,6 +76,8 @@ it('keeps edits to compact models readable and refuses oversized writes', () => 
   )
   design.parameters.height = 6
   expect(parseDesign(serializeDesign(design)).parameters.height).toBe(6)
+  design.features = Array(129).fill({ op: 'add', shape: 'sphere', diameter: 'height' })
+  expect(() => serializeDesign(design)).toThrow('schema')
   design.features = Array(128).fill({ ...prism, points: points.map(([x, y]) => [x / 7, y / 7]) })
   expect(() => serializeDesign(design)).toThrow('size')
 })
@@ -86,4 +88,34 @@ it('rejects invalid dimensions, unknown references, executable fields and empty 
   expect(() => buildModel({ ...design, parameters: { ...design.parameters, Bore: -1 } })).toThrow()
   expect(() => buildModel({ ...design, parameters: {} })).toThrow()
   expect(() => buildModel({ ...design, parameters: { ...design.parameters, Bore: 200 } })).toThrow()
+})
+
+it('separates construction features without altering the original body and retains mesh units on import', async () => {
+  const design = parseDesign(plate)
+  const exploded = buildModel(design, true)
+  expect(exploded.mesh.size[2]).toBeGreaterThan(12)
+  const { mesh } = buildModel(design)
+  expect(mesh.size).toEqual([60, 24, 4])
+  expect(mesh.parts[1].parameters).toContain('Pitch')
+  const { importMesh, exportMesh } = await import('./cadImport')
+  for (const [name, data] of [
+    ['plate.3mf', threeMf(mesh)],
+    ['plate.stl', exportMesh(mesh)],
+  ] as const) {
+    const imported = await importMesh(new File([data], name))
+    expect(imported.size).toEqual(mesh.size)
+    expect(imported.indices.length).toEqual(mesh.indices.length)
+  }
+  const triangle = await importMesh(
+    new File(['v 0 0 0\nv 10 0 0\nv 0 5 0\nf 1 2 3 # one face\nl 1 2\np 3\n'], 'triangle.obj')
+  )
+  expect(triangle.size).toEqual([10, 5, 0])
+  expect(triangle.indices).toHaveLength(3)
+})
+
+it('rejects an inconsistent STL facet count before allocating the declared mesh', async () => {
+  const { importMesh } = await import('./cadImport')
+  const bytes = new ArrayBuffer(84)
+  new DataView(bytes).setUint32(80, 0xffffffff, true)
+  await expect(importMesh(new File([bytes], 'broken.stl'))).rejects.toThrow('Truncated STL')
 })

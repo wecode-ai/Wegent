@@ -1,3 +1,4 @@
+import { stripMarkdownCode } from '@/components/chat/stripMarkdownCode'
 import {
   classifyMarkdownLink,
   extractMarkdownLinks,
@@ -237,32 +238,6 @@ function imagePathKey(path: string): string {
 // Windows citations and Markdown links may spell the same file with different separators.
 function pathIdentity(path: string): string {
   return imagePathKey(path.replace(/\\/g, '/'))
-}
-
-const FENCE_OPEN_PATTERN = /^ {0,3}(`{3,}|~{3,})/
-const FENCE_CLOSE_PATTERN = /^ {0,3}(`{3,}|~{3,})[ \t]*$/
-
-// Removes fenced blocks and inline code spans so only rendered prose links remain.
-function stripMarkdownCode(content: string): string {
-  let prose = ''
-  let fence: string | null = null
-  for (const line of content.match(/.*(?:\n|$)/g) ?? []) {
-    const text = line.replace(/\r?\n$/, '')
-    if (fence) {
-      const closing = text.match(FENCE_CLOSE_PATTERN)?.[1]
-      if (closing?.startsWith(fence[0]!) && closing.length >= fence.length) fence = null
-      prose += '\n'
-      continue
-    }
-    const opening = text.match(FENCE_OPEN_PATTERN)?.[1]
-    if (opening) {
-      fence = opening
-      prose += '\n'
-      continue
-    }
-    prose += line
-  }
-  return prose.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, ' ')
 }
 
 function webSearchUrl(input: Record<string, unknown> | undefined): string | null {
