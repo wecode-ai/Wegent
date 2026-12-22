@@ -2534,6 +2534,79 @@ describe('createRuntimeTaskStreamHandlers', () => {
     expect(onAssistantToolSettled).toHaveBeenCalledTimes(1)
   })
 
+  test('waits for a terminal file-change block before settling tool timing', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantToolSettled = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantToolSettled,
+    })
+    const fileChanges = {
+      files: [
+        {
+          path: 'notes.md',
+          change_type: 'modified',
+          additions: 1,
+          deletions: 0,
+          binary: false,
+        },
+      ],
+    }
+
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: {
+        id: 'changes-1',
+        type: 'file_changes',
+        fileChanges,
+        status: 'pending',
+      },
+    })
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: {
+        id: 'changes-1',
+        type: 'file_changes',
+        fileChanges,
+        status: 'streaming',
+      },
+    })
+
+    expect(onAssistantToolSettled).not.toHaveBeenCalled()
+
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: {
+        id: 'changes-1',
+        type: 'file_changes',
+        fileChanges,
+        status: 'done',
+      },
+    })
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: {
+        id: 'changes-1',
+        type: 'file_changes',
+        fileChanges,
+        status: 'done',
+      },
+    })
+
+    expect(onAssistantToolSettled).toHaveBeenCalledTimes(1)
+  })
+
   test('starts a new model call when output resumes on an existing block after a tool call', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',

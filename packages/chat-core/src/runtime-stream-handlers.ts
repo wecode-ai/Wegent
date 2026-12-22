@@ -995,15 +995,18 @@ export function createRuntimeTaskStreamHandlers(
         (rawBlock.type === "tool" &&
           (rawBlock.toolName === RUNTIME_RECONNECTING_TOOL_NAME ||
             rawBlock.tool_name === RUNTIME_RECONNECTING_TOOL_NAME));
+      const terminalBlock =
+        rawBlock.status === "done" ||
+        rawBlock.status === "error" ||
+        block?.status === "done" ||
+        block?.status === "error";
       const excluded = nested || retryStatus;
       if (excluded) {
         const excludedBlockId =
           block?.id ??
           (typeof rawBlock.id === "string" ? rawBlock.id : undefined);
-        const completed =
-          rawBlock.status === "done" || rawBlock.status === "error";
         if (excludedBlockId) {
-          if (completed)
+          if (terminalBlock)
             excludedBlocks.delete(identity.subtaskId, excludedBlockId);
           else excludedBlocks.add(identity.subtaskId, excludedBlockId);
         }
@@ -1019,7 +1022,13 @@ export function createRuntimeTaskStreamHandlers(
       // the generation key: that would make the next delta of the currently
       // streaming turn start a new model call.
       if (completesModelCall && !settled && !excluded) generationKey = "";
-      if (completesModelCall && !settled && !excluded && completionBlockId)
+      if (
+        completesModelCall &&
+        !settled &&
+        !excluded &&
+        completionBlockId &&
+        terminalBlock
+      )
         markToolSettled(identity.subtaskId, completionBlockId);
       if (!block) return;
       // A settled turn must not be reopened by a block that arrives late, but
