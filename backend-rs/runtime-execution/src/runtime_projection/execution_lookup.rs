@@ -122,6 +122,42 @@ pub fn runtime_task_ids(task_id: &str, include_initial_manager: bool) -> Vec<Str
     task_ids
 }
 
+/// A replica miss skips projection. Hits still require primary authorization and locking.
+pub(super) async fn has_projection_target(
+    mysql: &brz_mysql::MysqlService,
+    owner: i64,
+    device: &str,
+    identity: &super::RuntimeIdentity<'_>,
+) -> MysqlResult<bool> {
+    // Terminal recovery and human replies can target already completed rows.
+    if identity.settles_execution() || identity.event_name == "response.created" {
+        return Ok(true);
+    }
+    let ids = super::owned_identity_ids(mysql, owner, device).await?;
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    let tasks = runtime_task_ids(&identity.runtime_task_id, true);
+    let devices = vec!["?"; ids.len()].join(", ");
+    let keys = vec!["?"; tasks.len()].join(", ");
+    let mut args = execution_args(&ids, &tasks, Some(owner));
+    args.extend(execution_args(
+        &ids,
+        std::slice::from_ref(&identity.runtime_task_id),
+        None,
+    ));
+    let sql = format!(
+        "SELECT 1 FROM loop_item_executions WHERE runtime_device_id IN ({devices}) \
+         AND runtime_task_id IN ({keys}) AND executor_owner_user_id = ? \
+         AND status IN ({CAPACITY_STATUSES}) UNION ALL \
+         SELECT 1 FROM project_chat_messages WHERE runtime_device_id IN ({devices}) \
+         AND runtime_task_id = ? AND sender_type = 'agent' \
+         AND status IN ('pending', 'streaming') LIMIT 1"
+    );
+    let hit: Option<i64> = mysql.fetch_optional(sql, args).await?;
+    Ok(hit.is_some())
+}
+
 // An acknowledgement or revocation can win between lookup and lock.
 // Accept the same attempt's terminal observation against the locked row.
 // A revoked row can only settle as cancelled, irrespective of Runtime success.

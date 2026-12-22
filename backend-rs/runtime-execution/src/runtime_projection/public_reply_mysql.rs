@@ -172,6 +172,13 @@ async fn verify_live_delta(
         )
         .await?;
     let record = format!("app-record-{}", app.last_insert_id);
+    // A completed execution and completed chat cannot accept a live delta.
+    let delta = RuntimeIdentity {
+        event_name: "response.output_text.delta",
+        runtime_task_id: TASK.into(),
+        payload: &json!({"eventSeq":3,"data":{"delta":"Late"}}),
+    };
+    assert!(!super::execution_lookup::has_projection_target(mysql, 7, &record, &delta).await?);
     for (status, event, route) in [
         ("pending", "response.output_text.delta", DEVICE),
         ("streaming", "response.output_text.delta", record.as_str()),

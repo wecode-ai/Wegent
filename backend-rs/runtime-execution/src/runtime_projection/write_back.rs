@@ -59,7 +59,7 @@ async fn write_back_in_transaction<T: MysqlTransaction>(
     if non_binding_runtime_event(identity.event_name) {
         return Ok(None);
     }
-    let ids = owned_identity_ids(transaction, user_id, device_id).await?;
+    let ids = owned_identity_ids(&mut *transaction, user_id, device_id).await?;
     if ids.is_empty() {
         return Ok(None);
     }

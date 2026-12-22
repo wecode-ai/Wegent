@@ -481,7 +481,8 @@ async fn persist_outcome(
             return Ok(None);
         }
         None => {
-            let ids = owned_identity_ids(transaction, user_id, &current.runtime_device_id).await?;
+            let ids =
+                owned_identity_ids(&mut *transaction, user_id, &current.runtime_device_id).await?;
             let candidate = execution_for_runtime(
                 transaction,
                 &ids,

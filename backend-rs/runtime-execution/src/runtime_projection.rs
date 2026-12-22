@@ -382,8 +382,8 @@ const STREAMING_ROW_QUERY: &str = "SELECT * FROM project_chat_messages \
 /// (`app/services/device/identity.py:136`); only a legacy alias falls back to
 /// the full per-user scan. The resulting list is `[submitted, *aliases]` with
 /// first-occurrence order.
-pub async fn owned_identity_ids<T: MysqlTransaction>(
-    transaction: &mut T,
+pub async fn owned_identity_ids(
+    mut transaction: impl brz_mysql::MysqlExecutor,
     user_id: i64,
     device_id: &str,
 ) -> MysqlResult<Vec<String>> {
@@ -416,7 +416,7 @@ struct ChatProjectionDevices<'a> {
 
 impl<'a> ChatProjectionDevices<'a> {
     async fn resolve(
-        transaction: &mut impl MysqlTransaction,
+        mut transaction: impl brz_mysql::MysqlExecutor,
         user_id: i64,
         submitted: &'a str,
     ) -> MysqlResult<Option<Self>> {
@@ -543,7 +543,7 @@ async fn project_runtime_event<T: MysqlTransaction>(
         }
         ChatLookup::Deferred(user_id, device_id) => {
             let Some(mut devices) =
-                ChatProjectionDevices::resolve(transaction, user_id, device_id).await?
+                ChatProjectionDevices::resolve(&mut *transaction, user_id, device_id).await?
             else {
                 return Ok(None);
             };
@@ -791,7 +791,9 @@ pub async fn project(
     device_id: &str,
     identity: &RuntimeIdentity<'_>,
 ) -> MysqlResult<(Option<Projected>, lifecycle::Effects)> {
-    if identity.is_private_discussion() {
+    if identity.is_private_discussion()
+        || !execution_lookup::has_projection_target(mysql, user_id, device_id, identity).await?
+    {
         return Ok((None, lifecycle::Effects::default()));
     }
     let device_id = device_id.to_owned();
@@ -819,7 +821,8 @@ async fn project_in_transaction<T: MysqlTransaction>(
     let (ids, execution, devices) = if non_binding {
         (Vec::new(), None, None)
     } else {
-        let mut devices = ChatProjectionDevices::resolve(transaction, user_id, device_id).await?;
+        let mut devices =
+            ChatProjectionDevices::resolve(&mut *transaction, user_id, device_id).await?;
         let ids = match devices.as_mut() {
             Some(route) => route.owner_ids(transaction).await?.to_vec(),
             None => vec![device_id.to_owned()],
