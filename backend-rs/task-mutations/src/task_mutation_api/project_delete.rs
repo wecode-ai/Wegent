@@ -22,8 +22,8 @@ use wegent_python_compat::json_compat::python_json_value;
 use wegent_task_store::{
     task_store::{MessageEditTables, task_column_index, task_projection},
     task_store_delete::{
-        INPROCESS_CHAT_EXECUTOR, ProjectDeletionRuntime, finish_task_delete,
-        project_deletion_executor_refs,
+        INPROCESS_CHAT_EXECUTORS, INPROCESS_CHAT_NAMESPACE, ProjectDeletionRuntime,
+        finish_task_delete, project_deletion_executor_refs,
     },
 };
 
@@ -127,7 +127,6 @@ struct Lease {
     original: i8,
     refs: Vec<(Option<String>, String)>,
     had_completed_chat: bool,
-    has_running_external: bool,
     target: device::Target,
 }
 
@@ -242,7 +241,6 @@ async fn claim(
                 original,
                 refs,
                 had_completed_chat,
-                has_running_external,
                 target,
             })
         })
@@ -280,14 +278,7 @@ async fn cleanup(
         }
     }
 
-    cleanup_runtime(
-        &state.executor_manager,
-        id,
-        executors,
-        had_completed_chat,
-        lease.has_running_external,
-    )
-    .await
+    cleanup_runtime(&state.executor_manager, id, executors, had_completed_chat).await
 }
 
 type RuntimeRefs = Vec<(Option<String>, String)>;
@@ -310,8 +301,8 @@ fn filter_inprocess_chat(
 ) -> Result<(RuntimeRefs, bool), Outcome> {
     let original_count = executors.len();
     executors.retain(|(namespace, name)| {
-        (namespace.as_deref(), name.as_str())
-            != (Some(INPROCESS_CHAT_EXECUTOR.0), INPROCESS_CHAT_EXECUTOR.1)
+        namespace.as_deref() != Some(INPROCESS_CHAT_NAMESPACE)
+            || !INPROCESS_CHAT_EXECUTORS.contains(&name.as_str())
     });
     let had_chat = executors.len() < original_count;
     if had_chat && !finished {
@@ -327,19 +318,14 @@ async fn cleanup_runtime(
     id: i64,
     executors: Vec<(String, String)>,
     had_completed_chat: bool,
-    has_running_external: bool,
 ) -> Outcome {
-    if has_running_external {
-        // An older sandbox record does not identify the current named executor.
+    if had_completed_chat {
+        // The Chat marker is not a Pod. A task-scoped sandbox record can
+        // describe a different stage from a recorded named executor.
         let outcome = cleanup_named_executors(manager, executors).await;
         if outcome != Outcome::Deleted {
             return outcome;
         }
-        return cleanup_by_task_id(manager, id).await;
-    }
-    if had_completed_chat && executors.is_empty() {
-        // The in-process Chat marker does not name a Pod. The manager can
-        // still have sandbox metadata or a real sandbox bound to the task ID.
         return cleanup_by_task_id(manager, id).await;
     }
     let key = id.to_string();
@@ -351,14 +337,7 @@ async fn cleanup_runtime(
             }
         }
         Ok(SandboxLookup::NotFound) if !executors.is_empty() => {
-            let outcome = cleanup_named_executors(manager, executors).await;
-            return if outcome == Outcome::Deleted && had_completed_chat {
-                // A sandbox lookup can return 404 when its metadata is
-                // unavailable. Confirm task-scoped cleanup before soft deletion.
-                cleanup_by_task_id(manager, id).await
-            } else {
-                outcome
-            };
+            return cleanup_named_executors(manager, executors).await;
         }
         Ok(SandboxLookup::NotFound) => {}
     }
@@ -581,7 +560,7 @@ mod tests {
             let (executors, _) = project_cleanup_targets(refs);
             let outcome = tokio::time::timeout(
                 Duration::from_secs(3),
-                cleanup_runtime(&manager, 42, executors, had_completed_chat, false),
+                cleanup_runtime(&manager, 42, executors, had_completed_chat),
             )
             .await
             .expect("runtime cleanup request did not finish");
@@ -607,8 +586,6 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let (request, _) = runtime_request(&listener, 404, "{}").await;
-            assert_eq!(request, "GET /executor-manager/sandboxes/42 HTTP/1.1");
             let (request, body) =
                 runtime_request(&listener, 200, r#"{"status":"not_found"}"#).await;
             assert_eq!(request, "POST /executor-manager/executor/delete HTTP/1.1");
@@ -638,12 +615,12 @@ mod tests {
         .unwrap();
         let (executors, _) = project_cleanup_targets(refs);
         let outcome = tokio::time::timeout(Duration::from_secs(3), async {
-            let outcome = cleanup_runtime(&manager, 42, executors, had_completed_chat, false).await;
+            let outcome = cleanup_runtime(&manager, 42, executors, had_completed_chat).await;
             server.await.unwrap();
             outcome
         })
         .await
-        .expect("mixed runtime cleanup did not reach all three requests");
+        .expect("mixed runtime cleanup did not reach both requests");
         assert_eq!(outcome, Outcome::Unavailable);
     }
 
@@ -671,14 +648,8 @@ mod tests {
         });
         let manager = ExecutorManager::new(format!("http://{address}")).unwrap();
         let result = tokio::time::timeout(Duration::from_secs(3), async {
-            let result = cleanup_runtime(
-                &manager,
-                42,
-                vec![("worker".into(), "job-42".into())],
-                true,
-                true,
-            )
-            .await;
+            let result =
+                cleanup_runtime(&manager, 42, vec![("worker".into(), "job-42".into())], true).await;
             server.await.unwrap();
             result
         })
@@ -690,9 +661,15 @@ mod tests {
     #[test]
     fn completed_mixed_history_keeps_real_executor_targets() {
         let chat = (Some("standalone".into()), "inprocess-chat".into());
+        let legacy_chat = (Some("standalone".into()), "inprocess_chat".into());
         let real = (Some("worker".into()), "job-42".into());
         let same_name_in_other_namespace = (Some("worker".into()), "inprocess-chat".into());
-        let executors = vec![chat, real.clone(), same_name_in_other_namespace.clone()];
+        let executors = vec![
+            chat,
+            legacy_chat,
+            real.clone(),
+            same_name_in_other_namespace.clone(),
+        ];
         assert_eq!(
             filter_inprocess_chat(executors.clone(), true).unwrap(),
             (vec![real, same_name_in_other_namespace], true)

@@ -187,7 +187,8 @@ async fn write_delete(
     Ok(deleted)
 }
 
-pub const INPROCESS_CHAT_EXECUTOR: (&str, &str) = ("standalone", "inprocess-chat");
+pub const INPROCESS_CHAT_NAMESPACE: &str = "standalone";
+pub const INPROCESS_CHAT_EXECUTORS: [&str; 2] = ["inprocess-chat", "inprocess_chat"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProjectDeletionRuntime {
@@ -228,17 +229,17 @@ pub async fn project_deletion_executor_refs(
     let unfinished = format!(
         "({table}.status IS NULL OR {table}.status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'DELETE'))"
     );
-    let (chat_namespace, chat_executor) = INPROCESS_CHAT_EXECUTOR;
-    let inprocess_chat = format!(
-        "({table}.executor_namespace <=> '{chat_namespace}' AND {table}.executor_name = '{chat_executor}')"
-    );
+    let [chat_executor, legacy_chat_executor] = INPROCESS_CHAT_EXECUTORS;
+    let chat_names = format!("('{chat_executor}', '{legacy_chat_executor}')");
+    let local_namespace = format!("({table}.executor_namespace <=> '{INPROCESS_CHAT_NAMESPACE}')");
+    let inprocess_chat = format!("({local_namespace} AND {table}.executor_name IN {chat_names})");
     let sql = format!(
         "SELECT CASE WHEN {pending} THEN {table}.executor_namespace END AS pending_namespace,
                 CASE WHEN {pending} THEN {table}.executor_name END AS pending_executor,
                 MAX(CASE
                     WHEN NOT {unfinished} THEN 0
                     WHEN {pending} AND {table}.status = 'RUNNING'
-                        AND NOT {inprocess_chat} THEN 1
+                        AND NOT {local_namespace} AND {table}.executor_name NOT IN {chat_names} THEN 1
                     ELSE 2 END) AS runtime_state,
                 MAX(CASE WHEN {unfinished} AND {inprocess_chat} THEN 1 ELSE 0 END)
                     AS has_unfinished_chat
@@ -379,6 +380,9 @@ mod tests {
                 .unwrap();
             assert!(aggregate.contains(&format!("FROM {table}")));
             assert!(aggregate.contains("GROUP BY pending_namespace, pending_executor"));
+            assert!(
+                aggregate.contains(".executor_name NOT IN ('inprocess-chat', 'inprocess_chat')")
+            );
             if table == "subtasks" {
                 assert!(aggregate.contains("tasks.user_id = 7"));
             }
