@@ -20,6 +20,18 @@ const environment = vi.hoisted(() => ({
   gestureEnabled: true,
 }))
 
+const store = vi.hoisted(() => {
+  const values = new Map<string, string>()
+  return {
+    values,
+    getItemAsync: vi.fn(async (key: string) => values.get(key) ?? null),
+    setItemAsync: vi.fn(async (key: string, value: string) => {
+      values.set(key, value)
+    }),
+  }
+})
+vi.mock('expo-secure-store', () => ({ ...store, WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'device' }))
+
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('@react-navigation/native', async () => {
   const { useEffect } = await import('react')
@@ -128,6 +140,8 @@ describe('conversation keyboard layout and model navigation', () => {
   let renderer: ReactTestRenderer
   afterEach(async () => {
     if (renderer) await act(() => renderer.unmount())
+    store.values.clear()
+    vi.clearAllMocks()
     environment.focused = true
     environment.platform = 'android'
     environment.backHandlers.clear()
@@ -162,6 +176,8 @@ describe('conversation keyboard layout and model navigation', () => {
     permissionMode: 'workspace-write',
     selectedDeviceId: null,
     selectedProjectName: null,
+    selectedProjectId: null,
+    backendSession: 'backend-a',
     selectedWorkspace: null,
     running: false,
     sending: false,
@@ -196,7 +212,8 @@ describe('conversation keyboard layout and model navigation', () => {
     ...props(),
     devices: [worktreeDevice],
     selectedDeviceId: 'cloud',
-    selectedWorkspace: worktreeWorkspace,
+    selectedWorkspace: { ...worktreeWorkspace, id: 22 },
+    selectedProjectId: 7,
     selectedProjectName: 'Repository',
   })
 
@@ -270,6 +287,135 @@ describe('conversation keyboard layout and model navigation', () => {
     })
   })
 
+  it('restores a saved branch only for its account, project and workspace after remount', async () => {
+    const handlers = projectProps()
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} />)
+    })
+    await press('new-chat-work-mode')
+    await press('new-chat-choice-worktree')
+    await press('new-chat-branch')
+    await press('new-chat-branch-choice-feature/mobile')
+    await act(() => renderer.unmount())
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} backendSession="backend-b" />)
+    })
+    const mode = () => renderer.root.findByProps({ testID: 'new-chat-work-mode' }).props.label
+    const branch = () => renderer.root.findByProps({ testID: 'new-chat-branch' }).props.label
+    expect(mode()).toBe('在本地工作')
+    await act(() => renderer.update(<ConversationScreen {...handlers} selectedProjectId={8} />))
+    expect(mode()).toBe('在本地工作')
+    await act(() =>
+      renderer.update(
+        <ConversationScreen
+          {...handlers}
+          selectedWorkspace={{ ...handlers.selectedWorkspace, id: 23 }}
+        />
+      )
+    )
+    expect(mode()).toBe('在本地工作')
+    vi.mocked(handlers.api.preflightWorkspace).mockClear()
+    await act(() => renderer.update(<ConversationScreen {...handlers} />))
+    expect(mode()).toBe('新建工作树')
+    expect(branch()).toBe('feature/mobile')
+    expect(handlers.api.preflightWorkspace).toHaveBeenCalledExactlyOnceWith({
+      deviceId: 'cloud',
+      sourcePath: '/workspace/repo',
+      ref: 'feature/mobile',
+    })
+    expect(handlers.api.listWorkspaceGitBranches).toHaveBeenCalledTimes(1)
+    await press('new-chat-work-mode')
+    await press('new-chat-choice-local')
+    expect(branch()).toBe('main')
+    await press('new-chat-work-mode')
+    await press('new-chat-choice-worktree')
+    expect(branch()).toBe('feature/mobile')
+  })
+
+  it('ignores a late restore from a different project and cannot send with an unresolved mode', async () => {
+    const handlers = projectProps()
+    let resolve!: (value: string) => void
+    store.getItemAsync.mockImplementationOnce(
+      () =>
+        new Promise(done => {
+          resolve = done
+        })
+    )
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} />)
+    })
+    expect(handlers.api.preflightWorkspace).not.toHaveBeenCalled()
+    await act(() => composer().props.onSend('Wait for the choice', {}))
+    expect(handlers.onSend).not.toHaveBeenCalled()
+    await act(() => renderer.update(<ConversationScreen {...handlers} selectedProjectId={8} />))
+    await act(() =>
+      resolve(JSON.stringify({ executionMode: 'git_worktree', worktreeBranch: 'other' }))
+    )
+    expect(renderer.root.findByProps({ testID: 'new-chat-work-mode' }).props.label).toBe(
+      '在本地工作'
+    )
+    expect(handlers.api.preflightWorkspace).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps an explicit choice after a save failure and permits retrying the current selection', async () => {
+    const handlers = projectProps()
+    store.getItemAsync.mockResolvedValueOnce('invalid')
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} />)
+    })
+    await act(() => composer().props.onSend('No implicit fallback', {}))
+    expect(handlers.onSend).not.toHaveBeenCalled()
+    const failure = new Error('Storage unavailable')
+    store.setItemAsync.mockRejectedValueOnce(failure)
+    await press('new-chat-work-mode')
+    await press('new-chat-choice-worktree')
+    const notice = renderer.root.findByProps({ testID: 'new-chat-preference-error' })
+    expect(notice.props.error).toBe(failure)
+    expect(renderer.root.findByProps({ testID: 'new-chat-work-mode' }).props.label).toBe(
+      '新建工作树'
+    )
+    await act(() => notice.props.onRetry())
+    expect(renderer.root.findAllByProps({ testID: 'new-chat-preference-error' })).toHaveLength(0)
+    expect(JSON.parse([...store.values.values()][0])).toEqual({
+      executionMode: 'git_worktree',
+      worktreeBranch: null,
+    })
+  })
+
+  it('restores the latest choice while the first write is pending and skips superseded writes', async () => {
+    const handlers = projectProps()
+    let finish!: () => void
+    store.setItemAsync.mockImplementationOnce(
+      () =>
+        new Promise(done => {
+          finish = done
+        })
+    )
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} />)
+    })
+    await press('new-chat-work-mode')
+    await press('new-chat-choice-worktree')
+    await press('new-chat-branch')
+    await press('new-chat-branch-choice-feature/mobile')
+    await press('new-chat-work-mode')
+    await press('new-chat-choice-local')
+    await act(() => renderer.unmount())
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} />)
+    })
+    expect(store.getItemAsync).toHaveBeenCalledTimes(1)
+    expect(renderer.root.findByProps({ testID: 'new-chat-work-mode' }).props.label).toBe(
+      '在本地工作'
+    )
+    await act(() => finish())
+    expect(store.setItemAsync).toHaveBeenCalledTimes(2)
+    expect(JSON.parse([...store.values.values()][0])).toEqual({
+      executionMode: 'current_workspace',
+      worktreeBranch: 'feature/mobile',
+    })
+  })
+
   it('keeps worktree mode separate from an optional current-branch override', async () => {
     const handlers = projectProps()
     await act(() => {
@@ -287,8 +433,9 @@ describe('conversation keyboard layout and model navigation', () => {
     })
     await act(() => renderer.update(<ConversationScreen {...handlers} entryRevision={1} />))
     expect(renderer.root.findByProps({ testID: 'new-chat-work-mode' }).props.label).toBe(
-      '在本地工作'
+      '新建工作树'
     )
+    expect(renderer.root.findByProps({ testID: 'new-chat-branch' }).props.label).toBe('main')
   })
 
   it('allows selecting another branch after a previously listed starting ref becomes invalid', async () => {

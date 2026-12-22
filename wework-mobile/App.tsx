@@ -1,3 +1,4 @@
+import { runtimeProjectUiId } from '../packages/chat-core/src/runtime-project'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 import { ArchivedConversationsScreen } from '@/components/ArchivedConversationsScreen'
 import { taskAddress } from '@/domain/work'
@@ -162,13 +163,13 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
   const pinTarget = runtime.currentAddress
     ? conversationPinTarget(runtime.work, runtime.currentAddress)
     : null
-  const selectedProjectName = useMemo(
+  const selectedProject = useMemo(
     () =>
       workspaces.find(
         item =>
           item.workspace.deviceId === runtime.selectedWorkspace?.deviceId &&
           item.workspace.workspacePath === runtime.selectedWorkspace.workspacePath
-      )?.projectName ?? null,
+      )?.projectWork.project ?? null,
     [runtime.selectedWorkspace, workspaces]
   )
   return (
@@ -397,7 +398,9 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                     onUploadAttachment={runtime.uploadAttachment}
                     running={runtime.running}
                     selectedDeviceId={runtime.selectedDeviceId}
-                    selectedProjectName={selectedProjectName}
+                    selectedProjectName={selectedProject?.name ?? null}
+                    selectedProjectId={selectedProject ? runtimeProjectUiId(selectedProject) : null}
+                    backendSession={config ? `${config.apiBaseUrl}\0${userId}` : null}
                     selectedWorkspace={runtime.selectedWorkspace}
                     sending={runtime.sending}
                     stopping={runtime.stopping}
