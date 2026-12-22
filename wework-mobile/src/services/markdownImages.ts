@@ -48,6 +48,7 @@ export function createMarkdownImageLoader(store: MobileFileStore) {
       throwIfAborted(signal)
       const lease = await store.acquire(request, { signal, complete: true })
       if (!lease.document.mimeType.startsWith('image/') || !lease.document.size) {
+        store.invalidate(request, lease.document.uri)
         lease.release()
         throw new Error('无法预览此图片')
       }

@@ -637,6 +637,19 @@ describe('MobileFileStore', () => {
     expect(native.files.size).toBe(0)
   })
 
+  it('reads the device again after an empty inline image is replaced', async () => {
+    const { store, api } = setup()
+    const loadImage = createMarkdownImageLoader(store)
+    const owner = { deviceId: 'device', path: '/repo' }
+    api.readWorkspaceFileChunk.mockResolvedValueOnce(chunk(''))
+    await expect(loadImage('plot.png', owner, '', options().signal)).rejects.toThrow(
+      '无法预览此图片'
+    )
+    const lease = await loadImage('plot.png', owner, '', options().signal)
+    expect(lease.document.size).toBe(3)
+    lease.release()
+  })
+
   it('shares a completed inline image with the file preview and cancels obsolete reads', async () => {
     const { store, api } = setup()
     const loadImage = createMarkdownImageLoader(store)

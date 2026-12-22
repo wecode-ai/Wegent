@@ -208,9 +208,14 @@ export class MobileFileStore {
     }
   }
 
-  invalidate(request: MobileFileRequest) {
+  invalidate(request: MobileFileRequest, completedUri?: string) {
     const key = mobileFileKey(request)
-    for (const controller of this.pending.get(key) ?? []) controller.abort()
+    if (completedUri !== undefined) {
+      // A rejected image must not evict a newer download or abort a different reader.
+      if (this.cache.get(key)?.complete?.document.uri !== completedUri) return
+    } else {
+      for (const controller of this.pending.get(key) ?? []) controller.abort()
+    }
     this.removeCached(key)
   }
 
