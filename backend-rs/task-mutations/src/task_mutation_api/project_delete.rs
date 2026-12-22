@@ -123,8 +123,7 @@ fn claim_update(
 struct Lease {
     token: String,
     original: i8,
-    executors: Vec<(String, String)>,
-    devices: Vec<String>,
+    refs: Vec<(Option<String>, String)>,
     had_completed_chat: bool,
     target: device::Target,
 }
@@ -186,20 +185,10 @@ async fn claim(
                 skipped = Outcome::Busy;
                 return Err(MysqlError::RowNotFound);
             }
-            let target = device::Target::from_payload(&task.payload);
+            let mut target = device::Target::from_payload(&task.payload);
             let runtime = project_deletion_executor_refs(tx, tables, id, owner).await?;
-            let refs = runtime
-                .pending
-                .into_iter()
-                .map(|(namespace, name)| SubtaskExecutorRow {
-                    executor_namespace: namespace,
-                    executor_name: Some(name),
-                    executor_deleted_at: 0,
-                })
-                .collect();
-            let (executors, devices) = collect_cleanup_targets(refs);
-            let (executors, had_completed_chat) = match filter_inprocess_chat(
-                executors,
+            let (refs, had_completed_chat) = match filter_inprocess_chat(
+                runtime.pending,
                 inprocess_stage_has_finished(
                     target.is_finished(),
                     task.payload["status"]["status"].as_str(),
@@ -213,6 +202,11 @@ async fn claim(
                     return Err(MysqlError::RowNotFound);
                 }
             };
+            if had_completed_chat {
+                // A verified confirmation boundary has no live stage, even
+                // if a prior stage left its device route in the task payload.
+                target.mark_run_finished();
+            }
             let original = task.state;
             task.state = DELETING;
             task.payload
@@ -228,8 +222,7 @@ async fn claim(
             Ok(Lease {
                 token,
                 original,
-                executors,
-                devices,
+                refs,
                 had_completed_chat,
                 target,
             })
@@ -250,8 +243,7 @@ async fn cleanup(
     lease: &mut Lease,
     routes: &mut device::Routes,
 ) -> Outcome {
-    let executors = std::mem::take(&mut lease.executors);
-    let devices = std::mem::take(&mut lease.devices);
+    let (executors, devices) = project_cleanup_targets(std::mem::take(&mut lease.refs));
     let had_completed_chat = lease.had_completed_chat;
     if !devices.is_empty() || lease.target.has_live_device() {
         match tokio::time::timeout(
@@ -272,13 +264,29 @@ async fn cleanup(
     cleanup_runtime(&state.executor_manager, id, executors, had_completed_chat).await
 }
 
+type RuntimeRefs = Vec<(Option<String>, String)>;
+
+fn project_cleanup_targets(refs: RuntimeRefs) -> (Vec<(String, String)>, Vec<String>) {
+    collect_cleanup_targets(
+        refs.into_iter()
+            .map(|(namespace, name)| SubtaskExecutorRow {
+                executor_namespace: namespace,
+                executor_name: Some(name),
+                executor_deleted_at: 0,
+            })
+            .collect(),
+    )
+}
+
 fn filter_inprocess_chat(
-    mut executors: Vec<(String, String)>,
+    mut executors: RuntimeRefs,
     finished: bool,
-) -> Result<(Vec<(String, String)>, bool), Outcome> {
+) -> Result<(RuntimeRefs, bool), Outcome> {
     let original_count = executors.len();
-    executors
-        .retain(|(namespace, name)| (namespace.as_str(), name.as_str()) != INPROCESS_CHAT_EXECUTOR);
+    executors.retain(|(namespace, name)| {
+        (namespace.as_deref(), name.as_str())
+            != (Some(INPROCESS_CHAT_EXECUTOR.0), INPROCESS_CHAT_EXECUTOR.1)
+    });
     let had_chat = executors.len() < original_count;
     if had_chat && !finished {
         // There is no executor Pod to stop. Let the in-process run finish
@@ -511,9 +519,12 @@ mod tests {
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move { runtime_request(&listener, 200, body).await });
             let manager = ExecutorManager::new(format!("http://{address}")).unwrap();
-            let (executors, had_completed_chat) =
-                filter_inprocess_chat(vec![("standalone".into(), "inprocess-chat".into())], true)
-                    .unwrap();
+            let (refs, had_completed_chat) = filter_inprocess_chat(
+                vec![(Some("standalone".into()), "inprocess-chat".into())],
+                true,
+            )
+            .unwrap();
+            let (executors, _) = project_cleanup_targets(refs);
             let outcome = tokio::time::timeout(
                 Duration::from_secs(3),
                 cleanup_runtime(&manager, 42, executors, had_completed_chat),
@@ -563,14 +574,15 @@ mod tests {
             );
         });
         let manager = ExecutorManager::new(format!("http://{address}")).unwrap();
-        let (executors, had_completed_chat) = filter_inprocess_chat(
+        let (refs, had_completed_chat) = filter_inprocess_chat(
             vec![
-                ("standalone".into(), "inprocess-chat".into()),
-                ("worker".into(), "job-42".into()),
+                (Some("standalone".into()), "inprocess-chat".into()),
+                (Some("worker".into()), "job-42".into()),
             ],
             true,
         )
         .unwrap();
+        let (executors, _) = project_cleanup_targets(refs);
         let outcome = tokio::time::timeout(Duration::from_secs(3), async {
             let outcome = cleanup_runtime(&manager, 42, executors, had_completed_chat).await;
             server.await.unwrap();
@@ -583,9 +595,9 @@ mod tests {
 
     #[test]
     fn completed_mixed_history_keeps_real_executor_targets() {
-        let chat = ("standalone".into(), "inprocess-chat".into());
-        let real = ("worker".into(), "job-42".into());
-        let same_name_in_other_namespace = ("worker".into(), "inprocess-chat".into());
+        let chat = (Some("standalone".into()), "inprocess-chat".into());
+        let real = (Some("worker".into()), "job-42".into());
+        let same_name_in_other_namespace = (Some("worker".into()), "inprocess-chat".into());
         let executors = vec![chat, real.clone(), same_name_in_other_namespace.clone()];
         assert_eq!(
             filter_inprocess_chat(executors.clone(), true).unwrap(),
@@ -595,7 +607,7 @@ mod tests {
             filter_inprocess_chat(executors, false),
             Err(Outcome::Queued)
         );
-        let other = vec![("worker".into(), "inprocess-chat".into())];
+        let other = vec![(Some("worker".into()), "inprocess-chat".into())];
         assert_eq!(
             filter_inprocess_chat(other.clone(), false).unwrap(),
             (other, false)

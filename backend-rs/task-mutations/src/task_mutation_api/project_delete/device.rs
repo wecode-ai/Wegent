@@ -45,6 +45,10 @@ impl Target {
         self.finished
     }
 
+    pub(super) fn mark_run_finished(&mut self) {
+        self.finished = true;
+    }
+
     fn lookups<'a>(&'a self, devices: &'a [String]) -> Vec<&'a str> {
         let mut ids: Vec<_> = devices.iter().map(String::as_str).collect();
         if !self.finished {
@@ -251,6 +255,20 @@ fn classify(ack: &Value) -> Result<(), Outcome> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn finished_confirmation_boundary_ignores_only_the_stale_current_device() {
+        let mut target = super::Target::from_payload(&serde_json::json!({
+            "spec": {"device_id":"previous-stage"},
+            "status": {"status":"PENDING_CONFIRMATION"},
+        }));
+        assert!(target.has_live_device());
+        target.mark_run_finished();
+        assert!(!target.has_live_device());
+        let pending = ["known-device".into()];
+        assert_eq!(target.lookups(&pending), ["known-device"]);
+        assert!(!target.needs_confirmation("previous-stage"));
+    }
+
     use super::*;
     use serde_json::json;
 

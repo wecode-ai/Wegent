@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::socketio::chat_references;
+use wegent_task_store::task_store_pipeline::pipeline_confirmation_payload;
 
 /// Handle one `chat:send` event.
 pub async fn handle(
@@ -189,15 +190,11 @@ pub(super) async fn persist_turn(
                     FastApiError::internal()
                 })?;
                 let Some(task_json) = row.as_ref()
-                    .filter(|row| {
-                        task_column::<i64>(row, "user_id") == Some(user_id)
-                            && task_column::<i64>(row, "is_active") != Some(4)
-                    })
-                    .and_then(|row| task_column::<Json<Value>>(row, "json"))
+                    .and_then(|row| pipeline_confirmation_payload(row, user_id))
                 else {
                     return Ok(Completion::Rollback(Err(error_ack("Task not found"))));
                 };
-                scope.task_json = task_json.0;
+                scope.task_json = task_json;
                 if scope.task_json["status"]["status"] != "PENDING_CONFIRMATION" {
                     return Ok(Completion::Rollback(Err(error_ack("Task is not awaiting confirmation"))));
                 }

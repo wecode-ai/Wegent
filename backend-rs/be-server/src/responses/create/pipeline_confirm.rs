@@ -13,14 +13,13 @@
 //! the handoff prompt reuses the shared
 //! [`crate::socketio::chat_send::pipeline_handoff`] reader.
 use brz_http_server::StatusCode;
-use brz_mysql::Json;
 use serde_json::Value;
 
 use crate::http_compat::FastApiError;
 use crate::request_sql::{RequestSql, RouteKey};
 use crate::sql_support::StatementArg;
 use crate::state::AppState;
-use wegent_task_store::projection::task_column;
+use wegent_task_store::task_store_pipeline::pipeline_confirmation_payload;
 
 use super::continuation::Continuation;
 
@@ -153,12 +152,7 @@ pub(crate) async fn advance(
         })?;
     let Some(task_json) = row
         .as_ref()
-        .filter(|row| {
-            task_column::<i64>(row, "user_id") == Some(user_id)
-                && task_column::<i64>(row, "is_active") != Some(4)
-        })
-        .and_then(|row| task_column::<Json<Value>>(row, "json"))
-        .map(|json| json.0)
+        .and_then(|row| pipeline_confirmation_payload(row, user_id))
     else {
         return Err(FastApiError::detail(
             StatusCode::BAD_REQUEST,
