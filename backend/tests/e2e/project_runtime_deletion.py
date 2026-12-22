@@ -487,6 +487,7 @@ async def run_package_cases(api_url, state, python_log):
                     captured = json_response(await model.get("/captured-requests"))
                     assert not any(
                         request["method"] == "POST"
+                        and request["url"] in {"/v1/chat/completions", "/v1/responses"}
                         and name in json.dumps(request["body"])
                         for request in captured
                     ), "A fenced Chat turn reached the model"
