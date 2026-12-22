@@ -196,7 +196,7 @@ test.each([
         viewportHeight / rowHeight + 2,
         true,
         rowHeight,
-        4000,
+        rowHeight,
         rowHeight
       )
       if (cachedSize) expect(onBeforeYield).toHaveBeenCalled()

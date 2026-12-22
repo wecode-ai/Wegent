@@ -31,20 +31,23 @@ export function useMessageRowMeasure(
     ) => {
       const index = Number(row.dataset.index)
       const observedBorder = entry?.borderBoxSize?.[0]
-      // TanStack can deliver resize entries in the next animation frame.
-      // A prior column width must not overwrite the newly measured row.
+      // A deferred observation can predate a committed row measurement even at the
+      // same width. Verify a conflicting height before it can move the reader.
       const border =
         layoutWidth && observedBorder && Math.round(observedBorder.inlineSize) !== layoutWidth
           ? undefined
           : observedBorder
-      const rect = border ? null : (initialBounds.get(row) ?? row.getBoundingClientRect())
+      const cachedSize = virtualizer.itemSizeCache.get(virtualizer.options.getItemKey(index))
+      const verifyHeight = border && cachedSize !== Math.round(border.blockSize)
+      const rect =
+        !border || verifyHeight ? (initialBounds.get(row) ?? row.getBoundingClientRect()) : null
       if (!entry) initialBounds.delete(row)
-      const width = border?.inlineSize ?? rect!.width
-      const height = border?.blockSize ?? rect!.height
+      const width = rect?.width ?? border!.inlineSize
+      const height = rect?.height ?? border!.blockSize
       const measuredSize = Math.round(height)
       if (width <= 0 || height <= 0) {
-        const item = virtualizer.getVirtualItems().find(item => item.index === index)
-        return item?.size ?? virtualizer.options.estimateSize(index)
+        // A hidden row can still be attached after the virtual range has moved.
+        return cachedSize ?? virtualizer.options.estimateSize(index)
       }
       // Entries are delivered through rAF and may describe a placeholder that
       // has since rendered real Markdown, even at the same width. Only a live
@@ -244,8 +247,13 @@ function measureAttachedRows(
       if (!initialBounds.has(row)) continue
       const index = Number(row.dataset.index)
       const size = virtualizer.options.measureElement(row, undefined, virtualizer)
-      const item = virtualizer.getVirtualItems().find(item => item.index === index)
-      if (item && item.size !== size) virtualizer.resizeItem(index, size)
+      // Reading the offset can temporarily exclude this row from the calculated
+      // range. Commit its size while it is still mounted. TanStack skips equal sizes.
+      if (
+        row.isConnected &&
+        virtualizer.elementsCache.get(virtualizer.options.getItemKey(index)) === row
+      )
+        virtualizer.resizeItem(index, size)
     }
   } finally {
     rows.forEach(row => initialBounds.delete(row))

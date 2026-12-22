@@ -13,3 +13,4 @@ export {
 } from "./MarkdownServices";
 export { extractAssistantFileCitations } from "./assistantAnnotations";
 export { extractMarkdownImages } from './assistantMarkdownImages'
+export { useMarkdownWindowingScope } from './MarkdownWindowingScope'
