@@ -11,6 +11,7 @@ import {
   writeMatrixReport,
 } from './model-matrix-audit.mjs'
 import {
+  MATRIX_SKILL_NAME,
   MATRIX_SKILL_CANARY,
   MATRIX_UNUSED_SKILL_CANARY,
   MATRIX_SKILL_DESCRIPTION,
@@ -2065,6 +2066,21 @@ async function verifyRetryFailureRestoration(control, composerSelector) {
   )
 }
 
+export async function prepareModelMatrixSkills(workspacePath) {
+  const skillPath = matrixSkillPath(workspacePath)
+  await mkdir(dirname(skillPath), { recursive: true })
+  await writeFile(
+    skillPath,
+    `---\nname: ${MATRIX_SKILL_NAME}\ndescription: ${MATRIX_SKILL_DESCRIPTION}\n---\n\n${MATRIX_SKILL_CANARY}\n`
+  )
+  const unusedSkillDirectory = join(workspacePath, '.agents', 'skills', 'model-matrix-unused')
+  await mkdir(unusedSkillDirectory, { recursive: true })
+  await writeFile(
+    join(unusedSkillDirectory, 'SKILL.md'),
+    `---\nname: model-matrix-unused\ndescription: An unrelated matrix fixture skill.\n---\n\n${MATRIX_UNUSED_SKILL_CANARY}\n`
+  )
+}
+
 async function verifyModelProtocolMatrix({
   cases,
   composerSelector,
@@ -2078,17 +2094,6 @@ async function verifyModelProtocolMatrix({
   workspacePath,
   collectFailures = false,
 }) {
-  await mkdir(join(workspacePath, '.agents', 'skills', 'model-matrix'), { recursive: true })
-  await writeFile(
-    matrixSkillPath(workspacePath),
-    `---\nname: model-matrix\ndescription: ${MATRIX_SKILL_DESCRIPTION}\n---\n\n${MATRIX_SKILL_CANARY}\n`
-  )
-  const unusedSkillDirectory = join(workspacePath, '.agents', 'skills', 'model-matrix-unused')
-  await mkdir(unusedSkillDirectory, { recursive: true })
-  await writeFile(
-    join(unusedSkillDirectory, 'SKILL.md'),
-    `---\nname: model-matrix-unused\ndescription: An unrelated matrix fixture skill.\n---\n\n${MATRIX_UNUSED_SKILL_CANARY}\n`
-  )
   let hasConfirmedCatalogSync = false
   const focusedCases = process.env.WEWORK_E2E_MODEL_MATRIX_CASES?.split(',')
   for (const [caseIndex, model] of cases.entries()) {
