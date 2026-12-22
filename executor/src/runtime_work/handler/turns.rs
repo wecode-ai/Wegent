@@ -1822,6 +1822,7 @@ impl RuntimeWorkRpcHandler {
             if changed {
                 link.interaction_status = status.map(ToOwned::to_owned);
                 link.updated_at = now_ms().max(link.updated_at);
+                crate::runtime_work::stand_in_report::interaction(link, link.updated_at, status);
             }
         });
         if updated.is_some() && changed {
@@ -4551,6 +4552,7 @@ impl RuntimeWorkRpcHandler {
                     status,
                     active_turn.is_none() && interrupted_turn.is_some(),
                     parent_outcome,
+                    super::stand_in_outcome::Outcome::from_execution(&turn.outcome),
                 );
                 if !finished {
                     log_executor_event(

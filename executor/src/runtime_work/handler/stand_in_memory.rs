@@ -207,6 +207,7 @@ impl RuntimeWorkRpcHandler {
             additional.remove("wework.stand-in.policy-update");
         }
         refresh_execution_policy(request)?;
+        super::stand_in_outcome::prepare(request)?;
         self.refresh_connection_guidance(request)?;
         let Some(origin) = request.extra.get("origin") else {
             return Ok(None);

@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use super::stand_in_outcome::Outcome;
 use super::stand_in_task_results::{stage_stand_in_completion_outbox, StandInCompletion};
 use super::*;
 
@@ -281,6 +282,7 @@ impl RuntimeWorkRpcHandler {
             let started_at = now_ms().max(link.updated_at.max(link.recency_at).saturating_add(1));
             link.updated_at = started_at;
             link.recency_at = started_at;
+            crate::runtime_work::stand_in_report::start(link, started_at);
             link.completed_at = None;
         });
         (execution_id, link)
@@ -407,9 +409,13 @@ impl RuntimeWorkRpcHandler {
             return false;
         };
         request_execution_stop(control);
-        if !self.finish_claimed_local_task(local_task_id, active, status, |link| {
-            apply_terminal_execution_state(link, thread_id.clone(), status)
-        }) {
+        if !self.finish_claimed_local_task(
+            local_task_id,
+            active,
+            status,
+            Outcome::Unknown,
+            |link| apply_terminal_execution_state(link, thread_id.clone(), status),
+        ) {
             return false;
         }
         log_settled_local_execution(local_task_id, status, reason);
@@ -563,28 +569,34 @@ impl RuntimeWorkRpcHandler {
         if control.execution_id != execution_id || !control.stop_requested {
             return false;
         }
-        self.finish_claimed_local_task(local_task_id, active, "cancelled", |link| {
-            let thread = link.thread_id.clone();
-            let native_turn = crate::runtime_work::lifecycle::native_execution_state(link)
-                .and_then(|state| state.turn_id);
-            if let (Some(thread), Some(turn)) = (thread, native_turn) {
-                super::stand_in_subagents::record_native_child_parent_outcome(
-                    link, &thread, &turn, false,
-                );
-            }
-            link.updated_at = now_ms();
-            link.completed_at = Some(link.updated_at);
-            link.status = "cancelled".to_owned();
-            // Async Codex questions are answered by a subsequent message, even after stop.
-            if link.runtime != "codex"
-                || link.interaction_status.as_deref() != Some(INTERACTION_AWAITING_USER_REPLY)
-            {
-                link.interaction_status = None;
-            }
-            crate::runtime_work::lifecycle::settle_native_execution(link, "cancelled");
-            apply_local_execution_state(link, false, None);
-            false
-        })
+        self.finish_claimed_local_task(
+            local_task_id,
+            active,
+            "cancelled",
+            Outcome::Unknown,
+            |link| {
+                let thread = link.thread_id.clone();
+                let native_turn = crate::runtime_work::lifecycle::native_execution_state(link)
+                    .and_then(|state| state.turn_id);
+                if let (Some(thread), Some(turn)) = (thread, native_turn) {
+                    super::stand_in_subagents::record_native_child_parent_outcome(
+                        link, &thread, &turn, false,
+                    );
+                }
+                link.updated_at = now_ms();
+                link.completed_at = Some(link.updated_at);
+                link.status = "cancelled".to_owned();
+                // Async Codex questions are answered by a subsequent message, even after stop.
+                if link.runtime != "codex"
+                    || link.interaction_status.as_deref() != Some(INTERACTION_AWAITING_USER_REPLY)
+                {
+                    link.interaction_status = None;
+                }
+                crate::runtime_work::lifecycle::settle_native_execution(link, "cancelled");
+                apply_local_execution_state(link, false, None);
+                false
+            },
+        )
     }
 
     pub(super) fn fail_local_task_execution_start(
@@ -879,6 +891,7 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         execution_id: u64,
         status: &str,
+        outcome: Outcome,
     ) -> bool {
         let active = self
             .active_local_executions
@@ -890,7 +903,7 @@ impl RuntimeWorkRpcHandler {
         {
             return false;
         }
-        self.finish_claimed_local_task(task, active, status, |link| {
+        self.finish_claimed_local_task(task, active, status, outcome, |link| {
             apply_shell_terminal_state(link, status);
             false
         })
@@ -903,9 +916,13 @@ impl RuntimeWorkRpcHandler {
         thread_id: Option<String>,
         status: &str,
     ) -> bool {
-        self.finish_local_task_with_update(local_task_id, execution_id, status, |link| {
-            complete_local_execution_link(link, thread_id.clone(), status)
-        })
+        self.finish_local_task_with_update(
+            local_task_id,
+            execution_id,
+            status,
+            Outcome::Unknown,
+            |link| complete_local_execution_link(link, thread_id.clone(), status),
+        )
     }
 
     pub(super) fn finish_codex_local_task(
@@ -916,8 +933,9 @@ impl RuntimeWorkRpcHandler {
         status: &str,
         recovered: bool,
         parent_outcome: Option<(&str, bool)>,
+        outcome: Outcome,
     ) -> bool {
-        self.finish_local_task_with_update(local_task_id, execution_id, status, |link| {
+        self.finish_local_task_with_update(local_task_id, execution_id, status, outcome, |link| {
             if let Some((turn, succeeded)) = parent_outcome.filter(|(turn, _)| {
                 crate::runtime_work::lifecycle::native_execution_state(link).is_none_or(|state| {
                     state.outcome.is_none()
@@ -941,12 +959,13 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         execution_id: u64,
         status: &str,
+        outcome: Outcome,
         update: impl FnMut(&mut RuntimeTaskLink) -> bool,
     ) -> bool {
         let Some(active) = self.current_execution_guard(local_task_id, execution_id) else {
             return false;
         };
-        self.finish_claimed_local_task(local_task_id, active, status, update)
+        self.finish_claimed_local_task(local_task_id, active, status, outcome, update)
     }
 
     fn finish_claimed_local_task(
@@ -954,6 +973,7 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         mut active: std::sync::MutexGuard<'_, HashMap<String, ActiveLocalExecution>>,
         status: &str,
+        outcome: Outcome,
         mut update: impl FnMut(&mut RuntimeTaskLink) -> bool,
     ) -> bool {
         let mut completion = StandInCompletion::default();
@@ -964,7 +984,7 @@ impl RuntimeWorkRpcHandler {
                 |link| {
                     let clear_messages = update(link);
                     (clear_messages, {
-                        completion = StandInCompletion::record(link, status, true);
+                        completion = StandInCompletion::record(link, status, true, outcome);
                         completion.role_receipt()
                     })
                 },

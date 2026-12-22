@@ -30,7 +30,7 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { DeviceInfo } from '@/types/api'
 import type { CollaborationProject } from '@wegent/collaboration'
 import { StandInOverviewPage } from './StandInOverviewPage'
-import { standInOverviewFixture } from './StandInOverviewPage.testFixtures'
+import { standInOverviewFixture, standInReportFixture } from './StandInOverviewPage.testFixtures'
 import { StandInPopover } from './StandInPopover'
 
 vi.mock('@/components/layout/workspace-panels/TemporaryChatPanel', () => ({
@@ -724,6 +724,55 @@ describe('StandInPopover integration', () => {
       'true'
     )
   })
+})
+
+it('keeps chat mounted and reads earlier runs only for the requested report period', async () => {
+  const user = userEvent.setup()
+  const { props, reportRuns, services, items } = standInReportFixture()
+  renderConnected(
+    <RuntimeTaskLifecycleProvider store={new RuntimeTaskLifecycleStore()}>
+      <RuntimeTaskRemindersContext.Provider value={{ ...EMPTY_RUNTIME_TASK_REMINDERS, items }}>
+        <StandInOverviewPage
+          {...props}
+          services={services}
+          devices={[makeDevice('device', 'local')]}
+          initialDeviceId="device"
+          primaryDeviceId="device"
+        />
+      </RuntimeTaskRemindersContext.Provider>
+    </RuntimeTaskLifecycleProvider>
+  )
+  const chat = await screen.findByTestId('stand-in-conversation')
+  const toggle = await screen.findByTestId('stand-in-report-toggle')
+  await user.click(toggle)
+  expect(await screen.findByTestId('stand-in-report-row-issue')).toBeInTheDocument()
+  expect(screen.getByTestId('stand-in-report-carry')).toHaveTextContent('等待对方')
+  expect(screen.getByTestId('stand-in-report-filter-all')).toHaveTextContent('2')
+  expect(reportRuns).not.toHaveBeenCalled()
+  const pickSource = async (source: string) => {
+    await user.click(screen.getByTestId('stand-in-report-source'))
+    await user.click(await screen.findByTestId('stand-in-report-source-' + source))
+  }
+  await pickSource('dingtalk')
+  expect(screen.getByTestId('stand-in-report-row-ding')).toHaveTextContent('钉钉 · Team chat')
+  expect(screen.queryByTestId('stand-in-report-row-issue')).not.toBeInTheDocument()
+  expect(screen.getByTestId('stand-in-report-filter-all')).toHaveTextContent('1')
+  expect(screen.getByTestId('stand-in-report-filter-completed')).toHaveTextContent('0')
+  await user.click(screen.getByTestId('stand-in-report-yesterday'))
+  expect(screen.queryByTestId('stand-in-report-carry')).not.toBeInTheDocument()
+  expect(screen.getByTestId('stand-in-report-source')).toHaveTextContent('钉钉')
+  expect(await screen.findByTestId('stand-in-report-empty')).toHaveTextContent('钉钉')
+  await pickSource('collaboration')
+  expect(await screen.findByTestId('stand-in-report-row-issue')).toBeInTheDocument()
+  expect(screen.getByTestId('stand-in-report-row-awaiting')).toHaveTextContent('等待对方')
+  expect(reportRuns).toHaveBeenCalledOnce()
+  await user.click(toggle)
+  expect(screen.queryByTestId('stand-in-report')).not.toBeInTheDocument()
+  expect(screen.getByTestId('stand-in-conversation')).toBe(chat)
+  await user.click(toggle)
+  await user.click(screen.getByTestId('stand-in-overview-role-default'))
+  expect(screen.getByTestId('stand-in-report')).toBeInTheDocument()
+  expect(screen.queryByTestId('stand-in-report-row-issue')).not.toBeInTheDocument()
 })
 
 it('shows and announces only the current chat count across sessions and device aliases', async () => {

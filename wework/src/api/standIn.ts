@@ -666,6 +666,12 @@ export interface StandInExecutorApi {
     userId: number,
     deviceId: string
   ): Promise<{ items: StandInInboxWork[]; sourceErrors: StandInSourceError[] }>
+  reportRuns(
+    userId: number,
+    deviceId: string,
+    roleId: string,
+    reportTaskIds: string[]
+  ): Promise<{ report: Record<string, unknown> }>
   remoteRoleBranches(
     userId: number,
     deviceId: string,
@@ -1084,6 +1090,8 @@ export function createStandInExecutorApi(
       await request('runtime.stand_in.memory.delete', { userId, id, version }, deviceId)
     },
     inbox: (userId, deviceId) => request('runtime.stand_in.work.list', { userId }, deviceId),
+    reportRuns: (userId, deviceId, roleId, reportTaskIds) =>
+      request('runtime.stand_in.work.list', { userId, roleId, reportTaskIds }, deviceId),
     remoteRoleBranches: (userId, deviceId, taskId) =>
       request('runtime.stand_in.role_task.branches', { userId, taskId }, deviceId),
     cancelRoleWork: async (userId, deviceId, taskId, root, branchTaskId) => {

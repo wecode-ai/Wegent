@@ -248,6 +248,7 @@ pub(super) use stand_in_subagents::{
     NATIVE_CHILDREN, NATIVE_CHILD_PARENT_OUTCOME, NATIVE_CHILD_RESULTS,
 };
 mod stand_in_task_permissions;
+mod stand_in_outcome;
 mod stand_in_task_results;
 mod stand_in_tasks;
 mod stand_in_telemetry;
