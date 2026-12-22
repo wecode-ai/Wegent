@@ -4219,6 +4219,9 @@ impl RuntimeWorkRpcHandler {
         // `turn/interrupt` leaves a command running past its yield window alive
         // as a background terminal; a stop must end the work it started. The
         // send gate is still held, so no new turn can start a command meanwhile.
+        // Look again: a command can start between the snapshot and the stop.
+        let cleanup_thread_id =
+            cleanup_thread_id.or_else(|| self.terminal_cleanup_thread(&local_task_id));
         let terminals_stopped = self
             .finish_cancelled_turn_terminals(
                 &local_task_id,
@@ -4307,6 +4310,14 @@ impl RuntimeWorkRpcHandler {
                             .contains_key(task_id)
                 }) {
                     self.settle_cancelled_idle_task(task_id, runtime_session_id_from_link(&link));
+                }
+                // No running turn is affected: retry only a cleanup an earlier
+                // stop left pending, never an active turn's terminals.
+                if !self.is_busy_local_task(task_id) {
+                    let retained = self.retained_terminal_cleanup_thread(task_id);
+                    cleanup_pending = !self
+                        .finish_cancelled_turn_terminals(task_id, retained.as_deref(), stop_timeout)
+                        .await;
                 }
             }
         }

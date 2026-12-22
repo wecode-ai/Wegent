@@ -29,6 +29,7 @@ const RUNNING_PROMPT = 'WEWORK_STOP_WHILE_COMMAND_RUNS'
 const RUNNING_CALL = 'stop-running-command'
 const HEARTBEAT = '.wework-e2e-stop-heartbeat'
 const HEARTBEAT_QUIET_MS = 3_000
+const CLEANUP_BUDGET_MS = 15_000
 
 export function createStreamingCommandCancellationChecks({
   workspacePath,
@@ -232,8 +233,23 @@ export function createStreamingCommandCancellationChecks({
         'The turn running the command was not stopped',
         10_000
       )
-      // Let a write already in flight land, then the process must stay silent.
-      await delay(1_000)
+      // A cancelled turn does not yet mean its terminals are cleaned: wait,
+      // within the stop's cleanup budget, until the process goes quiet.
+      let last = await size()
+      let quietSince = Date.now()
+      await waitForValue(
+        async () => {
+          const now = await size()
+          if (now !== last) {
+            last = now
+            quietSince = Date.now()
+          }
+          return Date.now() - quietSince
+        },
+        quietFor => quietFor >= 1_000,
+        'The command kept running past the stop cleanup budget',
+        CLEANUP_BUDGET_MS
+      )
       const stopped = await size()
       await delay(HEARTBEAT_QUIET_MS)
       assert.equal(await size(), stopped, 'The command kept running after its turn was stopped')

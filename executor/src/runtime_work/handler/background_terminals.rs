@@ -110,9 +110,19 @@ impl RuntimeWorkRpcHandler {
         .then_some(thread_id)
     }
 
+    /// The thread of a failed earlier cleanup this task still owes, if any.
+    pub(super) fn retained_terminal_cleanup_thread(&self, task_id: &str) -> Option<String> {
+        let link = self.local_task_link(task_id)?;
+        let thread_id = runtime_session_id_from_link(&link)?;
+        pending_terminal_cleanup(&link, &thread_id).then_some(thread_id)
+    }
+
     /// Serializes a thread's cleanups with their pending-marker updates, so an
     /// older success cannot erase the record of a newer failure.
-    fn terminal_cleanup_gate(&self, thread_id: &str) -> Arc<super::collection::TaskSendGate> {
+    pub(super) fn terminal_cleanup_gate(
+        &self,
+        thread_id: &str,
+    ) -> Arc<super::collection::TaskSendGate> {
         self.task_send_gate_for_canonical_id(&format!("terminal-cleanup:{thread_id}"))
     }
 
@@ -127,10 +137,17 @@ impl RuntimeWorkRpcHandler {
         let Some(thread_id) = cleanup_thread_id else {
             return true;
         };
+        // Waiting behind another cleanup counts against the stop's own budget.
+        let deadline = tokio::time::Instant::now() + stop_timeout;
         let gate = self.terminal_cleanup_gate(thread_id);
-        let _cleanup = gate.lock().await;
+        let Ok(_cleanup) = tokio::time::timeout_at(deadline, gate.lock()).await else {
+            // Keep the obligation: the next stop retries it.
+            self.record_pending_terminal_cleanup(task_id, thread_id, true);
+            return false;
+        };
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let stopped = self
-            .stop_cancelled_turn_terminals(thread_id, stop_timeout)
+            .stop_cancelled_turn_terminals(thread_id, remaining)
             .await;
         self.record_pending_terminal_cleanup(task_id, thread_id, !stopped);
         stopped

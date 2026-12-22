@@ -209,6 +209,59 @@ async fn cancelling_the_running_message_cleans_its_background_terminals() {
 }
 
 #[tokio::test]
+async fn waiting_behind_another_cleanup_counts_against_the_stop_timeout() {
+    let (handler, root) = running_turn("cancel-terminal-gate-timeout", "inProgress");
+    fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
+    // Another cleanup of the same thread is still waiting for Codex.
+    let gate = handler.terminal_cleanup_gate("thread-1");
+    let held = gate.lock().await;
+
+    let started = std::time::Instant::now();
+    let response = handler
+        .cancel_task_with_timeout(
+            json!({"taskId": "task-1", "workspacePath": "/tmp/project"}),
+            Duration::from_millis(500),
+        )
+        .await
+        .expect("cancel should return a successful IPC response");
+
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(response["cleanupPending"], true);
+    assert_eq!(
+        handler.local_task_link("task-1").unwrap().runtime_handle["pendingTerminalCleanupThreadId"],
+        "thread-1"
+    );
+    drop(held);
+    assert!(clean_requests(&handler, root).await.is_empty());
+}
+
+#[tokio::test]
+async fn cancelling_an_unmatched_message_retries_a_retained_cleanup_only_when_idle() {
+    let (mut handler, root) = isolated_runtime_work_handler("cancel-terminal-unmatched-message");
+    let mut link =
+        RuntimeTaskLink::new_pending("task-1".into(), "/tmp/project".into(), "Task".into());
+    link.thread_id = Some("thread-1".into());
+    link.runtime_handle = json!({"pendingTerminalCleanupThreadId": "thread-1"});
+    handler.upsert_local_task(link);
+    install_native_history(&mut handler, &root, vec![], None);
+    fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
+
+    let response = handler
+        .cancel_task_with_timeout(
+            json!({"taskId": "task-1", "workspacePath": "/tmp/project", "clientUserMessageId": "gone"}),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("cancel should return a successful IPC response");
+
+    assert_eq!(response["cleanupPending"], false);
+    assert!(handler.local_task_link("task-1").unwrap().runtime_handle
+        ["pendingTerminalCleanupThreadId"]
+        .is_null());
+    assert_eq!(clean_requests(&handler, root).await.len(), 1);
+}
+
+#[tokio::test]
 async fn explicit_terminal_cleanup_settles_a_failed_stop_cleanup() {
     let (handler, root) = isolated_runtime_work_handler("cancel-terminal-explicit-clean");
     let mut link =

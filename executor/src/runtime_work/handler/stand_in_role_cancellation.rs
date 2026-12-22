@@ -153,14 +153,30 @@ impl RuntimeWorkRpcHandler {
             )
         {
             // A settled task may still owe an earlier stop's terminal cleanup.
-            let cleanup_thread_id = self.terminal_cleanup_thread(id);
-            return Ok(self
-                .finish_cancelled_turn_terminals(
-                    id,
-                    cleanup_thread_id.as_deref(),
-                    Duration::from_secs(10),
-                )
-                .await);
+            // Hold the send gate so no retry starts while it runs, then confirm
+            // the task is still settled before reporting the stop.
+            let gate = self.task_send_gate(id);
+            let _send = gate.lock().await;
+            let settled = || {
+                !self.is_busy_local_task(id)
+                    && self.local_task_link(id).is_some_and(|link| {
+                        matches!(
+                            link.status.as_str(),
+                            "done" | "failed" | "cancelled" | "archived"
+                        )
+                    })
+            };
+            if settled() {
+                let cleanup_thread_id = self.terminal_cleanup_thread(id);
+                let stopped = self
+                    .finish_cancelled_turn_terminals(
+                        id,
+                        cleanup_thread_id.as_deref(),
+                        Duration::from_secs(10),
+                    )
+                    .await;
+                return Ok(stopped && settled());
+            }
         }
         let result = self
             .cancel_task_with_stop_policy(
