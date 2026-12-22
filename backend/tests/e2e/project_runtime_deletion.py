@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import signal
 from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path
@@ -527,10 +528,11 @@ async def run_package_cases(api_url, state, python_log):
                         )
                         await asyncio.wait_for(stream, 15)
                         await wait_for_model(model, name, 0)
-                        assert (
-                            f'POST {STOP.format(task)} HTTP/1.1" 204'
-                            in python_log.read_text()[offset:]
-                        )
+                        stop_path = re.escape(STOP.format(task))
+                        assert re.search(
+                            rf"response: POST {stop_path} .*\b204\s",
+                            python_log.read_text()[offset:],
+                        ), "Python never acknowledged the project deletion's stop-local-chat request"
                 print(f"PASS project runtime deletion: {case}", flush=True)
 
 
