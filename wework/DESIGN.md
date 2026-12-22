@@ -466,7 +466,7 @@ for hover and selection, `8px` horizontal padding, an `8px` icon-label gap and
 `14px` text. Use secondary text for inactive tabs and primary text for the
 active tab. Close controls may reveal on hover or focus and must remain
 keyboard accessible.
-For mutually exclusive filters within one view, see
+For mutually exclusive settings and filters within one view, see
 [sliding segmented controls](#68-sliding-segmented-controls).
 
 ### 5.3 Sidebar
@@ -1050,12 +1050,14 @@ content inset so card edges do not overlap the vertical thumb.
 ### 6.8 Sliding segmented controls
 
 Use the shared [`SegmentedControl`](../packages/collaboration/src/controls/SegmentedControl.tsx)
-with `appearance="sliding"` for a small set of mutually exclusive filters that
-fit on one line and update the same view. Keep page navigation in tabs and
-use the default appearance for compact settings. Compare `Default` and
-`Sliding` in [Storybook](src/stories/SegmentedControl.stories.tsx).
+for small sets of mutually exclusive settings and filters within a view.
+All segmented controls use the same sliding indicator, including compact
+settings and the Agent capability source. Use tabs for page navigation.
+See the [Storybook example](src/stories/SegmentedControl.stories.tsx).
 
-- **Track.** Use equal-width segments with no gap, a borderless neutral track,
+- **Track.** Keep segments in one row with equal widths and no gap. If the
+  track needs horizontal scrolling, scroll its parent so the indicator stays
+  aligned with the selected segment. Use a borderless neutral track,
   a `12px` outer radius and a `3px` inset. Each segment is at least `32px` high
   on desktop. Preserve a minimum `44px × 44px` touch target on mobile.
 - **Selection.** Place one rounded surface behind the selected label. Use a
@@ -1063,7 +1065,7 @@ use the default appearance for compact settings. Compare `Default` and
   on a lightly tinted track in light mode and a translucent light surface on
   a darker track in dark mode. Give the active label primary text contrast.
   Hover may tint an inactive segment without moving the selection.
-- **Motion.** Apply the filter immediately. Slide only the selection surface
+- **Motion.** Reflect selection changes immediately. Slide only the selection surface
   using `translateX` in steps of its own width over `300ms` with
   `cubic-bezier(0.32, 0, 0.2, 1)`. Keep labels, icons, counts and the surrounding
   layout stationary. Resizing must keep the surface aligned with the selected

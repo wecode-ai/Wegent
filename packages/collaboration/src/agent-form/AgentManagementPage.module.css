@@ -15,11 +15,11 @@
   --line: rgb(var(--color-border));
   --mid: rgb(var(--color-text-secondary));
 }
-.hero,
 .actions {
   display: flex;
   align-items: center;
-  gap: 0.7em;
+  gap: 0.5em;
+  justify-content: flex-end;
 }
 .scroll {
   min-height: 0;
@@ -29,59 +29,53 @@
 }
 .body {
   composes: body from '../platform/CollaborationSection.module.css';
-  container: studio / inline-size;
 }
-.hero {
-  margin-bottom: 0.93em;
-  gap: 0.83em;
-  flex-wrap: wrap;
-}
-.heading {
+.editorTabs {
+  display: flex;
+  min-height: 0;
   flex: 1;
-  min-width: 8em;
-  overflow-wrap: anywhere;
+  flex-direction: column;
 }
-.heading h1 {
-  font-size: 1.45em;
-  line-height: 1.42;
-  font-weight: 595;
-  letter-spacing: -0.02em;
-  margin: 0;
-}
-.heading > span {
-  display: block;
-  margin-top: 0.32em;
-  font-size: 0.906em;
-  line-height: 1.54;
-  color: var(--mid);
-}
-.avatar {
-  display: grid;
-  place-items: center;
+.toolbarRow {
   flex: none;
-  background: rgb(var(--color-link) / 10%);
-  color: rgb(var(--color-link));
-  height: 3.49em;
-  width: 3.49em;
-  border-radius: 1em;
+  container: studio / inline-size;
+  overflow: hidden;
+  scrollbar-gutter: stable;
 }
-.avatar svg {
-  width: 72%;
-  height: 72%;
+.editorScroll {
+  composes: scroll;
+  overflow-anchor: none;
 }
-.actions {
-  gap: 0.4em;
+.toolbarRow > .toolbar,
+.editorBody {
+  max-width: 56rem;
+  margin-inline: auto;
+  padding-inline: 20px;
+  width: 100%;
+  font-size: var(--text-base);
 }
-:is(.page, .settingsMenu) .tabs {
-  column-gap: 1.04em;
+.editorBody {
+  container: studio / inline-size;
+  min-height: var(--agent-visible-bottom, 0);
+  padding-block: 24px 32px;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  box-shadow: inset 0 -1px var(--line);
+}
+.toolbar .tabs {
+  min-width: 0;
   overflow-x: auto;
-  margin-bottom: 1.06em;
+  gap: 24px;
+  border: none;
 }
-:is(.page, .settingsMenu) .tabs button {
-  padding: 0.41em 0.32em 0.78em;
-  font-size: 0.969em;
-  line-height: 1.47;
-  letter-spacing: 0;
+.toolbar .tabs button {
+  min-height: 56px;
+  padding: 0;
+  font-size: var(--text-base);
   white-space: nowrap;
 }
 .settingsMenu {
@@ -97,11 +91,15 @@
   container: studio / inline-size;
 }
 .settingsMenu .tabs {
-  margin-bottom: 0;
+  column-gap: 1.04em;
+  overflow-x: auto;
   border-bottom: 0;
 }
 .settingsMenu .tabs button {
-  padding-block: 1.1em;
+  padding: 1.1em 0.32em;
+  line-height: 1.47;
+  letter-spacing: 0;
+  white-space: nowrap;
   font-size: var(--text-sm);
 }
 .settingsTitle {
@@ -129,25 +127,14 @@
 .tabs button[aria-selected='true'] {
   font-weight: 580;
 }
-.page .tabs {
-  border-bottom: 0;
-  box-shadow: inset 0 -1px var(--line);
-}
-.settings:not([hidden]) {
-  display: grid;
-  grid-template-columns: minmax(0, 1.19fr) minmax(19em, 1fr);
-  align-items: start;
-  gap: 1.75em;
-}
-.basics,
-.capabilities,
-.identity > * {
-  min-width: 0;
-}
+.settings:not([hidden]),
 .basics {
   display: grid;
-  gap: 0.88em;
   grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+}
+.identity > * {
+  min-width: 0;
 }
 .identity {
   display: grid;
@@ -158,31 +145,29 @@
 .identity > div > span:first-child,
 .identity label > span,
 .about label > span,
+.instructions label > span,
+.instructions > div > div:first-child > span,
 .maintainers > span,
 .basics > div > span:first-child {
   display: block;
   color: rgb(var(--color-text-primary));
-  font-size: calc(var(--studio-font-size) * 0.93);
-  font-weight: 545;
+  font-size: var(--text-base);
+  font-weight: 500;
   line-height: 1.52;
 }
 .identity:has(> :only-child) {
   grid-template-columns: 1fr;
 }
 .identity:has(> :nth-child(2):last-child) {
-  grid-template-columns: 1.2fr 1fr;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
 }
 .basics > div > button,
 .basics .identity input,
 .basics .identity button,
 .basics .about textarea {
   width: 100%;
-  min-height: 2.647em;
-  border-radius: 0.59em;
-  font-size: var(--studio-font-size);
+  font-size: var(--text-base);
   font-weight: 400;
-  line-height: 1.55;
-  padding: 0.48em 0.65em;
 }
 .maintainers button {
   justify-content: space-between;
@@ -200,70 +185,141 @@
   min-height: 4.5em;
   resize: vertical;
 }
-.instructions textarea,
-.instructions [contenteditable] {
-  min-height: 12.857em;
-  font-size: var(--studio-font-size);
-  line-height: 1.56;
-  font-weight: 400;
-  padding: 0.48em 0.65em;
-  border-radius: 0.59em;
+.instructions :is(textarea, [role='textbox'], :global(.composer-prosemirror-placeholder)) {
+  font-size: var(--text-base);
+  line-height: 1.7;
+  min-height: calc(7lh + 26px);
+  max-height: clamp(12lh, 48dvh, 24lh);
+  padding: 12px;
+  scroll-padding-block: 12px;
 }
-.settings:has(> .basics:only-child) {
-  grid-template-columns: minmax(0, 1fr);
+.instructions textarea {
+  field-sizing: content;
+}
+/* The editor and placeholder occupy the same grid cell. Keep the text visible under the caret. */
+.instructions [role='textbox'] {
+  background: transparent;
+}
+.instructions [role='textbox'] li + li {
+  margin-block-start: 6px;
+}
+.instructions :global(.composer-prosemirror-placeholder) {
+  color: var(--mid) !important;
+  border-color: transparent;
+}
+.instructions [role='textbox']:focus,
+.basics :is(input, textarea):focus {
+  border-color: rgb(var(--color-focus) / 65%);
+  box-shadow: 0 0 0 2px rgb(var(--color-focus) / 15%);
 }
 .capabilities {
-  border-inline-start: 1px solid var(--line);
-  padding-inline-start: 1.68em;
+  overflow-wrap: anywhere;
+}
+.capabilities > section {
+  border-top: 1px solid var(--line);
+}
+.capabilities > section:last-child {
+  border-bottom: 1px solid var(--line);
+}
+.disclosure > button {
+  min-height: 52px;
+  padding: 12px 4px;
+  border-radius: 0;
+  align-items: center;
+}
+.disclosure > button > svg {
+  order: -1;
+  margin: 0;
+}
+.configurationRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  min-width: 0;
+  flex: 1;
+  gap: 8px 20px;
+}
+.configurationRow > span:first-child {
+  flex: none;
+}
+.summary {
+  min-width: 0;
+  font-size: var(--text-sm);
+  color: var(--mid);
+  text-align: end;
+}
+.runtimeSummary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 20px;
+}
+.disclosure > div {
+  padding: 0 4px 20px 28px;
+}
+.capabilities > section > p {
+  margin: 0 4px 12px 28px;
 }
 @container studio (max-width: 730px) {
-  :is(.page, .settingsMenu) .tabs {
+  .settingsMenu .tabs {
     column-gap: 1.2em;
   }
 }
-@container studio (max-width: 684px) {
-  .settings:not([hidden]) {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.33em;
-  }
-  .capabilities {
-    border-inline-start: 0;
-    border-top: 1px solid var(--line);
-    padding: 1em 0 0;
-  }
-}
 @container studio (max-width: 536px) {
-  .hero .avatar {
-    height: 2.83em;
-    width: 2.83em;
-  }
-  :is(.page, .settingsMenu) .tabs {
+  .settingsMenu .tabs {
     column-gap: 0.6em;
   }
-  :is(.page, .settingsMenu) .tabs button {
+  .settingsMenu .tabs button {
     font-size: 0.91em;
+  }
+  .toolbar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .editorBody {
+    padding-top: 16px;
+  }
+  .toolbar .tabs {
+    gap: 16px;
+    flex: 1 1 auto;
+  }
+  .actions:not(:empty) {
+    margin-inline-start: auto;
+    padding-block: 4px;
+  }
+  .configurationRow {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .summary {
+    text-align: start;
+  }
+  .runtimeSummary {
+    justify-content: flex-start;
+  }
+  .disclosure > div {
+    padding-inline: 0;
+  }
+  .identity {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .identity > label:first-child,
+  .identity > :nth-child(2):last-child {
+    grid-column: 1/-1;
   }
 }
 @media (width <= 767px), (hover: none) {
+  .toolbarRow > .toolbar,
+  .editorBody {
+    padding-inline: 16px;
+  }
   .basics > label button,
   .basics .identity input,
   .basics .identity button {
     min-height: 44px;
   }
 }
-@container studio (max-width: 460px) {
-  .identity {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .identity > label:first-child {
-    grid-column: 1/-1;
-  }
-  .actions {
-    width: 100%;
-    justify-content: flex-end;
-  }
-}
-
 .invitation {
   display: flex;
   flex-direction: column;
