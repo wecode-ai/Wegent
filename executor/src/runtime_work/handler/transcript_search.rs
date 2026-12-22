@@ -3,11 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::runtime_work::runtime_handle_messages::iter_user_message_presentations;
 use crate::runtime_work::transcript_search_projection::search_ranges;
 #[cfg(test)]
 use crate::runtime_work::transcript_search_text::canonical_turn_search_regions;
 use crate::runtime_work::transcript_search_text::{
-    canonical_turn_search_regions_with_mode, AsyncReplySearchProjection, SearchUserPresentations,
+    canonical_turn_search_regions_with_mode, is_stand_in_activity, AsyncReplySearchProjection,
+    SearchUserPresentations,
 };
 
 const MAX_TRANSCRIPT_SEARCH_MATCHES: usize = 250;
@@ -34,13 +36,15 @@ impl RuntimeWorkRpcHandler {
         {
             return self.search_conversation_sessions(payload, link).await;
         }
-        self.search_thread_transcript(&payload, link.as_ref()).await
+        self.search_thread_transcript(&payload, link.as_ref(), &OnceLock::new())
+            .await
     }
 
     pub(super) async fn search_thread_transcript(
         &self,
         payload: &Value,
         link: Option<&RuntimeTaskLink>,
+        presentations: &OnceLock<Arc<SearchUserPresentations>>,
     ) -> Result<Value, AppIpcError> {
         let query = string_field(payload, "query").unwrap_or_default();
         let outcome_only = bool_field(payload, "outcomeOnly")
@@ -101,17 +105,19 @@ impl RuntimeWorkRpcHandler {
             .filter(|_| !direct_thread_override)
             .map(|link| superseded_transcript_turn_ids(&link.runtime_handle))
             .unwrap_or_default();
-        let presentations = link
-            .filter(|_| !direct_thread_override)
-            .map(search_user_presentations)
-            .unwrap_or_default();
+        let presentations = match link.filter(|_| !direct_thread_override) {
+            Some(link) => {
+                Arc::clone(presentations.get_or_init(|| Arc::new(search_user_presentations(link))))
+            }
+            None => Arc::default(),
+        };
         crate::runtime_work::codex_transcript_search::search_codex_transcript_with_mode(
             &client,
             &thread_id,
             &query,
             limit,
             &excluded_turn_ids,
-            &presentations,
+            presentations,
             outcome_only,
         )
         .await
@@ -121,29 +127,54 @@ impl RuntimeWorkRpcHandler {
 
 fn search_user_presentations(link: &RuntimeTaskLink) -> SearchUserPresentations {
     let mut result = SearchUserPresentations::default();
-    for presentation in user_message_presentations(link) {
-        let Some(id) = string_field(&presentation, "clientUserMessageId")
-            .or_else(|| string_field(&presentation, "client_user_message_id"))
+    let mut activity_turns = HashMap::new();
+    for presentation in iter_user_message_presentations(link) {
+        let Some(id) = string_field(presentation, "clientUserMessageId")
+            .or_else(|| string_field(presentation, "client_user_message_id"))
         else {
             continue;
         };
-        if bool_field(&presentation, "suppressUserMessage") == Some(true) {
+        if bool_field(presentation, "suppressUserMessage") == Some(true) {
             result.hidden_clients.insert(id);
-            if let Some(turn) = string_field(&presentation, "turnId")
-                .or_else(|| string_field(&presentation, "turn_id"))
+            if let Some(turn) = string_field(presentation, "turnId")
+                .or_else(|| string_field(presentation, "turn_id"))
             {
                 result.hidden_turn_prompts.insert(turn);
             }
             continue;
         }
-        let content = raw_string_field(&presentation, "content").unwrap_or_default();
+        if is_stand_in_activity(presentation) {
+            result.activity_clients.insert(id.clone());
+            if presentation["clientUserMessageId"].is_string() {
+                if let Some(turn) = presentation["turnId"].as_str().filter(|id| !id.is_empty()) {
+                    activity_turns.insert(turn, 0usize);
+                }
+            }
+        }
+        let content = raw_string_field(presentation, "content").unwrap_or_default();
         if user_presentation_restores_content(
-            &presentation,
+            presentation,
             &content,
             !normalized_attachments(presentation.get("attachments"), 0).is_empty(),
         ) {
             result.restored.insert(id, content);
         }
+    }
+    // Match native binding without indexing unrelated turns or cloning the task history.
+    if !activity_turns.is_empty() {
+        for presentation in iter_user_message_presentations(link) {
+            if let Some(count) = presentation["turnId"]
+                .as_str()
+                .and_then(|id| activity_turns.get_mut(id))
+            {
+                *count += 1;
+            }
+        }
+        result.activity_turns = activity_turns
+            .into_iter()
+            .filter(|(_, count)| *count == 1)
+            .map(|(turn, _)| turn.to_owned())
+            .collect();
     }
     result
 }
