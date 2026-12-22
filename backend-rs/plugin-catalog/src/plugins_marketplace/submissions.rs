@@ -8,6 +8,7 @@ mod complete;
 mod grants;
 mod init;
 mod notify;
+mod private_install;
 mod ticket;
 
 use super::db::{PluginReleaseRow, RELEASE_COLUMNS};

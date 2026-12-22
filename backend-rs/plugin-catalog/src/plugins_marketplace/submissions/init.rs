@@ -31,6 +31,8 @@ struct Init {
     #[serde(default)]
     private_first_install: bool,
     #[serde(default)]
+    restore_deleted: bool,
+    #[serde(default)]
     allow_copy: bool,
     #[serde(default)]
     targets: Vec<super::grants::Target>,
@@ -43,6 +45,10 @@ struct Ticket {
     release_id: i64,
     upload_url: String,
     expires_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    private_first_install: Option<bool>,
+    #[serde(skip)]
+    abandoned_upload: Option<String>,
 }
 #[derive(FromMysqlRow)]
 struct Identity {
@@ -90,12 +96,6 @@ impl Init {
         }
         if self.private_first_install && (self.allow_copy || !self.targets.is_empty()) {
             return Err(invalid("First private install cannot grant access"));
-        }
-        if self.private_first_install {
-            return Err(FastApiError::detail(
-                StatusCode::NOT_IMPLEMENTED,
-                "Additional personal installation settings are unavailable",
-            ));
         }
         Ok(())
     }
@@ -157,6 +157,26 @@ async fn identity<T: MysqlTransaction>(
     if p.owner_user_id != owner {
         return Err(conflict("Plugin slug is already owned"));
     }
+    if input.private_first_install {
+        super::private_install::check_identity(&p)?;
+        if input.restore_deleted && p.status == "deleted" && p.latest_release_id != 0 {
+            let latest = super::release(tx, p.latest_release_id).await?;
+            if latest.plugin_id != p.id
+                || latest.status != "ready"
+                || latest.scan_status != "passed"
+            {
+                return Err(conflict("Plugin release is not available"));
+            }
+            return Err(FastApiError::json_body(
+                StatusCode::CONFLICT,
+                serde_json::json!({
+                    "detail": {"code":"PRIVATE_PLUGIN_REINSTALL_REQUIRED",
+                        "message":"Reinstall the existing verified private release",
+                        "pluginId":p.id,"releaseId":latest.id}
+                }),
+            ));
+        }
+    }
     if p.listing_type != listing {
         return Err(conflict("Plugin listing type cannot be changed"));
     }
@@ -182,6 +202,9 @@ async fn create<T: MysqlTransaction>(
 ) -> Result<Ticket, FastApiError> {
     let mut report =
         serde_json::json!({"filename":input.filename,"requestedVisibility":"personal"});
+    if input.private_first_install {
+        report["privateFirstInstall"] = true.into();
+    }
     if !input.targets.is_empty() || input.allow_copy {
         report["pendingAccess"] = serde_json::json!(
             super::grants::validate(tx, owner, &input.targets, input.allow_copy).await?
@@ -198,8 +221,20 @@ async fn create<T: MysqlTransaction>(
         )
         .await
         .map_err(db_error)?;
-    if duplicate.is_some() {
-        return Err(conflict("Plugin version already exists"));
+    let mut abandoned_upload = None;
+    if let Some(duplicate) = duplicate {
+        if !input.private_first_install || duplicate.status == "ready" {
+            return Err(conflict("Plugin version already exists"));
+        }
+        if !super::private_install::reclaim(tx, plugin.id, duplicate.id, owner).await? {
+            return Err(super::private_install::conflict());
+        }
+        if duplicate
+            .storage_key
+            .starts_with(&format!("plugins/staging/{}/", duplicate.id))
+        {
+            abandoned_upload = Some(duplicate.storage_key);
+        }
     }
     let sha = input.sha256.to_ascii_lowercase();
 
@@ -255,6 +290,8 @@ async fn create<T: MysqlTransaction>(
         release_id: release,
         upload_url,
         expires_at,
+        private_first_install: input.private_first_install.then_some(true),
+        abandoned_upload,
     })
 }
 #[brz_http_server::post("/api/plugins/submissions/init")]
@@ -276,6 +313,9 @@ async fn init_plugin_submission(
         FastApiError::internal,
     )
     .await?;
+    if let Some(key) = &t.abandoned_upload {
+        super::complete::delete(key).await;
+    }
     Ok(HttpResponse::new(t).status(StatusCode::CREATED))
 }
 #[test]
@@ -289,6 +329,10 @@ fn accepts_personal_semver_and_checks_digest_before_writes() {
     assert!(i.validate().is_ok());
     i.private_first_install = true;
     assert!(i.validate().is_err());
+    i.targets.clear();
+    assert!(i.validate().is_err());
+    i.allow_copy = false;
+    assert!(i.validate().is_ok());
     i.private_first_install = false;
     i.sha256.push('b');
     assert!(i.validate().is_err());

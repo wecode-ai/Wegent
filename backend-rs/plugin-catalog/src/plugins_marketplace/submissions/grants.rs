@@ -151,6 +151,7 @@ pub(super) async fn apply<T: MysqlTransaction>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::private_install::{check_access, reclaim};
     use super::*;
     use crate::transaction_outcome::{Completion, run};
     use serde_json::json;
@@ -175,6 +176,9 @@ mod tests {
         tx: &mut brz_mysql::MysqlTransactionService,
     ) -> Result<Completion<()>, FastApiError> {
         for sql in [
+            "CREATE TEMPORARY TABLE plugin_releases(id BIGINT PRIMARY KEY,plugin_id BIGINT,created_by_user_id BIGINT,status TEXT,scan_report_json JSON)",
+            "CREATE TEMPORARY TABLE plugin_submissions(release_id BIGINT PRIMARY KEY,plugin_id BIGINT,submitter_user_id BIGINT,purpose TEXT,status TEXT,submitted_at DATETIME)",
+            "INSERT INTO plugin_submissions VALUES(20,9,1,'restricted_share','uploading',NOW())",
             "CREATE TEMPORARY TABLE users(id BIGINT,user_name TEXT,is_active BOOL)",
             "CREATE TEMPORARY TABLE namespace(id BIGINT,name TEXT,display_name TEXT,owner_user_id BIGINT,is_active BOOL)",
             "CREATE TEMPORARY TABLE plugins(id BIGINT,allow_copy BOOL,visibility TEXT,updated_at DATETIME)",
@@ -185,6 +189,16 @@ mod tests {
         ] {
             tx.execute(sql, ()).await.unwrap();
         }
+        check_access(tx, 9).await?;
+        tx.execute("INSERT INTO plugin_releases VALUES (20,9,1,'processing',JSON_OBJECT('pendingAccess',JSON_OBJECT('allowCopy',true)))",()).await.unwrap();
+        assert!(check_access(tx, 9).await.is_err());
+        assert!(!reclaim(tx, 9, 20, 1).await?);
+        tx.execute("UPDATE plugin_submissions SET status='rejected'", ())
+            .await
+            .unwrap();
+        assert!(!reclaim(tx, 9, 20, 2).await?);
+        assert!(reclaim(tx, 9, 20, 1).await?);
+        check_access(tx, 9).await?;
         let raw: Vec<Target> = serde_json::from_value(json!([
           {"entityType":"user","entityId":"1"},
           {"entityType":"user","entityId":"2","displayName":"spoof"},
@@ -194,6 +208,7 @@ mod tests {
         .unwrap();
         let single = json!(validate(tx, 1, &raw[1..2], false).await?);
         apply(tx, 9, 1, &single).await?;
+        assert!(check_access(tx, 9).await.is_err());
         let result: (String, bool) = tx.fetch_one("SELECT m.entity_display_name,p.allow_copy FROM plugins p JOIN resource_members m ON m.resource_id=p.id WHERE p.id=9",()).await.unwrap();
         assert_eq!(result, ("recipient".into(), false));
         let pending = json!(validate(tx, 1, &raw, true).await?);
