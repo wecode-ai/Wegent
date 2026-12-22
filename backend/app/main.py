@@ -942,10 +942,12 @@ def create_app():
         app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
         logger.info("Rate limiting enabled for API endpoints")
 
-    if not fallback:
-        from app.services.execution.package_runtime import mount_package_runtime
+    # Rust streams image generation directly from this token-protected
+    # private upstream, outside the public API and Legacy forwarding path.
+    from app.services.execution.package_runtime import mount_package_runtime
 
-        mount_package_runtime(app)
+    mount_package_runtime(app)
+    if not fallback:
         app.include_router(oauth_metadata_router)
     app.include_router(api_router, prefix=settings.API_PREFIX)
     if not settings.API_PREFIX:

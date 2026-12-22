@@ -579,6 +579,10 @@ class RealCloudEnvironment {
         env: this.backendEnv,
       })
       this.legacyContainer = name
+      // Plugin coordination checks read the delivery and retry events across both processes.
+      const logs = spawn('docker', ['logs', '--follow', name], { stdio: ['ignore', 'pipe', 'pipe'] })
+      appendProcessOutput(logs.stdout, this.backendLogPath, logs)
+      appendProcessOutput(logs.stderr, this.backendLogPath, logs)
       this.backendEnv.LEGACY_BACKEND_URL = `http://127.0.0.1:${port}`
     }
     this.pythonBackend = spawn(

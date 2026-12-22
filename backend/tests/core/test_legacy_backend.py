@@ -385,14 +385,14 @@ from fastapi.testclient import TestClient
 from app.main import app
 
 paths = {route.path for route in app.routes}
-assert {"/", "/health", "/api/internal/model-config/resolve",
+assert {"/", "/health", "/_runtime/chat-shell", "/api/internal/model-config/resolve",
         "/api/v1/knowledge-base/qa-history", "/api/mcp/knowledge",
         "/mcp/knowledge-external", "/mcp/knowledge", "/api/mcp/knowledge-external",
         "/api/retrievers", "/api/admin/public-retrievers", "/api/share/public/knowledge",
         "/api/web-scraper/create-document", "/api/knowledge-bases",
         "/api/admin/system-config/code-wiki-generation-policy"} <= paths
 assert not paths.intersection({
-    "/api/docs", "/mcp/system", "/api/mcp/system", "/_runtime/chat-shell",
+    "/api/docs", "/mcp/system", "/api/mcp/system",
     "/api/skill-market/providers", "/api/share/join", "/api/web-scraper/scrape",
     "/api/admin/system-config/quick-access", "/api/internal/services/health",
 })
