@@ -79,6 +79,12 @@ The workbench then includes server models, cloud devices, and remote devices. Di
 
 <a id="cloud-device-upgrade-reminder"></a>
 
+### Bookmark a cloud IDE
+
+On deployments with an IDE proxy, wait for the IDE to load and bookmark the final `/ide/` or `/ide/project/<id>/` address. Avoid saving or sharing launch links containing `token`. When the session expires, reopen the bookmark and sign in to Wegent if prompted. Device bookmarks retain the working directory. Project bookmarks use the current device binding and project directory. The device must be online and the browser must accept cookies for the proxy.
+
+Set Executor's `DEVICE_IDE_PROXY_ORIGIN` and Web's `RUNTIME_DEVICE_IDE_PROXY_ORIGIN` to the HTTPS proxy origin used by Backend for launch links. Set Executor's `DEVICE_IDE_WEB_ORIGIN` to the Wegent Web HTTPS origin. The proxy must strip the device prefix, set `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Prefix`, and restore the prefix on root-relative redirects and cookie paths.
+
 ### Cloud device upgrade reminder
 
 The deployment sets a single reminder threshold in `CLOUD_DEVICE_UPGRADE_THRESHOLD`. For example, with a threshold of `2.0.4`, the desktop app prompts on a device running `2.0.4` or earlier when the environment has published a newer version and you send a task to that device, message an assistant running on it, open its cloud terminal, or access its cloud workspace. Opening Wework, restoring a project, browsing history, and working locally do not prompt. Each device prompts at most once a day per account in this desktop client. The automatic reminder appears only while the window is visible, no restart confirmation is open, and the device is not restarting. Sending an assistant message proceeds without waiting for a dialog choice.
