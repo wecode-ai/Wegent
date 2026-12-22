@@ -198,6 +198,7 @@ export async function importMesh(file: File): Promise<ModelMesh> {
     indices: Uint32Array.from({ length: positions.length / 3 }, (_, i) => i),
     size,
     centers: [],
+    faces: [],
     parts: [],
   }
 }

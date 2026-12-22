@@ -5,7 +5,9 @@ import { TextField } from '@wegent/collaboration/controls/TextField'
 import { RotateCcw, Ruler, MousePointer2, ScanLine, Printer } from 'lucide-react'
 import { useCallback, useRef, useState } from 'react'
 import type { ViewMesh } from './geometry'
-import { createViewport, createRenderer } from './viewport'
+import { createViewport, createRenderer, surfaceSide, type SurfaceSelection } from './viewport'
+import type { Design } from './model'
+import { boxEdges } from './boxEdges'
 
 const presets = [
   [180, 180, 180],
@@ -16,6 +18,7 @@ const presets = [
 type Mode = 'design' | 'measure' | 'change' | 'section' | 'print'
 const tools = { change: MousePointer2, measure: Ruler, section: ScanLine, print: Printer }
 interface Props {
+  features: Design['features']
   explode?: () => void
   exploded: boolean
   mesh: ViewMesh
@@ -23,7 +26,7 @@ interface Props {
   append?: (request: string) => void
 }
 
-export function CadViewport({ mesh, part, append, explode, exploded }: Props) {
+export function CadViewport({ mesh, features, part, append, explode, exploded }: Props) {
   const { t } = useTranslation('common')
   const container = useRef<HTMLDivElement>(null)
   const size = useElementGeometry([container], true, readElementSizeRect)?.elements[0]
@@ -33,6 +36,7 @@ export function CadViewport({ mesh, part, append, explode, exploded }: Props) {
   const [section, setSection] = useState(0)
   const [bed, setBed] = useState(presets[2])
   const [distance, setDistance] = useState<number | null>()
+  const [selection, setSelection] = useState<SurfaceSelection | null>()
   const [failed, setFailed] = useState(false)
   const circle = useRef<SVGCircleElement>(null)
   const renderer = useRef<ReturnType<typeof createRenderer> | null>(null)
@@ -71,10 +75,18 @@ export function CadViewport({ mesh, part, append, explode, exploded }: Props) {
     [size, mesh]
   )
   const tool = mode === 'change' && !append ? 'design' : mode
+  function clearSurface() {
+    if (tool !== 'change') return
+    start.current = null
+    circle.current?.setAttribute('r', '0')
+    if (selection) view.current?.clearSurface()
+    setSelection(undefined)
+  }
   const configure = useCallback(
     (node: HTMLElement | null) => {
       if (!node || view.current?.mesh !== mesh) return
       view.current.configure(tool, section, bed, part)
+      setSelection(undefined)
       circle.current?.setAttribute('r', '0')
       setDistance(undefined)
     },
@@ -88,7 +100,7 @@ export function CadViewport({ mesh, part, append, explode, exploded }: Props) {
           ? t('cad.second')
           : distance.toFixed(2) + ' mm'
       : tool === 'change'
-        ? t('cad.annotate')
+        ? t(selection === null ? 'cad.missed' : 'cad.annotate')
         : t('cad.rotate')
   return (
     <>
@@ -136,7 +148,7 @@ export function CadViewport({ mesh, part, append, explode, exploded }: Props) {
               aria-label={t('cad.reset')}
               onClick={() => {
                 view.current?.reset()
-                circle.current?.setAttribute('r', '0')
+                clearSurface()
               }}
             >
               <RotateCcw />
@@ -177,15 +189,16 @@ export function CadViewport({ mesh, part, append, explode, exploded }: Props) {
               }
               onKeyDown={e => {
                 if (view.current?.key(e.key)) {
-                  circle.current?.setAttribute('r', '0')
+                  clearSurface()
                   e.preventDefault()
                 }
               }}
               onPointerDown={e => {
+                if (e.isPrimary && e.button === 0) clearSurface()
                 start.current =
                   e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY } : null
                 if (tool === 'change' && start.current) {
-                  e.currentTarget.setPointerCapture(e.pointerId)
+                  if (e.buttons & 1) e.currentTarget.setPointerCapture(e.pointerId)
                   const rect = e.currentTarget.getBoundingClientRect()
                   circle.current?.setAttribute('cx', String(e.clientX - rect.left))
                   circle.current?.setAttribute('cy', String(e.clientY - rect.top))
@@ -210,20 +223,9 @@ export function CadViewport({ mesh, part, append, explode, exploded }: Props) {
                 if (!p) return
                 const pixels = Math.hypot(e.clientX - p.x, e.clientY - p.y)
                 if (tool === 'change') {
-                  const selection = view.current?.annotate(p.x, p.y, pixels > 4 ? pixels : 0)
-                  if (!selection) {
-                    circle.current?.setAttribute('r', '0')
-                    return
-                  }
-                  const format = (values: number[]) =>
-                    values.map(n => Number(n.toFixed(3))).join(', ')
-                  append?.(
-                    t('cad.position', {
-                      point: format(selection.point),
-                      radius: selection.radius.toFixed(2),
-                      normal: format(selection.normal),
-                    })
-                  )
+                  const hit = view.current?.annotate(p.x, p.y, pixels > 4 ? pixels : 0)
+                  if (!hit || !hit.radius) circle.current?.setAttribute('r', '0')
+                  setSelection(hit ?? null)
                 } else if (tool === 'measure' && pixels <= 4) {
                   const result = view.current?.pick(e.clientX, e.clientY)
                   if (result !== undefined) setDistance(result)
@@ -244,14 +246,86 @@ export function CadViewport({ mesh, part, append, explode, exploded }: Props) {
         {!failed && (
           <output
             ref={configure}
-            className="pointer-events-none absolute inset-x-2 bottom-2 mx-auto w-fit rounded-md bg-background/90 px-2 py-1 text-center text-xs text-text-secondary"
+            className="pointer-events-none absolute inset-x-2 bottom-2 mx-auto w-fit max-w-[95%] rounded-md bg-background/90 px-2 py-1 text-center text-xs text-text-secondary"
             data-testid="cad-hint"
           >
-            {hint}
+            {tool === 'change' && selection && append ? (
+              <SurfaceTarget
+                selection={selection}
+                feature={features[selection.feature]}
+                parameters={mesh.parts[selection.feature]?.parameters}
+                selectedPart={part}
+                confirm={request => {
+                  append(request)
+                  setMode('design')
+                }}
+              />
+            ) : (
+              hint
+            )}
           </output>
         )}
       </div>
     </>
+  )
+}
+
+function SurfaceTarget({
+  selection,
+  feature,
+  parameters,
+  selectedPart,
+  confirm,
+}: {
+  selection: SurfaceSelection
+  feature?: Design['features'][number]
+  parameters?: string[]
+  selectedPart: number
+  confirm: (request: string) => void
+}) {
+  const { t } = useTranslation('common')
+  if (!feature || !parameters) return t('cad.ambiguous')
+  if (selectedPart >= 0 && selection.feature !== selectedPart) return t('cad.otherPart')
+  const format = (values: number[]) => values.map(n => Number(n.toFixed(3))).join(', ')
+  const side = surfaceSide(selection.normal, feature)
+  const edges =
+    feature.shape === 'box' && side.axis
+      ? boxEdges.filter(key => key.includes(side.axis)).join(', ')
+      : ''
+  const target = [
+    '#' + (selection.feature + 1),
+    t('cad.' + feature.op) + ' ' + t('cad.' + feature.shape),
+    parameters.slice(0, 3).join(' / '),
+    t('cad.' + side.label) + (side.axis ? ' (' + side.axis + ')' : ''),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  return (
+    <span className="flex items-center gap-2">
+      <span data-testid="cad-surface-target" className="min-w-0 break-words text-text-primary">
+        {target}
+      </span>
+      <Button
+        type="button"
+        size="sm"
+        className="pointer-events-auto shrink-0"
+        data-testid="cad-confirm-surface"
+        onClick={() =>
+          confirm(
+            t('cad.position', {
+              target,
+              edges: edges ? t('cad.boxEdges', { edges }) : '',
+              point: format(selection.point),
+              radius: selection.radius.toFixed(2),
+              normal: format(selection.normal),
+              direction: format(selection.direction),
+            })
+          )
+        }
+      >
+        {t('cad.toChat')}
+      </Button>
+    </span>
   )
 }
 

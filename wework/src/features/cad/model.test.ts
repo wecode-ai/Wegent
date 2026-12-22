@@ -6,7 +6,8 @@ import init from 'replicad-opencascadejs'
 import { Ray, Vector3 } from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
 import { beforeAll, expect, it } from 'vitest'
-import { prepareView, geometryFor } from './geometry'
+import { prepareView, geometryFor, pickSurface } from './geometry'
+import { surfaceSide } from './viewport'
 import { buildModel, parseDesign, serializeDesign, tessellation } from './model'
 import { threeMf } from './threeMf'
 
@@ -34,6 +35,27 @@ it('preserves the edited two-hole plate in picking, binary STL, welded 3MF and C
     tree.raycastFirst(new Ray(new Vector3(x, 0, 10), new Vector3(0, 0, -1)))
   expect(pick(23)).toBeNull()
   expect(pick(26)?.point.z).toBeCloseTo(2)
+  // A side view projects the two invisible bore centers onto the middle of
+  // the end face. Editing must still select the visible face, not a bore.
+  const side = pickSurface(tree, view.faces, new Ray(new Vector3(100, 0, 0), new Vector3(-1, 0, 0)))
+  expect(side?.face.feature).toBe(0)
+  expect(side?.point.toArray()).toEqual([36, 0, 0])
+  expect(surfaceSide(side!.normal.toArray(), design.features[0])).toEqual({
+    label: 'sideFace',
+    axis: '+X',
+  })
+  const underside = pickSurface(
+    tree,
+    view.faces,
+    new Ray(new Vector3(0, 0, -20), new Vector3(0, 0, 1))
+  )
+  expect(underside?.face.feature).toBe(0)
+  expect(surfaceSide(underside!.normal.toArray(), design.features[0]).label).toBe('bottomFace')
+  const bore = pickSurface(tree, view.faces, new Ray(new Vector3(23, 0, 0), new Vector3(1, 0, 0)))
+  expect(bore?.face.feature).toBe(2)
+  expect(
+    pickSurface(tree, view.faces, new Ray(new Vector3(23, 0, 10), new Vector3(0, 0, -1)))
+  ).toBeUndefined()
   const step = await importSTEP(solid.blobSTEP())
   expect(measureVolume(step as Shape3D)).toBeCloseTo(72 * 24 * 4 - 2 * Math.PI * 2.5 ** 2 * 4, 4)
   const stl = new DataView(await solid.blobSTL({ ...tessellation, binary: true }).arrayBuffer())
@@ -62,6 +84,61 @@ it('preserves the edited two-hole plate in picking, binary STL, welded 3MF and C
   }
   expect(edges.size).toBe(mesh.indices.length)
   for (const edge of edges) expect(edges.has(edge.split(',').reverse().join(','))).toBe(true)
+})
+
+it('identifies the local sides of a tilted support and a cut through the base', () => {
+  const { mesh, solid } = buildModel({
+    version: 1,
+    parameters: {},
+    features: [
+      { op: 'add', shape: 'box', size: [90, 70, 10], center: [0, 0, 5] },
+      { op: 'add', shape: 'box', size: [80, 8, 85], center: [0, -15, 45], rotate: [20, 0, 0] },
+      { op: 'cut', shape: 'box', size: [10, 10, 12], center: [0, 15, 5] },
+    ],
+  })
+  const view = structuredClone(prepareView(mesh))
+  const tree = MeshBVH.deserialize(view.bvh, geometryFor(view), { setIndex: false })
+  const hit = pickSurface(tree, view.faces, new Ray(new Vector3(10, 60, 65), new Vector3(0, -1, 0)))
+  expect(hit?.face.feature).toBe(1)
+  expect(surfaceSide(hit!.normal.toArray(), { op: 'add', rotate: [20, 0, 0] })).toEqual({
+    label: 'sideFace',
+    axis: '+Y',
+  })
+  const wall = pickSurface(tree, view.faces, new Ray(new Vector3(0, 15, 5), new Vector3(1, 0, 0)))
+  expect(wall?.face.feature).toBe(2)
+  expect(wall?.normal.x).toBe(-1)
+  expect(surfaceSide(wall!.normal.toArray(), { op: 'cut' }).axis).toBe('+X')
+  solid.delete()
+})
+
+it('overrides the four edges of one box side without changing the opposite fillet', () => {
+  const design = {
+    version: 1,
+    parameters: { base: 4, side: 4.5 },
+    features: [
+      {
+        op: 'add',
+        shape: 'box',
+        size: [90, 70, 10],
+        fillet: 'base',
+        edgeFillets: { '+X+Y': 'side', '+X-Y': 'side', '+X+Z': 'side', '+X-Z': 'side' },
+      },
+    ],
+  }
+  const { mesh, solid } = buildModel(parseDesign(JSON.stringify(design)))
+  const view = prepareView(mesh)
+  const tree = MeshBVH.deserialize(view.bvh, geometryFor(view), { setIndex: false })
+  // Sample the arc 1 mm in from each side of the original box.
+  for (const [x, radius] of [
+    [44, 4.5],
+    [-44, 4],
+  ]) {
+    const hit = tree.raycastFirst(new Ray(new Vector3(x, 0, 10), new Vector3(0, 0, -1)))
+    const expected = 5 - radius + Math.sqrt(radius ** 2 - (radius - 1) ** 2)
+    expect(Math.abs(hit!.point.z - expected)).toBeLessThan(tessellation.tolerance)
+  }
+  solid.delete()
+  expect(() => parseDesign(JSON.stringify(design).replace('+X+Z', '+X-X'))).toThrow()
 })
 
 it('keeps edits to compact models readable and refuses oversized writes', () => {

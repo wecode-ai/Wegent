@@ -98,6 +98,7 @@ export default function CadPreview({
     >
       {model && (
         <CadViewport
+          features={model.parts}
           part={model.exploded ? -1 : selected}
           exploded={model.exploded}
           explode={

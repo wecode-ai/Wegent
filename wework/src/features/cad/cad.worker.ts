@@ -101,6 +101,8 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
   try {
     const result = await run(data)
     const transfer = 'mesh' in result ? [result.mesh.normals.buffer, ...result.mesh.bvh.roots] : []
+    const indirect = 'mesh' in result && result.mesh.bvh.indirectBuffer?.buffer
+    if (indirect instanceof ArrayBuffer) transfer.push(indirect)
     self.postMessage(result, { transfer })
   } catch {
     self.postMessage({ error: data.format ? 'export' : data.source ? 'importError' : 'build' })

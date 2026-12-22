@@ -1,7 +1,31 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { MeshBVH } from 'three-mesh-bvh'
-import { geometryFor, type ViewMesh } from './geometry'
+import { geometryFor, pickSurface, type ViewMesh } from './geometry'
+import type { Design } from './model'
+
+export type SurfaceSelection = NonNullable<
+  ReturnType<ReturnType<typeof createViewport>['annotate']>
+>
+
+// The builder rotates around the fixed X, Y, Z axes, in that order.
+export function surfaceSide(
+  normal: number[],
+  feature: Pick<Design['features'][number], 'op' | 'rotate'>
+) {
+  const rotation = feature.rotate ?? [0, 0, 0]
+  const [x, y, z] = rotation.map(THREE.MathUtils.degToRad)
+  const inverse = new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z, 'ZYX')).invert()
+  const local = new THREE.Vector3().fromArray(normal).applyQuaternion(inverse).toArray()
+  const index = local.findIndex(value => Math.abs(value) > 0.999999)
+  if (index < 0) return { label: 'oblique', axis: '' }
+  // A cut leaves a cavity whose outward normal points into the cutter.
+  const positive = feature.op === 'cut' ? local[index] < 0 : local[index] > 0
+  return {
+    label: index === 2 ? (positive ? 'topFace' : 'bottomFace') : 'sideFace',
+    axis: (positive ? '+' : '-') + 'XYZ'[index],
+  }
+}
 
 function markers(color: number, size: number) {
   return new THREE.Points(
@@ -30,10 +54,19 @@ export function createViewport(renderer: THREE.WebGLRenderer, data: ViewMesh) {
   geometry.boundingBox = bvh.getBoundingBox(new THREE.Box3())
   geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new THREE.Sphere())
   const { center, radius } = geometry.boundingSphere
-  const model = new THREE.Mesh(
-    geometry,
-    new THREE.MeshStandardMaterial({ color: 0x94a8c1, roughness: 0.58 })
-  )
+  const surface = new THREE.MeshStandardMaterial({ color: 0x94a8c1, roughness: 0.58 })
+  const highlight = new THREE.MeshStandardMaterial({ color: 0x3285fc, emissive: 0x123581 })
+  const model = new THREE.Mesh(geometry, [surface, highlight])
+  function markFace(face?: ViewMesh['faces'][number]) {
+    const total = data.indices.length
+    geometry.clearGroups()
+    if (!face) return geometry.addGroup(0, total, 0)
+    const end = face.start + face.count
+    if (face.start) geometry.addGroup(0, face.start, 0)
+    geometry.addGroup(face.start, face.count, 1)
+    if (end < total) geometry.addGroup(end, total - end, 0)
+  }
+  markFace()
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01 * radius, 20 * radius)
   camera.up.set(0, 0, 1)
   camera.position
@@ -77,15 +110,20 @@ export function createViewport(renderer: THREE.WebGLRenderer, data: ViewMesh) {
     line.geometry = new THREE.BufferGeometry().setFromPoints(selected)
     render()
   }
-  function hitPoint(x: number, y: number) {
+  function pointerRay(x: number, y: number) {
     const rect = canvas.getBoundingClientRect()
     const point = new THREE.Vector2(
       (2 * (x - rect.left)) / rect.width - 1,
       1 - (2 * (y - rect.top)) / rect.height
     )
     const ray = new THREE.Raycaster()
+    camera.updateMatrixWorld()
     ray.setFromCamera(point, camera)
-    const hit = bvh.raycastFirst(ray.ray)
+    return { ray: ray.ray, point, rect }
+  }
+  function measurePoint(x: number, y: number) {
+    const { ray, point, rect } = pointerRay(x, y)
+    const hit = bvh.raycastFirst(ray)
     let result = hit?.point
     let nearest = 10
     function snap(candidate: THREE.Vector3) {
@@ -105,7 +143,7 @@ export function createViewport(renderer: THREE.WebGLRenderer, data: ViewMesh) {
     return result
   }
   function pick(x: number, y: number) {
-    const result = hitPoint(x, y)
+    const result = measurePoint(x, y)
     if (!result) return
     if (selected.length === 2) selected.length = 0
     selected.push(result)
@@ -141,15 +179,21 @@ export function createViewport(renderer: THREE.WebGLRenderer, data: ViewMesh) {
     mesh: data,
     pick,
     resize,
+    clearSurface() {
+      markFace()
+      selected.length = 0
+      drawSelection()
+    },
     configure(mode: string, section: number, bed: number[], part: number) {
       controls.enabled = mode !== 'change'
       const clipping = mode === 'section'
       renderer.localClippingEnabled = clipping
-      model.material.side = clipping ? THREE.DoubleSide : THREE.FrontSide
-      model.material.clippingPlanes = clipping
+      markFace()
+      surface.side = clipping ? THREE.DoubleSide : THREE.FrontSide
+      surface.clippingPlanes = clipping
         ? [new THREE.Plane(new THREE.Vector3(-1, 0, 0), center.x + (section * data.size[0]) / 100)]
         : []
-      model.material.needsUpdate = true
+      surface.needsUpdate = true
       outline.visible = part >= 0 && mode === 'design' && Boolean(data.parts[part])
       if (outline.visible) {
         const [low, high] = data.parts[part].bounds
@@ -166,19 +210,24 @@ export function createViewport(renderer: THREE.WebGLRenderer, data: ViewMesh) {
         fitRadius = next
         resize(width, height)
       }
-      guides.visible = mode === 'measure' || mode === 'change'
+      guides.visible = mode === 'measure'
       selected.length = 0
       drawSelection()
     },
     annotate(x: number, y: number, pixels: number) {
-      const p = hitPoint(x, y)
-      if (!p) return
-      selected.splice(0, selected.length, p)
+      const { ray, rect } = pointerRay(x, y)
+      const hit = pickSurface(bvh, data.faces, ray)
+      markFace(hit?.face)
+      selected.length = 0
+      if (hit) selected.push(hit.point)
       drawSelection()
-      const scale = (camera.right - camera.left) / camera.zoom / width
+      if (!hit) return
+      const scale = (camera.right - camera.left) / camera.zoom / rect.width
       return {
-        point: p.toArray(),
-        normal: camera.getWorldDirection(new THREE.Vector3()).toArray(),
+        feature: hit.face.feature,
+        point: hit.point.toArray(),
+        normal: hit.normal.toArray(),
+        direction: ray.direction.toArray(),
         radius: scale * pixels,
       }
     },
@@ -217,7 +266,10 @@ export function createViewport(renderer: THREE.WebGLRenderer, data: ViewMesh) {
       controls.dispose()
       grid.dispose()
       outline.dispose()
-      for (const item of [model, line, dots, guides]) {
+      geometry.dispose()
+      highlight.dispose()
+      surface.dispose()
+      for (const item of [line, dots, guides]) {
         item.geometry.dispose()
         item.material.dispose()
       }

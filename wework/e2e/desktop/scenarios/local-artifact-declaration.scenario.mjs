@@ -117,6 +117,22 @@ export function createDesktopScenario({
       visible: true,
       timeoutMs: uiTimeoutMs,
     })
+    await control.command('clickWhenEnabled', '[data-testid="cad-change"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', '[data-testid="cad-change"][aria-pressed="true"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('pointerClick', '[data-testid="cad-canvas"]')
+    await control.command('waitFor', '[data-testid="cad-surface-target"]', {
+      text: '#1',
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="cad-confirm-surface"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', composer, { text: '+Z', timeoutMs: uiTimeoutMs })
+    await control.command('fill', composer, { value: '' })
   }
   let declarationDiagnostics = null
 

@@ -1,4 +1,6 @@
 import Ajv from 'ajv'
+import { boxEdgeAt, boxEdges } from './boxEdges'
+import { combineFeatures, type FaceRange } from './cadFaces'
 import {
   basicFaceExtrusion,
   makeBox,
@@ -21,7 +23,7 @@ type Feature = {
   rotate?: SimplePoint
   fillet?: Dimension
 } & (
-  | { shape: 'box'; size: Triple }
+  | { shape: 'box'; size: Triple; edgeFillets?: Record<string, Dimension> }
   | { shape: 'cylinder'; diameter: Dimension; height: Dimension }
   | { shape: 'sphere'; diameter: Dimension }
   | { shape: 'prism'; points: [Dimension, Dimension][]; height: Dimension }
@@ -53,7 +55,11 @@ const tuple = (items: object, size = 3) => ({
   minItems: size,
   maxItems: size,
 })
-function feature(shape: string, fields: Record<string, object>) {
+function feature(
+  shape: string,
+  fields: Record<string, object>,
+  optional: Record<string, object> = {}
+) {
   return {
     type: 'object',
     additionalProperties: false,
@@ -65,6 +71,7 @@ function feature(shape: string, fields: Record<string, object>) {
       rotate: tuple(number),
       fillet: dimension,
       ...fields,
+      ...optional,
     },
   }
 }
@@ -87,7 +94,18 @@ const valid = new Ajv({ ownProperties: true }).compile<Design>({
       maxItems: 128,
       items: {
         oneOf: [
-          feature('box', { size: tuple(dimension) }),
+          feature(
+            'box',
+            { size: tuple(dimension) },
+            {
+              edgeFillets: {
+                type: 'object',
+                minProperties: 1,
+                propertyNames: { enum: boxEdges },
+                additionalProperties: dimension,
+              },
+            }
+          ),
           feature('cylinder', { diameter: dimension, height: dimension }),
           feature('sphere', { diameter: dimension }),
           feature('prism', {
@@ -182,12 +200,24 @@ export function buildModel(design: Design, explode = false) {
   let level = 0
   const d = dimensions(design.parameters)
   let solid: Shape3D | undefined
+  let owners: Map<number, number> | undefined
   const centers: SimplePoint[] = []
   const parts = []
   for (const f of design.features) {
     d.current.clear()
     let tool = primitive(f, d)
-    if (f.fillet !== undefined) tool = tool.fillet(d.length(f.fillet))
+    const radius = f.fillet === undefined ? null : d.length(f.fillet)
+    if (f.shape === 'box' && f.edgeFillets) {
+      const overrides = new Map(
+        Object.entries(f.edgeFillets).map(([key, input]) => [key, d.length(input)])
+      )
+      tool = tool.fillet(edge => {
+        const midpoint = edge.pointAt(0.5)
+        const key = boxEdgeAt(midpoint.toTuple())
+        midpoint.delete()
+        return overrides.get(key) ?? radius
+      })
+    } else if (radius !== null) tool = tool.fillet(radius)
     f.rotate?.forEach((angle, i) => {
       if (angle) tool = tool.rotate(angle, [0, 0, 0], axes[i])
     })
@@ -203,13 +233,12 @@ export function buildModel(design: Design, explode = false) {
       level += high[2] - low[2] + Math.max(2, (high[2] - low[2]) / 4)
       continue
     }
-    solid = !solid
-      ? tool
-      : f.op === 'cut'
-        ? solid.cut(tool)
-        : f.op === 'add'
-          ? solid.fuse(tool)
-          : solid.intersect(tool)
+    if (!solid) solid = tool
+    else {
+      const combined = combineFeatures(solid, tool, f.op, owners, parts.length - 1)
+      solid = combined.solid
+      owners = combined.owners
+    }
   }
   if (explode) {
     const group = makeCompound(pieces)
@@ -218,26 +247,36 @@ export function buildModel(design: Design, explode = false) {
     centers.length = 0
   }
   if (!solid || d.used.size !== Object.keys(design.parameters).length) throw Error('parameters')
-  return meshSolid(solid, centers, parts)
+  return meshSolid(solid, centers, parts, explode ? undefined : (owners ?? 0))
 }
 
 export function meshSolid(
   solid: Shape3D,
   centers: SimplePoint[] = [],
-  parts: { parameters: string[]; bounds: [SimplePoint, SimplePoint] }[] = []
+  parts: { parameters: string[]; bounds: [SimplePoint, SimplePoint] }[] = [],
+  owners?: Map<number, number> | 0
 ) {
   const volume = measureVolume(solid)
   if (!Number.isFinite(volume) || volume <= 0) throw Error('empty')
   const [low, high] = solid.boundingBox.bounds
   const size = high.map((v, i) => v - low[i])
-  const { vertices, triangles, normals } = solid.mesh(tessellation)
+  const { vertices, triangles, normals, faceGroups } = solid.mesh(tessellation)
   if (!triangles.length || triangles.length > 1500000 || !vertices.every(Number.isFinite))
     throw Error('mesh')
+  const faces: FaceRange[] =
+    owners === undefined
+      ? []
+      : faceGroups.map(({ start, count, faceId }) => ({
+          start,
+          count,
+          feature: owners === 0 ? 0 : (owners.get(faceId) ?? -1),
+        }))
   const mesh = {
     positions: new Float32Array(vertices),
     indices: new Uint32Array(triangles),
     normals: new Float32Array(normals),
     size,
+    faces,
     parts,
     centers,
   }
