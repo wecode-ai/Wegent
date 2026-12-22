@@ -194,7 +194,11 @@ export function createRuntimeTokenMetricsChecks({
       assert.match(popover, /输出速度|Output speed/, 'The popover omitted output speed')
       assert.match(popover, /缓存读取|Cache read/, 'The popover omitted cached input tokens')
       assert.match(popover, /本任务统计|Task statistics/, 'The popover omitted the task scope')
-      assert.match(popover, /平均首字等待|First token wait/, 'The popover omitted first-token wait')
+      assert.match(
+        popover,
+        /平均首字等待|Average first token wait/,
+        'The popover omitted first-token wait'
+      )
       assert.doesNotMatch(
         popover,
         /上下文窗口|Context window|压缩上下文|Compact context|测速中|Measuring|最近一次调用|Latest call/,

@@ -110,7 +110,7 @@ it("shows performance and usage without duplicating context occupancy", async ()
 
   const popover = query("runtime-token-metrics-popover");
   expect(popover?.textContent).toContain("本任务统计");
-  expect(popover?.textContent).toContain("已完成 2 次模型调用");
+  expect(popover?.textContent).toContain("已完成 2 次调用");
   expect(popover?.textContent).toContain("性能");
   expect(popover?.textContent).toContain("输出速度");
   expect(popover?.textContent).toContain("32 tok/s");
@@ -126,8 +126,8 @@ it("shows performance and usage without duplicating context occupancy", async ()
   expect(popover?.textContent).not.toContain("压缩");
   expect(popover?.textContent).not.toContain("最近一次调用");
   expect(popover?.textContent).not.toContain("最近 1 秒");
-  expect(query("runtime-token-metrics-note")?.textContent).toContain(
-    "不含首字等待、工具执行和空闲时间",
+  expect(query("runtime-token-metrics-note")?.textContent).toBe(
+    "不含首字等待、工具执行和空闲时间。",
   );
 });
 
@@ -138,8 +138,8 @@ it("shows a fallback note when some calls used request time", async () => {
   });
   await act(async () => query("runtime-token-metrics-trigger")!.click());
 
-  expect(query("runtime-token-metrics-note")?.textContent).toContain(
-    "部分调用按完整请求时间计算",
+  expect(query("runtime-token-metrics-fallback-note")?.textContent).toBe(
+    "其中 1 次按完整请求时间估算。",
   );
 });
 
@@ -194,9 +194,12 @@ it("keeps the English summary and popover concise", async () => {
     "Task statistics",
   );
   expect(query("runtime-token-metrics-popover")?.textContent).toContain(
-    "First token wait",
+    "2 completed calls",
   );
-  expect(query("runtime-token-metrics-note")?.textContent).toContain(
-    "excluding time to first token, tool execution and idle time",
+  expect(query("runtime-token-metrics-popover")?.textContent).toContain(
+    "Average first token wait",
+  );
+  expect(query("runtime-token-metrics-note")?.textContent).toBe(
+    "Excludes first-token wait, tool execution, and idle time.",
   );
 });

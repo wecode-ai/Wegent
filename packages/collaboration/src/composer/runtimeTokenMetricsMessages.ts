@@ -10,7 +10,7 @@ export const runtimeTokenMetricsMessages: Record<
     "workbench.runtime_token_metrics_performance": "性能",
     "workbench.runtime_token_metrics_usage": "用量",
     "workbench.runtime_token_metrics_completed_calls":
-      "已完成 {{count}} 次模型调用",
+      "已完成 {{count}} 次调用",
     "workbench.runtime_token_metrics_speed": "输出速度",
     "workbench.runtime_token_metrics_speed_short": "{{speed}} tok/s",
     "workbench.runtime_token_metrics_speed_value": "{{speed}} tok/s",
@@ -23,9 +23,9 @@ export const runtimeTokenMetricsMessages: Record<
     "workbench.runtime_token_metrics_uncached_input": "未缓存输入",
     "workbench.runtime_token_metrics_output": "输出",
     "workbench.runtime_token_metrics_speed_note":
-      "输出速度按可测模型调用的解码时间加权计算，不含首字等待、工具执行和空闲时间。",
+      "不含首字等待、工具执行和空闲时间。",
     "workbench.runtime_token_metrics_speed_fallback_note":
-      "部分调用按完整请求时间计算。",
+      "其中 {{count}} 次按完整请求时间估算。",
   },
   en: {
     "workbench.runtime_token_metrics_aria":
@@ -34,11 +34,12 @@ export const runtimeTokenMetricsMessages: Record<
     "workbench.runtime_token_metrics_performance": "Performance",
     "workbench.runtime_token_metrics_usage": "Usage",
     "workbench.runtime_token_metrics_completed_calls":
-      "{{count}} completed model calls",
+      "{{count}} completed calls",
     "workbench.runtime_token_metrics_speed": "Output speed",
     "workbench.runtime_token_metrics_speed_short": "{{speed}} tok/s",
     "workbench.runtime_token_metrics_speed_value": "{{speed}} tok/s",
-    "workbench.runtime_token_metrics_average_first_token": "First token wait",
+    "workbench.runtime_token_metrics_average_first_token":
+      "Average first token wait",
     "workbench.runtime_token_metrics_seconds": "{{value}}s",
     "workbench.runtime_token_metrics_cache": "Cache hit",
     "workbench.runtime_token_metrics_cache_short": "{{percent}}% cache",
@@ -47,8 +48,8 @@ export const runtimeTokenMetricsMessages: Record<
     "workbench.runtime_token_metrics_uncached_input": "Uncached input",
     "workbench.runtime_token_metrics_output": "Output",
     "workbench.runtime_token_metrics_speed_note":
-      "Output speed is weighted over decode time across measurable model calls, excluding time to first token, tool execution and idle time.",
+      "Excludes first-token wait, tool execution, and idle time.",
     "workbench.runtime_token_metrics_speed_fallback_note":
-      "Some calls used full request time.",
+      "{{count}} call(s) used full request time.",
   },
 };

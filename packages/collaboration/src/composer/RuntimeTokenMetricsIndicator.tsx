@@ -4,7 +4,12 @@ import {
   type RuntimeTokenMetricsSnapshot,
 } from "@wegent/chat-core/runtime-token-metrics";
 import { controlPopup } from "../controls/recipes";
-import { Popover, PopoverContent, PopoverTrigger } from "../controls/Popover";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTitle,
+  PopoverTrigger,
+} from "../controls/Popover";
 import type { CollaborationTranslate } from "../i18n";
 import { activityClassNames as cn } from "../issue-detail/activityClassNames";
 import { useCollaborationPortalTheme } from "../theme";
@@ -146,30 +151,35 @@ function MetricsDetails({ translate: t }: Presentation) {
   const fallbackCalls = snapshot.speed?.fallbackCalls ?? 0;
   return (
     <>
-      <div className="text-sm font-medium text-text-primary">
-        {t("workbench.runtime_token_metrics_title", "Task statistics")}
+      <div className="flex items-baseline justify-between gap-3">
+        <PopoverTitle className="text-sm font-medium text-text-primary">
+          {t("workbench.runtime_token_metrics_title", "Task statistics")}
+        </PopoverTitle>
+        {completedCalls !== null && completedCalls > 0 && (
+          <span
+            data-testid="runtime-token-metrics-completed-calls"
+            className="shrink-0 text-xs tabular-nums text-text-secondary"
+          >
+            {t(
+              "workbench.runtime_token_metrics_completed_calls",
+              "{{count}} completed calls",
+              { count: completedCalls },
+            )}
+          </span>
+        )}
       </div>
-      {completedCalls !== null && completedCalls > 0 && (
-        <div className="mt-0.5 text-xs text-text-secondary">
-          {t(
-            "workbench.runtime_token_metrics_completed_calls",
-            "{{count}} completed model calls",
-            { count: completedCalls },
-          )}
-        </div>
-      )}
       {showPerformance && (
-        <section className="mt-2.5">
+        <section className="mt-3">
           <div className="mb-1 text-xs font-medium text-text-secondary">
             {t("workbench.runtime_token_metrics_performance", "Performance")}
           </div>
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-xs">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1.5 text-xs">
             {speed !== null && (
               <>
                 <dt className="text-text-secondary">
                   {t("workbench.runtime_token_metrics_speed", "Output speed")}
                 </dt>
-                <dd className="text-right tabular-nums text-text-primary">
+                <dd className="text-right text-base font-medium tabular-nums text-text-primary">
                   {t(
                     "workbench.runtime_token_metrics_speed_value",
                     "{{speed}} tok/s",
@@ -183,10 +193,10 @@ function MetricsDetails({ translate: t }: Presentation) {
                 <dt className="text-text-secondary">
                   {t(
                     "workbench.runtime_token_metrics_average_first_token",
-                    "First token wait",
+                    "Average first token wait",
                   )}
                 </dt>
-                <dd className="text-right tabular-nums text-text-primary">
+                <dd className="text-right font-medium tabular-nums text-text-primary">
                   {formatLatency(snapshot.averageTimeToFirstTokenMs, t)}
                 </dd>
               </>
@@ -195,17 +205,17 @@ function MetricsDetails({ translate: t }: Presentation) {
         </section>
       )}
       {showUsage && usage && (
-        <section className="mt-2.5">
+        <section className="mt-3">
           <div className="mb-1 text-xs font-medium text-text-secondary">
             {t("workbench.runtime_token_metrics_usage", "Usage")}
           </div>
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-xs">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1.5 text-xs">
             {cacheHit !== null && (
               <>
                 <dt className="text-text-secondary">
                   {t("workbench.runtime_token_metrics_cache", "Cache hit")}
                 </dt>
-                <dd className="text-right tabular-nums text-text-primary">
+                <dd className="text-right text-base font-medium tabular-nums text-text-primary">
                   {t(
                     "workbench.runtime_token_metrics_percent_value",
                     "{{percent}}%",
@@ -222,7 +232,7 @@ function MetricsDetails({ translate: t }: Presentation) {
                     "Cache read",
                   )}
                 </dt>
-                <dd className="text-right tabular-nums text-text-primary">
+                <dd className="text-right font-medium tabular-nums text-text-primary">
                   {formatTokens(usage.cachedInputTokens)}
                 </dd>
                 <dt className="text-text-secondary">
@@ -231,7 +241,7 @@ function MetricsDetails({ translate: t }: Presentation) {
                     "Uncached input",
                   )}
                 </dt>
-                <dd className="text-right tabular-nums text-text-primary">
+                <dd className="text-right font-medium tabular-nums text-text-primary">
                   {formatTokens(usage.uncachedInputTokens)}
                 </dd>
               </>
@@ -241,7 +251,7 @@ function MetricsDetails({ translate: t }: Presentation) {
                 <dt className="text-text-secondary">
                   {t("workbench.runtime_token_metrics_output", "Output")}
                 </dt>
-                <dd className="text-right tabular-nums text-text-primary">
+                <dd className="text-right font-medium tabular-nums text-text-primary">
                   {formatTokens(usage.outputTokens)}
                 </dd>
               </>
@@ -250,24 +260,26 @@ function MetricsDetails({ translate: t }: Presentation) {
         </section>
       )}
       {speed !== null && (
-        <p
+        <div
           data-testid="runtime-token-metrics-note"
-          className="mt-2 border-t border-border/60 pt-2 text-xs leading-[18px] text-text-secondary"
+          className="mt-3 space-y-0.5 text-xs leading-4 text-text-secondary"
         >
-          {t(
-            "workbench.runtime_token_metrics_speed_note",
-            "Output speed is weighted over decode time across measurable model calls, excluding time to first token, tool execution and idle time.",
-          )}
+          <p>
+            {t(
+              "workbench.runtime_token_metrics_speed_note",
+              "Excludes first-token wait, tool execution, and idle time.",
+            )}
+          </p>
           {fallbackCalls > 0 && (
-            <>
-              {" "}
+            <p data-testid="runtime-token-metrics-fallback-note">
               {t(
                 "workbench.runtime_token_metrics_speed_fallback_note",
-                "Some calls used full request time.",
+                "{{count}} call(s) used full request time.",
+                { count: fallbackCalls },
               )}
-            </>
+            </p>
           )}
-        </p>
+        </div>
       )}
     </>
   );
