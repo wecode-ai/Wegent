@@ -152,7 +152,10 @@ mod agent_deletion_mysql_tests;
 mod agent_writes;
 mod archive;
 pub(crate) mod collaboration_groups;
-pub use collaboration_groups::{CollaborationGroupListResponse, workspace_groups};
+pub use collaboration_groups::{
+    CollaborationGroupCandidate, CollaborationGroupListResponse, project_group_candidates,
+    workspace_groups,
+};
 mod collaboration_writes;
 mod execution_environments;
 mod leader_agent;

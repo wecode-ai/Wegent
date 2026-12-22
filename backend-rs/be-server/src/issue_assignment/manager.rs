@@ -336,6 +336,10 @@ impl Manager {
 }
 
 impl Handoff {
+    pub(super) fn dispatch_id(&self) -> i64 {
+        self.dispatch.id
+    }
+
     pub(super) async fn complete(
         self,
         tx: &mut Tx,

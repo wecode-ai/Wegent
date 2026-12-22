@@ -175,11 +175,15 @@ pub async fn attachment_content_limited(
     crate::delivery_storage::bucket_init_checkpoint(|| key.as_str()).await;
     let content = crate::delivery_storage::read_object_limited(http, &key, limit)
         .await
-        .map_err(|_| {
-            HttpError::new(
+        .map_err(|error| match error {
+            crate::delivery_storage::DeliveryReadError::TooLarge => HttpError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Content exceeds the 1 MiB MCP inline read limit",
+            ),
+            _ => HttpError::new(
                 StatusCode::NOT_FOUND,
                 "Provider attachment is not available in unified storage",
-            )
+            ),
         })?;
     Ok((
         content,

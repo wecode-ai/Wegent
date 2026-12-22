@@ -47,6 +47,12 @@ fn now() -> f64 {
     Utc::now().timestamp_micros() as f64 / 1_000_000.0
 }
 
+/// Python `str.casefold()` full Unicode case folding for text matching and
+/// ordering (for example `Straße` matches `STRASSE`).
+pub(super) fn casefold(value: &str) -> String {
+    unicase::UniCase::new(value).to_folded_case()
+}
+
 pub(super) async fn execute(
     state: &AppState,
     user: &UserRow,
@@ -255,12 +261,19 @@ impl Reader<'_> {
         }
         if selected("group") {
             result["groups"] = if let Some(workspace) = permission.workspace_id {
-                let values = json!(
-                    cloud_projects::workspace_groups(mysql, workspace)
-                        .await
-                        .map_err(unavailable)?
-                );
-                array(&values["items"]).iter().map(|v|json!({"id":v["id"],"name":v["name"],"capability":text_field(v,"description")})).collect()
+                let groups = cloud_projects::project_group_candidates(mysql, id, workspace)
+                    .await
+                    .map_err(unavailable)?;
+                groups
+                    .into_iter()
+                    .map(|group| {
+                        json!({
+                            "id": group.id,
+                            "name": group.name,
+                            "capability": group.capability
+                        })
+                    })
+                    .collect()
             } else {
                 json!([])
             };

@@ -74,6 +74,19 @@ fn task_context_rejects_cross_space_requests() {
 }
 
 #[test]
+fn list_board_items_rejects_executor_dispatch() {
+    let executor = Context::from_labels(
+        &json!({"source":"project_automation","weworkSpaceProjectId":"42","weworkSpaceTaskId":"item","dispatchRole":"executor"}),
+    );
+    let denied = list_board_items_target(&executor, "42").unwrap_err();
+    assert_eq!(denied["error"]["code"], "scope_violation");
+    let manager = Context::from_labels(
+        &json!({"source":"project_automation","weworkSpaceProjectId":"42","weworkSpaceTaskId":"item","dispatchRole":"manager"}),
+    );
+    assert_eq!(list_board_items_target(&manager, "42"), Ok(42));
+}
+
+#[test]
 fn participation_and_visibility_are_independent_predicates() {
     let viewer = items_sql(8, 7, "Viewer", "open", true);
     assert!(viewer.contains("security_level"));

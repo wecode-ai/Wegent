@@ -75,13 +75,21 @@ pub(super) async fn execute(
         actor: user,
         project: id,
     };
-    let (response, wake, pending) = run(
+    let (response, wake, pending, publish) = run(
         &state.mysql,
         async |tx| Box::pin(admit(tx, &board, c, name, a, key)).await,
         Error::internal,
     )
     .await
     .map_err(|_| "Manager operation rejected")?;
+    for message_id in publish {
+        crate::project_activity_comments::publish_project_message(
+            state,
+            &id.to_string(),
+            &message_id,
+        )
+        .await;
+    }
     for notice in pending {
         notifications::deliver(state, notice).await;
     }
@@ -91,7 +99,7 @@ pub(super) async fn execute(
     Ok(response)
 }
 
-type Admission = Completion<(Value, Vec<i64>, Vec<notifications::Pending>)>;
+type Admission = Completion<(Value, Vec<i64>, Vec<notifications::Pending>, Vec<String>)>;
 async fn admit(
     tx: &mut Tx,
     board: &Board<'_>,
@@ -106,7 +114,7 @@ async fn admit(
         .map_err(internal)?
         .filter(|v| v.cloud_project_id == id.to_string())
         .ok_or_else(denied)?;
-    board.project(tx, true).await?;
+    board.manager_project(tx).await?;
     let manager = authorize(tx, state, user, c, &issue).await?;
     let root_id = coordination_key(
         "issue_coordination",
@@ -119,6 +127,7 @@ async fn admit(
     }
     let mut wake = Vec::new();
     let mut pending = Vec::new();
+    let mut publish = Vec::new();
     let mut next = "active";
     let result = if name == "submit_workflow_plan" {
         let plan = plan::normalize(&a["plan"])?;
@@ -139,6 +148,7 @@ async fn admit(
                 prior["submission_result"].clone(),
                 wake,
                 pending,
+                Vec::new(),
             )));
         }
         manager.open(tx, state, &issue, &root, &status).await?;
@@ -155,9 +165,11 @@ async fn admit(
                     json!({"dispatch_id":manager.dispatch,"round_id":round,"human_assignments":human}),
                     wake,
                     pending,
+                    Vec::new(),
                 )));
             }
         }
+        let previous_batch = root["last_batch"].as_str().map(str::to_owned);
         let (result, assignments, notices) =
             Box::pin(plan::submit(tx, state, user, &issue, &manager, &plan, &mid)).await?;
         pending = notices;
@@ -171,6 +183,13 @@ async fn admit(
         let execution_url = format!("{frontend}/chat?taskId={task_id}");
         let data = json!({"execution_url":execution_url,"request_digest":digest,"submission_result":result,"dispatch_role":"manager","activity_type":"manager_assignment","dispatch_id":manager.dispatch,"manager_runtime_task_id":manager.turn,"coordination_round_id":round,"dispatch_assignments":assignments,"backend_task_id":task_id});
         manager.message(tx, &issue, &mid, &mid, "", data).await?;
+        if let Some(batch_id) = previous_batch.as_deref()
+            && let Some(planning) =
+                finish_planning(tx, &issue.cloud_project_id, &issue.id, batch_id).await?
+        {
+            publish.push(planning);
+        }
+        publish.push(mid.clone());
         root["round"] = json!(root["round"].as_u64().unwrap_or(1) + 1);
         root["last_batch"] = json!(mid);
         root["last_manager_run"] = json!(manager.turn);
@@ -196,22 +215,19 @@ async fn admit(
                 json!(board.read(tx, key).await?),
                 wake,
                 pending,
+                Vec::new(),
             )));
         }
         manager.open(tx, state, &issue, &root, &status).await?;
         let item = if *target == issue.status {
             board.read(tx, key).await?
         } else {
-            let schema = crate::issue_write_schema::LoopNodeSchema::load(tx)
-                .await
-                .map_err(internal)?;
             board
-                .update(
+                .manager_status(
                     tx,
                     key,
                     issue.version,
-                    &json!({"status":target}),
-                    Some(&schema),
+                    target.as_str().ok_or_else(|| invalid("Invalid status"))?,
                 )
                 .await?
         };
@@ -223,10 +239,18 @@ async fn admit(
                 a["idempotency_key"].as_str().unwrap_or_default()
             ));
             let data = json!({"dispatch_role":"manager","activity_type":"manager_status_comment","dispatch_id":manager.dispatch,"target_status":target,"reason":a["reason"],"manager_runtime_task_id":manager.turn});
+            let message_id = store::new_uuid();
             let inserted = manager
-                .message(tx, &issue, &store::new_uuid(), &client, comment, data)
+                .message(tx, &issue, &message_id, &client, comment, data)
                 .await?;
             comment_id = Some(inserted);
+            publish.push(message_id);
+        }
+        if let Some(batch_id) = root["last_batch"].as_str()
+            && let Some(planning) =
+                finish_planning(tx, &issue.cloud_project_id, &issue.id, batch_id).await?
+        {
+            publish.insert(0, planning);
         }
         next = "completed";
         root["final_decision"] = json!({"digest":digest,"manager_runtime_task_id":manager.turn,"comment_id":comment_id,"response":{"item":item,"comment":null}});
@@ -234,7 +258,88 @@ async fn admit(
     };
     let activity = hash(format!("message\0{root_id}"));
     tx.execute("INSERT INTO project_chat_messages(message_id,runtime_activity_key,message_type,status,content,metadata) VALUES(?,?,'coordination',?,'',?) ON DUPLICATE KEY UPDATE status=VALUES(status),metadata=VALUES(metadata)",(root_id,activity,next,Json(root))).await.map_err(internal)?;
-    Ok(Completion::Commit((result, wake, pending)))
+    Ok(Completion::Commit((result, wake, pending, publish)))
+}
+
+/// Python `finish_manager_planning`: close the pending planning card for the
+/// round that just handed off work, returning its message ID for publication.
+async fn finish_planning(
+    tx: &mut Tx,
+    project_id: &str,
+    issue_id: &str,
+    batch_id: &str,
+) -> Result<Option<String>, Error> {
+    let batch: Option<(String, Json<Value>)> = tx
+        .fetch_optional(
+            "SELECT agent_id, metadata FROM project_chat_messages \
+             WHERE message_id=? AND project_id=? AND task_id=? LIMIT 1",
+            (batch_id, project_id, issue_id),
+        )
+        .await
+        .map_err(internal)?;
+    let Some((agent, Json(meta))) = batch else {
+        return Ok(None);
+    };
+    let (Some(dispatch), Some(round)) = (
+        meta["dispatch_id"].as_str().filter(|v| !v.is_empty()),
+        meta["coordination_round_id"]
+            .as_str()
+            .filter(|v| !v.is_empty()),
+    ) else {
+        return Ok(None);
+    };
+    let runtime_task = meta["manager_runtime_task_id"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_default();
+    if agent.is_empty() || runtime_task.is_empty() {
+        return Ok(None);
+    }
+    let resume_id = hash(format!("manager-resume:{dispatch}:{round}"));
+    let row: Option<(String, Json<Value>)> = tx
+        .fetch_optional(
+            "SELECT status,metadata FROM project_chat_messages \
+             WHERE message_id=? AND project_id=? AND task_id=? AND sender_type='agent' \
+             AND agent_id=? AND runtime_task_id=? AND status IN ('pending','streaming') \
+             AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) \
+             FOR UPDATE",
+            (
+                resume_id.as_str(),
+                project_id,
+                issue_id,
+                agent.as_str(),
+                runtime_task,
+            ),
+        )
+        .await
+        .map_err(internal)?;
+    let Some((_, Json(activity))) = row else {
+        return Ok(None);
+    };
+    if activity["activity_type"] != "manager_execution"
+        || activity["dispatch_id"] != dispatch
+        || activity["coordination_round_id"] != round
+    {
+        return Ok(None);
+    }
+    let activity = complete_planning_metadata(activity, dispatch, round);
+    tx.execute(
+        "UPDATE project_chat_messages SET status='completed', metadata=? \
+         WHERE message_id=? AND project_id=? AND task_id=?",
+        (Json(activity), resume_id.as_str(), project_id, issue_id),
+    )
+    .await
+    .map_err(internal)?;
+    Ok(Some(resume_id))
+}
+
+fn complete_planning_metadata(mut activity: Value, dispatch: &str, round: &str) -> Value {
+    let turn = serde_json::to_string(&json!([dispatch, round])).unwrap_or_default();
+    activity["run_status"] = json!("succeeded");
+    activity["runtime_turn_id"] = json!(hash(turn));
+    activity["activity_at"] =
+        json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, false));
+    activity
 }
 
 async fn authorize(
@@ -417,5 +522,76 @@ fn closed_turn_can_only_replay_its_original_receipt() {
                 "digest"
             )
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn finish_planning_closes_the_pending_round_card() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Sql};
+    let db = MysqlRows::start_results_with_text_updates(|sql| {
+        if sql.contains("SELECT agent_id, metadata") {
+            let row = vec![
+                ("agent_id", Sql::Text("agent".into())),
+                (
+                    "metadata",
+                    Sql::Text(
+                        json!({
+                            "dispatch_id": "d",
+                            "coordination_round_id": "r1",
+                            "manager_runtime_task_id": "turn"
+                        })
+                        .to_string(),
+                    ),
+                ),
+            ];
+            return (row.clone(), vec![row]);
+        }
+        if sql.contains("SELECT status,metadata") {
+            let row = vec![
+                ("status", Sql::Text("pending".into())),
+                (
+                    "metadata",
+                    Sql::Text(
+                        json!({
+                            "activity_type": "manager_execution",
+                            "dispatch_id": "d",
+                            "coordination_round_id": "r1"
+                        })
+                        .to_string(),
+                    ),
+                ),
+            ];
+            return (row.clone(), vec![row]);
+        }
+        (vec![], vec![])
+    })
+    .await;
+    let state = crate::app_test_support::app(db.mysql.clone());
+    let resume = hash("manager-resume:d:r1");
+    let (planning, ()) = run(
+        &state.mysql,
+        async |tx| {
+            let planning = finish_planning(tx, "7", "issue", "batch").await?;
+            Ok(Completion::Commit((planning, ())))
+        },
+        Error::internal,
+    )
+    .await
+    .unwrap();
+    assert_eq!(planning.as_deref(), Some(resume.as_str()));
+    let update = db
+        .queries()
+        .into_iter()
+        .find(|sql| sql.starts_with("UPDATE project_chat_messages SET status='completed'"))
+        .expect("planning card update");
+    assert!(update.contains("metadata=?"));
+    let completed =
+        complete_planning_metadata(json!({"activity_type":"manager_execution"}), "d", "r1");
+    assert_eq!(completed["run_status"], "succeeded");
+    assert_eq!(completed["runtime_turn_id"], hash("[\"d\",\"r1\"]"));
+    assert!(
+        completed["activity_at"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
     );
 }

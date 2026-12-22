@@ -193,6 +193,7 @@ async fn assign(
                 item_id,
                 principal,
                 &input,
+                handoff.as_ref().map(|handoff| handoff.dispatch_id()),
             ))
             .await
             .map_err(assignment_write_error)??;
@@ -245,6 +246,7 @@ async fn assign(
     finish_assignment(state, item_id, saved, redeliver, expected_project.is_none()).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn assign_on(
     tx: &mut brz_mysql::MysqlTransactionService,
     state: &Arc<AppState>,
@@ -253,6 +255,7 @@ async fn assign_on(
     item_id: &str,
     principal: Actor,
     assignment: &AssignmentInput,
+    keep_dispatch: Option<i64>,
 ) -> MysqlResult<Result<Outcome, FastApiError>> {
     let mut initial = None;
     let mut external_edit = None;
@@ -357,10 +360,27 @@ async fn assign_on(
     };
     let write = AssignmentWrite::Direct(order);
     let result = if assignment.assignee_type == AssigneeType::User {
-        assign_human(tx, &scope, &item, &actor, &locked_access, assignment, write).await?
+        assign_human(
+            tx,
+            &scope,
+            &item,
+            &actor,
+            &locked_access,
+            assignment,
+            write,
+            keep_dispatch,
+        )
+        .await?
     } else {
         Box::pin(runner::assign(
-            tx, state, &scope, &item, assignment, write, false,
+            tx,
+            state,
+            &scope,
+            &item,
+            assignment,
+            write,
+            false,
+            keep_dispatch,
         ))
         .await?
     };
@@ -457,6 +477,7 @@ impl AssignmentWrite {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn assign_human(
     tx: &mut brz_mysql::MysqlTransactionService,
     scope: &Scope<'_>,
@@ -465,6 +486,7 @@ async fn assign_human(
     access: &ItemReadAccess,
     input: &AssignmentInput,
     write: AssignmentWrite,
+    keep_dispatch: Option<i64>,
 ) -> MysqlResult<Result<Effects, FastApiError>> {
     let (order, schema) = write.parts();
     let separate_actor_session = schema.is_some();
@@ -560,6 +582,7 @@ async fn assign_human(
         },
         order.as_ref().map(|order| order.own_order),
         None,
+        keep_dispatch,
     )
     .await?
     {

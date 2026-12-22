@@ -662,9 +662,15 @@ async fn persist(
         Recipient::Group(pair) => Some(pair.1.key.as_str()),
         _ => None,
     };
-    let changed =
-        groups::replace_dispatch_on(tx, scope.project, scope.issue, &node.metadata.0, next_key)
-            .await?;
+    let changed = groups::replace_dispatch_on(
+        tx,
+        scope.project,
+        scope.issue,
+        &node.metadata.0,
+        next_key,
+        None,
+    )
+    .await?;
     match &mut recipient {
         Recipient::Group(pair) => {
             let (project, assignment) = pair.as_mut();

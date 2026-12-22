@@ -219,10 +219,9 @@ async fn current_member(
         .await
         .map_err(internal_error)?
         .ok_or_else(cloud_project_not_found)?;
-    let target = subject(tx, uid)
-        .await
-        .map_err(internal_error)?
-        .ok_or_else(FastApiError::internal)?;
+    let Some(target) = subject(tx, uid).await.map_err(internal_error)? else {
+        return Ok(None);
+    };
     let metadata = entity.metadata.map(|m| m.0).unwrap_or(Value::Null);
     let restricted = metadata["membership_mode"]
         .as_str()
@@ -422,26 +421,83 @@ pub async fn edit_member(
 ) -> Result<Value, FastApiError> {
     let mut input = parse(body)?;
     let uid = input.user_id;
-    let (value,pending)=transaction_outcome::run(&state.mysql,async |tx|{
- let locked=project(tx,id,true).await.map_err(internal_error)?.ok_or_else(cloud_project_not_found)?;
- let access=BoardSnapshotRepository::new(&TransactionView::new(tx,&state.mysql)).require_cloud_project_role(id,actor).await.map_err(internal_error)?.ok_or_else(cloud_project_not_found)?;
- if !has_permission(&access.role,"Maintainer"){return Err(FastApiError::forbidden("Insufficient permission"))}
- let old=current_member(tx,id,uid).await?.ok_or_else(||FastApiError::not_found("Project member not found"))?;
- if remove{
- let grant=direct(tx,id,uid).await.map_err(internal_error)?.ok_or_else(||FastApiError::detail(StatusCode::CONFLICT,"Inherited membership must be changed in the parent Workspace"))?;
- tx.execute("DELETE FROM resource_members WHERE id=?",(grant.id,)).await.map_err(internal_error)?;
- input.description.clear();
- }else if body.get("capability_description").is_none(){input.description=old.capability_description;}
- if !remove && body.get("role").is_some(){save(tx,id,locked,&input).await.map_err(internal_error)?;}
- else{
- let previous=locked.metadata.map(|v|v.0).unwrap_or_default();
- let next=updated_metadata(&previous,&input);
- if next!=previous{tx.execute("UPDATE loop_items SET metadata=?,updated_at=NOW() WHERE id=?",(Json(next),id)).await.map_err(internal_error)?;}
- }
- let pending=revoke_unauthorized_project_work(tx,state,id,actor,None,Some(uid)).await.map_err(internal_error)?;
- let view=if remove{json!({"user_id":uid,"direct_role":null,"inherited_role":old.inherited_role,"role":old.inherited_role})}else{json!(reload(tx,id,uid).await?)};
- Ok(Completion::Commit((view,pending)))
- },FastApiError::internal).await?;
+    let (value, pending) = transaction_outcome::run(
+        &state.mysql,
+        async |tx| {
+            let locked = project(tx, id, true)
+                .await
+                .map_err(internal_error)?
+                .ok_or_else(cloud_project_not_found)?;
+            let access =
+                BoardSnapshotRepository::new(&TransactionView::new(tx, &state.mysql))
+                    .require_cloud_project_role(id, actor)
+                    .await
+                    .map_err(internal_error)?
+                    .ok_or_else(cloud_project_not_found)?;
+            if !has_permission(&access.role, "Maintainer") {
+                return Err(FastApiError::forbidden("Insufficient permission"));
+            }
+            let old = current_member(tx, id, uid).await?;
+            if remove {
+                // Pending or rejected direct grants are still removable even
+                // when no effective membership exists. Inherited-only
+                // memberships keep the parent Workspace conflict.
+                let Some(grant) = direct(tx, id, uid).await.map_err(internal_error)? else {
+                    if old.is_none() {
+                        return Err(FastApiError::not_found("Project member not found"));
+                    }
+                    return Err(FastApiError::detail(
+                        StatusCode::CONFLICT,
+                        "Inherited membership must be changed in the parent Workspace",
+                    ));
+                };
+                tx.execute("DELETE FROM resource_members WHERE id=?", (grant.id,))
+                    .await
+                    .map_err(internal_error)?;
+                input.description.clear();
+            } else {
+                let active = subject(tx, uid)
+                    .await
+                    .map_err(internal_error)?
+                    .is_some_and(|user| user.active);
+                let old = old
+                    .filter(|_| active)
+                    .ok_or_else(|| FastApiError::not_found("Project member not found"))?;
+                if body.get("capability_description").is_none() {
+                    input.description = old.capability_description;
+                }
+            }
+            if !remove && body.get("role").is_some() {
+                save(tx, id, locked, &input).await.map_err(internal_error)?;
+            } else {
+                let previous = locked.metadata.map(|v| v.0).unwrap_or_default();
+                let next = updated_metadata(&previous, &input);
+                if next != previous {
+                    tx.execute(
+                        "UPDATE loop_items SET metadata=?,updated_at=NOW() WHERE id=?",
+                        (Json(next), id),
+                    )
+                    .await
+                    .map_err(internal_error)?;
+                }
+            }
+            let pending =
+                revoke_unauthorized_project_work(tx, state, id, actor, None, Some(uid))
+                    .await
+                    .map_err(internal_error)?;
+            let view = if remove {
+                let inherited = current_member(tx, id, uid)
+                    .await?
+                    .and_then(|member| member.inherited_role);
+                json!({"user_id":uid,"direct_role":null,"inherited_role":inherited,"role":inherited})
+            } else {
+                json!(reload(tx, id, uid).await?)
+            };
+            Ok(Completion::Commit((view, pending)))
+        },
+        FastApiError::internal,
+    )
+    .await?;
     crate::cloud_projects::workbenches::invalidate_project(state, id).await;
     pending.publish(state).await.map_err(internal_error)?;
     Ok(value)

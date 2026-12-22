@@ -337,6 +337,20 @@ fn member_error(code: &str, message: &str) -> Value {
     json!({"error":{"code":code,"message":message,"retryable":false}})
 }
 
+/// `list_board_items` admits only user or manager callers; Python rejects every
+/// executor dispatch through `resolve_space_id(action="list_board_items")`.
+fn list_board_items_target(context: &Context, space_id: &str) -> Result<i64, Value> {
+    if context.executor {
+        return Err(member_error(
+            "scope_violation",
+            "Dispatch role cannot perform this operation",
+        ));
+    }
+    context
+        .project_id(space_id)
+        .map_err(|message| json!({"error":message}))
+}
+
 fn member_project(context: &Context, space: &Space) -> Result<i64, Value> {
     if context.member_management_restricted {
         return Err(member_error(
@@ -513,13 +527,11 @@ async fn call_with_source(
         }
         BoardTool::ListBoardItems {
             space_id,
-            participating,
-        } => {
-            if context.executor && *participating {
-                return Err("Executor cannot enumerate participating Issues");
-            }
-            context.project_id(space_id)?
-        }
+            participating: _,
+        } => match list_board_items_target(&context, space_id) {
+            Ok(id) => id,
+            Err(error) => return Ok(error),
+        },
         BoardTool::DescribeSpaceBoard { space } => {
             if space.project_store != "backend" {
                 return Err("This MCP server cannot access local devices");

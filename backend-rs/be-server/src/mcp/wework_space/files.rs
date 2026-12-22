@@ -74,9 +74,15 @@ async fn read(
     if key.is_empty() {
         return Err("File not found");
     }
-    let bytes = delivery_storage::read_object_limited(&state.attachment_http, key, INLINE + 1)
+    let bytes = match delivery_storage::read_object_limited(&state.attachment_http, key, INLINE + 1)
         .await
-        .map_err(unavailable)?;
+    {
+        Ok(bytes) => bytes,
+        Err(delivery_storage::DeliveryReadError::TooLarge) => {
+            return Err("Content exceeds the 1 MiB MCP inline read limit");
+        }
+        Err(error) => return Err(unavailable(error)),
+    };
     content(
         &bytes,
         mime.filter(|v| !v.is_empty()).unwrap_or(MIME),
@@ -395,7 +401,14 @@ async fn external_attachment(
     let (bytes, mime, filename) =
         attachments::attachment_content_limited(&service, &http, aid, user, INLINE + 1)
             .await
-            .map_err(unavailable)?;
+            .map_err(|error| {
+                let error = error.into_fastapi();
+                if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                    "Content exceeds the 1 MiB MCP inline read limit"
+                } else {
+                    unavailable(error)
+                }
+            })?;
     content(&bytes, &mime, &filename)
 }
 

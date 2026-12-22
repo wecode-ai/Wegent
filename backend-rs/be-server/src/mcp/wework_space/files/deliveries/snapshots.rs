@@ -101,10 +101,19 @@ pub(super) fn fulfillments(args: &Value, assets: &[Asset]) -> ToolResult<Vec<Val
     if args["fulfillments"].is_null() {
         return Ok(vec![]);
     }
+    let values = args["fulfillments"].as_array().ok_or(INVALID)?;
+    if values.len() > 100 {
+        return Err("A Delivery can fulfill at most 100 requirements");
+    }
     let mut results = Vec::new();
-    for v in args["fulfillments"].as_array().ok_or(INVALID)? {
+    let mut requirements = std::collections::HashSet::new();
+    for v in values {
         let kind = arg(v, "kind");
-        let mut out = json!({"requirement_id":text(v,"requirement_id",1,64)?,"kind":kind});
+        let requirement_id = text(v, "requirement_id", 1, 64)?;
+        if !requirements.insert(requirement_id) {
+            return Err("a Delivery can fulfill each requirement only once");
+        }
+        let mut out = json!({"requirement_id":requirement_id,"kind":kind});
         match kind {
             "text" => out["text"] = json!(text(v, "text", 1, 100000)?),
             "file" => {
@@ -203,6 +212,31 @@ mod tests {
             result(json!({"kind":"url","requirement_id":"r","url":"https://example.org"})).unwrap()
                 [0]["title"],
             ""
+        );
+    }
+
+    #[test]
+    fn fulfillments_reject_more_than_one_hundred_and_duplicate_requirements() {
+        let items: Vec<Value> = (0..101)
+            .map(|index| {
+                json!({
+                    "kind": "url",
+                    "requirement_id": format!("r{index}"),
+                    "url": "https://example.org"
+                })
+            })
+            .collect();
+        assert_eq!(
+            fulfillments(&json!({"fulfillments": items}), &[]).unwrap_err(),
+            "A Delivery can fulfill at most 100 requirements"
+        );
+        let duplicate = json!({"fulfillments": [
+            {"kind": "url", "requirement_id": "r", "url": "https://example.org"},
+            {"kind": "url", "requirement_id": "r", "url": "https://example.org"}
+        ]});
+        assert_eq!(
+            fulfillments(&duplicate, &[]).unwrap_err(),
+            "a Delivery can fulfill each requirement only once"
         );
     }
 }

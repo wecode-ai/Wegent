@@ -4959,6 +4959,7 @@ dependencies = [
  "tokio-util",
  "toml 0.8.23",
  "tracing",
+ "unicase",
  "url",
  "wegent-access",
  "wegent-admin-api",

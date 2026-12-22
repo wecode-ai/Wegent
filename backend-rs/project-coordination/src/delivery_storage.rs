@@ -46,6 +46,8 @@ pub(crate) async fn bucket_init_checkpoint<S: ToString>(_stream: impl FnOnce() -
 pub enum DeliveryReadError {
     /// `DeliveryObjectNotFoundError` (the `NoSuchKey` branch).
     NotFound,
+    /// The object exceeded the caller's byte budget while streaming.
+    TooLarge,
     /// `DeliveryStorageUnavailableError` or an unconfigured store.
     Unavailable,
 }
@@ -120,9 +122,11 @@ pub async fn read_object_limited(
         Err(minio_client::StorageError::NotFound) => {
             match minio_client::get_object_limited(client, &config, key, limit).await {
                 Ok(bytes) => Ok(bytes),
+                Err(minio_client::StorageError::TooLarge) => Err(DeliveryReadError::TooLarge),
                 Err(_) => Err(DeliveryReadError::NotFound),
             }
         }
+        Err(minio_client::StorageError::TooLarge) => Err(DeliveryReadError::TooLarge),
         Err(minio_client::StorageError::Unavailable) => Err(DeliveryReadError::Unavailable),
     }
 }

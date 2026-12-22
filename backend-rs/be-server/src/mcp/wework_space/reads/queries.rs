@@ -58,7 +58,7 @@ struct Scan {
 
 impl Reader<'_> {
     async fn discover(&self, args: &Value) -> ToolResult<Vec<Value>> {
-        let query = text_field(args, "query").to_lowercase();
+        let query = casefold(text_field(args, "query"));
         let workspace = text_field(args, "workspace_id");
         let project = self
             .context
@@ -101,7 +101,7 @@ impl Reader<'_> {
             let row = project.project;
             let name = row.name.as_deref().unwrap_or_default();
             if (!workspace.is_empty() && project.workspace.id != workspace)
-                || !name.to_lowercase().contains(&query)
+                || !casefold(name).contains(&query)
             {
                 continue;
             }

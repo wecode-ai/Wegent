@@ -70,7 +70,7 @@ fn assignee(item: &Value) -> Value {
 }
 
 fn matches(item: &Value, filters: &Value, parents: &HashSet<&str>) -> bool {
-    let query = text_field(filters, "query").trim().to_lowercase();
+    let query = casefold(text_field(filters, "query").trim());
     if !query.is_empty() {
         let fields = [&item["id"], &item["title"], &item["description"]]
             .into_iter()
@@ -78,7 +78,7 @@ fn matches(item: &Value, filters: &Value, parents: &HashSet<&str>) -> bool {
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()
             .join(" ");
-        if !fields.to_lowercase().contains(&query) {
+        if !casefold(&fields).contains(&query) {
             return false;
         }
     }
@@ -176,7 +176,7 @@ pub(super) fn sort(sorted: &mut [Value], filters: &Value) -> ToolResult<()> {
             }
             sort_values(sorted, desc, |v| timestamp(&v[field]));
         } else {
-            sort_values(sorted, desc, |v| text_field(v, field).to_lowercase());
+            sort_values(sorted, desc, |v| casefold(text_field(v, field)));
         }
     }
     Ok(())
@@ -276,5 +276,30 @@ mod tests {
         ] {
             assert!(validate(&filters).is_err());
         }
+    }
+
+    #[test]
+    fn text_matching_and_ordering_use_unicode_case_folding() {
+        let space = json!({"project_store":"backend","space_id":"9"});
+        let items = [
+            json!({"id":"a","title":"Straße","created_by_user_id":1}),
+            json!({"id":"b","title":"STRASSE","created_by_user_id":1}),
+        ];
+        let rows = select(&space, &items, &[], &json!({"query":"STRASSE"}));
+        assert_eq!(rows.len(), 2);
+        let mut sorted = select(&space, &items, &[], &json!({}));
+        sorted.sort_by_cached_key(|item| digest(item["target"].clone()));
+        sort(
+            &mut sorted,
+            &json!({"sort":[{"field":"title","direction":"asc"}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            sorted
+                .iter()
+                .map(|row| text_field(row, "id"))
+                .collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
     }
 }

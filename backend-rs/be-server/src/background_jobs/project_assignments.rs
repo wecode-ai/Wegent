@@ -453,7 +453,7 @@ pub(super) async fn assign(
         let (assignment_id,created)=record(tx,&issue,kind,&id,&name,owner,notify,trigger,&automation).await?;
         let previous_user=issue.assignee_user_id;
         let mut metadata=issue.meta();
-        groups::replace_dispatch_on(tx, &project.id, &issue.id, &metadata, None).await?;
+        groups::replace_dispatch_on(tx, &project.id, &issue.id, &metadata, None, None).await?;
         history(&mut metadata,owner,if kind=="human"{"user"}else{kind},&id,&name);
         attribute_history(&mut metadata, "assignment_history", &automation);
         let revision=metadata["content_revision"].as_i64().filter(|value|*value>0).unwrap_or(1)+1;metadata["content_revision"]=json!(revision);

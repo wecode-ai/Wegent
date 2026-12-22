@@ -91,7 +91,14 @@ const CALLS = {
   updateStatus: `${MARKER}-update-status`,
   deliveryRequirements: `${MARKER}-delivery-requirements`,
   createDelivery: `${MARKER}-create-delivery`,
+  uploadDeliveryAsset: `${MARKER}-upload-delivery-asset`,
+  listDeliveriesDraft: `${MARKER}-list-deliveries-draft`,
   finalizeDelivery: `${MARKER}-finalize-delivery`,
+  readDelivery: `${MARKER}-read-delivery`,
+  downloadDeliveryAsset: `${MARKER}-download-delivery-asset`,
+  createDiscardDelivery: `${MARKER}-create-discard-delivery`,
+  discardDeliveryDraft: `${MARKER}-discard-delivery-draft`,
+  listDeliveriesFinal: `${MARKER}-list-deliveries-final`,
 }
 
 const { scoped, replyToActivity, replyToManagerConclusion } = createCollaborationIssueReplies(
@@ -492,29 +499,128 @@ export async function createDesktopScenario({
           if (childRequests === 2) resolveBothChildrenStarted()
           await (childOrdinal === 1 ? firstChildRelease : secondChildRelease)
         }
-        if (childOrdinal === 1 && !requestContainsToolOutput(body, CALLS.finalizeDelivery)) {
+        if (childOrdinal === 1 && !requestContainsToolOutput(body, CALLS.listDeliveriesFinal)) {
           const scope = { space_id: String(project.id), item_id: rootIssue.id }
-          const draft = toolOutputText(body, CALLS.createDelivery)
-          const requirements = toolOutputText(body, CALLS.deliveryRequirements)
-          const selection = draft
-            ? managerToolEvents(body, 'finalize_delivery', CALLS.finalizeDelivery, {
+          const has = call => requestContainsToolOutput(body, call)
+          let selection
+          if (!has(CALLS.deliveryRequirements)) {
+            selection = managerToolEvents(
+              body,
+              'get_delivery_requirements',
+              CALLS.deliveryRequirements,
+              scope
+            )
+          } else if (!has(CALLS.createDelivery)) {
+            selection = managerToolEvents(body, 'create_delivery', CALLS.createDelivery, {
+              ...scope,
+              markdown: `# ${FIRST_TASK}\n\n证据完整，已整理待复核。`,
+            })
+          } else if (!has(CALLS.uploadDeliveryAsset)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDelivery))
+            selection = managerToolEvents(
+              body,
+              'upload_delivery_asset',
+              CALLS.uploadDeliveryAsset,
+              {
                 ...scope,
-                delivery_id: JSON.parse(draft).id,
-                fulfillments: [],
-              })
-            : requirements
-              ? managerToolEvents(body, 'create_delivery', CALLS.createDelivery, {
-                  ...scope,
-                  markdown: `# ${FIRST_TASK}\n\n证据完整，已整理待复核。`,
-                })
-              : managerToolEvents(
-                  body,
-                  'get_delivery_requirements',
-                  CALLS.deliveryRequirements,
-                  scope
-                )
+                delivery_id: draft.id,
+                relative_path: 'evidence.txt',
+                content_text: `${MARKER} delivery evidence`,
+                content_type: 'text/plain',
+              }
+            )
+          } else if (!has(CALLS.listDeliveriesDraft)) {
+            selection = managerToolEvents(
+              body,
+              'list_deliveries',
+              CALLS.listDeliveriesDraft,
+              scope
+            )
+          } else if (!has(CALLS.finalizeDelivery)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDelivery))
+            selection = managerToolEvents(body, 'finalize_delivery', CALLS.finalizeDelivery, {
+              ...scope,
+              delivery_id: draft.id,
+              fulfillments: [],
+            })
+          } else if (!has(CALLS.readDelivery)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDelivery))
+            selection = managerToolEvents(body, 'read_delivery', CALLS.readDelivery, {
+              ...scope,
+              delivery_id: draft.id,
+            })
+          } else if (!has(CALLS.downloadDeliveryAsset)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDelivery))
+            const asset = JSON.parse(toolOutputText(body, CALLS.uploadDeliveryAsset))
+            selection = managerToolEvents(
+              body,
+              'download_delivery_asset',
+              CALLS.downloadDeliveryAsset,
+              {
+                ...scope,
+                delivery_id: draft.id,
+                asset_id: asset.id,
+              }
+            )
+          } else if (!has(CALLS.createDiscardDelivery)) {
+            selection = managerToolEvents(
+              body,
+              'create_delivery',
+              CALLS.createDiscardDelivery,
+              {
+                ...scope,
+                markdown: `# ${FIRST_TASK}\n\n待丢弃草稿。`,
+              }
+            )
+          } else if (!has(CALLS.discardDeliveryDraft)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDiscardDelivery))
+            selection = managerToolEvents(
+              body,
+              'discard_delivery_draft',
+              CALLS.discardDeliveryDraft,
+              {
+                ...scope,
+                delivery_id: draft.id,
+              }
+            )
+          } else {
+            selection = managerToolEvents(
+              body,
+              'list_deliveries',
+              CALLS.listDeliveriesFinal,
+              scope
+            )
+          }
           writeEvents(response, responseId, selection.events)
           return true
+        }
+        if (childOrdinal === 1) {
+          assert.deepEqual(
+            JSON.parse(toolOutputText(body, CALLS.listDeliveriesDraft) ?? 'null'),
+            [],
+            '未 finalize 的交付草稿不应出现在交付列表'
+          )
+          const delivered = JSON.parse(toolOutputText(body, CALLS.readDelivery) ?? 'null')
+          assert.equal(delivered?.status, 'delivered', '成员应能读取刚完成的正式交付')
+          const asset = JSON.parse(toolOutputText(body, CALLS.uploadDeliveryAsset) ?? 'null')
+          assert.ok(
+            delivered?.assets?.some(entry => entry.id === asset?.id),
+            '正式交付应保留上传的资产'
+          )
+          assert.equal(
+            JSON.parse(toolOutputText(body, CALLS.downloadDeliveryAsset) ?? 'null')?.content_text,
+            `${MARKER} delivery evidence`,
+            '成员应能下载交付资产内容'
+          )
+          assert.deepEqual(
+            JSON.parse(toolOutputText(body, CALLS.discardDeliveryDraft) ?? 'null'),
+            { discarded: true },
+            '成员应能丢弃自己的交付草稿'
+          )
+          const finalDeliveries = JSON.parse(
+            toolOutputText(body, CALLS.listDeliveriesFinal) ?? 'null'
+          )
+          assert.equal(finalDeliveries?.length, 1, '丢弃的草稿不应残留在交付列表中')
         }
         childCompletions += 1
         const progress = assistantMessage(MEMBER_PROGRESS)

@@ -48,6 +48,28 @@ use self::repository::{
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
 
+/// Publish one persisted project chat message to the live project-chat rooms.
+pub(crate) async fn publish_project_message(state: &AppState, project_id: &str, message_id: &str) {
+    let row = match crate::socketio::project_chat_messages::load_message_by_message_id(
+        state, project_id, message_id,
+    )
+    .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(?error, message_id, "project message reload failed");
+            return;
+        }
+    };
+    let view = message_view(&row);
+    publish_created_message(
+        state.socketio_redis.as_ref().or(state.redis.as_ref()),
+        &shared_message_payload(&view),
+    )
+    .await;
+}
+
 /// `StandInPublicReply` (`app/schemas/issue_activity_comment.py`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
