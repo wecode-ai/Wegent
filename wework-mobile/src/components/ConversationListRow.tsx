@@ -1,28 +1,29 @@
-import { Pressable, StyleSheet, View } from 'react-native'
+import { memo, type Dispatch, type SetStateAction } from 'react'
+import { Keyboard, Pressable, StyleSheet, View } from 'react-native'
 import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
 import type { ConversationItem } from '@/types/runtime'
 import { ConversationMenu, type ConversationMenuActions } from './ConversationMenu'
 import { SwipeArchiveRow } from './SwipeArchiveRow'
 
-export function ConversationListRow({
+export const ConversationListRow = memo(function ConversationListRow({
   conversation,
   selected,
-  actions,
+  conversationActions,
   open,
-  onOpen,
-  onClose,
-  onSwipeStart,
+  swipeKey,
+  setOpenSwipeKey,
   onSelect,
 }: {
   conversation: ConversationItem
   selected: boolean
-  actions?: ConversationMenuActions
+  conversationActions?: (item: ConversationItem) => ConversationMenuActions
   open: boolean
-  onOpen: () => void
-  onClose: () => void
-  onSwipeStart: () => void
+  swipeKey: string
+  setOpenSwipeKey: Dispatch<SetStateAction<string | null>>
   onSelect: (conversation: ConversationItem) => void
 }) {
+  const actions = conversationActions?.(conversation)
+  const onClose = () => setOpenSwipeKey(current => (current === swipeKey ? null : current))
   const theme = useTheme()
   const styles = StyleSheet.create({
     row: { minHeight: 48, marginHorizontal: 20, borderRadius: 12, overflow: 'hidden' },
@@ -91,9 +92,12 @@ export function ConversationListRow({
               open={open}
               disabled={disabled}
               selected={selected}
-              onOpen={onOpen}
+              onOpen={() => setOpenSwipeKey(swipeKey)}
               onClose={onClose}
-              onSwipeStart={onSwipeStart}
+              onSwipeStart={() => {
+                Keyboard.dismiss()
+                setOpenSwipeKey(current => (current === swipeKey ? current : null))
+              }}
               onPress={openConversation}
               onArchive={onArchive}
               testID={`conversation-swipe-${conversation.address.deviceId}-${conversation.address.taskId}`}
@@ -107,4 +111,4 @@ export function ConversationListRow({
       )}
     </View>
   )
-}
+})

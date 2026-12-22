@@ -16,6 +16,9 @@
     "wework/e2e/desktop/scenarios/mobile-local-payload.scenario.mjs",
     "wework-mobile/src/services/localRuntimeApi*",
     "wework-mobile/src/hooks/useWorkspaceWorktree*",
+    "wework-mobile/src/hooks/useProjectWorkPreference*",
+    "wework-mobile/src/services/projectWorkPreferences*",
+    "packages/chat-core/src/project-work-preferences*",
     "wework-mobile/src/components/WorktreeBranchSheet*",
     "wework/e2e/desktop/scenarios/mobile-worktrees.scenario.mjs"
   ],
