@@ -468,6 +468,17 @@ version: "1.1.0"
         )
         assert add_response.status_code == 200
         assert add_response.json()["skill_ref"]["skill_id"] == int(skill_id)
+        for selected_id, expected in (
+            (skill_id, [add_response.json()]),
+            (int(skill_id) + 9999, []),
+        ):
+            selected = test_client.get(
+                "/api/v1/kinds/skills/bindings/me",
+                params={"skill_id": selected_id},
+                headers={"Authorization": f"Bearer {test_token}"},
+            )
+            assert selected.status_code == 200
+            assert selected.json() == expected
 
     def test_update_my_default_binding_exceptions(
         self, test_client: TestClient, test_token: str

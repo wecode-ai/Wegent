@@ -227,11 +227,14 @@ export const resourceLibraryApi = {
 
   listGroupInstallsBatch(
     groupNamespaces: string[],
-    params?: ResourceLibraryListListingsParams
+    params?: ResourceLibraryListListingsParams,
+    signal?: AbortSignal
   ): Promise<ResourceLibraryListResponse<ResourceLibraryInstall>> {
     const query = new URLSearchParams(buildListingsQuery(params).slice(1))
     appendQueryParam(query, 'group_names', groupNamespaces)
-    return apiClient.get(`${RESOURCE_LIBRARY_BASE_PATH}/groups/installs?${query.toString()}`)
+    return apiClient.get(`${RESOURCE_LIBRARY_BASE_PATH}/groups/installs?${query.toString()}`, {
+      signal,
+    })
   },
 }
 

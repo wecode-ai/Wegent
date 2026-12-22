@@ -184,6 +184,14 @@ export interface ResourceLibraryInstall {
   listing?: ResourceLibraryListing
   installed_kind_id?: number | null
   installed_reference: ResourceLibraryInstalledReference
+  skill_actions?: {
+    can_edit: boolean
+    can_edit_share_scope: boolean
+    can_update_from_git: boolean
+    can_download: boolean
+    can_enable_default: boolean
+  } | null
+  skill_author?: string | null
   install_status: ResourceLibraryInstallStatus
   error_message?: string | null
   installed_at: string
