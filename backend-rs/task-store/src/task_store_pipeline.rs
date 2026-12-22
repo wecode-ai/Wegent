@@ -33,7 +33,7 @@ pub const PIPELINE_UNAVAILABLE: &str =
 /// Decode a locked task row for manual pipeline confirmation.
 pub fn pipeline_confirmation_payload(row: &MysqlRow, owner: i64) -> Option<Value> {
     if task_column::<i64>(row, "user_id") != Some(owner)
-        || !matches!(task_column::<i64>(row, "is_active"), Some(1 | 2 | 3))
+        || !matches!(task_column::<i64>(row, "is_active"), Some(1..=3))
     {
         return None;
     }
