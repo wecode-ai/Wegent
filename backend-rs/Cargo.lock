@@ -4945,6 +4945,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "image",
+ "jsonschema",
  "jsonwebtoken",
  "lettre",
  "pep440_rs",

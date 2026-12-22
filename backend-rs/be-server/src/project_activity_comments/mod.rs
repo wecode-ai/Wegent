@@ -10,6 +10,7 @@
 //! message to the Wework Runtime rooms.
 mod assistant;
 mod automation;
+pub(crate) use automation::{BoardComment, board_comment, stage_board_comment, valid_board_source};
 mod automation_journal;
 mod collaboration;
 mod delete;
@@ -18,6 +19,7 @@ mod external;
 mod mentions;
 mod push;
 mod read;
+pub(crate) use read::board_comments;
 mod read_repository;
 mod read_view;
 mod repository;

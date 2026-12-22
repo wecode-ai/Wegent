@@ -29,7 +29,7 @@ pub(super) struct Saved {
     role: &'static str,
     actor: UserRow,
     issue: PageIssue,
-    effects: Effects,
+    pub(super) effects: Effects,
     named_recipient: Option<NamedRecipient>,
     cancelled: Option<archive::Effects>,
 }

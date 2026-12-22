@@ -169,4 +169,4 @@ mod write_input;
 pub use runner_selection::{
     inherit_runner_policies, normalize_runner_selection, project_member_model,
 };
-pub use update::metadata_board_statuses;
+pub use update::{create_for_user, metadata_board_statuses, update_project};

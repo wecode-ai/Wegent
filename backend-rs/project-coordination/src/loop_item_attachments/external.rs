@@ -28,6 +28,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::ProjectState;
+use crate::auth::UserRow;
 use crate::board_snapshot::external_provider::{
     PROVIDER_REQUEST_FAILED_PREFIX, ProviderConfig, provider_repository, python_httpx_error_text,
     resolve_provider_config,
@@ -35,7 +36,6 @@ use crate::board_snapshot::external_provider::{
 use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectRow};
 use crate::loop_item_pages::PageIssue;
 use crate::loop_item_pages::projection::selected_issue_response;
-use crate::loop_tasks::auth::FlexibleUser;
 use crate::loop_tasks::http_error::HttpError;
 use crate::loop_tasks::loop_repository::{LoopItemRepository, has_permission};
 
@@ -45,10 +45,10 @@ use super::response::AttachmentResponse;
 const CREATOR_PREFIX: &str = "wegent:creator:";
 
 /// `list_attachments` for an external (`KEY-number`) item.
-pub(super) async fn list_external_attachments(
+pub async fn list_external_attachments(
     state: &ProjectState,
     item_id: &str,
-    user: &FlexibleUser,
+    user: &UserRow,
 ) -> Result<Vec<AttachmentResponse>, HttpError> {
     // `list_attachments`'s own `_resolve_project`. The caller already ran
     // `is_external_item` (`_find_project`) before branching here, so the
@@ -93,7 +93,7 @@ async fn resolve_external_project(
 async fn require_external_access(
     state: &ProjectState,
     item_id: &str,
-    user: &FlexibleUser,
+    user: &UserRow,
 ) -> Result<(), HttpError> {
     // `_visible_issue`'s `_resolve_project`.
     let project = resolve_external_project(&state.mysql, item_id).await?;
@@ -150,11 +150,20 @@ async fn require_external_access(
 /// The source reports every storage failure as the 404 `Provider attachment
 /// is not available in unified storage`; the filename is the resolved URL's
 /// last path segment (`url.rstrip("/").rsplit("/", 1)[-1] or "attachment"`).
-pub(super) async fn attachment_content(
+pub async fn attachment_content(
     state: &ProjectState,
     http: &brz_http::RequestHttp<'_>,
     attachment_id: &str,
-    user: &FlexibleUser,
+    user: &UserRow,
+) -> Result<(Vec<u8>, String, String), HttpError> {
+    attachment_content_limited(state, http, attachment_id, user, usize::MAX).await
+}
+pub async fn attachment_content_limited(
+    state: &ProjectState,
+    http: &brz_http::RequestHttp<'_>,
+    attachment_id: &str,
+    user: &UserRow,
+    limit: usize,
 ) -> Result<(Vec<u8>, String, String), HttpError> {
     let (item_id, url) = decode_attachment_id(attachment_id)?;
     // `attachment_content`'s `_resolve_project`. `self.get` below resolves the
@@ -164,7 +173,7 @@ pub(super) async fn attachment_content(
 
     let key = external_attachment_key(attachment_id);
     crate::delivery_storage::bucket_init_checkpoint(|| key.as_str()).await;
-    let content = crate::delivery_storage::read_object(http, &key)
+    let content = crate::delivery_storage::read_object_limited(http, &key, limit)
         .await
         .map_err(|_| {
             HttpError::new(

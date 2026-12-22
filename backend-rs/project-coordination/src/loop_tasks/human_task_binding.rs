@@ -117,7 +117,13 @@ fn direct_task_binding(issue_id: &str, assignment_id: &str) -> Value {
     })
 }
 
-/// `direct_human_assignment_id`: `uuid5(NAMESPACE_URL, ...)`.
+/// Historical collaboration rounds share a stable UUID across notification and Task.
+pub fn collaboration_human_assignment_id(dispatch: &str, round: &str, assignment: &str) -> String {
+    uuid5_url(&format!(
+        "wegent:collaboration-human:{dispatch}:{round}:{assignment}"
+    ))
+}
+
 pub fn direct_human_assignment_id(issue_id: &str, assignment_id: &str) -> String {
     uuid5_url(&format!("wegent:direct-human:{issue_id}:{assignment_id}"))
 }

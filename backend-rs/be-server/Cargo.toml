@@ -126,6 +126,7 @@ http = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["http1", "server"] }
 jsonwebtoken = { workspace = true }
+jsonschema = { workspace = true }
 # `md5` for the repository-token digest and the URL-metadata cache key
 # (`hashlib.md5`).
 regex = { workspace = true }
