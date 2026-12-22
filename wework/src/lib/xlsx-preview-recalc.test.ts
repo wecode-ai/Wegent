@@ -40,6 +40,20 @@ async function staleWorkbook(dataRows: string, chartPoints = [123, 136, 149, 162
   })
 }
 
+async function singleSheetWorkbook(rows: string) {
+  const archive = new JSZip()
+  archive.file(
+    'xl/workbook.xml',
+    `<workbook xmlns="${MAIN}" xmlns:r="${REL}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`
+  )
+  archive.file(
+    'xl/_rels/workbook.xml.rels',
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`
+  )
+  archive.file('xl/worksheets/sheet1.xml', sheetXml(rows))
+  return new File([await archive.generateAsync({ type: 'arraybuffer' })], 'single.xlsx')
+}
+
 function dataRows(profitFormula: (row: number) => string) {
   const sales = [260, 136, 149, 162, 175, 188]
   const cost = [57, 63, 69, 75, 81, 87]
@@ -137,6 +151,42 @@ describe('recalculateXlsxForPreview', () => {
     expect(await readCells(file, 'xl/worksheets/sheet2.xml')).toMatchObject({
       D2: '66',
       D8: '501',
+    })
+  })
+
+  it('does not trust cells written by an array formula it cannot evaluate', async () => {
+    // B1:B2 = {A1:A2*2} was saved when A2 was 20; A2 is now 30, so the saved B2 (40) is stale.
+    const source = await singleSheetWorkbook(
+      '<row r="1"><c r="A1"><v>10</v></c><c r="B1"><f t="array" ref="B1:B2">A1:A2*2</f><v>20</v></c></row>' +
+        '<row r="2"><c r="A2"><v>30</v></c><c r="B2"><v>40</v></c><c r="C2"><f>B2+A2</f><v>60</v></c></row>'
+    )
+
+    const { file, report } = await recalculateXlsxForPreview(source)
+
+    expect(report.recalculatedFormulas).toBe(0)
+    // B1 (anchor), B2 (array output) and C2 (depends on B2).
+    expect(report.unverifiedFormulas).toBe(3)
+    expect(file).toBe(source)
+  })
+
+  it('evaluates aggregates exactly and rejects non-finite results', async () => {
+    const source = await singleSheetWorkbook(
+      '<row r="1"><c r="A1"><v>1000000000000</v></c><c r="B1"><v>-4</v></c><c r="C1"><v>9</v></c></row>' +
+        // Differs from the cache only after 12 digits; still a real change.
+        '<row r="2"><c r="A2"><f>A1+0.5</f><v>1000000000000</v></c>' +
+        '<c r="B2"><f>MIN(B1:C1)</f><v>0</v></c><c r="C2"><f>MAX(B1:C1)</f><v>0</v></c>' +
+        '<c r="D2"><f>ROUND(123,309)</f><v>123</v></c></row>'
+    )
+
+    const { file, report } = await recalculateXlsxForPreview(source)
+
+    expect(report.recalculatedFormulas).toBe(3)
+    expect(report.unverifiedFormulas).toBe(1)
+    expect(await readCells(file, 'xl/worksheets/sheet1.xml')).toMatchObject({
+      A2: '1000000000000.5',
+      B2: '-4',
+      C2: '9',
+      D2: '123',
     })
   })
 

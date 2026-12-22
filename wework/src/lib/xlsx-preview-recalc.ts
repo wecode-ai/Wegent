@@ -27,6 +27,11 @@ const MAX_XML_CHARACTERS = 64 * 1024 * 1024
 const MAX_FORMULAS = 100_000
 const MAX_RANGE_CELLS = 1_000_000
 const MAX_DEPTH = 1_000
+/** Formula nodes and bracket or call nesting allowed in one formula. */
+const MAX_FORMULA_NODES = 2_000
+const MAX_FORMULA_NESTING = 100
+/** Cell reads and node evaluations allowed for the whole workbook. */
+const MAX_EVALUATION_STEPS = 5_000_000
 const SUPPORTED_FUNCTIONS = new Set(['SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT', 'ABS', 'ROUND', 'IF'])
 const RELATIONSHIP_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 
@@ -96,7 +101,35 @@ interface SheetModel {
   path: string
   document: Document
   cells: Map<string, CellModel>
+  /** Cells written by array formulas and data tables, which this module does not evaluate. */
+  opaqueRanges: CellRange[]
   changed: boolean
+}
+
+interface CellRange {
+  top: number
+  left: number
+  bottom: number
+  right: number
+}
+
+function insideAny(ranges: CellRange[], row: number, col: number) {
+  return ranges.some(
+    range => row >= range.top && row <= range.bottom && col >= range.left && col <= range.right
+  )
+}
+
+function parseCellRange(text: string): CellRange | null {
+  const [first, second = first] = text.split(':')
+  const a = parseCellAddress(first)
+  const b = parseCellAddress(second)
+  if (!a || !b) return null
+  return {
+    top: Math.min(a.row, b.row),
+    left: Math.min(a.col, b.col),
+    bottom: Math.max(a.row, b.row),
+    right: Math.max(a.col, b.col),
+  }
 }
 
 type Evaluation = { state: 'pending' } | { state: 'done'; value: Scalar } | { state: 'failed' }
@@ -123,6 +156,8 @@ function columnNumber(letters: string): number {
 
 class FormulaParser {
   private position = 0
+  private nodes = 0
+  private nesting = 0
 
   private readonly text: string
 
@@ -152,12 +187,29 @@ class FormulaParser {
     return true
   }
 
+  /** Long operator chains and deep nesting recurse during evaluation; keep both bounded. */
+  private node<T extends Node>(node: T): T {
+    this.nodes += 1
+    if (this.nodes > MAX_FORMULA_NODES) throw new Unsupported('formula too long')
+    return node
+  }
+
+  private nested<T>(parse: () => T): T {
+    this.nesting += 1
+    if (this.nesting > MAX_FORMULA_NESTING) throw new Unsupported('formula nested too deeply')
+    try {
+      return parse()
+    } finally {
+      this.nesting -= 1
+    }
+  }
+
   private comparison(): Node {
     let node = this.concatenation()
     for (;;) {
       const op = ['<=', '>=', '<>', '=', '<', '>'].find(candidate => this.take(candidate))
       if (!op) return node
-      node = { k: 'bin', op, l: node, r: this.concatenation() }
+      node = this.node({ k: 'bin', op, l: node, r: this.concatenation() })
     }
   }
 
@@ -172,7 +224,7 @@ class FormulaParser {
     for (;;) {
       const op = ['+', '-'].find(candidate => this.take(candidate))
       if (!op) return node
-      node = { k: 'bin', op, l: node, r: this.multiplicative() }
+      node = this.node({ k: 'bin', op, l: node, r: this.multiplicative() })
     }
   }
 
@@ -181,33 +233,33 @@ class FormulaParser {
     for (;;) {
       const op = ['*', '/'].find(candidate => this.take(candidate))
       if (!op) return node
-      node = { k: 'bin', op, l: node, r: this.power() }
+      node = this.node({ k: 'bin', op, l: node, r: this.power() })
     }
   }
 
   // Excel evaluates ^ left to right and applies negation before it (-2^2 = 4).
   private power(): Node {
     let node = this.percent()
-    while (this.take('^')) node = { k: 'bin', op: '^', l: node, r: this.percent() }
+    while (this.take('^')) node = this.node({ k: 'bin', op: '^', l: node, r: this.percent() })
     return node
   }
 
   private percent(): Node {
     let node = this.unary()
-    while (this.take('%')) node = { k: 'pct', x: node }
+    while (this.take('%')) node = this.node({ k: 'pct', x: node })
     return node
   }
 
   private unary(): Node {
-    if (this.take('-')) return { k: 'neg', x: this.unary() }
-    if (this.take('+')) return this.unary()
+    if (this.take('-')) return this.node({ k: 'neg', x: this.nested(() => this.unary()) })
+    if (this.take('+')) return this.nested(() => this.unary())
     return this.primary()
   }
 
   private primary(): Node {
     this.skipSpace()
     if (this.take('(')) {
-      const node = this.comparison()
+      const node = this.nested(() => this.comparison())
       if (!this.take(')')) throw new Unsupported('unclosed parenthesis')
       return node
     }
@@ -230,11 +282,11 @@ class FormulaParser {
       this.position += 1
       const args: Node[] = []
       if (!this.take(')')) {
-        do args.push(this.comparison())
+        do args.push(this.nested(() => this.comparison()))
         while (this.take(','))
         if (!this.take(')')) throw new Unsupported('unclosed function call')
       }
-      return { k: 'fn', name, args }
+      return this.node({ k: 'fn', name, args })
     }
     const upper = word.toUpperCase()
     if (upper === 'TRUE' || upper === 'FALSE') return { k: 'bool', v: upper === 'TRUE' }
@@ -303,6 +355,7 @@ function parseFormula(text: string): Node | null {
 class WorkbookEvaluator {
   private readonly evaluations = new Map<CellModel, Evaluation>()
   private depth = 0
+  private steps = 0
 
   private readonly sheets: Map<string, SheetModel>
 
@@ -310,7 +363,15 @@ class WorkbookEvaluator {
     this.sheets = sheets
   }
 
+  /** Charges one unit of work; once the workbook budget is spent, nothing else is evaluated. */
+  private step() {
+    this.steps += 1
+    if (this.steps > MAX_EVALUATION_STEPS) throw new Unsupported('evaluation budget')
+  }
+
   cellValue(sheet: SheetModel, row: number, col: number): Scalar {
+    this.step()
+    if (insideAny(sheet.opaqueRanges, row, col)) throw new Unsupported('opaque formula output')
     const cell = sheet.cells.get(cellKey(row, col))
     if (!cell) return null
     if (cell.opaque) throw new Unsupported('opaque formula')
@@ -341,6 +402,9 @@ class WorkbookEvaluator {
         this.evaluate(source.ast, sheet, cell.row - source.row, cell.col - source.col)
       )
       const result = value === null ? 0 : value
+      if (typeof result === 'number' && !Number.isFinite(result)) {
+        throw new Unsupported('non-finite result')
+      }
       this.evaluations.set(cell, { state: 'done', value: result })
       return result
     } catch (error) {
@@ -385,6 +449,7 @@ class WorkbookEvaluator {
   }
 
   private evaluate(node: Node, sheet: SheetModel, dRow: number, dCol: number): Value {
+    this.step()
     switch (node.k) {
       case 'num':
       case 'bool':
@@ -464,7 +529,11 @@ class WorkbookEvaluator {
       return numbers.reduce((total, value) => total + value, 0) / numbers.length
     }
     if (!numbers.length) return 0
-    return name === 'MIN' ? Math.min(...numbers) : Math.max(...numbers)
+    // A spread would pass every cell as an argument and overflow the stack on large ranges.
+    let result = numbers[0]
+    for (const value of numbers)
+      result = name === 'MIN' ? Math.min(result, value) : Math.max(result, value)
+    return result
   }
 
   private scalar(value: Value): Scalar {
@@ -482,6 +551,11 @@ class WorkbookEvaluator {
     if (typeof scalar === 'number') return scalar
     throw new Unsupported('text in arithmetic')
   }
+}
+
+/** Stack exhaustion is a resource limit like the explicit ones: keep the cached value. */
+function isUnsupported(error: unknown) {
+  return error instanceof Unsupported || error instanceof RangeError
 }
 
 function isRange(value: Value): value is RangeValue {
@@ -520,7 +594,8 @@ function roundHalfAwayFromZero(value: number, digits: number): number {
 
 function sameValue(cached: Scalar | undefined, value: Scalar): boolean {
   if (typeof cached === 'number' && typeof value === 'number') {
-    return Math.abs(cached - value) <= 1e-12 * Math.max(1, Math.abs(cached), Math.abs(value))
+    // Excel keeps 15 significant digits; only differences beyond them are binary noise.
+    return cached.toPrecision(15) === value.toPrecision(15)
   }
   return cached === value
 }
@@ -642,6 +717,7 @@ async function loadSheets(archive: JSZip, budget: { characters: number }) {
       path,
       document,
       cells: new Map(),
+      opaqueRanges: [],
       changed: false,
     }
     const sharedFormulas = new Map<string, FormulaSource>()
@@ -677,11 +753,17 @@ async function loadSheets(archive: JSZip, budget: { characters: number }) {
             if (source) model_.formula = { source }
             else model_.opaque = true
           } else {
+            // Array formulas and data tables also write the other cells of their ref.
             model_.opaque = true
+            const range = parseCellRange(formula.getAttribute('ref') ?? '')
+            if (range) model.opaqueRanges.push(range)
           }
         }
         model.cells.set(cellKey(point.row, point.col), model_)
       }
+    }
+    for (const cell of model.cells.values()) {
+      if (insideAny(model.opaqueRanges, cell.row, cell.col)) cell.opaque = true
     }
     sheets.set(model.name.toLowerCase(), model)
   }
@@ -711,7 +793,7 @@ function recalculateCharts(
           return value
         })
       } catch (error) {
-        if (!(error instanceof Unsupported)) throw error
+        if (!isUnsupported(error)) throw error
         report.unverifiedChartSeries += 1
         continue
       }
@@ -777,10 +859,19 @@ export async function recalculateXlsxForPreview(
   }
   let archive: JSZip
   let sheets: Map<string, SheetModel>
+  const charts = new Map<string, Document>()
   const budget = { characters: 0 }
+  // Read every part before changing anything, so a skipped workbook reports no recalculation.
   try {
     archive = await JSZip.loadAsync(await file.arrayBuffer())
     sheets = await loadSheets(archive, budget)
+    for (const part of Object.values(archive.files)) {
+      if (part.dir || !/^xl\/charts\/chart[^/]*\.xml$/i.test(part.name)) continue
+      const source = await part.async('string')
+      budget.characters += source.length
+      if (budget.characters > MAX_XML_CHARACTERS) throw new Unsupported('workbook too large')
+      charts.set(part.name, parseXml(source))
+    }
   } catch {
     return { file, report: { ...report, status: 'skipped' } }
   }
@@ -797,7 +888,7 @@ export async function recalculateXlsxForPreview(
       try {
         value = evaluator.formulaValue(sheet, cell)
       } catch (error) {
-        if (!(error instanceof Unsupported)) throw error
+        if (!isUnsupported(error)) throw error
         report.unverifiedFormulas += 1
         continue
       }
@@ -808,18 +899,6 @@ export async function recalculateXlsxForPreview(
     }
   }
 
-  const charts = new Map<string, Document>()
-  try {
-    for (const part of Object.values(archive.files)) {
-      if (part.dir || !/^xl\/charts\/chart[^/]*\.xml$/i.test(part.name)) continue
-      const source = await part.async('string')
-      budget.characters += source.length
-      if (budget.characters > MAX_XML_CHARACTERS) throw new Unsupported('workbook too large')
-      charts.set(part.name, parseXml(source))
-    }
-  } catch {
-    return { file, report: { ...report, status: 'skipped' } }
-  }
   const changedCharts = recalculateCharts(charts, evaluator, report)
 
   const serializer = new XMLSerializer()
