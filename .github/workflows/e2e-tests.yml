@@ -1108,9 +1108,12 @@ jobs:
           RUST_E2E
           chmod +x "$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend"
           export WEGENT_RS_BINARY_PATH="$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend"
+          export LEGACY_BACKEND_URL=http://127.0.0.1:18004
           nohup backend-rs/scripts/start-hybrid-backend.sh \
             > backend/backend.log 2>&1 &
           echo $! > backend/backend.pid
+          curl --retry 90 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8004/health
+          .github/scripts/start-e2e-legacy.sh wegent-e2e-legacy 18004
 
       - name: Verify Socket.IO ACK readiness with Redis
         if: matrix.shardIndex == 1
@@ -2128,9 +2131,12 @@ jobs:
           WEGENT_PYTHON_RELOAD: "false"
           GRACEFUL_SHUTDOWN_TIMEOUT: "20"
         run: |
+          export LEGACY_BACKEND_URL=http://127.0.0.1:18004
           nohup backend-rs/scripts/start-hybrid-backend.sh \
             > backend/backend.log 2>&1 &
           echo $! > backend/backend.pid
+          curl --retry 90 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8004/health
+          .github/scripts/start-e2e-legacy.sh wegent-e2e-legacy 18004
 
       - name: Start Chat Shell server
         working-directory: ./backend
@@ -2473,6 +2479,7 @@ jobs:
             ps -o pid,ppid,stat,comm -p "$backend_pid" || true
             exit 1
           fi
+          export LEGACY_BACKEND_URL=http://127.0.0.1:18004
           nohup backend-rs/scripts/start-hybrid-backend.sh \
             > backend/backend-stalled.log 2>&1 &
           echo $! > backend/backend.pid

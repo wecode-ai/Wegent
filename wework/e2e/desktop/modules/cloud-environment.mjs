@@ -571,6 +571,16 @@ class RealCloudEnvironment {
   }
 
   async launchBackendAttempt(rustLogDirectory) {
+    if (process.env.WEWORK_E2E_LEGACY === '1') {
+      const port = await reservePort()
+      const name = `wegent-legacy-${process.pid}-${port}`
+      await runChecked('bash', [join(repoDir, '.github/scripts/start-e2e-legacy.sh'), name, String(port)], {
+        cwd: repoDir,
+        env: this.backendEnv,
+      })
+      this.legacyContainer = name
+      this.backendEnv.LEGACY_BACKEND_URL = `http://127.0.0.1:${port}`
+    }
     this.pythonBackend = spawn(
       'uv',
       [
@@ -685,6 +695,10 @@ class RealCloudEnvironment {
     await this.stopRustGateway()
     await stopProcessGroup(this.pythonBackend)
     this.pythonBackend = null
+    if (this.legacyContainer) {
+      await runChecked('docker', ['rm', '-f', this.legacyContainer], { cwd: repoDir })
+      this.legacyContainer = null
+    }
   }
 
   resourceSamples = 0

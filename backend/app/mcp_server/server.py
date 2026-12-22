@@ -827,6 +827,16 @@ MCP_CONTEXT_SERVER_NAMES = frozenset(
 )
 
 
+def _mounted_specs() -> tuple[McpAppSpec, ...]:
+    if is_python_fallback():
+        return tuple(
+            spec
+            for spec in MCP_APP_SPECS
+            if spec.mount_path == KNOWLEDGE_MCP_MOUNT_PATH
+        )
+    return tuple(MCP_APP_SPECS)
+
+
 def get_mcp_lifespan_servers() -> tuple[tuple[str, StreamableMcpServer], ...]:
     """Return every MCP server whose transport is mounted by the backend.
 
@@ -837,7 +847,7 @@ def get_mcp_lifespan_servers() -> tuple[tuple[str, StreamableMcpServer], ...]:
     truth.
     """
 
-    servers = [(spec.log_prefix, spec.server) for spec in MCP_APP_SPECS]
+    servers = [(spec.log_prefix, spec.server) for spec in _mounted_specs()]
     if settings.EXTERNAL_KNOWLEDGE_MCP_ENABLED:
         servers.append(("ExternalKnowledge", external_knowledge_mcp_server))
     return tuple(servers)
@@ -1021,10 +1031,7 @@ def _create_knowledge_mcp_app() -> Starlette:
 def register_mcp_apps(app: FastAPI, mount_prefix: str = "") -> None:
     """Register all MCP sub-apps on the FastAPI instance."""
     normalized_prefix = _normalize_prefix(mount_prefix)
-    fallback = is_python_fallback()
-    for spec in MCP_APP_SPECS:
-        if fallback and spec.mount_path != KNOWLEDGE_MCP_MOUNT_PATH:
-            continue
+    for spec in _mounted_specs():
         if normalized_prefix and spec.rust_owned_public_path:
             # The public transport is implemented by backend-rs, so mounting it
             # here would register the same API in two owners.
