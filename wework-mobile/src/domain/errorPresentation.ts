@@ -57,6 +57,10 @@ const copy: Record<ChatErrorType, readonly [string, string]> = {
     '请先检查本次内容是否已保存，再稍后重试；反复失败时请保留错误详情供排查。',
   ],
   dispatch_error: ['任务调度失败', '请稍后重试；反复失败时请检查执行资源状态并提供错误详情。'],
+  team_tool_permissions_conflict: [
+    '团队工具权限无法隔离',
+    '当前执行工具无法分别限制各成员可用的工具。请检查成员的工具配置，或调整团队协作方式后重新发起任务。',
+  ],
   generic_error: ['操作未完成', '请稍后重试。如需排查，可复制错误详情。'],
 }
 

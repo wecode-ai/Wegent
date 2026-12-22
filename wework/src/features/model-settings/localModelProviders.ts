@@ -1,4 +1,4 @@
-import type { LocalModelConfig } from './localModelSettings'
+import type { LocalModelCatalogEntry } from './localModelCatalog'
 import {
   LOCAL_MODEL_PROVIDER_PROFILES,
   findLocalModelProviderProfile,
@@ -17,12 +17,13 @@ export type {
   LocalModelProviderConnectionTest,
 } from '../../../electron/src/shared/model-provider-profiles'
 
-export function localModelSupportsImageInput(
-  config: Pick<
-    LocalModelConfig,
-    'catalogEntry' | 'providerProfileId' | 'modelId' | 'baseUrl' | 'apiFormat'
-  >
-): boolean {
+export function localModelSupportsImageInput(config: {
+  catalogEntry?: LocalModelCatalogEntry
+  providerProfileId?: string
+  modelId: string
+  baseUrl: string
+  apiFormat: LocalModelProviderProfile['apiFormat']
+}): boolean {
   const declaredModalities = config.catalogEntry?.input_modalities
   if (Array.isArray(declaredModalities) && declaredModalities.includes('image')) return true
 
