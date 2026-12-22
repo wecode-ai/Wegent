@@ -17,11 +17,11 @@ use brz_mysql::{Json, MysqlError, MysqlResult, MysqlRow, MysqlTransaction};
 use chrono::Local;
 use serde_json::{Value, json};
 use tokio::time::{Duration, Instant};
-use wegent_executor_manager::executor_manager::SandboxLookup;
+use wegent_executor_manager::executor_manager::{ExecutorManager, SandboxLookup};
 use wegent_python_compat::json_compat::python_json_value;
 use wegent_task_store::{
     task_store::{MessageEditTables, task_column_index, task_projection},
-    task_store_delete::{finish_task_delete, pending_executor_refs},
+    task_store_delete::{finish_task_delete, project_deletion_executor_refs},
 };
 
 use wegent_task_store::sql_support::{
@@ -31,8 +31,10 @@ use wegent_task_store::sql_support::{
 
 const CLAIM: &str = "_project_deletion_claim";
 const DELETING: i8 = 4;
+const INPROCESS_CHAT_EXECUTOR: (&str, &str) = ("standalone", "inprocess-chat");
 const PROJECT_LOCK: &str = "SELECT projects.id AS projects_id \nFROM projects \nWHERE projects.id = ? AND projects.user_id = ? AND projects.client_origin = ? AND projects.is_active = true \n LIMIT 1 FOR SHARE NOWAIT ";
 
+#[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     Skip,
     Deleted,
@@ -122,6 +124,7 @@ struct Lease {
     token: String,
     original: i8,
     refs: Vec<SubtaskExecutorRow>,
+    all_subtasks_finished: bool,
     target: device::Target,
 }
 
@@ -183,24 +186,25 @@ async fn claim(
                     json!({"token":token,"expires_at":now+600.0}),
                 );
             let updated = Local::now();
-            let rows = pending_executor_refs(tx, tables, id, owner).await?;
-            let refs = rows
-                .iter()
-                .map(|row| {
-                    Ok(SubtaskExecutorRow {
-                        executor_namespace: row.get_at(0)?,
-                        executor_name: row.get_at(1)?,
-                        executor_deleted_at: 0,
-                    })
+            let target = device::Target::from_payload(&task.payload);
+            let runtime = project_deletion_executor_refs(tx, tables, id, owner).await?;
+            let refs = runtime
+                .pending
+                .into_iter()
+                .map(|(namespace, name)| SubtaskExecutorRow {
+                    executor_namespace: namespace,
+                    executor_name: Some(name),
+                    executor_deleted_at: 0,
                 })
-                .collect::<MysqlResult<_>>()?;
+                .collect();
             let sql = claim_update(&tables.tasks, id, &task, original, updated)?;
             tx.execute(sql, ()).await?;
             Ok(Lease {
                 token,
                 original,
                 refs,
-                target: device::Target::from_payload(&task.payload),
+                all_subtasks_finished: runtime.all_subtasks_finished,
+                target,
             })
         })
         .await;
@@ -220,6 +224,13 @@ async fn cleanup(
     routes: &mut device::Routes,
 ) -> Outcome {
     let (executors, devices) = collect_cleanup_targets(std::mem::take(&mut lease.refs));
+    let (executors, had_completed_chat) = match filter_inprocess_chat(
+        executors,
+        lease.target.is_finished() && lease.all_subtasks_finished,
+    ) {
+        Ok(targets) => targets,
+        Err(outcome) => return outcome,
+    };
     if !devices.is_empty() || lease.target.has_live_device() {
         match tokio::time::timeout(
             Duration::from_secs(5),
@@ -231,11 +242,41 @@ async fn cleanup(
             Ok(Err(outcome)) => return outcome,
             Ok(Ok(())) => {}
         }
-        if !devices.is_empty() && executors.is_empty() {
+        if !devices.is_empty() && executors.is_empty() && !had_completed_chat {
             return Outcome::Deleted;
         }
     }
-    let manager = &state.executor_manager;
+
+    cleanup_runtime(&state.executor_manager, id, executors, had_completed_chat).await
+}
+
+fn filter_inprocess_chat(
+    mut executors: Vec<(String, String)>,
+    finished: bool,
+) -> Result<(Vec<(String, String)>, bool), Outcome> {
+    let original_count = executors.len();
+    executors
+        .retain(|(namespace, name)| (namespace.as_str(), name.as_str()) != INPROCESS_CHAT_EXECUTOR);
+    let had_chat = executors.len() < original_count;
+    if had_chat && !finished {
+        // There is no executor Pod to stop. Let the in-process run finish
+        // before retrying, without committing the project-deleting state.
+        return Err(Outcome::Queued);
+    }
+    Ok((executors, had_chat))
+}
+
+async fn cleanup_runtime(
+    manager: &ExecutorManager,
+    id: i64,
+    executors: Vec<(String, String)>,
+    had_completed_chat: bool,
+) -> Outcome {
+    if had_completed_chat && executors.is_empty() {
+        // The in-process Chat marker does not name a Pod. The manager can
+        // still have sandbox metadata or a real sandbox bound to the task ID.
+        return cleanup_by_task_id(manager, id).await;
+    }
     let key = id.to_string();
     match tokio::time::timeout(Duration::from_secs(3), manager.get_sandbox(&key)).await {
         Err(_) | Ok(SandboxLookup::Failed) => return Outcome::Unavailable,
@@ -249,7 +290,7 @@ async fn cleanup(
             for (ns, name) in executors {
                 match tokio::time::timeout(
                     Duration::from_secs(5),
-                    manager.delete_executor_task(&name, &ns),
+                    manager.delete_project_executor(&name, &ns),
                 )
                 .await
                 {
@@ -266,6 +307,10 @@ async fn cleanup(
         }
         Ok(SandboxLookup::NotFound) => {}
     }
+    cleanup_by_task_id(manager, id).await
+}
+
+async fn cleanup_by_task_id(manager: &ExecutorManager, id: i64) -> Outcome {
     match manager.cleanup_sandbox_by_task(id).await {
         Ok(true) => Outcome::Deleted,
         Ok(false) => Outcome::Failed,
@@ -370,6 +415,108 @@ pub(super) async fn batch(
 mod tests {
     use super::super::models::TaskBulkDeleteRequest;
     use super::*;
+
+    #[tokio::test]
+    async fn completed_inprocess_chat_only_uses_confirmed_cleanup_by_task_id() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        for (body, expected) in [
+            (
+                r#"{"reason":"sandbox_metadata_cleared","redis_cleared":true}"#,
+                Outcome::Deleted,
+            ),
+            (
+                r#"{"reason":"already_terminated","deleted":true}"#,
+                Outcome::Deleted,
+            ),
+            (
+                r#"{"reason":"lifecycle_busy","redis_cleared":false}"#,
+                Outcome::Failed,
+            ),
+            (
+                r#"{"reason":"sandbox_storage_unavailable","redis_cleared":false}"#,
+                Outcome::Unavailable,
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut header = String::new();
+                stream.read_line(&mut header).await.unwrap();
+                let request_line = header.trim_end().to_owned();
+                let mut length = 0;
+                loop {
+                    header.clear();
+                    let read = stream.read_line(&mut header).await.unwrap();
+                    assert_ne!(read, 0);
+                    if header == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut request_body = vec![0; length];
+                stream.read_exact(&mut request_body).await.unwrap();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len(),
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+                (request_line, request_body)
+            });
+            let manager = ExecutorManager::new(format!("http://{address}")).unwrap();
+            let (executors, had_completed_chat) =
+                filter_inprocess_chat(vec![("standalone".into(), "inprocess-chat".into())], true)
+                    .unwrap();
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(3),
+                cleanup_runtime(&manager, 42, executors, had_completed_chat),
+            )
+            .await
+            .expect("runtime cleanup request did not finish");
+
+            let (request, body) = tokio::time::timeout(Duration::from_secs(3), server)
+                .await
+                .expect("manager did not receive the cleanup request")
+                .unwrap();
+            assert_eq!(
+                request,
+                "POST /executor-manager/sandboxes/cleanup-by-task HTTP/1.1"
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"task_id":42,"dry_run":false,"archive_before_delete":false})
+            );
+            assert_eq!(outcome, expected);
+        }
+    }
+
+    #[test]
+    fn completed_mixed_history_keeps_real_executor_targets() {
+        let chat = ("standalone".into(), "inprocess-chat".into());
+        let real = ("worker".into(), "job-42".into());
+        let same_name_in_other_namespace = ("worker".into(), "inprocess-chat".into());
+        let executors = vec![chat, real.clone(), same_name_in_other_namespace.clone()];
+        assert_eq!(
+            filter_inprocess_chat(executors.clone(), true).unwrap(),
+            (vec![real, same_name_in_other_namespace], true)
+        );
+        assert_eq!(
+            filter_inprocess_chat(executors, false),
+            Err(Outcome::Queued)
+        );
+        let other = vec![("worker".into(), "inprocess-chat".into())];
+        assert_eq!(
+            filter_inprocess_chat(other.clone(), false).unwrap(),
+            (other, false)
+        );
+    }
+
     #[test]
     fn claim_writes_only_changed_state_and_keeps_json_and_timestamp() {
         use chrono::TimeZone;

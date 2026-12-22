@@ -187,12 +187,18 @@ async fn write_delete(
     Ok(deleted)
 }
 
-pub async fn pending_executor_refs(
+pub struct ProjectDeletionExecutorRefs {
+    pub pending: Vec<(Option<String>, String)>,
+    pub all_subtasks_finished: bool,
+}
+
+/// Read pending runtime refs and whether any subtask is still running.
+pub async fn project_deletion_executor_refs(
     tx: &mut impl MysqlTransaction,
     tables: &MessageEditTables,
     task_id: i64,
     owner: i64,
-) -> MysqlResult<Vec<MysqlRow>> {
+) -> MysqlResult<ProjectDeletionExecutorRefs> {
     let table = &tables.subtasks;
     let filter = match tables.ownership {
         MessageEditOwnership::OwnershipProbe => {
@@ -206,18 +212,98 @@ pub async fn pending_executor_refs(
             tables.tasks, tables.tasks, tables.tasks
         ),
     };
-    let sql = format!(
-        "SELECT DISTINCT {table}.executor_namespace AS {table}_executor_namespace, \
-        {table}.executor_name AS {table}_executor_name \nFROM {table} \n\
-        WHERE {table}.task_id = ? AND {table}.executor_name != '' \
-        AND {table}.executor_deleted_at IS NOT true{filter}"
+    let has_executor = format!("{table}.executor_name != ''");
+    let pending = format!("{has_executor} AND {table}.executor_deleted_at IS NOT true");
+    let unfinished = format!(
+        "({table}.status IS NULL OR {table}.status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'DELETE'))"
     );
-    tx.fetch_all(sql, (task_id,)).await
+    let sql = format!(
+        "SELECT CASE WHEN {pending} THEN {table}.executor_namespace END AS pending_namespace,
+                CASE WHEN {pending} THEN {table}.executor_name END AS pending_executor,
+                MAX(CASE WHEN {unfinished} THEN 1 ELSE 0 END) AS has_unfinished
+         FROM {table}
+         WHERE {table}.task_id = ? AND ({pending} OR {unfinished}){filter}
+         GROUP BY pending_namespace, pending_executor"
+    );
+    let rows: Vec<(Option<String>, Option<String>, i64)> = tx.fetch_all(sql, (task_id,)).await?;
+    let mut pending = Vec::new();
+    let mut all_subtasks_finished = true;
+    for (namespace, name, has_unfinished) in rows {
+        all_subtasks_finished &= has_unfinished == 0;
+        if let Some(name) = name {
+            pending.push((namespace, name));
+        }
+    }
+    Ok(ProjectDeletionExecutorRefs {
+        pending,
+        all_subtasks_finished,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn project_runtime_refs_include_unfinished_subtasks_without_executor_refs() {
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value};
+        for (table, ownership, unfinished) in [
+            ("subtasks", MessageEditOwnership::StatementFilter, false),
+            ("subtasks_0007", MessageEditOwnership::OwnershipProbe, false),
+            ("subtasks_0007", MessageEditOwnership::OwnershipProbe, true),
+        ] {
+            let database = MysqlRows::start_results_with_text_updates(move |sql| {
+                if !sql.contains("AS pending_executor") {
+                    let row = vec![("id", Value::I64(8))];
+                    return (row.clone(), vec![row]);
+                }
+                let chat = vec![
+                    ("pending_namespace", Value::Text("standalone".into())),
+                    ("pending_executor", Value::Text("inprocess-chat".into())),
+                    ("has_unfinished", Value::I64(0)),
+                ];
+                let mut rows = vec![chat.clone()];
+                if unfinished {
+                    // An unfinished subtask can lack a pending executor ref.
+                    rows.push(vec![
+                        ("pending_namespace", Value::Null),
+                        ("pending_executor", Value::Null),
+                        ("has_unfinished", Value::I64(1)),
+                    ]);
+                }
+                (chat, rows)
+            })
+            .await;
+            let tables = MessageEditTables {
+                tasks: table.replacen("subtasks", "tasks", 1),
+                subtasks: table.into(),
+                ownership,
+            };
+            let runtime = database
+                .mysql
+                .with_transaction(async |tx| {
+                    project_deletion_executor_refs(tx, &tables, 8, 7).await
+                })
+                .await
+                .unwrap();
+
+            assert_eq!(runtime.all_subtasks_finished, !unfinished);
+            assert_eq!(
+                runtime.pending,
+                [(Some("standalone".into()), "inprocess-chat".into())]
+            );
+            let queries = database.queries();
+            let aggregate = queries
+                .iter()
+                .find(|sql| sql.contains("AS pending_executor"))
+                .unwrap();
+            assert!(aggregate.contains(&format!("FROM {table}")));
+            assert!(aggregate.contains("GROUP BY pending_namespace, pending_executor"));
+            if table == "subtasks" {
+                assert!(aggregate.contains("tasks.user_id = 7"));
+            }
+        }
+    }
 
     #[tokio::test]
     async fn delete_preserves_failed_rows_and_their_queue_clock_until_commit() {

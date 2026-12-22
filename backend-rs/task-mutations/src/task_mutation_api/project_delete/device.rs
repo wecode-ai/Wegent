@@ -41,6 +41,10 @@ impl Target {
         !self.finished && self.current.is_some()
     }
 
+    pub(super) fn is_finished(&self) -> bool {
+        self.finished
+    }
+
     fn lookups<'a>(&'a self, devices: &'a [String]) -> Vec<&'a str> {
         let mut ids: Vec<_> = devices.iter().map(String::as_str).collect();
         if !self.finished {
