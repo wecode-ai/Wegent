@@ -4536,23 +4536,16 @@ impl RuntimeWorkRpcHandler {
                     .extra
                     .get(command_journal::INTERRUPTED_TURN)
                     .and_then(Value::as_str);
-                let parent_outcome = active_turn
+                let parent_turn = active_turn
                     .map(|turn| turn.turn_id.as_str())
-                    .or(interrupted_turn)
-                    .map(|turn_id| {
-                        (
-                            turn_id,
-                            matches!(&turn.outcome, ExecutionOutcome::Completed { .. }),
-                        )
-                    });
+                    .or(interrupted_turn);
                 let finished = self.finish_codex_local_task(
                     local_task_id,
                     execution_id,
-                    thread_id.clone(),
+                    &turn,
                     status,
                     active_turn.is_none() && interrupted_turn.is_some(),
-                    parent_outcome,
-                    super::stand_in_outcome::Outcome::from_execution(&turn.outcome),
+                    parent_turn,
                 );
                 if !finished {
                     log_executor_event(

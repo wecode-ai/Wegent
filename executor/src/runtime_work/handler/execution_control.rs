@@ -929,27 +929,30 @@ impl RuntimeWorkRpcHandler {
         &self,
         local_task_id: &str,
         execution_id: u64,
-        thread_id: String,
+        result: &crate::agents::CodexAppServerTurn,
         status: &str,
         recovered: bool,
-        parent_outcome: Option<(&str, bool)>,
-        outcome: Outcome,
+        parent_turn: Option<&str>,
     ) -> bool {
+        let outcome = Outcome::from_execution(&result.outcome);
         self.finish_local_task_with_update(local_task_id, execution_id, status, outcome, |link| {
-            if let Some((turn, succeeded)) = parent_outcome.filter(|(turn, _)| {
+            if let Some(turn) = parent_turn.filter(|turn| {
                 crate::runtime_work::lifecycle::native_execution_state(link).is_none_or(|state| {
                     state.outcome.is_none()
                         && state.latest_turn_id.as_deref().is_none_or(|id| id == *turn)
                 })
             }) {
                 super::stand_in_subagents::record_native_child_parent_outcome(
-                    link, &thread_id, turn, succeeded,
+                    link,
+                    &result.thread_id,
+                    turn,
+                    matches!(&result.outcome, ExecutionOutcome::Completed { .. }),
                 );
             }
             if recovered {
-                apply_terminal_execution_state(link, Some(thread_id.clone()), status)
+                apply_terminal_execution_state(link, Some(result.thread_id.clone()), status)
             } else {
-                complete_local_execution_link(link, Some(thread_id.clone()), status)
+                complete_local_execution_link(link, Some(result.thread_id.clone()), status)
             }
         })
     }
