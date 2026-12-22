@@ -444,7 +444,19 @@ class WorkbookEvaluator {
     }
   }
 
+  /**
+   * Every node's value passes through here, so no infinite or NaN intermediate can reach a
+   * comparison, condition or aggregate and still produce a finite-looking result.
+   */
   private evaluate(node: Node, sheet: SheetModel, dRow: number, dCol: number): Value {
+    const value = this.evaluateNode(node, sheet, dRow, dCol)
+    if (typeof value === 'number' && !Number.isFinite(value)) {
+      throw new Unsupported('non-finite result')
+    }
+    return value
+  }
+
+  private evaluateNode(node: Node, sheet: SheetModel, dRow: number, dCol: number): Value {
     this.step()
     switch (node.k) {
       case 'num':

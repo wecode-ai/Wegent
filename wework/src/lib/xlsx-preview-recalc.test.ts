@@ -178,13 +178,15 @@ describe('recalculateXlsxForPreview', () => {
         '<c r="D2"><f>ROUND(123,309)</f><v>123</v></c></row>' +
         // Infinite intermediates that would still yield a finite result.
         '<row r="3"><c r="A3"><v>1E308</v></c><c r="B3"><v>1E308</v></c>' +
-        '<c r="C3"><f>IF(1E309&gt;0,1,2)</f><v>7</v></c><c r="D3"><f>IF(SUM(A3:B3)&gt;0,1,2)</f><v>7</v></c></row>'
+        '<c r="C3"><f>IF(1E309&gt;0,1,2)</f><v>7</v></c><c r="D3"><f>IF(SUM(A3:B3)&gt;0,1,2)</f><v>7</v></c></row>' +
+        '<row r="4"><c r="A4"><f>MIN(1E309,1)</f><v>7</v></c><c r="B4"><f>COUNT(1E309)</f><v>7</v></c>' +
+        '<c r="C4"><f>MAX(SUM(A3:B3),1)</f><v>7</v></c></row>'
     )
 
     const { file, report } = await recalculateXlsxForPreview(source)
 
     expect(report.recalculatedFormulas).toBe(3)
-    expect(report.unverifiedFormulas).toBe(3)
+    expect(report.unverifiedFormulas).toBe(6)
     expect(await readCells(file, 'xl/worksheets/sheet1.xml')).toMatchObject({
       A2: '1000000000000.5',
       B2: '-4',
@@ -192,6 +194,9 @@ describe('recalculateXlsxForPreview', () => {
       D2: '123',
       C3: '7',
       D3: '7',
+      A4: '7',
+      B4: '7',
+      C4: '7',
     })
   })
 
