@@ -17,13 +17,14 @@ for key in DATABASE_URL REDIS_URL SECRET_KEY ALGORITHM ENVIRONMENT INTERNAL_SERV
     CHAT_SHELL_MODE EXECUTOR_MANAGER_URL WEGENT_SOCKET_URL ATTACHMENT_S3_ENDPOINT \
     ATTACHMENT_S3_ACCESS_KEY ATTACHMENT_S3_SECRET_KEY ATTACHMENT_S3_USE_SSL \
     WEWORK_PLUGIN_CREDENTIAL_ACTIVE_KEY_ID WEWORK_PLUGIN_CREDENTIAL_KEYS \
-    PLUGIN_LEGACY_UPLOAD_ENABLED NEVIS_BASE_URL NEVIS_MANAGER_ID NEVIS_IMAGE_ID \
+    WEWORK_FEEDBACK_PROJECT_ID PLUGIN_LEGACY_UPLOAD_ENABLED NEVIS_BASE_URL NEVIS_MANAGER_ID NEVIS_IMAGE_ID \
     CLOUD_DEVICE_RESTART_BASE_URL CLOUD_DEVICE_RESTART_TOKEN KNOWLEDGE_RUNTIME_URL; do
     if [[ -v "$key" ]]; then args+=(-e "$key"); fi
 done
 docker run -d --name "$name" --network "$network" "${args[@]}" \
     -e PORT="$port" -e LEGACY_API_ONLY=true -e SCHEDULED_TASKS_ENABLED=false \
-    -e EMBEDDED_CELERY_ENABLED=false -e DB_AUTO_MIGRATE=false "$image"
+    -e EMBEDDED_CELERY_ENABLED=false -e DB_AUTO_MIGRATE=false "$image" \
+    python3 -c "$(cat "$(dirname "$0")/../../docker/backend-python-legacy/serve.py")"
 for ((i=0; i<90; i++)); do
     # Desktop creates the first user after startup. /api/ready requires a nonempty users table.
     if curl -fs "http://127.0.0.1:$port/api/health" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"healthy"'; then exit 0; fi
