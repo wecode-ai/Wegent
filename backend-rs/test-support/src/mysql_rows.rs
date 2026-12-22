@@ -21,7 +21,14 @@ pub enum Value {
 
 pub type Row = Vec<(&'static str, Value)>;
 type Rows = Arc<dyn Fn(&str) -> (Row, Vec<Row>) + Send + Sync>;
+type TextWrites = Arc<dyn Fn(&str) -> Option<TextWriteReply> + Send + Sync>;
 const EOF: &[u8] = &[0xfe, 0, 0, 2, 0];
+
+/// Controlled outcomes for a text INSERT or a rejected write statement.
+pub enum TextWriteReply {
+    Inserted,
+    Rejected,
+}
 
 fn string(bytes: &[u8], output: &mut Vec<u8>) {
     match bytes.len() {
@@ -122,6 +129,7 @@ async fn connection(
     queries: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<super::Query>>>,
     text_updates: bool,
+    text_writes: Option<TextWrites>,
 ) {
     stream.set_nodelay(true).unwrap();
     handshake(&mut stream).await;
@@ -182,6 +190,18 @@ async fn connection(
                     args: 0,
                     first_integer: None,
                 });
+                if let Some(reply) = text_writes.as_ref().and_then(|writes| writes(&sql)) {
+                    match reply {
+                        TextWriteReply::Inserted => {
+                            packet(&mut stream, 1, &[0, 1, 1, status, 0, 0, 0]).await;
+                        }
+                        TextWriteReply::Rejected => {
+                            packet(&mut stream, 1, b"\xff\x51\x04#HY000injected write failure")
+                                .await;
+                        }
+                    }
+                    continue;
+                }
                 if text_updates && sql.starts_with("UPDATE ") {
                     queries.lock().unwrap().push(sql.to_string());
                     let (columns, _) = rows(&sql);
@@ -233,17 +253,25 @@ impl MysqlRows {
     pub async fn start_results(
         rows: impl Fn(&str) -> (Row, Vec<Row>) + Send + Sync + 'static,
     ) -> Self {
-        Self::serve(Arc::new(rows), false).await
+        Self::serve(Arc::new(rows), false, None).await
     }
 
     /// Also dispatch text UPDATEs to the fixture and honor their affected-row count.
     pub async fn start_results_with_text_updates(
         rows: impl Fn(&str) -> (Row, Vec<Row>) + Send + Sync + 'static,
     ) -> Self {
-        Self::serve(Arc::new(rows), true).await
+        Self::serve(Arc::new(rows), true, None).await
     }
 
-    async fn serve(rows: Rows, text_updates: bool) -> Self {
+    /// Opt into text write replies; other statements keep their normal behavior.
+    pub async fn start_results_with_text_writes(
+        rows: impl Fn(&str) -> (Row, Vec<Row>) + Send + Sync + 'static,
+        writes: impl Fn(&str) -> Option<TextWriteReply> + Send + Sync + 'static,
+    ) -> Self {
+        Self::serve(Arc::new(rows), false, Some(Arc::new(writes))).await
+    }
+
+    async fn serve(rows: Rows, text_updates: bool, text_writes: Option<TextWrites>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("mysql://test:test@{}/test", listener.local_addr().unwrap());
         let queries = Arc::new(Mutex::new(Vec::new()));
@@ -256,7 +284,8 @@ impl MysqlRows {
                 tokio::select! {
                     accepted = listener.accept() => {
                         connections.spawn(connection(
-                            accepted.unwrap().0, rows.clone(), captured.clone(), captured_requests.clone(), text_updates,
+                            accepted.unwrap().0, rows.clone(), captured.clone(), captured_requests.clone(),
+                            text_updates, text_writes.clone(),
                         ));
                     }
                     completed = connections.join_next(), if !connections.is_empty() => {
@@ -338,5 +367,33 @@ fn first_bound_integer(request: &[u8], parameters: usize, types: &mut Vec<u8>) -
 impl Drop for MysqlRows {
     fn drop(&mut self) {
         self.server.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brz_mysql::MysqlTransaction;
+
+    #[tokio::test]
+    async fn text_insert_reports_the_inserted_row_and_id() {
+        let fixture = MysqlRows::start_results_with_text_writes(
+            |_| (Vec::new(), Vec::new()),
+            |sql| {
+                sql.starts_with("INSERT ")
+                    .then_some(TextWriteReply::Inserted)
+            },
+        )
+        .await;
+
+        let inserted = fixture
+            .mysql
+            .with_transaction(async |tx| tx.execute("INSERT INTO fixture VALUES (1)", ()).await)
+            .await
+            .unwrap();
+
+        assert_eq!(inserted.rows_affected, 1);
+        assert_eq!(inserted.last_insert_id, 1);
+        fixture.mysql.close().await;
     }
 }

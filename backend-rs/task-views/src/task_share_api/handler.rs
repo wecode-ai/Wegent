@@ -16,7 +16,7 @@
 //! for both.
 
 use brz_http_server::StatusCode;
-use brz_mysql::MysqlTransaction;
+use brz_mysql::{MysqlService, MysqlTransaction};
 use chrono::Duration;
 use tracing::warn;
 use wegent_backend_persistence::sql_support::quote_sql_literal as quote;
@@ -46,14 +46,6 @@ const INSERT_SHARE_LINK_QUERY: &str = "INSERT INTO share_links \
      (resource_type, resource_id, share_token, token_hash, token_version, require_approval, \
      default_role, expires_at, created_by_user_id, is_active, created_at, updated_at) \
      VALUES ('TaskShare', ";
-
-const REFRESH_LINK: &str = "SELECT share_links.id AS share_links_id, share_links.resource_type AS share_links_resource_type, \
-share_links.resource_id AS share_links_resource_id, share_links.share_token AS share_links_share_token, \
-share_links.token_hash AS share_links_token_hash, share_links.token_version AS share_links_token_version, \
-share_links.require_approval AS share_links_require_approval, share_links.default_role AS share_links_default_role, \
-share_links.expires_at AS share_links_expires_at, share_links.created_by_user_id AS share_links_created_by_user_id, \
-share_links.is_active AS share_links_is_active, share_links.created_at AS share_links_created_at, \
-share_links.updated_at AS share_links_updated_at FROM share_links WHERE share_links.id = ";
 
 /// `task_member_service.is_member` over `task_access_store.is_member`: the
 /// viewer owns the active task, or holds an approved membership in it.
@@ -124,8 +116,15 @@ pub(super) async fn share_task(
                 .unwrap_or("user_id"),
         )
         .map_err(|error| internal(&error))?;
-    let candidate = generate_share_token().map_err(|()| FastApiError::unhandled())?;
-    let share_token = candidate;
+    create_share_link(&state.mysql, task_id, owner).await
+}
+
+async fn create_share_link(
+    mysql: &MysqlService,
+    task_id: i64,
+    owner: i64,
+) -> Result<TaskShareResponse, FastApiError> {
+    let share_token = generate_share_token().map_err(|()| FastApiError::unhandled())?;
     let issued = chrono::Utc::now();
     let expires_at = issued.naive_utc() + Duration::days(365 * 100);
     let sql = format!(
@@ -134,19 +133,14 @@ pub(super) async fn share_task(
         quote(&token_hash(&share_token)),
         expires_at.format("%Y-%m-%d %H:%M:%S%.6f")
     );
-    let id = state
-        .mysql
-        .with_transaction(async |tx| Ok(tx.execute(sql, ()).await?.last_insert_id))
+    // Return the issued token only after its write commits. A read-pool refresh
+    // can miss this row before replication and turn a committed link into a 500.
+    mysql
+        .with_transaction(async |tx| {
+            tx.execute(sql, ()).await?;
+            Ok(())
+        })
         .await
-        .map_err(|error| internal(&error))?;
-    let saved: Option<brz_mysql::MysqlRow> = state
-        .mysql
-        .fetch_optional(format!("{REFRESH_LINK}{id}"), ())
-        .await
-        .map_err(|error| internal(&error))?;
-    let share_token: String = saved
-        .ok_or_else(FastApiError::unhandled)?
-        .get_required("share_links_share_token")
         .map_err(|error| internal(&error))?;
     let share_url = generate_share_url(&share_token);
     Ok(TaskShareResponse {
@@ -170,11 +164,101 @@ fn internal(error: &impl std::fmt::Display) -> FastApiError {
 }
 
 #[cfg(test)]
-mod purpose_tests {
-    use super::INSERT_SHARE_LINK_QUERY;
+mod tests {
+    use super::*;
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, TextWriteReply, Value};
 
     #[test]
     fn read_only_task_issuance_uses_a_separate_link_type() {
         assert!(INSERT_SHARE_LINK_QUERY.contains("VALUES ('TaskShare'"));
+    }
+
+    #[tokio::test]
+    async fn committed_share_is_returned_before_replication() {
+        let writer = MysqlRows::start_results_with_text_writes(
+            |_| (Vec::new(), Vec::new()),
+            |sql| {
+                sql.starts_with("INSERT ")
+                    .then_some(TextWriteReply::Inserted)
+            },
+        )
+        .await;
+        let reader = MysqlRows::start_results(|_| {
+            (
+                vec![("share_links_share_token", Value::Text(String::new()))],
+                Vec::new(),
+            )
+        })
+        .await;
+        let mysql = MysqlService::connect_lazy_read_write_with_options(
+            &writer.url,
+            &reader.url,
+            brz_mysql::MysqlServiceOptions::default().with_max_connections(1),
+        )
+        .unwrap();
+
+        let response = create_share_link(&mysql, 42, 7).await.unwrap();
+
+        let requests = writer.requests();
+        let writes = requests
+            .iter()
+            .filter(|query| query.sql.starts_with("INSERT "))
+            .collect::<Vec<_>>();
+        assert_eq!(writes.len(), 1);
+        assert!(writes[0].sql.contains(&quote(&response.share_token)));
+        assert!(
+            response
+                .share_url
+                .ends_with(&format!("?token={}", response.share_token))
+        );
+        assert!(requests.iter().any(|query| query.sql == "COMMIT"));
+        assert!(reader.queries().is_empty());
+        mysql.close().await;
+    }
+
+    #[tokio::test]
+    async fn failed_persistence_does_not_return_a_share_link() {
+        let fixture = MysqlRows::start_results(|_| (Vec::new(), Vec::new())).await;
+        fixture.mysql.close().await;
+
+        let error = create_share_link(&fixture.mysql, 42, 7)
+            .await
+            .err()
+            .unwrap();
+
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(fixture.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejected_insert_or_commit_does_not_return_a_share_link() {
+        for rejected in ["INSERT ", "COMMIT"] {
+            let fixture = MysqlRows::start_results_with_text_writes(
+                |_| (Vec::new(), Vec::new()),
+                move |sql| {
+                    if sql.starts_with(rejected) {
+                        Some(TextWriteReply::Rejected)
+                    } else {
+                        sql.starts_with("INSERT ")
+                            .then_some(TextWriteReply::Inserted)
+                    }
+                },
+            )
+            .await;
+
+            let error = create_share_link(&fixture.mysql, 42, 7)
+                .await
+                .err()
+                .expect("a rejected write must not issue a share link");
+
+            assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(
+                fixture
+                    .requests()
+                    .iter()
+                    .any(|query| query.sql.starts_with(rejected))
+            );
+            fixture.mysql.close().await;
+        }
     }
 }
