@@ -15,10 +15,12 @@ if [[ -f /.dockerenv ]]; then
     network="container:$(hostname)"
     # Parallel checkpoints share one Docker daemon. Only the cold pull needs
     # serialization, so release the lock before starting individual backends.
-    (
-        flock -x 9
-        docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
-    ) 9<"$image_file"
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+        # Bound both the lock wait and download below the runner's six-minute silence limit.
+        timeout 5m flock -x "$image_file" bash -c '
+            docker image inspect "$1" >/dev/null 2>&1 || docker pull "$1"
+        ' legacy-pull "$image"
+    fi
     args+=(--pull=never)
 fi
 for key in DATABASE_URL REDIS_URL SECRET_KEY ALGORITHM ENVIRONMENT INTERNAL_SERVICE_TOKEN \
