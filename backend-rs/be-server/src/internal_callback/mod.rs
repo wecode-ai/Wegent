@@ -43,6 +43,7 @@ use serde_json::{Map, Value, json};
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlTransaction;
 use emitter::StatusUpdatingEmitter;
 
 /// `CallbackRequest` (`app/api/endpoints/internal/callback.py`).
@@ -120,18 +121,29 @@ pub(crate) async fn process_execution_event(
     executor_name: Option<&str>,
     executor_namespace: Option<&str>,
 ) -> Result<(), FastApiError> {
-    process_event(state, event, (executor_name, executor_namespace), false).await
+    process_event(
+        state,
+        event,
+        (executor_name, executor_namespace),
+        CallbackMode::Immediate,
+    )
+    .await
 }
 
 pub(crate) async fn process_background_shell_event(
     state: &AppState,
     event: event::ExecutionEvent,
+    embedded_chat: bool,
 ) -> Result<(), FastApiError> {
     process_event(
         state,
         event,
         (Some("inprocess-chat"), Some("standalone")),
-        true,
+        if embedded_chat {
+            CallbackMode::EmbeddedChat
+        } else {
+            CallbackMode::Deferred
+        },
     )
     .await
 }
@@ -141,7 +153,7 @@ pub(crate) async fn process_dispatch_failure(
     state: &AppState,
     event: event::ExecutionEvent,
 ) -> Result<(), FastApiError> {
-    process_event(state, event, (None, None), true).await
+    process_event(state, event, (None, None), CallbackMode::Deferred).await
 }
 
 /// Record a device dispatch failure before consulting MySQL so recovery can
@@ -163,11 +175,18 @@ pub(crate) async fn process_device_dispatch_failure(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallbackMode {
+    Immediate,
+    Deferred,
+    EmbeddedChat,
+}
+
 async fn process_event(
     state: &AppState,
     mut event: event::ExecutionEvent,
     executor: (Option<&str>, Option<&str>),
-    defer_advance: bool,
+    mode: CallbackMode,
 ) -> Result<(), FastApiError> {
     let terminal_status = completion::terminal_status(&event.event_type);
     let Some(redis) = state.redis.as_ref() else {
@@ -198,12 +217,7 @@ async fn process_event(
             completion::Delivery::Callback,
             FastApiError::internal,
             Box::pin(deliver_terminal_callback(
-                state,
-                redis,
-                &mut event,
-                status,
-                executor,
-                defer_advance,
+                state, redis, &mut event, status, executor, mode,
             )),
         )
         .await
@@ -223,8 +237,9 @@ async fn deliver_terminal_callback(
     event: &mut event::ExecutionEvent,
     status: &str,
     executor: (Option<&str>, Option<&str>),
-    defer_advance: bool,
+    mode: CallbackMode,
 ) -> Result<bool, FastApiError> {
+    let defer_advance = mode != CallbackMode::Immediate;
     let pending_event = defer_advance.then(|| {
         let mut saved = event.to_value();
         saved["executor_name"] = json!(executor.0);
@@ -273,6 +288,9 @@ async fn deliver_terminal_callback(
         replay_source,
     }) = completion
     else {
+        if mode == CallbackMode::EmbeddedChat {
+            return close_project_chat_stream(state, redis, event).await;
+        }
         return Ok(false);
     };
     if let Some(source) = replay_source {
@@ -373,6 +391,47 @@ async fn deliver_terminal_callback(
             recovery::retire(state.recovery_mode, redis, event.task_id, event.subtask_id).await
     {
         tracing::warn!(%error, "could not retire terminal delivery from recovery index");
+    }
+    Ok(published)
+}
+
+/// A stopped embedded Chat can no longer write a terminal result once project
+/// deletion owns the task. Its subscribed stream still needs a terminal frame.
+pub(crate) async fn close_project_chat_stream(
+    state: &AppState,
+    redis: &brz_redis::RedisService,
+    event: &event::ExecutionEvent,
+) -> Result<bool, FastApiError> {
+    let task_id = event.task_id;
+    let (task_table, _) = completion::resolve_tables(Some(state), tables(state), task_id)
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    let task_state: Option<i64> = state
+        .mysql
+        .route(crate::task_routing::ByTaskId(task_id as u64))
+        .with_transaction(async |tx| {
+            tx.fetch_optional(
+                format!("SELECT is_active FROM {task_table} WHERE id=? AND kind='Task'"),
+                (task_id,),
+            )
+            .await
+        })
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    if !matches!(task_state, Some(0 | 4)) {
+        return Ok(false);
+    }
+
+    let mut cancelled =
+        event::ExecutionEvent::new(event::EventType::Cancelled, event.task_id, event.subtask_id);
+    cancelled.message_id = event.message_id;
+    let published = session::publish_terminal_callback(redis, &cancelled, None)
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    if let Err(error) =
+        recovery::retire(state.recovery_mode, redis, task_id, event.subtask_id).await
+    {
+        tracing::warn!(%error, task_id, "could not retire stopped Chat delivery");
     }
     Ok(published)
 }

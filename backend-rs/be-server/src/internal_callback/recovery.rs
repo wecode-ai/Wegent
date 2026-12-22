@@ -348,7 +348,12 @@ async fn replay_event(
     let status = completion::terminal_status(&event.event_type)
         .ok_or_else(|| anyhow::anyhow!("invalid terminal recovery event"))?;
     Box::pin(deliver_terminal_callback(
-        state, redis, &mut event, status, executor, false,
+        state,
+        redis,
+        &mut event,
+        status,
+        executor,
+        super::CallbackMode::Immediate,
     ))
     .await
     .map(|_| ())

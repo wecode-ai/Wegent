@@ -83,7 +83,25 @@ pub(crate) async fn collect<M: Mysql, R: Redis + Clone>(
         let app = ctx
             .app
             .ok_or("Embedded Chat dispatch lost application state")?;
-        claim_embedded_dispatch(app, request).await?;
+        if let Err(error) = claim_embedded_dispatch(app, request).await {
+            if error == wegent_responses_streaming::streaming_bridge::SUBTASK_NOT_DISPATCHABLE
+                && let Some(redis) = app.redis.as_ref()
+            {
+                let cancelled =
+                    ExecutionEvent::new(EventType::Cancelled, request.task_id, request.subtask_id);
+                if let Err(error) =
+                    crate::internal_callback::close_project_chat_stream(app, redis, &cancelled)
+                        .await
+                {
+                    tracing::warn!(
+                        ?error,
+                        task_id = request.task_id,
+                        "could not close fenced Chat stream"
+                    );
+                }
+            }
+            return Err(error);
+        }
     }
     let _stream = ctx
         .app
@@ -130,7 +148,12 @@ impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M,
             Failure::persisted("Chat Shell dispatch lost application state".to_owned())
         })?;
         let result = if self.recover_terminal {
-            crate::internal_callback::process_background_shell_event(app, event.clone()).await
+            crate::internal_callback::process_background_shell_event(
+                app,
+                event.clone(),
+                self.package_mode,
+            )
+            .await
         } else {
             crate::internal_callback::process_execution_event(
                 app,
