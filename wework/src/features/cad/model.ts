@@ -98,8 +98,18 @@ const valid = new Ajv({ ownProperties: true }).compile<Design>({
   },
 })
 
+const maxDesignLength = 256 * 1024
+
+export function serializeDesign(design: Design): string {
+  const formatted = JSON.stringify(design, null, 2) + '\n'
+  if (formatted.length <= maxDesignLength) return formatted
+  const compact = JSON.stringify(design)
+  if (compact.length > maxDesignLength) throw Error('size')
+  return compact
+}
+
 export function parseDesign(content: string): Design {
-  if (content.length > 256 * 1024) throw Error('size')
+  if (content.length > maxDesignLength) throw Error('size')
   const data: unknown = JSON.parse(content)
   if (!valid(data) || data.features[0].op !== 'add') throw Error('schema')
   return data

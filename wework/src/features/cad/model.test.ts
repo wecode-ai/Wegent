@@ -7,7 +7,7 @@ import { Ray, Vector3 } from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
 import { beforeAll, expect, it } from 'vitest'
 import { prepareView, geometryFor } from './geometry'
-import { buildModel, parseDesign, tessellation } from './model'
+import { buildModel, parseDesign, serializeDesign, tessellation } from './model'
 import { threeMf } from './threeMf'
 
 const plate = await readFile(
@@ -62,6 +62,22 @@ it('preserves the edited two-hole plate in picking, binary STL, welded 3MF and C
   }
   expect(edges.size).toBe(mesh.indices.length)
   for (const edge of edges) expect(edges.has(edge.split(',').reverse().join(','))).toBe(true)
+})
+
+it('keeps edits to compact models readable and refuses oversized writes', () => {
+  const points = Array.from({ length: 128 }, (_, i) => [i, i * i])
+  const prism = { op: 'add', shape: 'prism', points, height: 'height' }
+  const design = parseDesign(
+    JSON.stringify({
+      version: 1,
+      parameters: { height: 4 },
+      features: Array(50).fill(prism),
+    })
+  )
+  design.parameters.height = 6
+  expect(parseDesign(serializeDesign(design)).parameters.height).toBe(6)
+  design.features = Array(128).fill({ ...prism, points: points.map(([x, y]) => [x / 7, y / 7]) })
+  expect(() => serializeDesign(design)).toThrow('size')
 })
 
 it('rejects invalid dimensions, unknown references, executable fields and empty results', () => {

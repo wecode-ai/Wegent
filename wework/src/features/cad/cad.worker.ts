@@ -2,7 +2,7 @@ import init from 'replicad-opencascadejs'
 import wasmUrl from 'replicad-opencascadejs/wasm?url'
 import { setOC } from 'replicad'
 import { prepareView, type ViewMesh } from './geometry'
-import { buildModel, parseDesign, tessellation, type Parameters } from './model'
+import { buildModel, parseDesign, serializeDesign, tessellation, type Parameters } from './model'
 import { threeMf } from './threeMf'
 
 export type Format = 'stl' | 'step' | '3mf'
@@ -17,6 +17,7 @@ let ready: Promise<void> | undefined
 async function run(job: Request): Promise<Result> {
   const design = parseDesign(job.content)
   if (job.parameters) design.parameters = job.parameters
+  const content = job.parameters ? serializeDesign(design) : job.content
   try {
     ready ??= init({ locateFile: () => wasmUrl, print: () => {} }).then(setOC)
     await ready
@@ -43,7 +44,7 @@ async function run(job: Request): Promise<Result> {
   return {
     mesh,
     parameters: design.parameters,
-    content: job.parameters ? JSON.stringify(design, null, 2) + '\n' : job.content,
+    content,
   }
 }
 
