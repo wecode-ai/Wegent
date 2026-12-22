@@ -6,6 +6,7 @@ import { createPersonalIssueAccessRegression } from '../modules/personal-issue-a
 import { startRealObjectStorage } from '../modules/real-object-storage.mjs'
 import { verifyCollaborationBatchTools } from '../modules/collaboration-batch-tools.mjs'
 import {
+  verifyCollaborationDeliveryTools,
   verifyCollaborationExecutorTools,
   verifyCollaborationSpaceTools,
 } from '../modules/collaboration-space-tools.mjs'
@@ -97,7 +98,7 @@ export async function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
-    backendEnv: storage.backendEnv,
+    backendEnv: { ...storage.backendEnv, DELIVERY_MAX_ASSET_SIZE_MB: '1' },
     handleHttp: personalAccess.handleHttp,
     cleanup: storage.stop,
     setCloudEnvironment(environment) {
@@ -242,6 +243,13 @@ export async function createDesktopScenario({
         cloud: cloudEnvironment,
         project,
         issue,
+      })
+      await verifyCollaborationDeliveryTools({
+        cloud: cloudEnvironment,
+        project,
+        issue,
+        recipient,
+        resultDir,
       })
     },
   }

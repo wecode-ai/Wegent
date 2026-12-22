@@ -395,10 +395,7 @@ export async function createDesktopScenario({
   let managerRuns = 0
   let managerReplyRequests = 0
   let managerRootCommentPosted = false
-  const deliveryEvidencePath = join(
-    workspacePath,
-    `delivery-evidence-${process.pid}.txt`
-  )
+  const deliveryEvidencePath = join(workspacePath, `delivery-evidence-${process.pid}.txt`)
   const deliveryEvidenceText = `${MARKER} delivery evidence`
   const cancellation = createRemoteManagerCancellation()
   const guidedReplies = createGuidedReplies({
@@ -539,12 +536,7 @@ export async function createDesktopScenario({
               }
             )
           } else if (!has(CALLS.listDeliveriesDraft)) {
-            selection = managerToolEvents(
-              body,
-              'list_deliveries',
-              CALLS.listDeliveriesDraft,
-              scope
-            )
+            selection = managerToolEvents(body, 'list_deliveries', CALLS.listDeliveriesDraft, scope)
           } else if (!has(CALLS.finalizeDelivery)) {
             const draft = JSON.parse(toolOutputText(body, CALLS.createDelivery))
             selection = managerToolEvents(body, 'finalize_delivery', CALLS.finalizeDelivery, {
@@ -572,15 +564,10 @@ export async function createDesktopScenario({
               }
             )
           } else if (!has(CALLS.createDiscardDelivery)) {
-            selection = managerToolEvents(
-              body,
-              'create_delivery',
-              CALLS.createDiscardDelivery,
-              {
-                ...scope,
-                markdown: `# ${FIRST_TASK}\n\n待丢弃草稿。`,
-              }
-            )
+            selection = managerToolEvents(body, 'create_delivery', CALLS.createDiscardDelivery, {
+              ...scope,
+              markdown: `# ${FIRST_TASK}\n\n待丢弃草稿。`,
+            })
           } else if (!has(CALLS.discardDeliveryDraft)) {
             const draft = JSON.parse(toolOutputText(body, CALLS.createDiscardDelivery))
             selection = managerToolEvents(
@@ -593,12 +580,7 @@ export async function createDesktopScenario({
               }
             )
           } else {
-            selection = managerToolEvents(
-              body,
-              'list_deliveries',
-              CALLS.listDeliveriesFinal,
-              scope
-            )
+            selection = managerToolEvents(body, 'list_deliveries', CALLS.listDeliveriesFinal, scope)
           }
           writeEvents(response, responseId, selection.events)
           return true
@@ -616,9 +598,7 @@ export async function createDesktopScenario({
             delivered?.assets?.some(entry => entry.id === asset?.id),
             '正式交付应保留上传的资产'
           )
-          const downloaded = JSON.parse(
-            toolOutputText(body, CALLS.downloadDeliveryAsset) ?? 'null'
-          )
+          const downloaded = JSON.parse(toolOutputText(body, CALLS.downloadDeliveryAsset) ?? 'null')
           assert.ok(downloaded?.path, '成员应能下载交付资产到本地文件')
           assert.equal(
             await readFile(downloaded.path, 'utf8'),

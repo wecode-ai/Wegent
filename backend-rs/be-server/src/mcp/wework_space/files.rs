@@ -81,6 +81,7 @@ async fn read(
         Err(delivery_storage::DeliveryReadError::TooLarge) => {
             return Err("Content exceeds the 1 MiB MCP inline read limit");
         }
+        Err(delivery_storage::DeliveryReadError::NotFound) => return Err("File not found"),
         Err(error) => return Err(unavailable(error)),
     };
     content(
