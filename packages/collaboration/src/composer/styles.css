@@ -138,6 +138,32 @@
   cursor: pointer;
 }
 
+.composer-prosemirror-editor .composer-mention-link {
+  max-width: min(18em, 30%);
+}
+
+.composer-prosemirror-editor .composer-mention-label {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Show only whole characters before the ellipsis, even at fractional widths. */
+.composer-chip-title-start {
+  max-height: 1lh;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* Put the ellipsis at the inner edge while bdi preserves the title's direction. */
+.composer-chip-title-end {
+  direction: rtl;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
 .composer-mention-separator::selection {
   color: inherit;
   background: transparent;
