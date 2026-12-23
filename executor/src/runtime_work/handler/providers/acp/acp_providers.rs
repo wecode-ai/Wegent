@@ -617,7 +617,7 @@ pub(super) fn read_catalog(
         }
         Ok(())
     })?;
-    let models = inventory::catalog_models(&tx, &visible, overlay)?;
+    let models = inventory::catalog_models(&tx, &visible, &mut descriptors, overlay)?;
     drop(tx);
     if disconnected {
         app_key::resume_cleanup(db)?;

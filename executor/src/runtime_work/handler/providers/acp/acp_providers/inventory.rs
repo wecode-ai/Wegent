@@ -30,12 +30,14 @@ struct Cache {
     revision: String,
     entries: BTreeMap<String, Arc<Summary>>,
     catalog: Option<Arc<Catalog>>,
+    defaults: Option<Vec<String>>,
 }
 
 static CACHE: Mutex<Cache> = Mutex::new(Cache {
     revision: String::new(),
     entries: BTreeMap::new(),
     catalog: None,
+    defaults: None,
 });
 
 fn cached(revision: &str, id: &str) -> Result<Option<Arc<Summary>>, AppIpcError> {
@@ -58,6 +60,7 @@ fn remember(revision: &str, id: &str, summary: Summary) -> Result<Arc<Summary>, 
                 revision: revision.to_owned(),
                 entries: BTreeMap::new(),
                 catalog: None,
+                defaults: None,
             },
         );
     }
@@ -86,6 +89,7 @@ pub(super) fn commit_change(
         if cache.revision == before && before != after {
             cache.revision = after;
             cache.entries.remove(id);
+            cache.defaults = None;
             _previous = cache.catalog.take();
         }
     }
@@ -228,6 +232,48 @@ pub(super) fn unavailable(db: &Connection, id: &str) -> Result<bool, AppIpcError
     Ok(lookup(db, id)?.is_some_and(|info| info.unavailable()))
 }
 
+// A default is unambiguous only with one visible provider. Keep up to two
+// ordinary candidates plus App Key, whose billing validity is checked live.
+pub(super) fn default_candidates(db: &Connection) -> Result<Vec<String>, AppIpcError> {
+    let token = revision(db)?;
+    {
+        let cache = CACHE.lock().map_err(store_error)?;
+        if cache.revision == token {
+            if let Some(ids) = &cache.defaults {
+                return Ok(ids.clone());
+            }
+        }
+    }
+    let mut next = db.prepare_cached(
+        "SELECT provider_id FROM provider_models WHERE provider_id > ?1 ORDER BY provider_id LIMIT 1",
+    ).map_err(store_error)?;
+    let mut after = String::new();
+    let mut ids = Vec::new();
+    let mut ordinary = 0;
+    while let Some(id) = next
+        .query_row([&after], |row| row.get::<_, String>(0))
+        .optional()
+        .map_err(store_error)?
+    {
+        after.clone_from(&id);
+        if id != app_key::ID {
+            if unavailable(db, &id)? {
+                continue;
+            }
+            ordinary += 1;
+        }
+        ids.push(id);
+        if ordinary == 2 {
+            break;
+        }
+    }
+    let mut cache = CACHE.lock().map_err(store_error)?;
+    if cache.revision == token {
+        cache.defaults = Some(ids.clone());
+    }
+    Ok(ids)
+}
+
 pub(super) fn cleanup_generation(db: &Connection) -> Result<Option<String>, AppIpcError> {
     Ok(lookup(db, app_key::ID)?
         .filter(|s| s.status.error.as_deref() == Some("app_key_unavailable"))
@@ -287,6 +333,7 @@ pub(super) fn visit(
 pub(super) fn catalog_models(
     db: &Connection,
     visible: &[String],
+    descriptors: &mut [Value],
     overlay: Option<&stale_models::StaleAntigravityOverlay>,
 ) -> Result<Vec<Value>, AppIpcError> {
     let mut models = Vec::new();
@@ -303,21 +350,41 @@ pub(super) fn catalog_models(
     let mut rows = query
         .query([serde_json::to_string(visible).map_err(store_error)?])
         .map_err(store_error)?;
+    let mut damaged = std::collections::BTreeSet::new();
+    let mut current = String::new();
+    let mut start = 0;
+    let mut skip = false;
     while let Some(row) = rows.next().map_err(store_error)? {
         let id = row
             .get_ref(0)
             .map_err(store_error)?
             .as_str()
             .map_err(store_error)?;
+        if id != current {
+            current.clear();
+            current.push_str(id);
+            start = models.len();
+            skip = false;
+        }
+        if skip {
+            continue;
+        }
         let payload = row
             .get_ref(1)
             .map_err(store_error)?
-            .as_str()
+            .as_bytes()
             .map_err(store_error)?;
-        let mut model: Value = serde_json::from_str(payload).map_err(store_error)?;
-        if model["provider_instance_id"] != id {
-            return Err(invalid_provider("Invalid ACP model identity"));
-        }
+        let mut model = match serde_json::from_slice::<Value>(payload) {
+            Ok(model) if model["provider_instance_id"] == id => model,
+            _ => {
+                // The index is ordered by provider. Discard any earlier models
+                // from this provider without losing other healthy instances.
+                models.truncate(start);
+                damaged.insert(id.to_owned());
+                skip = true;
+                continue;
+            }
+        };
         if let Some(overlay) = overlay {
             if overlay.is_stale_payload(&model) {
                 continue;
@@ -325,6 +392,17 @@ pub(super) fn catalog_models(
             overlay.normalize_payload(&mut model);
         }
         models.push(model);
+    }
+    if !damaged.is_empty() {
+        for descriptor in descriptors {
+            if descriptor["id"]
+                .as_str()
+                .is_some_and(|id| damaged.contains(id))
+            {
+                descriptor["available"] = json!(false);
+                descriptor["error"] = json!("invalid_provider_snapshot");
+            }
+        }
     }
     Ok(models)
 }
@@ -342,6 +420,37 @@ pub(super) fn migrate_discovery(snapshot: &[u8]) -> Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_index_payload_only_disables_its_provider() {
+        crate::test_env::run_with_executor_home(async {
+            let broken = AcpProvider::opencode();
+            let healthy = AcpProvider::antigravity();
+            let mut available = Discovery::available_for_test();
+            persist_provider(&healthy, &available, None).unwrap();
+            available.models.push(ProviderModel {
+                id: "other".into(),
+                ..available.models[0].clone()
+            });
+            persist_provider(&broken, &available, None).unwrap();
+            assert!(model_index::default_model(None).unwrap().is_none());
+            for invalid in ["invalid", r#"{"provider_instance_id":"other"}"#] {
+                provider_db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE provider_models SET payload=?1 WHERE provider_id=?2 AND ordinal=1",
+                        params![invalid, broken.id],
+                    )
+                    .unwrap();
+                let (instances, models) = read_catalog(false, true).unwrap();
+                assert_eq!(models.len(), 1);
+                assert_eq!(models[0]["provider_instance_id"], healthy.id);
+                assert!(instances.iter().any(|p| p["id"] == broken.id
+                    && p["available"] == false
+                    && p["error"] == "invalid_provider_snapshot"));
+            }
+        });
+    }
 
     #[test]
     fn inventory_isolates_invalid_snapshots_and_refreshes_after_legacy_writes() {

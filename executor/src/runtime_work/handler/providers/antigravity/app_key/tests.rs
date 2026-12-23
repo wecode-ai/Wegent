@@ -76,6 +76,7 @@ fn key_loss_only_invalidates_the_matching_connection() {
         available.app_key_read = Some(ReadVersion::observe(false).unwrap());
         persist_provider(&app, &available, Some(&disconnected)).unwrap();
         clean_invalidated_models(&mut cleanup, &fence).unwrap();
+        assert!(model_index::default_model(None).unwrap().is_none());
         assert!(model_index::pinned_model(ID, "test-model")
             .unwrap()
             .is_some());

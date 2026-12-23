@@ -455,26 +455,14 @@ fn default_from_with_overlay(
         }
         return default_for_provider(db, provider, overlay);
     }
-    // Seek directly to the next provider, stopping at the second visible one.
-    let mut next = db
-        .prepare_cached(
-            "SELECT provider_id FROM provider_models WHERE provider_id > ?1 ORDER BY provider_id LIMIT 1",
-        )
-        .map_err(store_error)?;
-    let mut after = String::new();
     let mut only = None;
-    while let Some(id) = next
-        .query_row([&after], |row| row.get::<_, String>(0))
-        .optional()
-        .map_err(store_error)?
-    {
-        if !unavailable(db, &id)? {
-            if only.is_some() {
-                return Ok(None);
-            }
-            only = Some(id.clone());
+    for id in inventory::default_candidates(db)? {
+        if id == app_key::ID && unavailable(db, &id)? {
+            continue;
         }
-        after = id;
+        if only.replace(id).is_some() {
+            return Ok(None);
+        }
     }
     match only {
         Some(id) => default_for_provider(db, &id, overlay),
