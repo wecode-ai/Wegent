@@ -92,6 +92,17 @@ async fn add_execution_environment(
     .content_type("application/json"))
 }
 
+#[brz_http_server::post("/api/v1/projects/:project_id/execution-environments", group = project_coordination)]
+async fn add_execution_environment_alias(
+    #[inject(state)] state: &ProjectState,
+    #[inject(mysql)] mysql: RequestMysql<'_>,
+    project_id: &str,
+    #[auth] user: FlexibleUser,
+    body: Value,
+) -> Result<Response, FastApiError> {
+    add_execution_environment(state, mysql, project_id, user, body).await
+}
+
 async fn has_device_grant<M: Mysql>(
     mysql: &M,
     device_id: i64,

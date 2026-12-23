@@ -55,7 +55,7 @@ async def sync_dingtalk_docs(
     Requires the user to have DingTalk Docs MCP URL configured and enabled
     in their integration settings.
     """
-    if not DingTalkDocService.is_configured(current_user):
+    if not DingTalkDocService.is_configured(current_user, db):
         raise HTTPException(
             status_code=400,
             detail="DingTalk Docs MCP is not configured. "

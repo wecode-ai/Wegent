@@ -86,8 +86,6 @@ from app.api.endpoints.adapter import (
 )
 from app.api.endpoints.internal import attachments_router as internal_attachments_router
 from app.api.endpoints.internal import (
-    callback_router,
-    chat_storage_router,
     conversion_callback_router,
     index_callback,
     knowledge_router,
@@ -143,23 +141,24 @@ api_router.include_router(admin.router, prefix="/admin", tags=["admin"])
 api_router.include_router(groups.router, prefix="/groups", tags=["groups"])
 api_router.include_router(im_sessions.im_router, prefix="/im", tags=["im"])
 api_router.include_router(projects.router, prefix="/projects", tags=["projects"])
-api_router.include_router(
-    cloud_projects.cloud_only_router,
-    prefix="/v1/cloud-projects",
-    tags=["cloud-projects"],
-)
-api_router.include_router(
-    cloud_projects.router, prefix="/v1/cloud-projects", tags=["cloud-projects"]
-)
-api_router.include_router(
-    cloud_projects.router, prefix="/v1/projects", tags=["projects"]
-)
-api_router.include_router(
-    cloud_projects.reference_router, prefix="/v1/projects", tags=["projects"]
-)
-api_router.include_router(
-    cloud_projects.legacy_router, prefix="/v1/projects", tags=["projects"]
-)
+# Rust owns creation, updates and file access on this path.
+# api_router.include_router(
+#     cloud_projects.cloud_only_router,
+#     prefix="/v1/cloud-projects",
+#     tags=["cloud-projects"],
+# )
+# api_router.include_router(
+#     cloud_projects.router, prefix="/v1/cloud-projects", tags=["cloud-projects"]
+# )
+# api_router.include_router(
+#     cloud_projects.router, prefix="/v1/projects", tags=["projects"]
+# )
+# api_router.include_router(
+#     cloud_projects.reference_router, prefix="/v1/projects", tags=["projects"]
+# )
+# api_router.include_router(
+#     cloud_projects.legacy_router, prefix="/v1/projects", tags=["projects"]
+# )
 api_router.include_router(
     workspaces.router, prefix="/v1/workspaces", tags=["workspaces"]
 )
@@ -362,9 +361,9 @@ api_router.include_router(
 api_router.include_router(k_router)
 
 # Internal API endpoints (for service-to-service communication)
-api_router.include_router(
-    chat_storage_router, prefix="/internal", tags=["internal-chat"]
-)
+# api_router.include_router(
+#     chat_storage_router, prefix="/internal", tags=["internal-chat"]
+# )
 api_router.include_router(
     rag_content_router, prefix="/internal", tags=["internal-rag-content"]
 )
@@ -387,9 +386,9 @@ api_router.include_router(
     prefix="/internal",
     tags=["internal-workspace-archives"],
 )
-api_router.include_router(
-    callback_router, prefix="/internal", tags=["internal-callback"]
-)
+# api_router.include_router(
+#     callback_router, prefix="/internal", tags=["internal-callback"]
+# )
 api_router.include_router(
     internal_attachments_router,
     prefix="/internal",

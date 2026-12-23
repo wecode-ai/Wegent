@@ -100,27 +100,27 @@ class TestGetUserDingtalkMcpUrl:
 class TestIsConfigured:
     """Tests for is_configured."""
 
-    @patch.object(DingTalkDocService, "get_user_dingtalk_mcp_url")
+    @patch("app.services.dingtalk_doc_service.configured_services")
     def test_returns_true_when_url_configured(self, mock_get_url: MagicMock) -> None:
         """Returns True when MCP URL is configured."""
-        mock_get_url.return_value = "https://mcp.example.com/dingtalk"
+        mock_get_url.return_value = {"docs": True}
         mock_user = MagicMock()
         mock_db = MagicMock()
 
-        result = DingTalkDocService.is_configured(mock_user)
+        result = DingTalkDocService.is_configured(mock_user, mock_db)
 
         assert result is True
 
-    @patch.object(DingTalkDocService, "get_user_dingtalk_mcp_url")
+    @patch("app.services.dingtalk_doc_service.configured_services")
     def test_returns_false_when_url_not_configured(
         self, mock_get_url: MagicMock
     ) -> None:
         """Returns False when MCP URL is not configured."""
-        mock_get_url.return_value = None
+        mock_get_url.return_value = {"docs": False}
         mock_user = MagicMock()
         mock_db = MagicMock()
 
-        result = DingTalkDocService.is_configured(mock_user)
+        result = DingTalkDocService.is_configured(mock_user, mock_db)
 
         assert result is False
 
@@ -639,13 +639,8 @@ class TestGetSyncStatus:
         from app.services.dingtalk_wikispace_service import DingTalkWikiSpaceService
 
         monkeypatch.setattr(
-            DingTalkDocService,
-            "get_user_dingtalk_mcp_url",
-            lambda user, service_id="docs": (
-                "https://mcp.example.test"
-                if service_id == "docs" or (service_id == "table" and table_configured)
-                else None
-            ),
+            "app.services.dingtalk_doc_service.configured_services",
+            lambda *_: {"docs": True, "table": table_configured, "ai_table": False},
         )
         service = DingTalkDocService if source == "docs" else DingTalkWikiSpaceService
 

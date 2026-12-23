@@ -16,6 +16,7 @@ mod subtask_edit;
 mod task_mutation_api;
 
 pub use task_mutation_api::delete_task::delete_task;
+pub use task_mutation_api::placeholder::reserve_placeholder;
 pub use task_mutation_api::{CancelledTaskPublisher, TaskUpdateBody, cancel_task, update_task};
 
 /// Render the Task document for stores using the same CRD as task mutations.

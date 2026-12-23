@@ -7,8 +7,9 @@
 from app.core.config import settings
 
 from .attachments import router as attachments_router
-from .callback import router as callback_router
-from .chat_storage import router as chat_storage_router
+
+# from .callback import router as callback_router
+# from .chat_storage import router as chat_storage_router
 from .conversion_callback import router as conversion_callback_router
 from .knowledge import router as knowledge_router
 from .model_config import router as model_config_router
@@ -23,8 +24,8 @@ if not settings.STANDALONE_MODE:
 
 __all__ = [
     "attachments_router",
-    "callback_router",
-    "chat_storage_router",
+    # "callback_router",
+    # "chat_storage_router",
     "conversion_callback_router",
     "knowledge_router",
     "model_config_router",

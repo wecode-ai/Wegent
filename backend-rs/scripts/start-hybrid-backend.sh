@@ -211,6 +211,7 @@ write_state() {
     mv "$temporary_state" "$STATE_FILE"
 }
 
+IPC_RUNTIME_DIR=""
 cleanup() {
     trap - EXIT INT TERM
     for child_pid in "$RUST_PID" "$PYTHON_PID" "$BUILD_PID"; do
@@ -223,6 +224,9 @@ cleanup() {
             wait "$child_pid" 2>/dev/null || true
         fi
     done
+    if [ -n "$IPC_RUNTIME_DIR" ]; then
+        rmdir "$IPC_RUNTIME_DIR" 2>/dev/null || true
+    fi
     if [ -n "$STATE_FILE" ]; then
         rm -f "$STATE_FILE" "$STATE_FILE.$$"
     fi
@@ -308,6 +312,11 @@ wait_for_backend() {
     fi
 }
 
+# Give each hybrid instance a private directory shared by both children.
+if [ -z "${WEGENT_IPC_SOCKET:-}" ]; then
+    IPC_RUNTIME_DIR=$(mktemp -d /tmp/wegent-ipc.XXXXXXXX)
+    export WEGENT_IPC_SOCKET="$IPC_RUNTIME_DIR/backend.sock"
+fi
 start_rust
 wait_for_backend "$RUST_PID" "$PUBLIC_PORT" "Rust gateway"
 

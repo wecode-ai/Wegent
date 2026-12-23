@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 from sse_starlette.sse import ServerSentEvent
 
-from app.api.endpoints.internal.services import router as services_router
 from app.core.config import settings
 from app.services.execution.package_runtime import (
     PACKAGE_RUNTIME_PATH,
@@ -189,7 +188,16 @@ async def test_standalone_stop_waits_for_embedded_chat_cleanup(monkeypatch):
     monkeypatch.setattr(chat_service, "chat", chat)
     app = FastAPI()
     mount_package_runtime(app)
-    app.include_router(services_router)
+    from app.api.endpoints.internal import services
+
+    # Exercise the retired handler without registering it in production.
+    app.add_api_route(
+        "/services/tasks/{task_id}/stop-local-chat",
+        services.stop_local_chat,
+        methods=["POST"],
+        status_code=204,
+        dependencies=services.router.dependencies,
+    )
     headers = {"Authorization": "Bearer unit-package-token"}
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://runtime", headers=headers

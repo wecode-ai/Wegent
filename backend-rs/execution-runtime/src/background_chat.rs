@@ -16,6 +16,7 @@ pub struct BackgroundChat<'a> {
 }
 
 pub struct ChatResult {
+    pub subtask_id: i64,
     pub task_id: i64,
     pub content: String,
     pub parsed: Option<Value>,

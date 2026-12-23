@@ -36,7 +36,15 @@ def test_internal_standalone_stop_requires_auth_and_acknowledges_exit(monkeypatc
     stop = Mock(side_effect=[False, True])
     monkeypatch.setattr(inprocess_chat, "stop_inprocess_chat", stop)
     app = FastAPI()
-    app.include_router(services.router)
+
+    # Exercise the retired handler without registering it in production.
+    app.add_api_route(
+        "/services/tasks/{task_id}/stop-local-chat",
+        services.stop_local_chat,
+        methods=["POST"],
+        status_code=204,
+        dependencies=services.router.dependencies,
+    )
     path = "/services/tasks/13/stop-local-chat"
     body = {"timeout": 3}
     headers = {"Authorization": "Bearer test-internal-token"}

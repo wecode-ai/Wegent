@@ -23,6 +23,7 @@ pub(super) async fn build_request_with_runtime(
         created_git_repository,
         include_coordinate_members,
         generation_tool,
+        caller_handles_contexts,
     } = overrides;
     let connections = ExecutionConnections::for_task(
         input.task_json,
@@ -692,6 +693,12 @@ pub(super) async fn build_request_with_runtime(
     // enrichment. The model still depends on the connector reads below.
     let (knowledge, attachment_contexts) = if generation_tool {
         (ResolvedKnowledge::empty(), Vec::new())
+    } else if caller_handles_contexts {
+        // Resolve task defaults and their access mode without enabling native
+        // provider knowledge. The caller applies its explicit selection.
+        let defaults =
+            resolve_knowledge(state, input, &knowledge_task_json, "", &[], &[], &[]).await?;
+        (defaults, Vec::new())
     } else {
         // Knowledge (default KBs + inherited selected-knowledge refs). The current
         // subtask's contexts are the explicit-ref input (`unified.py:306`).

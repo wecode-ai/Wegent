@@ -96,20 +96,9 @@ def test_url_metadata_cleanup_preserves_shared_ssrf_validation() -> None:
     assert callable(url_metadata._validate_url_for_ssrf)
 
 
-def test_execution_callback_keeps_batch_python_route() -> None:
-    from app.api.endpoints.internal import callback
-
+def test_execution_callbacks_are_rust_owned() -> None:
     assert ("POST", "/internal/callback") not in PYTHON_ROUTES
-    assert not hasattr(callback, "handle_callback")
-    route = next(
-        route
-        for route in api_router.routes
-        if isinstance(route, APIRoute)
-        and route.path == "/internal/callback/batch"
-        and "POST" in route.methods
-    )
-    assert route.endpoint is callback.handle_batch_callback
-    assert route.response_model is callback.CallbackResponse
+    assert ("POST", "/internal/callback/batch") not in PYTHON_ROUTES
 
 
 @pytest.mark.parametrize(
@@ -168,7 +157,14 @@ def test_internal_transcript_release_is_not_mounted() -> None:
     assert ("POST", _canonical_route_path(path)) not in PYTHON_ROUTES
 
 
-@pytest.mark.parametrize("suffix", ["chat-agents", "board-snapshot", "files"])
-def test_project_aliases_keep_python_ownership(suffix: str) -> None:
-    assert ("GET", "/v1/projects/{}/" + suffix) in PYTHON_ROUTES
-    assert ("GET", "/v1/cloud-projects/{}/" + suffix) not in PYTHON_ROUTES
+# @pytest.mark.parametrize("suffix", ["chat-agents", "board-snapshot", "files"])
+# def test_project_aliases_keep_python_ownership(suffix: str) -> None:
+#     assert ("GET", "/v1/projects/{}/" + suffix) in PYTHON_ROUTES
+#     assert ("GET", "/v1/cloud-projects/{}/" + suffix) not in PYTHON_ROUTES
+
+
+@pytest.mark.parametrize("prefix", ["/v1/projects", "/v1/cloud-projects"])
+def test_project_routes_are_not_mounted_in_knowledge_backend(prefix: str):
+    assert not any(
+        path == prefix or path.startswith(prefix + "/") for _, path in PYTHON_ROUTES
+    )

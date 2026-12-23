@@ -172,6 +172,23 @@ async fn create_project(
     #[auth] user: FlexibleUser,
     body: Value,
 ) -> Result<Response, Error> {
+    project_created(state, user, body).await
+}
+
+#[brz_http_server::post("/api/v1/cloud-projects",group=project_coordination)]
+async fn create_cloud_project(
+    #[inject(state)] state: &ProjectState,
+    #[auth] user: FlexibleUser,
+    body: Value,
+) -> Result<Response, Error> {
+    project_created(state, user, body).await
+}
+
+async fn project_created(
+    state: &ProjectState,
+    user: FlexibleUser,
+    body: Value,
+) -> Result<Response, Error> {
     let result = create_for_user(state, &user.0, &body).await?;
     Ok(Response::owned_bytes(
         StatusCode::CREATED,

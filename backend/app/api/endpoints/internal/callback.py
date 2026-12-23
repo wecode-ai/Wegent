@@ -196,7 +196,7 @@ async def process_callback_event(
     return await _publish_callback(event, emitter.terminal_transition_lost)
 
 
-@router.post("/batch", response_model=CallbackResponse)
+# @router.post("/batch", response_model=CallbackResponse)
 async def handle_batch_callback(
     events: list[CallbackRequest],
 ) -> CallbackResponse:

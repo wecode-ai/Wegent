@@ -6,7 +6,7 @@
 
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -1295,7 +1295,7 @@ def test_a_maintainer_can_stop_the_current_wiki_generation(
     _add_kb_member(test_db, kb_id, maintainer, ResourceRole.Maintainer)
 
     with patch(
-        "app.api.endpoints.knowledge_code_wiki.task_kinds_service.cancel_task",
+        "app.ipc.launch.cancel",
         new_callable=AsyncMock,
         return_value={"status": "CANCELLED"},
     ) as cancel_task:
@@ -1308,7 +1308,6 @@ def test_a_maintainer_can_stop_the_current_wiki_generation(
         db=test_db,
         task_id=generation.task_id,
         user_id=test_user.id,
-        background_task_runner=ANY,
     )
     test_db.refresh(generation)
     assert generation.status == "FAILED"

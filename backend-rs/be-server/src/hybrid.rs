@@ -269,6 +269,18 @@ where
         },
         origin_runtime_config(config.shutdown_grace),
     );
+    #[cfg(unix)]
+    let api_server = {
+        let ipc = crate::ipc::bind(
+            Arc::clone(&state),
+            stop_servers.subscribe(),
+            config.shutdown_grace,
+        )?;
+        async move {
+            tokio::try_join!(api_server, ipc)?;
+            Ok::<_, std::io::Error>(())
+        }
+    };
     let gateway = build_gateway(
         &config,
         Arc::clone(&state),

@@ -36,7 +36,14 @@ async fn reserve_task_id(
     #[inject(state)] state: &TaskMutationsState,
     #[auth] user: SessionUser,
 ) -> Result<Placeholder, FastApiError> {
-    let owner = i64::from(user.id);
+    let task_id = reserve_placeholder(state, i64::from(user.id)).await?;
+    Ok(Placeholder { task_id })
+}
+
+pub async fn reserve_placeholder(
+    state: &TaskMutationsState,
+    owner: i64,
+) -> Result<i64, FastApiError> {
     for _ in 0..3 {
         let allocation = state
             .views
@@ -76,7 +83,7 @@ async fn reserve_task_id(
             })
             .await;
         match result {
-            Ok(task_id) => return Ok(Placeholder { task_id }),
+            Ok(task_id) => return Ok(task_id),
             Err(e) if allocation.is_some() && e.database_code() == Some(1062) => continue,
             Err(e) => {
                 tracing::error!(%e,"task placeholder insertion failed");
