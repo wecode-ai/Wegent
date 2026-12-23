@@ -405,6 +405,8 @@ async fn resolve_create_scope(
     } else {
         0
     };
+    let auto_delete_executor =
+        task_auto_delete_executor(auto_delete_executor, continuation.is_some());
 
     // The source runs `prepare_execution_session` on the request's one SQLAlchemy
     // session: the task/workspace/subtask savepoints and inserts belong to the
@@ -790,6 +792,10 @@ fn normalize_auto_delete_executor(value: Option<&str>) -> Result<Option<String>,
     }
 }
 
+fn task_auto_delete_executor(value: Option<&str>, is_continuation: bool) -> Option<&str> {
+    value.or((!is_continuation).then_some("true"))
+}
+
 /// A dependency (MySQL) failure: the source propagates it, FastAPI renders 500.
 pub(super) use wegent_execution_preparation::dependency;
 
@@ -963,6 +969,20 @@ mod tests {
             endpoint_gate(false, limit, Some("true")).expect("valid header"),
             Some("true".to_string())
         );
+    }
+
+    #[test]
+    fn auto_delete_defaults_only_for_new_tasks() {
+        assert_eq!(task_auto_delete_executor(None, false), Some("true"));
+        assert_eq!(task_auto_delete_executor(None, true), None);
+        for value in ["false", "true"] {
+            for is_continuation in [false, true] {
+                assert_eq!(
+                    task_auto_delete_executor(Some(value), is_continuation),
+                    Some(value)
+                );
+            }
+        }
     }
 
     /// Records the statements issued through the handle.
