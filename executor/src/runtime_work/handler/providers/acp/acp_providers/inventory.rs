@@ -316,6 +316,10 @@ pub(super) fn pinned_unavailable(db: &Connection, id: &str) -> Result<bool, AppI
     if let Some(info) = cached(&revision(db)?, id)? {
         return Ok(info.unavailable());
     }
+    // Preview databases may have an explicit invalidation despite stale index rows.
+    if model_index::table_exists(db, "provider_inventory").map_err(store_error)? {
+        return unavailable(db, id);
+    }
     let hidden = db
         .query_row(
             "SELECT CASE WHEN NOT json_valid(config) THEN 1
@@ -580,6 +584,7 @@ fn visit_full(
 
 pub(super) fn append_app_models(
     db: &Connection,
+    generation: &str,
     models: &mut Vec<Value>,
 ) -> Result<bool, AppIpcError> {
     let mut query = db
@@ -597,26 +602,64 @@ pub(super) fn append_app_models(
             Some(model) => models.push(model),
             None => {
                 models.truncate(start);
-                return Ok(false);
+                break;
             }
         }
     }
-    Ok(models.len() > start)
+    if models.len() > start {
+        return Ok(true);
+    }
+    remember(
+        &revision(db)?,
+        app_key::ID,
+        Summary {
+            generation: generation.to_owned(),
+            status: invalid_snapshot(),
+        },
+    )?;
+    Ok(false)
 }
 
 pub(super) fn migrate_discovery(snapshot: &[u8]) -> Discovery {
     match serde_json::from_slice(snapshot) {
         Ok(discovery) => discovery,
-        Err(_) => Discovery {
-            error: Some("invalid_provider_snapshot".into()),
-            ..Discovery::default()
-        },
+        Err(_) => invalid_snapshot(),
+    }
+}
+
+fn invalid_snapshot() -> Discovery {
+    Discovery {
+        error: Some("invalid_provider_snapshot".into()),
+        ..Discovery::default()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_pinned_lookup_respects_preview_invalidation() {
+        crate::test_env::run_with_executor_home(async {
+            let provider = AcpProvider::opencode();
+            persist_provider(&provider, &Discovery::available_for_test(), None).unwrap();
+            let db = provider_db().unwrap();
+            db.execute_batch(
+                "CREATE INDEX providers_binding ON providers(id, generation);
+                CREATE TABLE provider_inventory(provider_id TEXT PRIMARY KEY, status TEXT NOT NULL,
+                    has_models INTEGER NOT NULL, invalidated_generation TEXT) WITHOUT ROWID;
+                UPDATE providers SET config=json_remove(config,'$.inventory'), snapshot='invalid';
+                INSERT INTO provider_inventory SELECT id,json_object('models',json_array(),'capabilities',null),0,NULL FROM providers;",
+            )
+            .unwrap();
+            assert!(model_index::pinned_model(&provider.id, "test-model")
+                .unwrap()
+                .is_none());
+            assert!(model_index::pinned_labels(&provider.id, "test-model")
+                .unwrap()
+                .is_none());
+        });
+    }
 
     #[test]
     fn full_read_invalidates_a_stale_same_size_summary() {

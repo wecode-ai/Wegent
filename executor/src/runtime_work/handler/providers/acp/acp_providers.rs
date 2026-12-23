@@ -613,7 +613,9 @@ pub(super) fn read_catalog(
         }
         if include_models && descriptor["available"] == true {
             if provider.id == app_key::ID {
-                if discovery.indexed_models && !inventory::append_app_models(&tx, &mut models)? {
+                if discovery.indexed_models
+                    && !inventory::append_app_models(&tx, generation, &mut models)?
+                {
                     descriptor["available"] = json!(false);
                     descriptor["error"] = json!("invalid_provider_snapshot");
                 }

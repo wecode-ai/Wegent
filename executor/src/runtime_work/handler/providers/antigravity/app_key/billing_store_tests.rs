@@ -267,7 +267,8 @@ fn beta_subscription_is_read_without_migration_and_keeps_its_version() {
 #[test]
 fn invalid_index_payload_only_disables_its_provider() {
     crate::test_env::run_with_executor_home(async {
-        let broken = AcpProvider::antigravity_app();
+        let _home = isolated_home();
+        let mut broken = AcpProvider::antigravity_app();
         let healthy = AcpProvider::antigravity();
         let mut available = Discovery::available_for_test();
         persist_provider(&healthy, &available, None).unwrap();
@@ -320,6 +321,29 @@ fn invalid_index_payload_only_disables_its_provider() {
             assert!(instances.iter().any(|p| p["id"] == broken.id
                 && p["available"] == false
                 && p["error"] == "invalid_provider_snapshot"));
+            assert_eq!(read_catalog(false, false).unwrap().0, instances);
+            assert!(model_index::pinned_model(ID, "other").unwrap().is_none());
+            persist_billing(None).unwrap();
+            let (generation, enabled, version) = current_versions().unwrap();
+            assert!(!enabled);
+            let generation = generation.unwrap();
+            let rejected = persist_billing(Some((
+                generation.clone(),
+                version,
+                ReadVersion::observe(false).unwrap(),
+            )));
+            assert!(matches!(rejected, Err(e) if e.code=="acp_provider_update_conflict"));
+            available.app_key_read = Some(ReadVersion::observe(false).unwrap());
+            broken.billing_version = version;
+            persist_provider(&broken, &available, Some(&generation)).unwrap();
+            assert!(model_index::pinned_model(ID, "other").unwrap().is_some());
+            let (next, _, v) = current_versions().unwrap();
+            persist_billing(Some((
+                next.unwrap(),
+                v,
+                ReadVersion::observe(false).unwrap(),
+            )))
+            .unwrap();
         }
     });
 }
