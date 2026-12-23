@@ -265,6 +265,7 @@ describe('FeedbackBundleManager', () => {
       'Authorization: Bearer abc.def.ghi',
       'Cookie: theme=dark; session=opaque-cookie-secret',
       '{"cookie":"theme=dark; session=quoted-cookie-secret","token":"quoted secret \\"value\\""}',
+      'error="token=\\"escaped log secret\\" {\\"password\\":\\"escaped json pass\\"}"',
       'x-acs-dingtalk-access-token: ding-secret-123',
       'jwt=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturePayload1234',
       'openai=sk-1234567890abcdefghijklmnop github=ghp_1234567890abcdefghijklmnop',
@@ -282,6 +283,8 @@ describe('FeedbackBundleManager', () => {
     expect(sanitized).not.toContain('opaque-cookie-secret')
     expect(sanitized).not.toContain('quoted-cookie-secret')
     expect(sanitized).not.toContain('quoted secret')
+    expect(sanitized).not.toContain('escaped log secret')
+    expect(sanitized).not.toContain('escaped json pass')
     expect(sanitized).not.toContain('ding-secret-123')
     expect(sanitized).not.toContain('signaturePayload1234')
     expect(sanitized).not.toContain('sk-1234567890abcdefghijklmnop')

@@ -44,9 +44,9 @@ export function redactSecrets(value: string): string {
       }
     )
     .replace(
-      /(["']?(?:access[_-]?token|auth[_-]?token|api[_-]?key|set-cookie|cookie|password|refresh[_-]?token|secret|token)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
+      /((?:\\?["'])?(?:access[_-]?token|auth[_-]?token|api[_-]?key|set-cookie|cookie|password|refresh[_-]?token|secret|token)(?:\\?["'])?\s*[:=]\s*)(\\"(?:\\\\.|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
       (_match, field: string, credential: string) => {
-        const quote = credential.startsWith('"') ? '"' : "'"
+        const quote = credential.startsWith('\\"') ? '\\"' : credential.startsWith('"') ? '"' : "'"
         return `${field}${quote}[REDACTED]${quote}`
       }
     )

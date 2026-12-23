@@ -51,6 +51,7 @@ pub(crate) const TASK_METHODS: &[&str] = &[
     "runtime.archived_conversations.list",
     "runtime.archived_conversations.unarchive",
     "runtime.archived_conversations.delete",
+    "runtime.diagnostics.tail_logs",
 ];
 
 // Validate scoped grants again on the receiving installation.

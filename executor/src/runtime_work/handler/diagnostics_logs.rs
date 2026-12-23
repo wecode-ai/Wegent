@@ -45,7 +45,7 @@ fn redaction_patterns() -> &'static RedactionPatterns {
         .expect("authorization regex"),
         bearer: Regex::new(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+").expect("bearer regex"),
         quoted_credential_pair: Regex::new(
-            r#"(?i)(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|secret|token|set-cookie|cookie)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"#,
+            r#"(?i)((?:\\?["'])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|secret|token|set-cookie|cookie)(?:\\?["'])?\s*[:=]\s*)(?:\\"(?:\\\\.|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"#,
         )
         .expect("quoted_credential_pair regex"),
         cookie_header: Regex::new(r"(?i)\b((?:set-)?cookie\s*:\s*)[^\r\n]+")
@@ -295,6 +295,8 @@ mod tests {
             "https://alice:first@second@internal/path\n",
             "https://o'brien:pa'ss@internal/path\n",
             "https://alice:a'b@c@internal/path\n",
+            "error=\"token=\\\"escaped secret value\\\"\"\n",
+            "error=\"{\\\"token\\\":\\\"escaped json secret\\\"}\"\n",
             "contact alice.smith@example.com at /home/alice/project and /Users/bob/work\n",
             "win C:\\Users\\carol\\repo\n",
         );
@@ -307,6 +309,8 @@ mod tests {
         assert!(!redacted.contains("first@second"));
         assert!(!redacted.contains("pa'ss"));
         assert!(!redacted.contains("a'b@c"));
+        assert!(!redacted.contains("escaped secret value"));
+        assert!(!redacted.contains("escaped json secret"));
         assert!(redacted.contains("https://alice:[REDACTED]@internal/path"));
         assert!(redacted.contains("https://o'brien:[REDACTED]@internal/path"));
         assert!(!redacted.contains("secretcode"));
