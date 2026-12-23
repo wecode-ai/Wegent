@@ -13,7 +13,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.config import settings
 from app.core.security import get_admin_user
 from app.models.api_key import (
@@ -56,9 +55,6 @@ def _plugin_release_key_response(
     )
 
 
-# @standalone_route(
-#     router.get("/plugin-release-keys", response_model=PluginReleaseKeyListResponse)
-# )
 def list_plugin_release_keys(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_admin_user),
@@ -80,11 +76,6 @@ def list_plugin_release_keys(
     return PluginReleaseKeyListResponse(items=items, total=len(items))
 
 
-# @router.post(
-#     "/plugin-release-keys",
-#     response_model=PluginReleaseKeyCreatedResponse,
-#     status_code=status.HTTP_201_CREATED,
-# )
 def create_plugin_release_key(
     request: PluginReleaseKeyCreate,
     db: Session = Depends(get_db),
@@ -125,10 +116,6 @@ def create_plugin_release_key(
     return PluginReleaseKeyCreatedResponse(**response.model_dump(), key=raw_key)
 
 
-# @router.post(
-#     "/plugin-release-keys/{key_id}/toggle-status",
-#     response_model=PluginReleaseKeyResponse,
-# )
 def toggle_plugin_release_key_status(
     key_id: int,
     db: Session = Depends(get_db),
@@ -153,7 +140,6 @@ def toggle_plugin_release_key_status(
 # ==================== Service Key Management Endpoints ====================
 
 
-# @standalone_route(router.get("/service-keys", response_model=ServiceKeyListResponse))
 async def list_service_keys(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_admin_user),
@@ -193,13 +179,6 @@ async def list_service_keys(
     return ServiceKeyListResponse(items=items, total=len(items))
 
 
-# @standalone_route(
-#     router.post(
-#         "/service-keys",
-#         response_model=ServiceKeyCreatedResponse,
-#         status_code=status.HTTP_201_CREATED,
-#     )
-# )
 async def create_service_key(
     service_key_create: ServiceKeyCreate,
     db: Session = Depends(get_db),
@@ -253,11 +232,6 @@ async def create_service_key(
     )
 
 
-# @standalone_route(
-#     router.post(
-#         "/service-keys/{key_id}/toggle-status", response_model=ServiceKeyResponse
-#     )
-# )
 async def toggle_service_key_status(
     key_id: int,
     db: Session = Depends(get_db),
@@ -304,9 +278,6 @@ async def toggle_service_key_status(
     )
 
 
-# @standalone_route(
-#     router.delete("/service-keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
-# )
 async def delete_service_key(
     key_id: int,
     db: Session = Depends(get_db),
@@ -342,9 +313,6 @@ async def delete_service_key(
 # ==================== Personal Key Management Endpoints (Admin) ====================
 
 
-# @standalone_route(
-#     router.get("/personal-keys", response_model=AdminPersonalKeyListResponse)
-# )
 async def list_all_personal_keys(
     page: int = Query(1, ge=1),
     limit: int = Query(50, ge=1, le=100),
@@ -398,9 +366,6 @@ async def list_all_personal_keys(
     return AdminPersonalKeyListResponse(items=items, total=total)
 
 
-# @router.post(
-#     "/personal-keys/{key_id}/toggle-status", response_model=AdminPersonalKeyResponse
-# )
 async def toggle_personal_key_status(
     key_id: int,
     db: Session = Depends(get_db),
@@ -448,7 +413,6 @@ async def toggle_personal_key_status(
     )
 
 
-# @router.delete("/personal-keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_personal_key(
     key_id: int,
     db: Session = Depends(get_db),

@@ -14,7 +14,7 @@ pub(crate) mod managed_jobs;
 mod manager_failures;
 pub(crate) use wegent_project_coordination::project_execution as model;
 #[path = "robot_projection.rs"]
-mod projection;
+pub(crate) mod projection;
 #[path = "robot_ready.rs"]
 pub(crate) mod ready;
 #[path = "robot_state.rs"]

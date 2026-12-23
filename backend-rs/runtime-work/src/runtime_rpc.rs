@@ -50,8 +50,9 @@ const SOCKET_ACK_GRACE_SECONDS: i64 = 5;
 pub(crate) const REMOTE_CONTROL_DISABLED_MESSAGE: &str =
     "Remote control is disabled for this app device";
 /// `RUNTIME_MODEL_CONFIG_METHODS`.
-const RUNTIME_MODEL_CONFIG_METHODS: [&str; 10] = [
+const RUNTIME_MODEL_CONFIG_METHODS: [&str; 11] = [
     "runtime.text.generate",
+    "runtime.text.predict_reply",
     "runtime.tasks.create",
     "runtime.tasks.send",
     CREATE_FROM_INTENT,

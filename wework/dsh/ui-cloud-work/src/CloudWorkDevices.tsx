@@ -229,7 +229,6 @@ export function CloudWorkDevices({
           <div className="flex min-w-0 flex-col rounded-t-2xl border-b border-border bg-surface/70 p-3 [@container_(min-width:675px)]:rounded-l-2xl [@container_(min-width:675px)]:rounded-tr-none [@container_(min-width:675px)]:border-b-0 [@container_(min-width:675px)]:border-r">
             <h2 className="sr-only">{t('workbench.cloud_work_devices')}</h2>
             <SegmentedControl<DeviceFilter>
-              appearance="sliding"
               className="[container-type:inline-size] md:!w-full"
               label={t('workbench.cloud_work_filter')}
               value={filter}

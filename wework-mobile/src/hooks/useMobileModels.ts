@@ -56,5 +56,5 @@ export function useMobileModels({
   const modelSelection = models.modelSelection
     ? { ...models.modelSelection, options: { ...models.modelSelection.options, permissionMode } }
     : null
-  return { ...models, loadLocalModels, modelSelection }
+  return { ...models, loadLocalModels, modelSelection, device }
 }

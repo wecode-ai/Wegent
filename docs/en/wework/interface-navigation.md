@@ -12,6 +12,8 @@ Use this page to find an entry point, then follow the linked usage guide. It des
 
 For home, search, device filters, and conversation entry points on iPhone and Android, see [Wework Mobile](./mobile.md).
 
+When a suggestion appears in the empty mobile composer, press Space or tap **Accept** to insert it as a draft. Find the switch under **Wework ▾ → Settings → Input → Predict the next reply** on the home screen. See [Reply suggestions](./mobile.md#mobile-reply-suggestions).
+
 Mobile files: **Conversation → top-right More → Files / Changes (更多 → 文件 / 更改)**,
 available when an accessible workspace is selected. Reply file links, attachments, and expanded change
 paths also open previews. See [Mobile file previews](./mobile-file-preview.md) for controls and limits.
@@ -207,7 +209,7 @@ If the Issue summary above the composer cannot read its task count, use its retr
 | Search terms                                                                                                              | Detailed steps                                                                                                              |
 | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | Send shortcut, follow-ups, fixed tabs, download location, concurrency, privacy, appearance, context, Appshots, computer use, Hooks | [Individual settings controls](./settings.md#settings-controls)                                                             |
-| Output speed and cache hits while a task runs | Main task composer toolbar, or **Settings → Personal → General → Show speed and cache hits in the task composer**. On by default; shows tok/s estimated from the last second and the latest model call's cache-hit rate, and hides in a narrow composer. Switch it off in Settings. Assistant surfaces and the context ring do not provide this metric. See [Settings and data](./settings.md#settings-controls). |
+| Output speed and cache hits while a task runs | Main task composer toolbar, or **Settings → Personal → General → Show speed and cache hits in the task composer**. On by default; shows weighted tok/s and cache hits for completed model calls in the task, retains the last valid summary during tool execution and new calls, and hides in a narrow composer. Switch it off in Settings. Context occupancy and compaction remain on the context ring. See [Settings and data](./settings.md#settings-controls). |
 | Web search, address bar suggestions, download list                                                                        | [Address bar suggestions](./browser.md#browser-address-suggestions) and [Downloads](./browser.md#browser-download-controls) |
 | Browser full control, sensitive-action approvals, floating approval notice, browser permissions, link targets, history management, clear browsing data, device emulation | [Sensitive-action approvals](./browser.md#browser-agent-approvals), [Browser controls](./browser.md#browser-controls) and toolbar instructions on that page |
 | Desktop connection and models in one form, model search, per-model tests, mobile standalone models, capabilities, Catalog | [Model controls](./user-guide/model-settings.md#model-controls)                                                             |

@@ -228,6 +228,28 @@ export function createOfficialPredictionStory({
       assert.equal(resumed.threadId, before.threadId)
       assert.equal(normalRequests, 3)
       assert.equal(predictionRequests, 4)
+      if (!cloudProject) {
+        // Exercise Mobile's actual RPC and edit policy on this same live parent.
+        const { requestReplyPrediction } =
+          await import('../../../../wework-mobile/src/services/replyPredictionRequest.ts')
+        const { predictionEdit } =
+          await import('../../../../wework-mobile/src/domain/replyPrediction.ts')
+        const suggestion = await requestReplyPrediction(
+          { request: rpc },
+          address,
+          resumed.executionState.latestTurnId,
+          undefined,
+          `reply-prediction-${randomUUID()}`,
+          new AbortController().signal
+        )
+        assert.equal(suggestion, SUGGESTION)
+        assert.equal(predictionEdit('', ' ', suggestion), SUGGESTION)
+        assert.equal(predictionEdit('草稿', '草稿 ', suggestion), '草稿 ')
+        assert.equal(predictionRequests, 5)
+        assert.equal(normalRequests, 3, 'Mobile acceptance must leave the draft unsent')
+        const { task } = await rpc('runtime.tasks.get', { address })
+        assert.equal(task.executionState.latestTurnId, resumed.executionState.latestTurnId)
+      }
     },
     diagnostics() {
       return { normalRequests, predictionRequests, predictionThreadCount: predictionThreads.size }
