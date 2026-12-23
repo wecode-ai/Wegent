@@ -7,6 +7,7 @@
     "device_missing": "Wework could not find the execution device. Check that it is online or select another device.",
     "update": "This version cannot communicate with the execution device. Update Wework on both devices and try again.",
     "timeout": "The response timed out. Check whether the action completed before trying again.",
+    "response_too_large": "The result exceeded the transfer limit. Update Wework on the execution device and try again.",
     "model": "The selected model is unavailable. Choose an available model and try again.",
     "prepare_model": "The selected model could not be prepared. Check the device and model settings or choose another model before sending.",
     "disk_space": "The device is out of disk space. Free some space and try again.",

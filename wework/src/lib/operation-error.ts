@@ -13,6 +13,8 @@ const reasonByCode = new Map([
   ['executor_disconnected', 'device'],
   ['protocol_mismatch', 'update'],
   ['runtime_rpc_timeout', 'timeout'],
+  ['runtime_rpc_response_too_large', 'response_too_large'],
+  ['app_ipc_response_too_large', 'response_too_large'],
   ['RUNNER_MODEL_UNAVAILABLE', 'model'],
   ['missing_request_user_input', 'question_expired'],
   ['stale_request_user_input', 'question_expired'],
