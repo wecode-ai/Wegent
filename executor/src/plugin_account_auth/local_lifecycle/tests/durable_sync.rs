@@ -9,6 +9,7 @@ use crate::{
 #[cfg(unix)]
 #[derive(Clone, Default)]
 struct Cloud {
+    other_owner: bool,
     writes: Arc<Mutex<Vec<String>>>,
     failed: Arc<tokio::sync::Notify>,
 }
@@ -16,7 +17,9 @@ struct Cloud {
 #[cfg(unix)]
 impl PluginAuthTransport for Cloud {
     fn account_scope(&self) -> Option<Value> {
-        Some(json!({"backend_url":"https://example.test","user_id":42}))
+        Some(
+            json!({"backend_url":"https://example.test","user_id":if self.other_owner {43} else {42}}),
+        )
     }
 
     fn exchange<'a>(&'a self, event: &'a str, request: Value, _: Duration) -> PluginAuthFuture<'a> {
@@ -45,7 +48,10 @@ async fn device_sync_survives_process_exit_and_retries_without_reopening_details
     const PHASE: &str = "WEGENT_TEST_DEVICE_SYNC_PHASE";
     if let Ok(phase) = std::env::var(PHASE) {
         let home = PathBuf::from(std::env::var_os("WEGENT_TEST_SYNC_HOME").unwrap());
-        let cloud = Cloud::default();
+        let cloud = Cloud {
+            other_owner: phase == "other-owner",
+            ..Cloud::default()
+        };
         let online = phase.starts_with("resume");
         let _running = broker::start(
             cloud.clone(),
@@ -58,8 +64,79 @@ async fn device_sync_survives_process_exit_and_retries_without_reopening_details
         let root = home.join("capabilities/store/plugins/mail");
         let target = json!({"pluginKey":"mail","connectorSlug":"mail","pluginRoot":root,
             "purpose":"local_with_sync","actionScope":"managed"});
+        let profile = root.join("test-profile");
+        let scope = AuthorizationScope::capture();
+        match phase.as_str() {
+            "interrupt" => {
+                assert!(profile.is_file());
+                let lease = authorization::Profile::acquire("mail", false)
+                    .await
+                    .unwrap();
+                queue_logout(&root, "mail", scope.clone(), &lease)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(outbox::cleanup::next(&scope).await.unwrap().is_some());
+                // Simulate process loss after the durable commit, before invoking the CLI.
+                std::process::exit(73);
+            }
+            "recover-upgraded" => {
+                wait_for_cleanup(&scope).await;
+                assert!(!profile.exists());
+                assert!(root.with_file_name("mail-new").join("ran-logout").is_file());
+                return;
+            }
+            "recover-offline" | "recover-cleanup" => {
+                wait_for_cleanup(&scope).await;
+                assert!(!profile.exists());
+                let pending = outbox::next(&scope, Vec::new()).await.unwrap();
+                if phase == "recover-offline" {
+                    assert!(pending.unwrap().logout)
+                } else {
+                    assert!(pending.is_none())
+                }
+                assert!(cloud.writes.lock().unwrap().is_empty());
+                return;
+            }
+            "cli-error" => {
+                let error = local_connector_auth::logout(target.clone())
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.code, "local_auth_failed");
+                wait_for_cleanup(&scope).await;
+                assert!(!profile.is_file());
+                return;
+            }
+            "fail-once" | "fail-persistently" => {
+                assert!(profile.is_file());
+                let result = local_connector_auth::logout(target.clone()).await.unwrap();
+                assert_ne!(result["status"], "ok");
+                if phase == "fail-once" {
+                    wait_for_cleanup(&scope).await;
+                    assert!(!profile.exists());
+                } else {
+                    wait_for_failure(&scope).await;
+                    assert!(profile.is_file());
+                    // An unsuccessful reuse probe must leave the previous logout recoverable.
+                    let mut reuse = target.clone();
+                    reuse["reuseLocalAuth"] = json!(true);
+                    let probe = local_connector_auth::start(reuse).await.unwrap();
+                    assert_ne!(probe["status"], "ok");
+                    assert!(outbox::cleanup::next(&scope).await.unwrap().is_some());
+                }
+                assert!(cloud.writes.lock().unwrap().is_empty());
+                return;
+            }
+            _ => {}
+        }
         if online {
-            let action = phase.strip_prefix("resume-").unwrap();
+            let action = if phase == "resume-relogin" {
+                "relogin"
+            } else if phase == "resume-login" {
+                "login"
+            } else {
+                "logout"
+            };
             tokio::time::timeout(Duration::from_secs(5), cloud.failed.notified())
                 .await
                 .expect("startup did not submit the persisted operation");
@@ -79,8 +156,21 @@ async fn device_sync_survives_process_exit_and_retries_without_reopening_details
             if action == "relogin" {
                 assert_eq!(*cloud.writes.lock().unwrap(), ["logout", "logout", "login"]);
                 assert!(authorization::binding(42, "mail").unwrap().is_none());
+                assert_eq!(fs::read_to_string(&profile).unwrap(), "relogin");
             } else {
                 assert_eq!(*cloud.writes.lock().unwrap(), [action, action]);
+                if phase == "resume-failing" {
+                    wait_for_failure(&scope).await;
+                    assert!(
+                        profile.exists(),
+                        "cloud success cannot consume a failed local cleanup"
+                    );
+                } else if phase == "resume-old-owner" {
+                    wait_for_cleanup(&scope).await;
+                    assert_eq!(fs::read_to_string(&profile).unwrap(), "other-owner");
+                } else if action == "logout" {
+                    assert!(!profile.exists());
+                }
             }
         } else {
             if phase == "login" {
@@ -126,6 +216,8 @@ async fn device_sync_survives_process_exit_and_retries_without_reopening_details
                 assert!(intent.target["connection_id"].is_null());
             }
             if intent.logout {
+                assert!(!profile.exists());
+                assert!(outbox::cleanup::next(&scope).await.unwrap().is_none());
                 assert_eq!(
                     admitted.unwrap().check(),
                     Err(AuthError("plugin_auth_disconnected"))
@@ -138,7 +230,9 @@ async fn device_sync_survives_process_exit_and_retries_without_reopening_details
             assert!(cloud.writes.lock().unwrap().is_empty());
         }
         let health = local_connector_auth::health(target).await.unwrap();
-        if phase.ends_with("logout") {
+        if phase.ends_with("logout")
+            || matches!(phase.as_str(), "resume-failing" | "resume-old-owner")
+        {
             assert_eq!(health["reasonCode"], "plugin_auth_sync_disabled");
         } else {
             assert_eq!(health["status"], "ok");
@@ -153,13 +247,30 @@ async fn device_sync_survives_process_exit_and_retries_without_reopening_details
     fs::write(
         root.join(".codex-plugin/plugin.json"),
         json!({"name":"mail","connectors":[
-            {"slug":"mail","accountAuth":{},"localAuth":{"kind":"local_qr","health":["auth.sh"],
-            "start":["auth.sh"],"poll":["auth.sh"],"logout":["auth.sh"]}}
+            {"slug":"mail","accountAuth":{},"localAuth":{"kind":"local_qr","health":["auth.sh","health"],
+            "start":["auth.sh","start"],"poll":["auth.sh"],"logout":["auth.sh","logout"]}}
         ]})
         .to_string(),
     )
     .unwrap();
-    fs::write(root.join("auth.sh"), "printf '{\"status\":\"ok\"}'").unwrap();
+    fs::write(
+        root.join("auth.sh"),
+        r#"
+case "$1" in
+  health) if [ "$WEGENT_TEST_DEVICE_SYNC_PHASE" = fail-persistently ]; then printf '{"status":"error"}'; exit 0; fi ;;
+  start) printf '%s' "$WEGENT_TEST_DEVICE_SYNC_PHASE" > test-profile ;;
+  logout)
+    case "$WEGENT_TEST_DEVICE_SYNC_PHASE" in
+      cli-error) if [ ! -f crashed ]; then touch crashed; exit 1; fi ;;
+      fail-once) if [ ! -f tried ]; then touch tried; printf '{"status":"error"}'; exit 0; fi ;;
+      fail-persistently|resume-failing) printf '{"status":"error"}'; exit 0 ;;
+    esac
+    rm -f test-profile ;;
+esac
+printf '{"status":"ok"}'
+"#,
+    )
+    .unwrap();
     fs::write(
         capabilities.join("manifest-v2.json"),
         json!({"plugins":{"mail":{
@@ -177,7 +288,54 @@ async fn device_sync_survives_process_exit_and_retries_without_reopening_details
         "resume-relogin",
         "logout",
         "resume-logout",
+        "fresh",
+        "interrupt",
+        "recover-offline",
+        "resume-logout",
+        "fresh",
+        "fail-once",
+        "resume-logout",
+        "fresh",
+        "cli-error",
+        "resume-logout",
+        "fresh",
+        "fail-persistently",
+        "resume-failing",
+        "recover-cleanup",
+        "fresh",
+        "interrupt",
+        "other-owner",
+        "resume-old-owner",
+        "fresh",
+        "fail-persistently",
+        "relogin",
+        "resume-relogin",
+        "interrupt",
+        "recover-upgraded",
     ] {
+        if phase == "recover-upgraded" {
+            let next = root.with_file_name("mail-new");
+            fs::create_dir_all(next.join(".codex-plugin")).unwrap();
+            fs::copy(
+                root.join(".codex-plugin/plugin.json"),
+                next.join(".codex-plugin/plugin.json"),
+            )
+            .unwrap();
+            fs::write(
+                next.join("auth.sh"),
+                r#"
+[ "$1" = logout ] || exit 1
+rm -f ../mail/test-profile
+touch ran-logout
+printf '{"status":"ok"}'
+"#,
+            )
+            .unwrap();
+            let manifest = capabilities.join("manifest-v2.json");
+            let mut data: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+            data["plugins"]["mail"]["store_path"] = json!("store/plugins/mail-new");
+            fs::write(manifest, data.to_string()).unwrap();
+        }
         let result = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -190,12 +348,50 @@ async fn device_sync_survives_process_exit_and_retries_without_reopening_details
             .env("WEGENT_WORKBENCH_HOME", home.join("workbench"))
             .output()
             .unwrap();
+        if phase == "interrupt" {
+            assert_eq!(
+                result.status.code(),
+                Some(73),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(root.join("test-profile").is_file());
+            continue;
+        }
         assert!(
             result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
             "{phase}: {}",
             String::from_utf8_lossy(&result.stderr)
         );
     }
+}
+
+#[cfg(unix)]
+async fn wait_for_cleanup(scope: &AuthorizationScope) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while outbox::cleanup::next(scope).await.unwrap().is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("local logout did not complete while offline");
+}
+
+#[cfg(unix)]
+async fn wait_for_failure(scope: &AuthorizationScope) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while outbox::cleanup::next(scope)
+            .await
+            .unwrap()
+            .unwrap()
+            .failures
+            == 0
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("local logout failure did not enter retry backoff");
 }
 
 #[tokio::test]
@@ -224,7 +420,7 @@ async fn registration_deadline_includes_target_admission_and_leaves_other_packag
     let _running = broker::start(transport, temp.path().to_owned(), connected, false)
         .await
         .unwrap();
-    let queued = tokio::spawn(queue_login(prepare_login(&root, "mail", false)));
+    let queued = tokio::spawn(queue_login(prepare_login(&root, "mail", false), None));
     tokio::task::yield_now().await;
     assert!(login_pending(&root, "mail"));
     let other_plugin = ResolvedConnector {
@@ -281,10 +477,39 @@ async fn queued_logout_survives_stale_receipts_and_precedes_relogin_only_for_its
     };
     let (_keep, ticket) = watch::channel(());
     let first = outbox::Intent::new(&target, false, json!({"account_id":"alice"}));
-    first.save(&scope, ticket.clone()).await.unwrap();
+    first.save(&scope, ticket.clone(), None).await.unwrap();
     let logout = outbox::Intent::new(&target, true, Value::Null);
-    logout.save(&scope, ticket.clone()).await.unwrap();
+    logout.save(&scope, ticket.clone(), None).await.unwrap();
     first.finish(&scope).await.unwrap();
+    let probe = prepare_login(home.path(), "mail", false);
+    let (logins, _) = broker::authorization_epoch().unwrap();
+    assert!(outbox::next(&scope, logins.replay_exclusions().unwrap())
+        .await
+        .unwrap()
+        .is_none());
+    drop(probe);
+    assert_eq!(
+        outbox::next(&scope, logins.replay_exclusions().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .revision,
+        logout.revision
+    );
+    let profile = authorization::Profile::acquire("mail", false)
+        .await
+        .unwrap();
+    let generation = profile.generation.clone();
+    let reuse = prepare_login(home.path(), "mail", true);
+    background::cancel(home.path(), "mail");
+    queue_login(reuse, Some(profile)).await.unwrap();
+    assert_eq!(
+        authorization::Profile::acquire("mail", false)
+            .await
+            .unwrap()
+            .generation,
+        generation
+    );
     assert!(logout.current(&scope).await.unwrap());
     assert_eq!(
         outbox::revision(&scope, 42, "mail", true).await,
@@ -302,7 +527,7 @@ async fn queued_logout_survives_stale_receipts_and_precedes_relogin_only_for_its
     assert_eq!(outbox::device_login(42, "mail").await.unwrap().login, None);
     *transport.1.lock().unwrap() = Some(owner);
     let next = outbox::Intent::new(&target, false, json!({"account_id":"bob"}));
-    next.save(&scope, ticket).await.unwrap();
+    next.save(&scope, ticket, None).await.unwrap();
     logout.finish(&scope).await.unwrap();
     let pending = outbox::next(&scope, Vec::new()).await.unwrap().unwrap();
     assert_eq!(pending.revision, next.revision);

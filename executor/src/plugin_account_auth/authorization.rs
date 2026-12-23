@@ -140,6 +140,8 @@ pub(super) fn directory(home: &Path, scope: &Value) -> PathBuf {
     home.join("plugin-auth/managed").join(key)
 }
 
+mod profile;
+pub(crate) use profile::Profile;
 mod projection;
 pub(super) use projection::{project_inventory, project_root};
 mod io;
@@ -249,6 +251,13 @@ fn read_attempt(path: &Path) -> Result<Option<Attempt>, AuthError> {
 
 // All attempt transitions use the same per-target lock, including source removal.
 fn lock_attempt(path: &Path) -> Result<FileLease, AuthError> {
+    let file = open_lock(path)?;
+    file.lock_exclusive()
+        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
+    Ok(FileLease(file))
+}
+
+fn open_lock(path: &Path) -> Result<fs::File, AuthError> {
     let parent = path
         .parent()
         .ok_or(AuthError("plugin_auth_invalid_request"))?;
@@ -264,12 +273,9 @@ fn lock_attempt(path: &Path) -> Result<FileLease, AuthError> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let file = options
+    options
         .open(lock)
-        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
-    file.lock_exclusive()
-        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
-    Ok(FileLease(file))
+        .map_err(|_| AuthError("plugin_auth_source_unavailable"))
 }
 
 fn owns_attempt(attempt: &Attempt, context: &Value) -> bool {

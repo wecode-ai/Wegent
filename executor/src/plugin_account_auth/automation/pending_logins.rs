@@ -21,6 +21,7 @@ pub(in crate::plugin_account_auth) struct PendingLogins {
     state: Mutex<PendingLoginState>,
     ready: Notify,
     pub(in crate::plugin_account_auth) sync_ready: Notify,
+    pub(in crate::plugin_account_auth) cleanup_ready: Notify,
     owner: watch::Sender<u64>,
     pub(in crate::plugin_account_auth) retry_local: watch::Sender<()>,
 }
@@ -31,6 +32,7 @@ impl Default for PendingLogins {
             state: Mutex::default(),
             ready: Notify::new(),
             sync_ready: Notify::new(),
+            cleanup_ready: Notify::new(),
             owner: watch::channel(0).0,
             retry_local: watch::channel(()).0,
         }

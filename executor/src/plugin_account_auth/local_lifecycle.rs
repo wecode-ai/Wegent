@@ -29,6 +29,7 @@ pub(crate) use admission::CommandPermit;
 pub(crate) use background::queue_logout;
 pub(super) use background::resume;
 pub(crate) use background::{login_pending, prepare_login, queue_login, PreparedLogin};
+pub(crate) use outbox::cleanup::finish as finish_logout;
 pub(super) use outbox::logged_out;
 pub(crate) use outbox::pending_at;
 

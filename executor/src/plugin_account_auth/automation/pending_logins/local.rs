@@ -11,6 +11,7 @@ impl Drop for LocalProbe {
         let mut state = self.owner.state.lock().expect("pending plugin logins");
         if self.ticket.has_changed().is_ok() {
             state.probes.remove(&self.key);
+            self.owner.sync_ready.notify_one();
         }
     }
 }
@@ -92,6 +93,20 @@ impl PendingLogins {
         if ticket.is_none_or(|ticket| ticket.has_changed().is_ok()) {
             state.local.remove(key);
         }
+    }
+
+    // Both maps are bounded by LOCAL_TARGET_LIMIT. At capacity the worker
+    // waits for a release without opening the outbox.
+    pub(in crate::plugin_account_auth) fn replay_exclusions(&self) -> Option<Vec<LocalTarget>> {
+        let state = self.state.lock().expect("pending plugin logins");
+        (state.local.len() < LOCAL_TARGET_LIMIT).then(|| {
+            state
+                .local
+                .keys()
+                .chain(state.probes.keys())
+                .cloned()
+                .collect()
+        })
     }
 
     pub(in crate::plugin_account_auth) fn local_pending(&self, key: &LocalTarget) -> bool {

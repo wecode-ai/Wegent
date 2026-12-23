@@ -36,13 +36,13 @@ impl Drop for Target {
     }
 }
 
-struct TargetLease {
+pub(super) struct TargetLease {
     // Release the mutex before releasing the registry identity.
     _guard: OwnedMutexGuard<()>,
     _target: Arc<Target>,
 }
 
-async fn target(path: PathBuf) -> Result<TargetLease, AuthError> {
+pub(super) async fn target(path: PathBuf) -> Result<TargetLease, AuthError> {
     let target = {
         let mut entries = targets()
             .lock()

@@ -195,7 +195,7 @@ pub(super) async fn try_run(
     args: &[String],
     admit: &ToolAdmission<'_>,
 ) -> Option<Result<Value, AppIpcError>> {
-    if !broker::is_available() {
+    if !broker::is_available() && !has_profile(args) {
         return None;
     }
     match local_lifecycle::installed_plugin_id_for_connector(root, connector_slug).await {
@@ -260,6 +260,11 @@ pub(super) async fn try_run(
             )
         }
         Ok(None) => None,
+        Err(error) if has_profile(args) => Some(Err(map_plugin_auth_error(
+            error,
+            "dingtalk",
+            connector_slug,
+        ))),
         Err(error) => Some(
             match prepare_connection_tool_from_manifest(root, manifest, "dingtalk", connector_slug)
                 .await
@@ -308,16 +313,19 @@ where
     L: FnOnce() -> LFut,
     LFut: Future<Output = Option<Result<Value, AppIpcError>>>,
 {
-    if uses_output_file(args) {
-        return match fallback_local().await {
-            Some(result) => result,
-            None => Err(AppIpcError::new(
-                "connection_cli_request_failed",
-                "Image download is not supported by the account-authenticated DingTalk adapter",
-            )),
-        };
-    }
     let (account_id, stripped_args) = strip_dingtalk_profile_arg(args)?;
+    let named_profile = account_id.is_some();
+    if uses_output_file(args) {
+        if !named_profile {
+            if let Some(result) = fallback_local().await {
+                return result;
+            }
+        }
+        return Err(AppIpcError::new(
+            "connection_cli_request_failed",
+            "Image download is not supported by the account-authenticated DingTalk adapter",
+        ));
+    }
     if stripped_args.first().map(String::as_str) == Some("version") {
         return Ok(dws_account_auth_component_info(root, manifest));
     }
@@ -365,7 +373,7 @@ where
             "Automatic reply authorization was revoked; reply was not sent",
         )),
         Err(error) => {
-            if is_local_dws_fallback_error(command, error) {
+            if !named_profile && is_local_dws_fallback_error(command, error) {
                 if let Some(result) = fallback_local().await {
                     return result;
                 }

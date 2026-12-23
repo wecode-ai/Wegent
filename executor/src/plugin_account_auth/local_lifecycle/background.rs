@@ -10,6 +10,7 @@ pub(crate) fn login_pending(root: &Path, slug: &str) -> bool {
 pub(super) fn cancel(root: &Path, slug: &str) {
     if let Some((logins, _)) = broker::authorization_epoch() {
         logins.finish_local(&(root.to_owned(), slug.to_owned()), None);
+        logins.sync_ready.notify_one();
     }
 }
 
@@ -32,12 +33,16 @@ pub(super) struct Delivery {
     scope: AuthorizationScope,
     key: (PathBuf, String),
     ticket: watch::Receiver<()>,
+    foreground: bool,
 }
 
 impl Drop for Delivery {
     fn drop(&mut self) {
         if let Some((logins, _)) = &self.scope.epoch {
             logins.finish_local(&self.key, Some(&self.ticket));
+            if self.foreground {
+                logins.sync_ready.notify_one();
+            }
         }
     }
 }
@@ -52,15 +57,28 @@ impl PreparedLogin {
         Some(Delivery {
             scope: self.scope,
             key: probe.key.clone(),
+            foreground: true,
             ticket,
         })
     }
 }
 
 // Acknowledge only the local transaction. No transport call runs on the UI request.
-pub(crate) async fn queue_login(login: PreparedLogin) -> Result<(), AuthError> {
+pub(crate) async fn queue_login(
+    login: PreparedLogin,
+    reuse: Option<authorization::Profile>,
+) -> Result<(), AuthError> {
     let Some(delivery) = login.reserve(false) else {
         return Ok(());
+    };
+    // A probe that lost its reservation cannot invalidate an earlier logout.
+    let _profile = match reuse {
+        Some(profile) => Some(
+            profile
+                .confirm_reuse(delivery.scope.clone(), delivery.ticket.clone())
+                .await?,
+        ),
+        None => None,
     };
     let result = stage_login(&delivery).await;
     tokio::spawn(async move {
@@ -79,7 +97,6 @@ pub(crate) async fn queue_login(login: PreparedLogin) -> Result<(), AuthError> {
             }
             staged = stage_login(&delivery).await;
         }
-        delivery.notify();
     });
     result
 }
@@ -98,7 +115,7 @@ async fn stage_login(delivery: &Delivery) -> Result<(), AuthError> {
     };
     let intent = Intent::new(&connector, false, target);
     intent
-        .save(&delivery.scope, delivery.ticket.clone())
+        .save(&delivery.scope, delivery.ticket.clone(), None)
         .await?;
     Ok(())
 }
@@ -107,9 +124,10 @@ pub(crate) async fn queue_logout(
     root: &Path,
     slug: &str,
     scope: AuthorizationScope,
-) -> Result<(), AuthError> {
+    profile: &authorization::Profile,
+) -> Result<Option<String>, AuthError> {
     let Some(connector) = resolve(root, slug, true, true).await? else {
-        return Ok(());
+        return Ok(None);
     };
     scope.ensure_current()?;
     cancel(root, slug);
@@ -117,7 +135,13 @@ pub(crate) async fn queue_logout(
         .reserve(true)
         .ok_or(AuthError("plugin_auth_owner_unavailable"))?;
     let intent = Intent::new(&connector, true, Value::Null);
-    intent.save(&scope, delivery.ticket.clone()).await?;
+    intent
+        .save(
+            &scope,
+            delivery.ticket.clone(),
+            Some(profile.generation.clone()),
+        )
+        .await?;
     if let (Some(home), Some(account)) = (&scope.home, &scope.account) {
         admission::invalidate(&authorization::directory(home, account), connector.id, slug);
     }
@@ -125,8 +149,7 @@ pub(crate) async fn queue_logout(
         logins.disconnect(*revision, (connector.id, slug.to_owned()));
     }
     // Escrow and isolated attempts must survive until the server accepts revocation.
-    delivery.notify();
-    Ok(())
+    Ok(Some(intent.revision))
 }
 
 impl Delivery {
@@ -141,16 +164,9 @@ impl Delivery {
         Some(Self {
             key,
             scope: scope.clone(),
+            foreground: false,
             ticket,
         })
-    }
-
-    fn notify(self) {
-        let epoch = self.scope.epoch.clone();
-        drop(self);
-        if let Some((logins, _)) = epoch {
-            logins.sync_ready.notify_one();
-        }
     }
 
     async fn run(mut self, intent: Intent, wave: i64) -> Result<(), AuthError> {
@@ -176,7 +192,7 @@ impl Delivery {
             }
             if retryable(error) {
                 let delay = automation::retry_delay(intent.failures.saturating_add(1));
-                return intent.reschedule(&self.scope, wave, delay, true).await;
+                return intent.reschedule(&self.scope, wave, delay).await;
             }
         }
         intent.finish(&self.scope).await
@@ -286,18 +302,29 @@ pub(in crate::plugin_account_auth) async fn resume(
             .is_some_and(|(active, epoch)| Arc::ptr_eq(active, &logins) && *epoch == revision);
         // A cached profile can stage local work before either transport is ready.
         // Wait for registration or native authorization before consuming a retry.
-        let ready = current && scope.account.is_some() && available();
+        if !current || scope.account.is_none() {
+            tokio::select! {
+                _ = owner.changed() => continue,
+                _ = logins.sync_ready.notified() => continue,
+                _ = tokio::time::sleep(Duration::from_secs(30)) => continue,
+            }
+        }
+        let remote = async {
+            while !available() {
+                tokio::select! {
+                    _ = logins.sync_ready.notified() => {},
+                    _ = tokio::time::sleep(Duration::from_secs(30)) => {},
+                }
+            }
+            run_owner(&scope, &logins).await
+        };
         tokio::select! {
             _ = owner.changed() => continue,
-            result = run_owner(&scope, &logins), if ready => {
-                if let Err(error) = result { log_failure(error); }
-            }
-            _ = logins.sync_ready.notified(), if !ready => continue,
-            _ = tokio::time::sleep(Duration::from_secs(30)), if !ready => continue,
+            result = remote => if let Err(error) = result { log_failure(error); },
+            result = outbox::cleanup::run(&scope, &logins) => if let Err(error) = result { log_failure(error); },
         }
         tokio::select! {
             _ = owner.changed() => {},
-            _ = logins.sync_ready.notified() => {},
             _ = tokio::time::sleep(Duration::from_secs(30)) => {},
         }
     }
@@ -309,38 +336,32 @@ async fn run_owner(
 ) -> Result<(), AuthError> {
     use futures_util::{stream::FuturesUnordered, StreamExt};
     const CONCURRENCY: usize = 4;
-    let mut active = Vec::with_capacity(CONCURRENCY);
     let mut jobs = FuturesUnordered::new();
     let mut retry = logins.retry_local.subscribe();
     let mut wave = outbox::now_ms();
     loop {
         let mut wait = None;
-        if active.len() < CONCURRENCY {
-            if let Some(intent) = outbox::next(scope, active.clone()).await? {
+        if let Some(excluded) = (jobs.len() < CONCURRENCY)
+            .then(|| logins.replay_exclusions())
+            .flatten()
+        {
+            if let Some(intent) = outbox::next(scope, excluded).await? {
                 let delay = intent.due.saturating_sub(outbox::now_ms());
                 if intent.wave >= wave && delay > 0 {
                     wait = Some(Duration::from_millis((delay as u64).min(300_000)));
                 } else if let Some(delivery) = Delivery::resume(scope, &intent) {
                     scope.ensure_current()?;
-                    active.push(intent.revision.clone());
-                    jobs.push(async move {
-                        let revision = intent.revision.clone();
-                        (revision, delivery.run(intent, wave).await)
-                    });
+                    jobs.push(delivery.run(intent, wave));
                     continue;
                 } else {
-                    intent
-                        .reschedule(scope, wave, Duration::from_secs(1), false)
-                        .await?;
+                    // A foreground reservation won after selection. Re-select without
+                    // changing the durable retry count or delaying unrelated connectors.
                     continue;
                 }
             }
         }
         tokio::select! {
-            Some((revision, result)) = jobs.next(), if !jobs.is_empty() => {
-                active.retain(|item| item != &revision);
-                result?;
-            }
+            Some(result) = jobs.next(), if !jobs.is_empty() => result?,
             _ = retry.changed() => wave = outbox::now_ms().max(wave+1),
             _ = logins.sync_ready.notified() => {},
             _ = tokio::time::sleep(wait.unwrap_or_default()), if wait.is_some()=>{},

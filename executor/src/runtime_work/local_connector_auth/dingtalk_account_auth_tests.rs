@@ -501,6 +501,35 @@ async fn dingtalk_account_auth_router_synthesizes_metadata_parses_business_and_h
     .unwrap_err();
     assert_eq!(reconnect_err.code, "connector_auth_required");
 
+    for command in [
+        args(&["auth", "status", "--profile", "corp:user"]),
+        args(&["chat", "search", "--profile=corp:user"]),
+        args(&[
+            "chat",
+            "message",
+            "download-media",
+            "--profile=corp:user",
+            "--output",
+            "out.png",
+        ]),
+    ] {
+        let result = run_dingtalk_account_auth_with(
+            root.path(),
+            &manifest,
+            "dingtalk",
+            42,
+            &command,
+            |_| async { Err(AuthError("plugin_auth_device_not_granted")) },
+            no_accounts,
+            || async { panic!("named profiles cannot run in the local CLI") },
+        )
+        .await;
+        if command[0] == "auth" {
+            assert_eq!(result.unwrap()["authenticated"], false);
+        } else {
+            assert!(result.is_err());
+        }
+    }
     let download_fallback = run_dingtalk_account_auth_with(
         root.path(),
         &manifest,

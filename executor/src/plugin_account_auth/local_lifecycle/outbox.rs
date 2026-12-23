@@ -3,6 +3,7 @@
 use super::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
+pub(super) mod cleanup;
 
 const STORAGE: AuthError = AuthError("plugin_auth_source_unavailable");
 const CANCELLED: AuthError = AuthError("plugin_auth_execution_cancelled");
@@ -41,13 +42,16 @@ impl Intent {
         &self,
         scope: &AuthorizationScope,
         ticket: watch::Receiver<()>,
+        profile: Option<String>,
     ) -> Result<(), AuthError> {
         let item = self.clone();
+        let epoch = scope.epoch.clone();
         update(scope, move |db| {
             if ticket.has_changed().is_err() {
                 return Err(CANCELLED);
             }
-            db.execute(
+            let tx = db.unchecked_transaction().map_err(|_| STORAGE)?;
+            tx.execute(
                 "INSERT INTO intents (installation, slug, root, revision, logout, pending, account, connection)
                  VALUES (?1,?2,?3,?4,?5,1,?6,?7)
                  ON CONFLICT(installation, slug) DO UPDATE SET
@@ -60,6 +64,13 @@ impl Intent {
                     item.target["account_id"].as_str(), item.target["connection_id"].as_str()
                 ],
             ).map_err(|_| STORAGE)?;
+            if let Some(generation) = &profile {
+                cleanup::stage(&tx, &item, generation)?;
+            }
+            tx.commit().map_err(|_| STORAGE)?;
+            if let (Some(_), Some((logins, _))) = (profile, epoch) {
+                logins.cleanup_ready.notify_one();
+            }
             Ok(())
         }).await
     }
@@ -90,14 +101,13 @@ impl Intent {
         scope: &AuthorizationScope,
         wave: i64,
         delay: Duration,
-        failed: bool,
     ) -> Result<(), AuthError> {
         let revision = self.revision.clone();
         let due = now_ms() + delay.as_millis() as i64;
         update(scope, move |db| {
             db.execute(
-                "UPDATE intents SET failures=MIN(failures+?4,3), wave=?1,due=?2 WHERE revision=?3",
-                params![wave, due, revision, failed],
+                "UPDATE intents SET failures=MIN(failures+1,3), wave=?1,due=?2 WHERE revision=?3",
+                params![wave, due, revision],
             )
             .map_err(|_| STORAGE)?;
             Ok(())
@@ -329,11 +339,11 @@ pub(super) fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-// One extra row beyond the bounded in-flight set always finds the earliest free job.
+// Stream the due index only until the first unreserved intent; releases wake the worker.
 // A new process or reconnect advances the wave, waking old retries without a table update.
 pub(super) async fn next(
     scope: &AuthorizationScope,
-    active: Vec<String>,
+    excluded: Vec<(PathBuf, String)>,
 ) -> Result<Option<Intent>, AuthError> {
     let directory = owner(scope)?;
     let scope = scope.clone();
@@ -342,15 +352,27 @@ pub(super) async fn next(
         let Some(db) = open(&directory, false)? else {
             return Ok(None);
         };
-        let mut stmt = db
-            .prepare(
+        let mut args = Vec::with_capacity(excluded.len() * 2);
+        for (root, slug) in &excluded {
+            args.push(root.to_str().ok_or(STORAGE)?);
+            args.push(slug.as_str());
+        }
+        let filter = if excluded.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "AND (root,slug) NOT IN (VALUES {})",
+                vec!["(?,?)"; excluded.len()].join(",")
+            )
+        };
+        db.query_row(
+            &format!(
                 "SELECT installation, slug, root, revision, logout, account, connection,
                         failures, wave, due, revoke_first
-                   FROM intents WHERE pending=1 ORDER BY wave,due LIMIT ?1",
-            )
-            .map_err(|_| STORAGE)?;
-        let mut rows = stmt
-            .query_map([active.len() + 1], |row| {
+                   FROM intents WHERE pending=1 {filter} ORDER BY wave,due LIMIT 1"
+            ),
+            rusqlite::params_from_iter(args),
+            |row| {
                 let account: Option<String> = row.get(5)?;
                 let connection: Option<String> = row.get(6)?;
                 Ok(Intent {
@@ -365,13 +387,9 @@ pub(super) async fn next(
                     revoke_first: row.get(10)?,
                     target: json!({"account_id": account, "connection_id": connection}),
                 })
-            })
-            .map_err(|_| STORAGE)?;
-        rows.find(|row| {
-            row.as_ref()
-                .map_or(true, |job| !active.contains(&job.revision))
-        })
-        .transpose()
+            },
+        )
+        .optional()
         .map_err(|_| STORAGE)
     })
     .await

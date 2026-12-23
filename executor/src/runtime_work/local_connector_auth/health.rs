@@ -129,6 +129,12 @@ pub(super) fn independent_local_profile(health: &Value) -> bool {
             || (health["status"] == "ok" && health["localAvailable"] == true))
 }
 
+pub(super) fn local_probe_is_final(result: &Value) -> bool {
+    independent_local_profile(result)
+        || result["status"] == "error"
+        || result["probeOutcome"] == "retryable_failure"
+}
+
 pub(super) async fn managed_health(
     root: &Path,
     spec: &LocalAuthSpec,
@@ -137,10 +143,7 @@ pub(super) async fn managed_health(
     let pending = || local_lifecycle::login_pending(root, &spec.connector_slug);
     let local = if prefers_local_login(spec, payload) {
         let result = probe_local_health(root, spec, payload).await?;
-        if independent_local_profile(&result)
-            || result["status"] == "error"
-            || result["probeOutcome"] == "retryable_failure"
-        {
+        if local_probe_is_final(&result) {
             return Ok(result);
         }
         Some(Ok(result))
@@ -170,6 +173,16 @@ pub(super) async fn managed_health(
     } else {
         None
     };
+    project_managed_health(root, spec, payload, local).await
+}
+
+pub(super) async fn project_managed_health(
+    root: &Path,
+    spec: &LocalAuthSpec,
+    payload: &Value,
+    local: Option<Result<Value, AppIpcError>>,
+) -> Result<Value, AppIpcError> {
+    let pending = || local_lifecycle::login_pending(root, &spec.connector_slug);
     let managed = account_lifecycle_target(root, spec, "status", payload).await;
     let mut projected = match managed {
         Ok(Some(projected)) => projected,
