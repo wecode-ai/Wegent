@@ -2109,6 +2109,7 @@
     "ide": "IDE",
     "open_project_ide": "打开项目 IDE",
     "open_project_ide_with": "使用 {{opener}} 打开",
+    "open_workspace_files": "在文件面板中打开",
     "open_workspace_location": "打开",
     "opener_preference_hint": "打开并记为此目录的首选应用",
     "opener_choose_other": "打开方式",

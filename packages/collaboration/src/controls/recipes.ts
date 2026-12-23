@@ -8,6 +8,8 @@ export const controlPopupLayout =
 export const controlPopupSurface =
   'z-system-popover rounded-xl border border-border bg-popover text-text-primary shadow-lg outline-none'
 export const controlPopup = `${controlPopupLayout} ${controlPopupSurface}`
+// Extend the hit area into the panel gutter while keeping the content columns fixed.
+export const panelActionRowLayout = '-mx-2 w-[calc(100%+1rem)] px-2'
 export const controlMenuOption =
   'min-h-11 rounded-lg text-sm font-normal outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus/40 hover:bg-muted data-[highlighted]:bg-muted data-[selected]:font-medium data-[checked]:font-medium data-[destructive]:text-destructive data-[disabled]:cursor-not-allowed data-[disabled]:opacity-40 md:min-h-8'
 export const controlOption =
