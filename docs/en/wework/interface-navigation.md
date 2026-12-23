@@ -181,6 +181,8 @@ If the page error or startup error screen appears, select **Copy debug info** ne
 
 When update preparation or local startup data fails, Wework shows the failed stage or affected file and offers diagnostic details. See [Settings and data](./settings.md) for when **Repair startup** is available.
 
+To read the original conversation, go to **Needs your input → select a task question → Context**. Select **Back to question** to reply. See [Handle AI questions](./workbench.md#ai-questions).
+
 Pending business questions offer **Talk it through** on the task question card or in **Needs your input** question details. It opens a discussion tab alongside browser and files in the original task's right sidebar. See [Handle AI questions](./workbench.md#ai-questions) for its purpose and restrictions.
 
 At the bottom of a business question card, **Skip** hides asynchronous questions without sending a message. Blocking questions receive empty answers to end their wait. **Collapse** keeps text and attachment drafts available for later. See [Answer AI questions](./tasks.md#question-answers) for input and attachment controls.
