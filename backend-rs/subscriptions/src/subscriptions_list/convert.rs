@@ -311,9 +311,10 @@ fn decrypt_webhook_secrets(webhooks: Value) -> Value {
                 .map(str::to_owned);
             if let Some(raw) = raw
                 && let Some(encrypted) = raw.strip_prefix("ENC:")
+                && let Ok(decrypted) =
+                    wegent_identity::sensitive_data::decrypt_sensitive_data(encrypted)
+                && decrypted != encrypted
             {
-                let decrypted = wegent_identity::sensitive_data::decrypt_sensitive_data(encrypted)
-                    .unwrap_or(raw);
                 object.insert("secret".to_string(), json!(decrypted));
             }
             Value::Object(object)

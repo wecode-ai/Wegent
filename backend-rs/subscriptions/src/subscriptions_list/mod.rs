@@ -701,11 +701,15 @@ mod tests {
         json["spec"]["notificationWebhooks"] = json!([
             {"type":"dingtalk","url":"https://example","secret":encrypted,"enabled":true},
             {"type":"dingtalk","url":"https://example2","secret":"plain-key","enabled":true},
+            {"type":"dingtalk","url":"https://example3","secret":"ENC:plain-secret","enabled":true},
+            {"type":"dingtalk","url":"https://example4","secret":"ENC:AAAA","enabled":true},
         ]);
         let item = convert_to_subscription_in_db(&kind_row(json), &HashMap::new());
         let webhooks = &serde_json::to_value(&item).unwrap()["notification_webhooks"];
         assert_eq!(webhooks[0]["secret"], plain);
         assert_eq!(webhooks[1]["secret"], "plain-key");
+        assert_eq!(webhooks[2]["secret"], "ENC:plain-secret");
+        assert_eq!(webhooks[3]["secret"], "ENC:AAAA");
     }
 
     #[test]

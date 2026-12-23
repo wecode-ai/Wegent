@@ -231,11 +231,20 @@ fn secret(value: &Value, key: &str) -> Result<String> {
     let Some(raw) = value[key].as_str().filter(|v| !v.is_empty()) else {
         return Ok(String::new());
     };
-    // Subscription webhook signing keys carry the source's ENC: marker; the
-    // legacy dispatcher strips it before decrypting.
-    let encrypted = raw.strip_prefix("ENC:").unwrap_or(raw);
-    wegent_identity::sensitive_data::decrypt_sensitive_data(encrypted)
-        .map_err(|_| anyhow::anyhow!("Notification credential decryption failed"))
+    // Stored subscription webhook signing keys carry the source's ENC: marker.
+    // A plaintext key may itself start with ENC: (custom webhooks persist it
+    // as-is), so only adopt a decrypted value when decryption actually produced
+    // a different plaintext; otherwise keep the stored value.
+    let Some(encrypted) = raw.strip_prefix("ENC:") else {
+        return Ok(raw.to_owned());
+    };
+    let decrypted = wegent_identity::sensitive_data::decrypt_sensitive_data(encrypted)
+        .map_err(|_| anyhow::anyhow!("Notification credential decryption failed"))?;
+    if decrypted == encrypted {
+        Ok(raw.to_owned())
+    } else {
+        Ok(decrypted)
+    }
 }
 async fn post(
     http: &brz_http::Client,
@@ -573,6 +582,14 @@ mod tests {
         assert_eq!(secret(&stored, "secret").unwrap(), plain);
         let raw = json!({"url":"u","secret":plain});
         assert_eq!(secret(&raw, "secret").unwrap(), plain);
+    }
+    #[test]
+    fn webhook_signing_key_keeps_unreadable_enc_marked_values() {
+        wegent_identity::sensitive_data::use_test_key();
+        for value in ["ENC:plain-secret", "ENC:AAAA"] {
+            let stored = json!({"url":"u","secret":value});
+            assert_eq!(secret(&stored, "secret").unwrap(), value);
+        }
     }
     #[test]
     fn signatures_use_provider_specific_key_and_message_order() {
