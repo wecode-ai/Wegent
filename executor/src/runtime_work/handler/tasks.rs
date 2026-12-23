@@ -638,7 +638,6 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
         };
-        let provider_instance = self.resolve_new_task_provider(&runtime, &payload)?;
         let force_start = bool_field(&payload, "forceStart")
             .or_else(|| bool_field(&payload, "force_start"))
             .unwrap_or(false);
@@ -679,6 +678,7 @@ impl RuntimeWorkRpcHandler {
             input
         };
         apply_runtime_payload_metadata(&mut request, &payload);
+        let provider_instance = self.resolve_new_task_provider(&runtime, &payload, &request)?;
         request.extra.remove(side_source::SIDE_PARENT);
         if is_codex_runtime(&runtime)
             && !request.ephemeral

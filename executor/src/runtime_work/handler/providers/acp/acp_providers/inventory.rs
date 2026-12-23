@@ -82,20 +82,6 @@ pub(super) fn config(
     Ok(config.to_string())
 }
 
-pub(super) fn generation(db: &Connection, id: &str) -> Result<Option<String>, AppIpcError> {
-    if id == app_key::ID {
-        return Ok(lookup(db, id)?.map(|s| s.generation.clone()));
-    }
-    let sql = if model_index::table_exists(db, "provider_inventory").map_err(store_error)? {
-        "SELECT generation FROM providers INDEXED BY providers_binding WHERE id=?1"
-    } else {
-        "SELECT coalesce(json_extract(config,'$.inventory.generation'),generation) FROM providers WHERE id=?1"
-    };
-    db.query_row(sql, [id], |r| r.get(0))
-        .optional()
-        .map_err(store_error)
-}
-
 // A preview install can already have summaries and an invalidation fence.
 // Read them without installing any schema. Its snapshot trigger discards
 // the old summary on refresh.
@@ -156,48 +142,53 @@ pub(super) fn lookup(db: &Connection, id: &str) -> Result<Option<Arc<Summary>>, 
     info.map(|info| remember(&token, id, info)).transpose()
 }
 
-// Ordinary providers replace the model index atomically, including clearing
-// it on logout. Legacy rows without a summary use that same indexed source.
-// Only App Key can have live index entries pending asynchronous deletion.
-pub(super) fn hidden_providers(db: &Connection, ids: &[&str]) -> Result<Vec<String>, AppIpcError> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
+impl Summary {
+    fn unavailable(&self) -> bool {
+        self.status.error.is_some() || !self.status.indexed_models
     }
-    let preview = model_index::table_exists(db, "provider_inventory").map_err(store_error)?;
-    let join = if preview {
-        "LEFT JOIN provider_inventory i ON i.provider_id=p.id"
-    } else {
-        ""
-    };
-    let inactive = if preview { "i.has_models=0 OR" } else { "" };
-    let sql = format!(
-        "SELECT p.id FROM providers p {join}
-        WHERE p.id IN (SELECT value FROM json_each(?1)) AND ({inactive}
-          (json_type(p.config,'$.inventory') IS NOT NULL AND
-           (json_extract(p.config,'$.inventory.bytes') IS NOT octet_length(p.snapshot)
-            OR json_extract(p.config,'$.inventory.status.error') IS NOT NULL
-            OR json_extract(p.config,'$.inventory.status.indexed_models') IS NOT 1)))"
-    );
-    let mut stmt = db.prepare_cached(&sql).map_err(store_error)?;
-    let rows = stmt
-        .query_map([serde_json::to_string(ids).map_err(store_error)?], |row| {
-            row.get(0)
-        })
-        .map_err(store_error)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(store_error)
+}
+
+// Search the same summaries as the catalog. Batch cache misses so older
+// snapshots are decoded once per revision, not once per match or page.
+pub(super) fn hidden_providers(db: &Connection, ids: &[&str]) -> Result<Vec<String>, AppIpcError> {
+    let token = revision(db)?;
+    let mut hidden = Vec::new();
+    let mut missing = Vec::new();
+    for &id in ids {
+        match cached(&token, id)? {
+            Some(info) if info.unavailable() => hidden.push(id.to_owned()),
+            Some(_) => {}
+            None => missing.push(id),
+        }
+    }
+    if !missing.is_empty() {
+        let sql = format!(
+            "{} WHERE p.id IN (SELECT value FROM json_each(?1))",
+            projection(db)?
+        );
+        let mut stmt = db.prepare_cached(&sql).map_err(store_error)?;
+        let mut rows = stmt
+            .query([serde_json::to_string(&missing).map_err(store_error)?])
+            .map_err(store_error)?;
+        while let Some(row) = rows.next().map_err(store_error)? {
+            let id: String = row.get(0).map_err(store_error)?;
+            if remember(&token, &id, read_summary(row).map_err(store_error)?)?.unavailable() {
+                hidden.push(id);
+            }
+        }
+    }
+    Ok(hidden)
 }
 
 pub(super) fn unavailable(db: &Connection, id: &str) -> Result<bool, AppIpcError> {
-    if id != app_key::ID {
-        return Ok(!hidden_providers(db, &[id])?.is_empty());
+    if id == app_key::ID {
+        match app_key::billing(db) {
+            Err(e) if e.code == "invalid_billing" => return Ok(true),
+            Err(e) => return Err(e),
+            Ok(_) => {}
+        }
     }
-    match app_key::billing(db) {
-        Err(e) if e.code == "invalid_billing" => return Ok(true),
-        Err(e) => return Err(e),
-        Ok(_) => {}
-    }
-    Ok(lookup(db, id)?
-        .is_some_and(|info| info.status.error.is_some() || !info.status.indexed_models))
+    Ok(lookup(db, id)?.is_some_and(|info| info.unavailable()))
 }
 
 pub(super) fn cleanup_generation(db: &Connection) -> Result<Option<String>, AppIpcError> {
@@ -344,6 +335,10 @@ mod tests {
                 .unwrap()
                 .is_none());
             assert!(model_index::search("stale", None).unwrap().is_empty());
+            assert_eq!(
+                generation_in(&db, &healthy.id).unwrap().as_deref(),
+                Some("legacy")
+            );
             let before = lookup(&db, &healthy.id).unwrap().unwrap();
             assert!(before.status.models.is_empty());
             assert_eq!(before.status.capabilities["autoReview"], false);
@@ -354,10 +349,14 @@ mod tests {
             );
             discovery.capabilities["autoReview"] = json!(true);
             db.execute(
-                "UPDATE providers SET snapshot=?1 WHERE id=?2",
+                "UPDATE providers SET snapshot=?1, generation='next' WHERE id=?2",
                 params![serde_json::to_string(&discovery).unwrap(), healthy.id],
             )
             .unwrap();
+            assert_eq!(
+                generation_in(&db, &healthy.id).unwrap().as_deref(),
+                Some("next")
+            );
             let handler = RuntimeWorkRpcHandler::new("device", "unused");
             let result = handler
                 .dispatch_method("runtime.runner.catalog", json!({"inventoryOnly":true}))

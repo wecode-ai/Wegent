@@ -56,6 +56,25 @@ fn assert_choice(enabled: bool, generation: &str, version: i64) {
     let account = AcpProvider::antigravity();
     let (target, _, _) = turn::resolve(&account.id, &account.revision()).unwrap();
     assert_eq!(target.id, if enabled { ID } else { &account.id });
+    #[cfg(target_os = "macos")]
+    {
+        let handler = crate::runtime_work::handler::RuntimeWorkRpcHandler::new("device", "unused");
+        let fixed = if enabled {
+            account
+        } else {
+            AcpProvider::antigravity_app()
+        };
+        let mut payload = serde_json::json!({"providerInstanceId": fixed.id});
+        let resolve = |payload: &serde_json::Value| {
+            handler.resolve_new_task_provider("acp", payload, &Default::default())
+        };
+        assert!(matches!(resolve(&payload), Err(e) if e.code == "provider_binding_changed"));
+        payload["origin"] = serde_json::json!({"type": "issue_dispatch"});
+        assert_eq!(
+            resolve(&payload).unwrap().unwrap(),
+            (fixed.id.clone(), fixed.revision())
+        );
+    }
 }
 
 #[test]

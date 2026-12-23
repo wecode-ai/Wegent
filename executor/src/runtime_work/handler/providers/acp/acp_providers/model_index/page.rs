@@ -354,7 +354,7 @@ mod tests {
             persist_provider(&healthy, &available, None).unwrap();
             let db = provider_db().unwrap();
             db.execute(
-                "UPDATE providers SET snapshot = 'invalid' WHERE id = ?1",
+                "UPDATE providers SET snapshot = 'invalid', config=json_remove(config,'$.inventory') WHERE id = ?1",
                 [&broken.id],
             )
             .unwrap();
@@ -370,6 +370,8 @@ mod tests {
                 healthy.id
             );
             assert!(pinned_labels(&broken.id, "stale-0").unwrap().is_none());
+            assert!(pinned_model(&broken.id, "stale-0").unwrap().is_none());
+            assert!(default_model(Some(&broken.id)).unwrap().is_none());
         });
     }
 

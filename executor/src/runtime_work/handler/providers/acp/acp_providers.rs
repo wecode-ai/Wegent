@@ -215,6 +215,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         runtime: &str,
         payload: &Value,
+        request: &ExecutionRequest,
     ) -> Result<Option<(String, String)>, AppIpcError> {
         if runtime == "acp" {
             let id = string_field(payload, "providerInstanceId")
@@ -233,6 +234,7 @@ impl RuntimeWorkRpcHandler {
                 && matches!(id.as_str(), ANTIGRAVITY_ID | app_key::ID)
                 // A fork inherits its validated parent's identity, even after a billing change.
                 && super::acp_side_source_address(payload).is_none()
+                && super::turns::personal_runtime_scope(request, payload)
             {
                 app_key::new_chat_revision(&id)?
             } else {
@@ -714,7 +716,7 @@ fn provider_db() -> Result<Connection, AppIpcError> {
 }
 
 fn generation_in(db: &Connection, id: &str) -> Result<Option<String>, AppIpcError> {
-    inventory::generation(db, id)
+    Ok(inventory::lookup(db, id)?.map(|info| info.generation.clone()))
 }
 
 pub(super) fn provider_generation(id: &str) -> Result<Option<String>, AppIpcError> {
