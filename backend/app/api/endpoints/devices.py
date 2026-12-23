@@ -19,7 +19,6 @@ from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.core.exceptions import CustomHTTPException
 from app.models.user import User
@@ -129,7 +128,6 @@ class DeviceUpgradeResponse(BaseModel):
     message: str = Field(..., description="Human-readable status message")
 
 
-@router.get("/online", response_model=DeviceListResponse)
 async def get_online_devices(
     db: Session = Depends(get_db),
     account: security.RuntimeAccount = Depends(security.get_runtime_account),
@@ -150,37 +148,6 @@ async def get_online_devices(
     )
 
 
-@router.put("/{device_id}/default")
-async def set_default_device(
-    device_id: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """
-    Set a device as the default executor.
-
-    Only one device can be default at a time.
-    Setting a new default will clear the previous default.
-
-    Args:
-        device_id: Device unique identifier
-
-    Returns:
-        Success message
-
-    Raises:
-        HTTPException 404: If device not found
-    """
-    success = device_service.set_device_as_default(db, current_user.id, device_id)
-    if not success:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Device '{device_id}' not found",
-        )
-    return {"message": f"Device '{device_id}' set as default"}
-
-
-@standalone_route(router.delete("/records/{record_id}"))
 async def delete_device_by_record(
     record_id: int,
     db: Session = Depends(get_db),
@@ -206,7 +173,6 @@ async def delete_device_by_record(
     return {"message": "Device registration removed"}
 
 
-@standalone_route(router.delete("/{device_id}"))
 async def delete_device(
     device_id: str,
     db: Session = Depends(get_db),
@@ -257,7 +223,6 @@ async def delete_device(
     return {"message": f"Device '{device_id}' deleted"}
 
 
-@router.put("/{device_id}/alias")
 async def update_device_alias(
     device_id: str,
     request: DeviceUpdateAliasRequest,
@@ -298,175 +263,6 @@ async def update_device_alias(
     }
 
 
-@standalone_route(
-    router.post("/{device_id}/upgrade", response_model=DeviceUpgradeResponse)
-)
-async def trigger_device_upgrade(
-    device_id: str,
-    request: DeviceUpgradeRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-) -> DeviceUpgradeResponse:
-    """
-    Trigger a remote upgrade for a device.
-
-    Cloud devices use the deployment's restart operation. Other devices receive
-    an upgrade command via WebSocket.
-    The device must be owned by the current user. WebSocket upgrades require
-    an active connection.
-
-    Args:
-        device_id: The unique device identifier
-        request: Upgrade configuration options
-        db: Database session
-        current_user: Authenticated user
-
-    Returns:
-        DeviceUpgradeResponse indicating success/failure
-
-    Raises:
-        HTTPException 404: If device not found or access denied
-        HTTPException 400: If device is offline or has running tasks
-    """
-    user_id = current_user.id
-
-    # Check if device exists and user owns it
-    device_kind = device_service.get_device_by_device_id(db, user_id, device_id)
-    if not device_kind:
-        logger.warning(
-            f"[Device Upgrade] Device not found or access denied: "
-            f"user_id={user_id}, device_id={device_id}"
-        )
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Device not found or access denied",
-        )
-
-    from app.schemas.device import DeviceType
-    from app.services.device.provider_factory import DeviceProviderFactory
-
-    device_type_str = device_kind.json.get("spec", {}).get(
-        "deviceType", DeviceType.LOCAL.value
-    )
-    device_type = DeviceType(device_type_str)
-
-    if device_type == DeviceType.CLOUD:
-        result = await restart_cloud_device_for_upgrade(
-            db, device_kind, request.force_stop_tasks
-        )
-        if not result.success:
-            raise HTTPException(
-                status_code=(
-                    status.HTTP_502_BAD_GATEWAY
-                    if result.provider_configured
-                    else status.HTTP_501_NOT_IMPLEMENTED
-                ),
-                detail=result.message,
-            )
-        return DeviceUpgradeResponse(success=True, message=result.message)
-
-    provider = DeviceProviderFactory.get_provider(device_type)
-    if provider is None:
-        logger.error(
-            f"[Device Upgrade] No provider found for device type: {device_type}, "
-            f"user_id={user_id}, device_id={device_id}"
-        )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"No provider available for device type: {device_type}",
-        )
-    device_info = await provider.get_status(db, user_id, device_id)
-
-    # Check if device is online
-    if device_info.get("status") != "online":
-        logger.warning(
-            f"[Device Upgrade] Device is offline: "
-            f"user_id={user_id}, device_id={device_id}, status={device_info.get('status')}"
-        )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="Device is offline"
-        )
-
-    # Check if device has running tasks
-    running_tasks = device_info.get("running_tasks", [])
-    if running_tasks and not request.force_stop_tasks:
-        logger.warning(
-            f"[Device Upgrade] Device has {len(running_tasks)} running tasks: "
-            f"user_id={user_id}, device_id={device_id}"
-        )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Device has {len(running_tasks)} running task(s). "
-            f"Wait for tasks to complete or use force_stop_tasks=true",
-        )
-
-    # Get socket_id from Redis
-    online_info = await device_service.get_device_online_info(user_id, device_id)
-    if not online_info:
-        logger.error(
-            f"[Device Upgrade] Device online info not found in Redis: "
-            f"user_id={user_id}, device_id={device_id}"
-        )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Device online information not found",
-        )
-
-    socket_id = online_info.get("socket_id")
-    if not socket_id:
-        logger.error(
-            f"[Device Upgrade] Device socket_id not found: "
-            f"user_id={user_id}, device_id={device_id}"
-        )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Device socket information not found",
-        )
-
-    # Emit upgrade command via WebSocket
-    try:
-        from app.api.ws.device_namespace import device_namespace
-
-        upgrade_params = {
-            "force": request.force,
-            "auto_confirm": request.auto_confirm,
-            "verbose": request.verbose,
-            "force_stop_tasks": request.force_stop_tasks,
-            "registry": request.registry,
-            "registry_token": request.registry_token,
-        }
-
-        success = await device_namespace.emit_upgrade_command(socket_id, upgrade_params)
-
-        if success:
-            logger.info(
-                f"[Device Upgrade] Upgrade command sent: "
-                f"user_id={user_id}, device_id={device_id}, socket_id={socket_id}"
-            )
-            return DeviceUpgradeResponse(
-                success=True, message="Upgrade command sent to device"
-            )
-        else:
-            logger.error(
-                f"[Device Upgrade] Failed to emit upgrade command: "
-                f"user_id={user_id}, device_id={device_id}"
-            )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to send upgrade command to device",
-            )
-
-    except Exception as e:
-        logger.exception(
-            f"[Device Upgrade] Error triggering upgrade: "
-            f"user_id={user_id}, device_id={device_id}, error={e}"
-        )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to trigger upgrade: {str(e)}",
-        )
-
-
 def _runtime_settings_response(
     device_id: str, result: dict[str, Any]
 ) -> DeviceRuntimeSettingsResponse:
@@ -494,13 +290,6 @@ def _runtime_settings_response(
     )
 
 
-@standalone_route(
-    router.get(
-        "/{device_id}/runtime-settings",
-        response_model=DeviceRuntimeSettingsResponse,
-        response_model_exclude_none=True,
-    )
-)
 async def get_device_runtime_settings(
     device_id: str,
     current_user: User = Depends(security.get_current_user),
@@ -522,11 +311,6 @@ async def get_device_runtime_settings(
     return _runtime_settings_response(device_id, result)
 
 
-@router.put(
-    "/{device_id}/runtime-settings",
-    response_model=DeviceRuntimeSettingsResponse,
-    response_model_exclude_none=True,
-)
 async def update_device_runtime_settings(
     device_id: str,
     request: DeviceRuntimeSettingsUpdate,
@@ -563,9 +347,6 @@ async def update_device_runtime_settings(
     return _runtime_settings_response(device_id, result)
 
 
-@standalone_route(
-    router.post("/{device_id}/commands", response_model=DeviceCommandResponse)
-)
 async def execute_device_command(
     device_id: str,
     request: DeviceCommandRequest,
@@ -630,64 +411,6 @@ async def execute_device_command(
     return DeviceCommandResponse(**result)
 
 
-@standalone_route(
-    router.put(
-        "/{device_id}/git-accounts",
-        response_model=DeviceGitAccountSyncResponse,
-    )
-)
-async def sync_device_git_accounts(
-    device_id: str,
-    request: DeviceGitAccountSyncRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-) -> DeviceGitAccountSyncResponse:
-    """Reconcile current-user Git credentials to one selected device."""
-
-    try:
-        return DeviceGitAccountSyncResponse(
-            **await sync_git_accounts_to_device(
-                db,
-                user=current_user,
-                device_id=device_id,
-                allow_empty=request.allow_empty,
-            )
-        )
-    except DeviceGitCredentialNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except DeviceGitCredentialConflictError as exc:
-        raise CustomHTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc),
-            error_code=exc.error_code,
-        ) from exc
-    except DeviceGitCredentialTargetError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc),
-        ) from exc
-    except DeviceGitCredentialResolutionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
-    except DeviceGitCredentialUnknownResultError as exc:
-        raise CustomHTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail=str(exc),
-            error_code=exc.error_code,
-        ) from exc
-    except DeviceGitCredentialSyncError as exc:
-        raise CustomHTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(exc),
-            error_code=exc.error_code,
-        ) from exc
-
-
 # ==================== Device Session Endpoints ====================
 
 
@@ -721,9 +444,6 @@ class DeviceSessionCreate(BaseModel):
     )
 
 
-@standalone_route(
-    router.post("/{device_id}/terminal", response_model=DeviceSessionResponse)
-)
 async def start_device_terminal(
     device_id: str,
     payload: DeviceSessionCreate | None = Body(default=None),
@@ -769,9 +489,6 @@ async def start_device_terminal(
     )
 
 
-@standalone_route(
-    router.post("/{device_id}/code-server", response_model=DeviceSessionResponse)
-)
 async def start_device_code_server(
     device_id: str,
     payload: DeviceSessionCreate | None = Body(default=None),

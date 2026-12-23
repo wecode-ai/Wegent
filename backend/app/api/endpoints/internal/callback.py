@@ -19,16 +19,15 @@ For terminal events (DONE, ERROR, CANCELLED), StatusUpdatingEmitter handles:
 
 import json
 import logging
-from typing import Any, Optional
+from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from app.core.async_utils import run_in_threadpool_with_cleanup
 from app.core.cache import cache_manager
 from app.db.session import SessionLocal
 from app.models.task import TaskResource
-from app.services.channels.callback import forward_event_to_channel_callbacks
 
 # Import channel callback modules to ensure they register with
 # ChannelCallbackRegistry in this worker process. Without these imports,
@@ -153,179 +152,68 @@ class CallbackResponse(BaseModel):
     message: Optional[str] = None
 
 
-# MIGRATION-CANDIDATE(api="POST /api/internal/callback"): remove after final confirmation.
-# @router.post("", response_model=CallbackResponse)
-async def handle_callback(
+async def process_callback_event(
     request: CallbackRequest,
-) -> CallbackResponse:
-    """Handle execution callback.
-
-    This endpoint receives execution events in OpenAI Responses API format
-    from executors and forwards them to the frontend via WebSocketResultEmitter.
-
-    For terminal events (DONE, ERROR, CANCELLED), StatusUpdatingEmitter handles:
-    - Database status updates
-    - Publishing TaskCompletedEvent for unified handling by SubscriptionTaskCompletionHandler
-
-    The event format is the same as SSE mode, ensuring consistency across
-    all execution modes (SSE, callback, device).
-
-    Args:
-        request: Callback request with event data in OpenAI Responses API format
-    Returns:
-        CallbackResponse indicating success
-    """
-    logger.debug(
-        f"[Callback] Received event: event_type={request.event_type}, "
-        f"task_id={request.task_id}, subtask_id={request.subtask_id}"
+    task_user_cache: dict[int, Optional[int]],
+) -> bool:
+    """Process one inbound execution event; return whether it was published."""
+    event = _event_parser.parse(
+        task_id=request.task_id,
+        subtask_id=request.subtask_id,
+        message_id=request.message_id,
+        event_type=request.event_type,
+        data=request.data,
     )
+    if event is None:
+        return False
 
-    try:
-        # Parse OpenAI Responses API event using shared parser
-        event = _event_parser.parse(
-            task_id=request.task_id,
-            subtask_id=request.subtask_id,
-            message_id=request.message_id,
-            event_type=request.event_type,
-            data=request.data,
-        )
+    # Load the task owner only for terminal events. The helper closes its
+    # short-lived session before any async emit work starts.
+    user_id = None
+    if event.type in _TASK_STATUS_EVENT_TYPES:
+        if request.task_id not in task_user_cache:
+            task_user_cache[request.task_id] = _get_task_status_user_id(
+                request.task_id,
+                event.type,
+            )
+        user_id = task_user_cache[request.task_id]
 
-        if event is None:
-            # Lifecycle events are skipped
-            logger.debug(f"[Callback] Skipping lifecycle event: {request.event_type}")
-            return CallbackResponse(status="ok", message="Lifecycle event skipped")
-
-        # Keep database access outside the async emit path. Streaming events do
-        # not emit task-level status and therefore need no database connection.
-        user_id = _get_task_status_user_id(request.task_id, event.type)
-
-        # Emit event via WebSocketResultEmitter wrapped with StatusUpdatingEmitter
-        # StatusUpdatingEmitter intercepts terminal events (DONE, ERROR, CANCELLED)
-        # and handles:
-        # 1. Database status updates (including executor_name for container reuse)
-        # 2. Publishing TaskCompletedEvent for unified handling
-        ws_emitter = WebSocketResultEmitter(
-            task_id=request.task_id, subtask_id=request.subtask_id, user_id=user_id
-        )
-        emitter = StatusUpdatingEmitter(
-            wrapped=ws_emitter,
-            task_id=request.task_id,
-            subtask_id=request.subtask_id,
-            executor_name=request.executor_name,
-            executor_namespace=request.executor_namespace,
-        )
-        await emitter.emit(event)
-        await emitter.close()
-        if not await _publish_callback(event, emitter.terminal_transition_lost):
-            return CallbackResponse()
-
-        logger.debug(
-            f"[Callback] Event emitted: type={event.type}, "
-            f"task_id={request.task_id}, subtask_id={request.subtask_id}"
-        )
-
-        # Forward non-terminal events to registered channel callback services
-        # (e.g., DingTalk AI Card streaming). Terminal events (DONE, ERROR,
-        # CANCELLED) are handled by TaskCompletedEvent via send_task_result().
-        await forward_event_to_channel_callbacks(
-            task_id=request.task_id,
-            subtask_id=request.subtask_id,
-            event=event,
-            source="Callback",
-        )
-
-        # Note: TaskCompletedEvent is now published by StatusUpdatingEmitter
-        # for unified handling across all execution modes
-
-        return CallbackResponse(status="ok")
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception(f"[Callback] Error handling callback: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    # StatusUpdatingEmitter owns database status updates and TaskCompletedEvent.
+    ws_emitter = WebSocketResultEmitter(
+        task_id=request.task_id,
+        subtask_id=request.subtask_id,
+        user_id=user_id,
+    )
+    emitter = StatusUpdatingEmitter(
+        wrapped=ws_emitter,
+        task_id=request.task_id,
+        subtask_id=request.subtask_id,
+        executor_name=request.executor_name,
+        executor_namespace=request.executor_namespace,
+    )
+    await emitter.emit(event)
+    await emitter.close()
+    return await _publish_callback(event, emitter.terminal_transition_lost)
 
 
 @router.post("/batch", response_model=CallbackResponse)
 async def handle_batch_callback(
     events: list[CallbackRequest],
 ) -> CallbackResponse:
-    """Handle batch execution callbacks.
-
-    This endpoint receives multiple execution events in OpenAI Responses API format
-    and processes them in order.
-
-    For terminal events (DONE, ERROR, CANCELLED), StatusUpdatingEmitter handles:
-    - Database status updates
-    - Publishing TaskCompletedEvent for unified handling
-
-    Args:
-        events: List of callback requests in OpenAI Responses API format
-    Returns:
-        CallbackResponse indicating success
-    """
+    """Handle batch execution callbacks in OpenAI Responses API format."""
     logger.info(f"[Callback] Received batch of {len(events)} events")
 
     processed = 0
     skipped = 0
     errors = []
-
-    # Cache task_id -> user_id mapping to avoid repeated database queries
     task_user_cache: dict[int, Optional[int]] = {}
 
     for request in events:
         try:
-            # Parse OpenAI Responses API event using shared parser
-            event = _event_parser.parse(
-                task_id=request.task_id,
-                subtask_id=request.subtask_id,
-                message_id=request.message_id,
-                event_type=request.event_type,
-                data=request.data,
-            )
-
-            if event is None:
-                # Lifecycle events are skipped
-                skipped += 1
-                continue
-
-            # Load task owner only for terminal events. The helper closes its
-            # short-lived session before any async emit work starts.
-            cache_key = request.task_id
-            if event.type in _TASK_STATUS_EVENT_TYPES:
-                if cache_key not in task_user_cache:
-                    task_user_cache[cache_key] = _get_task_status_user_id(
-                        request.task_id,
-                        event.type,
-                    )
-                user_id = task_user_cache[cache_key]
+            if await process_callback_event(request, task_user_cache):
+                processed += 1
             else:
-                user_id = None
-
-            # Emit event via WebSocketResultEmitter wrapped with StatusUpdatingEmitter
-            # StatusUpdatingEmitter handles:
-            # 1. Database status updates (including executor_name for container reuse)
-            # 2. Publishing TaskCompletedEvent for unified handling
-            ws_emitter = WebSocketResultEmitter(
-                task_id=request.task_id,
-                subtask_id=request.subtask_id,
-                user_id=user_id,
-            )
-            emitter = StatusUpdatingEmitter(
-                wrapped=ws_emitter,
-                task_id=request.task_id,
-                subtask_id=request.subtask_id,
-                executor_name=request.executor_name,
-                executor_namespace=request.executor_namespace,
-            )
-            await emitter.emit(event)
-            await emitter.close()
-            if not await _publish_callback(event, emitter.terminal_transition_lost):
                 skipped += 1
-                continue
-
-            processed += 1
-
         except Exception as e:
             errors.append(
                 f"Error processing event for subtask {request.subtask_id}: {str(e)}"

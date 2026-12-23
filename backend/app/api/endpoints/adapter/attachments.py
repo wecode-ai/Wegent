@@ -28,7 +28,6 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.core.config import settings
 from app.db.session import SessionLocal
@@ -511,12 +510,6 @@ def _attachment_cover_url(context) -> Optional[str]:
     return str(cover_url) if cover_url else None
 
 
-@standalone_route(
-    router.get(
-        "/{attachment_id}/playback",
-        response_model=AttachmentPlaybackResponse,
-    )
-)
 async def get_attachment_playback(
     attachment_id: int,
     share_token: Optional[str] = Query(
@@ -572,84 +565,6 @@ async def get_attachment_playback(
     )
 
 
-@router.get("/{attachment_id}/preview", response_model=AttachmentPreviewResponse)
-async def get_attachment_preview(
-    attachment_id: int,
-    share_token: Optional[str] = Query(
-        None, description="Share token for public access"
-    ),
-    db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(security.get_current_user_optional),
-):
-    """
-    Get attachment preview content.
-
-    Supports two authentication methods:
-    1. JWT token (for logged-in users)
-    2. Share token (for public shared task viewers)
-
-    Returns:
-        Attachment metadata and preview snippet (if available).
-    """
-    has_access = False
-
-    # Method 1: Share token authentication (no login required)
-    if share_token:
-        has_access = _validate_share_token_access(
-            db,
-            attachment_id,
-            share_token,
-            current_user.id if current_user else None,
-        )
-        if has_access:
-            # Get context for share token access
-            context = context_service.get_context_optional(
-                db=db,
-                context_id=attachment_id,
-            )
-            if context is None:
-                raise HTTPException(status_code=404, detail="Attachment not found")
-        else:
-            raise HTTPException(status_code=403, detail="Share token access denied")
-    # Method 2: JWT token authentication (existing logic)
-    elif current_user:
-        context = _get_attachment_context(db, attachment_id, current_user)
-        has_access = True
-    else:
-        # No authentication provided
-        raise HTTPException(status_code=401, detail="Authentication required")
-
-    preview_type = "none"
-    preview_text = None
-
-    if context_service.is_image_context(context):
-        preview_type = "image"
-    elif context.extracted_text:
-        preview_type = "text"
-        # Check if it's an HTML file - return full content for HTML to enable proper preview
-        type_data = context.type_data or {}
-        mime_type = type_data.get("mime_type", "")
-        file_extension = type_data.get("file_extension", "").lower().lstrip(".")
-        is_html = mime_type == "text/html" or file_extension in ["html", "htm"]
-
-        if is_html:
-            # Return full HTML content without truncation
-            preview_text = context.extracted_text
-        else:
-            # Truncate non-HTML content for preview
-            preview_text = context.extracted_text[:ATTACHMENT_PREVIEW_TEXT_LIMIT]
-
-    download_url = context_service.build_attachment_url(attachment_id)
-
-    return AttachmentPreviewResponse.from_context(
-        context=context,
-        preview_type=preview_type,
-        preview_text=preview_text,
-        download_url=download_url,
-    )
-
-
-@standalone_route(router.post("/{attachment_id}/download-token"))
 async def create_attachment_download_token(
     attachment_id: int,
     db: Session = Depends(get_db),
@@ -664,7 +579,6 @@ async def create_attachment_download_token(
     }
 
 
-@standalone_route(router.delete("/{attachment_id}"))
 async def delete_attachment(
     attachment_id: int,
     db: Session = Depends(get_db),
@@ -710,7 +624,6 @@ async def delete_attachment(
     return {"message": "Attachment deleted successfully"}
 
 
-@router.get("/subtask/{subtask_id}", response_model=Optional[AttachmentDetailResponse])
 async def get_attachment_by_subtask(
     subtask_id: int,
     db: Session = Depends(get_db),
@@ -769,7 +682,6 @@ def _verify_public_share_token(token: str) -> dict:
         ) from exc
 
 
-@router.post("/{attachment_id}/public-share", response_model=PublicShareLinkResponse)
 async def create_public_share_link(
     attachment_id: int,
     expires_in_days: int = Query(default=7, ge=1, le=3650),
@@ -829,7 +741,6 @@ async def create_public_share_link(
     )
 
 
-@standalone_route(router.get("/download/shared"))
 async def public_download_attachment(
     token: str = Query(..., description="Public share token"),
     range_header: Optional[str] = Header(None, alias="Range"),

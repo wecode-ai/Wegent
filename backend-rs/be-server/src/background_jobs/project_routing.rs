@@ -20,11 +20,17 @@ pub(crate) struct DeferredChoice {
     pub runtime: String,
     pub devices: Vec<i64>,
     pub model_policy: Value,
+    pub recovery_from: Option<String>,
 }
 
 impl DeferredChoice {
     pub(crate) fn detail(&self) -> (&'static str, &'static str) {
-        if self.devices.is_empty() {
+        if self.recovery_from.is_some() {
+            (
+                "ISSUE_RUNNER_CONFLICT",
+                "The Issue's runner does not satisfy this policy or is no longer authorized",
+            )
+        } else if self.devices.is_empty() {
             (
                 "RUNNER_SELECTION_REQUIRED",
                 "Choose an execution environment",
@@ -306,6 +312,7 @@ pub(crate) async fn resolve(
         .await;
         if deferred_pool {
             return Err(anyhow::Error::msg(DeferredChoice {
+                recovery_from: None,
                 runtime: config["runtime"].as_str().unwrap_or_default().to_owned(),
                 devices: vec![],
                 model_policy: if config["model_policy"]["mode"] == "fixed" {
@@ -329,6 +336,26 @@ pub(crate) async fn resolve(
         let compatible = candidates
             .iter()
             .any(|device| device.id.to_string() == binding);
+        // Only offer an explicit switch to an already authorized fixed device.
+        // Confirmation runs through the normal binding and live-work checks again.
+        if !compatible
+            && !automatic
+            && session_environment_id.is_none()
+            && config["execution_policy"]["mode"] == "fixed"
+            && selection["recovery_from_environment_id"].is_null()
+            && super::runner_recovery::available_on(&mut &state.mysql, &issue.id, 0).await?
+        {
+            return Err(anyhow::Error::msg(DeferredChoice {
+                runtime: config["runtime"].as_str().unwrap_or_default().to_owned(),
+                devices: candidates.iter().map(|device| device.id).collect(),
+                model_policy: if config["model_policy"]["mode"] == "fixed" {
+                    json!({"mode":"fixed","model":identity(&config["model_policy"]["model"])})
+                } else {
+                    json!({"mode":"user_select"})
+                },
+                recovery_from: Some(binding),
+            }));
+        }
         let recovery = (!compatible || group_recovery)
             && session_environment_id.is_none()
             && !automatic
@@ -385,6 +412,7 @@ pub(crate) async fn resolve(
     }
     if !model.is_object() && deferred_pool && !automatic {
         return Err(anyhow::Error::msg(DeferredChoice {
+            recovery_from: None,
             runtime: runtime.to_owned(),
             devices: candidates.iter().map(|device| device.id).collect(),
             model_policy: json!({"mode":"user_select"}),
@@ -829,7 +857,7 @@ mod tests {
         })
         .await;
         let state = crate::app_test_support::app(database.mysql.clone());
-        let issue = Node {
+        let mut issue = Node {
             id: "issue-1".into(),
             resource_type: "issue".into(),
             cloud_project_id: "project".into(),
@@ -930,5 +958,34 @@ mod tests {
             "device statement not sent: {:#?}",
             database.queries()
         );
+
+        issue.metadata.0["runner_binding"] = json!({"environment_id":"273190"});
+        let error = resolve(
+            &state,
+            &config,
+            "",
+            "1",
+            &issue,
+            2,
+            &json!({}),
+            false,
+            None,
+            false,
+        )
+        .await
+        .err()
+        .unwrap();
+        let choice = error.downcast_ref::<DeferredChoice>().unwrap();
+        assert_eq!(choice.detail().0, "ISSUE_RUNNER_CONFLICT");
+        assert_eq!(choice.recovery_from.as_deref(), Some("273190"));
+        assert_eq!(choice.devices, vec![930784]);
+        let confirmed = json!({"recovery_from_environment_id":"273190"});
+        let (route, _) = resolve(
+            &state, &config, "", "1", &issue, 2, &confirmed, false, None, false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(route["recovery_from_environment_id"], "273190");
+        assert_eq!(route["execution_policy"]["environment_id"], "930784");
     }
 }

@@ -83,6 +83,14 @@ The workspace-owning device checks worktree capabilities, the repository, and wr
 
 Tap the composer to expand its toolbar, enter a message, and tap the up arrow to send. Use **Follow up (跟进)** to continue an existing conversation. While it runs, the square stop button cancels the current response. The top-left back button returns to the list; the compose icon at the top right of a conversation starts another conversation.
 
+<a id="mobile-reply-suggestions"></a>
+
+## Reply suggestions
+
+After Codex finishes a reply, a gray suggestion may appear in the empty composer. Press Space or tap **Accept (采纳)** to insert it as a draft. Edit it and tap the up arrow to send. Typing something else hides the suggestion.
+
+Suggestions are on by default and use the current conversation’s model and allowance. Turn them off on the home screen under **Wework ▾ → Settings → Input → Predict the next reply (预测下一条回复)**. A connected computer must support predictions and have [remote task access](./devices.md) enabled.
+
 ## Voice input
 
 Tap the microphone in the composer to start local voice input. While recognizing, the composer becomes a voice bar with live volume, cancel, stop, and send actions. Stop writes the final text into the composer for review before sending; send stops recognition and submits the recognized text; cancel discards the result. Starting voice input while the keyboard is closed does not reopen it.

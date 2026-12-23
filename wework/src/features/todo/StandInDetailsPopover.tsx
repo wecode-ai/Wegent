@@ -1,3 +1,4 @@
+import { activityOutcome, reportGroup } from './standInReportModel'
 import type { StandInInboxWork, StandInSourceError } from '@/api/standIn'
 import { standInState } from '@/features/notifications/standInNotifications'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
@@ -338,11 +339,19 @@ export function StandInDetailsPopover({
               const timestamp = Date.parse(state.updatedAt)
               const work = inbox.find(work => work.taskId === item.task.taskId)
               const inboxStatus = work?.status === 'sent' ? undefined : work?.status
-              const status = inboxStatus ?? state.status
-              const StatusIcon = activityStatusIcons[status]
+              const outcome = activityOutcome(item, state)
+              const status = inboxStatus ?? (outcome ? reportGroup(outcome) : state.status)
+              const StatusIcon =
+                outcome && !inboxStatus
+                  ? status === 'running'
+                    ? Clock
+                    : CircleAlert
+                  : activityStatusIcons[status]
               const statusLabel = inboxStatus
                 ? t(`standIn.workspace.inbox_${inboxStatus}`)
-                : t(`standIn.personal.activity_${state.status}`)
+                : outcome
+                  ? t(`standIn.report.${outcome}`)
+                  : t(`standIn.personal.activity_${state.status}`)
               const projectName =
                 item.projectName !== item.task.title && item.projectName !== item.task.taskId
                   ? item.projectName
@@ -352,6 +361,7 @@ export function StandInDetailsPopover({
                   key={item.key}
                   variant="unstyled"
                   type="button"
+                  data-outcome={inboxStatus ?? outcome ?? state.status}
                   data-testid={`stand-in-details-task-${item.task.taskId}`}
                   disabled={!renderActivity}
                   onClick={event => {

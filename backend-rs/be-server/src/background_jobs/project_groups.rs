@@ -188,6 +188,7 @@ pub(crate) async fn replace_dispatch_on(
     issue_id: &str,
     metadata: &Value,
     next_key: Option<&str>,
+    keep_dispatch: Option<i64>,
 ) -> MysqlResult<bool> {
     let Some(key) = metadata["collaboration_group_assignment_key"]
         .as_str()
@@ -211,6 +212,9 @@ pub(crate) async fn replace_dispatch_on(
         .await?;
     let note = format!("{REVOCATION_NOTE_PREFIX}issue_assignment_changed");
     let current = previous.iter().filter(|row| {
+        if Some(row.id) == keep_dispatch {
+            return false;
+        }
         let intent = row.intent();
         current_dispatch(metadata, &intent["origin_context"])
     });
@@ -320,6 +324,7 @@ async fn apply_locked_assignment_on(
         &current.id,
         &current.metadata.0,
         Some(&assignment.key),
+        None,
     )
     .await?;
     if changed {

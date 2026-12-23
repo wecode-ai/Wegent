@@ -66,7 +66,6 @@ def _get_active_task(db: Session, task_id: int) -> TaskResource:
     return task
 
 
-@router.post("/{task_id}/archive", response_model=ManualArchiveResponse)
 async def archive_task_workspace(
     task_id: int,
     db: Session = Depends(get_db),
@@ -106,7 +105,6 @@ async def archive_task_workspace(
     return ManualArchiveResponse(task_id=task_id, archive=archive_info)
 
 
-# @router.post('/{task_id}/archive-sandbox')  # Public route handled by Rust.
 @reference_router.post(
     "/{task_id}/archive-sandbox", response_model=SandboxArchiveResponse
 )
@@ -145,11 +143,6 @@ async def archive_sandbox_workspace(
     return SandboxArchiveResponse(task_id=task_id, archive=archive_info)
 
 
-@router.get(
-    "/{task_id}/download-url",
-    response_model=ArchiveDownloadUrlResponse,
-    dependencies=[Depends(verify_internal_service_token)],
-)
 async def get_workspace_archive_download_url(
     task_id: int,
     storage_key: str | None = None,

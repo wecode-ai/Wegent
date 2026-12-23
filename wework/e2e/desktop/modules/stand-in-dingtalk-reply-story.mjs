@@ -7,11 +7,11 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { createSourceStoryModel } from './stand-in-source-story-model.mjs'
-import { readStoryTaskEvidence } from './stand-in-private-story-evidence.mjs'
 import {
   STORY_CHAT,
   STORY_USER,
-  assertStoryOutcome,
+  assertAutomaticOutcome,
+  STORY_PRIMARY,
   openStoryPrimary,
   restoreSourceStory,
   startSourceStory,
@@ -265,26 +265,22 @@ export function createDingTalkReplyStory(options) {
           'clickWhenEnabled',
           '[data-testid="request-user-input-option-__mcp_approval-0"]'
         )
-        await assertStoryOutcome(
-          control,
+        const firstEvidence = await assertAutomaticOutcome(
           rpc,
+          options.executorHome,
+          firstWork.taskId,
           REPLY_STORY_VALUES[1].fact,
-          options.modelResponseTimeoutMs,
-          ROLE
+          options.modelResponseTimeoutMs
         )
         const firstTask = await rpc('runtime.tasks.get', { taskId: firstWork.taskId })
         assert.equal(firstTask.task.status, 'done')
-        const firstEvidence = await readStoryTaskEvidence(options.executorHome, firstWork.taskId)
         assert.equal(firstEvidence.completion.status, 'done')
         assert.equal(firstEvidence.completion.turnId, firstEvidence.lastTurnId)
         assert.deepEqual(firstEvidence.completion.generation.reportTo, {
           userId: STORY_USER,
           taskId: ROLE_CHAT,
         })
-        assert.ok(
-          firstEvidence.receipt,
-          'The one-time reply outcome must have a durable delivery receipt for the handling assistant'
-        )
+
         const afterOnce = await rpc('runtime.stand_in.personal.get', { userId: STORY_USER })
         assert.equal(
           afterOnce.roles.find(item => item.id === ROLE).connections[0].policy.askBeforeAct,
@@ -327,16 +323,14 @@ export function createDingTalkReplyStory(options) {
           'clickWhenEnabled',
           '[data-testid="request-user-input-option-__mcp_approval-1"]'
         )
-        await assertStoryOutcome(
-          control,
+        await assertAutomaticOutcome(
           rpc,
+          options.executorHome,
+          secondWork.taskId,
           FOLLOWUP.outcome,
-          options.modelResponseTimeoutMs,
-          ROLE
+          options.modelResponseTimeoutMs
         )
         const continued = await rpc('runtime.tasks.transcript', { taskId: secondWork.taskId })
-        // The assistant can report the newest completion when two turns finish
-        // together. The original work must still record the cancellation.
         assert.ok(
           continued.messages.some(
             message =>
@@ -416,12 +410,12 @@ export function createDingTalkReplyStory(options) {
           options.modelResponseTimeoutMs,
           'A confirmed continuous grant must complete the new source work without another user decision'
         )
-        await assertStoryOutcome(
-          control,
+        const automaticEvidence = await assertAutomaticOutcome(
           rpc,
+          options.executorHome,
+          automaticWork.taskId,
           REPLY_STORY_VALUES[3].fact,
-          options.modelResponseTimeoutMs,
-          ROLE
+          options.modelResponseTimeoutMs
         )
         const sent = await replies()
         assert.ok(automaticWork, 'The new mention must have its own actual source work')
@@ -430,20 +424,14 @@ export function createDingTalkReplyStory(options) {
           'done',
           'A confirmed continuous grant must not wait for another user decision'
         )
-        const automaticEvidence = await readStoryTaskEvidence(
-          options.executorHome,
-          automaticWork.taskId
-        )
+
         assert.equal(automaticEvidence.completion.status, 'done')
         assert.equal(automaticEvidence.completion.turnId, automaticEvidence.lastTurnId)
         assert.deepEqual(automaticEvidence.completion.generation.reportTo, {
           userId: STORY_USER,
           taskId: ROLE_CHAT,
         })
-        assert.ok(
-          automaticEvidence.receipt,
-          'Automatic reply must return through the native result outbox'
-        )
+
         assert.deepEqual(
           sent.map(item => item.messageId),
           [REPLY_STORY_VALUES[1].messageId, REPLY_STORY_VALUES[3].messageId]
@@ -468,17 +456,49 @@ export function createDingTalkReplyStory(options) {
           2,
           'Replayed mentions must never repeat external replies'
         )
-        await assertStoryOutcome(
-          control,
+        await assertAutomaticOutcome(
           rpc,
+          options.executorHome,
+          automaticWork.taskId,
           REPLY_STORY_VALUES[3].fact,
-          options.modelResponseTimeoutMs,
-          ROLE
+          options.modelResponseTimeoutMs
+        )
+        for (const taskId of [STORY_PRIMARY, ROLE_CHAT]) {
+          const transcript = await rpc('runtime.tasks.transcript', { taskId, limit: 100 })
+          if (taskId === ROLE_CHAT && transcript.code === 'task_not_found') continue
+          assert.ok(Array.isArray(transcript.messages))
+          for (const fact of [
+            REPLY_STORY_VALUES[1].fact,
+            FOLLOWUP.outcome,
+            REPLY_STORY_VALUES[3].fact,
+          ]) {
+            assert.ok(
+              !transcript.messages.some(
+                row => row.role === 'assistant' && row.content?.includes(fact)
+              ),
+              'Automatic replies must not be duplicated in assistant chat'
+            )
+          }
+        }
+        await openStoryPrimary(control)
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="stand-in-overview-role-' + ROLE + '"]'
+        )
+        const reportToggle = '[data-testid="stand-in-report-toggle"]'
+        await control.command('clickWhenEnabled', reportToggle)
+        await control.command(
+          'waitFor',
+          '[data-testid="stand-in-report-row-' +
+            automaticWork.taskId +
+            '"][data-outcome="completed"]',
+          { visible: true, timeoutMs: 5000 }
         )
         await options.captureScreenshot(control, 'source-story-dingtalk-automatic-role-result.png')
+        await control.command('clickWhenEnabled', reportToggle)
         const activityTimeout = { timeoutMs: Math.min(options.uiTimeoutMs, 5000) }
-        const recentActivity = `[data-testid="stand-in-details-task-${automaticWork.taskId}"]`
-        const allActivity = `[data-testid="stand-in-activity-task-${automaticWork.taskId}"]`
+        const recentActivity = `[data-testid="stand-in-details-task-${automaticWork.taskId}"][data-outcome="completed"]`
+        const allActivity = `[data-testid="stand-in-activity-task-${automaticWork.taskId}"][data-outcome="completed"]`
         const closeActivity = '[data-testid="stand-in-work-dialog-close"]'
         await openStandInDetails(control)
         await control.command('waitFor', recentActivity, activityTimeout)

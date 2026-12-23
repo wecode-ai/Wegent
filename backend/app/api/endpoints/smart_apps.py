@@ -13,7 +13,6 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.api.marketplace_upload import read_marketplace_package
-from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.smart_app import (
@@ -56,9 +55,6 @@ def _raise_storage_unavailable(exc: MarketplaceArtifactStorageError) -> NoReturn
     ) from exc
 
 
-@standalone_route(
-    router.get("/marketplace", response_model=SmartAppMarketplaceListResponse)
-)
 def list_marketplace(
     q: str = "",
     source: str = "",
@@ -74,7 +70,6 @@ def list_marketplace(
         _raise_storage_unavailable(exc)
 
 
-@standalone_route(router.get("/owned", response_model=SmartAppOwnedListResponse))
 def list_owned(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),
@@ -85,7 +80,6 @@ def list_owned(
         _raise_storage_unavailable(exc)
 
 
-@router.get("/marketplace/{smart_app_id}", response_model=SmartAppMarketplaceItem)
 def get_marketplace_item(
     smart_app_id: int,
     db: Session = Depends(get_db),
@@ -99,51 +93,6 @@ def get_marketplace_item(
         _raise_storage_unavailable(exc)
 
 
-@standalone_route(router.get("/marketplace/{smart_app_id}/artifact"))
-def download_marketplace_artifact(
-    smart_app_id: int,
-    token: str = Query(..., description="Short-lived Smart app download token"),
-    db: Session = Depends(get_db),
-) -> StreamingResponse:
-    """Stream a ticketed Smart app package through the Backend HTTPS origin."""
-    try:
-        claims = verify_smart_app_download_token(token)
-    except InvalidSmartAppDownloadToken as exc:
-        raise HTTPException(
-            status_code=403, detail="Invalid or expired Smart app download link"
-        ) from exc
-    if claims.smart_app_id != smart_app_id:
-        raise HTTPException(
-            status_code=403, detail="Invalid or expired Smart app download link"
-        )
-
-    try:
-        artifact = smart_app_marketplace_service.download_artifact(
-            db,
-            smart_app_id=smart_app_id,
-            release_id=claims.release_id,
-            user_id=claims.user_id,
-        )
-        chunks = marketplace_artifact_storage.open_download(artifact.storage_key)
-    except MarketplaceArtifactStorageError as exc:
-        _raise_storage_unavailable(exc)
-
-    encoded_filename = quote(artifact.filename, safe="")
-    return StreamingResponse(
-        chunks,
-        media_type="application/zip",
-        headers={
-            "Cache-Control": "private, no-store",
-            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}",
-            "Content-Length": str(artifact.size_bytes),
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
-
-
-@standalone_route(
-    router.post("/submissions/init", response_model=SmartAppSubmissionInitResponse)
-)
 def init_submission(
     request: SmartAppSubmissionInitRequest,
     db: Session = Depends(get_db),
@@ -157,7 +106,6 @@ def init_submission(
         _raise_storage_unavailable(exc)
 
 
-@standalone_route(router.put("/submissions/{submission_id}/artifact", status_code=204))
 @trace_async("upload_smart_app_submission_artifact", "marketplace.api")
 async def upload_submission_artifact(
     submission_id: int,
@@ -196,12 +144,6 @@ async def upload_submission_artifact(
     return Response(status_code=204)
 
 
-@standalone_route(
-    router.post(
-        "/submissions/{submission_id}/complete",
-        response_model=SmartAppSubmissionCompleteResponse,
-    )
-)
 def complete_submission(
     submission_id: int,
     db: Session = Depends(get_db),
@@ -215,10 +157,6 @@ def complete_submission(
         _raise_storage_unavailable(exc)
 
 
-@router.post(
-    "/submissions/{submission_id}/cancel",
-    response_model=SmartAppSubmissionItem,
-)
 def cancel_submission(
     submission_id: int,
     db: Session = Depends(get_db),
@@ -229,7 +167,6 @@ def cancel_submission(
     )
 
 
-@router.get("/{smart_app_id}/access", response_model=SmartAppAccessResponse)
 def get_access(
     smart_app_id: int,
     db: Session = Depends(get_db),
@@ -240,7 +177,6 @@ def get_access(
     )
 
 
-@router.put("/{smart_app_id}/access", response_model=SmartAppAccessResponse)
 def update_access(
     smart_app_id: int,
     request: SmartAppAccessUpdateRequest,

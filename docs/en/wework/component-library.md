@@ -44,7 +44,7 @@ Find the existing component and Story before editing production callers. `compon
 
 Use `ActionMenu` for commands and `SelectField` for choosing a value. Use `SearchableSelect` for searching, grouping and multiple selection, while preserving domain request cancellation and permission filtering. Use `Switch`, `Checkbox` and `RadioGroup` for their corresponding settings. Page tabs use `TabsRoot`, `TabsList` and `TabsTab`. Use `appearance="surface"` in desktop window chrome, where the tab background identifies the active workspace.
 
-Use `SegmentedControl` for a few mutually exclusive settings. For filters on the same list, prefer the [sliding segmented control](../../../wework/DESIGN.md#68-sliding-segmented-controls) with `appearance="sliding"`. In Cloud Work, only the selection background moves between Online, Offline and All. Icons, labels and counts stay in place. Compare `Default` and `Sliding` in the [Storybook examples](../../../wework/src/stories/SegmentedControl.stories.tsx).
+Use the shared [sliding segmented control](../../../wework/DESIGN.md#68-sliding-segmented-controls) `SegmentedControl` for mutually exclusive settings and filters within a view, including the Agent capability source and compact settings. Keep the segments in one row of equal widths. Only the selection background moves. Labels, icons and counts stay in place. Switch immediately when Reduce Motion is on. Use tabs for page navigation. See the [Storybook example](../../../wework/src/stories/SegmentedControl.stories.tsx).
 
 Use `activateSelected` when activating any single-select option starts a follow-up action. For example, choosing the current project again lets a task link to a different Issue in that project.
 
@@ -59,6 +59,15 @@ Use the same appearance for assignee and plugin pickers in composer toolbars. A 
 Use `ParticipantField` and `ParticipantToken` to show selected people and the add action in one field, as in Issue and project creation.
 
 Use the `Button` variants `primary`, `ghost`, `outline` and `destructive` for dialog footer actions. Inline deletion uses `DeleteIconButton` or `destructive-ghost`. Controls in the same group share a `size`, and Button supplies the disabled treatment.
+
+## Panel action rows
+
+Use [`PanelActionRow`](../../../packages/collaboration/src/controls/PanelActionRow.tsx) from `@wegent/collaboration/controls` for a panel row with one primary action, such as Changes. Give a long label `min-w-0 flex-1 truncate` and keep the leading icon and trailing count fixed.
+
+- Reserve at least 12px of padding on each side of the panel. Extend the highlight and hit area 8px past each end of the divider. Keep the icon and count aligned with the divider on hover, keyboard focus and expansion.
+- For a control with its own semantics, such as a branch picker, apply `panelActionRowLayout` to its trigger and preserve its keyboard and focus handling. Sidebar rows, menu items and settings rows keep their own spacing rules.
+- Open `Controls/PanelActionRow → Long Label → Interactions` in Storybook to check both gutters and count alignment before and after expansion, click to expand and Enter to collapse.
+- See the [design specification](../../../wework/DESIGN.md#panel-action-rows) and [Storybook examples](../../../wework/src/stories/PanelActionRow.stories.tsx).
 
 ## Popup ownership
 
@@ -106,7 +115,7 @@ These links open runnable Story source. Examples use production controls or trac
 | [Button](../../../wework/src/stories/Button.stories.tsx)                                       | Production component and applicable states                                                          |
 | [Checkbox](../../../wework/src/stories/Checkbox.stories.tsx)                                   | Production component and applicable states                                                          |
 | [Collapsible](../../../wework/src/stories/Collapsible.stories.tsx)                             | Closed, initially expanded; retained panel input                                                    |
-| [ComposerComparison](../../../wework/src/stories/ComposerComparison.stories.tsx)               | Three production composer chains plus runtime speed, cache-hit, zero-hit and settled states. In Persistent Commands, toggle the setting and compare `/goal`, `/persistent` and **+ → Goal**. The production editor simulates sends locally so you can try several follow-ups. |
+| [ComposerComparison](../../../wework/src/stories/ComposerComparison.stories.tsx)               | Three production composer chains plus task-level speed, cache-hit, zero-hit, settled and usage-only states. In Persistent Commands, toggle the setting and compare `/goal`, `/persistent` and **+ → Goal**. The production editor simulates sends locally so you can try several follow-ups. |
 | [ComposerProjectSelector](../../../wework/src/stories/ComposerProjectSelector.stories.tsx)     | Production component and applicable states                                                          |
 | [DeviceSelect](../../../wework/src/stories/DeviceSelect.stories.tsx)                           | Production component and applicable states                                                          |
 | [Dialogs](../../../wework/src/stories/Dialogs.stories.tsx)                                     | Production component and applicable states                                                          |
@@ -122,6 +131,7 @@ These links open runnable Story source. Examples use production controls or trac
 | [Menus](../../../wework/src/stories/Menus.stories.tsx)                                         | Production component and applicable states                                                          |
 | [ModelSelector](../../../wework/src/stories/ModelSelector.stories.tsx)                         | Model picker, reasoning slider and ∞ Persistent mode for supported models. Turn on the demo switch in the Persistent Mode story. Drag right from Ultra and release when ∞ fills. Drag ∞ left to preview ordinary efforts. Start the demo in Persistent mode to see the timer and sleep countdown. |
 | [OverlayParts](../../../wework/src/stories/OverlayParts.stories.tsx)                           | Arrows, shortcut hints, context and data menus                                                      |
+| [PanelActionRow](../../../wework/src/stories/PanelActionRow.stories.tsx)                       | Panel actions, long labels and disabled states                                                      |
 | [PermissionModeSelector](../../../wework/src/stories/PermissionModeSelector.stories.tsx)       | Production component and applicable states                                                          |
 | [Popover](../../../wework/src/stories/Popover.stories.tsx)                                     | Production component and applicable states                                                          |
 | [Progress](../../../wework/src/stories/Progress.stories.tsx)                                   | Production component and applicable states                                                          |

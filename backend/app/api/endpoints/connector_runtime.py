@@ -9,7 +9,6 @@ from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.config import settings
 from app.models.user import User
 from app.schemas.connector import (
@@ -59,7 +58,6 @@ def get_connector_runtime_user(
     return user
 
 
-@standalone_route(router.post("/call", response_model=ConnectorToolCallResponse))
 async def call_connector_tool(
     payload: ConnectorToolCallRequest,
     db: Session = Depends(get_db),

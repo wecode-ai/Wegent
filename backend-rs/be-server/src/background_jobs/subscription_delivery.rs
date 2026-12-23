@@ -231,8 +231,24 @@ fn secret(value: &Value, key: &str) -> Result<String> {
     let Some(raw) = value[key].as_str().filter(|v| !v.is_empty()) else {
         return Ok(String::new());
     };
-    wegent_identity::sensitive_data::decrypt_sensitive_data(raw)
-        .map_err(|_| anyhow::anyhow!("Notification credential decryption failed"))
+    // Subscription webhook signing keys carry the source's ENC: marker; IM
+    // channel credentials are stored encrypted without it. Decrypt both, but
+    // keep the stored value when an ENC-marked value is not a readable
+    // ciphertext (a plaintext key may itself start with ENC:).
+    let decrypted = match raw.strip_prefix("ENC:") {
+        Some(encrypted) => {
+            let decrypted = wegent_identity::sensitive_data::decrypt_sensitive_data(encrypted)
+                .map_err(|_| anyhow::anyhow!("Notification credential decryption failed"))?;
+            if decrypted == encrypted {
+                raw.to_owned()
+            } else {
+                decrypted
+            }
+        }
+        None => wegent_identity::sensitive_data::decrypt_sensitive_data(raw)
+            .map_err(|_| anyhow::anyhow!("Notification credential decryption failed"))?,
+    };
+    Ok(decrypted)
 }
 async fn post(
     http: &brz_http::Client,
@@ -556,6 +572,37 @@ mod tests {
         }
         let config = json!({"notification_level":"notify","notification_channel_ids":[42,31]});
         assert_eq!(notification_channels(&config).collect::<Vec<_>>(), [42, 31]);
+    }
+    #[test]
+    fn webhook_signing_key_accepts_the_enc_marker() {
+        wegent_identity::sensitive_data::use_test_key();
+        let plain = "SECtest-signing-key";
+        let encrypted = format!(
+            "ENC:{}",
+            wegent_identity::sensitive_data::encrypt_sensitive_data(plain).unwrap()
+        );
+        let stored =
+            json!({"url":"https://oapi.dingtalk.com/robot/send?access_token=t","secret":encrypted});
+        assert_eq!(secret(&stored, "secret").unwrap(), plain);
+        let raw = json!({"url":"u","secret":plain});
+        assert_eq!(secret(&raw, "secret").unwrap(), plain);
+    }
+    #[test]
+    fn webhook_signing_key_keeps_unreadable_enc_marked_values() {
+        wegent_identity::sensitive_data::use_test_key();
+        for value in ["ENC:plain-secret", "ENC:AAAA"] {
+            let stored = json!({"url":"u","secret":value});
+            assert_eq!(secret(&stored, "secret").unwrap(), value);
+        }
+    }
+    #[test]
+    fn credential_decrypts_unprefixed_ciphertext() {
+        wegent_identity::sensitive_data::use_test_key();
+        let plain = "SECunprefixed-credential";
+        let encrypted = wegent_identity::sensitive_data::encrypt_sensitive_data(plain).unwrap();
+        assert!(!encrypted.starts_with("ENC:"));
+        let stored = json!({"url":"u","secret":encrypted});
+        assert_eq!(secret(&stored, "secret").unwrap(), plain);
     }
     #[test]
     fn signatures_use_provider_specific_key_and_message_order() {

@@ -5,7 +5,11 @@ import type { UnifiedModel, UnifiedModelListResponse } from '@/types/api'
 
 export interface ModelApi {
   listModels(
-    options?: HttpRequestOptions & { forceRefresh?: boolean; cloudOnly?: boolean }
+    options?: HttpRequestOptions & {
+      forceRefresh?: boolean
+      cloudOnly?: boolean
+      deviceId?: string | null
+    }
   ): Promise<UnifiedModelListResponse>
   /** Resolve one model even when it is hidden from the selector catalog. */
   getModel?(
@@ -15,6 +19,6 @@ export interface ModelApi {
     modelCategoryType?: string
   ): Promise<UnifiedModel>
   /** The local scope invalidates reads started before a committed local edit. */
-  refresh?(options?: { scope: 'local' | 'cloud' }): void
-  subscribe?(onChange: () => void): () => void
+  refresh?(options?: { scope?: 'local' | 'cloud' | 'device'; deviceId?: string | null }): void
+  subscribe?(onChange: () => void, options?: { deviceId?: string | null }): () => void
 }

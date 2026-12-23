@@ -1173,7 +1173,9 @@ impl RuntimeWorkRpcHandler {
                     super::stand_in_agent::background_stand_in_model(config, &catalog, "codex")?;
                 if selected.is_none()
                     && self.active_backend_connection().is_some()
-                    && !super::providers::native_codex_default_is_usable(&background_model)
+                    && !self
+                        .native_codex_default_is_usable_async(&background_model)
+                        .await
                 {
                     return Err(AppIpcError::new(
                         "model_unavailable",

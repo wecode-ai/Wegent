@@ -260,7 +260,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(event) = event {
             let _ = sink.send(event).await;
         }
-        self.finish_local_shell_task(task, sink.execution_id, "done");
+        self.finish_local_shell_task(task, sink.execution_id, "done", Default::default());
         succeeded
     }
 }

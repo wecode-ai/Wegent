@@ -65,6 +65,9 @@ impl AutomationPublicationSource {
     }
 }
 
+mod board;
+pub(crate) use board::{BoardComment, board_comment, stage_board_comment, valid_board_source};
+
 enum Publication {
     Inserted(Saved, Vec<crate::issue_notification::Notification>),
     Existing(Value),

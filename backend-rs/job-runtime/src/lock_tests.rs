@@ -103,7 +103,7 @@ async fn execute(
             }
         })
         .unwrap();
-    let (handlers, _, _, _) = registry.build().unwrap();
+    let (handlers, _, _, _, _) = registry.build().unwrap();
     let mut job = Job::new("one", "test", Value::Null).unwrap();
     job.max_failures = 1;
     provider.submit(job).await.unwrap();
@@ -181,4 +181,46 @@ async fn delivery_lock_preserves_native_duplicate_exclusion() {
     .unwrap();
     assert!(result.is_none());
     assert_eq!(locks.releases.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn a_full_dedicated_queue_preserves_capacity_for_regular_jobs() {
+    let shared = Arc::new(MemoryProvider::new(1).unwrap());
+    let isolated = Arc::new(MemoryProvider::new(1).unwrap());
+    let locks = Arc::new(Locks {
+        busy: false,
+        renewal_error: false,
+        renewals: AtomicUsize::new(0),
+        releases: AtomicUsize::new(0),
+    });
+    let client = BackgroundJobsClient::new(BackgroundJobsConfig {
+        scheduler_enabled: false,
+        worker_enabled: true,
+        shutdown_grace: Duration::from_secs(1),
+    });
+    client
+        .bind_dedicated_providers(
+            shared.clone(),
+            locks,
+            [("regular".into(), 3), ("slow".into(), 3)].into(),
+            [("slow".into(), isolated.clone() as Arc<dyn JobProvider>)].into(),
+        )
+        .unwrap();
+    client
+        .submit("slow", (), None, Some("1".into()))
+        .await
+        .unwrap();
+    assert!(
+        client
+            .submit("slow", (), None, Some("2".into()))
+            .await
+            .is_err()
+    );
+    client
+        .submit("regular", (), None, Some("1".into()))
+        .await
+        .unwrap();
+    assert!(client.snapshot("slow", "1").await.unwrap().is_some());
+    assert!(shared.get("slow:1").await.unwrap().is_none());
+    assert!(isolated.get("regular:1").await.unwrap().is_none());
 }

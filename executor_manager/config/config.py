@@ -14,6 +14,7 @@ Configuration module, stores application configuration parameters
 import os
 
 TASK_API_DOMAIN = os.getenv("TASK_API_DOMAIN", "http://localhost:8000")
+INTERNAL_SERVICE_TOKEN = os.getenv("INTERNAL_SERVICE_TOKEN", "").strip()
 
 # API timeout
 API_TIMEOUT = 3  # API request timeout (seconds)

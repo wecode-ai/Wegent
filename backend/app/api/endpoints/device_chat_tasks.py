@@ -10,7 +10,6 @@ from fastapi import APIRouter, Depends, Header
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.core.auth_utils import is_api_key
 from app.models.user import User
@@ -23,7 +22,6 @@ from app.services import device_chat_task_service
 router = APIRouter()
 
 
-@standalone_route(router.post("/tasks", response_model=DeviceChatTaskResponse))
 async def create_device_chat_task(
     payload: DeviceChatTaskRequest,
     authorization: Annotated[

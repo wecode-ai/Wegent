@@ -19,6 +19,7 @@ import { useWorkbenchAttachments } from './useWorkbenchAttachments'
 import { useImageEditSubmission } from '@/components/layout/useImageEditSubmission'
 import { WEWORK_MIN_EXECUTOR_VERSION } from '@/lib/device-capabilities'
 import {
+  buildOptimisticRuntimeWorkspace,
   buildRuntimeTaskCreateHandle,
   friendlyTitleForTask,
   loadTemporaryChatSource,
@@ -617,6 +618,258 @@ test.each([true, false])(
     expect(remove).not.toHaveBeenCalled()
   }
 )
+
+test('strips revoked blob preview URLs when restoring attachments after a failed send', async () => {
+  const imageAttachment: Attachment = {
+    id: -1,
+    filename: 'draft.png',
+    file_size: 128,
+    mime_type: 'image/png',
+    file_extension: '.png',
+    created_at: '',
+    status: 'ready',
+    local_path: '/tmp/draft.png',
+    local_preview_url: 'blob:http://localhost/revoked-preview',
+  }
+  const addExistingAttachmentForScope = vi.fn()
+  const resetAttachments = vi.fn()
+  const context = {
+    frame: {
+      attachmentState: {
+        captureAttachments: () => [imageAttachment],
+      },
+      addExistingAttachmentForScope,
+      codeCommentContexts: [],
+      currentRuntimeTask: null,
+      goalDraftActive: false,
+      getInput: () => 'hello',
+      getInputForScope: () => '',
+      inputScopeKey: 'draft-scope',
+      getInputRevisionForScope: () => 0,
+      lifecycleStore: new RuntimeTaskLifecycleStore('restore-attachment-preview-test'),
+      resetAttachments,
+      sendCurrentInput: vi.fn().mockResolvedValue(false),
+    },
+    actions: { setPendingGoalState: vi.fn() },
+    commands: {
+      getDraftEditVersion: () => 0,
+      getRuntimeModelFields: () => ({}),
+      readCurrentPaneBusy: () => false,
+      setError: vi.fn(),
+      setErrorForScope: vi.fn(),
+      setGoalDraftActive: vi.fn(),
+      setInput: vi.fn(),
+      replaceInputForScope: vi.fn(),
+      clearCodeCommentsAfterCommit: vi.fn(),
+      appendLocalUserMessage: vi.fn(),
+      sendRuntimeMessage: vi.fn(),
+    },
+    live: { mounted: true, inputRevision: 0, draftEditVersions: new Map() },
+  } as unknown as Parameters<typeof createPaneSubmissionCommands>[0]
+
+  await expect(createPaneSubmissionCommands(context).send()).resolves.toBe(false)
+  expect(resetAttachments).toHaveBeenCalledOnce()
+  expect(addExistingAttachmentForScope).toHaveBeenCalledWith('draft-scope', {
+    ...imageAttachment,
+    local_preview_url: '/tmp/draft.png',
+  })
+})
+
+test('strips revoked blob preview URLs when restoring side-chat attachments after a failed send', async () => {
+  const imageAttachment: Attachment = {
+    id: -2,
+    filename: 'side-chat.png',
+    file_size: 128,
+    mime_type: 'image/png',
+    file_extension: '.png',
+    created_at: '',
+    status: 'ready',
+    local_path: '/tmp/side-chat.png',
+    local_preview_url: 'blob:http://localhost/revoked-side-chat',
+  }
+  const resetAttachments = vi.fn()
+  const addExistingAttachment = vi.fn()
+  const setError = vi.fn()
+  const context = {
+    address: null,
+    source: { deviceId: 'device-1', taskId: 'parent-task' },
+    active: true,
+    readOnly: false,
+    nativeConversation: false,
+    draft: undefined,
+    historySource: undefined,
+    scopedHistory: { available: false },
+    paneStatus: { isBusy: false },
+    taskModelIdentityPending: false,
+    sendConversationMessage: vi.fn(),
+    t: ((key: string) => key) as unknown as Parameters<typeof sendTemporaryChatMessage>[0]['t'],
+    goalDraftActive: false,
+    createTask: vi.fn().mockResolvedValue(false),
+    createTemporaryRuntimeTask: vi.fn().mockResolvedValue(null),
+    sendRuntimePaneGuidance: vi.fn(),
+    sendRuntimePaneMessage: vi.fn(),
+    interruptAndSendRuntimePaneMessage: vi.fn(),
+    lifecycleStore: new RuntimeTaskLifecycleStore('side-chat-restore-preview-test'),
+    currentProject: null,
+    input: 'side chat question',
+    busy: false,
+    conversationQueue: { enqueue: vi.fn(), dequeue: vi.fn(), remove: vi.fn() },
+    queuePort: {},
+    captureAttachmentsForScope: () => [imageAttachment],
+    instanceId: 'side-chat-1',
+    sideChatProjectChat: {
+      attachments: [imageAttachment],
+      resetAttachments,
+      addExistingAttachment,
+    },
+    selectedModelFields: {},
+    runtimeContext: undefined,
+    sendQueuedMessageAsGuidance: vi.fn(),
+    sendEphemeral: false,
+    canSendWithCurrentModel: () => true,
+    sessionStartFields: {},
+    updateAddress: vi.fn(),
+    setInput: vi.fn(),
+    setError,
+    setTrialGuide: vi.fn(),
+    setSending: vi.fn(),
+    setMessages: vi.fn(),
+    setAddress: vi.fn(),
+    sessionCommands: {
+      isCurrent: () => true,
+      getDraftEditVersion: () => 0,
+      setNativeSubmissionPending: vi.fn(),
+      setNativeSubmissionCommitted: vi.fn(),
+      clearNativeSubmission: vi.fn(),
+    },
+  } as unknown as Parameters<typeof sendTemporaryChatMessage>[0]
+
+  await sendTemporaryChatMessage(context, 'side chat question')
+  expect(resetAttachments).toHaveBeenCalledOnce()
+  expect(addExistingAttachment).toHaveBeenCalledWith({
+    ...imageAttachment,
+    local_preview_url: '/tmp/side-chat.png',
+  })
+})
+
+test('preserves code and errorCode across rejected runtime create, send, and interrupt responses', async () => {
+  const readyModel: UnifiedModel = {
+    name: 'gpt-5.6-luna',
+    displayName: 'GPT-5.6 Luna',
+    type: 'runtime',
+    provider: 'openai',
+    localModelId: 'gpt-5.6-luna',
+    runtime: 'codex',
+  }
+  const createRuntimeTask = vi.fn().mockResolvedValue({
+    accepted: false,
+    error: 'storage write failed',
+    errorCode: 'runtime_task_save_failed',
+  })
+  const localDevice = {
+    ...device('local-device', 'local'),
+    executor_version: WEWORK_MIN_EXECUTOR_VERSION,
+  }
+  const { address, store, send, interruptAndSend, prepare, messaging } = messagingFixture(
+    { models: [readyModel], isSelectionReady: true },
+    {
+      selectionResolved: true,
+      selectionReady: true,
+      selectedModel: readyModel,
+      activeModel: readyModel,
+    },
+    {
+      devices: [localDevice],
+      standaloneDeviceId: 'local-device',
+      standaloneWorkspacePath: '/tmp/standalone',
+    }
+  )
+  prepare.mockResolvedValue(true)
+  // Verify sendRuntimePaneMessage preserves errorCode when accepted=false.
+  send.mockResolvedValueOnce({
+    accepted: false,
+    error: 'save failed',
+    errorCode: 'runtime_task_save_failed',
+  })
+  const sendError = vi.fn()
+  await expect(
+    messaging.sendRuntimePaneMessage({ address, message: 'Follow up' }, { onError: sendError })
+  ).resolves.toBe(false)
+  expect(sendError).toHaveBeenCalledWith(i18n.t('operation_errors.storage'))
+
+  // Verify interruptAndSendRuntimePaneMessage preserves code when accepted=false.
+  interruptAndSend.mockResolvedValueOnce({
+    accepted: false,
+    error: 'missing ref',
+    code: 'worktree_ref_not_found',
+  })
+  const interruptError = vi.fn()
+  await expect(
+    messaging.interruptAndSendRuntimePaneMessage(
+      { address, message: 'Interrupt now' },
+      { onError: interruptError }
+    )
+  ).resolves.toBe(false)
+  expect(interruptError).toHaveBeenCalledWith(i18n.t('operation_errors.worktree_ref'))
+
+  // Verify createRuntimeTask (via sendCurrentInput) preserves errorCode when accepted=false.
+  type Options = Parameters<typeof useWorkbenchRuntimeMessaging>[0]
+  const createStore = new RuntimeTaskLifecycleStore('create-rejection-code-test')
+  const { result: createHook } = renderHook(() =>
+    useWorkbenchRuntimeMessaging({
+      state: {
+        ...initialWorkbenchState,
+        devices: [localDevice],
+        standaloneDeviceId: 'local-device',
+        standaloneWorkspacePath: '/tmp/standalone',
+      },
+      dispatch: vi.fn(),
+      executorClient: {
+        runtime: {
+          createRuntimeTask,
+          prepareRuntimeModel: vi.fn().mockResolvedValue(true),
+        },
+      } as unknown as Options['executorClient'],
+      services: { taskApi: {} } as unknown as Options['services'],
+      runtimeTasks: {
+        openRuntimeTaskView: vi.fn(),
+        isCurrentRuntimeTask: () => false,
+        clearCurrentRuntimeTaskView: vi.fn(),
+      } as unknown as Options['runtimeTasks'],
+      lifecycleStore: createStore,
+      projectExecutionMode: 'default',
+      projectWorktreeBranch: null,
+      isOptionsLocked: false,
+      attachmentSelection: { attachments: [], resetAttachments: vi.fn() },
+      modelSelection: {
+        models: [readyModel],
+        selectedModel: readyModel,
+        selectedModelOptions: {},
+        isSelectionReady: true,
+      },
+      resolveRuntimeTaskModelSelection: () => ({
+        selectionResolved: true,
+        selectionReady: true,
+        taskSelection: null,
+        selectedModel: readyModel,
+        activeModel: readyModel,
+        selectedModelOptions: {},
+      }),
+      skillSelection: { selectedSkills: [] },
+      refreshWorkLists: vi.fn().mockResolvedValue(undefined),
+    })
+  )
+  const createError = vi.fn()
+  await expect(
+    createHook.current.sendCurrentInput('Start new task', {
+      forceNewTask: true,
+      onError: createError,
+    })
+  ).resolves.toBe(false)
+  expect(createRuntimeTask).toHaveBeenCalledOnce()
+  expect(createError).toHaveBeenCalledWith(i18n.t('operation_errors.storage'))
+  store.remove(address)
+})
 
 function messagingFixture(
   modelState: {
@@ -1821,6 +2074,96 @@ describe('runtimeSendError', () => {
     expect(runtimeSendError(new Error('REMOTE_TEAM_BACKEND_UNSUPPORTED'), 'fallback')).toBe(
       i18n.t('workbench.remote_team_backend_unsupported')
     )
+  })
+
+  test('maps storage and worktree failure codes to actionable recovery guidance', () => {
+    const fallback = i18n.t('workbench.project_chat_send_failed')
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('save failed'), { errorCode: 'runtime_task_save_failed' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.storage'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('missing ref'), { code: 'worktree_ref_not_found' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.worktree_ref'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('not a git repo'), { code: 'worktree_source_not_git' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.worktree_source'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('prepare failed'), { code: 'worktree_prepare_failed' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.worktree_prepare'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('response too large'), {
+          code: 'runtime_rpc_response_too_large',
+        }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.response_too_large'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('response too large'), { code: 'app_ipc_response_too_large' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.response_too_large'))
+  })
+})
+
+describe('buildOptimisticRuntimeWorkspace', () => {
+  test('does not pollute a local device workspace with a synthetic frontend projectId', () => {
+    const baseWorkspace = {
+      deviceId: 'local',
+      workspacePath: '/repos/demo',
+      workspaceKind: 'workspace' as const,
+      mapped: true,
+      available: true,
+      tasks: [],
+    }
+    const workspace = buildOptimisticRuntimeWorkspace({
+      baseWorkspace,
+      devices: [],
+      deviceId: 'local',
+      workspacePath: '/repos/demo',
+      projectId: 900001,
+      hasProject: true,
+    })
+
+    expect(workspace.projectId).toBeUndefined()
+    expect(workspace.workspaceKind).toBe('workspace')
+    expect(workspace.mapped).toBe(true)
+  })
+
+  test('preserves backend projectId on backend project workspaces', () => {
+    const baseWorkspace = {
+      id: 7,
+      projectId: 42,
+      deviceId: 'local',
+      workspacePath: '/repos/demo',
+      workspaceKind: 'workspace' as const,
+      mapped: true,
+      available: true,
+      tasks: [],
+    }
+    const workspace = buildOptimisticRuntimeWorkspace({
+      baseWorkspace,
+      devices: [],
+      deviceId: 'local',
+      workspacePath: '/repos/demo',
+      projectId: 42,
+      hasProject: true,
+    })
+
+    expect(workspace.projectId).toBe(42)
   })
 })
 

@@ -51,6 +51,7 @@ fn runtime_work_handlers_are_registered_once() {
     const PUT: u16 = 1 << 6;
     for (method, bit, path) in [
         (Method::GET, GET, "/api/runtime-work"),
+        (Method::POST, POST, "/api/runtime-work/send"),
         (Method::POST, POST, "/api/runtime-work/transcript"),
         (Method::POST, POST, "/api/runtime-work/transcript/search"),
         (
@@ -79,24 +80,70 @@ fn runtime_work_handlers_are_registered_once() {
     }
 }
 
-pub(crate) struct CapacityProbe(pub(crate) crate::config::AuthConfig);
+pub(crate) struct DeviceRuntime(pub(crate) crate::config::AuthConfig);
+
+impl DeviceRuntime {
+    fn services<'a>(
+        &'a self,
+        state: &'a wegent_devices::DevicesState,
+    ) -> RuntimeRequestServices<'a> {
+        RuntimeRequestServices {
+            auth: &self.0,
+            mysql: &state.mysql,
+            transport: state.into(),
+            proxy: &AccountProxy,
+        }
+    }
+}
 
 #[async_trait::async_trait]
-impl wegent_devices::device_upgrade::CapacityProbe for CapacityProbe {
+impl wegent_devices::device_command::ObservationRpc for DeviceRuntime {
+    async fn call(
+        &self,
+        state: &wegent_devices::DevicesState,
+        owner: i64,
+        device: &str,
+        command: wegent_devices::device_command::ObservationCommand,
+    ) -> Result<serde_json::Value, crate::http_compat::FastApiError> {
+        use crate::http_compat::FastApiError;
+        use brz_http_server::StatusCode;
+        use wegent_runtime_work::CallFailure;
+
+        let (method, payload, timeout) = command.into_rpc();
+        wegent_runtime_work::call_owned_runtime(
+            &self.services(state),
+            owner,
+            device,
+            method,
+            payload,
+            timeout,
+            false,
+            None,
+        )
+        .await
+        .map_err(|failure| match failure {
+            CallFailure::Rpc(error) if error.code == "device_not_found" => {
+                FastApiError::detail(StatusCode::NOT_FOUND, "Device not found or access denied")
+            }
+            CallFailure::Rpc(error) => FastApiError::detail(
+                StatusCode::BAD_REQUEST,
+                format!("{}: {}", error.code, error.message),
+            ),
+            CallFailure::Internal => FastApiError::unhandled(),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl wegent_devices::device_upgrade::CapacityProbe for DeviceRuntime {
     async fn capacity(
         &self,
         state: &wegent_devices::DevicesState,
         owner: i64,
         route: &str,
     ) -> Option<serde_json::Value> {
-        let services = RuntimeRequestServices {
-            auth: &self.0,
-            mysql: &state.mysql,
-            transport: state.into(),
-            proxy: &AccountProxy,
-        };
         wegent_runtime_work::call_owned_runtime(
-            &services,
+            &self.services(state),
             owner,
             route,
             "runtime.capacity.get",

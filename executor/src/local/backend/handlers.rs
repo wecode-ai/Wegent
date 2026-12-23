@@ -351,23 +351,10 @@ where
                         "Portable transcript turns are available only on the local device",
                     )));
                 }
+                let mut payload = payload;
                 if config.device_type == "app" {
-                    // Scoped grants are issued by the Backend after validating the caller.
-                    let access_scope = payload.get("appTaskAccessScope").and_then(Value::as_str);
-                    let consent_method = match method.as_str() {
-                        "runtime.stand_in.role_task.start"
-                            if payload["payload"]["intent"]["roleId"] == "@primary" =>
-                        {
-                            "runtime.tasks.create"
-                        }
-                        "runtime.runner.catalog"
-                            if payload["payload"].get("codeProjects").is_some() =>
-                        {
-                            "runtime.tasks.list"
-                        }
-                        _ => method.as_str(),
-                    };
-                    if let Err(error) = remote_task_access.authorize(consent_method, access_scope) {
+                    if let Err(error) = remote_task_access.authorize_request(&method, &mut payload)
+                    {
                         return Some(runtime_error_response(error));
                     }
                 }

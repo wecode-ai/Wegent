@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 use wegent_execution_contracts::command::CommandResult;
 use wegent_filesystem::atomic_file::{write_atomic_file, WriteStage};
 
+use crate::text_encoding::decode_text;
+
 const MAX_TEXT_FILE_BYTES: usize = 256 * 1024;
 const MAX_BINARY_CHUNK_BYTES: usize = 512 * 1024;
 #[cfg(test)]
@@ -136,13 +138,13 @@ fn read_text_file(root: &Path, args: &[String]) -> Result<Value, String> {
         .map_err(|error| format!("Failed to read file: {error}"))?;
     let truncated = bytes.len() > MAX_TEXT_FILE_BYTES;
     bytes.truncate(MAX_TEXT_FILE_BYTES);
-    let editable = !truncated && std::str::from_utf8(&bytes).is_ok();
+    let decoded = decode_text(&bytes, truncated);
     Ok(json!({
         "success": true,
         "path": target.to_string_lossy(),
         "name": target.file_name().and_then(|name| name.to_str()).unwrap_or_default(),
-        "content": String::from_utf8_lossy(&bytes),
-        "editable": editable,
+        "content": decoded.content,
+        "editable": !truncated && decoded.is_utf8,
         "revision": sha256_revision(&bytes),
         "truncated": truncated,
         "size": metadata.len(),
@@ -426,6 +428,36 @@ mod tests {
             fs::read_to_string(target).expect("read original file"),
             "hello"
         );
+    }
+
+    #[test]
+    fn gbk_text_files_are_readable_but_never_rewritten() {
+        let directory = tempfile::tempdir().expect("create workspace");
+        let target = directory.path().join("gbk.csv");
+        // "姓名,城市\n张三,北京\n" encoded as GBK.
+        let bytes = b"\xd0\xd5\xc3\xfb,\xb3\xc7\xca\xd0\n\xd5\xc5\xc8\xfd,\xb1\xb1\xbe\xa9\n";
+        fs::write(&target, bytes).expect("seed GBK file");
+
+        let read = execute_blocking(
+            "workspace_read_text_file",
+            directory.path().to_str(),
+            &["gbk.csv".to_owned()],
+            None,
+        )
+        .expect("read GBK file");
+        assert_eq!(read["content"], "姓名,城市\n张三,北京\n");
+        assert_eq!(read["editable"], false);
+        assert_eq!(read["revision"], sha256_revision(bytes));
+
+        let error = execute_blocking(
+            "workspace_write_text_file",
+            directory.path().to_str(),
+            &["gbk.csv".to_owned(), sha256_revision(bytes)],
+            Some("updated"),
+        )
+        .expect_err("reject saving over a GBK file");
+        assert_eq!(error, "File is not valid UTF-8");
+        assert_eq!(fs::read(target).expect("read original file"), bytes);
     }
 
     #[test]

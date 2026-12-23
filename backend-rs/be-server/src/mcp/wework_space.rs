@@ -2,20 +2,28 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! WeWork Space MCP. Project reads use a fresh session after transport authentication.
+mod authorization;
 mod batch;
-mod legacy;
+mod catalog;
+mod files;
+mod notify;
+mod reads;
+mod spaces;
+mod workflow;
+mod writes;
 use super::{
     protocol::{self, InboundMessage, RpcRequest},
-    tools::{self, Literal, Param, ParamKind, Tool},
-    transport,
+    tools, transport,
 };
 use crate::{
     auth::{self, UserRow},
     state::AppState,
 };
 use brz_http_server::{Response, StatusCode};
+use catalog::listing;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use wegent_project_coordination::{
     LoopItemReads,
     board_snapshot::repository::{BoardSnapshotRepository, ProjectAccess, has_permission},
@@ -23,76 +31,71 @@ use wegent_project_coordination::{
         LOOP_ITEMS_COLUMNS, ProjectListRow, WORKSPACE_ID_COLUMN, response::project_response,
     },
     loop_tasks::{
-        item_response::{ProjectFacts, response_values},
+        item_response::{ProjectFacts, response_values, response_values_many},
         loop_repository::{TaskItemFullRow, visible_item_filter_sql},
     },
 };
 
 const SERVER: &str = "wegent-wework-space-mcp";
-const TOOLS: &[Tool] = &[
-    Tool {
-        name: "list_board_items",
-        description: "List project Issues (事项), distinct from personal tasks and conversations. Use the current project's space_id for unqualified Issue requests. Identify the project and Issue ID in results; for an empty result, state that the queried project has no matching Issues.",
-        params: &[
-            Param {
-                name: "space_id",
-                kind: ParamKind::Str,
-                description: "",
-                required: false,
-                default: Some(Literal::Str("")),
-            },
-            Param {
-                name: "participating",
-                kind: ParamKind::Bool,
-                description: "",
-                required: false,
-                default: Some(Literal::Bool(false)),
-            },
-        ],
-        defs: &[],
-        generated_docstring: true,
-    },
-    Tool {
-        name: "describe_space_board",
-        description: "Describe a project's board configuration, capabilities and limits.",
-        params: &[Param {
-            name: "space",
-            kind: ParamKind::Object,
-            description: "Project space reference",
-            required: true,
-            default: None,
-        }],
-        defs: &[],
-        generated_docstring: true,
-    },
-    Tool {
-        name: "search_space_member_candidates",
-        description: "Search active accounts by username or email to invite to this project. Resolve ambiguous matches before adding.",
-        params: &[
-            Param {
-                name: "space",
-                kind: ParamKind::Object,
-                description: "Project space reference",
-                required: true,
-                default: None,
-            },
-            Param {
-                name: "query",
-                kind: ParamKind::Str,
-                description: "",
-                required: true,
-                default: None,
-            },
-        ],
-        defs: &[],
-        generated_docstring: true,
-    },
-];
-
+#[brz_http_server::post("/mcp/wework-space/sse",access=public)]
+#[allow(clippy::too_many_arguments)]
+async fn internal_board_post(
+    #[inject(state)] state: &Arc<AppState>,
+    #[header("accept")] accept: Option<&str>,
+    #[header("content-type")] content_type: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("authorization")] authorization: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+    #[header("x-wework-automation-device")] device: Option<&str>,
+    #[header("x-wework-automation-task")] task: Option<&str>,
+    body: &[u8],
+) -> Response {
+    wework_space_sse_post(
+        state,
+        accept,
+        content_type,
+        protocol_version,
+        authorization,
+        origin,
+        device,
+        task,
+        body,
+    )
+    .await
+}
+#[brz_http_server::get("/api/mcp/wework-space/sse", access = public)]
+async fn board_get(
+    #[header("accept")] accept: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+) -> Response {
+    let response = if !transport::accepts_sse(accept) {
+        transport::json_response(
+            StatusCode::NOT_ACCEPTABLE,
+            protocol::server_error_body(
+                protocol::INVALID_REQUEST,
+                "Not Acceptable: Client must accept text/event-stream",
+            ),
+        )
+    } else if !protocol::protocol_version_supported(protocol_version) {
+        transport::unsupported_protocol_version(protocol_version)
+    } else {
+        transport::sse_stream_response()
+    };
+    transport::source_cors(response, origin)
+}
+#[brz_http_server::get("/mcp/wework-space/sse", access = public)]
+async fn internal_board_get(
+    #[header("accept")] accept: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+) -> Response {
+    board_get(accept, protocol_version, origin).await
+}
 #[brz_http_server::post("/api/mcp/wework-space/sse",access=public)]
 #[allow(clippy::too_many_arguments)]
 async fn wework_space_sse_post(
-    #[inject(state)] state: &AppState,
+    #[inject(state)] state: &Arc<AppState>,
     #[header("accept")] accept: Option<&str>,
     #[header("content-type")] content_type: Option<&str>,
     #[header("mcp-protocol-version")] protocol_version: Option<&str>,
@@ -104,26 +107,12 @@ async fn wework_space_sse_post(
 ) -> Response {
     let response = match transport::prepare_message(accept, content_type, protocol_version, body) {
         Ok(InboundMessage::Request(request)) => {
-            if legacy::handles(&request)
-                && std::env::var("WEGENT_RS_PYTHON_FALLBACK_ENABLED").as_deref() != Ok("false")
-            {
-                let response = legacy::forward(
-                    body,
-                    [
-                        ("authorization", authorization),
-                        ("mcp-protocol-version", protocol_version),
-                        ("x-wework-automation-device", device),
-                        ("x-wework-automation-task", task),
-                        ("origin", origin),
-                    ],
-                )
-                .await;
-                return transport::source_cors(response, origin);
-            }
             let reply = if request.method == "tools/call" {
-                match parse_tool(request.params.as_ref()) {
+                match decode_tool(request.params) {
                     Ok(tool) => {
-                        let result = call(state, authorization, tool)
+                        let source = (device.is_some() || task.is_some())
+                            .then(|| json!({"device_id":device,"task_id":task}));
+                        let result = call_with_source(state, authorization, tool, source)
                             .await
                             .unwrap_or_else(|message| json!({"error":message}));
                         protocol::success_body(&request.id, &text(result))
@@ -150,7 +139,7 @@ fn dispatch(request: &RpcRequest) -> String {
         "prompts/list" => json!({"prompts":[]}),
         "resources/list" => json!({"resources":[]}),
         "resources/templates/list" => json!({"resourceTemplates":[]}),
-        "tools/list" => batch::listing(),
+        "tools/list" => return protocol::success_body(&request.id, listing()),
         _ => {
             return protocol::error_body(
                 &request.id,
@@ -174,6 +163,8 @@ struct Space {
 #[derive(Deserialize)]
 #[serde(tag = "name", content = "arguments", rename_all = "snake_case")]
 enum BoardTool {
+    #[serde(skip)]
+    Extended(String, Value),
     GetBoardOperation(Value),
     BatchUpdateBoardItems(Value),
     BatchAssignBoardItems(Value),
@@ -215,18 +206,28 @@ fn native_tool(name: &str) -> bool {
             | batch::CREATE_NAME
             | LIST_SPACE_MEMBERS
             | ADD_SPACE_MEMBER
-    ) || TOOLS.iter().any(|t| t.name == name)
+            | "list_board_items"
+            | "describe_space_board"
+            | "search_space_member_candidates"
+    )
 }
 
+#[cfg(test)]
 fn parse_tool(params: Option<&Value>) -> Result<BoardTool, String> {
-    let params = params.ok_or("Invalid arguments")?;
-    let name = params["name"].as_str().ok_or("Invalid arguments")?;
-    if !native_tool(name) {
-        return Err(format!("Unknown tool: {name}"));
-    }
-    let mut params = params.clone();
+    decode_tool(params.cloned())
+}
+fn decode_tool(params: Option<Value>) -> Result<BoardTool, String> {
+    let mut params = params.ok_or("Invalid arguments")?;
+    let name = params["name"]
+        .as_str()
+        .ok_or("Invalid arguments")?
+        .to_owned();
     if params["arguments"].is_null() {
         params["arguments"] = json!({});
+    }
+    if !native_tool(&name) {
+        catalog::validate(&name, &params["arguments"])?;
+        return Ok(BoardTool::Extended(name, params["arguments"].take()));
     }
     serde_json::from_value(params).map_err(|_| format!("Invalid arguments for tool: {name}"))
 }
@@ -240,6 +241,10 @@ const NOT_FOUND: &str = "Project not found";
 
 #[derive(Default)]
 struct Context {
+    device_manager_execution_id: Option<i64>,
+    labels: Value,
+    subtask_id: Option<i64>,
+    automation_source: Option<Value>,
     task_id: Option<i64>,
     board_scope: Option<Value>,
     project: Option<String>,
@@ -266,10 +271,14 @@ impl Context {
             };
         }
         Self {
+            labels: labels.clone(),
+            device_manager_execution_id: None,
             task_id: None,
+            subtask_id: None,
+            automation_source: None,
             board_scope: Some(batch::scope(labels)),
             project: Some(crate::json_compat::python_str(project)),
-            executor: labels["dispatchRole"] == "executor",
+            executor: authorization::is_executor(labels),
             member_management_restricted: project_group
                 || crate::json_compat::python_truthy(&labels["dispatchRole"]),
         }
@@ -287,19 +296,18 @@ impl Context {
     }
 }
 
-async fn caller(state: &AppState, authorization: Option<&str>) -> ToolResult<(UserRow, Context)> {
-    if let Some(identity) = wegent_identity::task_token::verify(&state.auth, authorization) {
-        let task = state
-            .task_store
-            .get_task(identity.task_id)
-            .await
-            .map_err(unavailable)?
-            .ok_or(AUTH)?;
-        let column = crate::task_store::task_column_index("json").ok_or(AUTH)?;
-        let document: brz_mysql::Json<Value> = task.get_at(column).map_err(unavailable)?;
-        let mut context = Context::from_labels(&document.0["metadata"]["labels"]);
+async fn caller(
+    state: &AppState,
+    authorization: Option<&str>,
+    manager: bool,
+) -> ToolResult<(UserRow, Context)> {
+    if let Some(identity) = authorization::identity(state, authorization) {
+        let mut context = authorization::resolve(state, &identity, manager).await?;
+        context.device_manager_execution_id = identity.device_manager_execution_id;
+        context.subtask_id = Some(identity.subtask_id);
         context.task_id = Some(identity.task_id);
-        context.member_management_restricted |= identity.project_group_execution;
+        context.member_management_restricted |=
+            identity.project_group_execution || identity.device_manager_execution_id.is_some();
         let user: Option<UserRow> = state
             .mysql
             .fetch_optional(
@@ -327,6 +335,20 @@ async fn access(state: &AppState, project_id: i64, user_id: i32) -> ToolResult<P
 
 fn member_error(code: &str, message: &str) -> Value {
     json!({"error":{"code":code,"message":message,"retryable":false}})
+}
+
+/// `list_board_items` admits only user or manager callers; Python rejects every
+/// executor dispatch through `resolve_space_id(action="list_board_items")`.
+fn list_board_items_target(context: &Context, space_id: &str) -> Result<i64, Value> {
+    if context.executor {
+        return Err(member_error(
+            "scope_violation",
+            "Dispatch role cannot perform this operation",
+        ));
+    }
+    context
+        .project_id(space_id)
+        .map_err(|message| json!({"error":message}))
 }
 
 fn member_project(context: &Context, space: &Space) -> Result<i64, Value> {
@@ -427,8 +449,24 @@ async fn list_members(
     }))
 }
 
-async fn call(state: &AppState, authorization: Option<&str>, tool: BoardTool) -> ToolResult<Value> {
-    let (user, context) = caller(state, authorization).await?;
+#[cfg(test)]
+async fn call(
+    state: &Arc<AppState>,
+    authorization: Option<&str>,
+    tool: BoardTool,
+) -> ToolResult<Value> {
+    call_with_source(state, authorization, tool, None).await
+}
+
+async fn call_with_source(
+    state: &Arc<AppState>,
+    authorization: Option<&str>,
+    tool: BoardTool,
+    source: Option<Value>,
+) -> ToolResult<Value> {
+    let manager = matches!(&tool,BoardTool::Extended(name,_) if matches!(name.as_str(),"submit_workflow_plan"|"update_issue_status"));
+    let (user, mut context) = caller(state, authorization, manager).await?;
+    context.automation_source = source;
     if let BoardTool::BatchUpdateBoardItems(arguments) = tool {
         return batch::execute(state, &user, &context, batch::NAME, arguments).await;
     }
@@ -439,6 +477,9 @@ async fn call(state: &AppState, authorization: Option<&str>, tool: BoardTool) ->
         return batch::execute(state, &user, &context, batch::CREATE_NAME, arguments).await;
     }
     let id = match &tool {
+        BoardTool::Extended(name, args) => {
+            return catalog::execute(state, user, &context, name, args).await;
+        }
         BoardTool::GetBoardOperation(arguments) => {
             return batch::read(state, &user, &context, arguments).await;
         }
@@ -486,13 +527,11 @@ async fn call(state: &AppState, authorization: Option<&str>, tool: BoardTool) ->
         }
         BoardTool::ListBoardItems {
             space_id,
-            participating,
-        } => {
-            if context.executor && *participating {
-                return Err("Executor cannot enumerate participating Issues");
-            }
-            context.project_id(space_id)?
-        }
+            participating: _,
+        } => match list_board_items_target(&context, space_id) {
+            Ok(id) => id,
+            Err(error) => return Ok(error),
+        },
         BoardTool::DescribeSpaceBoard { space } => {
             if space.project_store != "backend" {
                 return Err("This MCP server cannot access local devices");
@@ -514,7 +553,8 @@ async fn call(state: &AppState, authorization: Option<&str>, tool: BoardTool) ->
         .map_err(unavailable)?
         .ok_or(NOT_FOUND)?;
     match tool {
-        BoardTool::BatchUpdateBoardItems(_)
+        BoardTool::Extended(..)
+        | BoardTool::BatchUpdateBoardItems(_)
         | BoardTool::GetBoardOperation(_)
         | BoardTool::BatchAssignBoardItems(_)
         | BoardTool::BatchCreateBoardItems(_)
@@ -633,14 +673,9 @@ async fn list(state: &AppState, user: &UserRow, id: i64, participating: bool) ->
         provider_is_local: project.task_provider() == "local",
         default_issue_security: project.default_issue_security(),
     };
-    let mut items = Vec::with_capacity(rows.len());
-    for item in rows {
-        items.push(
-            response_values(&reads, &item, user, &facts, None)
-                .await
-                .map_err(unavailable)?,
-        );
-    }
+    let items = response_values_many(&reads, &rows, user, &facts, Some(&permission))
+        .await
+        .map_err(unavailable)?;
     Ok(list_result(items, participating))
 }
 

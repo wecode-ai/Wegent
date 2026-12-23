@@ -27,16 +27,6 @@ router = APIRouter(tags=["system-skills"])
 logger = logging.getLogger(__name__)
 
 
-@router.get("/providers", response_model=SystemSkillProviderListResponse)
-def list_system_skill_providers(
-    current_user: User = Depends(security.get_current_user),
-) -> SystemSkillProviderListResponse:
-    """List available system skill providers."""
-    _ = current_user
-    return system_skill_provider_service.list_providers()
-
-
-@router.get("", response_model=SystemSkillListResponse)
 async def list_system_skills(
     providerKey: Optional[str] = Query(None),
     keyword: Optional[str] = Query(None),
@@ -62,11 +52,6 @@ async def list_system_skills(
     )
 
 
-@router.post(
-    "/install",
-    response_model=InstalledSkill,
-    status_code=status.HTTP_201_CREATED,
-)
 async def install_system_skill(
     request: SystemSkillInstallRequest,
     db: Session = Depends(get_db),
@@ -97,11 +82,6 @@ async def install_system_skill(
     return installed
 
 
-@router.post(
-    "/install/personal",
-    response_model=InstalledSkill,
-    status_code=status.HTTP_201_CREATED,
-)
 async def install_personal_skill(
     request: PersonalSkillInstallRequest,
     db: Session = Depends(get_db),
@@ -130,7 +110,6 @@ async def install_personal_skill(
     return installed
 
 
-@router.get("/installed", response_model=InstalledSkillListResponse)
 def list_installed_system_skills(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),
@@ -142,7 +121,6 @@ def list_installed_system_skills(
     )
 
 
-@router.put("/installed/{installed_id}", response_model=InstalledSkill)
 async def update_installed_system_skill(
     installed_id: int,
     request: SystemSkillUpdateInstalledRequest,
@@ -174,7 +152,6 @@ async def update_installed_system_skill(
     return installed
 
 
-@router.delete("/installed/{installed_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def uninstall_installed_system_skill(
     installed_id: int,
     db: Session = Depends(get_db),

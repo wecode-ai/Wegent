@@ -30,6 +30,16 @@ pub(crate) const USER_FOR_PIPELINE: &str =
 pub const PIPELINE_UNAVAILABLE: &str =
     "Pipeline cannot continue: the Team, stage, or next Bot is unavailable";
 
+/// Decode a locked task row for manual pipeline confirmation.
+pub fn pipeline_confirmation_payload(row: &MysqlRow, owner: i64) -> Option<Value> {
+    if task_column::<i64>(row, "user_id") != Some(owner)
+        || !matches!(task_column::<i64>(row, "is_active"), Some(1..=3))
+    {
+        return None;
+    }
+    task_column::<Json<Value>>(row, "json").map(|payload| payload.0)
+}
+
 /// Committed next turn; executor dispatch happens after the transaction closes.
 pub struct PipelineStageAdvance {
     pub task_id: i64,
@@ -747,6 +757,37 @@ fn is_current_completion(completed_id: i64, latest_assistant_id: Option<i64>) ->
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn locked_pipeline_confirmation_rejects_deleted_and_deleting_rows() {
+        use super::*;
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
+
+        for (state, allowed) in [(0, false), (1, true), (2, true), (3, true), (4, false)] {
+            let fixture = MysqlRows::start(move |_| {
+                vec![
+                    ("id", Cell::I64(42)),
+                    ("user_id", Cell::I64(7)),
+                    ("kind", Cell::Text("Task".into())),
+                    ("name", Cell::Text("pipeline".into())),
+                    ("namespace", Cell::Text("default".into())),
+                    ("json", Cell::Text(r#"{"spec":{"currentStage":0},"status":{"status":"PENDING_CONFIRMATION"}}"#.into())),
+                    ("is_active", Cell::I8(state)),
+                ]
+            }).await;
+            let row: MysqlRow = fixture
+                .mysql
+                .fetch_one("SELECT * FROM tasks", ())
+                .await
+                .unwrap();
+            let payload = pipeline_confirmation_payload(&row, 7);
+            assert_eq!(payload.is_some(), allowed);
+            if let Some(payload) = payload {
+                assert_eq!(payload["spec"]["currentStage"], 0);
+            }
+            assert!(pipeline_confirmation_payload(&row, 8).is_none());
+        }
+    }
+
     use super::*;
     use crate::sql_test_support::mysql_pool_server;
 

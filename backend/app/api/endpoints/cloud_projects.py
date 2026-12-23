@@ -21,7 +21,6 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_db
 from app.api.endpoints.adapter.attachments import _build_content_disposition
 from app.api.endpoints.issue_assignment_actions import assign_project_issue
-from app.api.router import standalone_route
 from app.core.security import (
     get_current_user,
     get_current_user_jwt_apikey_tasktoken,
@@ -112,11 +111,6 @@ def _collaboration_message_body(
     return "\n\n".join(sections)
 
 
-@router.post(
-    "/{project_id}/message-imports",
-    response_model=CollaborationMessageImportResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def import_chat_messages(
     project_id: int,
     values: CollaborationMessageImportCreate,
@@ -196,10 +190,8 @@ def import_chat_messages(
     )
 
 
-@standalone_route(
-    reference_router.post(
-        "", response_model=CloudProjectResponse, status_code=status.HTTP_201_CREATED
-    )
+@reference_router.post(
+    "", response_model=CloudProjectResponse, status_code=status.HTTP_201_CREATED
 )
 @cloud_only_router.post(
     "", response_model=CloudProjectResponse, status_code=status.HTTP_201_CREATED
@@ -215,7 +207,6 @@ def create_cloud_project(
     return _project_response(db, project, current_user)
 
 
-@legacy_router.get("/{project_id}", response_model=CloudProjectResponse)
 def get_cloud_project(
     project_id: int,
     db: Session = Depends(get_db),
@@ -225,9 +216,7 @@ def get_cloud_project(
     return _project_response(db, project, current_user)
 
 
-@standalone_route(
-    cloud_only_router.patch("/{project_id}", response_model=CloudProjectResponse)
-)
+@cloud_only_router.patch("/{project_id}", response_model=CloudProjectResponse)
 @reference_router.patch("/{project_id}", response_model=CloudProjectResponse)
 def update_cloud_project(
     project_id: int,
@@ -239,7 +228,6 @@ def update_cloud_project(
     return _project_response(db, project, current_user)
 
 
-# @router.post('/{project_id}/execution-environments')  # Public route handled by Rust.
 @reference_router.post(
     "/{project_id}/execution-environments",
     response_model=WorkspaceExecutionEnvironmentResponse,
@@ -258,25 +246,6 @@ async def add_project_execution_environment(
     )
 
 
-@router.delete(
-    "/{project_id}/execution-environments/{device_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
-def remove_project_execution_environment(
-    project_id: int,
-    device_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
-) -> None:
-    cloud_project_service.remove_execution_environment(
-        db, project_id, device_id, current_user.id
-    )
-
-
-@router.post(
-    "/{project_id}/execution-environment/initialize",
-    response_model=CloudProjectResponse,
-)
 async def initialize_project_execution_environment(
     project_id: int,
     values: ExecutionEnvironmentInitialize,
@@ -293,7 +262,6 @@ async def initialize_project_execution_environment(
     return _project_response(db, project, current_user)
 
 
-# @router.get('/{project_id}/chat-agents')  # Public route handled by Rust.
 @reference_router.get(
     "/{project_id}/chat-agents", response_model=list[ProjectChatAgentView]
 )
@@ -311,7 +279,6 @@ def list_project_chat_agents(
     )
 
 
-# @router.get('/{project_id}/board-snapshot')  # Public route handled by Rust.
 @reference_router.get(
     "/{project_id}/board-snapshot",
     response_model=ProjectBoardSnapshotResponse,
@@ -324,7 +291,6 @@ def get_project_board_snapshot(
     return project_board_snapshot_service.get(db, project_id, current_user.id)
 
 
-# @router.post('/{project_id}/chat-agents')  # Public route handled by Rust.
 @reference_router.post(
     "/{project_id}/chat-agents",
     response_model=ProjectChatAgentView,
@@ -341,7 +307,6 @@ def create_project_chat_agent(
     )
 
 
-# @router.patch('/{project_id}/chat-agents/{agent_id}')  # Public route handled by Rust.
 @reference_router.patch(
     "/{project_id}/chat-agents/{agent_id}", response_model=ProjectChatAgentView
 )
@@ -361,7 +326,6 @@ def update_project_chat_agent(
     )
 
 
-# @router.post('/{project_id}/loop-items/{item_id}/assign')  # Public route handled by Rust.
 @reference_router.post(
     "/{project_id}/loop-items/{item_id}/assign",
     response_model=LoopItemResponse,
@@ -391,97 +355,6 @@ async def assign_loop_item(
     )
 
 
-@router.post(
-    "/{project_id}/loop-items/{item_id}/approve",
-    response_model=LoopItemResponse,
-)
-def approve_loop_item_run(
-    project_id: int,
-    item_id: str,
-    values: LoopItemApproval,
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> LoopItemResponse:
-    """Approve a pending robot run. Only the robot creator can approve."""
-
-    if external_loop_item_provider.is_external_item(db, item_id):
-        response = external_loop_item_provider.approve_run(
-            db,
-            project_id=project_id,
-            item_id=item_id,
-            user_id=current_user.id,
-            values=values,
-        )
-        from app.tasks.robot_queue_tasks import consume_queues_background
-
-        background_tasks.add_task(consume_queues_background)
-        return LoopItemResponse.model_validate(response)
-    item = loop_item_service.approve_run(
-        db,
-        project_id=project_id,
-        item_id=item_id,
-        user_id=current_user.id,
-        values=values,
-    )
-    from app.tasks.robot_queue_tasks import consume_queues_background
-
-    background_tasks.add_task(consume_queues_background)
-    publish_loop_item_changed(
-        db,
-        item=item,
-        reason="execution_approved",
-        actor_user_id=current_user.id,
-    )
-    access = cloud_project_service.access(db, project_id, current_user.id)
-    return LoopItemResponse.model_validate(
-        loop_item_service.response_values(db, item, current_user.id, access=access)
-    )
-
-
-@router.post(
-    "/{project_id}/loop-items/{item_id}/reject",
-    response_model=LoopItemResponse,
-)
-def reject_loop_item_run(
-    project_id: int,
-    item_id: str,
-    values: LoopItemApproval,
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> LoopItemResponse:
-    """Reject a pending robot run. Only the robot creator can reject."""
-
-    if external_loop_item_provider.is_external_item(db, item_id):
-        response = external_loop_item_provider.reject_run(
-            db,
-            project_id=project_id,
-            item_id=item_id,
-            user_id=current_user.id,
-            values=values,
-        )
-        return LoopItemResponse.model_validate(response)
-    item = loop_item_service.reject_run(
-        db,
-        project_id=project_id,
-        item_id=item_id,
-        user_id=current_user.id,
-        values=values,
-    )
-    publish_loop_item_changed(
-        db,
-        item=item,
-        reason="execution_rejected",
-        actor_user_id=current_user.id,
-    )
-    access = cloud_project_service.access(db, project_id, current_user.id)
-    return LoopItemResponse.model_validate(
-        loop_item_service.response_values(db, item, current_user.id, access=access)
-    )
-
-
-@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def archive_cloud_project(
     project_id: int,
     version: int,
@@ -491,7 +364,6 @@ def archive_cloud_project(
     cloud_project_service.archive(db, project_id, current_user.id, version)
 
 
-# @router.post('/{project_id}/members')  # Public route handled by Rust.
 @reference_router.post(
     "/{project_id}/members",
     response_model=CloudProjectMemberResponse,
@@ -507,10 +379,6 @@ def add_cloud_project_member(
     return CloudProjectMemberResponse.model_validate(member)
 
 
-@router.patch(
-    "/{project_id}/members/{member_user_id}",
-    response_model=CloudProjectMemberResponse,
-)
 def update_cloud_project_member(
     project_id: int,
     member_user_id: int,
@@ -524,10 +392,6 @@ def update_cloud_project_member(
     return CloudProjectMemberResponse.model_validate(member)
 
 
-@router.delete(
-    "/{project_id}/members/{member_user_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
 def remove_cloud_project_member(
     project_id: int,
     member_user_id: int,
@@ -537,7 +401,6 @@ def remove_cloud_project_member(
     cloud_project_service.remove_member(db, project_id, member_user_id, current_user.id)
 
 
-# @router.get('/{project_id}/files')  # Public route handled by Rust.
 @reference_router.get("/{project_id}/files", response_model=CloudFileListResponse)
 def list_cloud_files(
     project_id: int,
@@ -551,7 +414,6 @@ def list_cloud_files(
     )
 
 
-# @router.get('/{project_id}/delivery-files')  # Public route handled by Rust.
 @reference_router.get(
     "/{project_id}/delivery-files", response_model=ProjectDeliveryFileListResponse
 )
@@ -586,7 +448,6 @@ def list_project_delivery_files(
     )
 
 
-# @router.get('/{project_id}/task-attachments')  # Public route handled by Rust.
 @reference_router.get(
     "/{project_id}/task-attachments",
     response_model=ProjectLoopItemAttachmentListResponse,
@@ -612,11 +473,6 @@ def list_project_task_attachments(
     )
 
 
-@router.post(
-    "/{project_id}/folders",
-    response_model=CloudFileResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def create_cloud_folder(
     project_id: int,
     values: CloudFolderCreate,
@@ -629,11 +485,6 @@ def create_cloud_folder(
     return CloudFileResponse.model_validate(folder)
 
 
-@router.post(
-    "/{project_id}/files",
-    response_model=CloudFileResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def upload_cloud_file(
     project_id: int,
     file: UploadFile = File(...),
@@ -652,10 +503,8 @@ def upload_cloud_file(
     return CloudFileResponse.model_validate(uploaded)
 
 
-@standalone_route(
-    cloud_only_router.get(
-        "/files/{file_id}/access", response_model=CloudFileAccessResponse
-    )
+@cloud_only_router.get(
+    "/files/{file_id}/access", response_model=CloudFileAccessResponse
 )
 @reference_router.get("/files/{file_id}/access", response_model=CloudFileAccessResponse)
 def access_cloud_file(
@@ -668,7 +517,6 @@ def access_cloud_file(
     )
 
 
-@router.get("/files/{file_id}/content")
 def read_cloud_file(
     file_id: int,
     db: Session = Depends(get_db),
@@ -684,7 +532,6 @@ def read_cloud_file(
     )
 
 
-@router.patch("/files/{file_id}", response_model=CloudFileResponse)
 def move_cloud_file(
     file_id: int,
     values: CloudFileMove,
@@ -697,7 +544,6 @@ def move_cloud_file(
     return CloudFileResponse.model_validate(file)
 
 
-@router.delete("/files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_cloud_file(
     file_id: int,
     recursive: bool = Query(default=False),

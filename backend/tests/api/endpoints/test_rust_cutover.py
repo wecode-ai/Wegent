@@ -59,9 +59,7 @@ def test_route_path_canonicalization(path: str, expected: str) -> None:
     ("module", "names"),
     [
         ("deliveries", ("list_issue_assignments", "list_loop_item_tasks")),
-        ("internal.robot_queue", ("emit_runtime_rpc",)),
         ("loop_item_executions", ("execution_statuses",)),
-        ("wework_transcripts", ("release_lease_endpoint",)),
         ("groups", ("list_groups",)),
         (
             "adapter.attachments",
@@ -98,11 +96,11 @@ def test_url_metadata_cleanup_preserves_shared_ssrf_validation() -> None:
     assert callable(url_metadata._validate_url_for_ssrf)
 
 
-def test_execution_callback_retains_shared_python_implementation() -> None:
+def test_execution_callback_keeps_batch_python_route() -> None:
     from app.api.endpoints.internal import callback
 
     assert ("POST", "/internal/callback") not in PYTHON_ROUTES
-    assert callable(callback.handle_callback)
+    assert not hasattr(callback, "handle_callback")
     route = next(
         route
         for route in api_router.routes
@@ -165,37 +163,12 @@ def test_external_knowledge_mount_file_methods():
     assert route.methods == {"GET", "HEAD"}
 
 
+def test_internal_transcript_release_is_not_mounted() -> None:
+    path = "/wework-transcripts/{transcript_id}/lease/release"
+    assert ("POST", _canonical_route_path(path)) not in PYTHON_ROUTES
+
+
 @pytest.mark.parametrize("suffix", ["chat-agents", "board-snapshot", "files"])
-def test_project_alias_keeps_python_ownership(suffix: str) -> None:
+def test_project_aliases_keep_python_ownership(suffix: str) -> None:
     assert ("GET", "/v1/projects/{}/" + suffix) in PYTHON_ROUTES
     assert ("GET", "/v1/cloud-projects/{}/" + suffix) not in PYTHON_ROUTES
-
-
-@pytest.mark.parametrize(
-    "fallback,legacy,registered",
-    [(True, False, False), (False, False, True), (True, True, True)],
-)
-def test_standalone_route_preserves_other_methods(
-    monkeypatch, fallback, legacy, registered
-):
-    from fastapi import APIRouter
-
-    from app.api.router import standalone_route
-    from app.core.config import settings
-
-    monkeypatch.setenv("WEGENT_PYTHON_FALLBACK", "1" if fallback else "0")
-    monkeypatch.setattr(settings, "LEGACY_API_ONLY", legacy)
-    router = APIRouter()
-
-    @standalone_route(router.get("/resource"))
-    def migrated():
-        return True
-
-    @router.post("/resource")
-    def retained():
-        return True
-
-    assert migrated() and retained()
-    assert {method for route in router.routes for method in route.methods} == (
-        {"GET", "POST"} if registered else {"POST"}
-    )

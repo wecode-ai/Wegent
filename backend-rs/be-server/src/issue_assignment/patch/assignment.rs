@@ -376,6 +376,7 @@ pub(in crate::issue_assignment) async fn apply(
             access,
             input,
             AssignmentWrite::Direct(None),
+            None,
         )
         .await
         .map_err(assignment_write_error)?
@@ -388,6 +389,7 @@ pub(in crate::issue_assignment) async fn apply(
             input,
             AssignmentWrite::Direct(None),
             false,
+            None,
         ))
         .await
         .map_err(assignment_write_error)?

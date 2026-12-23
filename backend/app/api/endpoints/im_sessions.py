@@ -8,7 +8,6 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import get_current_user
 from app.models.im_session import IMPrivateSession
 from app.models.user import User
@@ -23,12 +22,6 @@ from shared.telemetry.decorators import trace_async
 im_router = APIRouter()
 
 
-@standalone_route(
-    im_router.get(
-        "/private-sessions",
-        response_model=IMPrivateSessionListResponse,
-    )
-)
 @trace_async("list_private_im_sessions", "im.api")
 async def list_private_sessions(
     db: Session = Depends(get_db),

@@ -31,3 +31,4 @@ wegent-socket-events.workspace = true
 jsonwebtoken = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 wegent-backend-test-support = { workspace = true }
+wegent-identity = { workspace = true, features = ["test-support"] }

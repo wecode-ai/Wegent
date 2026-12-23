@@ -39,9 +39,8 @@ class Runtime:
     container_id: str
     url: str
 
-    @property
-    def archive_download_url(self) -> str:
-        return f"{API}/api/internal/workspace-archives/{self.task_id}/download-url"
+    def archive_url(self, operation: str) -> str:
+        return f"{API}/api/internal/workspace-archives/{self.task_id}/{operation}"
 
     @property
     def proxy_files(self) -> str:
@@ -53,25 +52,35 @@ async def archive_download(
 ) -> httpx.Response:
     token = os.environ.get("E2E_INTERNAL_SERVICE_TOKEN")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return await client.get(runtime.archive_download_url, headers=headers)
+    return await client.get(runtime.archive_url("download-url"), headers=headers)
 
 
-async def assert_archive_download_requires_token(
-    client: httpx.AsyncClient, runtime: Runtime
+async def assert_archive_requires_token(
+    client: httpx.AsyncClient,
+    runtime: Runtime,
+    method: str,
+    operation: str,
+    *,
+    payload: dict[str, str] | None = None,
 ) -> None:
     for case, headers in (
         ("missing", {}),
         ("invalid", {"Authorization": "Bearer invalid-archive-token"}),
     ):
-        response = await client.get(runtime.archive_download_url, headers=headers)
+        response = await client.request(
+            method, runtime.archive_url(operation), headers=headers, json=payload
+        )
+        context = f"{method} {operation} with {case} token"
         assert (
             response.status_code == 401
-        ), f"Archive download with {case} token returned {response.status_code}, expected 401"
-        assert response.headers.get("WWW-Authenticate") == "Bearer", case
+        ), f"{context} returned {response.status_code}, expected 401"
+        assert response.headers.get("WWW-Authenticate") == "Bearer", context
         body = response.json()
-        assert "download_url" not in body and "storage_key" not in body, case
+        assert "download_url" not in body and "storage_key" not in body, context
+        assert "archive" not in body and "success" not in body, context
     print(
-        "PASS archive download rejects missing and invalid tokens with 401", flush=True
+        f"PASS {method} {operation} rejects missing and invalid tokens with 401",
+        flush=True,
     )
 
 
@@ -300,7 +309,7 @@ async def upload_during_cleanup(client: httpx.AsyncClient) -> None:
         assert deleting.result()["reason"] == "sandbox_deleted", deleting.result()
         assert deleting.result()["archived"] is True, deleting.result()
         assert queued.result().status_code == 503, queued.result().text
-        await assert_archive_download_requires_token(client, runtime)
+        await assert_archive_requires_token(client, runtime, "GET", "download-url")
         await uploaded(client, runtime, filename)
         await assert_removed(client, runtime)
     print(
@@ -408,6 +417,14 @@ async def retry_after_skill_and_restore_failure(
             files={"file": (filename, PAYLOAD)},
         )
         upload.raise_for_status()
+        await assert_archive_requires_token(client, runtime, "POST", "archive")
+        await assert_archive_requires_token(
+            client,
+            runtime,
+            "POST",
+            "archive-sandbox",
+            payload={"executor_name": runtime.name},
+        )
         assert (await cleanup(client, runtime))["archived"]
         archive = await uploaded(client, runtime, filename)
         original = (
@@ -446,6 +463,13 @@ async def retry_after_skill_and_restore_failure(
         recovered = await activate(client, runtime.task_id, runtime.name)
         assert recovered["status"] == "running", recovered
         assert recovered["container_name"] != failed["container_name"], recovered
+        await assert_archive_requires_token(
+            client,
+            runtime,
+            "POST",
+            "restore-sandbox",
+            payload={"executor_name": recovered["container_name"]},
+        )
         assert (
             docker(
                 "exec", recovered["container_name"], "cat", f"/home/user/{filename}"

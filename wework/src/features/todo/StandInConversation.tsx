@@ -54,6 +54,8 @@ import {
   selectStandInDelegatedWork,
   standInDelegationsByMessage,
 } from './standInDelegatedBranches'
+import type { collectStandInOverview } from './standInWork'
+import { StandInActivityResult } from './StandInHandoff'
 import { StandInDelegatedWork } from './StandInDelegatedWork'
 import { StandInDelegationPopover, type StandInDelegationTasks } from './StandInDelegationPopover'
 import { useStandInConversationModel } from './useStandInConversationModel'
@@ -64,6 +66,7 @@ export function StandInConversation({
   deviceId,
   roleId,
   onOpenTask,
+  findWork,
   active = true,
   searchActive = active,
   hasPendingWork = false,
@@ -90,6 +93,7 @@ export function StandInConversation({
   userId: number
   deviceId: string
   roleId?: string
+  findWork?: ReturnType<typeof collectStandInOverview>['findWork']
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
   active?: boolean
   searchActive?: boolean
@@ -429,6 +433,22 @@ export function StandInConversation({
               </Button>
             </Tooltip>
           )
+        }
+        renderActivityResult={
+          findWork && (!scope || scope === 'collaboration')
+            ? (message, activity, original) => (
+                <StandInActivityResult
+                  original={original}
+                  message={message}
+                  activity={activity}
+                  userId={userId}
+                  deviceId={deviceId}
+                  findWork={findWork}
+                  readOnly={readOnly || !active}
+                  onOpenTask={onOpenTask}
+                />
+              )
+            : undefined
         }
         renderMessageGaps={
           groups.length

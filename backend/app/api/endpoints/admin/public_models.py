@@ -10,7 +10,6 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.kind import Kind
 from app.models.user import User
@@ -77,7 +76,6 @@ def _model_to_response(model: Kind) -> PublicModelResponse:
     )
 
 
-@standalone_route(router.get("/public-models", response_model=PublicModelListResponse))
 async def list_public_models(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=1000),
@@ -116,13 +114,6 @@ async def list_public_models(
     )
 
 
-@standalone_route(
-    router.post(
-        "/public-models",
-        response_model=PublicModelResponse,
-        status_code=status.HTTP_201_CREATED,
-    )
-)
 async def create_public_model(
     model_data: PublicModelCreate,
     db: Session = Depends(get_db),
@@ -174,9 +165,6 @@ async def create_public_model(
     return _model_to_response(new_model)
 
 
-@standalone_route(
-    router.put("/public-models/{model_id}", response_model=PublicModelResponse)
-)
 async def update_public_model(
     model_data: PublicModelUpdate,
     model_id: int = Path(..., description="Model ID"),
@@ -260,67 +248,3 @@ async def update_public_model(
     db.refresh(model)
 
     return _model_to_response(model)
-
-
-@standalone_route(
-    router.delete("/public-models/{model_id}", status_code=status.HTTP_204_NO_CONTENT)
-)
-async def delete_public_model(
-    model_id: int = Path(..., description="Model ID"),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_admin_user),
-):
-    """
-    Delete a public model (admin only).
-    Deletion is blocked if any public bots (active or inactive) reference this model.
-    """
-    model = (
-        db.query(Kind)
-        .filter(Kind.id == model_id, Kind.user_id == 0, Kind.kind == "Model")
-        .first()
-    )
-    if not model:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Public model with id {model_id} not found",
-        )
-
-    # Check if any public bots (active or inactive) reference this model
-    bots_using_model = (
-        db.query(Kind)
-        .filter(
-            Kind.user_id == 0,
-            Kind.kind == "Bot",
-        )
-        .all()
-    )
-
-    referencing_bots = []
-    for bot in bots_using_model:
-        # Defensive validation: ensure bot.json is a dict
-        if not isinstance(bot.json, dict):
-            continue
-        spec = bot.json.get("spec", {})
-        # Defensive validation: ensure spec is a dict
-        if not isinstance(spec, dict):
-            continue
-        model_ref = spec.get("modelRef")
-        # Defensive validation: ensure modelRef is a dict
-        if not isinstance(model_ref, dict):
-            continue
-        if (
-            model_ref.get("name") == model.name
-            and model_ref.get("namespace", "default") == model.namespace
-        ):
-            referencing_bots.append(bot.name)
-
-    if referencing_bots:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Cannot delete model '{model.name}' because it is referenced by public bots: {', '.join(referencing_bots)}",
-        )
-
-    db.delete(model)
-    db.commit()
-
-    return None

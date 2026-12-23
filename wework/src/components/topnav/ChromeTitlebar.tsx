@@ -8,7 +8,7 @@ import { MacOSTitleBarDragRegion } from '@/components/layout/MacOSTitleBarDragRe
 import { WindowFrameControls } from '@/components/layout/WindowFrameControls'
 import { ApplicationMenuButton } from './ApplicationMenuButton'
 import { DshMenuActions } from '@/features/dsh-runtime/DshMenuActions'
-import { DESKTOP_TOP_BAR_BUTTON_CLASS } from '@/components/layout/DesktopTopBar'
+import { PANE_HEADER_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
 import type { CSSProperties, ReactNode } from 'react'
 import { useElementWidth } from '@wegent/collaboration/dom-events'
 import { WorkspaceTabStrip } from '@/features/workspace-tabs/WorkspaceTabStrip'
@@ -117,29 +117,29 @@ export function ChromeTitlebar({
         <div
           ref={actionsRef}
           data-testid="titlebar-fixed-actions"
-          className="relative z-chrome flex h-full shrink-0 items-center"
+          className="relative z-chrome flex h-full shrink-0 items-center md:gap-1"
         >
           {showWorkspacePortals && (
             <div
               id={TITLEBAR_ACTIONS_PORTAL_ID}
               data-testid="titlebar-actions"
-              className="electron-titlebar-interactive-region pointer-events-auto flex h-full shrink-0 items-center justify-end gap-1"
+              className="electron-titlebar-interactive-region pointer-events-auto flex h-full shrink-0 items-center justify-end gap-1 empty:hidden"
             />
           )}
           <div
             data-testid="titlebar-notifications"
-            className="electron-titlebar-interactive-region flex h-full w-11 shrink-0 items-center justify-center md:w-9"
+            className="electron-titlebar-interactive-region flex h-full shrink-0 items-center justify-center"
           >
             <NotificationCenter />
           </div>
           {isDesktop && (
             <div
               data-testid="titlebar-feedback"
-              className="electron-titlebar-interactive-region pointer-events-auto flex h-full min-w-11 shrink-0 items-center justify-center empty:hidden md:min-w-7"
+              className="electron-titlebar-interactive-region pointer-events-auto flex h-full shrink-0 items-center justify-center gap-1 empty:hidden"
             >
               <DshMenuActions
                 location="titlebar.actions"
-                buttonClassName={DESKTOP_TOP_BAR_BUTTON_CLASS}
+                buttonClassName={PANE_HEADER_BUTTON_CLASS}
               />
             </div>
           )}

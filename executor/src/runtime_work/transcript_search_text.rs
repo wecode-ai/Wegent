@@ -17,6 +17,12 @@ use super::{
     util::{item_type, string_field},
 };
 
+const STAND_IN_ACTIVITY: &str = "stand_in_activity";
+
+pub(super) fn is_stand_in_activity(value: &Value) -> bool {
+    value["source"]["source"] == STAND_IN_ACTIVITY
+}
+
 #[derive(Default)]
 pub(super) struct AsyncReplySearchProjection {
     pending: Vec<(String, Vec<String>)>,
@@ -41,7 +47,7 @@ impl AsyncReplySearchProjection {
             }
             return None;
         }
-        if message["role"] != "user" {
+        if message["role"] != "user" || is_stand_in_activity(message) {
             return None;
         }
         let content =
@@ -203,6 +209,8 @@ fn async_question_prompts(message: &Value) -> Vec<String> {
 #[derive(Clone, Default)]
 pub(super) struct SearchUserPresentations {
     pub restored: HashMap<String, String>,
+    pub activity_clients: HashSet<String>,
+    pub activity_turns: HashSet<String>,
     pub hidden_clients: HashSet<String>,
     pub hidden_turn_prompts: HashSet<String>,
 }
@@ -228,13 +236,15 @@ pub(super) fn codex_turn_search_regions_with_mode(
     let mut turn = turn.clone();
     restore_search_user_content(&mut turn, &presentations.restored);
     let mut messages = search_transcript_messages(&json!({"id": root_thread_id, "turns": [turn]}));
-    // Match the renderer's unbound correction only when its turn has a single prompt.
-    let hide_single_prompt = turn["id"]
-        .as_str()
-        .is_some_and(|id| presentations.hidden_turn_prompts.contains(id))
+    // Only a single native prompt can inherit presentation metadata by turn.
+    let turn_id = turn["id"].as_str().unwrap_or_default();
+    let hidden = presentations.hidden_turn_prompts.contains(turn_id);
+    let activity = presentations.activity_turns.contains(turn_id);
+    let single_prompt = (hidden || activity)
         && messages
             .iter()
             .filter(|message| message["role"] == "user")
+            .take(2)
             .count()
             == 1;
     messages.retain_mut(|message| {
@@ -243,12 +253,21 @@ pub(super) fn codex_turn_search_regions_with_mode(
         }
         let client_id =
             string_field(message, "clientUserMessageId").or_else(|| string_field(message, "id"));
-        if hide_single_prompt
+        if (hidden && single_prompt)
             || client_id
                 .as_ref()
                 .is_some_and(|id| presentations.hidden_clients.contains(id))
         {
             return false;
+        }
+        if message["clientUserMessageId"]
+            .as_str()
+            .map_or(activity && single_prompt, |id| {
+                presentations.activity_clients.contains(id)
+            })
+        {
+            message["source"] = json!({"source":STAND_IN_ACTIVITY});
+            return true;
         }
         if let Some(content) = client_id.and_then(|id| presentations.restored.get(&id)) {
             // Empty UI bodies must also override provider-injected attachment text.
@@ -323,6 +342,11 @@ pub(super) fn canonical_turn_search_regions_with_mode(
             None,
             outcome_only,
         ));
+        // Hidden notifications still separate the surrounding assistant replies.
+        start = index + 1;
+        if is_stand_in_activity(&item["message"]) {
+            continue;
+        }
         if let Some(id) = item["id"].as_str() {
             let raw = item["message"]["content"].as_str().unwrap_or_default();
             let text = user_texts
@@ -331,7 +355,6 @@ pub(super) fn canonical_turn_search_regions_with_mode(
                 .unwrap_or_else(|| ordinary_user_search_text(raw));
             regions.push(user_search_region(id, raw, &text));
         }
-        start = index + 1;
     }
     regions.extend(segment_search_regions(
         &items[start..],

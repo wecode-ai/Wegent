@@ -137,12 +137,24 @@ fn proxy_response(document: Option<OpaqueJson>) -> Result<UserProxyConfigRespons
         FastApiError::unhandled()
     })?;
 
-    Ok(UserProxyConfigResponse {
-        configured: !proxy_url.is_empty(),
-        proxy_url_masked: mask_proxy_url(&proxy_url),
+    Ok(masked_response(
+        &proxy_url,
         proxy_updated_at,
-        updated_at: spec_updated_at,
-    })
+        spec_updated_at,
+    ))
+}
+
+fn masked_response(
+    proxy_url: &str,
+    proxy_updated_at: Option<String>,
+    updated_at: Option<String>,
+) -> UserProxyConfigResponse {
+    UserProxyConfigResponse {
+        configured: !proxy_url.is_empty(),
+        proxy_url_masked: mask_proxy_url(proxy_url),
+        proxy_updated_at,
+        updated_at,
+    }
 }
 
 /// The source `db.query(Kind).filter(Kind.user_id == user_id, Kind.kind ==

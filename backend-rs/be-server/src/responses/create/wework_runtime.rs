@@ -805,6 +805,12 @@ impl wegent_runtime_work::ContinuationCompiler for AppState {
         let selection = continuation_model(selection)?;
         if let Some(team_id) = team_id {
             let mut intent = json!({"schemaVersion":3,"wegentTeamId":team_id,"taskId":task,"deviceId":device,"workspacePath":path,"runtime":history.runtime,"newSession":false,"message":message,"attachmentIds":attachment_ids,"origin":history.origin});
+            if let Some(provider) = binding
+                .and_then(|h| h["providerInstanceId"].as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                intent["providerInstanceId"] = json!(provider);
+            }
             if let Some(model) = selection {
                 intent["modelId"] = json!(model.model_name);
                 intent["modelType"] = json!(model.model_type);
@@ -831,6 +837,11 @@ impl wegent_runtime_work::ContinuationCompiler for AppState {
             .chars()
             .take(80)
             .collect();
+        let (acp_native, delegated_acp_cloud) = if history.runtime == "acp" {
+            resolve_acp_continuation_model(binding, selection.as_ref())?
+        } else {
+            (None, None)
+        };
         let native = selection
             .as_ref()
             .filter(|s| history.runtime == "codex" && s.model_type == "runtime");
@@ -843,6 +854,11 @@ impl wegent_runtime_work::ContinuationCompiler for AppState {
                 account.preferences.clone(),
             )
         });
+        let cloud_selection = if acp_native.is_some() || native.is_some() {
+            None
+        } else {
+            delegated_acp_cloud.as_ref().or(selection.as_ref())
+        };
         let mut request = compile_execution(
             self,
             account,
@@ -851,12 +867,15 @@ impl wegent_runtime_work::ContinuationCompiler for AppState {
             message,
             &title,
             "",
-            selection.as_ref().filter(|_| native.is_none()),
+            cloud_selection,
             attachment_ids,
             history.personal_runtime_control && !context.authorized_board_task(),
         )
         .await?;
-        if let Some((model, name, role, preferences)) = principal {
+        if let Some((model_id, provider, options)) = acp_native {
+            request["model_config"] = json!({"model_id": model_id, "model_provider": provider});
+            materialize::apply_runtime_options(&mut request, &options)?;
+        } else if let Some((model, name, role, preferences)) = principal {
             request["model_config"] = if let Some(provider) = model
                 .options
                 .get("runnerModelProvider")
@@ -912,6 +931,49 @@ impl wegent_runtime_work::ContinuationCompiler for AppState {
     }
 }
 
+type AcpContinuationResolution = (
+    Option<(String, String, Map<String, Value>)>,
+    Option<ModelSelection>,
+);
+
+fn resolve_acp_continuation_model(
+    binding: Option<&Value>,
+    selection: Option<&ModelSelection>,
+) -> Result<AcpContinuationResolution, FastApiError> {
+    let Some(model) = selection else {
+        return Ok((None, None));
+    };
+    let provider = materialize::resolve_acp_provider(
+        binding.and_then(|h| h["providerInstanceId"].as_str()),
+        &model.options,
+    )?;
+    match materialize::resolve_acp_model(
+        provider,
+        Some(&model.model_name),
+        Some(&model.model_type),
+        &model.options,
+    )? {
+        materialize::AcpModelResolution::Native { model_id, provider } => Ok((
+            Some((
+                model_id.to_owned(),
+                provider.to_owned(),
+                model.options.clone(),
+            )),
+            None,
+        )),
+        materialize::AcpModelResolution::DelegatedCloud { model_id } => Ok((
+            None,
+            Some(ModelSelection {
+                model_name: model_id.to_owned(),
+                model_type: model.model_type.clone(),
+                options: model.options.clone(),
+                from_persisted: model.from_persisted,
+            }),
+        )),
+        materialize::AcpModelResolution::None => Ok((None, None)),
+    }
+}
+
 fn continuation_model(selection: &Value) -> Result<Option<ModelSelection>, FastApiError> {
     if selection.is_null() {
         return Ok(None);
@@ -943,5 +1005,63 @@ fn continuation_can_use_existing_model() {
         continuation_model(&json!({"modelName":"m","modelType":"public"}))
             .unwrap()
             .is_some()
+    );
+}
+
+#[test]
+fn acp_continuation_extracts_native_model_id_and_rejects_foreign_provider() {
+    let selected = continuation_model(&json!({
+        "modelName": "acp:[\"antigravity\",\"gemini-4-carbon\"]",
+        "modelType": "runtime",
+        "options": {
+            "providerInstanceId": "antigravity",
+            "nativeModelId": "gemini-4-carbon",
+            "runnerModelProvider": "antigravity"
+        }
+    }))
+    .unwrap();
+    let (native, cloud) = resolve_acp_continuation_model(
+        Some(&json!({"providerInstanceId": "antigravity"})),
+        selected.as_ref(),
+    )
+    .unwrap();
+    assert!(cloud.is_none());
+    let (model_id, provider, _) = native.unwrap();
+    assert_eq!(model_id, "gemini-4-carbon");
+    assert_eq!(provider, "antigravity");
+
+    let delegated = continuation_model(&json!({
+        "modelName": "acp:[\"antigravity\",\"cloud-model\"]",
+        "modelType": "public",
+        "options": {
+            "providerInstanceId": "antigravity",
+            "weworkAntigravityModel": "cloud-model"
+        }
+    }))
+    .unwrap();
+    let (native, cloud) = resolve_acp_continuation_model(
+        Some(&json!({"providerInstanceId": "antigravity"})),
+        delegated.as_ref(),
+    )
+    .unwrap();
+    assert!(native.is_none());
+    assert_eq!(cloud.unwrap().model_name, "cloud-model");
+
+    let mismatched = continuation_model(&json!({
+        "modelName": "acp:[\"antigravity\",\"gemini-4-carbon\"]",
+        "modelType": "runtime",
+        "options": {
+            "providerInstanceId": "antigravity",
+            "nativeModelId": "gemini-4-carbon",
+            "runnerModelProvider": "other"
+        }
+    }))
+    .unwrap();
+    assert!(
+        resolve_acp_continuation_model(
+            Some(&json!({"providerInstanceId": "antigravity"})),
+            mismatched.as_ref(),
+        )
+        .is_err()
     );
 }

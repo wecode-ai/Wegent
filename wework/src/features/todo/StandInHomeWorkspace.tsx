@@ -1,3 +1,4 @@
+import { activityOutcome, reportGroup } from './standInReportModel'
 import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskReminders'
 import { roleIncludesProject, type PersonalStandInSettings } from '@/api/personalStandIn'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
@@ -24,9 +25,10 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import { resolveAssistantExecutionDevice } from './personalAssistantDeviceSettings'
+import { StandInHandoffSession } from './StandInHandoff'
 import { StandInConversation } from './StandInConversation'
 import { StandInHomeSetupPrompt } from './StandInHomeSetup'
-import { mergeStandInWorkItems, standInWorkRole } from './standInWork'
+import { indexStandInWorkItems, standInWorkRole } from './standInWork'
 import { useStandInInbox } from './useStandInInbox'
 import type { PersonalHomeCollaborationWork } from './WeworkPersonalHome'
 import type { PersonalAssistantAccount } from '@/api/personalAssistantAccount'
@@ -68,7 +70,8 @@ export function StandInHomeWorkspace(props: Props) {
   const [opened, setOpened] = useState<
     Array<{ key: string; title: string; address: RuntimeTaskAddress }>
   >([])
-  const items = mergeStandInWorkItems(taskReminderItems, inbox.items, deviceId, projects)
+  const workIndex = indexStandInWorkItems(taskReminderItems, inbox.items, deviceId, projects)
+  const items = [...workIndex.values()]
     .filter(item => {
       const independent = standInIndependentIssueOrigin(item)
       if (independent) return independent.userId === userId && item.address.deviceId === deviceId
@@ -98,7 +101,9 @@ export function StandInHomeWorkspace(props: Props) {
         ))
   )
   const roleIds = [...new Set(items.map(item => standInWorkRole(item)!))]
-  const runningCount = items.filter(item => standInState(item).status === 'running').length
+  const runningCount = items.filter(
+    item => reportGroup(activityOutcome(item) ?? standInState(item).status) === 'running'
+  ).length
   const pendingCount = props.collaborationWork?.pendingIssues.length ?? 0
   const roleName = (id: string) =>
     id === '@primary'
@@ -111,7 +116,7 @@ export function StandInHomeWorkspace(props: Props) {
     )
     setView(key)
   }
-  return (
+  const surface = (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="personal-home-workspace">
       <header className="flex min-h-11 flex-wrap items-center gap-2 border-b border-border px-4 py-2">
         {view !== 'list' && view !== 'conversation' && (
@@ -188,6 +193,7 @@ export function StandInHomeWorkspace(props: Props) {
               roleStopped={definition?.stopped || definition?.startPending}
               stoppedActions={definition && props.roleLifecycleActions?.(definition)}
               scope="collaboration"
+              findWork={(device, task) => workIndex.get(`${device}\0${task}`)}
               active={active && view === 'conversation'}
               onOpenTask={props.onOpenTask}
             />
@@ -267,7 +273,9 @@ export function StandInHomeWorkspace(props: Props) {
                 const grouped = items.filter(
                   item =>
                     standInWorkRole(item) === roleId &&
-                    ['completed', 'failed', 'cancelled'].includes(standInState(item).status) ===
+                    ['completed', 'failed', 'cancelled'].includes(
+                      activityOutcome(item) ?? standInState(item).status
+                    ) ===
                       (group === 'completed')
                 )
                 return (
@@ -279,7 +287,8 @@ export function StandInHomeWorkspace(props: Props) {
                       </span>
                     </h4>
                     {grouped.map(item => {
-                      const taskState = standInState(item).status
+                      const outcome = activityOutcome(item)
+                      const taskState = outcome ?? standInState(item).status
                       const sourceName = standInIndependentIssueOrigin(item)
                         ? t('independentIssues.independent')
                         : item.projectName
@@ -295,9 +304,11 @@ export function StandInHomeWorkspace(props: Props) {
                       const status =
                         work && work.status !== 'sent'
                           ? t(`standIn.workspace.inbox_${work.status}`)
-                          : standInState(item).status === 'waiting'
-                            ? t('personalHome.waitingInput')
-                            : t(`standIn.personal.activity_${standInState(item).status}`)
+                          : outcome
+                            ? t(`standIn.report.${outcome}`)
+                            : taskState === 'waiting'
+                              ? t('personalHome.waitingInput')
+                              : t(`standIn.personal.activity_${taskState}`)
                       return (
                         <ControlButton
                           variant="primary"
@@ -364,4 +375,5 @@ export function StandInHomeWorkspace(props: Props) {
       </div>
     </div>
   )
+  return <StandInHandoffSession key={userId}>{surface}</StandInHandoffSession>
 }

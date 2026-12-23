@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.github import Branch, RepositoryResult
@@ -35,27 +34,6 @@ def get_repository_user_context(
     yield user_context
 
 
-@router.post("/repositories/refresh")
-async def refresh_repositories(
-    user_context: RepositoryUserContext = Depends(get_repository_user_context),
-):
-    """
-    Force refresh user's repository cache.
-    Clears the Redis cache for all git domains configured by the user,
-    forcing fresh data to be fetched from Git providers on next request.
-    """
-    cleared_domains = await repository_service.clear_user_cache(user_context)
-    logger.info(
-        f"User {user_context.user_name} cleared repository cache for domains: {cleared_domains}"
-    )
-    return {
-        "success": True,
-        "message": "Repository cache cleared successfully",
-        "cleared_domains": cleared_domains,
-    }
-
-
-@standalone_route(router.get("/repositories", response_model=List[RepositoryResult]))
 async def get_repositories(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(
@@ -81,7 +59,6 @@ async def get_repositories(
     ]
 
 
-@standalone_route(router.get("/repositories/branches", response_model=List[Branch]))
 async def get_branches(
     git_repo: str = Query(..., description="owner/repository_name"),
     type: str = Query(
@@ -99,7 +76,6 @@ async def get_branches(
     )
 
 
-@router.get("/repositories/diff")
 async def get_branch_diff(
     git_repo: str = Query(..., description="owner/repository_name"),
     source_branch: str = Query(..., description="Source branch name"),
