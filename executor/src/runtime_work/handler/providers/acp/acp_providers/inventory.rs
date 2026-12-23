@@ -156,13 +156,45 @@ pub(super) fn lookup(db: &Connection, id: &str) -> Result<Option<Arc<Summary>>, 
     info.map(|info| remember(&token, id, info)).transpose()
 }
 
+// Ordinary providers replace the model index atomically, including clearing
+// it on logout. Legacy rows without a summary use that same indexed source.
+// Only App Key can have live index entries pending asynchronous deletion.
+pub(super) fn hidden_providers(db: &Connection, ids: &[&str]) -> Result<Vec<String>, AppIpcError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let preview = model_index::table_exists(db, "provider_inventory").map_err(store_error)?;
+    let join = if preview {
+        "LEFT JOIN provider_inventory i ON i.provider_id=p.id"
+    } else {
+        ""
+    };
+    let inactive = if preview { "i.has_models=0 OR" } else { "" };
+    let sql = format!(
+        "SELECT p.id FROM providers p {join}
+        WHERE p.id IN (SELECT value FROM json_each(?1)) AND ({inactive}
+          (json_type(p.config,'$.inventory') IS NOT NULL AND
+           (json_extract(p.config,'$.inventory.bytes') IS NOT octet_length(p.snapshot)
+            OR json_extract(p.config,'$.inventory.status.error') IS NOT NULL
+            OR json_extract(p.config,'$.inventory.status.indexed_models') IS NOT 1)))"
+    );
+    let mut stmt = db.prepare_cached(&sql).map_err(store_error)?;
+    let rows = stmt
+        .query_map([serde_json::to_string(ids).map_err(store_error)?], |row| {
+            row.get(0)
+        })
+        .map_err(store_error)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(store_error)
+}
+
 pub(super) fn unavailable(db: &Connection, id: &str) -> Result<bool, AppIpcError> {
-    if id == app_key::ID {
-        match app_key::billing(db) {
-            Err(e) if e.code == "invalid_billing" => return Ok(true),
-            Err(e) => return Err(e),
-            Ok(_) => {}
-        }
+    if id != app_key::ID {
+        return Ok(!hidden_providers(db, &[id])?.is_empty());
+    }
+    match app_key::billing(db) {
+        Err(e) if e.code == "invalid_billing" => return Ok(true),
+        Err(e) => return Err(e),
+        Ok(_) => {}
     }
     Ok(lookup(db, id)?
         .is_some_and(|info| info.status.error.is_some() || !info.status.indexed_models))

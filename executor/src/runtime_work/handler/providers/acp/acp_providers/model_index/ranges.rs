@@ -3,48 +3,88 @@
 
 use super::*;
 
-// Searches read a single transaction. Results are grouped by provider (FTS
-// keys are inserted as a block), so even large groups need just one check.
+// Bound temporary payloads and check matching providers together. Scoped
+// queries validate once before searching, including the App Key fence.
 pub(super) struct VisibleModels<'db> {
     pub(super) db: &'db Connection,
-    last: Option<(String, bool)>,
+    checked: std::collections::BTreeMap<String, bool>,
+    last_hidden: Option<String>,
+}
+
+pub(super) struct Hit {
+    pub provider: String,
+    pub position: i64,
+    pub ordinal: i64,
+    pub model: Option<Value>,
 }
 
 impl<'db> VisibleModels<'db> {
     pub(super) fn new(db: &'db Connection) -> Self {
-        Self { db, last: None }
+        Self {
+            db,
+            checked: Default::default(),
+            last_hidden: None,
+        }
     }
 
     pub(super) fn unavailable(&mut self, id: &str) -> Result<bool, AppIpcError> {
-        if let Some((last, hidden)) = &self.last {
-            if last == id {
-                return Ok(*hidden);
-            }
+        if let Some(hidden) = self.checked.get(id) {
+            return Ok(*hidden);
         }
         let hidden = unavailable(self.db, id)?;
-        self.last = Some((id.to_owned(), hidden));
+        self.checked.insert(id.to_owned(), hidden);
         Ok(hidden)
     }
 
-    pub(super) fn decode(&mut self, row: &rusqlite::Row<'_>) -> Result<Option<Value>, AppIpcError> {
-        let provider = row
-            .get_ref(1)
-            .map_err(store_error)?
-            .as_str()
-            .map_err(store_error)?;
-        if self.unavailable(provider)? {
-            return Ok(None);
+    pub(super) fn batch(&mut self, rows: &mut rusqlite::Rows<'_>) -> Result<Vec<Hit>, AppIpcError> {
+        let mut batch = Vec::new();
+        let mut missing = std::collections::BTreeSet::new();
+        while batch.len() < 64 {
+            let Some(row) = rows.next().map_err(store_error)? else {
+                break;
+            };
+            let provider: String = row.get(1).map_err(store_error)?;
+            if !self.checked.contains_key(&provider) && provider != app_key::ID {
+                missing.insert(provider.clone());
+            }
+            let position: i64 = row.get(2).map_err(store_error)?;
+            let ordinal = if row.as_ref().column_count() == 4 {
+                row.get(3).map_err(store_error)?
+            } else {
+                position
+            };
+            let raw: String = row.get(0).map_err(store_error)?;
+            batch.push((provider, position, ordinal, raw));
         }
-        let payload = row
-            .get_ref(0)
-            .map_err(store_error)?
-            .as_str()
-            .map_err(store_error)?;
-        serde_json::from_str(payload).map(Some).map_err(store_error)
+        if !missing.is_empty() {
+            let ids = missing.iter().map(String::as_str).collect::<Vec<_>>();
+            let hidden = inventory::hidden_providers(self.db, &ids)?;
+            self.checked
+                .extend(missing.into_iter().map(|id| (id, false)));
+            self.checked.extend(hidden.into_iter().map(|id| (id, true)));
+        }
+        batch
+            .into_iter()
+            .map(|(provider, position, ordinal, raw)| {
+                let hidden = self.unavailable(&provider)?;
+                self.last_hidden = hidden.then(|| provider.clone());
+                let model = if hidden {
+                    None
+                } else {
+                    Some(serde_json::from_str(&raw).map_err(store_error)?)
+                };
+                Ok(Hit {
+                    provider,
+                    position,
+                    ordinal,
+                    model,
+                })
+            })
+            .collect()
     }
 
     pub(super) fn skip_hidden_tail(&self, rowid: i64) -> Result<i64, AppIpcError> {
-        if let Some((id, true)) = &self.last {
+        if let Some(id) = &self.last_hidden {
             if let Some((lo, hi)) = provider_interval(self.db, id, rowid)? {
                 if lo <= rowid {
                     return Ok(hi);
@@ -73,8 +113,12 @@ pub(super) fn exact_ranges<'a>(
 // Provider replacement appends all search keys in ordinal order under one
 // SQLite write transaction. Cleanup only deletes a prefix. Seek over the
 // remaining rowid interval in FTS instead of joining every discarded match.
-pub(super) fn fuzzy_ranges(db: &Connection, after: i64) -> Result<[(i64, i64); 2], AppIpcError> {
-    if !unavailable(db, app_key::ID)? {
+pub(super) fn fuzzy_ranges(
+    db: &Connection,
+    after: i64,
+    scoped: bool,
+) -> Result<[(i64, i64); 2], AppIpcError> {
+    if scoped || !unavailable(db, app_key::ID)? {
         return Ok([(after, i64::MAX), (0, 0)]);
     }
     let gap = provider_interval(db, app_key::ID, after)?;
@@ -174,7 +218,12 @@ pub(super) fn exact_matches(
             .query(params![name, provider])
             .map_err(store_error)?;
         while let Some(row) = rows.next().map_err(store_error)? {
-            result.extend(visible.decode(row)?);
+            let raw = row
+                .get_ref(0)
+                .map_err(store_error)?
+                .as_str()
+                .map_err(store_error)?;
+            result.push(serde_json::from_str(raw).map_err(store_error)?);
         }
     } else {
         for (start, pos, end) in exact_ranges(db, "", -1)? {
@@ -184,11 +233,18 @@ pub(super) fn exact_matches(
                 let mut rows = statement
                     .query(params![name, after, ordinal, end])
                     .map_err(store_error)?;
-                while let Some(row) = rows.next().map_err(store_error)? {
-                    if let Some(model) = visible.decode(row)? {
-                        result.push(model);
-                    } else {
-                        after = row.get(1).map_err(store_error)?;
+                loop {
+                    let batch = visible.batch(&mut rows)?;
+                    if batch.is_empty() {
+                        break;
+                    }
+                    let skip = batch
+                        .last()
+                        .filter(|item| item.model.is_none())
+                        .map(|item| item.provider.clone());
+                    result.extend(batch.into_iter().filter_map(|item| item.model));
+                    if let Some(id) = skip {
+                        after = id;
                         ordinal = i64::MAX;
                         continue 'range;
                     }
@@ -251,25 +307,27 @@ pub(super) fn fuzzy_matches(
     // FTS can seek by rowid. Group only visible matches for the public
     // provider/ordinal order instead of sorting hidden rows in SQLite.
     let mut groups = std::collections::BTreeMap::<String, Vec<(i64, Value)>>::new();
-    for (mut start, end) in fuzzy_ranges(db, 0)? {
+    for (mut start, end) in fuzzy_ranges(db, 0, provider.is_some())? {
         'range: while start < end {
             let mut rows = statement
                 .query(params![query, start, -1, end])
                 .map_err(store_error)?;
-            while let Some(row) = rows.next().map_err(store_error)? {
-                if let Some(model) = visible.decode(row)? {
-                    let id: String = row.get(1).map_err(store_error)?;
-                    groups
-                        .entry(id)
-                        .or_default()
-                        .push((row.get(3).map_err(store_error)?, model));
-                } else {
-                    let current = row.get(2).map_err(store_error)?;
-                    let next = visible.skip_hidden_tail(current)?;
-                    if next > current {
-                        start = next;
-                        continue 'range;
+            loop {
+                let batch = visible.batch(&mut rows)?;
+                let Some(last) = batch.last() else { break };
+                let current = last.position;
+                let next = visible.skip_hidden_tail(current)?;
+                for item in batch {
+                    if let Some(model) = item.model {
+                        groups
+                            .entry(item.provider)
+                            .or_default()
+                            .push((item.ordinal, model));
                     }
+                }
+                if next > current {
+                    start = next;
+                    continue 'range;
                 }
             }
             break;

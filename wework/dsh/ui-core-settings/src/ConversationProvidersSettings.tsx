@@ -98,7 +98,10 @@ export function ConversationProvidersSettings() {
   >(null)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const instances = snapshot.data?.provider_instances ?? []
-  const app = instances.find(instance => instance.id === 'antigravity_app')
+  // A damaged preference has no selected billing mode. Keep its own row for removal.
+  const app = instances.find(
+    instance => instance.id === 'antigravity_app' && instance.error !== 'invalid_billing'
+  )
   const subscription = instances.find(instance => instance.id === 'antigravity')
   const useAppKey = app?.use_for_new_chats === true
   const controlsDisabled = saving || signingIn || snapshot.status !== 'ready'
@@ -279,6 +282,14 @@ export function ConversationProvidersSettings() {
           const instance = billing && useAppKey ? app : row
           const capabilities = providerCapabilities(instance.kind)
           const account = capabilities.account
+          const disconnectedStatus =
+            instance.error === 'invalid_billing'
+              ? 'workbench.project_tool_unavailable'
+              : (account?.disconnectedStatus ??
+                capabilities.disconnectedStatus ??
+                (instance.error === 'connection_timed_out'
+                  ? 'workbench.conversation_provider_timed_out'
+                  : 'workbench.conversation_provider_unavailable'))
           return (
             <SettingsRow
               key={row.id}
@@ -286,13 +297,7 @@ export function ConversationProvidersSettings() {
               description={
                 <>
                   {t(
-                    instance.available
-                      ? connectedProviderStatus(instance.kind)
-                      : (account?.disconnectedStatus ??
-                          capabilities.disconnectedStatus ??
-                          (instance.error === 'connection_timed_out'
-                            ? 'workbench.conversation_provider_timed_out'
-                            : 'workbench.conversation_provider_unavailable'))
+                    instance.available ? connectedProviderStatus(instance.kind) : disconnectedStatus
                   )}
                   {account && !draftCapabilities.account ? (
                     <ProviderAccountStatus

@@ -376,6 +376,39 @@ test('one Antigravity row switches billing directly and remembers the configured
   expect(app.use_for_new_chats).toBe(false)
 })
 
+test('invalid billing keeps the App Key editable and restores subscription after confirmed removal', async () => {
+  const id = 'antigravity_app'
+  const sub = { id: 'antigravity', kind: 'antigravity', label: 'Antigravity', available: true }
+  const app = { id, kind: id, label: 'Antigravity · App Key', executable: 'agy', available: false }
+  let removed = false
+  const writes: unknown[] = []
+  vi.mocked(requestLocalExecutor).mockImplementation(async (method, params) => {
+    if (method === 'runtime.runner.acp_provider.list') {
+      const error = removed ? 'not_configured' : 'invalid_billing'
+      return { provider_instances: [sub, { ...app, error }] }
+    }
+    writes.push({ method, params })
+    removed = method === 'runtime.runner.acp_provider.remove' && params?.id === id
+    return { removed }
+  })
+  render(<ConversationProvidersSettings />)
+  const edit = await screen.findByTestId('conversation-provider-edit-' + id)
+  expect(screen.getByText(app.label)).toBeInTheDocument()
+  expect(screen.getByText('workbench.project_tool_unavailable')).toBeInTheDocument()
+  expect(screen.queryByTestId('antigravity-billing-app')).toBeNull()
+  expect(screen.queryByText('workbench.antigravity_app_key_connected')).toBeNull()
+  fireEvent.click(edit)
+  expect(screen.getByTestId('conversation-provider-executable')).toHaveValue(app.executable)
+  fireEvent.click(screen.getByTestId('conversation-provider-remove'))
+  expect(writes).toEqual([])
+  fireEvent.click(screen.getByTestId('conversation-provider-remove'))
+  expect(await screen.findByTestId('antigravity-billing-subscription')).toHaveAttribute(
+    'data-checked'
+  )
+  expect(screen.queryByText(app.label)).toBeNull()
+  expect(writes).toEqual([{ method: 'runtime.runner.acp_provider.remove', params: { id } }])
+})
+
 test('a hidden draft cannot use old App Key billing while inventory reloads or fails', async () => {
   const id = 'antigravity_app'
   const model = {

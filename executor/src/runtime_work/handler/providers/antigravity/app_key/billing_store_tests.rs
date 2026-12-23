@@ -222,5 +222,25 @@ fn beta_subscription_is_read_without_migration_and_keeps_its_version() {
             .unwrap();
         let legacy: Discovery = serde_json::from_str(&snapshot).unwrap();
         assert_eq!(account.public_models(&legacy).collect::<Vec<_>>(), models);
+        #[cfg(target_os = "macos")]
+        {
+            let handler =
+                crate::runtime_work::handler::RuntimeWorkRpcHandler::new("device", "unused");
+            handler
+                .dispatch_method(
+                    "runtime.runner.acp_provider.remove",
+                    serde_json::json!({"id":ID}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                turn::resolve(&account.id, &account.revision())
+                    .unwrap()
+                    .0
+                    .id,
+                account.id
+            );
+            assert_eq!(read_catalog(false, true).unwrap().1, models);
+        }
     });
 }

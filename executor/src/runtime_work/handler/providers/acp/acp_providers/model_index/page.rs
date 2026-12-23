@@ -231,25 +231,32 @@ fn exact_page(
             EXACT
         })
         .map_err(store_error)?;
-    let position = |row: &rusqlite::Row<'_>| {
-        Ok(Position::Exact {
-            provider: row.get(1)?,
-            ordinal: row.get(2)?,
-        })
+    let position = |item: super::ranges::Hit| {
+        (
+            item.model,
+            Position::Exact {
+                provider: item.provider,
+                ordinal: item.ordinal,
+            },
+        )
     };
     if let Some(provider) = provider {
-        let rows = statement
+        let mut rows = statement
             .query(params![name, ordinal, PAGE_SIZE + 1, provider])
             .map_err(store_error)?;
-        return decode_rows(visible, rows, position);
+        return Ok(visible
+            .batch(&mut rows)?
+            .into_iter()
+            .map(position)
+            .collect());
     }
     // Seek past the entire disabled provider, even for thousands of equal labels.
     let mut result = Vec::new();
     for (start, pos, end) in exact_ranges(db, after, ordinal)? {
-        let rows = statement
+        let mut rows = statement
             .query(params![name, start, pos, PAGE_SIZE + 1 - result.len(), end])
             .map_err(store_error)?;
-        result.extend(decode_rows(visible, rows, position)?);
+        result.extend(visible.batch(&mut rows)?.into_iter().map(position));
         if result.len() > PAGE_SIZE {
             break;
         }
@@ -302,33 +309,24 @@ fn fuzzy_page(
         .map_err(store_error)?;
     let query = fuzzy_query_text(name, provider);
     let mut result = Vec::new();
-    for (start, end) in fuzzy_ranges(db, after)? {
+    for (start, end) in fuzzy_ranges(db, after, provider.is_some())? {
         if start >= end {
             continue;
         }
-        let rows = statement
+        let mut rows = statement
             .query(params![query, start, PAGE_SIZE + 1 - result.len(), end])
             .map_err(store_error)?;
-        result.extend(decode_rows(visible, rows, |row| {
-            Ok(Position::Fuzzy(row.get(2)?))
-        })?);
+        result.extend(
+            visible
+                .batch(&mut rows)?
+                .into_iter()
+                .map(|item| (item.model, Position::Fuzzy(item.position))),
+        );
         if result.len() > PAGE_SIZE {
             break;
         }
     }
     Ok(result)
-}
-
-fn decode_rows(
-    visible: &mut VisibleModels<'_>,
-    mut rows: rusqlite::Rows<'_>,
-    position: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<Position>,
-) -> Result<Batch, AppIpcError> {
-    let mut batch = Vec::new();
-    while let Some(row) = rows.next().map_err(store_error)? {
-        batch.push((visible.decode(row)?, position(row).map_err(store_error)?));
-    }
-    Ok(batch)
 }
 
 #[cfg(test)]
@@ -346,7 +344,7 @@ mod tests {
             let healthy = AcpProvider::opencode();
             let available = Discovery::available_for_test();
             let mut stale = available.clone();
-            stale.models = (0..=PAGE_SIZE)
+            stale.models = (0..=3 * PAGE_SIZE)
                 .map(|n| ProviderModel {
                     id: format!("stale-{n}"),
                     ..available.models[0].clone()
