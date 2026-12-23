@@ -16,6 +16,7 @@ import {
 } from './shared.mjs'
 import { reloadMainWindow, waitForControlValue } from './workspace-flows.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
+import { observeWithoutCloudWorkLoading } from './cloud-device-lifecycle-flow.mjs'
 
 async function verifyProjectDeviceVisibility(control, projectId, targetPath) {
   const selectDevice = () =>
@@ -954,6 +955,24 @@ export async function verifyDeletedCloudDeviceProjectPruning(
               WORKBENCH_READY_TIMEOUT_MS,
               'Switched account did not finish authoritative cloud device discovery'
             )
+            await observeWithoutCloudWorkLoading(
+              control,
+              { selector: 'body', label: 'cloud-work-revisit-empty' },
+              async () => {
+                await control.command('navigate', 'body', { value: '/cloud-work' })
+                await control.command('waitFor', '[data-testid="cloud-work-projects-empty"]', {
+                  stableMs: COMPOSER_READY_STABILITY_MS,
+                  timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+                })
+                const afterSnapshot = await readWorkbenchDebugSnapshot(control)
+                const afterInventory = afterSnapshot.workbench?.cloudWorkStatus?.deviceInventory
+                assert.ok(
+                  afterInventory === 'empty' || afterInventory === 'available',
+                  `Cloud Work revisit reverted deviceInventory to ${afterInventory ?? 'missing'}`
+                )
+              }
+            )
+            await control.command('navigate', 'body', { value: '/' })
             await control.command('waitFor', '[data-testid="runtime-project-sortable-list"]', {
               timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
             })
