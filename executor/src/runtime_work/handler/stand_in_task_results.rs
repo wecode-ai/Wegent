@@ -305,7 +305,7 @@ impl RuntimeWorkRpcHandler {
             IdentityConversationTarget { user, role, task },
             command,
             message,
-            preview,
+            &json!({"content":preview,"source":{"source":"stand_in_activity"}}),
             expected,
         )
         .await
@@ -316,7 +316,7 @@ impl RuntimeWorkRpcHandler {
         target: IdentityConversationTarget<'_>,
         command: &str,
         message: &str,
-        preview: &str,
+        presentation: &Value,
         expected: Option<&Value>,
     ) -> Result<Option<Value>, AppIpcError> {
         let IdentityConversationTarget { user, role, task } = target;
@@ -372,7 +372,7 @@ impl RuntimeWorkRpcHandler {
         Box::pin(self.stand_in_conversation_with_activity(json!({
             "userId":user,"roleId":role,"expectedOwnerRequest":expected,"message":message,"commandId":command,
             "options":options,
-            "userMessagePresentation":{"content":preview,"source":{"source":"stand_in_activity"}}
+            "userMessagePresentation":presentation
         }), Some(&source)))
         .await
         .map(Some)
@@ -761,9 +761,7 @@ impl RuntimeWorkRpcHandler {
                     },
                     command.as_str().unwrap(),
                     payload["message"].as_str().unwrap(),
-                    payload["userMessagePresentation"]["content"]
-                        .as_str()
-                        .unwrap(),
+                    &payload["userMessagePresentation"],
                     None,
                 )
                 .await
