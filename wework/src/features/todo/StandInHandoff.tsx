@@ -3,6 +3,11 @@ import { ArrowUpRight } from 'lucide-react'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { isRequestUserInputBlock } from '@wegent/chat-core/runtime-user-input'
 import { Button } from '@wegent/collaboration/markdown/Button'
+import {
+  CollapsiblePanel,
+  CollapsibleRoot,
+  CollapsibleTrigger,
+} from '@wegent/collaboration/controls/Collapsible'
 import { Textarea } from '@wegent/collaboration/controls/Textarea'
 import { getRuntimeTaskAddress } from '@/components/layout/runtimeTaskSidebarHelpers'
 import { standInIssueLink } from '@/features/notifications/standInNotifications'
@@ -182,15 +187,15 @@ export function StandInHandoff({
           {pending && !busy && (
             <p className="line-clamp-3 break-words text-text-primary">{handoffPreview(content)}</p>
           )}
-          <details>
-            <summary
-              className="list-item min-h-11 w-fit cursor-pointer text-xs leading-11 text-text-secondary underline-offset-2 hover:underline md:min-h-8 md:leading-8"
+          <CollapsibleRoot>
+            <CollapsibleTrigger
+              className="cursor-pointer text-text-secondary hover:underline"
               data-testid="stand-in-handoff-details"
             >
               {t('standIn.handoff.details')}
-            </summary>
-            {original}
-          </details>
+            </CollapsibleTrigger>
+            <CollapsiblePanel>{original}</CollapsiblePanel>
+          </CollapsibleRoot>
         </>
       )}
       {pending && later ? (
