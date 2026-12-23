@@ -31,10 +31,10 @@ function appendChipTitle(label: HTMLElement, title: string): void {
   start.textContent = title.slice(0, startEnd)
   label.append(start)
   if (endStart > startEnd) {
-    const hidden = document.createElement('span')
-    hidden.hidden = true
-    hidden.textContent = title.slice(startEnd, endStart)
-    label.append(hidden)
+    const middleText = document.createElement('span')
+    middleText.className = 'composer-chip-title-middle'
+    middleText.textContent = title.slice(startEnd, endStart)
+    label.append(middleText)
   }
   const end = document.createElement('span')
   end.className = 'composer-chip-title-end'
