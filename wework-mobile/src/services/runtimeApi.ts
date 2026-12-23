@@ -1,3 +1,4 @@
+import { remoteMessages } from './remoteMessages'
 import type { WorkspaceChangeSummary } from '@/types/workspaceGit'
 import { gitRelativePath } from '@/domain/mobileWorkspaceGit'
 import type {
@@ -578,6 +579,8 @@ export class RuntimeApi {
     return result
   }
 
+  private readonly remoteMessages = remoteMessages((path, init) => this.request(path, init))
+
   sendMessage(
     address: RuntimeTaskAddress,
     message: string,
@@ -587,21 +590,13 @@ export class RuntimeApi {
   ): Promise<RuntimeSendResponse> {
     if (this.local?.runtime.ownsDevice(address.deviceId))
       return this.local.sendMessage(address, message, clientUserMessageId, modelSelection, options)
-    const { attachmentIds = [], queueIfBusy, initialGoal } = options
-    if (attachmentIds.some(id => id <= 0))
-      throw new Error('本机附件不能发送到其他设备，请重新添加附件')
-    return this.request('/runtime-work/send', {
-      method: 'POST',
-      body: JSON.stringify({
-        address,
-        message,
-        clientUserMessageId,
-        modelSelection,
-        ...(queueIfBusy ? { queueIfBusy } : {}),
-        ...(initialGoal ? { initialGoal } : {}),
-        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-      }),
-    })
+    return this.remoteMessages.sendMessage(
+      address,
+      message,
+      clientUserMessageId,
+      modelSelection,
+      options
+    )
   }
 
   cancelTask(address: RuntimeTaskAddress): Promise<RuntimeTaskCancelResponse> {
@@ -644,17 +639,7 @@ export class RuntimeApi {
           ? { attachments: this.local.resolveAttachments(attachmentIds) }
           : {}),
       })
-    if (attachmentIds.some(id => id <= 0))
-      throw new Error('本机附件不能发送到其他设备，请重新添加附件')
-    return this.request('/runtime-work/guidance', {
-      method: 'POST',
-      body: JSON.stringify({
-        address,
-        message,
-        clientGuidanceId,
-        ...(attachmentIds.length ? { attachmentIds } : {}),
-      }),
-    })
+    return this.remoteMessages.guideTask(address, message, clientGuidanceId, attachmentIds)
   }
 
   async uploadAttachment(asset: RuntimeUploadAsset, deviceId?: string): Promise<RuntimeAttachment> {

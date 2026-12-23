@@ -13,7 +13,7 @@
       "expected": 11666,
       "max": 17499
     },
-    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work. This checkpoint now adds one cross-device model and project catalog pair and one local project registration. Keep observe mode until a calibrated run measures the added relay and cloud-model requests."
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work. This checkpoint now adds one cross-device model and project catalog pair and one local project registration. Mobile continuation reuses the same executor and adds one device read, three transcript reads, two sends, guidance and bounded task and Goal checks. Keep observe mode until a calibrated run measures the added relay and cloud-model requests."
   },
   "order": 51000,
   "scenario": "./scenarios/stand-in-cloud.scenario.mjs",
@@ -29,6 +29,11 @@
     "wework/e2e/desktop/modules/stand-in-reciprocal-delegation.mjs",
     "wework/e2e/desktop/modules/stand-in-delegation-recovery.mjs",
     "wework/e2e/desktop/modules/remote-control-auth.mjs",
+    "wework/e2e/desktop/modules/mobile-continuation.mjs",
+    "wework-mobile/test/runtimeIntegration.ts",
+    "wework-mobile/src/services/remoteMessages.ts",
+    "wework-mobile/src/services/devicePinSession.ts",
+    "wework-mobile/src/hooks/mobileFollowUp.ts",
     "wework/e2e/desktop/modules/stand-in-write-approval.mjs",
     "wework/e2e/desktop/support/assignment-history-query-plan.py"
   ],

@@ -1,15 +1,15 @@
-import * as Crypto from 'expo-crypto'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { RuntimeTaskAddress, ModelSelectionConfig } from '@/types/runtime'
-import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
+import { runtimeTaskKey } from '../domain/runtimeTaskLifecycle'
 import type { MobileRuntimeState } from './mobileRuntimeTypes'
 
 export function mobileFollowUp(
-  api: RuntimeApi,
+  api: Pick<RuntimeApi, 'sendMessage' | 'guideTask'>,
   currentAddress: RuntimeTaskAddress,
   currentAddressRef: { current: RuntimeTaskAddress | null },
   runtime: string | undefined,
-  modelSelection: ModelSelectionConfig | null
+  modelSelection: ModelSelectionConfig | null,
+  randomUUID: () => string
 ): MobileRuntimeState['followUp'] {
   const canGuide = (runtime ?? currentAddress.runtime) === 'codex'
   return {
@@ -21,7 +21,7 @@ export function mobileFollowUp(
         runtimeTaskKey(currentAddressRef.current) !== runtimeTaskKey(address)
       )
         throw new Error('会话已切换')
-      const id = Crypto.randomUUID()
+      const id = randomUUID()
       if (mode === 'guide') {
         if (!canGuide) throw new Error('当前执行器不支持引导')
         const result = await api.guideTask(address, message, id, attachmentIds)

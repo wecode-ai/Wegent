@@ -1,3 +1,4 @@
+const delayedWrite = vi.hoisted(() => vi.fn<() => Promise<void>>())
 const storedPins = vi.hoisted(() => new Map<string, string>())
 vi.mock('expo-crypto', () => ({
   CryptoDigestAlgorithm: { SHA256: 'sha256' },
@@ -7,6 +8,7 @@ vi.mock('expo-secure-store', () => ({
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'local',
   getItemAsync: async (key: string) => storedPins.get(key) ?? null,
   setItemAsync: async (key: string, value: string) => {
+    await delayedWrite()
     storedPins.set(key, value)
   },
 }))
@@ -349,6 +351,25 @@ describe('new conversation controls', () => {
     expect(onSelectDevice).toHaveBeenCalledExactlyOnceWith('app-record-12')
     expect(Keyboard.dismiss).not.toHaveBeenCalled()
     expect(renderer.root.findByType('TextInput' as never).props.testID).toBe('conversation-search')
+  })
+
+  it('retains pending pins across a disconnect and serializes the next selection', async () => {
+    const gate = Promise.withResolvers<void>()
+    delayedWrite.mockReturnValueOnce(gate.promise)
+    const { pressable, rerender } = await render([computer, { ...computer, device_id: 'b' }])
+    await act(async () => {
+      pressable('device-pin-b').props.onPress()
+    })
+    await rerender({ showDeviceFilters: false })
+    await rerender()
+    expect(pressable('device-pin-b').props.accessibilityState.selected).toBe(true)
+    await act(async () => {
+      pressable('device-pin-app-record-11').props.onPress()
+    })
+    await act(async () => gate.resolve())
+    await rerender({ showDeviceFilters: false })
+    await rerender()
+    expect([...storedPins.values()]).toEqual([JSON.stringify(['b', 'app-record-11'])])
   })
 
   it('pins multiple devices in order without changing selection, restores them and isolates accounts', async () => {

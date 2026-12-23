@@ -115,3 +115,21 @@ for shared_file_path in \
   assert_desktop_case "shared file helpers retain all existing desktop coverage" \
     "$shared_file_expected" "$shared_file_path"
 done
+
+for continuation_path in \
+  wework-mobile/test/runtimeIntegration.ts \
+  wework-mobile/src/services/remoteMessages.ts \
+  wework-mobile/src/services/devicePinSession.ts \
+  wework-mobile/src/hooks/mobileFollowUp.ts; do
+  assert_case "mobile continuation activates the runtime gate" \
+    "${all_false/wework_e2e=false/wework_e2e=true}" "$continuation_path"
+  assert_desktop_case "mobile continuation reuses the cloud executor" \
+    'wework_desktop_e2e=true
+wework_desktop_core_e2e=false
+wework_desktop_core_e2e_matrix={"include":[]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"}]}
+wework_desktop_other_e2e=false
+wework_desktop_other_e2e_matrix={"include":[]}' \
+    "$continuation_path"
+done

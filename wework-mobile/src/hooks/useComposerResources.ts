@@ -1,3 +1,4 @@
+import * as Crypto from 'expo-crypto'
 import { mobileFollowUp } from './mobileFollowUp'
 import { useCallback, useMemo, type RefObject } from 'react'
 import { worktreeWorkspaceDeviceId } from '../../../packages/chat-core/src/worktree-availability'
@@ -67,7 +68,14 @@ export function useComposerResources(
   const followUp = useMemo(
     () =>
       runningAddress
-        ? mobileFollowUp(api, runningAddress, currentAddressRef, runtime, modelSelection)
+        ? mobileFollowUp(
+            api,
+            runningAddress,
+            currentAddressRef,
+            runtime,
+            modelSelection,
+            Crypto.randomUUID
+          )
         : undefined,
     [api, runningAddress, currentAddressRef, runtime, modelSelection]
   )

@@ -1,6 +1,6 @@
-import { mobileOperableDevices } from '@/domain/deviceOrdering'
-import { isPhoneLocalDeviceId } from './localRuntime'
-import { MobileRuntimeCache, type RuntimeCacheSnapshot } from './runtimeCache'
+import { mobileOperableDevices } from '../domain/deviceOrdering'
+import { isPhoneLocalDeviceId } from '../domain/phoneDeviceId'
+import type { MobileRuntimeCache, RuntimeCacheSnapshot } from './runtimeCache'
 
 const empty = (): RuntimeCacheSnapshot => ({
   allDevicesSelected: false,
@@ -13,8 +13,8 @@ const empty = (): RuntimeCacheSnapshot => ({
 /** Device-owned local history is independent of the currently authorized Backend. */
 export class RuntimeSessionCache {
   constructor(
-    private readonly local: MobileRuntimeCache | null,
-    private readonly cloud: MobileRuntimeCache | null,
+    private readonly local: Pick<MobileRuntimeCache, 'read' | 'write'> | null,
+    private readonly cloud: Pick<MobileRuntimeCache, 'read' | 'write'> | null,
     private readonly scope?: string
   ) {}
 

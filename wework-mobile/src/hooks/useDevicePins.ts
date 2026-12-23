@@ -1,52 +1,27 @@
 import { useEffect, useState } from 'react'
 import { devicePinStore } from '@/services/devicePins'
+import { createDevicePinSessions } from '@/services/devicePinSession'
 import { showErrorAlert } from '@/services/errorAlerts'
 
+const sessionFor = createDevicePinSessions(devicePinStore)
+
 export function useDevicePins(scope: string) {
-  const [pins, setPins] = useState<ReadonlySet<string>>()
-  const [toggle, setToggle] = useState<(id: string) => void>()
+  const [state, setState] = useState<{
+    scope: string
+    pins: ReadonlySet<string>
+    toggle: (id: string) => void
+  }>()
   useEffect(() => {
-    let active = true
-    devicePinStore(scope).then(
-      store => {
-        if (!active) return
-        let saved = store.pins
-        let latest = saved
-        let writing = false
-        const flush = async () => {
-          if (writing) return
-          writing = true
-          while (saved !== latest) {
-            const snapshot = latest
-            try {
-              await store.save(snapshot)
-              saved = snapshot
-            } catch (cause) {
-              if (latest !== snapshot) continue
-              latest = saved
-              if (active) {
-                setPins(saved)
-                showErrorAlert(cause, { title: '无法保存置顶设备' })
-              }
-            }
-          }
-          writing = false
-        }
-        setPins(saved)
-        setToggle(() => (id: string) => {
-          latest = new Set(latest)
-          if (!latest.delete(id)) latest.add(id)
-          setPins(latest)
-          void flush()
-        })
+    const session = sessionFor(scope)
+    return session.subscribe(
+      (pins, error) => {
+        setState({ scope, pins, toggle: session.toggle })
+        if (error) showErrorAlert(error, { title: '无法保存置顶设备' })
       },
-      cause => {
-        if (active) showErrorAlert(cause, { title: '无法读取置顶设备' })
-      }
+      cause => showErrorAlert(cause, { title: '无法读取置顶设备' })
     )
-    return () => {
-      active = false
-    }
   }, [scope])
-  return { pins, toggle, disabled: !toggle }
+  return state?.scope === scope
+    ? { ...state, disabled: false }
+    : { disabled: true, pins: undefined, toggle: undefined }
 }

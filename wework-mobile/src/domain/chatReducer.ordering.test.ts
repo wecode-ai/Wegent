@@ -110,41 +110,44 @@ describe('live user and assistant order', () => {
     expect(merged[0].id).toBe('client-user')
   })
 
-  it('keeps a completed continuation before a new user when the running page omits it', () => {
-    const prior = { id: 'create', role: 'user', content: 'Create PR', subtaskId: 'first' }
-    const answer = {
-      id: 'result',
-      role: 'assistant',
-      content: 'PR created',
-      subtaskId: 'continuation',
-      status: 'completed',
+  it.each(['first', 'continuation'])(
+    'keeps the completed %s reply before a new user when the running page omits it',
+    subtaskId => {
+      const prior = { id: 'create', role: 'user', content: 'Create PR', subtaskId: 'first' }
+      const answer = {
+        id: 'result',
+        role: 'assistant',
+        content: 'PR created',
+        subtaskId,
+        status: 'completed',
+      }
+      const previous = chatReducer([], { type: 'replace', messages: [prior, answer] })
+      const page = {
+        taskId: 'task',
+        workspacePath: '/work',
+        runtime: 'codex' as const,
+        running: true,
+        messages: [prior, { ...user, subtaskId: 'turn' }, assistant],
+      }
+      const live = hydrateRuntimeTranscript(previous, page, [delta], true).messages
+      expect(live.map(message => message.content)).toEqual([
+        'Create PR',
+        'PR created',
+        'Question',
+        'Reply!',
+      ])
+      const refreshed = hydrateRuntimeTranscript(
+        live,
+        {
+          ...page,
+          messages: [prior, answer, ...page.messages.slice(1)],
+        },
+        [],
+        true
+      ).messages
+      expect(refreshed.map(message => message.id)).toEqual(live.map(message => message.id))
     }
-    const previous = chatReducer([], { type: 'replace', messages: [prior, answer] })
-    const page = {
-      taskId: 'task',
-      workspacePath: '/work',
-      runtime: 'codex' as const,
-      running: true,
-      messages: [prior, { ...user, subtaskId: 'turn' }, assistant],
-    }
-    const live = hydrateRuntimeTranscript(previous, page, [delta], true).messages
-    expect(live.map(message => message.content)).toEqual([
-      'Create PR',
-      'PR created',
-      'Question',
-      'Reply!',
-    ])
-    const refreshed = hydrateRuntimeTranscript(
-      live,
-      {
-        ...page,
-        messages: [prior, answer, ...page.messages.slice(1)],
-      },
-      [],
-      true
-    ).messages
-    expect(refreshed.map(message => message.id)).toEqual(live.map(message => message.id))
-  })
+  )
 
   it('does not reassign an earlier user when a continuation repeats its client ID', () => {
     const previous = chatReducer([], {

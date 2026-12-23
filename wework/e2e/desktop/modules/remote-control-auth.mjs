@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 
+import { mobileContinuation } from './mobile-continuation.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import { modelRequestTexts } from './model-tool-output.mjs'
 import {
@@ -182,6 +183,7 @@ async function verifyGoalContinuation({ request, rpc, until, address }) {
 }
 
 export function createRemoteControlAuthProbe() {
+  const mobile = mobileContinuation()
   const progress = new EventEmitter()
   const optionsProgress = new EventEmitter()
   const operations = [
@@ -201,6 +203,7 @@ export function createRemoteControlAuthProbe() {
   let expectedOptions
 
   return {
+    handleMobileModel: mobile.handleModel,
     respond(body) {
       if (
         isReplyPredictionRequest(body) ||
@@ -330,6 +333,7 @@ export function createRemoteControlAuthProbe() {
         timeoutMs,
         'The cloud assistant did not finish listing remote execution options'
       )
+      await mobile.verify({ request, rpc, until, address, modelSelection })
       await verifyGoalContinuation({ request, rpc, until, address })
     },
   }
