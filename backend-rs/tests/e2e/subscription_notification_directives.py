@@ -43,7 +43,7 @@ from app.services.subscription.notification_service import (
 )
 from shared.utils.crypto import encrypt_sensitive_data
 
-COMMAND = "uv run --no-sync python tests/e2e/subscription_notification_directives.py"
+COMMAND = "uv run --no-sync python ../backend-rs/tests/e2e/subscription_notification_directives.py"
 
 CAPTURED: list[dict] = []
 CAPTURE_LOCK = threading.Lock()

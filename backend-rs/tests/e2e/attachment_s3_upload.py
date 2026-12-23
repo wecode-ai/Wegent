@@ -40,7 +40,7 @@ PART_SIZE = 5 * 1024 * 1024
 REJECTED_PART = b"rejected second part"
 ROOT = Path(__file__).resolve().parents[3]
 REPORT = Path(os.environ["E2E_REPORT_DIR"])
-COMMAND = "uv run --no-sync python tests/e2e/attachment_s3_upload.py"
+COMMAND = "uv run --no-sync python ../backend-rs/tests/e2e/attachment_s3_upload.py"
 
 
 class AttachmentS3Upload(unittest.TestCase):

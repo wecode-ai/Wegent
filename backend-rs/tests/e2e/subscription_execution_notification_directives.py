@@ -36,7 +36,7 @@ from app.models.task import TaskResource
 from app.models.user import User
 from shared.utils.crypto import encrypt_sensitive_data
 
-COMMAND = "uv run --no-sync python tests/e2e/subscription_execution_notification_directives.py"
+COMMAND = "uv run --no-sync python ../backend-rs/tests/e2e/subscription_execution_notification_directives.py"
 
 
 class _DingTalkStub(BaseHTTPRequestHandler):

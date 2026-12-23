@@ -24,7 +24,7 @@ from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.subtask_context import SubtaskContext
 from app.models.task import TaskResource
 from app.models.user import User
-from tests.e2e.sandbox_archive_cleanup import IMAGE, MANAGER, docker, json_response
+from e2e.sandbox_archive_cleanup import IMAGE, MANAGER, docker, json_response
 
 MODEL = "http://localhost:9999"
 MANAGER_LOG = Path("../executor_manager/workspace-manager.log")

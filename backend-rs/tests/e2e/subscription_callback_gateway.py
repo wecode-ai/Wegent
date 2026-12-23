@@ -37,7 +37,7 @@ from app.models.task import TaskResource
 from app.models.user import User
 from app.services.auth.task_token import create_task_token
 
-COMMAND = "uv run --no-sync python tests/e2e/subscription_callback_gateway.py"
+COMMAND = "uv run --no-sync python ../backend-rs/tests/e2e/subscription_callback_gateway.py"
 
 
 class SubscriptionCallbackGateway(unittest.TestCase):

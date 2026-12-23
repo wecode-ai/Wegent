@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from e2e.project_mention_runner import manage_runner
 from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -33,7 +34,6 @@ from app.services.loop_items.external_provider import external_loop_item_provide
 from app.services.loop_items.service import loop_item_service
 from app.services.project_chat.comment_execution import execute_comment
 from app.services.project_chat.service import project_chat_service
-from tests.e2e.project_mention_runner import manage_runner
 from tests.utils.collaboration import (
     authorize_project,
     authorize_project_agent,

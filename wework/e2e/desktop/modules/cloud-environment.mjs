@@ -490,6 +490,7 @@ class RealCloudEnvironment {
       PYTHONIOENCODING: 'utf-8',
       PYTHONUTF8: '1',
       WEWORK_E2E_SOCKET_ACK_DIAGNOSTICS: 'true',
+      DB_INITIALIZATION_OWNER: 'rust',
       DB_AUTO_MIGRATE: 'false',
       INIT_DATA_ENABLED: 'true',
       INIT_DATA_DIR: join(repoDir, 'backend-rs', 'init_data'),
@@ -509,8 +510,9 @@ class RealCloudEnvironment {
     await this.observePreparation('executor-version-seeding', () =>
       this.setExecutorLatestVersion('1.0.0')
     )
+    this.backendRsBinary ??= await resolveBackendRsBinary()
     await this.observePreparation('database-migrate', () =>
-      runChecked('uv', [...backendUvRunArgs, 'alembic', 'upgrade', 'head'], {
+      runChecked(this.backendRsBinary, ['db', 'upgrade'], {
         cwd: backendDirectory,
         env: backendEnv,
       })
@@ -574,13 +576,19 @@ class RealCloudEnvironment {
     if (process.env.WEWORK_E2E_LEGACY === '1') {
       const port = await reservePort()
       const name = `wegent-legacy-${process.pid}-${port}`
-      await runChecked('bash', [join(repoDir, '.github/scripts/start-e2e-legacy.sh'), name, String(port)], {
-        cwd: repoDir,
-        env: this.backendEnv,
-      })
+      await runChecked(
+        'bash',
+        [join(repoDir, '.github/scripts/start-e2e-legacy.sh'), name, String(port)],
+        {
+          cwd: repoDir,
+          env: this.backendEnv,
+        }
+      )
       this.legacyContainer = name
       // Plugin coordination checks read the delivery and retry events across both processes.
-      const logs = spawn('docker', ['logs', '--follow', name], { stdio: ['ignore', 'pipe', 'pipe'] })
+      const logs = spawn('docker', ['logs', '--follow', name], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
       appendProcessOutput(logs.stdout, this.backendLogPath, logs)
       appendProcessOutput(logs.stderr, this.backendLogPath, logs)
       this.backendEnv.LEGACY_BACKEND_URL = `http://127.0.0.1:${port}`

@@ -59,6 +59,6 @@ export async function artifactDatabaseState(
   data: ArtifactDatabaseRequest
 ): Promise<ArtifactDatabaseResult> {
   return JSON.parse(
-    await runArtifactPython([join(repository, 'backend/tests/e2e/artifact_task_state.py')], data)
+    await runArtifactPython([join(repository, 'backend-rs/tests/e2e/artifact_task_state.py')], data)
   )
 }

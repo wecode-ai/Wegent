@@ -17,7 +17,7 @@ from app.models.subtask import Subtask, SubtaskStatus
 from app.models.task import TaskResource
 
 if TYPE_CHECKING:
-    from tests.e2e.terminal_handoff_gateway import TerminalHandoffGateway
+    from e2e.terminal_handoff_gateway import TerminalHandoffGateway
 
 
 async def _retry_pipeline_turn(

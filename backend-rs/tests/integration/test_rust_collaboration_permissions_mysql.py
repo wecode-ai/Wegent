@@ -15,7 +15,7 @@ from app.models.user import User
 from app.services.cloud_project_visibility import project_access_query
 
 SQL = (
-    Path(__file__).parents[2]
+    Path(__file__).parents[3]
     / "backend-rs/project-coordination/src/cloud_projects/collaboration_access.sql"
 ).read_text()
 
@@ -271,7 +271,7 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
             db.add(agent)
             db.flush()
             sql_dir = (
-                Path(__file__).parents[2]
+                Path(__file__).parents[3]
                 / "backend-rs/project-coordination/src/cloud_projects"
             )
             grants_sql = (

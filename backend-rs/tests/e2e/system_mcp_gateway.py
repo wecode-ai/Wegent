@@ -32,7 +32,7 @@ from app.models.user import User
 from app.services.auth.task_token import create_task_token
 from app.services.execution.request_builder import TaskRequestBuilder
 
-COMMAND = "uv run --no-sync python tests/e2e/system_mcp_gateway.py"
+COMMAND = "uv run --no-sync python ../backend-rs/tests/e2e/system_mcp_gateway.py"
 
 
 class SystemMcpGateway(unittest.TestCase):
