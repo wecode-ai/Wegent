@@ -28,6 +28,22 @@ Live and previously posted stand-in replies on an Issue show the owning user fol
 
 ## Stand-in chat and desktop notifications
 
+When the assistant flags a handoff, risk, uncertain outcome or failure, select a suggestion or **Ask assistant to continue** under the reply. Review or edit the instruction, then select **Send to assistant**. This continues the original task. Assistant responses on Issue tasks may be visible to other participants. Sign-in and native approvals still require their usual confirmation. Approval to run CI does not include merging a PR.
+
+Choose **Open original task** to handle it yourself. Issue, PR and MR links are available when provided. **Later** collapses the actions without scheduling reminders. Select **Resume** on the message or expand the work in **Work report**. The message shows the latest progress. If the task has changed, open it to check the current request.
+
+Select **Work report** in the upper right of the assistant chat to see a brief and task details for today, yesterday or the last seven days. Switch assistants to see their reports. Select **Back to chat** to continue the conversation.
+
+When work starts automatically from a collaboration project, DingTalk, email, GitHub, GitLab, another connection or a calendar schedule, successful runs appear in **Work report** and the original task. The assistant skips the extra completion message in chat. Replies in the original channel and approval flows stay the same. Reminders and reports you explicitly request still arrive in chat when due or when the requested condition is met. You still receive results for tasks you assign or run manually, along with alerts for failures, approvals and decisions that need your attention.
+
+A finished run can still need your attention. Unresolved requests, material risks and unconfirmed outcomes appear under **Needs you**. The assistant explains the next step in chat when you need to act. Work awaiting a reply or a handoff check stays **In progress**. When a handoff has an agreed checkpoint, the assistant schedules a progress check. A new run or resolution supersedes the old check. The report and recent activity reflect the same confirmed outcome.
+
+Under **Today**, **Ongoing from earlier days** lists unresolved work separately. Expand a row to see the last run. Prior runs do not count toward today’s workload or duration. Without an agreed time the assistant keeps the work visible and schedules no default check or automatic nudge.
+
+Select **All sources** beside the search field in the work details and choose a source such as DingTalk or a collaboration project. The menu shows the number of tasks per source for the selected period. Status counts reflect the selected source. The brief and time summary cover all sources. Changing dates keeps your source selection. Choose **All sources** to clear it.
+
+You can also search by title or project, filter by status, or sort by duration or update time. Expand a task to view individual runs and open the original task or Issue. Each run counts on its local completion date. Active work appears today. A task counts once per period and its run times add up. Parallel tasks count separately. Each task retains up to 32 timed runs over seven days. Waiting time covers approvals and questions that paused execution. Durations without a breakdown appear separately. Tasks with no timing data do not affect the average.
+
 <a id="assistant-execution-mentions"></a>
 
 Type `@` in an assistant conversation and open **Device projects** to browse projects or search by name. Each project shows its device. Open **Online devices** and select a device to choose **Use this device** or browse its projects. Your selection inserts a reference chip in the draft. Project chips also show the device name. When the same message asks to create a task, the assistant uses the selected device and project. If the project binding fails, the assistant reports why. You can then ask it to create a task using only the directory.
@@ -60,7 +76,7 @@ The desktop prompt above the composer offers **Notification settings**, **Don't 
 
 The number beside **My assistants** in the sidebar shows the total number of unread AI messages. Open it to see each conversation’s unread count next to the assistant’s name. Counts above 99 display **99+**. When a count changes, screen readers can announce the assistant’s name and the full count. Viewing a conversation in the foreground clears only that assistant’s count. Background and hidden windows leave messages unread.
 
-A completed stand-in turn generates at most one desktop notification showing its final reply. Background tasks routed through the stand-in deliver their results in the stand-in conversation. DingTalk follow-up results appear in the conversation of the assistant that handled the task. Primary notifications use the title **My assistants** and open the corresponding device, account and identity conversation. Accounts do not share counts. Messages remain in the conversation and notification center even when OS delivery is blocked.
+A completed stand-in turn generates at most one desktop notification showing its final reply. Primary notifications use the title **My assistants** and open the corresponding device, account and identity conversation. Accounts do not share counts. Messages remain in the conversation and notification center even when OS delivery is blocked.
 
 <a id="assistant-teams"></a>
 
@@ -110,7 +126,7 @@ Work that depends on earlier results shows **Waiting for prerequisites**. When t
 
 Choose **Cancel branch** to stop one branch and its subtasks while the other branches continue. Choose **Cancel delegation** to stop every unfinished branch in the request. Completed results remain available. If the execution device is offline, the card shows **Waiting for device to confirm cancellation**.
 
-Connected board and independent Issues run in their own Issue conversations using each assistant's configured **Default task permissions** and workspace, and can delegate work directly to other enabled assistants. Delegated results return to the originating Issue conversation, and once all branches settle, a summary reports to the owning assistant's main conversation. Open the associated Issue conversation from **Tasks and delegations** to see progress and results.
+Connected board and independent Issues run in their own Issue conversations using each assistant's configured **Default task permissions** and workspace, and can delegate work directly to other enabled assistants. Delegated results return to the originating Issue conversation. When the assistant automatically completes a public Issue assigned by someone else, the result stays in the Issue and **Work report**. Work you assigned directly and execution failures still report back in chat. Open the associated Issue conversation from **Tasks and delegations** to see progress and results.
 
 <a id="role-execution-device"></a>
 

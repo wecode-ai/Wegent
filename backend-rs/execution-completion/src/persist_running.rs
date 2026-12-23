@@ -25,6 +25,81 @@ pub fn running_transition_statements(tables: sql::Tables) -> [String; 3] {
     ]
 }
 
+/// Fence an embedded Chat launch against project deletion, without replacing
+/// inherited executor references or advancing the turn before acceptance.
+pub async fn claim_embedded_chat_dispatch<M: Mysql>(
+    mysql: &M,
+    task_table: &str,
+    subtask_table: &str,
+    task_id: i64,
+    subtask_id: i64,
+) -> MysqlResult<bool> {
+    use wegent_task_store::task_store_delete::{
+        BLOCKED_CHAT_DISPATCH, EMBEDDED_CHAT_DISPATCH_PATH, PROJECT_DELETION_CLAIM,
+    };
+
+    mysql
+        .route(wegent_backend_persistence::task_routing::ByTaskId(task_id as u64))
+        .with_transaction(async |tx| {
+            let task: Option<MysqlRow> = tx
+                .fetch_optional(
+                    wegent_task_store::task_store::task_for_update_first_statement(task_table),
+                    (task_id,),
+                )
+                .await?;
+            let Some(task) = task else {
+                return Ok(false);
+            };
+            let active = sql::is_active_task(&task);
+            let Json(payload) = task_column::<Json<Value>>(&task, "json")
+                .ok_or_else(|| MysqlError::ColumnNotFound("task json".into()))?;
+            let blocking_claim = task_column::<i64>(&task, "is_active") == Some(4)
+                && payload[PROJECT_DELETION_CLAIM]["token"].is_string();
+            if !(active || blocking_claim) || sql::dispatchable_task_status(&payload).is_none() {
+                return Ok(false);
+            }
+            // Fetch a scoped assistant under the parent lock. An already
+            // marked retry remains eligible even if the UPDATE is a no-op.
+            let turn: Option<i64> = tx
+                .fetch_optional(
+                    format!(
+                        "SELECT id FROM {subtask_table} WHERE id=? AND task_id=? \
+                         AND `role`='ASSISTANT' AND status IN ('PENDING','RUNNING') FOR UPDATE"
+                    ),
+                    (subtask_id, task_id),
+                )
+                .await?;
+            if turn.is_none() {
+                return Ok(false);
+            }
+            if blocking_claim {
+                // Restoring the task would leave this unlaunched turn running.
+                // Keep the claim token intact for the deletion worker.
+                tx.execute(
+                    format!(
+                        "UPDATE {task_table} SET json=JSON_SET(json, \
+                         '$.{PROJECT_DELETION_CLAIM}.{BLOCKED_CHAT_DISPATCH}', CAST('true' AS JSON)) \
+                         WHERE id=?"
+                    ),
+                    (task_id,),
+                )
+                .await?;
+                return Ok(false);
+            }
+            tx.execute(
+                format!(
+                    "UPDATE {subtask_table} SET result=JSON_SET(\
+                     CASE WHEN JSON_TYPE(result)='OBJECT' THEN result ELSE JSON_OBJECT() END, \
+                     '{EMBEDDED_CHAT_DISPATCH_PATH}', CAST('true' AS JSON)) WHERE id=? AND task_id=?"
+                ),
+                (subtask_id, task_id),
+            )
+            .await?;
+            Ok(true)
+        })
+        .await
+}
+
 pub async fn mark_subtask_running<M: Mysql, R: Redis>(
     ctx: &CompletionStore<'_, M, R>,
     task_id: i64,
@@ -294,6 +369,78 @@ pub(super) async fn refresh_parent(
 mod tests {
     use super::*;
     use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
+
+    #[tokio::test]
+    async fn embedded_dispatch_marks_the_turn_without_replacing_its_executor_or_status() {
+        for (active, eligible, claimed) in [
+            (true, true, false),
+            (true, false, false),
+            (false, true, false),
+            (false, true, true),
+            (false, false, true),
+        ] {
+            let fixture = MysqlRows::start_results_with_text_updates(move |sql| {
+                if sql.starts_with("UPDATE ") {
+                    return (vec![], vec![vec![]]);
+                }
+                if sql.contains("FROM tasks_0007") {
+                    let row = vec![
+                        ("id", Cell::I64(42)),
+                        ("user_id", Cell::I64(7)),
+                        ("kind", Cell::Text("Task".into())),
+                        ("name", Cell::Text("example".into())),
+                        ("namespace", Cell::Text("default".into())),
+                        (
+                            "json",
+                            Cell::Text(if claimed {
+                                r#"{"status":{"status":"RUNNING"},"_project_deletion_claim":{"token":"current"}}"#.into()
+                            } else {
+                                r#"{"status":{"status":"RUNNING"}}"#.into()
+                            }),
+                        ),
+                        ("is_active", Cell::I64(if active { 1 } else { 4 })),
+                    ];
+                    return (row.clone(), vec![row]);
+                }
+                let row = vec![("id", Cell::I64(11))];
+                let values = if eligible { vec![row.clone()] } else { vec![] };
+                (row, values)
+            })
+            .await;
+            assert_eq!(
+                claim_embedded_chat_dispatch(&fixture.mysql, "tasks_0007", "subtasks_0007", 42, 11)
+                    .await
+                    .unwrap(),
+                active && eligible
+            );
+            let queries = fixture.queries();
+            assert!(queries[0].contains("FROM tasks_0007"));
+            assert!(queries[0].ends_with("FOR UPDATE"));
+            if active || claimed {
+                assert!(queries[1].contains("AND status IN ('PENDING','RUNNING') FOR UPDATE"));
+            }
+            if active && eligible {
+                assert!(queries[2].contains("UPDATE subtasks_0007 SET result=JSON_SET("));
+                assert!(queries[2].contains("$._embedded_chat_dispatch"));
+                assert!(!queries[2].contains("executor_name"));
+                assert!(!queries[2].contains("SET status"));
+            }
+            if claimed && eligible {
+                assert!(queries[2].contains("UPDATE tasks_0007 SET json=JSON_SET("));
+                assert!(queries[2].contains("$._project_deletion_claim.blocked_chat_dispatch"));
+            }
+            assert_eq!(
+                queries.len(),
+                if !active && !claimed {
+                    1
+                } else if eligible {
+                    3
+                } else {
+                    2
+                }
+            );
+        }
+    }
 
     #[tokio::test]
     async fn subscription_starts_assistant_before_reloading_the_latest_turn() {

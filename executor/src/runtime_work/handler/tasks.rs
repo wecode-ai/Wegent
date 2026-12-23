@@ -426,20 +426,6 @@ impl RuntimeWorkRpcHandler {
             }),
         );
         self.upsert_local_task(link);
-        let (transcript, setup_error) =
-            match self.transcript(json!({ "taskId": local_task_id })).await {
-                Ok(transcript) => (Some(transcript), None),
-                Err(error) => {
-                    log_executor_event(
-                        "runtime task fork transcript failed",
-                        &[
-                            ("target_task_id", local_task_id.clone()),
-                            ("error", error.message.clone()),
-                        ],
-                    );
-                    (None, Some(error.message))
-                }
-            };
         log_executor_event(
             "runtime task fork completed",
             &[
@@ -461,8 +447,6 @@ impl RuntimeWorkRpcHandler {
                 "workspacePath": source.workspace_path,
             },
             "runtime": "codex",
-            "transcript": transcript,
-            "setupError": setup_error,
         }))
     }
 
@@ -471,6 +455,12 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let scope = super::transcript_sync::require_sync_account_scope(&payload)?;
+        if self.store.uses_legacy_storage() {
+            return Err(AppIpcError::new(
+                "invalid_sync_admission",
+                "Scoped personal synchronization requires migrated SQLite storage",
+            ));
+        }
         let mut create = payload["createParams"].clone();
         validate_sync_personal_create(&create)?;
         if self.store.uses_legacy_storage() {
@@ -1749,7 +1739,8 @@ impl RuntimeWorkRpcHandler {
         let _binding = self
             .stage_submitted_send(&mut payload, submitted, &local_task_id)
             .await?;
-        if context.stand_in_admission.is_none()
+        if payload["expectedStandInRun"].is_null()
+            && context.stand_in_admission.is_none()
             && !saved_interface
             && !context.from_event
             && prepared.is_none()
@@ -2103,6 +2094,22 @@ impl RuntimeWorkRpcHandler {
             Some(OwnerMessage::Direct | OwnerMessage::IssueWakeup)
         ) && !reply_input;
         let ordinary_input = question_response.is_none();
+        let handoff = !payload["expectedStandInRun"].is_null();
+        if handoff
+            && (!matches!(owner_message, Some(OwnerMessage::Direct))
+                || activity
+                || from_event
+                || !ordinary_input
+                || start_new_session
+                || !payload["clientUserMessageId"]
+                    .as_str()
+                    .is_some_and(|id| !id.trim().is_empty())
+                || !existing_link.as_ref().is_some_and(|link| {
+                    super::stand_in_outcome::accepts_handoff(link, &payload["expectedStandInRun"])
+                }))
+        {
+            return Err(super::stand_in_outcome::stale_handoff());
+        }
         if let Some(response) = question_response {
             if async_answer {
                 self.apply_prepared_async_question_reply(
@@ -2155,8 +2162,10 @@ impl RuntimeWorkRpcHandler {
         let queue_if_busy = bool_field(&payload, "queueIfBusy")
             .or_else(|| bool_field(&payload, "queue_if_busy"))
             .unwrap_or(false);
-        let was_busy = self.is_busy_local_task(&local_task_id)
-            || self.native_task_holds_capacity(&local_task_id);
+        let was_busy = self.is_busy_local_task(&local_task_id);
+        if handoff && was_busy {
+            return Err(super::stand_in_outcome::stale_handoff());
+        }
         // Native completion can precede isolated app-server/process cleanup.
         // Admit one continuation through the existing serial scheduler while
         // retaining the old execution's resources until cleanup finishes.
@@ -2167,16 +2176,17 @@ impl RuntimeWorkRpcHandler {
             })
         }) && self.is_active_local_task(&local_task_id)
             && !self.is_queued_local_task(&local_task_id);
-        let replacing_quota_wait = self
-            .turn_scheduler
-            .lock()
-            .expect("turn scheduler poisoned")
-            .queued_turns
-            .iter()
-            .any(|turn| {
-                turn.local_task_id == local_task_id
-                    && turn.request.extra.contains_key(quota_recovery::MARKER)
-            });
+        let replacing_quota_wait = was_busy
+            && self
+                .turn_scheduler
+                .lock()
+                .expect("turn scheduler poisoned")
+                .queued_turns
+                .iter()
+                .any(|turn| {
+                    turn.local_task_id == local_task_id
+                        && turn.request.extra.contains_key(quota_recovery::MARKER)
+                });
         let steer_stand_in = ordinary_input
             && !activity
             && payload["executionRequest"]["dingtalkInquiryFeedback"].is_null()
@@ -2327,6 +2337,21 @@ impl RuntimeWorkRpcHandler {
             mark_runtime_model_switch(&mut request, link, &payload);
             restore_cloud_project_id(&mut request, &link.runtime_handle);
             restore_origin(&mut request, &link.runtime_handle);
+            request.extra.remove("standInHandoff");
+            if handoff {
+                if let Some(report) = link
+                    .runtime_handle
+                    .pointer("/executionRequest/standInReportTo")
+                {
+                    request
+                        .extra
+                        .insert("standInReportTo".into(), report.clone());
+                }
+                request.extra.insert(
+                    "standInHandoff".into(),
+                    payload["clientUserMessageId"].clone(),
+                );
+            }
             if let Some(attempt) = role_retry_attempt {
                 let delegation = request
                     .extra
@@ -5514,5 +5539,78 @@ mod scoped_admission_tests {
             validate_sync_personal_create(&inherited).unwrap_err().code,
             "invalid_sync_admission"
         );
+    }
+
+    #[tokio::test]
+    async fn scoped_personal_create_rejects_with_fallback_code_on_legacy_json_storage() {
+        let home = tempfile::tempdir().unwrap();
+        let legacy_index = home.path().join("runtime-work/index.json");
+        std::fs::create_dir_all(legacy_index.parent().unwrap()).unwrap();
+        std::fs::write(&legacy_index, r#"{"tasks":{},"workspaces":{}}"#).unwrap();
+
+        let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+        handler.store = RuntimeWorkStore::open_device(
+            legacy_index,
+            &home.path().join("data/tasks.sqlite"),
+            true,
+        );
+        assert!(handler.store.uses_legacy_storage());
+
+        let error = handler
+            .create_scoped_personal_task(json!({
+                "accountScope": "a".repeat(64),
+                "createParams": {
+                    "taskId": "legacy-task-1",
+                    "message": "hello",
+                    "workspacePath": home.path().display().to_string(),
+                    "executionRequest": {
+                        "task_id": "legacy-task-1",
+                        "subtask_id": "turn-1",
+                        "new_session": true,
+                        "team_namespace": "default",
+                        "history": []
+                    }
+                }
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_sync_admission");
+        assert!(handler.store.get_task("legacy-task-1").is_none());
+    }
+
+    #[tokio::test]
+    async fn scoped_personal_create_preserves_error_when_sqlite_persistence_is_corrupt() {
+        let home = tempfile::tempdir().unwrap();
+        let database = home.path().join("data/tasks.sqlite");
+        std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+        std::fs::write(&database, b"not-a-valid-sqlite-database").unwrap();
+
+        let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+        handler.store = RuntimeWorkStore::open_device(
+            home.path().join("runtime-work/index.json"),
+            &database,
+            true,
+        );
+        assert!(!handler.store.uses_legacy_storage());
+
+        let error = handler
+            .create_scoped_personal_task(json!({
+                "accountScope": "a".repeat(64),
+                "createParams": {
+                    "taskId": "corrupt-task-1",
+                    "message": "hello",
+                    "workspacePath": home.path().display().to_string(),
+                    "executionRequest": {
+                        "task_id": "corrupt-task-1",
+                        "subtask_id": "turn-1",
+                        "new_session": true,
+                        "team_namespace": "default",
+                        "history": []
+                    }
+                }
+            }))
+            .await
+            .unwrap_err();
+        assert_ne!(error.code, "invalid_sync_admission");
     }
 }

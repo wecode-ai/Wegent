@@ -1099,6 +1099,11 @@ jobs:
           WEGENT_HYBRID_STATE_FILE: ${{ github.workspace }}/backend/backend-hybrid.state
           RUST_LOG: info,brz_http_gateway::proxy=debug,brz_http_server::hyper::runtime=debug
         run: |
+          if [[ "${{ matrix.shardIndex }}" == "2" ]]; then
+            export SITES_DIRECTORY_TOKEN="$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"
+            echo "::add-mask::$SITES_DIRECTORY_TOKEN"
+            echo "SITES_DIRECTORY_TOKEN=$SITES_DIRECTORY_TOKEN" >> "$GITHUB_ENV"
+          fi
           # Exercise native video completion in the API suite without starting embedded Python Celery.
           cat > "$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend" <<'RUST_E2E'
           #!/usr/bin/env bash
@@ -1108,9 +1113,12 @@ jobs:
           RUST_E2E
           chmod +x "$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend"
           export WEGENT_RS_BINARY_PATH="$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend"
+          export LEGACY_BACKEND_URL=http://127.0.0.1:18004
           nohup backend-rs/scripts/start-hybrid-backend.sh \
             > backend/backend.log 2>&1 &
           echo $! > backend/backend.pid
+          curl --retry 90 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8004/health
+          .github/scripts/start-e2e-legacy.sh wegent-e2e-legacy 18004
 
       - name: Verify Socket.IO ACK readiness with Redis
         if: matrix.shardIndex == 1
@@ -1259,6 +1267,60 @@ jobs:
         run: |
           curl -f http://localhost:8000/api/docs > /dev/null 2>&1 || (cat backend/backend.log && exit 1)
 
+      - name: Verify project runtime deletion through the hybrid gateway
+        if: matrix.shardIndex == 1
+        timeout-minutes: 8
+        working-directory: ./backend
+        env:
+          DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
+          RS_DATABASE_URL_COLLATION: utf8mb4_0900_ai_ci
+          REDIS_URL: redis://redis:6379/0
+          SECRET_KEY: test-secret-key-for-ci-testing
+          ENVIRONMENT: development
+          EXECUTOR_MANAGER_URL: http://localhost:8001
+          INIT_DATA_ENABLED: "false"
+          DB_AUTO_MIGRATE: "false"
+          EMBEDDED_CELERY_ENABLED: "false"
+          SCHEDULED_TASKS_ENABLED: "false"
+          WEGENT_PYTHON_RELOAD: "false"
+          WEGENT_RS_BINARY_PATH: ${{ github.workspace }}/.ci-artifacts/wegent-backend-rs
+          LEGACY_BACKEND_URL: http://127.0.0.1:18004
+          PYTHONPATH: ..:.
+        run: |
+          E2E_API_URL=http://localhost:8000 uv run --no-sync python -m tests.e2e.project_runtime_deletion manager
+
+          # Reuse the shard's database, model, Redis and executor manager. Only
+          # the gateway and Python upstream need their package-mode settings.
+          export STANDALONE_MODE=true CHAT_SHELL_MODE=package
+          export WEGENT_RS_LISTEN_PORT=8210 WEGENT_PYTHON_UPSTREAM_PORT=8211
+          export WEGENT_HYBRID_STATE_FILE="$PWD/project-deletion-hybrid.state"
+          export BREEZE_LOG_DIR="$PWD/project-deletion-rust-logs"
+          export E2E_API_URL=http://localhost:8210
+          export CHAT_SHELL_REMOTE_STORAGE_URL="$E2E_API_URL/api/internal"
+          ../backend-rs/scripts/start-hybrid-backend.sh > project-deletion-hybrid.log 2>&1 &
+          hybrid_pid=$!
+          cleanup() {
+            kill "$hybrid_pid" 2>/dev/null || true
+            wait "$hybrid_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          package_ready() {
+            test -s "$WEGENT_HYBRID_STATE_FILE" \
+              && curl -sf "$E2E_API_URL/api/health" >/dev/null \
+              && curl -sf http://127.0.0.1:8211/health >/dev/null
+          }
+          for attempt in {1..60}; do
+            if package_ready; then
+              break
+            fi
+            kill -0 "$hybrid_pid" || { cat project-deletion-hybrid.log; exit 1; }
+            sleep 1
+          done
+          package_ready || { cat project-deletion-hybrid.log; exit 1; }
+          uv run --no-sync python -m tests.e2e.project_runtime_deletion package \
+            --state "$WEGENT_HYBRID_STATE_FILE" --python-log project-deletion-hybrid.log \
+            || { cat project-deletion-hybrid.log; exit 1; }
+
       - name: Verify Docker Executor callbacks and dispatch past binding TTL
         if: matrix.shardIndex == 1
         working-directory: ./backend
@@ -1302,7 +1364,7 @@ jobs:
           ENVIRONMENT: development
           DB_AUTO_MIGRATE: "false"
           E2E_API_URL: http://localhost:8000
-          E2E_SUBSCRIPTION_ROUTE: python
+          E2E_SUBSCRIPTION_ROUTE: rust
           WEGENT_HYBRID_STATE_FILE: ${{ github.workspace }}/backend/backend-hybrid.state
           E2E_REPORT_DIR: ${{ github.workspace }}/.ci-artifacts/subscription-callback-gateway
           E2E_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -1416,7 +1478,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Run subscription callback and gateway Python MCP E2E
+      - name: Run subscription callback and gateway Rust MCP E2E
         if: matrix.shardIndex == 1
         working-directory: ./backend
         env:
@@ -1505,6 +1567,8 @@ jobs:
             2>&1 | tee "$E2E_REPORT_DIR/team-detail.log"
           uv run --no-sync python tests/e2e/public_model_write_auth.py \
             2>&1 | tee "$E2E_REPORT_DIR/public-model-auth.log"
+          uv run --no-sync python tests/e2e/sites_department_gateway.py \
+            2>&1 | tee "$E2E_REPORT_DIR/sites-department.log"
 
       - name: Upload Python gateway API E2E reports
         if: always() && matrix.shardIndex == 2
@@ -1816,6 +1880,8 @@ jobs:
             frontend/mock-model-server.log
             executor/platform-executor.log
             executor_manager/workspace-manager.log
+            backend/project-deletion-hybrid.log
+            backend/project-deletion-rust-logs/
           retention-days: 7
 
   executor-e2e-tests:
@@ -2128,9 +2194,12 @@ jobs:
           WEGENT_PYTHON_RELOAD: "false"
           GRACEFUL_SHUTDOWN_TIMEOUT: "20"
         run: |
+          export LEGACY_BACKEND_URL=http://127.0.0.1:18004
           nohup backend-rs/scripts/start-hybrid-backend.sh \
             > backend/backend.log 2>&1 &
           echo $! > backend/backend.pid
+          curl --retry 90 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8004/health
+          .github/scripts/start-e2e-legacy.sh wegent-e2e-legacy 18004
 
       - name: Start Chat Shell server
         working-directory: ./backend
@@ -2473,6 +2542,7 @@ jobs:
             ps -o pid,ppid,stat,comm -p "$backend_pid" || true
             exit 1
           fi
+          export LEGACY_BACKEND_URL=http://127.0.0.1:18004
           nohup backend-rs/scripts/start-hybrid-backend.sh \
             > backend/backend-stalled.log 2>&1 &
           echo $! > backend/backend.pid

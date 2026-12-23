@@ -1,0 +1,144 @@
+/* SPDX-FileCopyrightText: 2026 Weibo, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+.compactScope {
+  display: none;
+}
+
+.region .composer {
+  padding-block-end: 1rem;
+}
+
+.region .list {
+  padding-block-start: 0;
+}
+
+/* The list owns scrolling on desktop. Keep both rows in flow so that pinning
+   never moves the virtual list's measured origin. */
+@media (min-width: 1024px) {
+  .region {
+    --toolbar-height: 3.93em;
+    /* Three 2rem actions, three 0.25rem gaps and the trailing 1rem inset. */
+    --actions-width: 7.75rem;
+    --list-inset: 1.65em;
+    container: personal-home / inline-size scroll-state;
+    scroll-padding-block-start: var(--toolbar-height);
+  }
+
+  .region .header,
+  .region .filters {
+    --content-start: calc(max(0px, (100cqi - 77em) / 2) + var(--list-inset));
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    flex-wrap: nowrap;
+    min-height: var(--toolbar-height);
+    background: rgb(var(--color-bg-base));
+  }
+
+  .region .list {
+    flex: none;
+  }
+
+  .region .header {
+    padding-inline-start: var(--content-start);
+    padding-inline-end: 1rem;
+  }
+
+  .region .filters {
+    z-index: 2;
+    align-items: stretch;
+    margin-inline-start: calc(-1 * var(--list-inset));
+    padding-inline-start: var(--list-inset);
+  }
+
+  .filters .scopes {
+    --count-width: 1.75rem;
+    --count-gap: 0.375rem;
+    align-items: stretch;
+    flex-wrap: nowrap;
+    column-gap: 0.75rem;
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: none;
+  }
+
+  .region .filters .scopes button {
+    flex: none;
+    gap: var(--count-gap);
+    margin-bottom: 0;
+    padding-block: 0;
+    outline-offset: -2px;
+  }
+
+  /* Reserve the count outside the underline until a total is available. */
+  .scopes button:not(:last-child):has(> :only-child) {
+    margin-inline-end: calc(var(--count-width) + var(--count-gap));
+  }
+
+  .scopes button > span + span {
+    min-width: var(--count-width);
+  }
+
+  .filters .order {
+    align-self: center;
+    flex: none;
+    flex-wrap: nowrap;
+  }
+
+  /* As the filters slide over the title, leave the three header actions
+     exposed at the trailing edge. The composer can scroll between the rows. */
+  @container personal-home scroll-state(scrollable: top) {
+    /* A short or loading result must not clamp scrollTop back to zero. */
+    .region .list {
+      min-block-size: 100%;
+    }
+
+    .header .search {
+      width: 2rem;
+      padding-inline: 0;
+    }
+
+    .search > span {
+      display: none;
+    }
+
+    .region .filters {
+      margin-inline-end: max(0px, var(--actions-width) - var(--content-start));
+    }
+  }
+
+  @container personal-home (width < 45rem) {
+    .order .sort,
+    .order button[aria-pressed] {
+      justify-content: center;
+      width: 2rem;
+      min-height: 2rem;
+      padding-inline: 0;
+    }
+
+    .sort > :not(:first-child),
+    .order button[aria-pressed] > span {
+      display: none;
+    }
+  }
+
+  @container personal-home (width < 37rem) {
+    .filters .scopes {
+      display: none;
+    }
+
+    .compactScope {
+      display: flex;
+      min-width: 0;
+      align-items: center;
+    }
+
+    .order .sort,
+    .order button[aria-pressed] {
+      width: 1.75rem;
+      min-height: 1.75rem;
+    }
+  }
+}

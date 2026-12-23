@@ -18,13 +18,8 @@ struct ProxyRequest {
 
 #[derive(FromMysqlRow)]
 struct Existing {
-    kinds_id: u64,
+    kinds_id: i32,
     kinds_json: Json<Value>,
-}
-
-#[derive(FromMysqlRow)]
-struct Refreshed {
-    json: Json<OpaqueJson>,
 }
 
 fn validate(url: &str) -> Result<&str, &'static str> {
@@ -90,7 +85,11 @@ fn iso(t: chrono::DateTime<chrono::Utc>) -> String {
     t.to_rfc3339_opts(precision, false)
 }
 
-async fn save(tx: &mut impl MysqlTransaction, user_id: i32, url: &str) -> MysqlResult<u64> {
+async fn save(
+    tx: &mut impl MysqlTransaction,
+    user_id: i32,
+    url: &str,
+) -> MysqlResult<UserProxyConfigResponse> {
     let row: Option<Existing> = tx.fetch_optional(proxy_query(user_id), ()).await?;
     let (id, mut data) = if let Some(row) = row {
         (row.kinds_id, row.kinds_json.0)
@@ -116,7 +115,10 @@ async fn save(tx: &mut impl MysqlTransaction, user_id: i32, url: &str) -> MysqlR
                 (),
             )
             .await?;
-        (insert.last_insert_id, data)
+        (
+            i32::try_from(insert.last_insert_id).map_err(|_| failure())?,
+            data,
+        )
     };
     let now = iso(chrono::Utc::now());
     let spec = data
@@ -137,16 +139,24 @@ async fn save(tx: &mut impl MysqlTransaction, user_id: i32, url: &str) -> MysqlR
             credential(url, key.as_bytes(), iv.as_bytes(), &now)?,
         );
     }
-    spec.insert("updatedAt".into(), Value::String(now));
-    tx.execute(
-        format!(
-            "UPDATE kinds SET json={}, updated_at=now() WHERE kinds.id = {id}",
-            quote(&python_json_value(&data))
-        ),
-        (),
-    )
-    .await?;
-    Ok(id)
+    spec.insert("updatedAt".into(), Value::String(now.clone()));
+    let result = tx
+        .execute(
+            format!(
+                "UPDATE kinds SET json={}, updated_at=now() WHERE kinds.id = {id}",
+                quote(&python_json_value(&data))
+            ),
+            (),
+        )
+        .await?;
+    if result.rows_affected != 1 {
+        return Err(failure());
+    }
+    Ok(masked_response(
+        url,
+        (!url.is_empty()).then(|| now.clone()),
+        Some(now),
+    ))
 }
 
 #[brz_http_server::put("/api/users/me/proxy-config")]
@@ -157,25 +167,51 @@ async fn update_user_proxy_config(
 ) -> Result<UserProxyConfigResponse, FastApiError> {
     let url =
         validate(&body.proxy_url).map_err(|m| FastApiError::detail(StatusCode::BAD_REQUEST, m))?;
-    let id = state
+    state
         .mysql
         .with_transaction(async |tx| save(tx, user.0.id, url).await)
         .await
-        .map_err(|_| FastApiError::unhandled())?;
-    let row: Refreshed = state
-        .mysql
-        .fetch_one(
-            format!("SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at \nFROM kinds \nWHERE kinds.id = {id}"),
-            (),
-        )
-        .await
-        .map_err(|_| FastApiError::unhandled())?;
-    proxy_response(Some(row.json.0))
+        .map_err(|error| {
+            let cause = match &error {
+                MysqlError::Decode { column, .. } => column.as_str(),
+                MysqlError::InvalidQuery { .. } => "configuration or document",
+                _ => "database",
+            };
+            tracing::error!(user_id = user.0.id, cause, "user proxy-config save failed");
+            FastApiError::unhandled()
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn clears_existing_proxy_with_signed_kind_id() {
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
+        let db = MysqlRows::start_results_with_text_updates(|sql| {
+            if sql.starts_with("UPDATE ") {
+                return (vec![], vec![]);
+            }
+            let row = vec![
+                ("kinds_id", Cell::I32(42)),
+                (
+                    "kinds_json",
+                    Cell::Text(r#"{"spec":{"proxy":{"encryptedUrl":"stored"}}}"#.into()),
+                ),
+            ];
+            (row.clone(), vec![row])
+        })
+        .await;
+        let response = db
+            .mysql
+            .with_transaction(async |tx| save(tx, 1, "").await)
+            .await
+            .unwrap();
+        assert!(!response.configured);
+        assert!(response.proxy_updated_at.is_none());
+        assert!(response.updated_at.is_some());
+    }
 
     #[test]
     fn validates_explicit_ports_including_scheme_defaults() {

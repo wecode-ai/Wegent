@@ -26,7 +26,6 @@ router = APIRouter()
 
 # IMPORTANT: More specific routes (with {name}) must be registered BEFORE generic routes
 # to avoid path parameter conflicts when using {namespace:path}
-@router.get("/namespaces/{namespace:path}/{kinds}/{name}")
 async def get_resource(
     namespace: str = Path(
         ...,
@@ -60,7 +59,6 @@ async def get_resource(
     return format_single_resource(kind, resource)
 
 
-@router.get("/namespaces/{namespace:path}/{kinds}")
 async def list_resources(
     namespace: str = Path(
         ...,
@@ -88,7 +86,6 @@ async def list_resources(
     return format_resource_list(kind, resources)
 
 
-@router.put("/namespaces/{namespace:path}/{kinds}/{name}")
 async def update_resource(
     namespace: str = Path(
         ...,
@@ -126,7 +123,6 @@ async def update_resource(
     return schema_class.parse_obj(formatted_resource)
 
 
-@router.delete("/namespaces/{namespace:path}/{kinds}/{name}")
 async def delete_resource(
     namespace: str = Path(
         ...,
@@ -154,9 +150,6 @@ async def delete_resource(
     return {"message": f"Successfully deleted resource '{name}'"}
 
 
-@router.post(
-    "/namespaces/{namespace:path}/{kinds}", status_code=status.HTTP_201_CREATED
-)
 async def create_resource(
     namespace: str = Path(
         ...,

@@ -31,9 +31,13 @@
 //! one transaction connection because the `FOR UPDATE` row lock has to span
 //! the `UPDATE` that ends it.
 
+use std::sync::LazyLock;
+
 use brz_mysql::{MysqlError, MysqlTransaction};
 use brz_redis::{Redis, RedisBytes};
+use chrono::{NaiveDateTime, Utc};
 use serde_json::Value;
+use wegent_runtime_execution::execution_aggregate::CAPACITY_STATUSES;
 
 use crate::auth::SessionUser;
 use crate::cloud_device_deletion::delete_cloud_device;
@@ -87,38 +91,75 @@ const ACTIVE_SUBTASK_BY_EXECUTOR_QUERY: &str = "SELECT subtasks.id AS subtasks_i
      AND subtasks.executor_name IN (?, ?) \
      AND subtasks.status IN ('PENDING', 'RUNNING') \n LIMIT 1";
 
+/// Unset sentinel timestamps matching Python's `loop_datetime_is_unset`.
+const UNSET_LEASE_DATETIMES: &str = "'1970-01-01 00:00:00', '1970-01-01 00:00:01'";
+
+static ACTIVE_PROJECT_EXECUTION_WITH_INSTANCE_QUERY: LazyLock<String> =
+    LazyLock::new(|| build_active_project_execution_query(true));
+static ACTIVE_PROJECT_EXECUTION_WITHOUT_INSTANCE_QUERY: LazyLock<String> =
+    LazyLock::new(|| build_active_project_execution_query(false));
+
+fn build_active_project_execution_query(has_instance: bool) -> String {
+    let non_capacity_statuses = crate::loop_item_executions::ACTIVE_STATUSES
+        .iter()
+        .map(|status| format!("'{status}'"))
+        .filter(|quoted| !CAPACITY_STATUSES.contains(quoted.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let instance_filter = if has_instance {
+        " AND runtime_instance_id IN ('', ?)"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT id FROM loop_item_executions WHERE executor_owner_user_id = ? \
+        AND runtime_device_id IN (?, ?) AND runtime_device_id <> ''{instance_filter} \
+        AND (status IN ({non_capacity_statuses}) \
+            OR (status IN ({CAPACITY_STATUSES}) \
+                AND (lease_expires_at IS NULL \
+                    OR lease_expires_at IN ({UNSET_LEASE_DATETIMES}) \
+                    OR lease_expires_at >= ?))) \
+        LIMIT 1"
+    )
+}
+
+fn active_project_execution_query(has_instance: bool) -> &'static str {
+    if has_instance {
+        ACTIVE_PROJECT_EXECUTION_WITH_INSTANCE_QUERY.as_str()
+    } else {
+        ACTIVE_PROJECT_EXECUTION_WITHOUT_INSTANCE_QUERY.as_str()
+    }
+}
+
 async fn has_active_project_execution(
     transaction: &mut impl MysqlTransaction,
     user_id: i64,
     device: &DeviceKindRow,
+    now: NaiveDateTime,
 ) -> Result<bool, MysqlError> {
-    let statuses = crate::loop_item_executions::ACTIVE_STATUSES
-        .iter()
-        .map(|status| format!("'{status}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
     let route = runtime_device_id(device);
     let connection = device_connection_route_id(device);
+    if route.is_empty() && connection.is_empty() {
+        return Ok(false);
+    }
     let instance = device.json["spec"]["runtimeInstanceId"]
         .as_str()
         .unwrap_or_default();
-    let row: Option<(i64,)> = transaction
-        .fetch_optional(
-            format!(
-                "SELECT id FROM loop_item_executions WHERE executor_owner_user_id = ? \
-            AND runtime_device_id IN (?, ?) AND runtime_device_id <> '' \
-            AND (runtime_instance_id = '' OR ? = '' OR runtime_instance_id = ?) \
-            AND status IN ({statuses}) LIMIT 1"
-            ),
-            (
-                user_id,
-                route.as_str(),
-                connection.as_str(),
-                instance,
-                instance,
-            ),
-        )
-        .await?;
+    let row: Option<(i64,)> = if instance.is_empty() {
+        transaction
+            .fetch_optional(
+                active_project_execution_query(false),
+                (user_id, route.as_str(), connection.as_str(), now),
+            )
+            .await?
+    } else {
+        transaction
+            .fetch_optional(
+                active_project_execution_query(true),
+                (user_id, route.as_str(), connection.as_str(), instance, now),
+            )
+            .await?
+    };
     Ok(row.is_some())
 }
 
@@ -333,6 +374,7 @@ async fn delete_device_record(
                 record_id,
                 removal,
                 &subtask_tables,
+                Utc::now().naive_utc(),
             )
             .await
         }),
@@ -379,6 +421,7 @@ async fn delete_device_record(
 
 /// The three observable results of the guarded delete, plus the two failure
 /// modes whose responses the endpoint owns.
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 enum RecordDeletion {
     /// `delete_device_record` returned `True`.
     Deleted,
@@ -401,6 +444,7 @@ async fn delete_record_in<T, R>(
     record_id: i64,
     removal: Removal,
     subtask_tables: &[String],
+    now: NaiveDateTime,
 ) -> Result<RecordDeletion, MysqlError>
 where
     T: MysqlTransaction,
@@ -428,7 +472,7 @@ where
             GuardDecision::Unavailable => return Ok(RecordDeletion::StatusUnavailable),
             GuardDecision::Undecodable => return Ok(RecordDeletion::Undecodable),
         }
-        if has_active_project_execution(transaction, user_id, &device).await? {
+        if has_active_project_execution(transaction, user_id, &device, now).await? {
             return Ok(RecordDeletion::Conflict);
         }
     }
@@ -726,6 +770,26 @@ mod tests {
         assert!(
             ACTIVE_SUBTASK_BY_EXECUTOR_QUERY.contains("subtasks.status IN ('PENDING', 'RUNNING')"),
             "{ACTIVE_SUBTASK_BY_EXECUTOR_QUERY}"
+        );
+        let with_instance = active_project_execution_query(true);
+        assert!(
+            with_instance.contains("AND runtime_instance_id IN ('', ?)"),
+            "{with_instance}"
+        );
+        assert!(
+            with_instance.contains(&format!(
+                "AND (status IN ('waiting_runtime', 'pending_approval', 'queued') \
+                OR (status IN ({CAPACITY_STATUSES}) \
+                AND (lease_expires_at IS NULL \
+                OR lease_expires_at IN ({UNSET_LEASE_DATETIMES}) \
+                OR lease_expires_at >= ?)))"
+            )),
+            "{with_instance}"
+        );
+        let without_instance = active_project_execution_query(false);
+        assert!(
+            !without_instance.contains("runtime_instance_id"),
+            "{without_instance}"
         );
     }
 

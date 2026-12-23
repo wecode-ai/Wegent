@@ -144,18 +144,21 @@ export function useBlankPaneModelSelection({
     setSelectionForScope,
   } = modelStore
 
-  const projectModelSelectionPairs: Array<[number, ModelSelectionConfig]> = []
-  let projectModelSelectionsSignature = ''
-  for (const item of runtimeWork?.projects ?? []) {
-    const project = item.project
-    const selection = isDeviceRuntimeProject(project)
-      ? (project.aiSettings?.modelSelection ?? null)
-      : null
-    if (!selection) continue
-    const projectUiId = runtimeProjectUiId(project)
-    projectModelSelectionPairs.push([projectUiId, selection])
-    projectModelSelectionsSignature += `${projectUiId}=${getSelectionKey(selection)};`
-  }
+  const { projectModelSelectionPairs, projectModelSelectionsSignature } = useMemo(() => {
+    const pairs: Array<[number, ModelSelectionConfig]> = []
+    let signature = ''
+    for (const item of runtimeWork?.projects ?? []) {
+      const project = item.project
+      const selection = isDeviceRuntimeProject(project)
+        ? (project.aiSettings?.modelSelection ?? null)
+        : null
+      if (!selection) continue
+      const projectUiId = runtimeProjectUiId(project)
+      pairs.push([projectUiId, selection])
+      signature += `${projectUiId}=${getSelectionKey(selection)};`
+    }
+    return { projectModelSelectionPairs: pairs, projectModelSelectionsSignature: signature }
+  }, [runtimeWork])
 
   const [projectModelSelectionCache, setProjectModelSelectionCache] = useState<{
     signature: string

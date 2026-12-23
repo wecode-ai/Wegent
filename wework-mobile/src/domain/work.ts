@@ -40,14 +40,37 @@ export function flattenConversations(
   work: RuntimeWorkListResponse,
   runningByTask: ReadonlyMap<string, boolean> = EMPTY_RUNNING_PROJECTION
 ): ConversationItem[] {
+  return projectConversationStatus(collectConversations(work), runningByTask)
+}
+
+export function indexConversations(work: RuntimeWorkListResponse) {
+  const tasks = new Map<string, RuntimeTaskSummary>()
+  return { tasks, items: collectConversations(work, tasks) }
+}
+
+export function projectConversationStatus(
+  items: ConversationItem[],
+  runningByTask: ReadonlyMap<string, boolean>
+): ConversationItem[] {
+  if (!runningByTask.size) return items
+  return items.map(item => {
+    const running = runningByTask.get(runtimeTaskKey(item.address))
+    return running === undefined || running === item.running ? item : { ...item, running }
+  })
+}
+
+function collectConversations(
+  work: RuntimeWorkListResponse,
+  taskIndex?: Map<string, RuntimeTaskSummary>
+): ConversationItem[] {
   const items: ConversationItem[] = []
   for (const project of work.projects) {
     for (const workspace of project.deviceWorkspaces) {
-      items.push(...workspaceConversations(workspace, project.project, runningByTask))
+      items.push(...workspaceConversations(workspace, project.project, taskIndex))
     }
   }
   for (const workspace of work.chats) {
-    items.push(...workspaceConversations(workspace, null, runningByTask))
+    items.push(...workspaceConversations(workspace, null, taskIndex))
   }
   return items.sort((left, right) => right.updatedAt - left.updatedAt)
 }
@@ -174,10 +197,14 @@ export function taskAddress(
 function workspaceConversations(
   workspace: RuntimeDeviceWorkspace,
   project: RuntimeProjectRef | null,
-  runningByTask: ReadonlyMap<string, boolean>
+  taskIndex?: Map<string, RuntimeTaskSummary>
 ): ConversationItem[] {
   return workspace.tasks.map(task => {
     const address = taskAddress(workspace, task)
+    if (taskIndex) {
+      const key = runtimeTaskKey(address)
+      if (!taskIndex.has(key)) taskIndex.set(key, task)
+    }
     return {
       address,
       sourceWorkspacePath: workspace.workspacePath,
@@ -191,7 +218,7 @@ function workspaceConversations(
           }
         : {}),
       updatedAt: timestamp(task.updatedAt ?? task.createdAt),
-      running: runningByTask.get(runtimeTaskKey(address)) ?? Boolean(task.running),
+      running: Boolean(task.running),
       pinThreadId: runtimeTaskThreadId(task),
       pinned: task.pinned,
       pinnedOrder: task.pinnedOrder,

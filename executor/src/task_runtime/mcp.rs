@@ -2871,12 +2871,15 @@ async fn call_backend_tool(
                     .await
                     .map_err(|error| error.to_string())?
             } else {
-                client
+                let response = client
                     .delete(format!("{base}/deliveries/{}", encode_segment(delivery_id)))
                     .bearer_auth(auth_token)
                     .send()
                     .await
-                    .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?;
+                return backend_json(response)
+                    .await
+                    .map(|_| json!({"discarded": true}));
             };
             return backend_json(response).await;
         }

@@ -5,10 +5,15 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import {
+  readPersistedRuntimeWorkTask,
+  readPersistedRuntimeWorkTasks,
+} from './runtime-task-evidence.mjs'
 import { shellCommandResponse } from './shell-command-response.mjs'
 import { CLOUD_DEVICE_ID } from './shared.mjs'
 import { createDotsCheckedCommand } from './dots-story-fixtures.mjs'
 import {
+  assertAutomaticOutcome,
   startSourceStory,
   restoreSourceStory,
   storyUntil,
@@ -132,7 +137,7 @@ export function createSourceOwnerTaskStory(options) {
         } else {
           assert.match(readMcpToolOutput(body, create), /permission_denied/)
           state.rejected = true
-          events = [assistantMessage(THIRD_PARTY_RESULT)]
+          events = [assistantMessage('【重大风险】' + THIRD_PARTY_RESULT)]
         }
       } else if (ownerResult) {
         const read = 'owner-result-read',
@@ -146,7 +151,7 @@ export function createSourceOwnerTaskStory(options) {
           })
         } else {
           assert.ok(output(body, reply))
-          events = [assistantMessage(OWNER_RESULT)]
+          events = [assistantMessage('【已处理】' + OWNER_RESULT)]
         }
       } else if (latest.includes(`${MARKER}_WORKER`)) {
         events = checked(
@@ -221,7 +226,7 @@ export function createSourceOwnerTaskStory(options) {
           })
         } else {
           assert.ok(output(body, reply))
-          events = [assistantMessage('独立任务已启动并已回复原会话。')]
+          events = [assistantMessage('【等待对方】独立任务已启动并已回复原会话，等待修复结果。')]
         }
       } else events = delegatedTaskResultEvents(body, { matchCompletedTurn: true })
       if (!events) return false
@@ -232,20 +237,13 @@ export function createSourceOwnerTaskStory(options) {
     },
     async verify(control, rpc) {
       let original
-      const readTasks = async () =>
-        JSON.parse(await readFile(join(options.executorHome, 'runtime-work/index.json'), 'utf8'))
-          .tasks
       const awaitReport = (taskId, result) =>
-        storyUntil(
-          () => rpc('runtime.tasks.transcript', { taskId: `stand-in-chat-9001-role-${ROLE}` }),
-          value =>
-            value.messages?.some(
-              message =>
-                message.role === 'assistant' &&
-                message.content === `任务 ${taskId}（done）：${result}`
-            ),
-          options.modelResponseTimeoutMs,
-          'The handling assistant must report the finished source task before changing its grant'
+        assertAutomaticOutcome(
+          rpc,
+          options.executorHome,
+          taskId,
+          result,
+          options.modelResponseTimeoutMs
         )
       try {
         await writeFile(
@@ -359,7 +357,8 @@ export function createSourceOwnerTaskStory(options) {
         await awaitReport(source.taskId, OWNER_RESULT)
         assert.equal(state.remoteRejected, true)
         assert.equal(child.task.runtimeHandle.origin.sourceTaskId, source.taskId)
-        const snapshot = (await readTasks())[state.child]
+        const snapshot = readPersistedRuntimeWorkTask(options.executorHome, state.child)
+        assert.ok(snapshot, `Expected persisted runtime work task ${state.child}`)
         const handle = snapshot.runtime_handle
         const request = handle.executionRequest
         assert.equal(snapshot.local_task_id, child.task.taskId)
@@ -437,9 +436,38 @@ export function createSourceOwnerTaskStory(options) {
         const thirdParty = thirdPartyWorks.items.find(
           item => item.roleId === ROLE && item.source?.id === 'other-person'
         )
-        await awaitReport(thirdParty.taskId, THIRD_PARTY_RESULT)
+        const warning = await storyUntil(
+          () =>
+            rpc('runtime.tasks.transcript', {
+              taskId: 'stand-in-chat-9001-role-' + ROLE,
+              limit: 100,
+            }),
+          transcript =>
+            transcript.messages?.some(
+              row => row.role === 'assistant' && row.content?.includes(THIRD_PARTY_RESULT)
+            ),
+          options.modelResponseTimeoutMs,
+          'A verified impersonation risk must reach the handling assistant even after a successful turn'
+        )
+        assert.equal(
+          warning.messages.filter(
+            row => row.role === 'assistant' && row.content?.includes(THIRD_PARTY_RESULT)
+          ).length,
+          1
+        )
+        assert.ok(
+          !warning.messages.some(
+            row => row.role === 'assistant' && row.content?.includes(OWNER_RESULT)
+          )
+        )
+        const risk = readPersistedRuntimeWorkTask(
+          options.executorHome,
+          thirdParty.taskId
+        ).runtime_handle
+        assert.equal(risk.standInResult.businessOutcome, 'risk')
+        assert.equal(risk.standInRuns.at(-1)[3], 'risk')
         const sourceTaskIds = new Set([source.taskId, thirdParty.taskId])
-        const derivatives = Object.values(await readTasks())
+        const derivatives = Object.values(readPersistedRuntimeWorkTasks(options.executorHome))
           .filter(task =>
             sourceTaskIds.has(
               task.runtime_handle?.executionRequest?.standInDelegation?.sourceTaskId

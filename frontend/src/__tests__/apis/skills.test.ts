@@ -27,7 +27,7 @@ it('loads binding options through the shared backend policy and preserves same-n
           namespace: 'default',
           labels: { id: String(id), user_id: '2' },
         },
-        spec: { description: 'Option metadata' },
+        spec: { description: 'Option metadata', source: id === 7 ? null : { type: 'git' } },
       })),
     }),
   })
@@ -44,6 +44,8 @@ it('loads binding options through the shared backend policy and preserves same-n
       'http://localhost:8000/api/v1/kinds/skills?skip=0&limit=100&binding_namespace=dev&binding_bot_id=10&target_group_names=dev&target_group_names=research'
     )
     expect(skills.map(skill => skill.id)).toEqual([7, 8])
+    expect(skills[0].source).toBeUndefined()
+    expect(skills[1].source).toEqual({ type: 'git' })
   } finally {
     global.fetch = originalFetch
   }

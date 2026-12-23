@@ -12,7 +12,6 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.models.subtask_context import ContextStatus, ContextType
 from app.models.system_config import SystemConfig
@@ -144,338 +143,6 @@ class WegentRuntimeUserResponse(BaseModel):
     user: str
 
 
-@standalone_route(router.get("/features", response_model=FeatureFlags))
-async def get_feature_flags(
-    _current_user: User = Depends(security.get_current_user),
-):
-    """
-    Get system-level feature flags.
-
-    These flags indicate which features are available based on backend configuration.
-    Used by frontend to conditionally enable/show features.
-    """
-    from app.services.memory import get_memory_manager
-
-    # Check if memory service is actually available
-    memory_manager = get_memory_manager()
-
-    return FeatureFlags(
-        memory_enabled=memory_manager.is_enabled,
-    )
-
-
-@standalone_route(
-    router.get("/me/wegent-runtime", response_model=WegentRuntimeUserResponse)
-)
-async def read_wegent_runtime_user(
-    authorization: Optional[str] = Header(default=None),
-    db: Session = Depends(get_db),
-):
-    """Return encrypted user information for a Wegent task token."""
-
-    token = extract_token_from_header(authorization or "")
-    token_info = verify_task_token(token or "")
-    if not token_info or is_project_group_task(db, token_info):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid Wegent token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    user = (
-        db.query(User)
-        .filter(User.id == token_info.user_id, User.is_active.is_(True))
-        .first()
-    )
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
-        )
-
-    payload = {
-        "employee_id": "",
-        "email": user.email or "",
-        "name": user.user_name,
-        "uid": str(user.id),
-        "expire_at": int(token_info.expire_at or 0),
-    }
-    return WegentRuntimeUserResponse(
-        user=encrypt_sensitive_data_with_embedded_iv(
-            json.dumps(payload, ensure_ascii=False)
-        )
-    )
-
-
-@standalone_route(router.put("/me", response_model=UserInDB))
-async def update_current_user_endpoint(
-    user_update: UserUpdate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """Update current user information"""
-    try:
-        user = user_service.update_current_user(
-            db=db,
-            user=current_user,
-            obj_in=user_update,
-        )
-        # Explicitly convert ORM object to Pydantic model to avoid
-        # session access during response serialization
-        return UserInDB(
-            id=user.id,
-            user_name=user.user_name,
-            email=user.email,
-            is_active=user.is_active,
-            git_info=user.git_info,
-            preferences=user.preferences,
-            role=user.role,
-            auth_source=user.auth_source,
-            created_at=user.created_at,
-            updated_at=user.updated_at,
-        )
-    except Exception as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-
-
-@standalone_route(
-    router.get(
-        "/me/runtime-configs/{runtime}",
-        response_model=UserRuntimeConfigResponse,
-    )
-)
-async def get_user_runtime_config(
-    runtime: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """Get current user's runtime config status."""
-    try:
-        return UserRuntimeConfigResponse(
-            **user_runtime_config_service.get_config(
-                db,
-                user_id=current_user.id,
-                runtime=runtime,
-                preferences=current_user.preferences,
-            )
-        )
-    except UserRuntimeConfigError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-
-
-@router.put(
-    "/me/runtime-configs/{runtime}",
-    response_model=UserRuntimeConfigResponse,
-)
-async def update_user_runtime_config(
-    runtime: str,
-    request: UserRuntimeConfigUpdateRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """Update whether a user runtime config is enabled."""
-    try:
-        return UserRuntimeConfigResponse(
-            **user_runtime_config_service.set_use_user_config(
-                db,
-                user=current_user,
-                runtime=runtime,
-                use_user_config=request.use_user_config,
-            )
-        )
-    except UserRuntimeConfigError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-
-
-@standalone_route(
-    router.put(
-        "/me/proxy-config",
-        response_model=UserProxyConfigResponse,
-    )
-)
-async def update_user_proxy_config(
-    request: UserProxyConfigRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """Upload and encrypt current user's proxy URL."""
-    try:
-        return UserProxyConfigResponse(
-            **user_runtime_config_service.save_proxy_url(
-                db,
-                user=current_user,
-                proxy_url=request.proxy_url,
-            )
-        )
-    except UserRuntimeConfigError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-
-
-@standalone_route(
-    router.get(
-        "/me/proxy-config",
-        response_model=UserProxyConfigResponse,
-    )
-)
-async def get_user_proxy_config(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """Get current user's proxy config status."""
-    return UserProxyConfigResponse(
-        **user_runtime_config_service.get_proxy_config(
-            db,
-            user_id=current_user.id,
-        )
-    )
-
-
-@router.post(
-    "/me/runtime-configs/{runtime}/auth-json",
-    response_model=UserRuntimeConfigResponse,
-)
-async def upload_user_runtime_auth_json(
-    runtime: str,
-    request: UserRuntimeAuthJsonRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """Upload and encrypt current user's runtime auth JSON."""
-    try:
-        return UserRuntimeConfigResponse(
-            **user_runtime_config_service.save_auth_json(
-                db,
-                user_id=current_user.id,
-                runtime=runtime,
-                auth_json=request.auth_json,
-                preferences=current_user.preferences,
-            )
-        )
-    except UserRuntimeConfigError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-
-
-@router.post(
-    "/me/runtime-configs/{runtime}/import-device",
-    response_model=UserRuntimeConfigResponse,
-)
-async def import_user_runtime_auth_json_from_device(
-    runtime: str,
-    request: UserRuntimeConfigImportRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """Import and encrypt current user's runtime auth JSON from a local device."""
-    try:
-        return UserRuntimeConfigResponse(
-            **await user_runtime_config_service.import_auth_json_from_device(
-                db,
-                user_id=current_user.id,
-                runtime=runtime,
-                device_id=request.device_id,
-                preferences=current_user.preferences,
-            )
-        )
-    except UserRuntimeConfigError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-    except UserRuntimeConfigSyncError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc),
-        ) from exc
-
-
-@router.get(
-    "/me/mcps/providers/{provider_id}/services/{service_id}",
-    response_model=MCPProviderServiceConfigResponse,
-)
-async def get_mcp_provider_service_config(
-    provider_id: str,
-    service_id: str,
-    current_user: User = Depends(security.get_current_user),
-):
-    """Get the current user's MCP provider service configuration."""
-    service = user_mcp_service.get_provider_service_definition(
-        current_user.preferences,
-        provider_id,
-        service_id,
-    )
-    if not service:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Unsupported MCP provider service: {provider_id}/{service_id}",
-        )
-
-    config = user_mcp_service.get_provider_service_config(
-        current_user.preferences, provider_id, service_id
-    )
-    return MCPProviderServiceConfigResponse(
-        provider_id=provider_id, **service, **config
-    )
-
-
-@router.put(
-    "/me/mcps/providers/{provider_id}/services/{service_id}",
-    response_model=MCPProviderServiceConfigResponse,
-)
-async def update_mcp_provider_service_config(
-    provider_id: str,
-    service_id: str,
-    config: MCPProviderServiceConfigRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """Update the current user's MCP provider service configuration."""
-    service = user_mcp_service.get_provider_service_definition(
-        current_user.preferences,
-        provider_id,
-        service_id,
-    )
-    if not service:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Unsupported MCP provider service: {provider_id}/{service_id}",
-        )
-
-    url = config.url.strip()
-    if config.enabled and not url:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "url is required when MCP provider service "
-                f"'{provider_id}/{service_id}' is enabled"
-            ),
-        )
-
-    updated_config = await asyncio.to_thread(
-        user_mcp_service.save_service_config,
-        current_user.id,
-        provider_id=provider_id,
-        service_id=service_id,
-        enabled=config.enabled,
-        url=url,
-        auth_mode=config.auth_mode,
-    )
-    return MCPProviderServiceConfigResponse(
-        provider_id=provider_id, **service, **updated_config
-    )
-
-
-@router.delete("/me/git-token/{git_domain:path}", response_model=UserInDB)
 async def delete_git_token(
     git_domain: str,
     git_info_id: Optional[str] = Query(
@@ -515,7 +182,6 @@ async def delete_git_token(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
-@router.put("/me/git-token-order", response_model=UserInDB)
 async def reorder_git_tokens(
     order: GitTokenOrderUpdate,
     db: Session = Depends(get_db),
@@ -527,7 +193,6 @@ async def reorder_git_tokens(
     )
 
 
-@router.post("", response_model=UserInDB, status_code=status.HTTP_201_CREATED)
 def create_user(
     user_create: UserCreate,
     db: Session = Depends(get_db),
@@ -621,7 +286,6 @@ def _is_ready_attachment_context(context: object) -> bool:
     )
 
 
-@standalone_route(router.get("/recent-teams", response_model=list[QuickAccessTeam]))
 @trace_sync("get_user_recent_teams", "users.api")
 def get_user_recent_teams(
     is_code: bool = False,
@@ -641,12 +305,6 @@ def get_user_recent_teams(
     return [_quick_access_team_from_data(team) for team in teams]
 
 
-@standalone_route(
-    router.post(
-        "/quick-launch/prepare-preset",
-        response_model=QuickLaunchPreparePresetResponse,
-    )
-)
 async def prepare_quick_launch_preset(
     request: QuickLaunchPreparePresetRequest,
     db: Session = Depends(get_db),
@@ -814,69 +472,4 @@ class SearchUsersResponse(BaseModel):
 # ==================== User Search ====================
 
 
-@standalone_route(router.get("/search", response_model=SearchUsersResponse))
-async def search_users(
-    q: str = Query(..., min_length=1, description="Search query"),
-    limit: int = Query(
-        default=20, ge=1, le=100, description="Maximum results to return"
-    ),
-    db: Session = Depends(get_db),
-    account: security.RuntimeAccount = Depends(security.get_runtime_account),
-):
-    """
-    Search users by username or email.
-    Used for adding members to group chats.
-    """
-    users = user_service.search_active_users(db, account.user.id, q, limit)
-    return SearchUsersResponse(
-        users=[
-            UserSearchItem(id=user.id, user_name=user.user_name, email=user.email)
-            for user in users
-        ],
-        total=len(users),
-    )
-
-
-@router.get("/by-ids", response_model=SearchUsersResponse)
-async def get_users_by_ids(
-    ids: list[int] = Query(..., description="User IDs to resolve"),
-    db: Session = Depends(get_db),
-    _current_user: User = Depends(security.get_current_user),  # noqa: ARG001
-):
-    """Resolve active users by ID while preserving the requested order."""
-    unique_ids = list(dict.fromkeys(user_id for user_id in ids if user_id > 0))
-    users_by_id = {
-        user.id: user
-        for user in db.query(User)
-        .filter(User.id.in_(unique_ids), User.is_active == True)
-        .all()
-    }
-    users = [users_by_id[user_id] for user_id in unique_ids if user_id in users_by_id]
-
-    return SearchUsersResponse(
-        users=[
-            UserSearchItem(id=user.id, user_name=user.user_name, email=user.email)
-            for user in users
-        ],
-        total=len(users),
-    )
-
-
 # ==================== Available Notification Channels ====================
-
-
-@standalone_route(
-    router.get("/me/available-channels", response_model=list[NotificationChannelInfo])
-)
-async def get_user_available_channels(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """
-    Get available Messager channels for the current user.
-
-    Returns a list of all enabled Messager channels with their binding status.
-    This endpoint does not require an existing subscription, making it suitable
-    for new subscription creation scenarios.
-    """
-    return subscription_notification_service.get_available_channels(db, current_user.id)

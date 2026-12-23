@@ -8,7 +8,6 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.core.wiki_config import CodeWikiStrategyBinding, CodeWikiTeamRef
 from app.models.system_config import SystemConfig
@@ -231,109 +230,6 @@ def update_code_wiki_generation_policy(
     return _code_wiki_generation_policy_response(stored)
 
 
-@standalone_route(
-    router.get(
-        "/system-config/marketplace-tags",
-        response_model=MarketplaceTagsResponse,
-    )
-)
-def get_marketplace_tags_config(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_admin_user),
-) -> MarketplaceTagsResponse:
-    """Get the marketplace tag catalog."""
-    return marketplace_tag_service.get_config(db)
-
-
-@standalone_route(
-    router.put(
-        "/system-config/marketplace-tags",
-        response_model=MarketplaceTagsResponse,
-    )
-)
-def update_marketplace_tags_config(
-    config_data: MarketplaceTagsUpdate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_admin_user),
-) -> MarketplaceTagsResponse:
-    """Replace the marketplace tag catalog."""
-    return marketplace_tag_service.update_config(
-        db,
-        items=config_data.items,
-        expected_version=config_data.expected_version,
-        current_user=current_user,
-    )
-
-
-@router.get("/system-config/quick-access", response_model=SystemConfigResponse)
-async def get_quick_access_config(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_admin_user),
-):
-    """
-    Get system recommended quick access configuration
-    """
-    config = (
-        db.query(SystemConfig)
-        .filter(SystemConfig.config_key == QUICK_ACCESS_CONFIG_KEY)
-        .first()
-    )
-    if not config:
-        return SystemConfigResponse(version=0, teams=[])
-
-    config_value = config.config_value or {}
-    return SystemConfigResponse(
-        version=config.version,
-        teams=config_value.get("teams", []),
-    )
-
-
-@router.put("/system-config/quick-access", response_model=SystemConfigResponse)
-async def update_quick_access_config(
-    config_data: SystemConfigUpdate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_admin_user),
-):
-    """
-    Update system recommended quick access configuration (admin only).
-    Version number is automatically incremented.
-    """
-    config = (
-        db.query(SystemConfig)
-        .filter(SystemConfig.config_key == QUICK_ACCESS_CONFIG_KEY)
-        .first()
-    )
-
-    if not config:
-        # Create new config
-        config = SystemConfig(
-            config_key=QUICK_ACCESS_CONFIG_KEY,
-            config_value={"teams": config_data.teams},
-            version=1,
-            updated_by=current_user.id,
-        )
-        db.add(config)
-    else:
-        # Update existing config and increment version
-        config.config_value = {"teams": config_data.teams}
-        config.version = config.version + 1
-        config.updated_by = current_user.id
-
-    db.commit()
-    db.refresh(config)
-
-    return SystemConfigResponse(
-        version=config.version,
-        teams=config.config_value.get("teams", []),
-    )
-
-
-@standalone_route(
-    router.get(
-        "/system-config/quick-launch-functions",
-        response_model=QuickLaunchFunctionsResponse,
-    )
-)
 async def get_quick_launch_functions_config(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_admin_user),
@@ -356,10 +252,6 @@ async def get_quick_launch_functions_config(
     )
 
 
-@router.put(
-    "/system-config/quick-launch-functions",
-    response_model=QuickLaunchFunctionsResponse,
-)
 async def update_quick_launch_functions_config(
     config_data: QuickLaunchFunctionsUpdate,
     db: Session = Depends(get_db),
@@ -399,126 +291,4 @@ async def update_quick_launch_functions_config(
     )
 
 
-@standalone_route(
-    router.get("/system-config/slogan-tips", response_model=ChatSloganTipsResponse)
-)
-async def get_slogan_tips_config(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_admin_user),
-):
-    """
-    Get chat slogan and tips configuration
-    """
-    config = (
-        db.query(SystemConfig)
-        .filter(SystemConfig.config_key == CHAT_SLOGAN_TIPS_CONFIG_KEY)
-        .first()
-    )
-    if not config:
-        # Return default configuration
-        return ChatSloganTipsResponse(
-            version=0,
-            slogans=[
-                ChatSloganItem(**s) for s in DEFAULT_SLOGAN_TIPS_CONFIG["slogans"]
-            ],
-            tips=[ChatTipItem(**tip) for tip in DEFAULT_SLOGAN_TIPS_CONFIG["tips"]],
-        )
-
-    config_value = config.config_value or {}
-    return ChatSloganTipsResponse(
-        version=config.version,
-        slogans=[
-            ChatSloganItem(**s)
-            for s in config_value.get("slogans", DEFAULT_SLOGAN_TIPS_CONFIG["slogans"])
-        ],
-        tips=[ChatTipItem(**tip) for tip in config_value.get("tips", [])],
-    )
-
-
-@router.put("/system-config/slogan-tips", response_model=ChatSloganTipsResponse)
-async def update_slogan_tips_config(
-    config_data: ChatSloganTipsUpdate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_admin_user),
-):
-    """
-    Update chat slogan and tips configuration (admin only).
-    Version number is automatically incremented.
-    """
-    config = (
-        db.query(SystemConfig)
-        .filter(SystemConfig.config_key == CHAT_SLOGAN_TIPS_CONFIG_KEY)
-        .first()
-    )
-
-    config_value = {
-        "slogans": [s.model_dump() for s in config_data.slogans],
-        "tips": [tip.model_dump() for tip in config_data.tips],
-    }
-
-    if not config:
-        # Create new config
-        config = SystemConfig(
-            config_key=CHAT_SLOGAN_TIPS_CONFIG_KEY,
-            config_value=config_value,
-            version=1,
-            updated_by=current_user.id,
-        )
-        db.add(config)
-    else:
-        # Update existing config and increment version
-        config.config_value = config_value
-        config.version = config.version + 1
-        config.updated_by = current_user.id
-
-    db.commit()
-    db.refresh(config)
-
-    return ChatSloganTipsResponse(
-        version=config.version,
-        slogans=config_data.slogans,
-        tips=config_data.tips,
-    )
-
-
 # ==================== Admin Setup Wizard Endpoints ====================
-
-
-@router.post("/setup-complete", response_model=AdminSetupCompleteResponse)
-async def mark_admin_setup_complete(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_admin_user),
-):
-    """
-    Mark admin setup wizard as completed.
-    This will prevent the wizard from showing on subsequent admin logins.
-
-    Returns:
-        AdminSetupCompleteResponse: Contains success status and message
-    """
-    config = (
-        db.query(SystemConfig)
-        .filter(SystemConfig.config_key == ADMIN_SETUP_CONFIG_KEY)
-        .first()
-    )
-
-    if config:
-        # Update existing config
-        config.config_value = {"completed": True}
-        config.updated_by = current_user.id
-        config.version += 1
-    else:
-        # Create new config
-        config = SystemConfig(
-            config_key=ADMIN_SETUP_CONFIG_KEY,
-            updated_by=current_user.id,
-        )
-        config.config_value = {"completed": True}
-        db.add(config)
-
-    db.commit()
-
-    return AdminSetupCompleteResponse(
-        success=True,
-        message="Admin setup wizard marked as completed",
-    )

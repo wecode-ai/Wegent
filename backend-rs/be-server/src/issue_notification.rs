@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Transactional Issue notifications shared by assignments and mentions.
-mod api;
+pub(crate) mod api;
 mod project;
 
 use crate::{issue_write_schema::json_literal, state::AppState};

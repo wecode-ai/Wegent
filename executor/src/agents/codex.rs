@@ -66,8 +66,8 @@ const EXECUTOR_INTERNAL_ENV_KEYS: &[&str] = &[
     "WEWORK_CODEX_SUBSCRIPTION_ENABLED",
     "WEWORK_EXECUTOR_SIDECAR",
 ];
-pub(super) const WEWORK_COMPUTER_USE_MCP_SERVER_NAME: &str = "wework_computer";
-const WEWORK_COMPUTER_USE_RUNTIME_FILE: &str = "runtime/computer-use-bridge.json";
+pub(super) const WEWORK_COMPUTER_USE_MCP_SERVER_NAME: &str =
+    crate::computer_use_mcp::WEWORK_COMPUTER_USE_MCP_SERVER_NAME;
 const CODEX_APPLY_PATCH_STREAMING_EVENTS_OVERRIDE: &str =
     "features.apply_patch_streaming_events=true";
 const CODEX_APPLY_PATCH_FREEFORM_OVERRIDE: &str = "features.apply_patch_freeform=true";
@@ -5787,6 +5787,7 @@ fn codex_runtime_default_config_overrides() -> Vec<String> {
         "shell_environment_policy.exclude={}",
         toml_json_value(&json!([
             "WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION",
+            "WEGENT_CODEX_COMPUTER_USE_MCP_AUTHORIZATION",
             "WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION",
             "WEGENT_CODEX_DIAGNOSTICS_MCP_AUTHORIZATION",
             "WEWORK_DIAGNOSTICS_MCP_FILE",
@@ -6683,13 +6684,22 @@ fn cdp_browser_mcp_config_overrides(
 }
 
 fn codex_base_process_environment() -> BTreeMap<String, String> {
-    let mut environment = BTreeMap::from([(
-        "WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION".to_owned(),
-        format!(
-            "Bearer {}",
-            crate::browser_mcp::http::browser_mcp_process_token()
+    let mut environment = BTreeMap::from([
+        (
+            "WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION".to_owned(),
+            format!(
+                "Bearer {}",
+                crate::browser_mcp::http::browser_mcp_process_token()
+            ),
         ),
-    )]);
+        (
+            "WEGENT_CODEX_COMPUTER_USE_MCP_AUTHORIZATION".to_owned(),
+            format!(
+                "Bearer {}",
+                crate::computer_use_mcp::http::computer_use_mcp_process_token()
+            ),
+        ),
+    ]);
     if let Some(endpoint) = crate::task_runtime::mcp_http::space_mcp_http_endpoint() {
         environment.insert(
             "WEGENT_CODEX_LOCAL_MCP_AUTHORIZATION".to_owned(),
@@ -6716,68 +6726,60 @@ fn codex_base_process_environment() -> BTreeMap<String, String> {
     environment
 }
 
-pub(super) fn computer_use_server() -> Option<(PathBuf, PathBuf)> {
-    let path = executor_home().join(WEWORK_COMPUTER_USE_RUNTIME_FILE);
-    crate::computer_use_mcp::read_bridge_record(&path).ok()?;
-    let command =
-        env::current_exe().unwrap_or_else(|_| executor_home().join("bin/wegent-executor"));
-    Some((command, path))
-}
-
-fn computer_use_mcp_config_overrides(task_id: &str) -> Vec<String> {
-    let Some((command, path)) = computer_use_server() else {
-        return Vec::new();
+fn computer_use_mcp_config_overrides(
+    request: &ExecutionRequest,
+    task_id: &str,
+) -> (Vec<String>, BTreeMap<String, String>) {
+    if !crate::computer_use_mcp::bridge_is_available() {
+        return (Vec::new(), BTreeMap::new());
+    }
+    let Some(endpoint) = crate::computer_use_mcp::http::computer_use_mcp_http_endpoint() else {
+        runtime_capabilities::mcp_environment::log_server_unavailable(
+            request,
+            WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
+            "endpoint",
+        );
+        return (Vec::new(), BTreeMap::new());
     };
-    vec![
-        format!(
-            "{}=false",
-            toml_key_path(&[
-                "mcp_servers",
-                WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
-                "required"
-            ])
-        ),
+    let auth_env_name = "WEGENT_CODEX_COMPUTER_USE_MCP_AUTHORIZATION";
+    let env = BTreeMap::from([(
+        auth_env_name.to_owned(),
+        format!("Bearer {}", endpoint.token),
+    )]);
+    let key = toml_key_path(&["mcp_servers", WEWORK_COMPUTER_USE_MCP_SERVER_NAME]);
+    let mut overrides = vec![
+        format!("{key}.enabled=true"),
+        format!("{key}.required=false"),
+        format!("{key}.url={}", toml_value(&endpoint.url)),
         format!(
             "{}={}",
             toml_key_path(&[
                 "mcp_servers",
                 WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
-                "command"
+                "env_http_headers",
+                "Authorization"
             ]),
-            toml_value(&command.display().to_string())
+            toml_value(auth_env_name)
         ),
-        format!(
-            "{}={}",
-            toml_key_path(&["mcp_servers", WEWORK_COMPUTER_USE_MCP_SERVER_NAME, "args"]),
-            // Separate the native MCP pool by task because the process owns script state.
-            toml_json_value(&json!(["computer-use-mcp-server", path, task_id]))
-        ),
-        format!(
-            "{}=15",
-            toml_key_path(&[
-                "mcp_servers",
-                WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
-                "startup_timeout_sec"
-            ])
-        ),
-        format!(
-            "{}=120",
-            toml_key_path(&[
-                "mcp_servers",
-                WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
-                "tool_timeout_sec"
-            ])
-        ),
-        format!(
+        format!("{key}.startup_timeout_sec=15"),
+        format!("{key}.tool_timeout_sec=120"),
+        format!("{key}.default_tools_approval_mode={}", toml_value("writes")),
+    ];
+    let task_id = task_id.trim();
+    if !task_id.is_empty() {
+        // Separate the native MCP pool by task because each session owns script state.
+        overrides.push(format!(
             "{}={}",
             toml_key_path(&[
                 "mcp_servers",
                 WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
-                "default_tools_approval_mode"
+                "http_headers",
+                "X-Wework-Computer-Task-Id"
             ]),
-            toml_value("writes")
-        ),
-    ]
+            toml_value(task_id)
+        ));
+    }
+    (overrides, env)
 }
 
 fn configure_managed_wework_mcp(
@@ -7110,19 +7112,37 @@ pub(crate) async fn codex_guidance_input(request: &ExecutionRequest) -> Result<V
 }
 
 pub(super) async fn ensure_codex_mcp_endpoints() -> Result<(), String> {
-    if crate::browser_mcp::bridge_is_available()
-        && crate::browser_mcp::http::ensure_browser_mcp_http_endpoint()
+    let browser = async {
+        if crate::browser_mcp::bridge_is_available()
+            && crate::browser_mcp::http::ensure_browser_mcp_http_endpoint()
+                .await
+                .is_err()
+        {
+            log_executor_event("browser MCP endpoint unavailable; execution continues", &[]);
+        }
+    };
+    let computer_use = async {
+        if !crate::computer_use_mcp::http::is_endpoint_active()
+            && crate::computer_use_mcp::bridge_is_available()
+            && crate::computer_use_mcp::http::ensure_computer_use_mcp_http_endpoint()
+                .await
+                .is_err()
+        {
+            log_executor_event(
+                "computer use MCP endpoint unavailable; execution continues",
+                &[],
+            );
+        }
+    };
+    let space = async {
+        if crate::task_runtime::mcp_http::ensure_space_mcp_http_endpoint()
             .await
             .is_err()
-    {
-        log_executor_event("browser MCP endpoint unavailable; execution continues", &[]);
-    }
-    if crate::task_runtime::mcp_http::ensure_space_mcp_http_endpoint()
-        .await
-        .is_err()
-    {
-        log_executor_event("Wework MCP endpoint unavailable; execution continues", &[]);
-    }
+        {
+            log_executor_event("Wework MCP endpoint unavailable; execution continues", &[]);
+        }
+    };
+    tokio::join!(browser, computer_use, space);
     Ok(())
 }
 

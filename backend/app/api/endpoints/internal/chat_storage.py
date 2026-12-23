@@ -21,7 +21,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.config import settings
 from app.models.knowledge import KnowledgeDocument
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
@@ -850,14 +849,11 @@ def _fetch_kb_head_documents_content(
 # ==================== API Endpoints ====================
 
 
-@router.get("/health", response_model=HealthResponse)
 async def health_check():
     """Health check endpoint for internal chat storage API."""
     return HealthResponse(status="ok")
 
 
-# MIGRATION-CANDIDATE(api="GET /api/internal/chat/history/*"): remove after final confirmation.
-# @router.get("/history/{session_id}", response_model=HistoryResponse)
 @trace_async(
     "internal.chat_storage.get_history",
     "internal.chat_storage",
@@ -955,9 +951,6 @@ async def get_chat_history(
     return HistoryResponse(session_id=session_id, messages=messages)
 
 
-@standalone_route(
-    router.get("/history/{session_id}/subtasks", response_model=SubtaskListResponse)
-)
 @trace_async(
     "internal.chat_storage.list_subtasks",
     "internal.chat_storage",
@@ -1004,12 +997,6 @@ async def list_history_subtasks(
     )
 
 
-@standalone_route(
-    router.get(
-        "/history/{session_id}/subtasks/{subtask_id}",
-        response_model=SubtaskRecordResponse,
-    )
-)
 @trace_async(
     "internal.chat_storage.read_subtask",
     "internal.chat_storage",
@@ -1073,7 +1060,6 @@ def _build_subtask_content_fields(
     return {"result": result}
 
 
-@router.post("/history/{session_id}/messages", response_model=MessageIdResponse)
 async def append_message(
     session_id: str,
     message: MessageCreate,
@@ -1142,77 +1128,6 @@ async def append_message(
     return MessageIdResponse(message_id=str(subtask.id))
 
 
-@router.post(
-    "/history/{session_id}/messages/batch", response_model=BatchMessageIdsResponse
-)
-async def append_messages_batch(
-    session_id: str,
-    batch: BatchMessagesCreate,
-    db: Session = Depends(get_db),
-):
-    """
-    Batch append messages to session history.
-    """
-    session_type, task_id = parse_session_id(session_id)
-
-    if session_type != "task":
-        raise HTTPException(
-            status_code=400,
-            detail="Only task-based sessions are supported",
-        )
-
-    # Get task info
-    existing = subtask_store.get_first_by_task(db, task_id=task_id)
-    if not existing:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No subtasks found for task {task_id}",
-        )
-
-    # Get next message_id
-    next_message_id = subtask_store.get_next_message_id(db, task_id=task_id)
-
-    message_ids = []
-    for message in batch.messages:
-        role = SubtaskRole.USER if message.role == "user" else SubtaskRole.ASSISTANT
-
-        content_fields = _build_subtask_content_fields(role, message)
-        subtask = subtask_store.create_subtask(
-            db,
-            user_id=existing.user_id,
-            task_id=task_id,
-            team_id=existing.team_id,
-            title="",
-            bot_ids=existing.bot_ids,
-            role=role,
-            prompt=content_fields.get("prompt"),
-            result=content_fields.get("result"),
-            executor_namespace="",
-            executor_name="",
-            message_id=next_message_id,
-            parent_id=None,
-            status=SubtaskStatus.COMPLETED,
-            progress=100,
-            error_message="",
-        )
-        db.flush()  # Get ID without committing
-        message_ids.append(str(subtask.id))
-        next_message_id += 1
-
-    db.commit()
-
-    logger.debug(
-        "append_messages_batch: session_id=%s, count=%d",
-        session_id,
-        len(message_ids),
-    )
-
-    return BatchMessageIdsResponse(message_ids=message_ids)
-
-
-@router.delete(
-    "/history/{session_id}/messages/{message_id}", response_model=SuccessResponse
-)
 async def delete_message(
     session_id: str,
     message_id: str,
@@ -1242,7 +1157,6 @@ async def delete_message(
     return SuccessResponse(success=True)
 
 
-@router.delete("/history/{session_id}", response_model=SuccessResponse)
 async def clear_history(
     session_id: str,
     db: Session = Depends(get_db),
@@ -1271,7 +1185,6 @@ async def clear_history(
     return SuccessResponse(success=True)
 
 
-@router.get("/sessions", response_model=SessionListResponse)
 async def list_sessions(
     limit: int = Query(
         100, ge=1, le=1000, description="Max number of sessions to return"
@@ -1292,103 +1205,3 @@ async def list_sessions(
 
 
 # ==================== Tool Result Endpoints (Optional) ====================
-
-
-@router.post("/tool-results/{session_id}", response_model=SuccessResponse)
-async def save_tool_result(
-    session_id: str,
-    data: ToolResultCreate,
-    db: Session = Depends(get_db),
-):
-    """
-    Save tool execution result.
-
-    Note: Tool results are typically stored in Redis for fast access.
-    This endpoint provides a DB-backed alternative for persistence.
-    """
-    # For now, tool results are stored in the session manager's Redis cache
-    # This endpoint is a placeholder for future DB-backed storage
-    from app.services.chat.storage import session_manager
-
-    session_type, task_id = parse_session_id(session_id)
-    cache_key = f"tool_result:{task_id}:{data.tool_call_id}"
-
-    await session_manager._cache.set(
-        cache_key,
-        data.result,
-        expire=data.ttl or 3600,  # Default 1 hour
-    )
-
-    return SuccessResponse(success=True)
-
-
-@router.get("/tool-results/{session_id}/{tool_call_id}")
-async def get_tool_result(
-    session_id: str,
-    tool_call_id: str,
-    db: Session = Depends(get_db),
-):
-    """Get tool execution result."""
-    from app.services.chat.storage import session_manager
-
-    session_type, task_id = parse_session_id(session_id)
-    cache_key = f"tool_result:{task_id}:{tool_call_id}"
-
-    result = await session_manager._cache.get(cache_key)
-    if result is None:
-        raise HTTPException(status_code=404, detail="Tool result not found")
-
-    return {"result": result}
-
-
-@router.get("/pending-tool-calls/{session_id}")
-async def get_pending_tool_calls(
-    session_id: str,
-    db: Session = Depends(get_db),
-):
-    """Get pending tool calls for a session."""
-    from app.services.chat.storage import session_manager
-
-    session_type, task_id = parse_session_id(session_id)
-    cache_key = f"pending_tool_calls:{task_id}"
-
-    tool_calls = await session_manager._cache.get(cache_key)
-
-    return {"tool_calls": tool_calls or []}
-
-
-@router.post("/pending-tool-calls/{session_id}", response_model=SuccessResponse)
-async def save_pending_tool_call(
-    session_id: str,
-    tool_call: ToolCallCreate,
-    db: Session = Depends(get_db),
-):
-    """Save a pending tool call."""
-    from app.services.chat.storage import session_manager
-
-    session_type, task_id = parse_session_id(session_id)
-    cache_key = f"pending_tool_calls:{task_id}"
-
-    # Get existing pending calls
-    existing = await session_manager._cache.get(cache_key) or []
-    existing.append(tool_call.model_dump())
-
-    await session_manager._cache.set(cache_key, existing, expire=3600)
-
-    return SuccessResponse(success=True)
-
-
-@router.delete("/pending-tool-calls/{session_id}", response_model=SuccessResponse)
-async def clear_pending_tool_calls(
-    session_id: str,
-    db: Session = Depends(get_db),
-):
-    """Clear pending tool calls for a session."""
-    from app.services.chat.storage import session_manager
-
-    session_type, task_id = parse_session_id(session_id)
-    cache_key = f"pending_tool_calls:{task_id}"
-
-    await session_manager._cache.delete(cache_key)
-
-    return SuccessResponse(success=True)

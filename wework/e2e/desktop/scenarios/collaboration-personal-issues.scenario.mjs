@@ -29,7 +29,10 @@ import { join } from 'node:path'
 import { verifyProjectFieldFocus } from '../modules/project-create-focus-indicator.mjs'
 import { waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
 import { verifyIssueCreator } from '../modules/collaboration-issue-detail-ui.mjs'
-import { verifyPersonalHomeComposerToggle } from '../modules/collaboration-personal-home.mjs'
+import {
+  verifyPersonalHomeComposerToggle,
+  verifyPersonalHomeStickyToolbar,
+} from '../modules/collaboration-personal-home.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { verifyIssueChildMode, verifyIssueSendModes } from '../modules/issue-comment-workflow.mjs'
 import {
@@ -998,6 +1001,7 @@ export function createDesktopScenario({
           mountedCount > 0 && mountedCount < (await loadedCount()),
           'The expanded project must keep only viewport rows mounted after paging'
         )
+        await verifyPersonalHomeStickyToolbar(control, homeList)
       } finally {
         await control.command('setMainWindowSize', 'body', { value: previousWindowSize })
       }

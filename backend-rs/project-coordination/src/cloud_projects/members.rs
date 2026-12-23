@@ -284,7 +284,7 @@ pub struct MemberResponse {
 mod roster;
 pub(crate) use roster::active_project_participant_ids;
 pub use roster::active_project_participant_ids_on;
-pub use roster::invite_member;
+pub use roster::{edit_member, invite_member};
 pub use roster::{list_project_members, list_project_members_on};
 
 #[cfg(test)]

@@ -19,7 +19,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.services.skill_market import (
@@ -125,7 +124,6 @@ def _resolve_provider(provider_key: Optional[str]) -> ISkillMarketProvider:
     )
 
 
-@standalone_route(router.get("/providers", response_model=ProvidersResponse))
 async def list_providers(
     current_user: User = Depends(security.get_current_user),
 ) -> ProvidersResponse:
@@ -143,36 +141,6 @@ async def list_providers(
     )
 
 
-@router.get("/available", response_model=AvailableResponse)
-async def check_availability(
-    current_user: User = Depends(security.get_current_user),
-) -> AvailableResponse:
-    """
-    Check if a skill market provider is available.
-
-    Legacy availability endpoint for single-provider clients.
-    """
-    try:
-        available = skill_market_registry.has_provider()
-        provider = skill_market_registry.list_providers()[0] if available else None
-        provider_name = provider.name if provider else None
-        provider_market_url = provider.market_url if provider else None
-        logger.info(
-            "[SkillMarket] Availability check: available=%s, provider=%s",
-            available,
-            provider_name,
-        )
-        return AvailableResponse(
-            available=available,
-            market_name=provider_name if available else None,
-            market_url=provider_market_url if available else None,
-        )
-    except Exception as e:
-        logger.error("[SkillMarket] Error checking availability: %s", str(e))
-        return AvailableResponse(available=False)
-
-
-@standalone_route(router.get("/search", response_model=SearchResultResponse))
 async def search_skills(
     provider: Optional[str] = Query(None, description="Skill market provider key"),
     keyword: Optional[str] = Query(None, description="Keyword search"),
@@ -221,7 +189,6 @@ async def search_skills(
         ) from e
 
 
-@router.get("/download/{skill_key:path}")
 async def download_skill(
     skill_key: str,
     provider: Optional[str] = Query(None, description="Skill market provider key"),

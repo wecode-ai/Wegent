@@ -59,12 +59,6 @@ def _feedback_limit(key: str) -> str:
     )
 
 
-@router.post(
-    "",
-    response_model=FeedbackResponse,
-    response_model_exclude_none=True,
-    status_code=status.HTTP_201_CREATED,
-)
 @limiter.limit(_feedback_limit, key_func=_feedback_key)
 def submit_feedback(
     request: Request,

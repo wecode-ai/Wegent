@@ -39,6 +39,22 @@ from shared.utils.url_util import domains_match
 logger = logging.getLogger(__name__)
 
 
+def get_saved_git_location(source: object) -> tuple[str, str] | None:
+    """Return the configured repository and path for a saved Git source."""
+    if not isinstance(source, dict) or source.get("type") != "git":
+        return None
+    repo_url = source.get("repo_url")
+    skill_path = source.get("skill_path")
+    if (
+        isinstance(repo_url, str)
+        and repo_url.strip()
+        and isinstance(skill_path, str)
+        and skill_path.strip()
+    ):
+        return repo_url, skill_path
+    return None
+
+
 def parse_repo_url(url: str) -> ParsedRepoUrl:
     """
     Parse a Git repository URL and return the appropriate provider with auth info.

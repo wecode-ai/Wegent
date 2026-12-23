@@ -374,14 +374,18 @@ fn preserve_local_user_message_metadata(target: &mut Value, source: &Value) {
 }
 
 pub(crate) fn user_message_presentations(link: &RuntimeTaskLink) -> Vec<Value> {
+    iter_user_message_presentations(link).cloned().collect()
+}
+
+pub(crate) fn iter_user_message_presentations(
+    link: &RuntimeTaskLink,
+) -> impl Iterator<Item = &Value> {
     link.runtime_handle
         .get("userMessagePresentations")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|presentation| presentation.is_object())
-        .cloned()
-        .collect()
 }
 
 pub(crate) fn record_runtime_presentation_at(

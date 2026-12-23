@@ -11,7 +11,7 @@ import type {
 import { createNotificationsApi } from '@/api/notifications'
 import { createRuntimeWorkApi } from '@/api/runtimeWork'
 import { RefreshButton } from '@/components/common/RefreshButton'
-import { DESKTOP_TOP_BAR_BUTTON_CLASS } from '@/components/layout/DesktopTopBar'
+import { PANE_HEADER_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
 import { SettingsSwitch } from '@/components/settings/settings-ui'
 import { Tooltip } from '@/components/ui/tooltip'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
@@ -607,7 +607,7 @@ function ConnectedNotificationCenter({
           ref={buttonRef}
           type="button"
           data-testid="wework-notifications-button"
-          className={cn(DESKTOP_TOP_BAR_BUTTON_CLASS, 'relative')}
+          className={cn(PANE_HEADER_BUTTON_CLASS, 'relative')}
           aria-label={
             unreadCount > 0
               ? t('notifications.title_with_count', { count: unreadCount })

@@ -31,13 +31,17 @@ const TRANSCRIPT_EXPORT_TIMEOUT_MS = 10 * 60 * 1000
 
 export async function apply(ctx) {
   const unavailable = process.env.WEWORK_MANAGED_EXECUTOR_UNAVAILABLE === '1'
+  const deferred = !unavailable && process.env.WEWORK_MANAGED_EXECUTOR_DEFERRED === '1'
   const refuse = () => {
     throw new ExecutorRuntimeError('runtime_not_ready', 'Local execution is unavailable', true)
   }
   const client = unavailable
     ? { describe: refuse, request: refuse }
     : ExecutorRuntimeClient.fromEnvironment()
-  if (!unavailable) {
+  if (deferred) {
+    client.startInBackground()
+    ctx.effect(() => () => client.stop(), 'wework-executor-runtime: transport')
+  } else if (!unavailable) {
     await client.start()
     ctx.effect(() => () => client.stop(), 'wework-executor-runtime: transport')
   }
@@ -67,7 +71,16 @@ export async function apply(ctx) {
       console.error('[wework-executor-runtime] DSH session projection failed', error)
     },
   })
-  if (!unavailable) {
+  if (deferred) {
+    ctx.effect(() => {
+      const startProjection = () => projectionStream.start()
+      client.once('ready', startProjection)
+      return () => {
+        client.off('ready', startProjection)
+        projectionStream.stop()
+      }
+    }, 'wework-executor-runtime: session projection')
+  } else if (!unavailable) {
     ctx.effect(() => {
       projectionStream.start()
       return () => projectionStream.stop()
@@ -77,7 +90,7 @@ export async function apply(ctx) {
   register(ctx, `${BASE_PATH}/rpc`, (req, res) => handleExecutorRpc(req, res, client, cloudSync))
   register(ctx, `${BASE_PATH}/plugin-image`, (req, res) => handlePluginImage(req, res, client))
   register(ctx, `${BASE_PATH}/events`, (req, res) =>
-    unavailable
+    unavailable || (deferred && !client.started)
       ? sendError(
           res,
           new ExecutorRuntimeError('runtime_not_ready', 'Local execution is unavailable', true)

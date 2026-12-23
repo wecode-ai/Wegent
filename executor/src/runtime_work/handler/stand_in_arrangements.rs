@@ -27,9 +27,11 @@ fn command_id(run: &AutomationRun) -> String {
 }
 
 pub(super) fn arrangement_run_command(request: &ExecutionRequest) -> Option<&str> {
-    request
-        .extra
-        .get("runtime_command_id")?
+    arrangement_run_id(request.extra.get("runtime_command_id")?)
+}
+
+pub(super) fn arrangement_run_id(command: &Value) -> Option<&str> {
+    command
         .as_str()?
         .strip_prefix(ARRANGEMENT_RUN_COMMAND_PREFIX)
 }

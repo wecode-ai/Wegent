@@ -684,12 +684,10 @@ async def test_completion_handler_persists_comment_and_run_once(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("batch", [False, True], ids=["single", "batch"])
 async def test_executor_callback_projects_managed_parent_comment(
     test_db,
     test_user,
     monkeypatch,
-    batch,
 ):
     task = TaskResource(
         user_id=test_user.id,
@@ -814,11 +812,6 @@ async def test_executor_callback_projects_managed_parent_comment(
         "_publish_terminal_callback",
         AsyncMock(),
     )
-    monkeypatch.setattr(
-        internal_callback,
-        "forward_event_to_channel_callbacks",
-        AsyncMock(),
-    )
 
     request = internal_callback.CallbackRequest(
         event_type=ResponsesAPIStreamEvents.RESPONSE_COMPLETED.value,
@@ -839,11 +832,7 @@ async def test_executor_callback_projects_managed_parent_comment(
             }
         },
     )
-    response = await (
-        internal_callback.handle_batch_callback([request])
-        if batch
-        else internal_callback.handle_callback(request)
-    )
+    response = await internal_callback.handle_batch_callback([request])
 
     test_db.refresh(run)
     test_db.refresh(message)

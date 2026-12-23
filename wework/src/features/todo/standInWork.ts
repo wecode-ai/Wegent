@@ -22,7 +22,7 @@ export function collectStandInOverview(
 ) {
   const aliases = getUnambiguousWorkbenchDeviceAliases(devices)
   const byDevice = new Map<string, Map<string, RuntimeTaskReminderItem>>()
-  const work = mergeStandInWorkItems(items, inbox, deviceId, projects, (item, origin) => {
+  const index = indexStandInWorkItems(items, inbox, deviceId, projects, (item, origin) => {
     if (
       origin.userId !== userId ||
       origin.conversationScope != null ||
@@ -36,14 +36,19 @@ export function collectStandInOverview(
     byDevice.set(device, roles)
   })
   return {
-    work,
+    work: [...index.values()],
+    findWork(device: string, task: string) {
+      return (
+        index.get(`${device}\0${task}`) ?? index.get(`${aliases.get(device) ?? device}\0${task}`)
+      )
+    },
     findConversation(device?: string, roleId = '@primary') {
       return device ? byDevice.get(aliases.get(device) ?? device)?.get(roleId) : undefined
     },
   }
 }
 
-export function mergeStandInWorkItems(
+export function indexStandInWorkItems(
   items: RuntimeTaskReminderItem[],
   inbox: StandInInboxWork[],
   deviceId: string | undefined,
@@ -88,7 +93,7 @@ export function mergeStandInWorkItems(
       }
       merged.set(key, inboxRuntimeItem(work, deviceId, merged.get(key)))
     }
-  return [...merged.values()]
+  return merged
 }
 
 export function standInWorkRole(item: RuntimeTaskReminderItem): string | null {

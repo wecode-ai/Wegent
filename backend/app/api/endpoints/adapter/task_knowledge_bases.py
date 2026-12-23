@@ -92,29 +92,9 @@ class RemoveExternalKnowledgeRefResponse(BaseModel):
     total: int
 
 
-def _get_accessible_task_or_404(db: Session, task_id: int, user_id: int):
-    """Return an active task if the user owns or can access it."""
-    if not task_access_store.is_member(db, task_id=task_id, user_id=user_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Task not found",
-        )
-    task = task_access_store.get_task(db, task_id=task_id)
-    if not task:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Task not found",
-        )
-    return task
-
-
 # ============ API Endpoints ============
 
 
-@router.get(
-    "/{task_id}/knowledge-bases",
-    response_model=BoundKnowledgeBaseListResponse,
-)
 def get_bound_knowledge_bases(
     task_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -145,10 +125,6 @@ def get_bound_knowledge_bases(
     )
 
 
-@router.post(
-    "/{task_id}/knowledge-bases",
-    response_model=BoundKnowledgeBaseResponse,
-)
 def bind_knowledge_base(
     task_id: int,
     request: BindKnowledgeBaseRequest,
@@ -179,10 +155,6 @@ def bind_knowledge_base(
     )
 
 
-@router.delete(
-    "/{task_id}/knowledge-bases/{kb_name}",
-    response_model=UnbindKnowledgeBaseResponse,
-)
 def unbind_knowledge_base(
     task_id: int,
     kb_name: str,
@@ -206,61 +178,4 @@ def unbind_knowledge_base(
         message="Knowledge base unbound successfully",
         kb_name=kb_name,
         kb_namespace=kb_namespace,
-    )
-
-
-@router.get(
-    "/{task_id}/external-knowledge-refs",
-    response_model=BoundExternalKnowledgeRefListResponse,
-)
-def get_bound_external_knowledge_refs(
-    task_id: int,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Get external knowledge refs bound to a task.
-    User must have access to the task to view.
-    """
-    task = _get_accessible_task_or_404(db, task_id, current_user.id)
-    refs = extract_task_external_knowledge_refs(task)
-    return BoundExternalKnowledgeRefListResponse(items=refs, total=len(refs))
-
-
-@router.post(
-    "/{task_id}/external-knowledge-refs/remove",
-    response_model=RemoveExternalKnowledgeRefResponse,
-)
-def remove_bound_external_knowledge_ref(
-    task_id: int,
-    request: RemoveExternalKnowledgeRefRequest,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Remove one external knowledge ref from a task-level binding.
-    User must have access to the task to modify bindings.
-    """
-    task = _get_accessible_task_or_404(db, task_id, current_user.id)
-    try:
-        refs = remove_task_external_knowledge_ref(
-            db,
-            task,
-            request.ref.model_dump(exclude_none=True),
-        )
-        db.commit()
-    except ExternalRefValidationError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
-    except Exception:
-        db.rollback()
-        raise
-
-    return RemoveExternalKnowledgeRefResponse(
-        message="External knowledge ref removed successfully",
-        items=refs,
-        total=len(refs),
     )

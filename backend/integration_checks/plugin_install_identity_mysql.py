@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select
 
 from app.api.dependencies import get_db
-from app.api.endpoints.installed_plugins import router
+from app.api.endpoints import installed_plugins
 from app.core.security import create_access_token
 from app.models.kind import Kind
 from app.models.plugin_marketplace import (
@@ -125,7 +125,15 @@ def test_http_reinstall_uses_existing_identity_with_real_mysql_and_redis(
     monkeypatch.setattr(plugin_device_sync, "get_db_session", worker_db)
     monkeypatch.setenv("PLUGIN_LOCAL_SYNC_ENABLED", "true")
     app = FastAPI()
-    app.include_router(router, prefix="/api/plugins")
+    # Keep the concurrency checks independent of production route registration.
+    app.post(
+        "/api/plugins/marketplace/{marketplace_id}/install",
+        response_model=installed_plugins.PluginMarketplaceInstallResponse,
+    )(installed_plugins.install_marketplace_plugin)
+    app.post(
+        "/api/plugins/builtin/{plugin_key}/ensure-installed",
+        response_model=installed_plugins.PluginMarketplaceInstallResponse,
+    )(installed_plugins.ensure_builtin_plugin_installed)
     app.dependency_overrides[get_db] = request_db
     with context.sessions() as db:
         username = db.get(User, context.user_id).user_name
