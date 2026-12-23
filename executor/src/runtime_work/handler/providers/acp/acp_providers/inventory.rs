@@ -39,21 +39,15 @@ struct Cache {
     defaults: Option<Defaults>,
 }
 
-static CACHE: Mutex<Cache> = Mutex::new(Cache::new(String::new()));
-
-impl Cache {
-    const fn new(revision: String) -> Self {
-        Self {
-            revision,
-            entries: BTreeMap::new(),
-            generations: BTreeMap::new(),
-            catalog: None,
-            catalog_dirty: false,
-            corrections: 0,
-            defaults: None,
-        }
-    }
-}
+static CACHE: Mutex<Cache> = Mutex::new(Cache {
+    revision: String::new(),
+    entries: BTreeMap::new(),
+    generations: BTreeMap::new(),
+    catalog: None,
+    catalog_dirty: false,
+    corrections: 0,
+    defaults: None,
+});
 
 fn cached(revision: &str, id: &str) -> Result<Option<Arc<Summary>>, AppIpcError> {
     let cache = CACHE.lock().map_err(store_error)?;
@@ -67,7 +61,8 @@ fn cached(revision: &str, id: &str) -> Result<Option<Arc<Summary>>, AppIpcError>
 // A private SQLite database has no persistent file to reopen. Its revision
 // must not evict corrections from the executor's shared provider catalog.
 fn has_backing_file(db: &Connection) -> bool {
-    db.path().is_some_and(|path| !path.is_empty())
+    // rusqlite returns Some("") for private databases and None for non-UTF-8 paths.
+    db.path() != Some("")
 }
 
 fn update_cache<T>(revision: &str, update: impl FnOnce(&mut Cache) -> T) -> Result<T, AppIpcError> {
@@ -75,7 +70,18 @@ fn update_cache<T>(revision: &str, update: impl FnOnce(&mut Cache) -> T) -> Resu
     let _old;
     let mut cache = CACHE.lock().map_err(store_error)?;
     if cache.revision != revision {
-        _old = std::mem::replace(&mut *cache, Cache::new(revision.to_owned()));
+        _old = std::mem::replace(
+            &mut *cache,
+            Cache {
+                revision: revision.to_owned(),
+                entries: BTreeMap::new(),
+                generations: BTreeMap::new(),
+                catalog: None,
+                catalog_dirty: false,
+                corrections: 0,
+                defaults: None,
+            },
+        );
     }
     Ok(update(&mut cache))
 }
