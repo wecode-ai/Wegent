@@ -18,19 +18,14 @@ from app.models.wework_transcript import (
     EPOCH_TIME,
     WeworkTranscript,
     WeworkTranscriptArchive,
-    WeworkTranscriptTurn,
 )
 from app.schemas.wework_transcript import (
     TranscriptAppendResponse,
-    TranscriptArchiveRequest,
     TranscriptArchiveResponse,
-    TranscriptLeaseReleaseRequest,
     TranscriptLeaseRequest,
     TranscriptLeaseResponse,
     TranscriptResponse,
     TranscriptSegmentCommitRequest,
-    TranscriptTurnResponse,
-    TranscriptTurnsResponse,
 )
 from app.services import wework_transcript_service
 from app.services.wework_transcript_service import WeworkTranscriptError
@@ -82,23 +77,6 @@ def renew_lease_endpoint(
         )
     )
     return _lease_response(transcript)
-
-
-def release_lease_endpoint(
-    transcript_id: str,
-    request: TranscriptLeaseReleaseRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    _translate(
-        lambda: wework_transcript_service.release_lease(
-            db,
-            user_id=current_user.id,
-            transcript_id=transcript_id,
-            request=request,
-        )
-    )
-    return {"released": True}
 
 
 @reference_router.post(
