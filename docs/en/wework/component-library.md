@@ -60,6 +60,15 @@ Use `ParticipantField` and `ParticipantToken` to show selected people and the ad
 
 Use the `Button` variants `primary`, `ghost`, `outline` and `destructive` for dialog footer actions. Inline deletion uses `DeleteIconButton` or `destructive-ghost`. Controls in the same group share a `size`, and Button supplies the disabled treatment.
 
+## Panel action rows
+
+Use [`PanelActionRow`](../../../packages/collaboration/src/controls/PanelActionRow.tsx) from `@wegent/collaboration/controls` for a panel row with one primary action, such as Changes. Give a long label `min-w-0 flex-1 truncate` and keep the leading icon and trailing count fixed.
+
+- Reserve at least 12px of padding on each side of the panel. Extend the highlight and hit area 8px past each end of the divider. Keep the icon and count aligned with the divider on hover, keyboard focus and expansion.
+- For a control with its own semantics, such as a branch picker, apply `panelActionRowLayout` to its trigger and preserve its keyboard and focus handling. Sidebar rows, menu items and settings rows keep their own spacing rules.
+- Open `Controls/PanelActionRow → Long Label → Interactions` in Storybook to check both gutters and count alignment before and after expansion, click to expand and Enter to collapse.
+- See the [design specification](../../../wework/DESIGN.md#panel-action-rows) and [Storybook examples](../../../wework/src/stories/PanelActionRow.stories.tsx).
+
 ## Popup ownership
 
 `DialogSurface` composes SDK Dialog or AlertDialog. Callers control dismissal and pending-operation cancellation gates. Existing application backdrops can use its default inline layout; browser top-layer content uses `inline={false}`. Embedded steps use `InlinePanel` for Escape layering and focus recovery; the parent retains modal isolation.
@@ -122,6 +131,7 @@ These links open runnable Story source. Examples use production controls or trac
 | [Menus](../../../wework/src/stories/Menus.stories.tsx)                                         | Production component and applicable states                                                          |
 | [ModelSelector](../../../wework/src/stories/ModelSelector.stories.tsx)                         | Model picker, reasoning slider and ∞ Persistent mode for supported models. Turn on the demo switch in the Persistent Mode story. Drag right from Ultra and release when ∞ fills. Drag ∞ left to preview ordinary efforts. Start the demo in Persistent mode to see the timer and sleep countdown. |
 | [OverlayParts](../../../wework/src/stories/OverlayParts.stories.tsx)                           | Arrows, shortcut hints, context and data menus                                                      |
+| [PanelActionRow](../../../wework/src/stories/PanelActionRow.stories.tsx)                       | Panel actions, long labels and disabled states                                                      |
 | [PermissionModeSelector](../../../wework/src/stories/PermissionModeSelector.stories.tsx)       | Production component and applicable states                                                          |
 | [Popover](../../../wework/src/stories/Popover.stories.tsx)                                     | Production component and applicable states                                                          |
 | [Progress](../../../wework/src/stories/Progress.stories.tsx)                                   | Production component and applicable states                                                          |

@@ -2112,6 +2112,7 @@
     "ide": "IDE",
     "open_project_ide": "Open project IDE",
     "open_project_ide_with": "Open with {{opener}}",
+    "open_workspace_files": "Open in Files panel",
     "open_workspace_location": "Open",
     "opener_preference_hint": "Open and set as default for this folder",
     "opener_choose_other": "Open with…",

@@ -514,7 +514,10 @@ export interface LocalWorkspaceOpenerAvailability {
   shortcutError?: string
 }
 
-let workspaceOpenersRequest: Promise<LocalWorkspaceOpenerAvailability[]> | null = null
+let workspaceOpenersRequest: {
+  refreshWindowsShortcuts: boolean
+  promise: Promise<LocalWorkspaceOpenerAvailability[]>
+} | null = null
 
 export async function listLocalWorkspaceOpeners(
   refreshWindowsShortcuts = false
@@ -523,17 +526,19 @@ export async function listLocalWorkspaceOpeners(
     return []
   }
 
-  if (refreshWindowsShortcuts) workspaceOpenersRequest = null
-  if (!workspaceOpenersRequest) {
+  if (
+    !workspaceOpenersRequest ||
+    (refreshWindowsShortcuts && !workspaceOpenersRequest.refreshWindowsShortcuts)
+  ) {
     const request = invokeDesktopHost<LocalWorkspaceOpenerAvailability[]>(
       'workspace.listOpeners',
       refreshWindowsShortcuts ? { refreshWindowsShortcuts } : undefined
     ).finally(() => {
-      if (workspaceOpenersRequest === request) workspaceOpenersRequest = null
+      if (workspaceOpenersRequest?.promise === request) workspaceOpenersRequest = null
     })
-    workspaceOpenersRequest = request
+    workspaceOpenersRequest = { refreshWindowsShortcuts, promise: request }
   }
-  return workspaceOpenersRequest
+  return workspaceOpenersRequest.promise
 }
 
 export async function pickLocalWorkspaceOpenerExe(): Promise<string | null> {

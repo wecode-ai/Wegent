@@ -251,6 +251,8 @@ Synchronous answers release the original waiting request. Asynchronous answers s
 
 ## Split tasks by dragging
 
+In the task title bar, select **Split pane actions** and choose left, right, up, or down. When multiple panes are open, you can close the current pane at the bottom of the same menu.
+
 Drag a task from the sidebar to the top, bottom, left, or right target in the workbench to create a split in that direction. Dropping on the center target replaces the task in the current area. Once the pointer enters the workbench, sidebar sorting and automatic scrolling stop so they cannot take over the split operation. Move the pointer back into the sidebar to resume task reordering.
 
 A split is saved as a conversation group. Tasks in the same group show the same **Split N** badge in the sidebar. Selecting any member restores the complete split group and focuses that task. Selecting a task outside the group switches to a single-task view without replacing a member of the saved split; selecting any member later returns to the group. Multiple split groups can be retained, but a task belongs to only one group at a time. A group dissolves automatically when closing panes leaves only one task.
@@ -299,7 +301,9 @@ After an assistant or another app changes a file, click **Refresh preview** in t
 | Copy contents                  | Copies supported text; unavailable for binary or unreadable remote content                            |
 | Reveal location                | Locate the local file or directory in the system file manager                                         |
 
-The titlebar's **Open workspace location** and neighboring IDE dropdown open the working directory and select an available IDE, with a remembered preference. This differs from the device-oriented IDE entry under bottom-panel +; verify device and directory first.
+In a local workspace, select the app icon in the task title bar to open the current directory with the preferred app. Select **Open** or the arrow to switch apps. A checkmark identifies the current choice. Wework remembers your choice for this directory after the app opens successfully. Narrow panes show only the app icon and arrow. **Manage open-with apps** stays at the bottom as you scroll through the apps.
+
+In a remote workspace that supports file browsing, select **Open** to open the directory in the Files panel. The menu indicates when the project IDE is unavailable on the device.
 
 ### Choose apps and order
 

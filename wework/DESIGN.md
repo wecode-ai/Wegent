@@ -899,6 +899,22 @@ sequenceDiagram
   until row hover or keyboard focus and appear in a consistent order, rather
   than repeating permanently beneath every item.
 
+#### Panel action rows
+
+Use [`PanelActionRow`](../packages/collaboration/src/controls/PanelActionRow.tsx)
+for a single action in a padded panel. For an existing selector or composite
+row, reuse [`panelActionRowLayout`](../packages/collaboration/src/controls/recipes.ts)
+on its own trigger. Keep menu, sidebar and settings row spacing independent.
+
+- Align the first icon and trailing value with the ends of the section divider.
+  Extend the hit area and highlight `8px` past each end. With `12px` of panel
+  padding, this leaves `4px` between the highlight and the inside of the border.
+- Reserve that space in every state. Hover, keyboard focus and expansion keep
+  content fixed. Keep the focus ring visible inside the row and prevent the
+  hit area from overlapping adjacent actions or creating horizontal scrolling.
+- Check the [Storybook examples](src/stories/PanelActionRow.stories.tsx) with
+  a long label and a disabled action. The label truncates before the count moves.
+
 ### 6.4 Dropdowns and popovers
 
 Dropdown and popover surfaces use:
