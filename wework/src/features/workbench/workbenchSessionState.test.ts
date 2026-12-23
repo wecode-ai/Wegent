@@ -8,7 +8,8 @@ import { createWorkbenchSessionState } from './workbenchSessionState'
 import { createWorkbenchOwnerObservations } from './workbenchOwnerObservations'
 import { getChangeRequestMonitor } from './changeRequestMonitor'
 import type { WorkbenchServices } from './workbenchServices'
-import type { DeviceInfo } from '@/types/api'
+import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
+import { linkedChangeRequestTarget } from '@/api/changeRequests'
 import { qualifyLocalRuntimeSource } from '@/lib/local-runtime-sidebar-identity'
 import { createConnectionObserverFixture } from '@/test/connection-observer'
 
@@ -235,7 +236,7 @@ test('counts concurrent namespaces independently of colliding timestamps and ter
   }
 })
 
-test('inactive or bootstrapping workbench tabs do not wipe shared change-request snapshots', async () => {
+test('inactive or unhydrated workbench tabs preserve shared change-request observations', async () => {
   const fixture = createConnectionObserverFixture()
   const executeCommand = vi.fn(async (_device: string, request: { command_key: string }) =>
     request.command_key === 'git_push_remote_url'
@@ -256,6 +257,56 @@ test('inactive or bootstrapping workbench tabs do not wipe shared change-request
       provenance: 'local-ipc',
     }
   )
+  const observedWork = {
+    projects: [],
+    chats: [
+      {
+        deviceId: nativeDevice.device_id,
+        tasks: [
+          {
+            taskId: 'runtime-1',
+            runtimeHandle: {
+              connectionEventSubscriptions: [
+                {
+                  subscription_key: 'watch',
+                  status: 'armed',
+                  observation_id: 'observation-account',
+                  last_collected_at: Date.parse('2026-11-15T00:00:00Z'),
+                  resource_states: [
+                    {
+                      kind: 'change_request',
+                      provider: 'github',
+                      topicId: 'https://github.com/org/repo/pull/1',
+                      observedAt: '2026-11-15T00:00:00Z',
+                      data: {
+                        number: 1,
+                        url: 'https://github.com/org/repo/pull/1',
+                        state: 'OPEN',
+                        title: 'Shared observation',
+                        headRefName: 'fix/pr-status',
+                      },
+                    },
+                  ],
+                  observed_events: 0,
+                  resource_events: [
+                    { key: 'a'.repeat(64), topicId: 'https://github.com/org/repo/pull/1' },
+                  ],
+                  source: {
+                    providerId: '@wegent/dsh-connection-git/github',
+                    profile: JSON.stringify(['https://github.com', 'account']),
+                    kind: 'repository',
+                    name: 'org/repo',
+                    monitoredObjects: [{ entityKind: 'change_request', number: 1 }],
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+    totalTasks: 1,
+  } as unknown as RuntimeWorkListResponse
 
   const primaryState = createWorkbenchSessionState(
     LOCAL_USER,
@@ -269,6 +320,10 @@ test('inactive or bootstrapping workbench tabs do not wipe shared change-request
     devices: [nativeDevice],
     standaloneDeviceId: nativeDevice.device_id,
   })
+  primaryState.dispatch({
+    type: 'runtime_work_refreshed',
+    runtimeWork: observedWork,
+  })
   const primaryObservations = createWorkbenchOwnerObservations(primaryState, 'tab-1')
 
   const secondaryState = createWorkbenchSessionState(
@@ -280,25 +335,43 @@ test('inactive or bootstrapping workbench tabs do not wipe shared change-request
 
   const monitor = getChangeRequestMonitor(services.deviceApi)
   const target = {
-    deviceId: 'local-device',
+    ...linkedChangeRequestTarget('local-device', 'https://github.com/org/repo/pull/1')!,
     taskId: 'runtime-1',
-    workspacePath: '/repo',
-    remoteUrl: 'https://github.com/org/repo',
-    branch: 'fix/pr-status',
   }
   const stop = monitor.register(target)
   try {
     primaryObservations.observe(services, false, true)
     await monitor.refresh()
-    expect(monitor.getSnapshot(target)?.changeRequest?.number).toBe(1)
+    expect(monitor.getSnapshot(target)?.changeRequest?.title).toBe('Shared observation')
+    expect(monitor.getSnapshot(target)?.resourceEvents).toHaveLength(1)
+    expect(executeCommand).not.toHaveBeenCalled()
 
-    // Secondary tab mounting while bootstrapping or inactive must not clobber the shared monitor.
+    // Secondary tab mounting while bootstrapping or inactive must not clobber shared observations.
     secondaryObservations.observe(services, false, false)
-    expect(monitor.getSnapshot(target)?.changeRequest?.number).toBe(1)
     secondaryObservations.observe(services, false, true)
-    expect(monitor.getSnapshot(target)?.changeRequest?.number).toBe(1)
+    await monitor.refresh()
+    expect(executeCommand).not.toHaveBeenCalled()
+    expect(monitor.getSnapshot(target)?.changeRequest?.title).toBe('Shared observation')
+    expect(monitor.getSnapshot(target)?.resourceEvents).toHaveLength(1)
 
-    // Bootstrapping tab receiving devices before runtimeWork preserves shared observations.
+    // Real bootstrapped transition clears isBootstrapping before runtimeWork arrives;
+    // activating this tab must still preserve shared observations instead of starting UI observers.
+    secondaryState.dispatch({
+      type: 'bootstrapped',
+      user: LOCAL_USER,
+      projects: [],
+      devices: [nativeDevice],
+      standaloneDeviceId: nativeDevice.device_id,
+    })
+    expect(secondaryState.getSnapshot().state.isBootstrapping).toBe(false)
+    expect(secondaryState.getSnapshot().state.runtimeWork).toBeNull()
+    secondaryObservations.observe(services, false, true)
+    await monitor.refresh()
+    expect(executeCommand).not.toHaveBeenCalled()
+    expect(monitor.getSnapshot(target)?.changeRequest?.title).toBe('Shared observation')
+    expect(monitor.getSnapshot(target)?.resourceEvents).toHaveLength(1)
+
+    // Receiving devices_refreshed while runtimeWork is still null also preserves observations.
     secondaryState.dispatch({
       type: 'devices_refreshed',
       user: LOCAL_USER,
@@ -306,7 +379,23 @@ test('inactive or bootstrapping workbench tabs do not wipe shared change-request
       standaloneDeviceId: nativeDevice.device_id,
     })
     secondaryObservations.observe(services, false, true)
-    expect(monitor.getSnapshot(target)?.changeRequest?.number).toBe(1)
+    await monitor.refresh()
+    expect(executeCommand).not.toHaveBeenCalled()
+    expect(monitor.getSnapshot(target)?.resourceEvents).toHaveLength(1)
+
+    // Once runtimeWork actually loads without that observation, the monitor transitions normally.
+    secondaryState.dispatch({
+      type: 'runtime_work_refreshed',
+      runtimeWork: { projects: [], chats: [], totalTasks: 0 },
+    })
+    secondaryObservations.observe(services, false, true)
+    await vi.waitFor(() =>
+      expect(
+        executeCommand.mock.calls.some(
+          ([, request]) => request.command_key === 'connection_observer_start'
+        )
+      ).toBe(true)
+    )
   } finally {
     stop()
     primaryObservations.suspend()

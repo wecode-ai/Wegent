@@ -53,9 +53,7 @@ export function createWorkbenchOwnerObservations(state: WorkbenchSessionState, t
         getChangeRequestMonitor(services.deviceApi).syncConnectionObservations(
           current.runtimeWork,
           current.devices,
-          current.isBootstrapping && current.runtimeWork === null
-            ? { preserveObservations: true }
-            : undefined
+          current.runtimeWork === null ? { preserveObservations: true } : undefined
         )
       }
       if (import.meta.env.VITE_WEWORK_E2E === 'true') {

@@ -204,6 +204,7 @@ export class ChangeRequestMonitor {
   private readonly listeners = new Set<() => void>()
   private readonly targetListeners = new Map<string, Set<() => void>>()
   private changedSnapshots = new Set<string>()
+  private publishRevision = 0
   private cacheDirty = false
   private readonly refreshes = new Map<
     boolean,
@@ -290,6 +291,7 @@ export class ChangeRequestMonitor {
     const changed = this.changedSnapshots
     if (!changed.size) return
     this.changedSnapshots = new Set()
+    this.publishRevision++
     for (const key of changed) this.targetListeners.get(key)?.forEach(listener => listener())
     this.listeners.forEach(listener => listener())
   }
@@ -313,6 +315,21 @@ export class ChangeRequestMonitor {
       snapshot.sourceRemoteUrl === (remote.remoteUrl ?? undefined)
       ? snapshot
       : null
+  }
+
+  hasConfirmedTargetSnapshot(target: TaskChangeRequestTarget): boolean {
+    const key = targetKey(target)
+    const snapshot = this.snapshots.get(key)
+    if (!snapshot) return false
+    const resolvedDeviceId = this.resolvedDeviceId(target.deviceId)
+    if (snapshot.sourceDeviceId !== resolvedDeviceId) return false
+    if (target.changeRequestUrl) return true
+    const remote = this.branchRemotes.get(key)
+    return Boolean(
+      remote?.available &&
+      remote.deviceId === resolvedDeviceId &&
+      snapshot.sourceRemoteUrl === (remote.remoteUrl ?? undefined)
+    )
   }
 
   syncConnectionObservations(
@@ -686,6 +703,7 @@ export class ChangeRequestMonitor {
       Array.from({ length: Math.min(4, groups.size) }, async () => {
         for (const group of remaining) {
           let changed = false
+          let remoteConfirmed = false
           const first = group[0]
           const deviceId = this.deviceAliases.get(first.deviceId) ?? first.deviceId
           let remoteUrl: string | null = null
@@ -726,6 +744,7 @@ export class ChangeRequestMonitor {
             if (remoteUrl) {
               if (!sameDeviceSnapshot || sameDeviceSnapshot.sourceRemoteUrl !== remoteUrl)
                 this.deleteSnapshot(key)
+              else if (!previous?.available) remoteConfirmed = true
             } else {
               const host = parseGitRemote(lastRemote ?? target.remoteUrl)?.host ?? ''
               const provider = host.includes('github')
@@ -760,7 +779,11 @@ export class ChangeRequestMonitor {
             }
           }
           if (changed) this.publishSnapshots()
+          const publishBeforeResolved = this.publishRevision
           await this.refreshResolved(group, options, refreshed, reads)
+          if (remoteConfirmed && this.publishRevision === publishBeforeResolved) {
+            this.listeners.forEach(listener => listener())
+          }
         }
       })
     )

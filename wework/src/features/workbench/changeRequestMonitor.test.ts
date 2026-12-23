@@ -13,6 +13,8 @@ import {
 } from '@/test/connection-observer'
 import { applySharedChangeRequestSnapshot } from '@/components/layout/workbenchPaneEnvironmentHelpers'
 import { qualifyLocalRuntimeSource } from '@/lib/local-runtime-sidebar-identity'
+import { createCloudTodoChangeRequestRepair } from '@/features/todo/cloudTodoChangeRequestRepair'
+import type { CloudTodoWorkspaceObservation } from '@/features/todo/cloudTodoWorkspaceObservation'
 
 const devices = [
   {
@@ -1254,14 +1256,17 @@ describe('ChangeRequestMonitor', () => {
     const stopFirst = monitor.register(target)
     await monitor.refresh()
     expect(monitor.getSnapshot(target)?.changeRequest?.title).toBe('Initial PR')
+    expect(monitor.hasConfirmedTargetSnapshot(target)).toBe(true)
     stopFirst()
 
     holdRemote = true
     title = 'Updated PR'
     const stopSecond = monitor.register(target)
     try {
-      // Cached status must stay visible while push-remote verification runs in the background.
+      // Cached status must stay visible while push-remote verification runs in the background,
+      // but the snapshot is not confirmed until git_push_remote_url completes.
       expect(monitor.getSnapshot(target)?.changeRequest?.title).toBe('Initial PR')
+      expect(monitor.hasConfirmedTargetSnapshot(target)).toBe(false)
       const refreshing = monitor.refresh()
       await vi.waitFor(() =>
         expect(
@@ -1269,8 +1274,10 @@ describe('ChangeRequestMonitor', () => {
         ).toHaveLength(2)
       )
       expect(monitor.getSnapshot(target)?.changeRequest?.title).toBe('Initial PR')
+      expect(monitor.hasConfirmedTargetSnapshot(target)).toBe(false)
       pendingRemote.resolve(pushRemoteReply(remoteUrl))
       await refreshing
+      expect(monitor.hasConfirmedTargetSnapshot(target)).toBe(true)
       expect(monitor.getSnapshot(target)?.changeRequest?.title).toBe('Updated PR')
 
       // If the push remote actually changed, the stale snapshot is replaced once confirmed.
@@ -1287,6 +1294,133 @@ describe('ChangeRequestMonitor', () => {
     } finally {
       pendingRemote.resolve(pushRemoteReply(remoteUrl))
       stopSecond()
+    }
+  })
+
+  it('delays automatic PR repair until the branch push remote is confirmed', async () => {
+    const fixture = createConnectionObserverFixture()
+    let pendingRemote = deferred<DeviceCommandResponse>()
+    let holdRemote = false
+    let remoteUrl = 'https://github.com/org/repo'
+    let rollupState: 'FAILURE' | 'SUCCESS' = 'FAILURE'
+    const executeCommand = vi
+      .fn<DeviceCommandApi['executeCommand']>()
+      .mockImplementation(async (_device, request) => {
+        if (request.command_key === 'git_push_remote_url') {
+          return holdRemote ? pendingRemote.promise : pushRemoteReply(remoteUrl)
+        }
+        const reply = fixture(request)
+        if (request.command_key === 'connection_observer_stop') return reply
+        const observation = (reply.stdout as Record<string, unknown>).observation as Record<
+          string,
+          unknown
+        >
+        const states = observation.resourceStates as Array<{ data: Record<string, unknown> }>
+        if (states?.[0]?.data) {
+          states[0].data.statusCheckRollup = { state: rollupState }
+          states[0].data.updatedAt = '2026-11-15T00:00:00Z'
+        }
+        return reply
+      })
+    const monitor = new ChangeRequestMonitor({ executeCommand })
+    monitor.syncConnectionObservations(null, devices)
+    const target = {
+      deviceId: 'local-device',
+      taskId: 'runtime-1',
+      workspacePath: '/repo',
+      remoteUrl: 'https://github.com/org/repo',
+      branch: 'fix/pr-status',
+    }
+    const stopWarm = monitor.register(target)
+    await monitor.refresh()
+    expect(monitor.getSnapshot(target)?.changeRequest?.checks).toBe('failure')
+    stopWarm()
+
+    const sendRuntimePaneMessage = vi.fn().mockResolvedValue(true)
+    const makeObservation = (itemId: string) =>
+      ({
+        monitor,
+        project: {
+          id: 42,
+          location: 'cloud',
+          pull_request_automation: {
+            enabled: true,
+            statuses: ['checks_failed'],
+            prompt: '',
+          },
+        },
+        localBindingsProjectKey: '',
+        boardBindings: {
+          [itemId]: [
+            {
+              device_id: 'local-device',
+              task_id: 'runtime-1',
+              task_title: 'Fix PR',
+              running: false,
+              changeRequestTarget: target,
+            },
+          ],
+        },
+        props: {
+          user: { id: 1 },
+          runtimeWork: null,
+        },
+        workbench: { sendRuntimePaneMessage },
+        t: (key: string, values?: Record<string, unknown>) =>
+          values?.url ? `${key}:${String(values.url)}` : key,
+        repairFailedError: 'repair failed',
+      }) as unknown as CloudTodoWorkspaceObservation
+
+    const repair = createCloudTodoChangeRequestRepair()
+    try {
+      // Case 1: Cached failing PR stays visible, but auto-repair must wait for push remote.
+      // When the push remote points to a different repository whose PR passes, no prompt is sent.
+      holdRemote = true
+      remoteUrl = 'https://github.com/fork/other-repo'
+      rollupState = 'SUCCESS'
+      repair.observe(makeObservation('item-remote-changed'))
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(monitor.getSnapshot(target)?.changeRequest?.checks).toBe('failure')
+      expect(monitor.hasConfirmedTargetSnapshot(target)).toBe(false)
+      expect(sendRuntimePaneMessage).not.toHaveBeenCalled()
+
+      pendingRemote.resolve(pushRemoteReply(remoteUrl))
+      await vi.waitFor(() =>
+        expect(monitor.getSnapshot(target)?.changeRequest?.url).toBe(
+          'https://github.com/fork/other-repo/pull/1'
+        )
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(sendRuntimePaneMessage).not.toHaveBeenCalled()
+      repair.stop()
+
+      // Case 2: Re-warm a failing snapshot and confirm the same remote with an identical fresh
+      // payload (deep-equal to cache). Auto-repair waits for confirmation and then fires once.
+      holdRemote = false
+      remoteUrl = 'https://github.com/org/repo'
+      rollupState = 'FAILURE'
+      const stopWarmAgain = monitor.register(target)
+      await monitor.refresh()
+      stopWarmAgain()
+
+      pendingRemote = deferred<DeviceCommandResponse>()
+      holdRemote = true
+      repair.observe(makeObservation('item-same-remote'))
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(monitor.hasConfirmedTargetSnapshot(target)).toBe(false)
+      expect(sendRuntimePaneMessage).not.toHaveBeenCalled()
+
+      pendingRemote.resolve(pushRemoteReply(remoteUrl))
+      await vi.waitFor(() => expect(sendRuntimePaneMessage).toHaveBeenCalledTimes(1))
+      expect(sendRuntimePaneMessage.mock.calls[0][0].message).toContain(
+        'https://github.com/org/repo/pull/1'
+      )
+    } finally {
+      pendingRemote.resolve(pushRemoteReply(remoteUrl))
+      repair.stop()
     }
   })
 
