@@ -547,6 +547,27 @@ async fn verify_cancel_callback_order(
     writer: &MysqlService,
     app: &crate::state::AppState,
 ) -> anyhow::Result<()> {
+    reset_callback_state(writer, "CANCELLING").await?;
+    writer
+        .execute("UPDATE subtasks SET status = 'RUNNING' WHERE id = 42", ())
+        .await?;
+    crate::internal_callback::handle_callback(
+        app,
+        serde_json::json!({
+            "task_id": 12, "subtask_id": 42, "event_type": "response.incomplete", "data": {}
+        }),
+    )
+    .await
+    .expect("cancel the older assistant while the latest is running");
+    let older: String = writer
+        .fetch_one("SELECT status FROM subtasks WHERE id = 42", ())
+        .await?;
+    assert_eq!(older, "CANCELLED");
+    assert_eq!(
+        callback_statuses(writer).await?,
+        ("CANCELLING".into(), "RUNNING".into())
+    );
+
     for (first, second, status) in [
         ("done", "cancelled", "COMPLETED"),
         ("error", "cancelled", "FAILED"),
