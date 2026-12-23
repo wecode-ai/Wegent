@@ -104,6 +104,18 @@ async def test_project_group_token_only_reads_task_bound_knowledge(
     test_db.add(task)
     test_db.flush()
     token = create_task_token(task.id, 1, test_user.id, test_user.user_name)
+
+    def task_snapshot(task_id, scope, *, user_id=None):
+        assert task_id == task.id
+        assert (scope, user_id) in {("owned", test_user.id), ("regular", None)}
+        return task.json
+
+    def task_defaults(task_id, user_id):
+        assert (task_id, user_id) == (task.id, test_user.id)
+        return [ref["id"] for ref in task.json["spec"]["knowledgeBaseRefs"]]
+
+    monkeypatch.setattr("app.ipc.tasks.snapshot", task_snapshot)
+    monkeypatch.setattr("app.ipc.tasks.default_ids", task_defaults)
     signed = verify_task_token(token)
     auth = authenticate_mcp_token(token)
     monkeypatch.setattr("app.db.session.SessionLocal", lambda: nullcontext(test_db))

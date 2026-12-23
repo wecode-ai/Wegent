@@ -744,6 +744,11 @@ pub trait TaskStore:
     /// `PENDING` or `RUNNING` assistant subtask, which blocks message editing.
     async fn has_running_assistant(&self, task_id: i64) -> MysqlResult<bool>;
 
+    /// Resolve physical subtask tables for a bounded batch of conversation anchors.
+    async fn conversation_tables(&self, ids: &[i64]) -> MysqlResult<Vec<(String, Vec<i64>)>> {
+        Ok(vec![("subtasks".into(), ids.to_vec())])
+    }
+
     /// The physical `tasks` / `subtasks` tables and owner-filter form the
     /// message-edit write transaction targets
     /// (`task_model_for_task_id` / `subtask_model_for_task_id` and their

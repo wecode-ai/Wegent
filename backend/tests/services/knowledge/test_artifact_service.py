@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.models.subtask import SubtaskStatus
 from app.schemas.knowledge_artifact import (
     KnowledgeArtifact,
     KnowledgeArtifactCreate,
@@ -35,8 +34,7 @@ def build_service() -> tuple[ArtifactService, MagicMock, AsyncMock]:
     repository.create.side_effect = lambda artifact: artifact
     repository.update_execution.side_effect = lambda artifact: artifact
     launcher = AsyncMock()
-    task_resource_store = MagicMock()
-    subtask_resource_store = MagicMock()
+
     db = MagicMock()
     db.get_bind.return_value.dialect.name = "mysql"
     service = ArtifactService(
@@ -44,8 +42,6 @@ def build_service() -> tuple[ArtifactService, MagicMock, AsyncMock]:
         SimpleNamespace(id=7),
         repository,
         launcher=launcher,
-        task_resource_store=task_resource_store,
-        subtask_resource_store=subtask_resource_store,
     )
     return service, repository, launcher
 
@@ -396,7 +392,7 @@ def test_parse_mind_map_rejects_invalid_output(content: str):
 
 
 @pytest.mark.asyncio
-async def test_reconcile_completed_mind_map_saves_renderable_content():
+async def test_reconcile_completed_mind_map_saves_renderable_content(monkeypatch):
     service, repository, _ = build_service()
     artifact = build_artifact(artifact_type=KnowledgeArtifactType.MIND_MAP)
     completed_at = mysql_naive_now()
@@ -412,7 +408,7 @@ async def test_reconcile_completed_mind_map_saves_renderable_content():
         completed_at=completed_at,
         error_message=None,
     )
-    service.subtask_store.get_by_id_and_role.return_value = subtask
+    monkeypatch.setattr("app.ipc.launch.assistants", lambda db, ids: [subtask])
 
     reconciled = await service._reconcile(artifact)
 
@@ -476,7 +472,9 @@ def test_resolve_mind_map_node_rejects_legacy_mermaid():
 
 
 @pytest.mark.asyncio
-async def test_reconcile_uses_recent_subtask_activity_for_running_execution():
+async def test_reconcile_uses_recent_subtask_activity_for_running_execution(
+    monkeypatch,
+):
     service, repository, _ = build_service()
     artifact = build_artifact()
     artifact.updated_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
@@ -492,7 +490,7 @@ async def test_reconcile_uses_recent_subtask_activity_for_running_execution():
         created_at=recent_at,
         updated_at=recent_at,
     )
-    service.subtask_store.get_by_id_and_role.return_value = subtask
+    monkeypatch.setattr("app.ipc.launch.assistants", lambda db, ids: [subtask])
     reconciled = await service._reconcile(artifact)
 
     assert reconciled.status == KnowledgeArtifactStatus.RUNNING
@@ -508,7 +506,7 @@ async def test_reconcile_uses_recent_subtask_activity_for_running_execution():
 
 
 @pytest.mark.asyncio
-async def test_reconcile_keeps_recent_running_execution_healthy():
+async def test_reconcile_keeps_recent_running_execution_healthy(monkeypatch):
     service, repository, _ = build_service()
     artifact = build_artifact()
     artifact.updated_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
@@ -526,7 +524,7 @@ async def test_reconcile_keeps_recent_running_execution_healthy():
         created_at=utc_naive_at,
         updated_at=utc_naive_at,
     )
-    service.subtask_store.get_by_id_and_role.return_value = subtask
+    monkeypatch.setattr("app.ipc.launch.assistants", lambda db, ids: [subtask])
     reconciled = await service._reconcile(artifact)
 
     assert reconciled.status == KnowledgeArtifactStatus.RUNNING
@@ -576,7 +574,7 @@ async def test_retry_reuses_artifact_identity_and_relaunches():
 
 
 @pytest.mark.asyncio
-async def test_retry_claims_stalled_active_attempt_and_relaunches():
+async def test_retry_claims_stalled_active_attempt_and_relaunches(monkeypatch):
     service, repository, launcher = build_service()
     launcher.preflight.return_value = MagicMock()
     artifact = build_artifact()
@@ -594,7 +592,7 @@ async def test_retry_claims_stalled_active_attempt_and_relaunches():
         created_at=recent_at,
         updated_at=recent_at,
     )
-    service.subtask_store.get_by_id_and_role.return_value = subtask
+    monkeypatch.setattr("app.ipc.launch.assistants", lambda db, ids: [subtask])
     claimed = artifact.model_copy(deep=True)
     claimed.status = KnowledgeArtifactStatus.QUEUED
     claimed.task_id = None
@@ -641,29 +639,16 @@ async def test_retry_does_not_claim_when_preflight_fails():
     launcher.launch.assert_not_awaited()
 
 
-def test_repair_execution_ids_uses_task_store_boundaries():
+def test_repair_execution_ids_uses_owner_and_stable_name():
     service, _, _ = build_service()
     artifact = build_artifact()
     artifact.task_id = None
     artifact.assistant_subtask_id = None
-    service.task_store.get_owned_task_by_name.return_value = SimpleNamespace(id=31)
-    service.subtask_store.get_latest_assistant_by_statuses.return_value = (
-        SimpleNamespace(id=41)
-    )
-
-    service._repair_execution_ids(artifact)
-
-    service.task_store.get_owned_task_by_name.assert_called_once_with(
-        service.db,
-        user_id=7,
-        name="knowledge-artifact-artifact-1-1",
-        namespace="default",
-    )
-    service.subtask_store.get_latest_assistant_by_statuses.assert_called_once_with(
-        service.db,
-        task_id=31,
-        statuses=list(SubtaskStatus),
-        owner_user_id=7,
-    )
+    with patch(
+        "app.ipc.launch.repair",
+        return_value=SimpleNamespace(task_id=31, assistant_subtask_id=41),
+    ) as repair:
+        service._repair_execution_ids(artifact)
+    repair.assert_called_once_with(7, "knowledge-artifact-artifact-1-1")
     assert artifact.task_id == 31
     assert artifact.assistant_subtask_id == 41

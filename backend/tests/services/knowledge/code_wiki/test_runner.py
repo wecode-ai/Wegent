@@ -68,15 +68,14 @@ class FakeTasks:
         self.next_id += 1
         return self.next_id
 
-    def create_task_or_append(
-        self, *, db, obj_in: TaskCreate, user, task_id, namespace="default"
+    def launch_reserved(
+        self, *, db, obj_in: TaskCreate, user_id, task_id, namespace="default"
     ):
         if self.fails:
             raise RuntimeError("no executor available")
         self.created.append(obj_in)
         self.namespaces.append(namespace)
-        self.users.append(user.id)
-        return {"id": task_id}
+        self.users.append(user_id)
 
     @property
     def prompt(self) -> str:
@@ -86,7 +85,7 @@ class FakeTasks:
 @pytest.fixture
 def tasks(monkeypatch, test_db: Session, test_user: User) -> FakeTasks:
     """Replace team lookup and task creation, which reach outside this unit."""
-    from app.services.adapters import task_kinds, team_kinds
+    from tests.ipc_roles import project_team
 
     team = Kind(
         kind="Team",
@@ -102,17 +101,13 @@ def tasks(monkeypatch, test_db: Session, test_user: User) -> FakeTasks:
     fake = FakeTasks()
     fake.team = team
     monkeypatch.setattr(
-        team_kinds.team_kinds_service,
-        "get_team_by_name_and_namespace",
-        lambda **kwargs: team,
+        "app.ipc.teams.resolve_teams",
+        lambda db, user_id, keys: {key: project_team(db, team) for key in keys},
     )
+    monkeypatch.setattr("app.ipc.launch.reserve", fake.create_task_id)
     monkeypatch.setattr(
-        task_kinds.task_kinds_service, "create_task_id", fake.create_task_id
-    )
-    monkeypatch.setattr(
-        task_kinds.task_kinds_service,
-        "create_task_or_append",
-        fake.create_task_or_append,
+        "app.ipc.launch.launch_reserved",
+        fake.launch_reserved,
     )
     return fake
 
@@ -276,20 +271,18 @@ def test_generation_is_linked_before_the_task_can_be_dispatched(
     tasks: FakeTasks,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.services.adapters import task_kinds
 
-    def assert_generation_linked_before_dispatch(**kwargs: Any) -> dict[str, int]:
+    def assert_generation_linked_before_dispatch(**kwargs: Any) -> None:
         generation = (
             test_db.query(WikiGeneration)
             .filter(WikiGeneration.kind_id == knowledge_base.id)
             .one()
         )
         assert generation.task_id == kwargs["task_id"]
-        return tasks.create_task_or_append(**kwargs)
+        tasks.launch_reserved(**kwargs)
 
     monkeypatch.setattr(
-        task_kinds.task_kinds_service,
-        "create_task_or_append",
+        "app.ipc.launch.launch_reserved",
         assert_generation_linked_before_dispatch,
     )
 
@@ -626,6 +619,28 @@ def test_an_incremental_run_tells_the_agent_what_changed(
 
     assert "src/one.py" in tasks.prompt
     assert HEAD in tasks.prompt and NEXT_HEAD in tasks.prompt
+
+
+def test_lost_acknowledgement_preserves_an_immediate_callback(
+    test_db: Session,
+    knowledge_base: Kind,
+    test_user: User,
+    tasks: FakeTasks,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def finish_before_response(**kwargs: Any) -> None:
+        generation = test_db.query(WikiGeneration).one()
+        assert generation.task_id == kwargs["task_id"]
+        generation.status = WikiGenerationStatus.COMPLETED
+        test_db.commit()
+        raise RuntimeError("acknowledgement lost")
+
+    monkeypatch.setattr("app.ipc.launch.launch_reserved", finish_before_response)
+    with pytest.raises(CodeWikiRunError, match="acknowledgement lost"):
+        start_run(
+            test_db, knowledge_base=knowledge_base, user=test_user, head_commit=HEAD
+        )
+    assert test_db.query(WikiGeneration).one().status == WikiGenerationStatus.COMPLETED
 
 
 def test_a_run_whose_task_cannot_be_created_does_not_block_the_wiki(

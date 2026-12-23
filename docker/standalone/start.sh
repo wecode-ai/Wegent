@@ -353,6 +353,8 @@ wait_for_http "Knowledge Runtime" "$KNOWLEDGE_RUNTIME_URL/internal/rag/health" 6
 # ========================================
 echo "[3/8] Starting Backend (port ${BACKEND_PORT})..."
 PYTHON_UPSTREAM_PORT=${WEGENT_PYTHON_UPSTREAM_PORT:-8004}
+export WEGENT_IPC_SOCKET="${WEGENT_IPC_SOCKET:-/run/wegent-ipc/backend.sock}"
+mkdir -p -m 0700 -- "$(dirname -- "$WEGENT_IPC_SOCKET")"
 uvicorn app.main:app \
     --host 127.0.0.1 \
     --port "$PYTHON_UPSTREAM_PORT" \
