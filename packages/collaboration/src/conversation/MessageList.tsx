@@ -42,10 +42,7 @@ import { stripPluginWorkspaceResultMarkers } from '@wegent/chat-core/plugin-work
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { AssistantThinkingIndicator } from './AssistantThinkingIndicator'
 import type { RequestUserInputPayload } from './RequestUserInputCard'
-import {
-  resolveAsyncRequestUserInputAnswers,
-  resolveAsyncRequestUserInputReplies,
-} from '@wegent/chat-core/runtime-user-input'
+import { projectAsyncQuestionReplies } from '@wegent/chat-core/runtime-user-input'
 import {
   getMessagePretextIntrinsicHeight,
   getMessageLayoutSignature,
@@ -258,9 +255,8 @@ export const MessageList = memo(function MessageList({
   }, [className, layout.fontEpoch, layout.typography, layoutWidth])
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const [submittingEditMessageId, setSubmittingEditMessageId] = useState<string | null>(null)
-  const resolvedMessages = useMemo(() => resolveAsyncRequestUserInputAnswers(messages), [messages])
-  const replyQuestionsByMessageId = useMemo(
-    () => resolveAsyncRequestUserInputReplies(messages),
+  const { messages: resolvedMessages, replies: replyQuestionsByMessageId } = useMemo(
+    () => projectAsyncQuestionReplies(messages),
     [messages]
   )
   const runtimeTurnsById = useMemo(() => {
