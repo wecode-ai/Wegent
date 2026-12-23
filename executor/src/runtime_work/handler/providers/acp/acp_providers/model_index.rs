@@ -577,7 +577,7 @@ fn default_for_provider(
 }
 
 #[cfg(test)]
-const TEST_PROVIDERS: &str = "
+pub(super) const TEST_PROVIDERS: &str = "
     CREATE TABLE providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL,
                             generation TEXT NOT NULL DEFAULT 'legacy');
 ";

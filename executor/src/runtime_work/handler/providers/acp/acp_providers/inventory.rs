@@ -39,15 +39,21 @@ struct Cache {
     defaults: Option<Defaults>,
 }
 
-static CACHE: Mutex<Cache> = Mutex::new(Cache {
-    revision: String::new(),
-    entries: BTreeMap::new(),
-    generations: BTreeMap::new(),
-    catalog: None,
-    catalog_dirty: false,
-    corrections: 0,
-    defaults: None,
-});
+static CACHE: Mutex<Cache> = Mutex::new(Cache::new(String::new()));
+
+impl Cache {
+    const fn new(revision: String) -> Self {
+        Self {
+            revision,
+            entries: BTreeMap::new(),
+            generations: BTreeMap::new(),
+            catalog: None,
+            catalog_dirty: false,
+            corrections: 0,
+            defaults: None,
+        }
+    }
+}
 
 fn cached(revision: &str, id: &str) -> Result<Option<Arc<Summary>>, AppIpcError> {
     let cache = CACHE.lock().map_err(store_error)?;
@@ -58,28 +64,31 @@ fn cached(revision: &str, id: &str) -> Result<Option<Arc<Summary>>, AppIpcError>
     })
 }
 
+// A private SQLite database has no persistent file to reopen. Its revision
+// must not evict corrections from the executor's shared provider catalog.
+fn has_backing_file(db: &Connection) -> bool {
+    db.path().is_some_and(|path| !path.is_empty())
+}
+
 fn update_cache<T>(revision: &str, update: impl FnOnce(&mut Cache) -> T) -> Result<T, AppIpcError> {
     // Drop the previous catalog after releasing the lock.
     let _old;
     let mut cache = CACHE.lock().map_err(store_error)?;
     if cache.revision != revision {
-        _old = std::mem::replace(
-            &mut *cache,
-            Cache {
-                revision: revision.to_owned(),
-                entries: BTreeMap::new(),
-                generations: BTreeMap::new(),
-                catalog: None,
-                catalog_dirty: false,
-                corrections: 0,
-                defaults: None,
-            },
-        );
+        _old = std::mem::replace(&mut *cache, Cache::new(revision.to_owned()));
     }
     Ok(update(&mut cache))
 }
 
-fn remember(revision: &str, id: &str, summary: Summary) -> Result<Arc<Summary>, AppIpcError> {
+fn remember(
+    db: &Connection,
+    revision: &str,
+    id: &str,
+    summary: Summary,
+) -> Result<Arc<Summary>, AppIpcError> {
+    if !has_backing_file(db) {
+        return Ok(Arc::new(summary));
+    }
     update_cache(revision, |cache| {
         // A full decode can detect corruption that a same-length edit hides
         // from the compact summary. Never republish the stale summary.
@@ -132,7 +141,7 @@ pub(super) fn generation(db: &Connection, id: &str) -> Result<Option<String>, Ap
         .query_row(sql, [id], |row| row.get(0))
         .optional()
         .map_err(store_error)?;
-    if let Some(value) = &value {
+    if let Some(value) = value.as_ref().filter(|_| has_backing_file(db)) {
         update_cache(&token, |cache| {
             cache.generations.insert(id.to_owned(), value.clone());
         })?;
@@ -212,6 +221,7 @@ fn projection(db: &Connection) -> Result<String, AppIpcError> {
 // SQLite has already stepped to the row. Serialize only the CPU work of
 // decoding a large legacy snapshot, never the database read or a warm hit.
 fn read_summary(
+    db: &Connection,
     row: &rusqlite::Row<'_>,
     token: &str,
     id: &str,
@@ -237,7 +247,7 @@ fn read_summary(
     if let Some(indexed) = indexed {
         status.indexed_models = indexed;
     }
-    remember(token, id, Summary { generation, status })
+    remember(db, token, id, Summary { generation, status })
 }
 
 pub(super) fn compact(discovery: &Discovery) -> Discovery {
@@ -265,7 +275,7 @@ pub(super) fn lookup(db: &Connection, id: &str) -> Result<Option<Arc<Summary>>, 
     let mut rows = statement.query([id]).map_err(store_error)?;
     rows.next()
         .map_err(store_error)?
-        .map(|row| read_summary(row, &token, id))
+        .map(|row| read_summary(db, row, &token, id))
         .transpose()
 }
 
@@ -302,7 +312,7 @@ fn summaries(
             .map_err(store_error)?;
         while let Some(row) = rows.next().map_err(store_error)? {
             let id: String = row.get(0).map_err(store_error)?;
-            let summary = read_summary(row, token, &id)?;
+            let summary = read_summary(db, row, token, &id)?;
             result.insert(id, summary);
         }
     }
@@ -615,6 +625,7 @@ fn visit_full(
                 || cached(token, &provider.id)?.is_none()
             {
                 remember(
+                    db,
                     token,
                     &provider.id,
                     Summary {
@@ -657,6 +668,7 @@ pub(super) fn append_app_models(
         return Ok(true);
     }
     remember(
+        db,
         &revision(db)?,
         app_key::ID,
         Summary {
@@ -720,6 +732,19 @@ mod tests {
             .unwrap();
             let db = provider_db().unwrap();
             let raw = serde_json::to_string(&Discovery::available_for_test()).unwrap();
+            let mut other = Connection::open_in_memory().unwrap();
+            other.execute_batch(model_index::TEST_PROVIDERS).unwrap();
+            other
+                .execute(
+                    "INSERT INTO providers(id,config,snapshot) VALUES (?1,?2,?3)",
+                    params![
+                        id,
+                        serde_json::to_string(&AcpProvider::opencode()).unwrap(),
+                        raw
+                    ],
+                )
+                .unwrap();
+            model_index::initialize(&mut other).unwrap();
             for summary_first in [true, false] {
                 db.execute(
                     "UPDATE providers SET snapshot=?2 WHERE id=?1",
@@ -736,6 +761,8 @@ mod tests {
                 let (full, models) = read_catalog(false, true).unwrap();
                 assert!(models.is_empty());
                 assert_eq!(read_catalog(false, false).unwrap().0, full);
+                // Interleave an independent model index before resolving the default.
+                assert!(!lookup(&other, &id).unwrap().unwrap().unavailable());
                 assert!(model_index::default_model(None).unwrap().is_none());
                 assert!(model_index::pinned_model(&id, "test-model")
                     .unwrap()
