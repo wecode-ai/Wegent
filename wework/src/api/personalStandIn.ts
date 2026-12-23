@@ -15,7 +15,6 @@ export interface StandInProjectRef {
 export interface StandInHandlingPolicy {
   automatic: boolean
   askBeforeAct: boolean
-  useAssistantPermissions?: boolean
   immediate?: boolean
   sessionStrategy?: 'independent' | 'reuse'
 }

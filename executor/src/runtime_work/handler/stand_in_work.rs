@@ -138,7 +138,7 @@ impl RuntimeWorkRpcHandler {
             .map(|_| ())
     }
 
-    // Only a live, verified batch with unanimous opt-in may use the role grant.
+    // Only a live batch bound to the same custom provider may use the role grant.
     pub(super) fn refresh_source_policy(
         &self,
         local_task_id: &str,
@@ -331,9 +331,8 @@ impl RuntimeWorkRpcHandler {
             if !manual && (role["enabled"] != true || source["policy"]["automatic"] != true) {
                 return Err(unavailable());
             }
-            inherit &= source["policy"]["useAssistantPermissions"] == true
-                && origin["sourceProvider"]
-                    == crate::task_runtime::personal_stand_in::source_provider(source);
+            inherit &= origin["sourceProvider"]
+                == crate::task_runtime::personal_stand_in::source_provider(source);
             confirm |= source["policy"]["askBeforeAct"] != false;
         }
         Ok((confirm, profile.map(str::to_owned), inherit))
@@ -352,15 +351,15 @@ impl RuntimeWorkRpcHandler {
         if turn.request.extra.get("user_id").and_then(Value::as_i64) != Some(user) {
             return None;
         }
-        let source = &turn.request.extra.get("standInSourceBindings")?[0]["source"];
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).ok()?;
-        let settings = store.personal_stand_in(user, &self.device_id).ok()?;
-        let role = stand_in_identities(&settings)
-            .into_iter()
-            .find(|role| role["id"] == origin["standInId"] && role["enabled"] == true)?;
-        let scope = stand_in_connection(&role, source)?;
-        (scope["policy"]["useAssistantPermissions"] == true)
-            .then_some((user, role["id"].as_str()?.to_owned()))
+        let bindings = turn
+            .request
+            .extra
+            .get("standInSourceBindings")?
+            .as_array()?;
+        if bindings.is_empty() || turn.request.extra.contains_key("resource_event_keys") {
+            return None;
+        }
+        Some((user, origin["standInId"].as_str()?.to_owned()))
     }
 
     fn stand_in_report_runs(

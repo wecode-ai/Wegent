@@ -215,21 +215,15 @@ fn source_fixture_for_provider(
 }
 
 #[tokio::test]
-async fn custom_connection_checks_live_opt_in_and_account_at_launch() {
+async fn custom_connection_uses_current_environment_independently_of_reply_confirmation() {
     use crate::protocol::StandInPermissionMode;
     let (_root, handler, store, mut settings, mut request) =
         source_fixture_for_provider("default", "example/mr");
     request.extra.insert("user_id".into(), json!(7));
     request.extra.get_mut("origin").unwrap()["sourceProvider"] = json!("example/mr");
-    request.extra.get_mut("standInSourceBindings").unwrap()[0]["source"]["policy"]
-        ["useAssistantPermissions"] = json!(true);
+    request.extra.get_mut("standInSourceBindings").unwrap()[0]["source"]["taskPermissions"] =
+        json!({"permissionMode":"full-access"});
     let mut turn = SpawnTurnRequest::new(request.task_id.clone(), "codex".into(), request);
-    assert!(
-        handler.custom_connection_role(&turn).is_none(),
-        "event policy cannot opt in"
-    );
-
-    settings["roles"][0]["connections"][0]["policy"]["useAssistantPermissions"] = json!(true);
     settings["roles"][0]["taskPermissions"] = json!({"permissionMode":"full-access"});
     let mut settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     assert_eq!(
@@ -243,13 +237,18 @@ async fn custom_connection_checks_live_opt_in_and_account_at_launch() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let mode = Arc::new(std::sync::Mutex::new("workspace-write"));
+    let saved_mode = mode.clone();
     let app = axum::Router::new().route(
         "/api/users/me", axum::routing::get(|| async { axum::Json(json!({"id":7})) }),
     ).route(
         "/api/v1/personal-assistant",
-        axum::routing::get(|| async { axum::Json(json!({
-            "roleId":"default", "taskPermissions":{"permissionMode":"workspace-write","commandApproval":"ai"}
-        })) }),
+        axum::routing::get(move || {
+            let permission = *saved_mode.lock().unwrap();
+            async move { axum::Json(json!({
+                "roleId":"default", "taskPermissions":{"permissionMode":permission,"commandApproval":"ai"}
+            })) }
+        }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let connection = ConnectionConfig {
@@ -280,14 +279,26 @@ async fn custom_connection_checks_live_opt_in_and_account_at_launch() {
     handler.apply_connection_grant(&mut turn, Some(&grant));
     assert!(turn.request.stand_in_task_permissions.is_none());
     *handler.backend_connection.lock().unwrap() = Some(connection);
-    settings["roles"][0]["connections"][0]["policy"]["useAssistantPermissions"] = json!(false);
+    for (mode_name, expected) in [
+        ("full-access", StandInPermissionMode::FullAccess),
+        ("read-only", StandInPermissionMode::ReadOnly),
+    ] {
+        *mode.lock().unwrap() = mode_name;
+        let current = handler.connection_grant(&turn).await.unwrap();
+        handler.apply_connection_grant(&mut turn, Some(&current));
+        assert_eq!(
+            turn.request
+                .stand_in_task_permissions
+                .unwrap()
+                .permission_mode,
+            expected
+        );
+    }
+    settings["roles"][0]["connections"] = json!([]);
     store.save_personal_stand_in(7, "mac", settings).unwrap();
-    let inherit = handler
+    assert!(handler
         .refresh_source_policy(&turn.local_task_id, &mut turn.request)
-        .unwrap();
-    assert!(!inherit);
-    handler.apply_connection_grant(&mut turn, inherit.then_some(&grant));
-    assert!(turn.request.stand_in_task_permissions.is_none());
+        .is_err());
     server.abort();
 }
 

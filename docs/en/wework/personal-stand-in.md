@@ -379,9 +379,9 @@ Select a receive scope for the external connector and expand **Processing**. **C
 
 This setting covers routine replies under the assistant’s instructions in that scope, independently of when processing starts. It grants no write access to read-only connections and leaves tool approvals intact. Built-in GitHub and GitLab connections still require confirmation for each write.
 
-**Use assistant runtime permissions** is a separate opt-in. Custom connector work in Codex defaults to read-only with manual review for tools that require approval. Enable it only for trusted scopes. After saving, new turns use the assistant’s saved task permissions and tool review settings under **Runtime environment**, including subsequent changes. If the assistant has full access, external events can trigger tasks with full access.
+Codex tasks triggered by custom connections use the assistant’s saved task permissions and tool review settings under **Runtime environment**. This also applies to existing subscriptions without resaving them. If the assistant has full access, external events can trigger tasks with full access. Review the assistant’s permissions and receive scopes before enabling a subscription.
 
-For a batch, every source must opt in. A revoked or unverifiable grant cannot carry forward write access. Codex selects one reviewer per turn, so confirming each send may also route other approval requests to you. Turning off send confirmation does not automatically approve shell commands.
+Each turn checks the current permissions. If they are missing or cannot be verified, the workspace is read-only and tools requiring approval go to the owner. Codex selects one reviewer per turn, so confirming each send may also route other approval requests to you. Turning off send confirmation does not automatically approve shell commands.
 
 Open **My assistants → Assistant details → Manage assistant → Connections → source details → Processing**. A DingTalk scope with one policy shows its settings directly. For sources with a collapsed policy summary, select **Configure** to reveal the settings or **Collapse** to hide them. Save the stand-in settings to apply changes:
 
