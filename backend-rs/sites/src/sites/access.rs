@@ -3,6 +3,8 @@
 
 //! Project access policies and owner-managed collaborators.
 
+mod update;
+
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
