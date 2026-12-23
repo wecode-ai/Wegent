@@ -93,6 +93,7 @@ async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
         "latest schema must be updated together with migration head"
     );
     let tables = schema.tables;
+    let plugin_lookup = graph.get("b76c5148a2df")?;
     let acp_shell = graph.get("7ef1392c6bd0")?;
     let existing: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
     let existing: BTreeSet<_> = existing.into_iter().map(|r| r.name).collect();
@@ -108,6 +109,8 @@ async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
                     tx.execute(statement, ()).await?;
                 }
             }
+            // Match Alembic bootstrap for MySQL-only objects outside ORM metadata.
+            legacy::execute(tx, plugin_lookup, false).await?;
             legacy::execute(tx, acp_shell, false).await?;
             tx.execute(VERSION_TABLE, ()).await?;
             tx.execute(

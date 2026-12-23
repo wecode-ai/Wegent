@@ -29,8 +29,6 @@
       "table": "kinds",
       "statements": [
         "CREATE TABLE kinds (\n\tid INTEGER NOT NULL AUTO_INCREMENT, \n\tuser_id INTEGER NOT NULL, \n\tkind VARCHAR(50) NOT NULL, \n\tname VARCHAR(100) NOT NULL, \n\tnamespace VARCHAR(100) NOT NULL, \n\tjson JSON NOT NULL, \n\tis_active BOOL, \n\tcreated_at DATETIME, \n\tupdated_at DATETIME, \n\tPRIMARY KEY (id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci",
-        "ALTER TABLE kinds ADD COLUMN installed_plugin_id BIGINT GENERATED ALWAYS AS (IF(kind='InstalledPlugin', JSON_VALUE(json,'$.spec.pluginId' RETURNING SIGNED), NULL)) VIRTUAL INVISIBLE COMMENT 'b76c5148a2df'",
-        "ALTER TABLE kinds ADD INDEX idx_kinds_installed_plugin_id (installed_plugin_id, is_active) COMMENT 'b76c5148a2df'",
         "CREATE INDEX idx_kinds_name_kind_ns_active ON kinds (name, kind, namespace, is_active)",
         "CREATE INDEX ix_kinds_id ON kinds (id)",
         "CREATE INDEX ix_kinds_kind ON kinds (kind)",
