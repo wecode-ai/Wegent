@@ -170,6 +170,8 @@ fn reject_unknown_fields(fields: &serde_json::Map<String, Value>, errors: &mut V
             "audience" | "subjects" | "department_ids" | "expected_revision_number"
         ) {
             let mut error = json!({"type":"extra_forbidden","loc":["body",field],"msg":"Extra inputs are not permitted"});
+            // `_sanitize_validation_errors` omits inputs for `json` locations so a
+            // rejected model spec cannot echo credentials.
             if field != "json" {
                 error["input"] = value.clone();
             }
