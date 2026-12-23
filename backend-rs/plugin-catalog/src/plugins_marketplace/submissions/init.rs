@@ -160,19 +160,22 @@ async fn identity<T: MysqlTransaction>(
     if input.private_first_install {
         super::private_install::check_identity(&p)?;
         if input.restore_deleted && p.status == "deleted" && p.latest_release_id != 0 {
-            let latest = super::release(tx, p.latest_release_id).await?;
-            if latest.plugin_id != p.id
-                || latest.status != "ready"
-                || latest.scan_status != "passed"
-            {
-                return Err(conflict("Plugin release is not available"));
-            }
+            let latest: Option<(i64,)> = tx
+                .fetch_optional(
+                    "SELECT id FROM plugin_releases WHERE id=? AND plugin_id=? \
+                     AND status='ready' AND scan_status='passed'",
+                    (p.latest_release_id, p.id),
+                )
+                .await
+                .map_err(db_error)?;
+            let (release_id,) =
+                latest.ok_or_else(|| FastApiError::not_found("Installable release not found"))?;
             return Err(FastApiError::json_body(
                 StatusCode::CONFLICT,
                 serde_json::json!({
                     "detail": {"code":"PRIVATE_PLUGIN_REINSTALL_REQUIRED",
                         "message":"Reinstall the existing verified private release",
-                        "pluginId":p.id,"releaseId":latest.id}
+                        "pluginId":p.id,"releaseId":release_id}
                 }),
             ));
         }
