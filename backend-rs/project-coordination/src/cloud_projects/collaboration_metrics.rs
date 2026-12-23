@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::ProjectState;
 use crate::http_compat::FastApiError;
 use crate::loop_tasks::{auth::FlexibleUser, loop_repository::visible_item_filter_sql};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 const LIVE: &str =
     "(deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))";
@@ -101,7 +101,7 @@ fn metric_cohort(visibility: &str) -> String {
 }
 
 async fn load_issues_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     visibility: &str,
     as_of: NaiveDateTime,
@@ -133,7 +133,7 @@ pub struct ProjectData {
 }
 
 pub async fn project_data_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: i64,
     user_id: i32,
     window: v2::Window,
@@ -257,7 +257,7 @@ async fn read_personal_metrics(
 }
 
 async fn personal_metrics_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     user_id: i32,
     window: v2::Window,
 ) -> Result<Value, FastApiError> {

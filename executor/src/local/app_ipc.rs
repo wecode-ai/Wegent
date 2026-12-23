@@ -2105,6 +2105,15 @@ impl AppIpcServer {
         )
         .round() as usize;
         let native_args = string_list(params.get("args")).unwrap_or_default();
+        if super::git_commands::review::supports(command_key) && !native_args.is_empty() {
+            let path = native_path
+                .as_deref()
+                .ok_or_else(|| AppIpcError::new("bad_request", "Workspace required"))?;
+            return serde_json::to_value(
+                super::git_commands::review::read(command_key, path, &native_args).await,
+            )
+            .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+        }
         let native_result = match command_key {
             "git_clone" => Some(
                 super::git_access::execute_clone(

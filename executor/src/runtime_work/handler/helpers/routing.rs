@@ -723,6 +723,7 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
                 | "standInDelegation"
                 | "standInIssueCoordinationCommand"
                 | "standInOwnerRequest"
+                | "standInHandoff"
                 | "standInReportTo"
                 | "standInRoleResultRoot"
                 | "standInRoleResultTaskId"

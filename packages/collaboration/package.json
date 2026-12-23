@@ -494,6 +494,7 @@
       "types": "./src/controls/RangeSlider.tsx",
       "import": "./src/controls/RangeSlider.tsx"
     },
+    "./controls/ListPagination": "./src/controls/ListPagination.tsx",
     "./controls/SegmentedControl": {
       "types": "./src/controls/SegmentedControl.tsx",
       "import": "./src/controls/SegmentedControl.tsx"
@@ -561,6 +562,10 @@
     "./controls/DeleteIconButton": {
       "types": "./src/controls/DeleteIconButton.tsx",
       "import": "./src/controls/DeleteIconButton.tsx"
+    },
+    "./controls/PanelActionRow": {
+      "types": "./src/controls/PanelActionRow.tsx",
+      "import": "./src/controls/PanelActionRow.tsx"
     },
     "./controls/IconButton": {
       "types": "./src/controls/IconButton.tsx",

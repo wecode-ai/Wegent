@@ -10,7 +10,6 @@ from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.user import User
 from app.schemas.template import (
@@ -24,7 +23,6 @@ from app.services.template_service import template_service
 router = APIRouter(prefix="/templates")
 
 
-@standalone_route(router.get("", response_model=TemplateListResponse))
 def list_templates(
     category: Optional[str] = Query(None, description="Filter by template category"),
     db: Session = Depends(get_db),
@@ -34,7 +32,6 @@ def list_templates(
     return template_service.list_templates(db, category=category)
 
 
-@router.post("", response_model=TemplateResponse, status_code=201)
 def create_template(
     data: TemplateCreate,
     db: Session = Depends(get_db),
@@ -44,7 +41,6 @@ def create_template(
     return template_service.create_template(db, data)
 
 
-@standalone_route(router.put("/{template_id}", response_model=TemplateResponse))
 def update_template(
     data: TemplateUpdate,
     template_id: int = Path(..., ge=1),
@@ -55,7 +51,6 @@ def update_template(
     return template_service.update_template(db, template_id, data)
 
 
-@router.delete("/{template_id}")
 def delete_template(
     template_id: int = Path(..., ge=1),
     db: Session = Depends(get_db),

@@ -1,3 +1,4 @@
+import { PanelActionRow } from '@wegent/collaboration/controls/PanelActionRow'
 import {
   WEWORK_HOST_SERVICES,
   type ConversationOutput,
@@ -6,8 +7,6 @@ import {
 } from '@/features/dsh-runtime/conversationHostServices'
 import type { ConversationSummarySurfaceProps } from '@/features/dsh-runtime/conversationSummarySurface'
 import { useTranslation } from '@/hooks/useTranslation'
-import { cn } from '@/lib/utils'
-import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ChevronDown,
   ChevronUp,
@@ -54,7 +53,6 @@ function SummaryList({
           const rowProps = {
             title,
             'data-testid': `conversation-${group}-item-${id}`,
-            className: 'flex h-9 w-full min-w-0 items-center gap-3 text-sm text-text-primary',
           }
           const content = (
             <>
@@ -63,38 +61,33 @@ function SummaryList({
             </>
           )
           return resource ? (
-            <ControlButton
+            <PanelActionRow {...rowProps} key={id} onClick={() => void openResource(resource)}>
+              {content}
+            </PanelActionRow>
+          ) : (
+            <div
               {...rowProps}
               key={id}
-              variant="unstyled"
-              type="button"
-              className={cn(rowProps.className, 'rounded-md text-left hover:bg-hover')}
-              onClick={() => void openResource(resource)}
+              className="flex h-9 w-full min-w-0 items-center gap-3 text-sm text-text-primary"
             >
-              {content}
-            </ControlButton>
-          ) : (
-            <div {...rowProps} key={id}>
               {content}
             </div>
           )
         })}
       </div>
       {hiddenCount > 0 && (
-        <ControlButton
-          variant="unstyled"
-          type="button"
+        <PanelActionRow
           data-testid={`${listTestId}-toggle`}
           aria-expanded={expanded}
           aria-controls={listId}
           onClick={() => setExpanded(value => !value)}
-          className="mt-0.5 flex min-h-11 w-full items-center gap-2 rounded-md text-left text-sm text-text-secondary hover:bg-hover md:min-h-8"
+          className="mt-0.5 h-auto min-h-11 gap-2 text-text-secondary md:min-h-8"
         >
           <Chevron aria-hidden="true" className="h-4 w-4 shrink-0" />
           {expanded
             ? t('workbench.output_summary_show_less')
             : t('workbench.output_summary_show_more', { count: hiddenCount })}
-        </ControlButton>
+        </PanelActionRow>
       )}
     </div>
   )

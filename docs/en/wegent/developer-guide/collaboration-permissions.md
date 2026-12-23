@@ -113,6 +113,23 @@ flowchart LR
     Conclusion --> Publish[Server validates permission and publication provenance]
 ```
 
+Team skill lists resolve edit, sync and delete permissions using the source
+skill ID, owner and namespace. A group binding grants use without granting
+source editing. Opening the editor rechecks management permission and returns
+only the metadata needed for editing, with embedded Git credentials removed.
+Editing, changing share scope, syncing from Git and deleting each enforce their
+existing server-side checks. Resource library tests cover same-name skills,
+cross-team bindings and redacted edit metadata. The shared-skill UI continues
+deleting after reference removal only while the initiating account and session
+are still active.
+
+The native Git update routes use the same source-edit authority for saved and
+user-selected repositories. Choosing a repository uses the acting user's
+integration and reuses a stored URL only when the submitted URL matches that
+skill's redacted URL. The selected path must name the existing skill. Bulk
+refresh remains owner-only, with one archive download per repository and an
+independent outcome for each skill. CP01–CP20 remain unchanged.
+
 Rust Socket.IO cancellation validates current task access before recording intent
 or delivering cancellation on Chat, executor and device routes. Task owners and
 approved task members retain the shared task-access policy; shell selection and
@@ -311,6 +328,8 @@ The new project, parent-space grant and creator's administrator grant are writte
 Space owners and administrators always administer child projects. For other users, a valid direct project role takes precedence over inherited space membership, allowing promotion or demotion within that project. Removing the direct grant restores current inheritance. Updating only a member's project responsibilities neither creates a role override nor approves pending or rejected grants. Public reading does not make visitors eligible project participants.
 
 ## Protected contracts
+
+The Sites department-sharing transaction commits the revision, active production access snapshot, idempotency receipt, and audit together. Site owners and collaborators use existing project permissions to edit policies. The public version follows plugin sharing rules for new department grants. The actor must own the department or be an approved direct member. Visitors qualify through active membership in the granted department or its descendants. A department grant is scoped to site visits. Requests depending on department membership fail when the directory is unavailable. CP01–CP20 continue to apply.
 
 Project permission queries compare project identities as bytes across direct, inherited and public grants. This prevents valid requests from failing when historical tables and connections use different utf8mb4 collations. Role precedence, the unique parent, current membership and CP01–CP20 are unchanged. The metric receipt regression uses the migrated schema and covers first writes, concurrent replay from existing snapshots and one persisted receipt. Receipt reads under the Issue lock use a current locking read so an older consistent snapshot cannot duplicate a receipt.
 

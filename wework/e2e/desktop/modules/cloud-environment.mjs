@@ -571,6 +571,20 @@ class RealCloudEnvironment {
   }
 
   async launchBackendAttempt(rustLogDirectory) {
+    if (process.env.WEWORK_E2E_LEGACY === '1') {
+      const port = await reservePort()
+      const name = `wegent-legacy-${process.pid}-${port}`
+      await runChecked('bash', [join(repoDir, '.github/scripts/start-e2e-legacy.sh'), name, String(port)], {
+        cwd: repoDir,
+        env: this.backendEnv,
+      })
+      this.legacyContainer = name
+      // Plugin coordination checks read the delivery and retry events across both processes.
+      const logs = spawn('docker', ['logs', '--follow', name], { stdio: ['ignore', 'pipe', 'pipe'] })
+      appendProcessOutput(logs.stdout, this.backendLogPath, logs)
+      appendProcessOutput(logs.stderr, this.backendLogPath, logs)
+      this.backendEnv.LEGACY_BACKEND_URL = `http://127.0.0.1:${port}`
+    }
     this.pythonBackend = spawn(
       'uv',
       [
@@ -685,6 +699,10 @@ class RealCloudEnvironment {
     await this.stopRustGateway()
     await stopProcessGroup(this.pythonBackend)
     this.pythonBackend = null
+    if (this.legacyContainer) {
+      await runChecked('docker', ['rm', '-f', this.legacyContainer], { cwd: repoDir })
+      this.legacyContainer = null
+    }
   }
 
   resourceSamples = 0
@@ -1393,16 +1411,19 @@ class RealCloudEnvironment {
     throw new Error('The desktop local executor did not register as an app device')
   }
 
-  async startDuplicateAppDeviceIdentity() {
+  async startDuplicateAppDeviceIdentity({ configureCodex = true } = {}) {
     const appDevice = await this.waitForConnectedAppDevice()
     assert.ok(appDevice.app_device_id, 'The real App registration must expose its IPC address')
-    const { logPath } = await this.startAppDeviceContender(
+    const contender = await this.startAppDeviceContender(
       appDevice.device_id,
       'duplicate-app-executor',
       {
         appDeviceId: appDevice.app_device_id,
+        configureCodex,
       }
     )
+    const { logPath } = contender
+    this.duplicateAppContender = contender
     const startedAt = Date.now()
     let matching = []
     while (Date.now() - startedAt < WORKBENCH_READY_TIMEOUT_MS) {
@@ -1434,13 +1455,21 @@ class RealCloudEnvironment {
     return appDevice
   }
 
-  async startAppDeviceContender(deviceId, label, { appDeviceId, runtimeInstanceId }) {
+  async startAppDeviceContender(
+    deviceId,
+    label,
+    { appDeviceId, runtimeInstanceId, configureCodex = true }
+  ) {
     assert.ok(this.executorBinary, 'The real Executor binary is not ready')
     const name = `${label}-${process.pid}`
     const home = join(resultDir, `${name}-home`)
     const codexHome = join(home, 'codex')
     const logPath = join(resultDir, `${name}.log`)
-    await writeCodexConfig(codexHome, this.modelServerUrl)
+    if (configureCodex) {
+      await writeCodexConfig(codexHome, this.modelServerUrl)
+    } else {
+      await mkdir(codexHome, { recursive: true })
+    }
     const env = this.executorEnv({
       deviceId,
       deviceName: 'Wework E2E Duplicate App Device',
@@ -1449,6 +1478,13 @@ class RealCloudEnvironment {
       codexHome,
       logFile: `${name}-runtime.log`,
     })
+    if (!configureCodex) {
+      const claudeHome = join(home, 'claude')
+      await mkdir(claudeHome, { recursive: true })
+      env.WEGENT_CLAUDE_HOME = claudeHome
+      delete env.OPENAI_API_KEY
+      delete env.WEWORK_E2E_MODEL_API_KEY
+    }
     env.WEGENT_APP_IPC_DEVICE_ID = appDeviceId
     if (runtimeInstanceId) env.WEGENT_RUNTIME_INSTANCE_ID = runtimeInstanceId
     if (this.validateExecutorLaunch) await this.validateExecutorLaunch(this.executorBinary, env)
@@ -1464,7 +1500,7 @@ class RealCloudEnvironment {
       appendProcessOutput(executor.stdout, logPath, executor),
       appendProcessOutput(executor.stderr, logPath, executor),
     ])
-    return { executor, logPath }
+    return { executor, home, logPath }
   }
 
   async waitForDeviceType(deviceId, expectedType) {

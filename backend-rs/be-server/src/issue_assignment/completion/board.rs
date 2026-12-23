@@ -65,6 +65,22 @@ impl Board<'_> {
         Ok(())
     }
 
+    /// Manager workflow admission: Developer role on an existing project,
+    /// without the atomic batch receipt provider restriction.
+    pub(crate) async fn manager_project(&self, tx: &mut Tx) -> Result<(), FastApiError> {
+        self.role(tx, "Developer").await?;
+        let sql = format!(
+            "SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS} \nFROM loop_items \nWHERE loop_items.id = {} AND loop_items.resource_type IN ('project')",
+            self.project
+        );
+        let _: ProjectListRow = tx
+            .fetch_optional(sql, ())
+            .await
+            .map_err(assignment_write_error)?
+            .ok_or_else(HttpError::cloud_project_not_found)?;
+        Ok(())
+    }
+
     async fn access(&self, tx: &mut Tx, item: &Item) -> Result<ItemReadAccess, FastApiError> {
         if item.entity.cloud_project_id != self.project.to_string() {
             return Err(HttpError::todo_not_found().into_fastapi());
@@ -242,6 +258,73 @@ impl Board<'_> {
             .map_err(assignment_write_error)?;
         self.read(tx, id).await
     }
+
+    /// Manager status transition: Developer admission without the batch
+    /// receipt provider restriction. External providers update the local
+    /// shadow row like Python's `loop_item_service.update`.
+    pub(crate) async fn manager_status(
+        &self,
+        tx: &mut Tx,
+        id: &str,
+        version: i64,
+        target: &str,
+    ) -> Result<LoopItemResponse, FastApiError> {
+        self.manager_project(tx).await?;
+        let current = self.read(tx, id).await?;
+        if !current.permissions.edit_content {
+            return Err(HttpError::todo_not_found().into_fastapi());
+        }
+        if current.version != version {
+            return Err(repository::conflict());
+        }
+        let item = repository::item_on(&mut &mut *tx, id, true)
+            .await
+            .map_err(assignment_write_error)?
+            .ok_or_else(HttpError::todo_not_found)?;
+        let access = self.access(tx, &item).await?;
+        if !access.can_assign() {
+            return Err(HttpError::insufficient_permission().into_fastapi());
+        }
+        if item.entity.version != version {
+            return Err(repository::conflict());
+        }
+        let body = json!({"version": version, "status": target});
+        let request = Request::parse_patch(&body)?.ok_or_else(FastApiError::internal)?;
+        let previous = item.entity.status.as_deref().unwrap_or_default();
+        if let Some((schema, pending)) =
+            transition(tx, &item, self.actor, &access, &request).await?
+        {
+            let updated = repository::refresh_on(&mut &mut *tx, id)
+                .await
+                .map_err(assignment_write_error)?;
+            let history = updated
+                .metadata()
+                .and_then(|m| m.status_history.as_ref())
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let payload = json!({"id":id,"title":updated.title,"version":updated.version,"status":updated.status,"previous_status":previous,"priority":updated.priority,"tags":current.tags,"status_history_length":history});
+            enqueue(
+                tx,
+                &schema,
+                EditEvent {
+                    project: &updated.cloud_project_id,
+                    item: id,
+                    version: updated.version,
+                    previous_status: Some(previous),
+                    actor: self.actor.id,
+                    rule: None,
+                    payload,
+                },
+                pending,
+            )
+            .await
+            .map_err(assignment_write_error)?;
+        }
+        repository::refresh_on(&mut &mut *tx, id)
+            .await
+            .map_err(assignment_write_error)?;
+        self.read(tx, id).await
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -355,10 +438,10 @@ impl Board<'_> {
         };
         let write = AssignmentWrite::Board(Arc::clone(schema));
         let effects = if input.assignee_type == AssigneeType::User {
-            assign_human(tx, &scope, &item, self.actor, &access, &input, write).await
+            assign_human(tx, &scope, &item, self.actor, &access, &input, write, None).await
         } else {
             Box::pin(runner::assign(
-                tx, self.state, &scope, &item, &input, write, false,
+                tx, self.state, &scope, &item, &input, write, false, None,
             ))
             .await
         }

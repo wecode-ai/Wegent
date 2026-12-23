@@ -176,29 +176,14 @@
   padding-inline: 4px;
 }
 
-.body .categories {
-  width: 100%;
-  max-width: 100%;
-  padding: 3px;
-  gap: 4px;
+.categories {
   overflow-x: auto;
   scrollbar-width: thin;
-  border: 0;
-  background: transparent;
   margin-bottom: 16px;
 }
 
-.page .categories button {
-  flex: none;
-  min-height: 30px;
-  padding: 4px 12px;
-  font-size: var(--text-sm);
-}
-
-.categories button[data-checked],
-.categories button:hover {
-  background: rgb(var(--color-muted));
-  box-shadow: none;
+.categories button {
+  padding-inline: 12px;
 }
 
 .groups {
@@ -528,7 +513,6 @@
 @media (max-width: 767px), (hover: none) {
   .page .findLine :is(input, button),
   .page button,
-  .page .categories button,
   .page .more {
     min-height: 44px;
     min-width: 44px;

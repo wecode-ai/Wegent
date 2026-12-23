@@ -692,8 +692,10 @@ def python_reference_routes(test_app):
     )
     from app.api.endpoints.internal import workspace_archives
     from app.core.config import settings
+    from tests.reference_http_routes import install_reference_routes
 
     refs = APIRouter(dependency_overrides_provider=test_app)
+    install_reference_routes(refs)
     for module, prefix in (
         (cloud_projects, "/v1/cloud-projects"),
         (connector_apps, "/connector-apps"),

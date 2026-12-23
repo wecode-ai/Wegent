@@ -99,6 +99,18 @@ pub(crate) fn sanitize_task_summary(
         json!(super::personal_stand_in::source_provider(&work["source"])),
     );
     let mut runtime_handle = json!({"origin":safe_origin});
+    if !hidden_messages_removed {
+        for key in [
+            "standInTiming",
+            "standInLastRun",
+            "standInPreviousAt",
+            "standInTruncatedAt",
+        ] {
+            if let Some(value) = task["runtimeHandle"].get(key) {
+                runtime_handle[key] = value.clone();
+            }
+        }
+    }
     if task["runtimeHandle"]["lastTurnId"].is_string() {
         runtime_handle["lastTurnId"] = task["runtimeHandle"]["lastTurnId"].clone();
     }
@@ -385,6 +397,9 @@ mod tests {
             "runtimeHandle":{
                 "origin":{"type":"connection_work","standInId":"@primary","workId":"mixed","sourceProvider":"old-account-provider"},
                 "lastTurnId":"turn-7",
+                "standInTiming":{"start":100,"wait":5},
+                "standInLastRun":[1,50,0,"done"],
+                "standInPreviousAt":1,
                 "executionRequest":{"prompt":"old-account prompt"}
             },
             "createdAt":1,
@@ -393,7 +408,12 @@ mod tests {
             "completedAt":4
         });
 
+        let visible = sanitize_task_summary(task.clone(), &work, false);
         let task = sanitize_task_summary(task, &work, true);
+        for key in ["standInTiming", "standInLastRun", "standInPreviousAt"] {
+            assert!(task["runtimeHandle"].get(key).is_none());
+            assert!(visible["runtimeHandle"].get(key).is_some());
+        }
 
         assert_eq!(task["title"], "current mailbox content");
         assert_eq!(task["status"], "done");

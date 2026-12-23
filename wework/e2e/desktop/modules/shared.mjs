@@ -777,12 +777,14 @@ function shouldStopAfterDesktopCheckpoint(checkpoint) {
   return DESKTOP_SEGMENT === checkpoint
 }
 
+function shouldRunModelRouting() {
+  return (
+    (CLOUD_ONLY || getActiveOnlyModes().length === 0) && shouldRunDesktopCheckpoint('model-routing')
+  )
+}
+
 function shouldConfigureToolDetailsMcp() {
-  if (MODEL_SWITCH_ONLY) return true
-  const selectedCheckpointNeedsTools = shouldRunDesktopCheckpoint('model-routing')
-  // Cloud model matrices use these tools; unrelated only modes never do.
-  if (CLOUD_ONLY) return selectedCheckpointNeedsTools
-  return getActiveOnlyModes().length === 0 && selectedCheckpointNeedsTools
+  return MODEL_SWITCH_ONLY || shouldRunModelRouting()
 }
 
 function shouldRunPluginSegment(segment) {
@@ -2233,6 +2235,7 @@ export {
   shouldRunDesktopCheckpoint,
   shouldStopAfterDesktopCheckpoint,
   shouldConfigureToolDetailsMcp,
+  shouldRunModelRouting,
   shouldRunPluginSegment,
   findFileBySuffix,
   createOfficialPluginMarketplaceFixture,

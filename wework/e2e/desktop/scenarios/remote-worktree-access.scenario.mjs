@@ -4,8 +4,8 @@ import {
 } from '../modules/mobile-project-management.mjs'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -167,6 +167,39 @@ export function createDesktopScenario(options) {
       const branch = await rpc('runtime.workspace.read', fileRead('git_branch'))
       assert.equal(branch.ok, true, JSON.stringify(branch.error))
       assert.equal(branch.result.stdout.trim(), 'main')
+      const content = randomBytes(1024 * 1024).toString('base64')
+      const readme = join(sourcePath, 'README.md')
+      const literalName = ' leading-' + randomUUID() + '.txt'
+      await writeFile(join(sourcePath, literalName), 'literal path\n')
+      await writeFile(readme, content + '\n')
+      try {
+        const readDiff = args =>
+          rpc('runtime.workspace.read', fileRead('git_branch_diff', sourcePath, args))
+        const summary = await readDiff(['summary'])
+        assert.equal(summary.ok, true, JSON.stringify(summary.error))
+        assert.equal(summary.result.stdout.find(row => row.path === literalName)?.pendingAdditions, true)
+        const untracked = await readDiff(['file', literalName, literalName])
+        assert.ok(untracked.result.stdout.includes('+literal path'))
+        const readmeRow = summary.result.stdout.find(row => row.path === 'README.md')
+        assert.equal(readmeRow.additions, 1)
+        assert.equal(readmeRow.deletions, 1)
+        assert.ok(!JSON.stringify(summary.result).includes(content))
+        const fileArgs = ['file', 'README.md', 'README.md']
+        let page = await readDiff(fileArgs)
+        assert.equal(page.ok, true, JSON.stringify(page.error))
+        assert.ok(page.result.diffCursor)
+        let diff = page.result.stdout
+        await writeFile(readme, 'changed after snapshot\n')
+        while (page.result.diffCursor) {
+          page = await readDiff([...fileArgs, page.result.diffCursor])
+          assert.equal(page.ok, true, JSON.stringify(page.error))
+          diff += page.result.stdout
+        }
+        assert.ok(diff.includes('+' + content))
+      } finally {
+        await unlink(join(sourcePath, literalName))
+        await writeFile(readme, 'worktree read fixture\n')
+      }
       const outside = await rpc(
         'runtime.workspace.read',
         fileRead('workspace_tree', options.workspacePath)

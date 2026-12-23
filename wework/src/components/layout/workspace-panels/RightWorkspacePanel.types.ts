@@ -173,6 +173,7 @@ export interface RightWorkspacePanelProps {
   onOpenReviewSourceFile?: (path: string, lineStart?: number, lineEnd?: number) => void
   onApplyReviewPatch?: (action: GitPatchAction, patch: string) => Promise<void>
   onRestoreConversation?: () => void
+  onForwardToMainComposer?: (text: string) => void
   getChatInitialInput?: (tab: RightWorkspaceChatTab) => string | undefined
   getChatInitialAddress?: (tab: RightWorkspaceChatTab) => RuntimeTaskAddress | null | undefined
   onChatAddressChange?: (tab: RightWorkspaceChatTab, address: RuntimeTaskAddress | null) => void

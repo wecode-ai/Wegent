@@ -31,7 +31,11 @@ use super::{
 };
 
 mod local_sync;
+mod plugin_broker;
 mod plugin_route;
+
+use crate::local::plugin_import::PluginAccountScope;
+use plugin_broker::BrokerOwner;
 
 #[derive(Clone)]
 pub struct LocalBackendConnectionController {
@@ -60,7 +64,7 @@ struct LocalBackendConnectionState {
     task: Option<JoinHandle<()>>,
     plugin_sync: Option<Arc<dyn super::capability::CapabilitySyncRpcHandler>>,
     plugin_broker: Option<crate::plugin_account_auth::broker::RunningBroker>,
-    plugin_broker_owner: Option<String>,
+    plugin_broker_owner: Option<BrokerOwner>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +147,9 @@ impl LocalBackendConnectionController {
             local_sync_lock: Arc::new(Mutex::new(())),
             local_sync_foreground: Arc::new(StdMutex::new(std::collections::HashMap::new())),
         };
-        controller.replace_connection(initial_profile, false).await;
+        controller
+            .replace_connection(initial_profile, false, None)
+            .await;
         controller
     }
 
@@ -155,9 +161,18 @@ impl LocalBackendConnectionController {
         &self,
         mut profile: Option<LocalBackendConnectionProfile>,
         explicitly_disconnected: bool,
+        offline_scope: Option<PluginAccountScope>,
     ) -> bool {
         let mut state = self.state.lock().await;
         state.explicitly_disconnected = explicitly_disconnected;
+        let owner = BrokerOwner::for_profile(&self.base_config, profile.as_ref(), offline_scope);
+        let restoring = state
+            .plugin_broker_owner
+            .as_ref()
+            .zip(profile.as_ref())
+            .is_some_and(|(current, next)| current.restores(&self.base_config, next));
+        let unchanged = state.plugin_broker_owner == owner
+            && (owner.is_none() || state.plugin_broker.is_some());
         // Runtime credentials can rotate without replacing the registered socket.
         let reuse_socket =
             state
@@ -186,31 +201,30 @@ impl LocalBackendConnectionController {
                     }
                 }
             }
-            if state.profile == profile {
+            if unchanged && state.profile == profile {
                 return false;
             }
             *snapshot = profile.as_ref().map(|value| value.connection.clone());
-        } else if state.profile == profile {
+        } else if unchanged && state.profile == profile {
             return false;
         }
         if let Some(handler) = &self.runtime_work_handler {
             handler.backend_connection_changed();
         }
-        let owner = profile.as_ref().map(|p| {
-            format!(
-                "{}:{:?}",
-                crate::plugin_account_auth::local_http::account_scope(&p.connection),
-                plugin_auth_cloud_mode(&self.base_config, p)
-            )
-        });
-        if state.plugin_broker_owner != owner {
+        if !unchanged && !restoring {
             state.plugin_broker.take();
-            state.plugin_broker_owner = owner;
+            if profile.is_none()
+                || matches!(state.plugin_broker_owner, Some(BrokerOwner::Offline(_)))
+            {
+                self.plugin_auth.clear(match &owner {
+                    Some(BrokerOwner::Offline(scope)) => Some(scope.clone()),
+                    _ => None,
+                });
+            }
         }
-        if profile.is_none() {
-            self.plugin_auth.clear();
-        }
+        state.plugin_broker_owner = owner;
         if reuse_socket {
+            self.ensure_plugin_broker(&mut state).await;
             state.profile = profile;
             return true;
         }
@@ -274,19 +288,7 @@ impl LocalBackendConnectionController {
             let cloud_plugin_auth = plugin_auth_cloud_mode(&self.base_config, profile);
             self.plugin_auth
                 .socket(Some(transport.clone()), cloud_plugin_auth);
-            if state.plugin_broker.is_none() {
-                match crate::plugin_account_auth::broker::start_native(
-                    self.plugin_auth.clone(),
-                    crate::config::paths::executor_home(),
-                    self.connection_status.clone(),
-                    cloud_plugin_auth,
-                )
-                .await
-                {
-                    Ok(broker) => state.plugin_broker = Some(broker),
-                    Err(_) => write_executor_error_line("plugin auth broker unavailable"),
-                }
-            }
+            self.ensure_plugin_broker(&mut state).await;
             state.transport = Some(transport);
             state.task = Some(tokio::spawn(async move {
                 if let Err(error) = runner.run_forever().await {
@@ -300,6 +302,8 @@ impl LocalBackendConnectionController {
                     ));
                 }
             }));
+        } else {
+            self.ensure_plugin_broker(&mut state).await;
         }
 
         state.profile = profile.clone();
@@ -406,9 +410,21 @@ impl BackendConnectionHandler for LocalBackendConnectionController {
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
         Box::pin(async move {
             let profile = connection_profile_from_params(&params)?;
+            let offline = plugin_broker::offline_scope(&params)?;
+            let restoring = offline.is_some();
             let changed = self
-                .replace_connection(profile.clone(), profile.is_none())
+                .replace_connection(
+                    profile.clone(),
+                    profile.is_none() && offline.is_none(),
+                    offline,
+                )
                 .await;
+            if restoring && self.state.lock().await.plugin_broker.is_none() {
+                return Err(AppIpcError::new(
+                    "plugin_auth_broker_unavailable",
+                    "Local plugin service unavailable",
+                ));
+            }
             Ok(json!({
                 "changed": changed,
                 "connected": profile.is_some(),

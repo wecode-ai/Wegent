@@ -18,6 +18,9 @@ import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
 
 import { composerLogoUrl, composerMessage } from '@/domain/composerApps'
 import { chatComposerPresentation } from '@/domain/chatComposerPresentation'
+import { predictionEdit } from '@/domain/replyPrediction'
+import { useReplyPrediction } from '@/hooks/useReplyPrediction'
+import type { ReplyPredictionTarget } from '@/services/replyPredictions'
 import { useComposerVoiceInput } from '@/hooks/useComposerVoiceInput'
 import type {
   Attachment,
@@ -38,6 +41,7 @@ export interface ComposerSendOptions {
 }
 
 interface ChatComposerProps {
+  replyPrediction?: ReplyPredictionTarget | null
   active: boolean
   focusRequest?: number
   onFocusRequestHandled: (request: number) => void
@@ -91,6 +95,7 @@ const compactTextOpticalOffset = Platform.OS === 'ios' ? 2 : 0
 
 export function ChatComposer({
   active,
+  replyPrediction,
   focusRequest = 0,
   onFocusRequestHandled,
   disabled,
@@ -200,6 +205,22 @@ export function ChatComposer({
     },
   })
   const voiceActive = voice.state !== 'idle'
+  const prediction = useReplyPrediction(
+    !disabled && !running && !stopping && !sendDisabled ? replyPrediction : null,
+    active && !message && !voiceActive && !hasExpandedContext && !menuVisible
+  )
+  const suggestion = prediction?.text
+  const acceptSuggestion = () => {
+    if (!suggestion) return
+    prediction.accept()
+    setMessage(suggestion)
+    inputRef.current?.focus()
+  }
+  const changeMessage = (value: string) => {
+    const next = predictionEdit(message, value, suggestion ?? undefined)
+    if (next !== value) prediction?.accept?.()
+    setMessage(next)
+  }
   useEffect(() => {
     if (!keyboardWasVisibleRef.current) return
     if (active && !disabled && (voice.state === 'starting' || voice.state === 'recording')) {
@@ -540,28 +561,64 @@ export function ChatComposer({
               style={[styles.inputRow, expanded ? styles.expandedInputRow : styles.compactInputRow]}
             >
               {expanded ? null : attachmentButton}
-              <TextInput
-                nativeID="chat-input"
-                accessibilityLabel="消息"
-                editable={!disabled}
-                multiline
-                onBlur={() => setFocused(false)}
-                onChangeText={setMessage}
-                onFocus={() => setFocused(true)}
-                placeholder={placeholder}
-                placeholderTextColor={theme.colors.onSurfaceVariant}
-                ref={inputRef}
-                scrollEnabled={expanded}
-                textAlignVertical={expanded ? 'top' : 'center'}
-                style={[
-                  styles.input,
-                  expanded ? styles.expandedInput : styles.compactInput,
-                  { color: theme.colors.onSurface },
-                ]}
-                testID={resolvedTestIDs.input}
-                value={message}
-              />
-              {expanded ? null : micButton}
+              <View style={styles.inputContainer}>
+                <TextInput
+                  nativeID="chat-input"
+                  accessibilityLabel="消息"
+                  editable={!disabled}
+                  multiline
+                  onBlur={() => setFocused(false)}
+                  onChangeText={changeMessage}
+                  onFocus={() => setFocused(true)}
+                  accessibilityHint={suggestion ? '按空格采纳建议，采纳后可编辑' : undefined}
+                  placeholder={
+                    suggestion ? '' : prediction?.pending ? '正在生成建议…' : placeholder
+                  }
+                  placeholderTextColor={theme.colors.onSurfaceVariant}
+                  ref={inputRef}
+                  scrollEnabled={expanded}
+                  textAlignVertical={expanded ? 'top' : 'center'}
+                  style={[
+                    styles.input,
+                    suggestion && expanded && styles.predictionInput,
+                    expanded ? styles.expandedInput : styles.compactInput,
+                    { color: theme.colors.onSurface },
+                  ]}
+                  testID={resolvedTestIDs.input}
+                  value={message}
+                />
+                {suggestion ? (
+                  <Text
+                    pointerEvents="none"
+                    accessible={false}
+                    numberOfLines={expanded ? 4 : 1}
+                    style={[
+                      styles.prediction,
+                      expanded ? styles.expandedPrediction : styles.compactPrediction,
+                      { color: theme.colors.onSurfaceVariant },
+                    ]}
+                    testID="composer-prediction"
+                  >
+                    {suggestion}
+                  </Text>
+                ) : null}
+              </View>
+              {suggestion ? (
+                <Pressable
+                  accessibilityLabel={`采纳建议，${suggestion}`}
+                  accessibilityHint="填入输入框，可编辑后发送"
+                  accessibilityRole="button"
+                  onPress={acceptSuggestion}
+                  style={({ pressed }) => [styles.acceptPrediction, pressed && styles.pressed]}
+                  testID="composer-accept-prediction"
+                >
+                  <Text variant="labelLarge" style={{ color: theme.colors.primary }}>
+                    {expanded ? '空格采纳' : '采纳'}
+                  </Text>
+                </Pressable>
+              ) : expanded ? null : (
+                micButton
+              )}
               {expanded ? null : primaryAction}
             </View>
             {expanded ? (
@@ -720,7 +777,12 @@ const styles = StyleSheet.create({
   inputRow: { flexDirection: 'row', alignItems: 'center' },
   compactInputRow: { height: COMPACT_COMPOSER_HEIGHT },
   expandedInputRow: { minHeight: 44 },
-  input: { flex: 1, fontSize: 17, lineHeight: composerLineHeight },
+  inputContainer: { flex: 1, justifyContent: 'center' },
+  input: { width: '100%', fontSize: 17, lineHeight: composerLineHeight },
+  predictionInput: { position: 'absolute', top: 0, height: '100%' },
+  prediction: { fontSize: 17, lineHeight: composerLineHeight },
+  compactPrediction: { position: 'absolute', left: 4, right: 4 },
+  expandedPrediction: { marginHorizontal: 9, marginVertical: 6, minHeight: 32 },
   compactInput: {
     height: COMPACT_COMPOSER_HEIGHT,
     paddingHorizontal: 4,
@@ -728,6 +790,13 @@ const styles = StyleSheet.create({
     paddingBottom: compactInputVerticalInset + compactTextOpticalOffset,
   },
   expandedInput: { minHeight: 44, maxHeight: 132, paddingHorizontal: 9, paddingVertical: 6 },
+  acceptPrediction: {
+    minWidth: 48,
+    minHeight: 48,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   actionButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   actions: { height: 44, flexDirection: 'row', alignItems: 'center' },
   actionSpacer: { flex: 1 },

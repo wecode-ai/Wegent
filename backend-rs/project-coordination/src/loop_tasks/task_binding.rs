@@ -18,7 +18,7 @@ use crate::{
     loop_node_storage::{LoopNodeSchema, json_literal},
     project_store,
 };
-use brz_mysql::{Json, Mysql, MysqlResult, MysqlRow, MysqlTransaction};
+use brz_mysql::{Json, MysqlResult, MysqlRow, MysqlTransaction};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use wegent_backend_persistence::sql_support::quote_sql_literal as q;
@@ -294,8 +294,19 @@ pub async fn bind_on(
     Ok(id)
 }
 
-pub async fn refresh(mysql: &impl Mysql, id: &str) -> MysqlResult<BindingRow> {
-    let row:MysqlRow=mysql.fetch_one(format!("SELECT {} FROM loop_items WHERE loop_items.id = {} AND loop_items.resource_type IN ('execution')",super::assignment_repository::LOOP_ITEMS_UNLABELED,q(id)),()).await?;
+/// Read the stored timestamp and merged metadata before releasing the write transaction.
+pub async fn refresh(
+    mut mysql: impl brz_mysql::MysqlExecutor,
+    id: &str,
+) -> MysqlResult<BindingRow> {
+    let row: MysqlRow = mysql
+        .fetch_one(
+            "SELECT id, cloud_project_id, loop_item_id, task_user_id, device_id, task_id, \
+         task_title, backend_task_id, linked_by_user_id, linked_at, unlinked_at, metadata \
+         FROM loop_items WHERE id = ? AND resource_type = 'execution' FOR UPDATE",
+            (id,),
+        )
+        .await?;
     Ok(BindingRow {
         id: row.get_required("id")?,
         cloud_project_id: row.get("cloud_project_id")?,
@@ -316,6 +327,64 @@ pub async fn refresh(mysql: &impl Mysql, id: &str) -> MysqlResult<BindingRow> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn binding_readback_uses_writer_even_when_replica_is_empty() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+        let writer = MysqlRows::start_results_with_text_updates(|sql| {
+            if sql.starts_with("INSERT") {
+                return (vec![], vec![]);
+            }
+            let row = vec![
+                ("id", Cell::Text("42".into())),
+                ("cloud_project_id", Cell::Null),
+                ("loop_item_id", Cell::Text("item".into())),
+                ("task_user_id", Cell::I32(9)),
+                ("device_id", Cell::Null),
+                ("task_id", Cell::Text("task".into())),
+                ("task_title", Cell::Null),
+                ("backend_task_id", Cell::Null),
+                ("linked_by_user_id", Cell::I32(9)),
+                ("linked_at", Cell::DateTime),
+                ("unlinked_at", Cell::Null),
+                ("metadata", Cell::Text(r#"{"existing":true}"#.into())),
+            ];
+            (row.clone(), vec![row])
+        })
+        .await;
+        let replica =
+            MysqlRows::start_results(|_| (vec![("id", Cell::Text(String::new()))], vec![])).await;
+        let mysql = brz_mysql::MysqlService::connect_lazy_read_write_with_options(
+            &writer.url,
+            &replica.url,
+            Default::default(),
+        )
+        .unwrap();
+        let saved = mysql
+            .with_transaction(async |tx| {
+                tx.execute(
+                    "INSERT INTO loop_items (id, resource_type) VALUES ('42','execution')",
+                    (),
+                )
+                .await?;
+                refresh(tx, "42").await
+            })
+            .await
+            .unwrap();
+        assert_eq!(saved.id, "42");
+        assert!(saved.linked_at.is_some());
+        assert!(replica.queries().is_empty());
+        let sql: Vec<_> = writer.requests().into_iter().map(|q| q.sql).collect();
+        let read = sql
+            .iter()
+            .position(|q| q.contains("FROM loop_items"))
+            .unwrap();
+        assert!(sql[read - 1].starts_with("INSERT"));
+        assert_eq!(sql[read + 1], "COMMIT");
+        // The same query through the pool must still use the lagging replica.
+        assert!(refresh(&mysql, "42").await.is_err());
+        assert_eq!(replica.queries().len(), 1);
+    }
 
     #[test]
     fn repeated_binding_skips_unchanged_metadata_but_preserves_other_fields() {

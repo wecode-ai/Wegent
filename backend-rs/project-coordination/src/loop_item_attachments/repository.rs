@@ -111,6 +111,8 @@ pub async fn get_task_item<M: Mysql>(
 /// is the `resource_type='attachment'` polymorphic child of `loop_items`).
 #[derive(Debug, FromMysqlRow)]
 pub struct AttachmentContentRow {
+    #[mysql(rename = "loop_items_size_bytes")]
+    pub size_bytes: Option<i64>,
     #[mysql(rename = "loop_items_loop_item_id")]
     pub loop_item_id: Option<String>,
     #[mysql(rename = "loop_items_object_key")]

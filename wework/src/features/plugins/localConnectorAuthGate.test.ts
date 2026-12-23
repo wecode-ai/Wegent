@@ -38,6 +38,15 @@ describe('conversation connector authorization', () => {
     })
   })
 
+  it('updates the login prompt as the same streaming message changes', () => {
+    const reply = message('NEED_LOGIN', { status: 'streaming' })
+    expect(latestConnectorAuthMessage([reply])).toBeNull()
+    reply.content += '\nconnectorSlug: account'
+    expect(latestConnectorAuthMessage([reply])?.hint.connectorSlug).toBe('account')
+    reply.content = 'Done'
+    expect(latestConnectorAuthMessage([reply])).toBeNull()
+  })
+
   it('reads the current authorization target when an output changes', () => {
     const record = { error: 'connector_auth_required', connectorSlug: 'first' }
     const block = {

@@ -17,7 +17,6 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.subscription import (
@@ -33,9 +32,6 @@ from app.services.subscription import subscription_market_service
 router = APIRouter()
 
 
-@standalone_route(
-    router.get("/subscriptions", response_model=MarketSubscriptionsListResponse)
-)
 def discover_market_subscriptions(
     sort_by: str = Query("rental_count", description="Sort by: rental_count or recent"),
     search: Optional[str] = Query(None, description="Search query"),
@@ -65,7 +61,6 @@ def discover_market_subscriptions(
     return MarketSubscriptionsListResponse(total=total, items=items)
 
 
-@router.get("/subscriptions/{subscription_id}", response_model=MarketSubscriptionDetail)
 def get_market_subscription_detail(
     subscription_id: int,
     db: Session = Depends(get_db),
@@ -84,10 +79,6 @@ def get_market_subscription_detail(
     )
 
 
-@router.post(
-    "/subscriptions/{subscription_id}/rent",
-    response_model=RentalSubscriptionResponse,
-)
 def rent_subscription(
     subscription_id: int,
     request: RentSubscriptionRequest,
@@ -116,32 +107,6 @@ def rent_subscription(
     )
 
 
-@standalone_route(
-    router.get("/users/me/rentals", response_model=RentalSubscriptionsListResponse)
-)
-def get_my_rentals(
-    skip: int = Query(0, ge=0),
-    limit: int = Query(20, ge=1, le=100),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-) -> RentalSubscriptionsListResponse:
-    """
-    Get current user's rental subscriptions.
-
-    Returns all subscriptions where is_rental=true for the current user.
-    """
-    items, total = subscription_market_service.get_user_rentals(
-        db,
-        user_id=current_user.id,
-        skip=skip,
-        limit=limit,
-    )
-    return RentalSubscriptionsListResponse(total=total, items=items)
-
-
-@router.get(
-    "/subscriptions/{subscription_id}/rental-count", response_model=RentalCountResponse
-)
 def get_rental_count(
     subscription_id: int,
     db: Session = Depends(get_db),

@@ -4,10 +4,13 @@ from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 import app.stores.tasks as task_stores
+from app.api.endpoints.internal import services
 from app.models.kind import Kind
 from app.models.project import Project
 from app.models.subtask import Subtask, SubtaskStatus
@@ -23,6 +26,31 @@ from app.services.execution.device_socketio import (
     ProjectDeviceClose,
     ProjectDeviceRoutes,
 )
+
+
+def test_internal_standalone_stop_requires_auth_and_acknowledges_exit(monkeypatch):
+    monkeypatch.setattr(
+        services.settings, "INTERNAL_SERVICE_TOKEN", "test-internal-token"
+    )
+    monkeypatch.setattr(services.settings, "STANDALONE_MODE", True)
+    stop = Mock(side_effect=[False, True])
+    monkeypatch.setattr(inprocess_chat, "stop_inprocess_chat", stop)
+    app = FastAPI()
+    app.include_router(services.router)
+    path = "/services/tasks/13/stop-local-chat"
+    body = {"timeout": 3}
+    headers = {"Authorization": "Bearer test-internal-token"}
+    with TestClient(app) as client:
+        assert client.post(path, json=body).status_code == 401
+        assert (
+            client.post(path, json={"timeout": 6}, headers=headers).status_code == 422
+        )
+        assert client.post(path, json=body, headers=headers).status_code == 409
+        assert client.post(path, json=body, headers=headers).status_code == 204
+        monkeypatch.setattr(services.settings, "STANDALONE_MODE", False)
+        assert client.post(path, json=body, headers=headers).status_code == 404
+    assert stop.call_count == 2
+    stop.assert_called_with(13, timeout=3)
 
 
 def _create_mock_task_resource(task_id: int, user_id: int) -> Mock:
@@ -93,6 +121,44 @@ def test_project_cleanup_reports_unprocessed_tasks_as_retryable(failure):
     assert result == ([], ["10", "11", "12"], [], [])
     assert cleanup.call_count == (0 if failure == "budget" else 1)
     assert response.cancel.called is (failure == "device_lookup")
+
+
+def test_isolated_project_cleanup_gives_middle_tasks_time_between_slow_tasks():
+    service = TaskKindsService(Kind)
+    db = Mock(spec=Session)
+    now = 0.0
+    deadlines = []
+
+    def clean(_db, *, task_id, deadline, **_kwargs):
+        nonlocal now
+        deadlines.append(deadline)
+        if task_id in (1, 10):
+            now = deadline
+            raise ProjectCleanupUnavailable("Task cleanup timed out")
+        now += 0.125
+        assert now < deadline
+        return True
+
+    with (
+        patch.object(service, "_delete_scoped_project_task", side_effect=clean),
+        patch(
+            "app.services.adapters.task_kinds.operations.monotonic",
+            side_effect=lambda: now,
+        ),
+    ):
+        result = service.bulk_delete_project_tasks(
+            db,
+            project_id=7,
+            task_ids=list(range(1, 11)),
+            user_id=1,
+            client_origin="frontend",
+            isolate_cleanup_budget=True,
+        )
+
+    assert result == ([str(task_id) for task_id in range(2, 10)], ["1", "10"], [], [])
+    assert deadlines[0] == 2.0
+    assert deadlines[-1] == 20.0
+    assert all(deadline <= 20.0 for deadline in deadlines)
 
 
 @pytest.mark.asyncio

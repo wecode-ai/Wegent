@@ -115,7 +115,7 @@ brz-json = "=0.0.12"
 brz-logs = "=0.0.18"
 # Use one metrics registry across Breeze components.
 brz-metrics = "=0.0.13"
-brz-mysql = "=0.0.37"
+brz-mysql = "=0.0.38"
 brz-redis = "=0.0.25"
 brz-schedule = "=0.0.5"
 brz-schedule-redis = "=0.0.5"
@@ -156,6 +156,7 @@ tokio-util = "0.7"
 toml = "0.8"
 tracing = "0.1"
 turbojpeg = { version = "=1.5.1", default-features = false }
+unicase = "=2.10.0"
 unicode-normalization = "=0.1.25"
 url = "2"
 wegent-access = { path = "access" }

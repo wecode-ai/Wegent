@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.api.endpoints.connector_oauth_page import connector_oauth_result_page
-from app.api.router import standalone_route
 from app.core.security import RuntimeAccount, get_current_user, get_runtime_account
 from app.models.user import User
 from app.schemas.connector import (
@@ -26,7 +25,6 @@ router = APIRouter()
 reference_router = APIRouter()
 
 
-# @router.get('')  # Public route handled by Rust.
 @reference_router.get("", response_model=list[ConnectorAppResponse])
 def list_connector_apps(
     db: Session = Depends(get_db),
@@ -35,7 +33,6 @@ def list_connector_apps(
     return connector_app_service.list_user_responses(db, account.user)
 
 
-# @router.post('/{slug}/oauth/sessions')  # Public route handled by Rust.
 @reference_router.post(
     "/{slug}/oauth/sessions",
     response_model=ConnectorOAuthSessionCreateResponse,
@@ -63,7 +60,6 @@ async def create_connector_oauth_session(
     )
 
 
-# @router.get('/oauth/sessions/{session_id}/poll')  # Public route handled by Rust.
 @reference_router.get(
     "/oauth/sessions/{session_id}/poll",
     response_model=ConnectorOAuthSessionPollResponse,
@@ -82,7 +78,6 @@ async def poll_connector_oauth_session(
     )
 
 
-# @router.get('/oauth/callback')  # Public route handled by Rust.
 @reference_router.get("/oauth/callback", response_class=HTMLResponse)
 async def connector_oauth_callback(
     request: Request,
@@ -102,9 +97,6 @@ async def connector_oauth_callback(
     )
 
 
-@standalone_route(
-    router.delete("/{slug}/connection", status_code=status.HTTP_204_NO_CONTENT)
-)
 async def disconnect_connector(
     slug: str,
     db: Session = Depends(get_db),

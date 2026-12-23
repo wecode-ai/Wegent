@@ -35,7 +35,7 @@ flowchart LR
 
 ## 任务领取
 
-Wegent 托管 Issue 执行使用默认启用的原生作业 `wegent.managed_issue.scan` 和 `wegent.managed_issue.execute`。扫描按队列轮询周期运行，通过独立分布式锁创建真实 Task；执行前及状态投影继续校验当前授权。该链路不依赖可选的 Python 作业迁移开关。显式设置 `WEGENT_RS_JOB_ALLOWLIST` 时，需包含这两个作业；调度和嵌入式 worker 的现有开关仍然有效。
+Wegent 托管 Issue 执行使用默认启用的原生作业 `wegent.managed_issue.scan` 和 `wegent.managed_issue.execute`。扫描按队列轮询周期运行，通过独立分布式锁创建真实 Task；执行前及状态投影继续校验当前授权。该链路不依赖可选的 Python 作业迁移开关。独立服务入口注册这两个作业。负责托管执行的嵌入式应用需通过 `Application::with_background_jobs` 调用 `register_managed_issues`。调度和嵌入式 worker 的现有开关仍然有效。
 
 Executor 任务入队提交后，Rust 将执行 ID 按优先级和入队顺序写入目标设备的 Redis 有序集合。轮询最多检查八条候选，领取事务复查当前授权和执行占用。原生作业 `robot_queue.refresh_ready` 通过 MySQL 到期索引分批处理尚未领取的执行，包括旧写入路径和 Redis 写入失败的任务。项目设备池可改派给符合条件的在线设备，固定设备继续使用配置的目标。部署若显式设置 `WEGENT_RS_JOB_ALLOWLIST`，需要在调度器和 worker 上加入 `robot_queue.refresh_ready`。
 

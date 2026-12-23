@@ -268,6 +268,11 @@ export interface WorkbenchContextValue {
     personalHomeTaskDraftStore: PersonalHomeTaskDraftStore
     setGoalDraftActiveForScope: (scopeKey: string, active: boolean) => void
     models: UnifiedModel[]
+    activeModelDeviceId?: string | null
+    modelProviderInstances?: import('@/types/api').UnifiedModelListResponse['providerInstances']
+    modelDeviceCatalogLoading?: boolean
+    modelDeviceCatalogError?: import('@/types/api').DeviceModelCatalogError | null
+    refreshModels?: () => void
     skills: UnifiedSkill[]
     selectedModel: UnifiedModel | null
     activeModel?: UnifiedModel | null

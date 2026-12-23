@@ -46,7 +46,8 @@ Storybook 配置启用了 `@storybook/addon-mcp` 和组件清单功能。启动�
 - 需要搜索、分组或多选时使用 `SearchableSelect`。异步搜索由业务层提供，保留请求失效和权限过滤。
 - 单选的每次激活都会执行后续操作时使用 `activateSelected`。例如任务已经关联到某个项目时，再次选中同一项目可以改绑其中的事项。
 - 开关使用 `Switch`；独立勾选使用 `Checkbox`；互斥选项使用 `RadioGroup` 和 `Radio`。
-- 页面标签使用 `TabsRoot`、`TabsList`、`TabsTab`。桌面窗口顶部使用 `appearance="surface"`，由选中页签的底色标识当前工作区。少量互斥设置使用 `SegmentedControl`。
+- 页面标签使用 `TabsRoot`、`TabsList`、`TabsTab`。桌面窗口顶部使用 `appearance="surface"`，由选中页签的底色标识当前工作区。
+- 互斥设置和同一视图内的筛选统一使用[滑动式分段控件](../../../wework/DESIGN.md#68-sliding-segmented-controls) `SegmentedControl`，包括智能体的「能力来源」和紧凑设置。各选项单行等宽排列，切换时只有选中底块滑动，文字、图标和数量保持原位。开启「减少动态效果」时立即切换。页面导航使用标签页。参见 [Storybook 示例](../../../wework/src/stories/SegmentedControl.stories.tsx)。
 - 设置页面复用 `SettingsGroup`、`SettingsRow`，不要再定义另一套行高、边框和标签布局。
 
 ```tsx
@@ -74,6 +75,15 @@ Composer 上下文行使用 `ComposerContextButton`，选值时使用 `SelectFie
 新建事项和新建项目共用 `ParticipantField` 与 `ParticipantToken`，已选成员和添加入口放在同一字段。
 
 对话框页脚通过 `Button` 的 `primary`、`ghost`、`outline` 和 `destructive` 变体表达操作语义。行内删除入口复用 `DeleteIconButton` 或 `destructive-ghost`。同一组按钮使用统一的 `size`，禁用状态交由组件处理。
+
+## 面板整行操作
+
+面板里只有一个主操作的行（如「变更」）使用 [`PanelActionRow`](../../../packages/collaboration/src/controls/PanelActionRow.tsx)，从 `@wegent/collaboration/controls` 导入。行内有图标、长标题和数字时，标题用 `min-w-0 flex-1 truncate`，两端内容保持固定。
+
+- 面板左右各预留至少 12px。高亮背景和点击区域相比分隔线左右各扩展 8px，图标和数字仍与分隔线两端对齐。悬停、键盘聚焦和展开时均保持对齐。
+- 分支选择器等已有交互语义的控件，只在触发器上复用 `panelActionRowLayout`，保留原有焦点和键盘行为。侧栏、普通菜单和设置行沿用各自的规范。
+- 在 Storybook 打开 `Controls/PanelActionRow → Long Label → Interactions`，检查展开前后的两侧间距、数字对齐、点击展开和 Enter 收起。
+- 详见[设计规范](../../../wework/DESIGN.md#panel-action-rows)和 [Storybook 示例](../../../wework/src/stories/PanelActionRow.stories.tsx)。
 
 ## 弹窗和浮层
 
@@ -121,7 +131,7 @@ Business/BranchPicker 包含加载、空分支、目录失败后重试和分支�
 | [Button](../../../wework/src/stories/Button.stories.tsx)                                       | 生产组件与适用状态                                                       |
 | [Checkbox](../../../wework/src/stories/Checkbox.stories.tsx)                                   | 生产组件与适用状态                                                       |
 | [Collapsible](../../../wework/src/stories/Collapsible.stories.tsx)                             | 关闭、初始展开；保留面板输入值                                           |
-| [ComposerComparison](../../../wework/src/stories/ComposerComparison.stories.tsx)               | 三条生产输入链，以及运行时速度与缓存命中摘要、零命中、结算后状态；在 Persistent Commands 中切换持续模式开关，比较 `/goal`、`/persistent` 与「＋ → 目标」。真实输入框使用本地模拟发送，可验证连续追发 |
+| [ComposerComparison](../../../wework/src/stories/ComposerComparison.stories.tsx)               | 三条生产输入链，以及任务级输出速度与缓存摘要、零命中、结算后和仅有缓存用量的状态；在 Persistent Commands 中切换持续模式开关，比较 `/goal`、`/persistent` 与「＋ → 目标」。真实输入框使用本地模拟发送，可验证连续追发 |
 | [ComposerProjectSelector](../../../wework/src/stories/ComposerProjectSelector.stories.tsx)     | 生产组件与适用状态                                                       |
 | [DeviceSelect](../../../wework/src/stories/DeviceSelect.stories.tsx)                           | 生产组件与适用状态                                                       |
 | [Dialogs](../../../wework/src/stories/Dialogs.stories.tsx)                                     | 生产组件与适用状态                                                       |
@@ -137,6 +147,7 @@ Business/BranchPicker 包含加载、空分支、目录失败后重试和分支�
 | [Menus](../../../wework/src/stories/Menus.stories.tsx)                                         | 生产组件与适用状态                                                       |
 | [ModelSelector](../../../wework/src/stories/ModelSelector.stories.tsx)                         | 模型选择、推理滑杆及支持模型的 ∞ 持续模式。在 Persistent Mode 示例中先打开演示开关，再从 Ultra 直接右拖观察 ∞ 填充。填满后松手，向左拖动 ∞ 试选普通档位。选中持续模式后可演示运行计时和休眠倒计时 |
 | [OverlayParts](../../../wework/src/stories/OverlayParts.stories.tsx)                           | 浮层箭头、快捷键、上下文菜单、数据菜单                                   |
+| [PanelActionRow](../../../wework/src/stories/PanelActionRow.stories.tsx)                       | 面板整行操作、长标题与禁用状态                                           |
 | [PermissionModeSelector](../../../wework/src/stories/PermissionModeSelector.stories.tsx)       | 生产组件与适用状态                                                       |
 | [Popover](../../../wework/src/stories/Popover.stories.tsx)                                     | 生产组件与适用状态                                                       |
 | [Progress](../../../wework/src/stories/Progress.stories.tsx)                                   | 生产组件与适用状态                                                       |

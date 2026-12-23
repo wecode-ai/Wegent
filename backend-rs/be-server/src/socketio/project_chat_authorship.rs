@@ -30,7 +30,7 @@ pub(crate) async fn message_views(
 }
 
 pub(super) async fn message_views_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     viewer_user_id: i64,
     rows: &[MessageRow],
 ) -> brz_mysql::MysqlResult<Vec<Value>> {

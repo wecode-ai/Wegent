@@ -31,8 +31,6 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
-from app.api.router import standalone_route
-
 logger = logging.getLogger(__name__)
 
 from app.api.dependencies import get_db
@@ -46,15 +44,21 @@ from app.schemas.kind import (
     GitImportResponse,
     GitScanResponse,
     GitSkillUpdateRequest,
+    ObjectMeta,
     Skill,
     SkillList,
+    SkillSource,
+    SkillSpec,
 )
 from app.schemas.resource_library import ResourceLibraryPublicationUpdateRequest
 from app.schemas.skill_binding import (
     SkillBindingResponse,
     SkillBindingUpdateRequest,
 )
-from app.services.adapters.public_skill import public_skill_service
+from app.services.adapters.public_skill import (
+    public_skill_service,
+    sanitize_skill_source,
+)
 from app.services.adapters.skill_kinds import skill_kinds_service
 from app.services.auth import verify_skill_identity_token
 from app.services.git_skill import git_skill_service
@@ -78,17 +82,6 @@ class GroupSkillBindingBatchRequest(BaseModel):
 def _release_read_transaction(db: Session) -> None:
     """Release read-only DB transactions before slow response streaming."""
     db.rollback()
-
-
-def _skill_content_etag(binary_data: bytes) -> str:
-    return f'"sha256:{hashlib.sha256(binary_data).hexdigest()}"'
-
-
-def _etag_matches(if_none_match: Optional[str], etag: str) -> bool:
-    if not if_none_match or not isinstance(if_none_match, str):
-        return False
-    candidates = [value.strip() for value in if_none_match.split(",")]
-    return "*" in candidates or etag in candidates
 
 
 def _is_runtime_skill_download(request: Request) -> bool:
@@ -123,36 +116,6 @@ def _ensure_system_skill_download_allowed(
         status_code=status.HTTP_403_FORBIDDEN,
         detail="System skills cannot be downloaded by individual users",
     )
-
-
-def _get_skill_archive_by_id(
-    db: Session,
-    skill_id: int,
-) -> tuple[Optional[Skill], Optional[bytes]]:
-    """Load an active Skill archive after the caller has authorized its use."""
-    skill_kind = (
-        db.query(Kind)
-        .filter(
-            Kind.id == skill_id,
-            Kind.kind == "Skill",
-            Kind.is_active == True,  # noqa: E712
-        )
-        .first()
-    )
-    if not skill_kind:
-        return None, None
-
-    skill = skill_kinds_service.get_skill_by_id_in_namespace(
-        db=db,
-        skill_id=skill_id,
-        namespace=skill_kind.namespace,
-    )
-    binary_data = skill_kinds_service.get_skill_binary_in_namespace(
-        db=db,
-        skill_id=skill_id,
-        namespace=skill_kind.namespace,
-    )
-    return skill, binary_data
 
 
 def _extract_bearer_token(authorization: str, oauth2_token: Optional[str]) -> str:
@@ -342,7 +305,6 @@ class SkillReferencesResponse(BaseModel):
     referenced_ghosts: List[ReferencedGhostResponse]
 
 
-@standalone_route(router.post("/upload", response_model=Skill, status_code=201))
 async def upload_skill(
     file: UploadFile = File(..., description="Skill ZIP package (max 10MB)"),
     name: str = Form(..., description="Skill name (unique)"),
@@ -396,7 +358,6 @@ async def upload_skill(
     return skill
 
 
-@standalone_route(router.get("", response_model=SkillList))
 def list_skills(
     skip: int = Query(0, ge=0, description="Number of items to skip"),
     limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
@@ -551,104 +512,6 @@ def list_skills(
 # ============================================================================
 
 
-@router.get("/git/scan", response_model=GitScanResponse)
-def scan_git_repository(
-    repo_url: str = Query(..., description="Git repository URL"),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Scan a Git repository for skills.
-
-    Supports GitHub, GitLab, Gitee, and Gitea platforms.
-    Supports both public and private repositories via:
-    - URL embedded credentials (e.g., https://token@github.com/owner/repo)
-    - Platform integration tokens configured in Settings
-
-    Returns a list of skills found in the repository (directories containing SKILL.md)
-    along with repository authentication information.
-    """
-    skills = git_skill_service.scan_repository(repo_url, user_id=current_user.id, db=db)
-
-    return GitScanResponse(
-        repo_url=repo_url,
-        skills=[
-            {
-                "path": s.path,
-                "name": s.name,
-                "description": s.description,
-                "version": s.version,
-                "author": s.author,
-                "display_name": s.display_name,
-                "tags": s.tags,
-            }
-            for s in skills
-        ],
-        total_count=len(skills),
-    )
-
-
-@router.post("/git/import", response_model=GitImportResponse)
-def import_from_git_repository(
-    request: GitImportRequest,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Import selected skills from a Git repository.
-
-    Supports GitHub, GitLab, Gitee, and Gitea platforms.
-    Supports both public and private repositories via:
-    - URL embedded credentials (e.g., https://token@github.com/owner/repo)
-    - Platform integration tokens configured in Settings
-
-    Skills are imported to the user's personal namespace by default.
-    If a skill with the same name already exists:
-    - If the name is in overwrite_names, the existing skill will be updated
-    - Otherwise, the skill will be skipped
-    """
-    result = git_skill_service.import_skills(
-        repo_url=request.repo_url,
-        skill_paths=request.skill_paths,
-        namespace=request.namespace,
-        user_id=current_user.id,
-        overwrite_names=request.overwrite_names,
-        db=db,
-    )
-
-    return GitImportResponse(
-        success=[
-            {
-                "name": s["name"],
-                "path": s["path"],
-                "id": s["id"],
-                "action": s["action"],
-            }
-            for s in result.success
-        ],
-        skipped=[
-            {
-                "name": s["name"],
-                "path": s["path"],
-                "reason": s["reason"],
-            }
-            for s in result.skipped
-        ],
-        failed=[
-            {
-                "name": s["name"],
-                "path": s["path"],
-                "error": s["error"],
-            }
-            for s in result.failed
-        ],
-        total_success=len(result.success),
-        total_skipped=len(result.skipped),
-        total_failed=len(result.failed),
-    )
-
-
-@router.post("/git/batch-update", response_model=GitBatchUpdateResponse)
 def batch_update_skills_from_git(
     request: GitBatchUpdateRequest,
     current_user: User = Depends(security.get_current_user),
@@ -713,260 +576,12 @@ def batch_update_skills_from_git(
     )
 
 
-@router.post("/git/update/{skill_id}", response_model=Dict[str, Any])
-def update_skill_from_selected_git_source(
-    skill_id: int,
-    request: GitSkillUpdateRequest,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Update an existing skill from a selected repository path."""
-    skill_kind = _resolve_manageable_skill(
-        db=db,
-        skill_id=skill_id,
-        current_user=current_user,
-        action="update",
-    )
-    return git_skill_service.update_skill_from_repository(
-        skill_id=skill_id,
-        skill_owner_user_id=skill_kind.user_id,
-        auth_user_id=current_user.id,
-        repo_url=request.repo_url,
-        skill_path=request.skill_path,
-        db=db,
-    )
-
-
 # ============================================================================
 # Public Skill Endpoints (System-level skills, admin only)
 # NOTE: Static routes must be defined BEFORE dynamic routes like /{skill_id}
 # ============================================================================
 
 
-@standalone_route(router.get("/public/list", response_model=List[Dict[str, Any]]))
-def list_public_skills(
-    skip: int = Query(0, ge=0, description="Number of items to skip"),
-    limit: int = Query(100, ge=1, le=100, description="Number of items to return"),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """List all public (system-level) skills."""
-    user_default_skill_ids = skill_binding_service.list_user_default_skill_ids(
-        db, current_user.id
-    )
-    skills = public_skill_service.get_skills(db, skip=skip, limit=limit)
-    for skill in skills:
-        skill["availability"] = {
-            "in_my_default": skill["id"] in user_default_skill_ids,
-            "agent_builtin": False,
-        }
-    return skills
-
-
-@router.post("/public", response_model=Dict[str, Any], status_code=201)
-def create_public_skill(
-    skill_in: PublicSkillCreate,
-    current_user: User = Depends(security.get_admin_user),
-    db: Session = Depends(get_db),
-):
-    """Create a public skill (admin only)."""
-    return public_skill_service.create_skill(
-        db,
-        name=skill_in.name,
-        description=skill_in.description,
-        prompt=skill_in.prompt,
-        version=skill_in.version,
-        author=skill_in.author,
-        tags=skill_in.tags,
-    )
-
-
-@standalone_route(router.put("/public/{skill_id}", response_model=Dict[str, Any]))
-def update_public_skill(
-    skill_id: int,
-    skill_in: PublicSkillUpdate,
-    current_user: User = Depends(security.get_admin_user),
-    db: Session = Depends(get_db),
-):
-    """Update a public skill (admin only)."""
-    return public_skill_service.update_skill(
-        db,
-        skill_id=skill_id,
-        description=skill_in.description,
-        prompt=skill_in.prompt,
-        version=skill_in.version,
-        author=skill_in.author,
-        tags=skill_in.tags,
-        visible=skill_in.visible,
-    )
-
-
-@standalone_route(router.delete("/public/{skill_id}", status_code=204))
-def delete_public_skill(
-    skill_id: int,
-    current_user: User = Depends(security.get_admin_user),
-    db: Session = Depends(get_db),
-):
-    """Delete a public skill (admin only)."""
-    public_skill_service.delete_skill(db, skill_id=skill_id)
-    return None
-
-
-@standalone_route(
-    router.post("/public/upload", response_model=Dict[str, Any], status_code=201)
-)
-async def upload_public_skill(
-    file: UploadFile = File(..., description="Skill ZIP package (max 10MB)"),
-    name: str = Form(..., description="Skill name (unique)"),
-    marketplace_tags: str = Form("[]", description="JSON array of marketplace tag IDs"),
-    current_user: User = Depends(security.get_admin_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Upload and create a new public Skill ZIP package (admin only).
-
-    Uses user_id=0 to indicate a public/system-level skill.
-    The ZIP package must contain a skill folder as root directory with the following structure:
-    ```
-    my-skill.zip
-      └── my-skill/
-          ├── SKILL.md
-          └── resources/
-    ```
-
-    The SKILL.md file must contain YAML frontmatter:
-    ```
-    ---
-    description: "Skill description"
-    version: "1.0.0"
-    author: "Author name"
-    tags: ["tag1", "tag2"]
-    ---
-    ```
-    """
-    # Validate file type
-    if not file.filename.endswith(".zip"):
-        raise HTTPException(status_code=400, detail="File must be a ZIP package (.zip)")
-
-    try:
-        parsed_marketplace_tags = json.loads(marketplace_tags)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail="Marketplace tags must be a JSON array",
-        ) from exc
-    if not isinstance(parsed_marketplace_tags, list) or not all(
-        isinstance(tag, str) for tag in parsed_marketplace_tags
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Marketplace tags must be a JSON array of strings",
-        )
-    validated_marketplace_tags = marketplace_tag_service.validate_resource_tags(
-        db,
-        parsed_marketplace_tags,
-        require_nonempty=True,
-    )
-
-    # Read file content
-    file_content = await file.read()
-
-    # Create public skill using service with user_id=0
-    skill = skill_kinds_service.create_skill(
-        db=db,
-        name=name.strip(),
-        namespace="default",
-        file_content=file_content,
-        file_name=file.filename,
-        user_id=0,  # Public skill
-        add_to_user_default=False,
-    )
-
-    skill_id = int(skill.metadata.labels.get("id", 0))
-    resource_library_service.update_publication(
-        db,
-        listing_id=skill_id,
-        request=ResourceLibraryPublicationUpdateRequest(
-            tags=validated_marketplace_tags,
-        ),
-        current_user=current_user,
-    )
-    return public_skill_service.get_skill_by_id(db, skill_id=skill_id)
-
-
-@standalone_route(
-    router.put("/public/{skill_id}/upload", response_model=Dict[str, Any])
-)
-async def update_public_skill_with_upload(
-    skill_id: int,
-    file: UploadFile = File(..., description="New Skill ZIP package (max 10MB)"),
-    current_user: User = Depends(security.get_admin_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Update a public Skill by uploading a new ZIP package (admin only).
-
-    Validates that the skill_id corresponds to a public skill (user_id=0).
-    The ZIP package must contain a skill folder as root directory with the following structure:
-    ```
-    my-skill.zip
-      └── my-skill/
-          ├── SKILL.md
-          └── resources/
-    ```
-
-    The Skill name and namespace cannot be changed.
-    """
-    # Verify this is a public skill (user_id=0)
-    existing_skill = (
-        db.query(Kind)
-        .filter(
-            Kind.id == skill_id,
-            Kind.user_id == 0,
-            Kind.kind == "Skill",
-            Kind.is_active == True,  # noqa: E712
-        )
-        .first()
-    )
-
-    if not existing_skill:
-        raise HTTPException(status_code=404, detail="Public skill not found")
-
-    # Validate file type
-    if not file.filename.endswith(".zip"):
-        raise HTTPException(status_code=400, detail="File must be a ZIP package (.zip)")
-
-    # Read file content
-    file_content = await file.read()
-
-    # Update public skill using service with user_id=0
-    skill = skill_kinds_service.update_skill(
-        db=db,
-        skill_id=skill_id,
-        user_id=0,  # Public skill
-        file_content=file_content,
-        file_name=file.filename,
-    )
-
-    # Convert to dict format for consistency with other public skill endpoints
-    return {
-        "id": int(skill.metadata.labels.get("id", 0)),
-        "name": skill.metadata.name,
-        "namespace": skill.metadata.namespace,
-        "description": skill.spec.description,
-        "prompt": skill.spec.prompt,
-        "version": skill.spec.version,
-        "author": skill.spec.author,
-        "tags": skill.spec.tags,
-        "bindShells": skill.spec.bindShells,
-        "is_active": True,
-        "is_public": True,
-        "created_at": None,
-        "updated_at": None,
-    }
-
-
-@standalone_route(router.get("/public/{skill_id}/download"))
 def download_public_skill(
     skill_id: int,
     request: Request,
@@ -1016,192 +631,9 @@ def download_public_skill(
     )
 
 
-@router.get("/public/{skill_id}/content", response_model=Dict[str, str])
-def get_public_skill_content(
-    skill_id: int,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Get the SKILL.md content from a public Skill ckage.
-
-    Validates that the skill_id corresponds to a public skill (user_id=0).
-    Any authenticated user can view public skill content.
-
-    Returns:
-        {"content": "SKILL.md raw content"}
-    """
-    # Verify this is a public skill (user_id=0)
-    skill = (
-        db.query(Kind)
-        .filter(
-            Kind.id == skill_id,
-            Kind.user_id == 0,
-            Kind.kind == "Skill",
-            Kind.is_active == True,  # noqa: E712
-        )
-        .first()
-    )
-
-    if not skill:
-        raise HTTPException(status_code=404, detail="Public skill not found")
-
-    # Get binary data using service with user_id=0
-    binary_data = skill_kinds_service.get_skill_binary(
-        db=db, skill_id=skill_id, user_id=0
-    )
-    if not binary_data:
-        raise HTTPException(status_code=404, detail="Public skill binary not found")
-
-    # Extract SKILL.md content from ZIP
-    try:
-        with zipfile.ZipFile(io.BytesIO(binary_data), "r") as zip_file:
-            # Find SKILL.md file
-            skill_md_content = None
-            for file_info in zip_file.filelist:
-                # Skip directory entries
-                if file_info.filename.endswith("/"):
-                    continue
-                # Check if this is SKILL.md (in format: skill-folder/SKILL.md)
-                if file_info.filename.endswith("SKILL.md"):
-                    path_parts = file_info.filename.split("/")
-                    # SKILL.md must be in a subdirectory (skill-folder/SKILL.md)
-                    if len(path_parts) == 2:
-                        with zip_file.open(file_info) as f:
-                            skill_md_content = f.read().decode("utf-8", errors="ignore")
-                        break
-
-            if not skill_md_content:
-                raise HTTPException(
-                    status_code=404, detail="SKILL.md not found in skill package"
-                )
-
-            return {"content": skill_md_content}
-
-    except zipfile.BadZipFile:
-        raise HTTPException(status_code=400, detail="Corrupted ZIP file")
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=500, detail=f"Failed to read SKILL.md: {str(e)}"
-        )
-
-
 # ============================================================================
 # Public Skill Git Import Endpoints (Admin only)
 # ============================================================================
-
-
-@router.get("/public/git/scan", response_model=GitScanResponse)
-def scan_git_repository_for_public(
-    repo_url: str = Query(..., description="Git repository URL"),
-    current_user: User = Depends(security.get_admin_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Scan a Git repository for skills (admin only, for public skill import).
-
-    Supports GitHub, GitLab, Gitee, and Gitea platforms.
-    Supports both public and private repositories via:
-    - URL embedded credentials (e.g., https://token@github.com/owner/repo)
-    - Platform integration tokens configured in Settings
-
-    Returns a list of skills found in the repository (directories containing SKILL.md)
-    along with repository authentication information.
-    """
-    skills = git_skill_service.scan_repository(repo_url, user_id=current_user.id, db=db)
-
-    return GitScanResponse(
-        repo_url=repo_url,
-        skills=[
-            {
-                "path": s.path,
-                "name": s.name,
-                "description": s.description,
-                "version": s.version,
-                "author": s.author,
-                "display_name": s.display_name,
-                "tags": s.tags,
-            }
-            for s in skills
-        ],
-        total_count=len(skills),
-    )
-
-
-@router.post("/public/git/import", response_model=GitImportResponse)
-def import_from_git_repository_for_public(
-    request: GitImportRequest,
-    current_user: User = Depends(security.get_admin_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Import selected skills from a Git repository as public skills (admin only).
-
-    Supports GitHub, GitLab, Gitee, and Gitea platforms.
-    Supports both public and private repositories via:
-    - URL embedded credentials (e.g., https://token@github.com/owner/repo)
-    - Platform integration tokens configured in Settings
-
-    Skills are imported as public skills (user_id=0).
-    If a skill with the same name already exists:
-    - If the name is in overwrite_names, the existing skill will be updated
-    - Otherwise, the skill will be skipped
-    """
-    validated_marketplace_tags = marketplace_tag_service.validate_resource_tags(
-        db,
-        request.marketplace_tags or [],
-        require_nonempty=True,
-    )
-    result = git_skill_service.import_skills(
-        repo_url=request.repo_url,
-        skill_paths=request.skill_paths,
-        namespace="default",  # Public skills always use default namespace
-        user_id=0,  # Public skill
-        overwrite_names=request.overwrite_names,
-        db=db,
-    )
-    for imported_skill in result.success:
-        resource_library_service.update_publication(
-            db,
-            listing_id=imported_skill["id"],
-            request=ResourceLibraryPublicationUpdateRequest(
-                tags=validated_marketplace_tags,
-            ),
-            current_user=current_user,
-        )
-
-    return GitImportResponse(
-        success=[
-            {
-                "name": s["name"],
-                "path": s["path"],
-                "id": s["id"],
-                "action": s["action"],
-            }
-            for s in result.success
-        ],
-        skipped=[
-            {
-                "name": s["name"],
-                "path": s["path"],
-                "reason": s["reason"],
-            }
-            for s in result.skipped
-        ],
-        failed=[
-            {
-                "name": s["name"],
-                "path": s["path"],
-                "error": s["error"],
-            }
-            for s in result.failed
-        ],
-        total_success=len(result.success),
-        total_skipped=len(result.skipped),
-        total_failed=len(result.failed),
-    )
 
 
 # ============================================================================
@@ -1210,177 +642,10 @@ def import_from_git_repository_for_public(
 # ============================================================================
 
 
-@standalone_route(router.post("/invoke", response_model=InvokeSkillResponse))
-def invoke_skill(
-    request: InvokeSkillRequest,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Get skill prompt content for runtime expansion.
-
-    Searches user's skills first, then public skills.
-    """
-    # Search user's skill first
-    skill = (
-        db.query(Kind)
-        .filter(
-            Kind.user_id == current_user.id,
-            Kind.kind == "Skill",
-            Kind.name == request.skill_name,
-            Kind.is_active == True,  # noqa: E712
-        )
-        .first()
-    )
-
-    # Then search public skill
-    if not skill:
-        skill = (
-            db.query(Kind)
-            .filter(
-                Kind.user_id == 0,
-                Kind.kind == "Skill",
-                Kind.name == request.skill_name,
-                Kind.is_active == True,  # noqa: E712
-            )
-            .first()
-        )
-
-    if not skill:
-        raise HTTPException(404, f"Skill '{request.skill_name}' not found")
-
-    skill_crd = Skill.model_validate(skill.json)
-    if not skill_crd.spec.prompt:
-        raise HTTPException(400, f"Skill '{request.skill_name}' has no prompt content")
-
-    return InvokeSkillResponse(prompt=skill_crd.spec.prompt)
-
-
 # ============================================================================
 # Skill Binding Endpoints
 # NOTE: Static routes must be defined BEFORE dynamic routes like /{skill_id}
 # ============================================================================
-
-
-@standalone_route(router.get("/bindings/me", response_model=List[SkillBindingResponse]))
-def list_my_default_skill_bindings(
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """List Skills that are enabled by default for the current user."""
-    bindings = skill_binding_service.list_user_default_bindings(db, current_user.id)
-    return [skill_binding_service.to_response(binding) for binding in bindings]
-
-
-@standalone_route(
-    router.post("/{skill_id}/bindings/me", response_model=SkillBindingResponse)
-)
-def add_skill_to_my_default(
-    skill_id: int,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Enable a Skill by default for the current user."""
-    binding = skill_binding_service.add_user_default_skill(
-        db,
-        user_id=current_user.id,
-        skill_id=skill_id,
-        created_by=current_user.id,
-    )
-    return skill_binding_service.to_response(binding)
-
-
-@standalone_route(
-    router.patch("/{skill_id}/bindings/me", response_model=SkillBindingResponse)
-)
-def update_my_default_skill_binding(
-    skill_id: int,
-    request: SkillBindingUpdateRequest,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Update exception rules for a Skill automatically enabled for the current user."""
-    skill_binding_service.get_accessible_skill(db, skill_id, current_user.id)
-    binding = skill_binding_service.update_user_default_skill_exceptions(
-        db,
-        user_id=current_user.id,
-        skill_id=skill_id,
-        exceptions=request.exceptions,
-        force_preload=request.force_preload,
-    )
-    return skill_binding_service.to_response(binding)
-
-
-@standalone_route(
-    router.delete("/{skill_id}/bindings/me", status_code=status.HTTP_204_NO_CONTENT)
-)
-def remove_skill_from_my_default(
-    skill_id: int,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Disable a Skill by default for the current user."""
-    skill_binding_service.remove_user_default_skill(
-        db,
-        user_id=current_user.id,
-        skill_id=skill_id,
-    )
-    return None
-
-
-@standalone_route(
-    router.post(
-        "/{skill_id}/bindings/groups",
-        response_model=List[SkillBindingResponse],
-    )
-)
-def add_skill_to_groups(
-    skill_id: int,
-    request: GroupSkillBindingBatchRequest,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Add a Skill to one or more groups managed by the current user."""
-    group_names = list(
-        dict.fromkeys(name.strip() for name in request.group_names if name.strip())
-    )
-    if not group_names:
-        raise HTTPException(status_code=400, detail="At least one group is required")
-
-    bindings = [
-        skill_binding_service.add_group_skill(
-            db,
-            group_namespace=group_name,
-            skill_id=skill_id,
-            created_by=current_user.id,
-            commit=False,
-        )
-        for group_name in group_names
-    ]
-    db.commit()
-    for binding in bindings:
-        db.refresh(binding)
-    return [skill_binding_service.to_response(binding) for binding in bindings]
-
-
-@router.delete(
-    "/{skill_id}/bindings/groups",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
-def remove_skill_from_group(
-    skill_id: int,
-    group_name: str = Query(..., min_length=1),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Remove a Skill from a group managed by the current user."""
-    skill_binding_service.remove_group_skill(
-        db,
-        group_namespace=group_name,
-        skill_id=skill_id,
-        removed_by=current_user.id,
-    )
-    return None
 
 
 # ============================================================================
@@ -1390,13 +655,42 @@ def remove_skill_from_group(
 # ============================================================================
 
 
-@standalone_route(router.get("/{skill_id}", response_model=Skill))
 def get_skill(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
+    for_edit: bool = False,
 ):
-    """Get Skill details by ID"""
+    """Get owned Skill details or an authorized editor's metadata."""
+    if for_edit:
+        kind = _resolve_manageable_skill(db, skill_id, current_user, action="update")
+        if kind.user_id == 0:
+            raise HTTPException(
+                status_code=403, detail="System skills use public management"
+            )
+        spec = kind.json.get("spec", {})
+        description = spec.get("description")
+        source = spec.get("source")
+        editor_source = None
+        if isinstance(source, dict):
+            editor_source = SkillSource.model_validate(
+                {
+                    key: value
+                    for key, value in sanitize_skill_source(source).items()
+                    if isinstance(value, str)
+                }
+            )
+        return Skill(
+            metadata=ObjectMeta(
+                name=kind.name,
+                namespace=kind.namespace,
+                labels={"id": str(kind.id), "user_id": str(kind.user_id)},
+            ),
+            spec=SkillSpec(
+                description=description if isinstance(description, str) else "",
+                source=editor_source,
+            ),
+        )
     skill = skill_kinds_service.get_skill_by_id(
         db=db, skill_id=skill_id, user_id=current_user.id
     )
@@ -1405,9 +699,6 @@ def get_skill(
     return skill
 
 
-@standalone_route(
-    router.post("/{skill_id}/remove-references", response_model=Dict[str, Any])
-)
 def remove_skill_references(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -1432,7 +723,6 @@ def remove_skill_references(
     return result
 
 
-@router.post("/{skill_id}/remove-reference/{ghost_id}", response_model=Dict[str, Any])
 def remove_single_skill_reference(
     skill_id: int,
     ghost_id: int,
@@ -1457,9 +747,6 @@ def remove_single_skill_reference(
     return result
 
 
-@standalone_route(
-    router.get("/{skill_id}/references", response_model=SkillReferencesResponse)
-)
 def get_skill_references(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -1482,9 +769,6 @@ def get_skill_references(
     )
 
 
-@standalone_route(
-    router.post("/{skill_id}/update-from-git", response_model=Dict[str, Any])
-)
 def update_skill_from_git(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -1514,7 +798,6 @@ def update_skill_from_git(
     return result
 
 
-@standalone_route(router.put("/{skill_id}", response_model=Skill))
 async def update_skill(
     skill_id: int,
     file: UploadFile = File(..., description="New Skill ZIP package (max 10MB)"),
@@ -1560,7 +843,6 @@ async def update_skill(
     return skill
 
 
-@standalone_route(router.delete("/{skill_id}", status_code=204))
 def delete_skill(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),

@@ -12,25 +12,20 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import get_current_user
 from app.models.user import User
 from app.models.wework_transcript import (
     EPOCH_TIME,
     WeworkTranscript,
     WeworkTranscriptArchive,
-    WeworkTranscriptTurn,
 )
 from app.schemas.wework_transcript import (
     TranscriptAppendResponse,
-    TranscriptArchiveRequest,
     TranscriptArchiveResponse,
     TranscriptLeaseRequest,
     TranscriptLeaseResponse,
     TranscriptResponse,
     TranscriptSegmentCommitRequest,
-    TranscriptTurnResponse,
-    TranscriptTurnsResponse,
 )
 from app.services import wework_transcript_service
 from app.services.wework_transcript_service import WeworkTranscriptError
@@ -44,11 +39,6 @@ router = APIRouter()
 reference_router = APIRouter()
 
 
-@router.get(
-    "/{transcript_id}",
-    response_model=TranscriptResponse,
-    response_model_by_alias=True,
-)
 def get_transcript_endpoint(
     transcript_id: str,
     portable_archive_sequence: int | None = Query(
@@ -70,13 +60,6 @@ def get_transcript_endpoint(
     )
 
 
-@standalone_route(
-    router.put(
-        "/{transcript_id}/lease/{fencing_token}",
-        response_model=TranscriptLeaseResponse,
-        response_model_by_alias=True,
-    )
-)
 def renew_lease_endpoint(
     transcript_id: str,
     fencing_token: int,
@@ -96,7 +79,6 @@ def renew_lease_endpoint(
     return _lease_response(transcript)
 
 
-# @router.post('/{transcript_id}/segments')  # Public route handled by Rust.
 @reference_router.post(
     "/{transcript_id}/segments",
     response_model=TranscriptAppendResponse,
@@ -130,62 +112,6 @@ def upload_segment_endpoint(
     }
 
 
-@router.get(
-    "/{transcript_id}/turns",
-    response_model=TranscriptTurnsResponse,
-    response_model_by_alias=True,
-)
-def list_turns_endpoint(
-    transcript_id: str,
-    after_sequence: int = Query(default=0, ge=0, alias="after"),
-    limit: int = Query(default=100, ge=1, le=500),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    transcript = _translate(
-        lambda: wework_transcript_service.get_transcript(
-            db,
-            user_id=current_user.id,
-            transcript_id=transcript_id,
-        )
-    )
-    turns = wework_transcript_service.list_turns(
-        db,
-        transcript_db_id=transcript.id,
-        after_sequence=after_sequence,
-        limit=limit + 1,
-    )
-    return TranscriptTurnsResponse(
-        turns=[_turn_response(turn) for turn in turns[:limit]],
-        currentSequence=transcript.current_sequence,
-        archivedThroughSequence=transcript.archived_through_sequence,
-        hasMore=len(turns) > limit,
-    )
-
-
-@router.post(
-    "/{transcript_id}/archive",
-    response_model=TranscriptResponse,
-    response_model_by_alias=True,
-)
-def archive_transcript_endpoint(
-    transcript_id: str,
-    request: TranscriptArchiveRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    transcript = _translate(
-        lambda: wework_transcript_service.archive_transcript(
-            db,
-            user_id=current_user.id,
-            transcript_id=transcript_id,
-            request=request,
-        )
-    )
-    return _transcript_response(db, transcript)
-
-
-@standalone_route(router.get("/{transcript_id}/archives/{archive_id}/download"))
 def get_archive_download_endpoint(
     transcript_id: str,
     archive_id: int,
@@ -262,15 +188,6 @@ def _archive_response(
         sizeBytes=archive.size_bytes,
         format=archive.format,
         createdAt=archive.created_at,
-    )
-
-
-def _turn_response(turn: WeworkTranscriptTurn) -> TranscriptTurnResponse:
-    return TranscriptTurnResponse(
-        turnId=turn.turn_id,
-        sequence=turn.sequence,
-        payload=turn.payload,
-        createdAt=turn.created_at,
     )
 
 

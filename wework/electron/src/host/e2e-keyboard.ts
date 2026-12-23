@@ -29,6 +29,7 @@ const KEYS: Record<string, string> = {
   G: 'G',
   J: 'J',
   M: 'M',
+  P: 'P',
   R: 'R',
   S: 'S',
   T: 'T',

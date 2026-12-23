@@ -77,32 +77,10 @@ def _parse_client_credentials(
     return unquote_plus(basic_client_id), unquote_plus(basic_secret)
 
 
-def _provider_base_url() -> str:
-    return oauth_provider_issuer()
-
-
-@metadata_router.get(
-    f"/.well-known/oauth-authorization-server{settings.API_PREFIX.rstrip('/')}",
-    response_model=OAuthProviderMetadata,
-)
-async def oauth_provider_metadata() -> OAuthProviderMetadata:
-    base = _provider_base_url()
-    return OAuthProviderMetadata(
-        issuer=base,
-        authorization_endpoint=f"{base}/external/oauth/authorize",
-        token_endpoint=f"{base}/external/oauth/token",
-        revocation_endpoint=f"{base}/external/oauth/revoke",
-        jwks_uri=f"{base}/external/oauth/jwks",
-        userinfo_endpoint=f"{base}/external/oauth/userinfo",
-    )
-
-
-@router.get("/jwks", response_model=OAuthJwks)
 async def jwks(db: Session = Depends(get_db)) -> OAuthJwks:
     return oauth_provider_service.jwks(db)
 
 
-@router.get("/authorize")
 async def authorize(
     response_type: str = Query(..., max_length=32),
     client_id: str = Query(..., min_length=1, max_length=100),
@@ -139,10 +117,6 @@ async def authorize(
         return _oauth_error(exc)
 
 
-@router.get(
-    "/authorization-requests/{request_id}",
-    response_model=OAuthAuthorizationRequestResponse,
-)
 async def get_authorization_request(
     request_id: str,
     db: Session = Depends(get_db),
@@ -154,41 +128,6 @@ async def get_authorization_request(
         return _oauth_error(exc)
 
 
-@router.post(
-    "/authorization-requests/{request_id}/approve",
-    response_model=OAuthAuthorizationDecisionResponse,
-)
-async def approve_authorization_request(
-    request_id: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    try:
-        return await oauth_provider_service.decide_authorization(
-            db, request_id=request_id, user=current_user, approved=True
-        )
-    except OAuthProviderError as exc:
-        return _oauth_error(exc)
-
-
-@router.post(
-    "/authorization-requests/{request_id}/deny",
-    response_model=OAuthAuthorizationDecisionResponse,
-)
-async def deny_authorization_request(
-    request_id: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    try:
-        return await oauth_provider_service.decide_authorization(
-            db, request_id=request_id, user=current_user, approved=False
-        )
-    except OAuthProviderError as exc:
-        return _oauth_error(exc)
-
-
-@router.post("/token", response_model=OAuthTokenResponse)
 async def token(
     response: Response,
     grant_type: str = Form(...),
@@ -237,7 +176,6 @@ async def token(
         return _oauth_error(exc)
 
 
-@router.post("/revoke", status_code=200)
 async def revoke(
     token: str = Form(...),
     token_type_hint: str | None = Form(default=None),
@@ -262,7 +200,6 @@ async def revoke(
         return _oauth_error(exc)
 
 
-@router.get("/userinfo", response_model=OAuthUserInfoResponse)
 async def userinfo(
     authorization: str = Header(default=""),
     db: Session = Depends(get_db),

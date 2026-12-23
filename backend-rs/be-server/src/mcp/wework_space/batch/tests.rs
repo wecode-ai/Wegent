@@ -287,7 +287,8 @@ async fn human_assignment_checks_version_then_stages_the_inbox_in_one_transactio
         &state.mysql,
         async |tx| {
             let original = &raw["items"][0];
-            let (preview, effects) = Box::pin(caller.apply(tx, entry, original, None)).await?;
+            let (preview, effects) =
+                Box::pin(caller.apply(tx, entry, None, original, None)).await?;
             assert_eq!(preview["state"], "validated");
             assert!(effects.is_none());
             let schema = Arc::new(
@@ -298,7 +299,7 @@ async fn human_assignment_checks_version_then_stages_the_inbox_in_one_transactio
             if let Entry::Edit(edit) = entry {
                 edit.expected_version = 2;
             }
-            let error = Box::pin(caller.apply(tx, entry, original, Some(&schema)))
+            let error = Box::pin(caller.apply(tx, entry, None, original, Some(&schema)))
                 .await
                 .err()
                 .unwrap();
@@ -307,7 +308,7 @@ async fn human_assignment_checks_version_then_stages_the_inbox_in_one_transactio
                 edit.expected_version = 3;
             }
             let (result, effects) =
-                Box::pin(caller.apply(tx, entry, original, Some(&schema))).await?;
+                Box::pin(caller.apply(tx, entry, None, original, Some(&schema))).await?;
             assert_eq!(result["item_version"], 4);
             assert!(effects.is_some());
             Ok(Completion::Rollback(()))
@@ -337,4 +338,39 @@ async fn human_assignment_checks_version_then_stages_the_inbox_in_one_transactio
             .any(|r| r.sql.contains("SET next_item_number=2"))
     );
     assert!(!requests.iter().any(|r| r.sql == "COMMIT"));
+}
+
+#[tokio::test]
+async fn batch_comment_source_is_checked_before_claiming_and_preview_never_writes() {
+    let db = MysqlRows::start_results(super::super::tests::fixture).await;
+    let state = crate::app_test_support::app(db.mysql.clone());
+    let jwt = encode(
+        &Header::default(),
+        &json!({"sub":"alice","exp":chrono::Utc::now().timestamp()+600}),
+        &EncodingKey::from_secret(state.auth.jwt_key.as_bytes()),
+    )
+    .unwrap();
+    let auth = format!("Bearer {jwt}");
+    let source = json!({"device_id":"device","task_id":null});
+    let mut raw = json!({"operation_key":"post","items":[{"request_id":"first","target":{"space":{"project_store":"local","device_id":"device","space_id":"42"},"item_id":"abc"},"body":"hello"}]});
+    let tool =
+        |args: &Value| parse_tool(Some(&json!({"name":COMMENT_NAME,"arguments":args}))).unwrap();
+    let result = call_with_source(&state, Some(&auth), tool(&raw), Some(source.clone()))
+        .await
+        .unwrap();
+    assert_eq!(result["error"]["code"], "invalid_request");
+    raw["preview"] = json!(true);
+    let result = call_with_source(&state, Some(&auth), tool(&raw), Some(source))
+        .await
+        .unwrap();
+    assert_eq!(
+        result["results"][0]["error"]["code"],
+        "unsupported_operation"
+    );
+    assert_eq!(result["results"][0]["committed"], false);
+    assert!(
+        !db.queries()
+            .iter()
+            .any(|q| q.contains("loop_items") || q.contains("project_chat_messages"))
+    );
 }

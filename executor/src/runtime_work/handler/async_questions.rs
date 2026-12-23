@@ -212,6 +212,9 @@ impl RuntimeWorkRpcHandler {
             ));
             prepared.request.prompt = payload["message"].clone();
         }
+        // Retain only answer text and identity in the display record. The provider
+        // prompt and attachment paths are not the user's answer presentation.
+        payload["questionReplies"] = async_question_replies(response);
         let client_user_message_id = prepared.request.subtask_id.clone();
         payload["attachments"] = prepared.request.extra["attachments"].clone();
         payload["executionRequest"] = serde_json::to_value(prepared.request)
@@ -401,6 +404,40 @@ impl RuntimeWorkRpcHandler {
             });
         }
     }
+}
+
+fn async_question_replies(response: &Value) -> Value {
+    let Some(item) = string_field(response, "itemId") else {
+        return json!([]);
+    };
+    let mut rows = Vec::new();
+    if let Some(answers) = response["answers"].as_object() {
+        for (id, value) in answers {
+            let text = value["answers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n");
+            if text.trim().is_empty()
+                && !value["attachments"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())
+            {
+                continue;
+            }
+            let target = &response["questionTargets"][id];
+            let scope = if target.is_object() { target } else { response };
+            rows.push(json!({
+                "questionItemId": target.get("questionItemId").and_then(Value::as_str).unwrap_or(&item),
+                "interactionScope": scope["interactionScope"],
+                "questionId": target.get("questionId").and_then(Value::as_str).unwrap_or(id),
+                "answer": text.trim(),
+            }));
+        }
+    }
+    Value::Array(rows)
 }
 
 fn async_reply_execution_request(
@@ -599,7 +636,7 @@ fn is_automated_source(source: &Value) -> bool {
             .get("source")
             .or_else(|| source.get("type"))
             .and_then(Value::as_str),
-        Some("connection_event" | "connection_work" | "stand_in_activity")
+        Some("connection_event" | "connection_work" | "stand_in_activity" | "wework_control")
     )
 }
 
@@ -711,6 +748,27 @@ fn question_belongs_to_current_turn(
 mod reply_tests {
     use super::*;
 
+    #[test]
+    fn async_question_group_records_only_explicit_answers_by_original_identity() {
+        let rows = async_question_replies(&json!({
+            "itemId":"first", "interactionScope":"a",
+            "questionTargets":{"second-field":{
+                "questionItemId":"second","interactionScope":"b","questionId":"question_1"
+            }},
+            "answers":{
+                "question_1":{"answers":[]},
+                "second-field":{"answers":["two\nlines"], "attachments":[{"path":"private"}]}
+            }
+        }));
+        assert_eq!(
+            rows,
+            json!([{
+                "questionItemId":"second","interactionScope":"b",
+                "questionId":"question_1","answer":"two\nlines"
+            }])
+        );
+    }
+
     fn transcript() -> Value {
         json!({"turns":[{"items":[{"type":"block","block":{"render_payload":{
             "delivery":"async","itemId":"question","interactionScope":"turn"
@@ -809,7 +867,12 @@ mod reply_tests {
             json!(now_ms() + 60_000);
         assert!(pending_async_question(&expired, &response));
 
-        for source in ["connection_work", "connection_event", "stand_in_activity"] {
+        for source in [
+            "connection_work",
+            "connection_event",
+            "stand_in_activity",
+            "wework_control",
+        ] {
             let mut with_source_followup = transcript();
             with_source_followup["turns"]
                 .as_array_mut()
@@ -948,7 +1011,12 @@ mod reply_tests {
             .unwrap());
 
         // Automated follow-ups and blocking approvals must not settle pending async questions.
-        for source in ["connection_work", "connection_event", "stand_in_activity"] {
+        for source in [
+            "connection_work",
+            "connection_event",
+            "stand_in_activity",
+            "wework_control",
+        ] {
             assert!(!payload_settles_pending_async_questions(
                 &json!({"message":"auto","source":{"source":source}}),
                 false,

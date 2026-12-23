@@ -1,5 +1,6 @@
-import type { LocalModelToolProfile } from './localModelSettings'
 import type { ProviderModel } from '../../../electron/src/host/model-configuration-contract'
+
+type LocalModelToolProfile = NonNullable<ProviderModel['tool_profile']>
 
 /** Resolve the same catalog metadata for desktop and phone provider models. */
 export function providerModelCatalogEntry(

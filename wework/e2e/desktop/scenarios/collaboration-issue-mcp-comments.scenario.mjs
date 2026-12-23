@@ -5,6 +5,11 @@ import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { createPersonalIssueAccessRegression } from '../modules/personal-issue-access.mjs'
 import { startRealObjectStorage } from '../modules/real-object-storage.mjs'
 import { verifyCollaborationBatchTools } from '../modules/collaboration-batch-tools.mjs'
+import {
+  verifyCollaborationDeliveryTools,
+  verifyCollaborationExecutorTools,
+  verifyCollaborationSpaceTools,
+} from '../modules/collaboration-space-tools.mjs'
 import { createExecutorBatchToolsRegression } from '../modules/collaboration-executor-batch-tools.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -31,6 +36,7 @@ export async function createDesktopScenario({
   let issue
   let recipient
   let recipientToken
+  let cloudEnvironment
   let requestId = 0
 
   async function request(path, options = {}) {
@@ -92,9 +98,12 @@ export async function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
-    backendEnv: storage.backendEnv,
+    backendEnv: { ...storage.backendEnv, DELIVERY_MAX_ASSET_SIZE_MB: '1' },
     handleHttp: personalAccess.handleHttp,
     cleanup: storage.stop,
+    setCloudEnvironment(environment) {
+      cloudEnvironment = environment
+    },
 
     async prepareCloud(cloud) {
       backendUrl = cloud.backendUrl
@@ -137,6 +146,13 @@ export async function createDesktopScenario({
       })
       await personalAccess.prepare(cloud, project, issue)
       await verifyCollaborationBatchTools({ request, project })
+      await verifyCollaborationSpaceTools({
+        cloud,
+        project,
+        issue,
+        recipient,
+        recipientToken,
+      })
     },
 
     async verify(control) {
@@ -223,6 +239,18 @@ export async function createDesktopScenario({
       )
       console.log(`[e2e] Issue comment assertions completed at ${new Date().toISOString()}`)
       await personalAccess.verify(control)
+      await verifyCollaborationExecutorTools({
+        cloud: cloudEnvironment,
+        project,
+        issue,
+      })
+      await verifyCollaborationDeliveryTools({
+        cloud: cloudEnvironment,
+        project,
+        issue,
+        recipient,
+        resultDir,
+      })
     },
   }
 }

@@ -246,18 +246,7 @@ impl Intent {
         if self.runtime != "acp" {
             return Ok(provider);
         }
-        let option = self
-            .model_options
-            .get("providerInstanceId")
-            .filter(|v| !v.is_null());
-        if provider.is_some() && option.is_some_and(|v| v.as_str() != provider) {
-            return Err(bad_request("Conflicting ACP provider instance selections"));
-        }
-        provider
-            .or_else(|| option.and_then(Value::as_str))
-            .filter(|p| valid_provider(p))
-            .map(Some)
-            .ok_or_else(|| bad_request("ACP provider instance is required"))
+        resolve_acp_provider(provider, &self.model_options).map(Some)
     }
 
     fn workspace(&self) -> Result<Option<&str>, FastApiError> {
@@ -325,13 +314,14 @@ impl Intent {
         if self.compile_on_device && kind == Some("runtime") {
             return Ok(None);
         }
+        let mut name = name;
         if self.runtime == "acp" {
-            if !matches!(kind, None | Some("runtime")) {
-                return Err(bad_request(
-                    "ACP models must be selected from the target device instance",
-                ));
+            let provider =
+                resolve_acp_provider(self.provider_instance_id.as_deref(), &self.model_options)?;
+            match resolve_acp_model(provider, Some(name), kind, &self.model_options)? {
+                AcpModelResolution::DelegatedCloud { model_id } => name = model_id,
+                AcpModelResolution::Native { .. } | AcpModelResolution::None => return Ok(None),
             }
-            return Ok(None);
         }
         if !matches!(kind, Some("public" | "user" | "group")) {
             return Err(invalid());
@@ -358,6 +348,76 @@ impl Intent {
             from_persisted: false,
         }))
     }
+}
+
+pub(super) enum AcpModelResolution<'a> {
+    None,
+    Native {
+        model_id: &'a str,
+        provider: &'a str,
+    },
+    DelegatedCloud {
+        model_id: &'a str,
+    },
+}
+
+pub(super) fn resolve_acp_provider<'a>(
+    provider: Option<&'a str>,
+    options: &'a Map<String, Value>,
+) -> Result<&'a str, FastApiError> {
+    let provider = provider.filter(|p| !p.trim().is_empty());
+    let option = options.get("providerInstanceId").filter(|v| !v.is_null());
+    if provider.is_some() && option.is_some_and(|v| v.as_str() != provider) {
+        return Err(bad_request("Conflicting ACP provider instance selections"));
+    }
+    provider
+        .or_else(|| option.and_then(Value::as_str))
+        .filter(|p| valid_provider(p))
+        .ok_or_else(|| bad_request("ACP provider instance is required"))
+}
+
+pub(super) fn resolve_acp_model<'a>(
+    provider: &'a str,
+    model_id: Option<&'a str>,
+    model_type: Option<&'a str>,
+    options: &'a Map<String, Value>,
+) -> Result<AcpModelResolution<'a>, FastApiError> {
+    let delegated = (provider == "antigravity"
+        && matches!(model_type, Some("public" | "user" | "group")))
+    .then(|| {
+        options
+            .get("weworkAntigravityModel")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    })
+    .flatten();
+    if let Some(delegated_model) = delegated {
+        return Ok(AcpModelResolution::DelegatedCloud {
+            model_id: delegated_model,
+        });
+    }
+    if !matches!(model_type, None | Some("runtime")) {
+        return Err(bad_request(
+            "ACP models must be selected from the target device instance",
+        ));
+    }
+    if options
+        .get("runnerModelProvider")
+        .is_some_and(|p| !p.is_null() && p.as_str() != Some(provider))
+    {
+        return Err(bad_request(
+            "ACP model does not belong to the selected instance",
+        ));
+    }
+    let native_model_id = options
+        .get("nativeModelId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| model_id.filter(|s| !s.is_empty()));
+    Ok(match native_model_id {
+        Some(model_id) => AcpModelResolution::Native { model_id, provider },
+        None => AcpModelResolution::None,
+    })
 }
 
 pub(super) fn delegated_origin(origin: &Map<String, Value>) -> bool {
@@ -455,7 +515,7 @@ async fn compile(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
     let native = intent.native_team_model().filter(|_| !on_device);
-    let model = if runner.is_some() || native.is_some() {
+    let model = if intent.runtime != "acp" && (runner.is_some() || native.is_some()) {
         Ok(None)
     } else {
         intent.cloud_model()
@@ -519,20 +579,19 @@ async fn compile(
         execution["model_config"]["default_headers"]["X-Wegent-Upstream-Header-wecode-executor"] =
             json!("claude");
     }
-    if intent.runtime == "acp" && !on_device && intent.model_id.is_some() {
-        if intent
-            .model_options
-            .get("runnerModelProvider")
-            .is_some_and(|p| !p.is_null() && p.as_str() != provider)
+    if intent.runtime == "acp" && !on_device {
+        if let Some(instance) = provider
+            && let AcpModelResolution::Native { model_id, provider } = resolve_acp_model(
+                instance,
+                intent.model_id.as_deref(),
+                intent.model_type.as_deref(),
+                options,
+            )?
         {
-            return Err(bad_request(
-                "ACP model does not belong to the selected instance",
-            ));
+            execution["model_config"] = json!({"model_id": model_id, "model_provider": provider});
         }
-        execution["model_config"] = json!({"model_id":intent.model_id,"model_provider":provider});
-    }
-    if let Some(runner) = runner {
-        execution["model_config"] = json!({"model_id":intent.model_id,"model_provider":runner});
+    } else if let Some(runner) = runner {
+        execution["model_config"] = json!({"model_id": intent.model_id, "model_provider": runner});
     }
     apply_runtime_options(&mut execution, options)?;
     execution["client_user_message_id"] = json!(intent.client_user_message_id);

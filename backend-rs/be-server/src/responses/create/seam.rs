@@ -284,6 +284,17 @@ pub async fn dispatch_create(
         // dispatch fire-and-forget, and forward the pushed events as SSE. Only
         // the non-streaming request renders the queued response.
         if branch == CreateBranch::CallbackStream {
+            if target
+                .url
+                .as_deref()
+                .is_some_and(super::package_runtime::is_target)
+            {
+                recover_before_dispatch(state, &mut request, None).await?;
+                if let Err(error) = mark_subtask_running(state, &request).await {
+                    persist_dispatch_start_failure(state, &request, &error).await;
+                    return Err(error);
+                }
+            }
             let events = super::streaming_bridge::stream_callback(
                 state,
                 &request,
@@ -340,6 +351,22 @@ pub async fn dispatch_create(
     // SSE target (chat-shell): stream the transformed upstream events to the
     // caller (`raw_chat_stream` + `create_streaming_response`).
     if branch == CreateBranch::ChatShellStream {
+        if target
+            .url
+            .as_deref()
+            .is_some_and(super::package_runtime::is_target)
+        {
+            super::sse_sync::claim_embedded_dispatch(state, &request)
+                .await
+                .map_err(|error| {
+                    if error == wegent_responses_streaming::streaming_bridge::SUBTASK_NOT_DISPATCHABLE {
+                        FastApiError::detail(StatusCode::CONFLICT, error)
+                    } else {
+                        tracing::error!(%error, task_id = request.task_id, "embedded Chat dispatch claim failed");
+                        FastApiError::internal()
+                    }
+                })?;
+        }
         let events = super::streaming_bridge::stream(
             state,
             &request,
@@ -622,11 +649,6 @@ pub(super) async fn dispatch_executor_after_subscribe(
 ) -> Result<(), FastApiError> {
     if let Some(url) = target_url {
         if super::package_runtime::is_target(url) {
-            recover_before_dispatch(state, request, None).await?;
-            if let Err(error) = mark_subtask_running(state, request).await {
-                persist_dispatch_start_failure(state, request, &error).await;
-                return Err(error);
-            }
             background::enqueue_chat_shell(state, Some(url), request.clone(), request_id).await?;
         } else {
             // The OpenAPI streaming path creates no Task of its own, so its

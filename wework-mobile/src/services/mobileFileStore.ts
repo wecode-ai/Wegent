@@ -1,3 +1,5 @@
+import { gitRelativePath, selectedGitPatch } from '@/domain/mobileWorkspaceGit'
+import { takeGitPreview } from './mobileWorkspaceGit'
 import type { WorkspaceFileChunkResponse } from '../../../packages/chat-core/src/workspace-files'
 import {
   isLikelyTextContent,
@@ -47,8 +49,11 @@ function selectFileDiff(
   request: Extract<MobileFileRequest, { kind: 'diff' | 'git-diff' }>
 ): string {
   if (request.path === undefined) return text
-  const target =
-    request.kind === 'git-diff' ? request.target : { path: request.summary.workspace_path }
+  if (request.kind === 'git-diff') {
+    const patch = selectedGitPatch(text, gitRelativePath(request.target.path, request.path))
+    return patch.endsWith('\n') ? patch : patch + '\n'
+  }
+  const target = { path: request.summary.workspace_path }
   const path = resolveWorkspaceFilePath(target, request.path)
   if (!path) throw new Error('文件差异路径无效')
   const sections = parseUnifiedDiff(text)
@@ -203,9 +208,14 @@ export class MobileFileStore {
     }
   }
 
-  invalidate(request: MobileFileRequest) {
+  invalidate(request: MobileFileRequest, completedUri?: string) {
     const key = mobileFileKey(request)
-    for (const controller of this.pending.get(key) ?? []) controller.abort()
+    if (completedUri !== undefined) {
+      // A rejected image must not evict a newer download or abort a different reader.
+      if (this.cache.get(key)?.complete?.document.uri !== completedUri) return
+    } else {
+      for (const controller of this.pending.get(key) ?? []) controller.abort()
+    }
     this.removeCached(key)
   }
 
@@ -244,8 +254,14 @@ export class MobileFileStore {
   private cacheFile(key: string, loaded: NativeFileRead, complete: boolean) {
     const previous = this.cache.get(key)
     const current = { ...previous }
-    if (complete) current.complete = loaded
-    else {
+    if (complete) {
+      current.complete = loaded
+      if (
+        loaded.document.mimeType.startsWith('image/') &&
+        workspaceFilePreviewKind(loaded.document.name, loaded.document.mimeType) === 'binary'
+      )
+        current.preview = loaded
+    } else {
       current.preview = loaded
       if (loaded.complete) current.complete = loaded
     }
@@ -314,18 +330,28 @@ export class MobileFileStore {
   ): Promise<FileReadResult> {
     let name = mobileFileName(request)
     if (request.kind === 'diff' || request.kind === 'git-diff') {
+      const preview =
+        request.kind === 'git-diff' ? await takeGitPreview(request, options.signal) : undefined
       const patch =
         request.kind === 'diff'
           ? await this.api.readFileChangesDiff(request.summary, request.taskId)
-          : await this.api.getWorkspaceGitDiff(
+          : (preview ??
+            (await this.api.getWorkspaceGitDiff(
               request.target.deviceId,
               request.target.path,
               request.selection,
               options.signal,
-              request.target.taskId
-            )
+              request.target.taskId,
+              request.path,
+              request.oldPath
+            )))
       throwIfAborted(options.signal)
-      const text = selectFileDiff(patch, request)
+      const text =
+        preview === undefined
+          ? selectFileDiff(patch, request)
+          : preview.endsWith('\n')
+            ? preview
+            : preview + '\n'
       file.write(text)
       return {
         complete: true,
@@ -421,7 +447,15 @@ export class MobileFileStore {
     const handle = file.open()
     try {
       await copyWorkspaceFileChunks(
-        offset => this.api.readWorkspaceFileChunk(deviceId, request.path, offset, root, taskId),
+        offset =>
+          this.api.readWorkspaceFileChunk(
+            deviceId,
+            request.path,
+            offset,
+            root,
+            taskId,
+            options.signal
+          ),
         bytes => handle.writeBytes(bytes),
         options
       )

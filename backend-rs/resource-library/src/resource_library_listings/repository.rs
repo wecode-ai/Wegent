@@ -492,6 +492,24 @@ where
         .await
 }
 
+/// Read the canonical active binding without scanning the caller's other bindings.
+pub(super) async fn fetch_user_default_binding(
+    mysql: &impl Mysql,
+    user_id: i64,
+    skill_id: i64,
+) -> MysqlResult<Option<KindRow>> {
+    mysql
+        .fetch_optional(
+            format!(
+                "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = {user_id} \
+             AND kinds.kind = 'SkillBinding' AND kinds.namespace = 'default' \
+             AND kinds.name = 'user-{user_id}-skill-{skill_id}' AND kinds.is_active = true LIMIT 1"
+            ),
+            (),
+        )
+        .await
+}
+
 /// One discovery page query.
 pub async fn fetch_discovery_rows<M>(mysql: &M, sql: &str) -> MysqlResult<Vec<ListingRow>>
 where

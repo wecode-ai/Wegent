@@ -5,8 +5,8 @@
 //! An owned Device resolved once, distinct from caller-supplied aliases.
 
 use super::{DeviceKindRow, DeviceType, RuntimeRouteIdentity, identity_from_device};
+use brz_mysql::MysqlExecutor;
 use brz_mysql::MysqlResult;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceBinding {
@@ -40,7 +40,11 @@ impl DeviceBinding {
     }
 
     /// Revalidate the exact owned record; never reinterpret its name as an alias.
-    pub async fn validate_on<Q: MysqlQuery>(&self, query: &mut Q, owner: i64) -> MysqlResult<bool> {
+    pub async fn validate_on<Q: MysqlExecutor>(
+        &self,
+        query: &mut Q,
+        owner: i64,
+    ) -> MysqlResult<bool> {
         if owner != self.owner {
             return Ok(false);
         }

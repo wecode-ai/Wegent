@@ -89,7 +89,7 @@ fn modern_key<'a>(document: &'a Value, plugins: &[PluginRow]) -> Option<&'a str>
 }
 
 /// A surviving different catalog identity must stay independent of official defaults.
-pub(super) async fn existing_modern_catalogs<Q: MysqlQuery>(
+pub(super) async fn existing_modern_catalogs<Q: MysqlExecutor>(
     query: &mut Q,
     plugins: &[PluginRow],
     rows: &[InstalledKindRow],
@@ -255,7 +255,7 @@ fn manual_candidate(row: &InstalledKindRow) -> Option<ManualCandidate> {
 }
 
 /// A name-only catalog repair must not replace an explicitly retained old package.
-pub(in crate::plugins_installed) async fn manual_installations_on<Q: MysqlQuery>(
+pub(in crate::plugins_installed) async fn manual_installations_on<Q: MysqlExecutor>(
     query: &mut Q,
     rows: &[InstalledKindRow],
 ) -> MysqlResult<BTreeSet<i64>> {
@@ -282,7 +282,7 @@ pub(in crate::plugins_installed) async fn manual_installations_on<Q: MysqlQuery>
 }
 
 /// Resolve only the system catalog IDs actually cited by candidate installation rows.
-pub(super) async fn referenced_catalogs<Q: MysqlQuery>(
+pub(super) async fn referenced_catalogs<Q: MysqlExecutor>(
     query: &mut Q,
     rows: &[InstalledKindRow],
 ) -> MysqlResult<Vec<InstalledKindRow>> {
@@ -308,7 +308,7 @@ pub(super) async fn referenced_catalogs<Q: MysqlQuery>(
     referenced_catalog_ids(query, ids).await
 }
 
-async fn referenced_catalog_ids<Q: MysqlQuery>(
+async fn referenced_catalog_ids<Q: MysqlExecutor>(
     query: &mut Q,
     ids: BTreeSet<i64>,
 ) -> MysqlResult<Vec<InstalledKindRow>> {

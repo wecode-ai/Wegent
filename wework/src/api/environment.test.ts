@@ -36,9 +36,13 @@ describe('workspace diff summary', () => {
     const info = await loadProjectEnvironment({ executeCommand }, null, {
       deviceId: 'device-1',
       path: '/workspace/project',
+      taskId: 'task-42',
     })
 
     expect([info.additions, info.deletions]).toEqual(fixture.counts)
+    expect(executeCommand.mock.calls.every(([, request]) => request.task_id === 'task-42')).toBe(
+      true
+    )
     expect(
       executeCommand.mock.calls.filter(
         ([, request]) => request.command_key === 'git_status_porcelain'

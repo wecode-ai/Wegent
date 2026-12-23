@@ -60,6 +60,36 @@ fn configure_owner(
 }
 
 #[test]
+fn offline_login_reservation_survives_only_the_matching_native_restore() {
+    let base = "https://backend.example";
+    for native_user in [7, 8] {
+        let context = LocalAuthContext::new(Arc::new(Mutex::new(None)));
+        context.clear(Some(PluginAccountScope::new(base, 7).unwrap()));
+        let logins = Arc::new(PendingLogins::default());
+        let context = context.with_pending_logins(logins.clone());
+        let revision = logins.revision();
+        let probe = logins
+            .probe_local(revision, ("plugin".into(), "mail".into()), false)
+            .unwrap();
+        assert!(!context.available(false));
+        *context.connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: base.into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        });
+        context
+            .configure(json!({"configuration_revision":1,"session":null}))
+            .unwrap();
+        assert_eq!(logins.revision(), revision);
+        configure_owner(&context, 2, base, (native_user, "user"), "device");
+        assert_eq!(
+            logins.begin_local(revision, &probe, false).is_some(),
+            native_user == 7
+        );
+    }
+}
+
+#[test]
 fn native_availability_does_not_change_device_registration_or_cloud_mode() {
     let context = context("http://127.0.0.1:1");
     assert!(!context.available(false));

@@ -221,7 +221,127 @@ test('publishes a retryable local runtime status without a configured executor',
   assert.equal(ExecutorRuntimeClient.fromEnvironment.mock.callCount(), 0)
 })
 
+test('deferred executor mode starts immediately and attaches once the local endpoint opens', async t => {
+  const { createServer: createNetServer } = await import('node:net')
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'wework-deferred-exec-'))
+  const endpoint =
+    process.platform === 'win32'
+      ? `\\\\.\\pipe\\wework-deferred-test-${process.pid}-${Date.now()}`
+      : join(dir, 'executor.sock')
+  const token = 'deferred-test-token'
+  const previous = {
+    WEWORK_MANAGED_EXECUTOR_UNAVAILABLE: process.env.WEWORK_MANAGED_EXECUTOR_UNAVAILABLE,
+    WEWORK_MANAGED_EXECUTOR_DEFERRED: process.env.WEWORK_MANAGED_EXECUTOR_DEFERRED,
+    WEWORK_EXECUTOR_ENDPOINT: process.env.WEWORK_EXECUTOR_ENDPOINT,
+    WEWORK_EXECUTOR_TOKEN: process.env.WEWORK_EXECUTOR_TOKEN,
+  }
+  delete process.env.WEWORK_MANAGED_EXECUTOR_UNAVAILABLE
+  process.env.WEWORK_MANAGED_EXECUTOR_DEFERRED = '1'
+  process.env.WEWORK_EXECUTOR_ENDPOINT = endpoint
+  process.env.WEWORK_EXECUTOR_TOKEN = token
+  const cleanups = []
+  let server
+  t.after(async () => {
+    for (const cleanup of cleanups.reverse()) await cleanup?.()
+    if (server) await new Promise(resolve => server.close(resolve))
+    for (const [k, v] of Object.entries(previous)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  const handlers = new Map()
+  await apply({
+    sessions: {},
+    weworkDesktop: { weworkSync: {} },
+    weworkRequestSecurity: createRequestSecurity(
+      {
+        requestRejection: request =>
+          request.headers.cookie === 'session=authenticated' ? undefined : 401,
+      },
+      3000
+    ),
+    webServer: {
+      register: ({ path, handler }) => handlers.set(path, handler),
+    },
+    effect: (callback, label) => {
+      if (label.startsWith('wework-executor-runtime: /') || label.endsWith(': transport')) {
+        const teardown = callback()
+        if (typeof teardown === 'function') cleanups.push(teardown)
+      }
+    },
+    reflect: { provide: () => {} },
+  })
+  const describe = handlers.get('/wework/executor/v1')
+  const probe = async () => {
+    const req = executorEventRequest()
+    req.url = '/wework/executor/v1'
+    req.headers = { host: '127.0.0.1:3000', cookie: 'session=authenticated' }
+    const res = responseFixture()
+    await describe(req, res)
+    return res
+  }
+  const before = await probe()
+  assert.equal(before.status, 503)
+  assert.equal(JSON.parse(before.body).error.code, 'runtime_not_ready')
+
+  server = createNetServer(socket => {
+    socket.setEncoding('utf8')
+    let buf = ''
+    socket.on('data', chunk => {
+      buf += chunk
+      const lines = buf.split('\n')
+      buf = lines.pop() ?? ''
+      for (const line of lines) {
+        if (!line.trim()) continue
+        const msg = JSON.parse(line)
+        if (msg.type === 'authenticate' && msg.token === token) {
+          socket.write(
+            `${JSON.stringify({ type: 'authenticated', ok: true, protocol_version: 1 })}\n`
+          )
+        } else if (msg.type === 'request' && msg.method === 'executor.protocol.describe') {
+          socket.write(
+            `${JSON.stringify({
+              type: 'response',
+              id: msg.id,
+              ok: true,
+              result: {
+                protocol_version: 1,
+                device_id: 'deferred-device',
+                capabilities: ['runtime-work'],
+                renderer_methods: ['runtime.tasks.list'],
+              },
+            })}\n`
+          )
+        }
+      }
+    })
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(endpoint, resolve)
+  })
+
+  const deadline = Date.now() + 5_000
+  let readyResponse = null
+  while (Date.now() < deadline) {
+    const res = await probe()
+    if (res.status === 200) {
+      readyResponse = res
+      break
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.ok(readyResponse, 'Deferred executor client did not attach after endpoint started')
+  assert.equal(JSON.parse(readyResponse.body).executor.device_id, 'deferred-device')
+})
+
 async function registeredHandler(t, client, path) {
+  ExecutorRuntimeClient.fromEnvironment.mock?.restore?.()
   t.mock.method(ExecutorRuntimeClient, 'fromEnvironment', () => ({
     start: async () => {},
     ...client,

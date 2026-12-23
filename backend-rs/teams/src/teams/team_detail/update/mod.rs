@@ -94,8 +94,8 @@ async fn update_team(
         }
         validate_shells(&shells)?;
     }
-    save(state, &team, &doc).await?;
-    response::refresh(state, team_id).await
+    let saved = save(state, &team, &doc).await?;
+    response::summary(state, saved).await
 }
 
 async fn can_edit(
@@ -331,7 +331,11 @@ fn validate_shells(shells: &[(String, String)]) -> Result<(), FastApiError> {
 fn keys(id: i64, owner: i64, scope: &str, name: &str) -> Vec<String> {
     crate::create::keys("Team", id, owner, scope, name)
 }
-async fn save(state: &TeamsState, team: &KindRecord, doc: &Document) -> Result<(), FastApiError> {
+async fn save(
+    state: &TeamsState,
+    team: &KindRecord,
+    doc: &Document,
+) -> Result<repo::KindRow, FastApiError> {
     let json = python_dumps(&serde_json::to_value(doc).map_err(internal)?);
     let scope = &doc.metadata.namespace;
     let name = &doc.metadata.name;
@@ -368,7 +372,7 @@ async fn save(state: &TeamsState, team: &KindRecord, doc: &Document) -> Result<(
                     tracing::warn!(%error, "team cache invalidation failed");
                 }
             }
-            Ok(())
+            response::refresh(tx, team.id).await
         })
         .await
         .map_err(internal)

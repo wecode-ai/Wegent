@@ -1678,3 +1678,13 @@ def test_migrated_mcp_methods_leave_other_python_routes_registered(
     assert any(
         route.path == "/health" and "GET" in route.methods for route in app.routes
     )
+
+
+def test_all_mounted_mcp_managers_start(monkeypatch):
+    monkeypatch.setattr(settings, "LEGACY_API_ONLY", False)
+    monkeypatch.setattr(settings, "EXTERNAL_KNOWLEDGE_MCP_ENABLED", False)
+    from app.mcp_server.server import MCP_APP_SPECS
+
+    assert [server for _, server in get_mcp_lifespan_servers()] == [
+        spec.server for spec in MCP_APP_SPECS
+    ]

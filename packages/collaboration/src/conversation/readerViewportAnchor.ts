@@ -146,7 +146,7 @@ export function createReaderViewportAnchor(
     let appliedScrollTop = 0
     recordConversationScrollWrite(
       scroller,
-      CONVERSATION_SCROLL_WRITE_SOURCE.contentPosition,
+      CONVERSATION_SCROLL_WRITE_SOURCE.layoutAnchor,
       previousScrollTop + correction,
       () => {
         scroller.scrollTop = previousScrollTop + correction

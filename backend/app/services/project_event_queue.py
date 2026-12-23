@@ -7,11 +7,16 @@ from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from itertools import zip_longest
 
-from sqlalchemy import Select, and_, case, literal, or_, select, union_all
+from sqlalchemy import Select, and_, case, column, func, literal, or_, select, union_all
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.models.delivery import LoopNode, ProjectIncomingEvent, loop_datetime_is_unset
+from app.models.delivery import (
+    LoopNode,
+    ProjectIncomingEvent,
+    loop_datetime_is_unset,
+    loop_node_schema,
+)
 from app.services.project_event_wakeup import (
     NATIVE_DISPATCH,
     NATIVE_QUEUED,
@@ -80,9 +85,10 @@ class PendingEventCursor:
     def __init__(self) -> None:
         self._after: dict[str, str] = {}
 
-    def _windows(self, now: datetime) -> Iterator[tuple[str, int, Select]]:
-        table = LoopNode.__table__
-        rows = table.c
+    def _windows(
+        self, now: datetime, key: ColumnElement[str]
+    ) -> Iterator[tuple[str, int, Select]]:
+        rows = LoopNode.__table__.c
         end = now + timedelta(microseconds=1)
         for start, stop, size in (
             (PYTHON_READY_PREFIX, _PYTHON_DEADLINES, 64),
@@ -91,10 +97,8 @@ class PendingEventCursor:
             (_PYTHON_DEADLINES, deadline_key(end, "", shared=False), 36),
             (_SHARED_DEADLINES, deadline_key(end, ""), 36),
         ):
-            key = rows.storage_prefix
             yield start, size, (
                 select(rows.id, key.label("marker"), literal(start).label("queue"))
-                .with_hint(table, "FORCE INDEX (storage_prefix)", "mysql")
                 .where(key > self._after.get(start, start), key < stop)
                 .order_by(key)
                 .limit(size)
@@ -104,20 +108,16 @@ class PendingEventCursor:
         # failures without scanning their rows or filtering JSON before LIMIT.
         for phase, size in (("received", 64), ("processing", 18), ("failed", 18)):
             first = (
-                select(rows.id)
-                .with_hint(table, "FORCE INDEX (ix_loop_items_resource_type)", "mysql")
+                select(func.min(rows.id))
                 .where(
                     rows.resource_type == "incoming_event",
                     rows.id > self._after.get(phase, ""),
                 )
-                .order_by(rows.id)
-                .limit(1)
                 .correlate(None)
                 .scalar_subquery()
             )
             yield phase, size, (
                 select(rows.id, rows.id.label("marker"), literal(phase).label("queue"))
-                .with_hint(table, "FORCE INDEX (ix_loop_items_status)", "mysql")
                 .where(rows.status == phase, rows.id >= first)
                 .order_by(rows.id)
                 .limit(size)
@@ -128,7 +128,14 @@ class PendingEventCursor:
     ) -> list[str]:
         table = LoopNode.__table__
         rows = table.c
-        windows = list(self._windows(now))
+        schema = loop_node_schema(db.connection())
+        # Only the generated column is indexed when empty prefixes use a sentinel.
+        prefix = (
+            column("unique_storage_prefix", rows.storage_prefix.type)
+            if schema.generated_prefix
+            else rows.storage_prefix
+        )
+        windows = list(self._windows(now, prefix))
         page = union_all(
             *(select(window.subquery()) for _, _, window in windows)
         ).subquery()
@@ -168,8 +175,12 @@ class PendingEventCursor:
         if stale:
             db.execute(
                 table.update()
-                .where(rows.storage_prefix.in_(stale), finished)
-                .values(storage_prefix=None)
+                .where(prefix.in_(stale), finished)
+                .values(
+                    storage_prefix=(
+                        "" if "storage_prefix" in schema.non_nullable else None
+                    )
+                )
             )
             db.commit()
 

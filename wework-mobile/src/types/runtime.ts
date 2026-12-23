@@ -301,6 +301,7 @@ export interface RuntimeWorkspaceOpenResponse {
 export type { RuntimeWorktreePreflightResponse } from '../../../packages/chat-core/src/worktree-types'
 
 export interface ConversationItem {
+  pinThreadId?: string | null
   address: RuntimeTaskAddress
   sourceWorkspacePath: string
   title: string

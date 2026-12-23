@@ -29,6 +29,7 @@
 //! The post-commit `users` reload reproduces SQLAlchemy's `expire_on_commit`:
 //! the response path re-reads the caller by primary key before its first read.
 mod create;
+pub use create::create_for_user;
 mod fields;
 pub(crate) use fields::workflow_definition_value;
 mod metadata;
@@ -83,7 +84,7 @@ async fn update_cloud_project(
     #[auth] current_user: SessionUser,
     body: Value,
 ) -> Result<CollaborativeProject, FastApiError> {
-    update_project(state, project_id, &current_user, &body).await
+    update_project(state, project_id, &current_user.0, &body).await
 }
 
 /// Marker carried on the sentinel error that ends a rejected transaction.
@@ -128,10 +129,10 @@ fn map_update_error(error: brz_mysql::MysqlError) -> FastApiError {
 }
 
 /// Handler body for `PATCH /api/v1/cloud-projects/{project_id}`.
-async fn update_project(
+pub async fn update_project(
     state: &ProjectState,
     project_id: &str,
-    current_user: &SessionUser,
+    current_user: &wegent_identity::auth::UserRow,
     body: &Value,
 ) -> Result<CollaborativeProject, FastApiError> {
     // FastAPI validates the path parameter and the body before the endpoint
@@ -140,7 +141,7 @@ async fn update_project(
     let update = CloudProjectUpdate::decode(body)?;
 
     // `require_cloud_project_role(db, project_id, user_id, Maintainer)`.
-    let user_id = current_user.0.id;
+    let user_id = current_user.id;
     let target = update_target(&state.mysql, project_number, user_id)
         .await
         .map_err(internal_error)?
@@ -151,12 +152,13 @@ async fn update_project(
     }
 
     let jwt_key = provider::jwt_key();
-    let pending = state
+    let (pending, project) = state
         .mysql
         .with_transaction(async |transaction| {
             apply_update(transaction, &update, &target, user_id, &jwt_key).await?;
+            let project = refresh_project(&mut *transaction, project_number).await?;
             if update.tag_change.is_some() {
-                return Ok(None);
+                return Ok((None, project));
             }
             crate::loop_item_executions::recheck_updated_project(
                 transaction,
@@ -165,7 +167,7 @@ async fn update_project(
                 user_id,
             )
             .await
-            .map(Some)
+            .map(|pending| (Some(pending), project))
         })
         .await
         .map_err(map_update_error)?;
@@ -173,19 +175,14 @@ async fn update_project(
         pending.publish(state).await.map_err(internal_error)?;
     }
 
-    // `db.refresh(project)`: the unlabeled entity projection re-reads the
-    // committed row.
-    let project = refresh_project(&state.mysql, project_number)
-        .await
-        .map_err(internal_error)?
-        .ok_or_else(cloud_project_not_found)?;
+    let project = project.ok_or_else(cloud_project_not_found)?;
 
     // `expire_on_commit` reloads the caller through a `Session.get` before the
     // response path dereferences `current_user.id`.
     let reloaded_name = reload_user(&state.mysql, user_id)
         .await
         .map_err(internal_error)?
-        .unwrap_or_else(|| current_user.0.user_name.clone());
+        .unwrap_or_else(|| current_user.user_name.clone());
 
     // Reauthorize after the commit. Keep the refreshed entity for the body,
     // just as the source session does, and derive both permission fields from
@@ -389,8 +386,8 @@ fn render_python_datetime(value: chrono::NaiveDateTime) -> String {
 
 /// `db.refresh(project)`: re-read the project through the unlabeled entity
 /// projection and adapt it to the shared response row.
-async fn refresh_project<M: Mysql>(
-    mysql: &M,
+async fn refresh_project(
+    mut mysql: impl brz_mysql::MysqlExecutor,
     project_id: i64,
 ) -> Result<Option<ProjectListRow>, brz_mysql::MysqlError> {
     #[derive(Debug, FromMysqlRow)]

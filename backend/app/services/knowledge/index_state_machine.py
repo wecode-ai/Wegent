@@ -327,6 +327,12 @@ def _prepare_document_index_enqueue(
             generation=decision.generation,
             previous_index_status=previous_snapshot_status,
         )
+    elif replace_active and expected_generation is not None:
+        advance_external_refresh_snapshot(
+            document,
+            expected_generation=expected_generation,
+            next_generation=decision.generation,
+        )
     document.index_generation = decision.generation
     document.index_status = DocumentIndexStatus(decision.next_status)
     document.clear_processing_error_payload()

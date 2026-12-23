@@ -27,7 +27,14 @@ import type {
   WorkbenchMessage,
 } from '@/types/workbench'
 import type { RuntimePaneMessageAction } from './runtimePaneMessages'
-import { mergeRuntimeConversationTurns } from './runtimeConversationTurns'
+import {
+  excludeSupersededTurns,
+  findHistoryTurn,
+  hasStartedTurnForMessage,
+  hasUnsettledHistory,
+  indexRuntimeHistorySnapshot,
+  mergeRuntimeConversationTurns,
+} from './runtimeConversationTurns'
 
 const MAX_CONVERSATION_CACHE_ENTRIES = 50
 export const MAX_RUNTIME_SUBAGENT_STATUSES = 256
@@ -97,7 +104,7 @@ export function recordRuntimeTranscriptAuthority(
     threadId,
     turns: new Map(
       turns.flatMap(turn => {
-        const current = currentTurns.find(candidate => candidate.id === turn.id)
+        const current = turn.id ? currentTurns[findHistoryTurn(currentTurns, turn.id)] : undefined
         return turn.id && !turn.contentTruncated && current?.status === turn.status
           ? [[turn.id, turn.status]]
           : []
@@ -261,6 +268,10 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
         ? new Map([...previous.turns, ...current.turns])
         : current.turns,
   }))
+  // Filter each side before matching user IDs across aliases. A retired
+  // native turn must not claim a pending message from the other cache.
+  removeSupersededAliasTurns(previousKey, nextKey)
+  removeSupersededAliasTurns(nextKey, previousKey)
   moveEntry(
     supersededTurnIdsByConversation,
     previousKey,
@@ -304,8 +315,19 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
   moveEntry(queuedMessagesPausedByConversation, previousKey, nextKey, (_, current) => current)
   moveEntry(interruptedGuidanceIdsByConversation, previousKey, nextKey, mergeSets)
   moveEntry(goalSnapshotVersionsByConversation, previousKey, nextKey, Math.max)
-  reconcileAcceptedQueuedMessages(nextKey, turnsByConversation.get(nextKey) ?? [])
+  const turns = turnsByConversation.get(nextKey) ?? []
+  indexRuntimeHistorySnapshot(turns)
+  reconcileAcceptedQueuedMessages(nextKey, turns)
   migrateConversationViewport(previousKey, nextKey)
+}
+
+function removeSupersededAliasTurns(key: string, otherKey: string): void {
+  const turns = turnsByConversation.get(key)
+  if (!turns) return
+  const visible = excludeSupersededTurns(turns, supersededTurnIdsByConversation.get(otherKey))
+  if (visible.length === turns.length) return
+  revisionByValue.set(visible, valueRevision(turns))
+  turnsByConversation.set(key, visible)
 }
 
 function moveEntry<T>(
@@ -436,15 +458,25 @@ const terminalTranscriptStatuses = new Set(['done', 'completed', 'failed', 'canc
 export function cacheRuntimeConversationTurns(
   key: string,
   turns: RuntimeConversationTurn[],
-  changedTurns: RuntimeConversationTurn[] = turns
+  changedTurns: RuntimeConversationTurn[] | string = turns
 ): void {
   if (archivedConversationKeys.has(key)) return
   if (turns.length === 0) transcriptAuthorityByConversation.delete(key)
   const authority = transcriptAuthorityByConversation.get(key)
   if (authority?.turns.size) {
-    // A history prepend only changes the incoming page and its split boundary.
-    for (const { id, status } of changedTurns) {
-      if (id && !terminalTranscriptStatuses.has(status)) authority.turns.delete(id)
+    if (typeof changedTurns === 'string') {
+      // A stream action only changes the addressed turn, including when its
+      // opening message arrives after a transcript refresh.
+      if (authority.turns.has(changedTurns)) {
+        const turn = turns[findHistoryTurn(turns, changedTurns)]
+        if (turn && !terminalTranscriptStatuses.has(turn.status))
+          authority.turns.delete(changedTurns)
+      }
+    } else {
+      // A history prepend only changes the incoming page and its split boundary.
+      for (const { id, status } of changedTurns) {
+        if (id && !terminalTranscriptStatuses.has(status)) authority.turns.delete(id)
+      }
     }
   }
   if (turnsByConversation.get(key) !== turns) projectedMessagesByConversation.delete(key)
@@ -485,22 +517,6 @@ function reconcileAcceptedQueuedMessages(key: string, turns: RuntimeConversation
   )
   if (remaining.length === queuedMessages.length) return
   cacheRuntimeConversationQueuedMessagesByKey(key, remaining)
-}
-
-export function hasStartedTurnForMessage(
-  turns: RuntimeConversationTurn[],
-  messageId: string
-): boolean {
-  return turns.some(
-    turn =>
-      turn.id !== null &&
-      turn.status !== 'pending' &&
-      (turn.clientUserMessageId === messageId ||
-        turn.items.some(
-          item =>
-            item.type === 'user_message' && item.id === messageId && !item.message.runtimeGuidance
-        ))
-  )
 }
 
 export function turnContainsClientUserMessage(
@@ -603,7 +619,7 @@ function canEvictTerminalConversation(key: string): boolean {
     !hydrationByConversation.has(key) &&
     !pendingTerminalTranscripts.has(key) &&
     (queuedMessagesByConversation.get(key)?.length ?? 0) === 0 &&
-    !turns.some(turn => turn.status === 'pending' || turn.status === 'streaming')
+    !hasUnsettledHistory(turns)
   )
 }
 

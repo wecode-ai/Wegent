@@ -98,6 +98,7 @@ import {
   buildExecutor,
   mcpElicitationConfigToml,
   prepareHarnessRuntimeRoots,
+  prepareModelMatrixSkills,
   prepareRemoteDeviceConversationModel,
   resolveDesktopCodexBinary,
   toolDetailsMcpConfigToml,
@@ -315,6 +316,7 @@ import {
   selectE2EModel,
   sendPromptUntilScenarioRequest,
   shouldConfigureToolDetailsMcp,
+  shouldRunModelRouting,
   shouldRunDesktopCheckpoint,
   shouldRunPluginSegment,
   shouldStopAfterDesktopCheckpoint,
@@ -1365,6 +1367,11 @@ async function main() {
   await runChecked('git', ['commit', '-m', 'test: initialize desktop e2e workspace'], {
     cwd: workspacePath,
   })
+
+  // Codex caches skill discovery errors. Finish both files before the first workspace scan.
+  if (shouldRunModelRouting() || MIXED_TOOL_TURNS_ONLY) {
+    await prepareModelMatrixSkills(workspacePath)
+  }
 
   const appIdentifier = `io.wecode.wework.e2e.run${process.pid}`
   let desktopScenario

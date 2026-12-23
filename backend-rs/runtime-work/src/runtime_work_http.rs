@@ -107,6 +107,17 @@ async fn apply_user_message_identity(
     payload: &mut serde_json::Map<String, Value>,
     body: &Value,
 ) -> Result<(), FastApiError> {
+    if let Some(expected) = body.get("expectedStandInRun") {
+        if !expected.as_i64().is_some_and(|at| at > 0)
+            || !body["requestUserInputResponse"].is_null()
+            || !body["clientUserMessageId"]
+                .as_str()
+                .is_some_and(|id| !id.trim().is_empty())
+        {
+            return Err(invalid("expectedStandInRun"));
+        }
+        payload.insert("expectedStandInRun".into(), expected.clone());
+    }
     let Some(id) = body["clientUserMessageId"]
         .as_str()
         .map(str::trim)
@@ -225,8 +236,19 @@ async fn send(
         }
     }
     if continuation || asynchronous {
-        let history = crate::owned_transcript(state, account.id, device, task, true).await?;
+        let history = crate::owned_transcript(
+            state,
+            account.id,
+            device,
+            task,
+            crate::TranscriptPurpose::Continuation,
+        )
+        .await?;
         let handle = continuation_handle(&history, address.runtime_handle.as_ref(), continuation)?;
+        let mut context = ContinuationContext {
+            history: &history,
+            authorized_board_task: false,
+        };
         if handle["origin"]["projectStore"] != "local" && !handle["cloudProjectId"].is_null() {
             use wegent_python_compat::json_compat::python_str;
             let origin = &handle["origin"];
@@ -242,6 +264,7 @@ async fn send(
                 issue.as_deref(),
             )
             .await?;
+            context.authorized_board_task = is_cloud_board_task(origin);
         }
         payload.insert("workspacePath".into(), json!(history.workspace_path));
         payload.insert("runtimeHandle".into(), handle);
@@ -255,7 +278,7 @@ async fn send(
                     task,
                     device,
                     message,
-                    &history,
+                    context,
                     address.runtime_handle.as_ref(),
                     &body["modelSelection"],
                     &attachment_ids,
@@ -277,7 +300,7 @@ async fn send(
         "runtime.tasks.send",
         Value::Object(payload),
         600,
-        false,
+        crate::runtime_rpc_policy::TaskScope::Personal,
         None,
         None,
         continuation,
@@ -294,6 +317,43 @@ async fn send(
     Ok(
         json!({"accepted":!failed && reply["accepted"].as_bool().unwrap_or(true),"taskId":reply["taskId"].as_str().unwrap_or(task),"status":reply["status"],"queuePosition":reply["queuePosition"],"turnId":reply.get("turnId").unwrap_or(&reply["turn_id"]),"guidanceId":reply.get("guidanceId").unwrap_or(&reply["guidance_id"]),"sequenceQueued":reply["sequenceQueued"],"sequenceRevision":reply["sequenceRevision"],"code":reply["code"],"error":if failed && reply["error"].is_null(){json!("Runtime send failed")}else{reply["error"].clone()}}),
     )
+}
+
+/// Only the send endpoint can bind an owned transcript to a live execution grant.
+pub struct ContinuationContext<'a> {
+    history: &'a crate::OwnedTranscript,
+    authorized_board_task: bool,
+}
+
+impl ContinuationContext<'_> {
+    pub fn history(&self) -> &crate::OwnedTranscript {
+        self.history
+    }
+
+    pub fn authorized_board_task(&self) -> bool {
+        self.authorized_board_task
+    }
+}
+
+fn is_cloud_board_task(origin: &Value) -> bool {
+    let field = |camel: &str, snake: &str| origin.get(camel).or_else(|| origin.get(snake));
+    origin["type"] == "board_task"
+        && [
+            ("cloudProjectId", "cloud_project_id"),
+            ("loopItemId", "loop_item_id"),
+        ]
+        .iter()
+        .all(|(camel, snake)| {
+            !(origin.get(camel).is_some() && origin.get(snake).is_some())
+                && field(camel, snake)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !v.trim().is_empty())
+        })
+        && ["projectStore", "project_store"].iter().all(|key| {
+            origin
+                .get(key)
+                .is_none_or(|v| matches!(v.as_str(), Some("backend" | "cloud")))
+        })
 }
 
 fn continuation_handle(
@@ -321,7 +381,7 @@ fn continuation_handle(
     handle["runtime"] = json!(history.runtime);
     handle["origin"] = json!(history.origin);
     handle["cloudProjectId"] = project.clone();
-    if history.personal_runtime_control {
+    if history.personal_runtime_control && project.is_null() {
         handle["personalRuntimeControl"] = json!(true);
     }
     Ok(handle)
@@ -355,6 +415,25 @@ mod tests {
             "other"
         );
         assert!(continuation_handle(&h, Some(&binding), true).is_err());
+        let board = json!({"type":"board_task","cloudProjectId":"7","loopItemId":"issue","dispatch_role":"executor"});
+        h.origin = Some(board.clone());
+        assert!(is_cloud_board_task(&board));
+        let handle = continuation_handle(&h, None, true).unwrap();
+        assert_eq!(handle["origin"], board);
+        assert!(handle.get("personalRuntimeControl").is_none());
+        assert!(continuation_handle(&h, Some(&binding), true).is_err());
+        for (key, value) in [
+            ("projectStore", json!("local")),
+            ("project_store", json!("local")),
+            ("cloudProjectId", Value::Null),
+            ("loopItemId", json!("")),
+            ("loop_item_id", json!("other")),
+            ("type", json!("stand_in_task")),
+        ] {
+            let mut changed = board.clone();
+            changed[key] = value;
+            assert!(!is_cloud_board_task(&changed));
+        }
     }
     #[tokio::test]
     async fn message_clock_requires_nonempty_client_identity() {
@@ -370,6 +449,35 @@ mod tests {
             .unwrap();
         assert_eq!(payload["clientUserMessageId"], "abc");
         assert!(payload["createdAt"].is_i64());
+    }
+
+    #[tokio::test]
+    async fn owner_handoff_preserves_the_reviewed_run_for_executor_validation() {
+        let mut payload = serde_json::Map::new();
+        let mut body =
+            json!({"clientUserMessageId":"choice","expectedStandInRun":1797966000123_i64});
+        apply_user_message_identity(&mut payload, &body)
+            .await
+            .unwrap();
+        assert_eq!(payload["expectedStandInRun"], body["expectedStandInRun"]);
+        body["requestUserInputResponse"] = json!({"answers":{}});
+        assert!(
+            apply_user_message_identity(&mut payload, &body)
+                .await
+                .is_err()
+        );
+        for invalid in [json!(0), json!("123"), Value::Null] {
+            assert!(
+                apply_user_message_identity(
+                    &mut payload,
+                    &json!({
+                        "clientUserMessageId":"choice","expectedStandInRun":invalid
+                    })
+                )
+                .await
+                .is_err()
+            );
+        }
     }
 
     #[test]

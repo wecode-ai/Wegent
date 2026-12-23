@@ -10,7 +10,6 @@ from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.user import User
 from app.schemas.plugin_publication import (
@@ -28,7 +27,6 @@ from app.services.plugin_publication_service import plugin_publication_service
 router = APIRouter(prefix="/plugins/publication-requests")
 
 
-@standalone_route(router.get("", response_model=PluginPublicationRequestListResponse))
 def list_plugin_publication_requests(
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
@@ -57,7 +55,6 @@ def list_plugin_publication_requests(
     )
 
 
-@router.get("/{request_id}", response_model=PluginPublicationRequestDetail)
 def get_plugin_publication_request(
     request_id: int,
     revision: int | None = Query(default=None, ge=1),
@@ -71,88 +68,4 @@ def get_plugin_publication_request(
         request_id=request_id,
         is_admin=True,
         revision_number=revision,
-    )
-
-
-@router.post("/{request_id}/return", response_model=PluginPublicationRequestDetail)
-def return_plugin_publication_request(
-    request_id: int,
-    request: ReturnPluginPublicationRequest,
-    idempotency_key: str = Header(
-        ..., alias="Idempotency-Key", min_length=8, max_length=200
-    ),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_admin_user),
-) -> PluginPublicationRequestDetail:
-    return plugin_publication_idempotency_service.execute(
-        db,
-        principal_type="admin",
-        principal_id=current_user.id,
-        operation="publication_request.return",
-        idempotency_key=idempotency_key,
-        resource_key=f"request:{request_id}:revision:{request.currentRevision}",
-        payload=request,
-        response_model=PluginPublicationRequestDetail,
-        action=lambda: plugin_publication_service.return_request(
-            db,
-            admin_user=current_user,
-            request_id=request_id,
-            payload=request,
-        ),
-    )
-
-
-@router.post("/{request_id}/accept", response_model=PluginPublicationRequestDetail)
-def accept_plugin_publication_request(
-    request_id: int,
-    request: AcceptPluginPublicationRequest,
-    idempotency_key: str = Header(
-        ..., alias="Idempotency-Key", min_length=8, max_length=200
-    ),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_admin_user),
-) -> PluginPublicationRequestDetail:
-    return plugin_publication_idempotency_service.execute(
-        db,
-        principal_type="admin",
-        principal_id=current_user.id,
-        operation="publication_request.accept",
-        idempotency_key=idempotency_key,
-        resource_key=f"request:{request_id}:revision:{request.currentRevision}",
-        payload=request,
-        response_model=PluginPublicationRequestDetail,
-        action=lambda: plugin_publication_service.accept_request(
-            db,
-            admin_user=current_user,
-            request_id=request_id,
-            payload=request,
-        ),
-    )
-
-
-@router.post("/{request_id}/reconcile", response_model=PluginPublicationRequestDetail)
-def reconcile_plugin_publication_request(
-    request_id: int,
-    request: ReconcilePluginPublicationRequest,
-    idempotency_key: str = Header(
-        ..., alias="Idempotency-Key", min_length=8, max_length=200
-    ),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_admin_user),
-) -> PluginPublicationRequestDetail:
-    return plugin_publication_idempotency_service.execute(
-        db,
-        principal_type="admin",
-        principal_id=current_user.id,
-        operation="publication_request.reconcile",
-        idempotency_key=idempotency_key,
-        resource_key=f"request:{request_id}:revision:{request.currentRevision}",
-        payload=request,
-        response_model=PluginPublicationRequestDetail,
-        action=lambda: plugin_publication_service.reconcile_request(
-            db,
-            admin_user=current_user,
-            request_id=request_id,
-            payload=request,
-        ),
     )

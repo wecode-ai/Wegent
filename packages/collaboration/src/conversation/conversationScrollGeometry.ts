@@ -305,7 +305,7 @@ export function restoreConversationAnchor(
   const target = scroller.scrollTop + correction
   recordConversationScrollWrite(
     scroller,
-    CONVERSATION_SCROLL_WRITE_SOURCE.contentPosition,
+    CONVERSATION_SCROLL_WRITE_SOURCE.layoutAnchor,
     target,
     () => {
       scroller.scrollTop = target

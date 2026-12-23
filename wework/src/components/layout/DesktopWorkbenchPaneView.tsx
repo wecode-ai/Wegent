@@ -128,7 +128,7 @@ export function DesktopWorkbenchPaneView({
     background,
     state,
     workspaceFileApi,
-    projectChat,
+    paneDeviceModels,
     forkCurrentRuntimeTask,
     prepareDeviceWorkspace,
     deleteDeviceWorkspace,
@@ -459,7 +459,13 @@ export function DesktopWorkbenchPaneView({
                   : undefined
             }
           >
-            <div ref={setEnvironmentInfoPanelRef} className="flex min-h-0 max-h-full flex-col" />
+            <div
+              ref={setEnvironmentInfoPanelRef}
+              className={cn(
+                'relative right-3 w-[300px] min-h-0 self-end',
+                environmentInfoPanelVisible && 'flex-1'
+              )}
+            />
           </aside>
           {rightPanelOpen && rightPanelSettled && !rightPanelExpanded && (
             <RightPanelResizeHandle
@@ -615,6 +621,11 @@ export function DesktopWorkbenchPaneView({
                     : undefined
                 }
                 onRestoreConversation={() => setRightPanelExpanded(false)}
+                onForwardToMainComposer={
+                  !assistantSurface && !model.isBootstrapping && !model.activeLocalHarnessSession
+                    ? model.addSelectionToConversation
+                    : undefined
+                }
                 getChatInitialInput={tab => temporaryChatInitialInputsRef.current.get(tab)}
                 getChatInitialAddress={tab => temporaryChatAddresses[tab]}
                 onChatAddressChange={(tab, address) => {
@@ -699,7 +710,7 @@ export function DesktopWorkbenchPaneView({
           defaultModelSelection={appPreferences?.preferences.supervisorModelSelection ?? null}
           defaultIntervalSeconds={appPreferences?.preferences.supervisorIntervalSeconds ?? 30}
           defaultInstructions={appPreferences?.preferences.supervisorPrinciples ?? ''}
-          models={projectChat.models}
+          models={paneDeviceModels}
           onOpenChange={open =>
             setSupervisorDialogTaskKey(
               open && !issueExecutionReadOnly ? supervisorDialogScopeKey : null

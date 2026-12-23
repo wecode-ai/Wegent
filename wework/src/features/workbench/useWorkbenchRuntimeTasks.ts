@@ -514,7 +514,10 @@ export function useWorkbenchRuntimeTasks({
         ...requestOptions,
       })
       if (!response.accepted) {
-        throw new Error(response.error || t('workbench.task_fork_failed'))
+        throw Object.assign(new Error(response.error || t('workbench.task_fork_failed')), {
+          ...(response.code ? { code: response.code } : {}),
+          ...(response.errorCode ? { errorCode: response.errorCode } : {}),
+        })
       }
 
       if (sourceTask && sourceWorkspace) {

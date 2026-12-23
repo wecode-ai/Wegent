@@ -324,10 +324,21 @@ class TaskBulkDeleteRequest(BaseModel):
     """Request body for bulk task deletion."""
 
     project_id: int | None = Field(default=None, gt=0)
+    isolate_cleanup_budget: bool = False
     task_ids: list[int] = Field(
         min_length=1,
         max_length=MAX_TASK_DELETE_BATCH_SIZE,
     )
+
+    @model_validator(mode="after")
+    def validate_isolated_cleanup(self) -> "TaskBulkDeleteRequest":
+        if self.isolate_cleanup_budget and (
+            self.project_id is None or len(self.task_ids) > 10
+        ):
+            raise ValueError(
+                "Isolated cleanup requires a project batch of at most 10 tasks"
+            )
+        return self
 
 
 class ProjectTaskBulkDeleteResponse(TaskArchiveBatchResponse):

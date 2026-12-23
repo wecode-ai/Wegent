@@ -6,10 +6,10 @@
 
 #![forbid(unsafe_code)]
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
 use std::collections::HashMap;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_device_identity::DeviceIdentitySnapshot;
 
 /// Row abstraction for `coalesce_plugin_device_rows`, letting the marketplace
@@ -59,7 +59,7 @@ pub async fn coalesce_plugin_device_rows_on<Q, R>(
     rows: Vec<R>,
 ) -> MysqlResult<Vec<((i64, String), R)>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
     R: DeviceRow + Clone,
 {
     let identities = rows
@@ -74,7 +74,7 @@ where
 }
 
 /// Load the active device models used to reconcile a user-owned plugin installation.
-pub async fn plugin_device_snapshot<Q: MysqlQuery>(
+pub async fn plugin_device_snapshot<Q: MysqlExecutor>(
     query: &mut Q,
     user: i64,
 ) -> MysqlResult<DeviceIdentitySnapshot> {
@@ -215,7 +215,7 @@ struct InstalledName {
 /// Source `plugin_write_identity.installed_write_name`: one installation's
 /// write-lock name by its exact identity (`SELECT kinds.name`). Inlined text to
 /// stay on the recorded `COM_QUERY` path.
-async fn read_installed_name<Q: MysqlQuery>(
+async fn read_installed_name<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     id: i64,
@@ -321,7 +321,7 @@ pub trait LeaseCheck: Sync {
 /// `reconcile_plugin_device_rows_for_installs_on` uses this between its two row
 /// reads; `record_device_sync_result_for_installs` uses it before that
 /// reconciliation, so both source acquisition points stay distinct.
-pub async fn verify_install_scopes<Q: MysqlQuery>(
+pub async fn verify_install_scopes<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     guard: &dyn LeaseCheck,
@@ -361,7 +361,7 @@ pub async fn reconcile_plugin_device_rows_for_installs_on<Q, R>(
     installed_ids: Option<&[i64]>,
 ) -> MysqlResult<Vec<R>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
     R: ReconcileRow + Clone + FromMysqlRow + Send,
 {
     reconcile_plugin_device_rows_for_installs_with_snapshot_on(
@@ -384,7 +384,7 @@ pub async fn reconcile_plugin_device_rows_for_installs_with_snapshot_on<Q, R>(
     devices: Option<&DeviceIdentitySnapshot>,
 ) -> MysqlResult<Vec<R>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
     R: ReconcileRow + Clone + FromMysqlRow + Send,
 {
     // Source `reconcile_plugin_device_rows` runs two reads: query (A) restricts
@@ -438,7 +438,7 @@ async fn converge_plugin_device_rows<Q, R>(
     guard: Option<&dyn LeaseCheck>,
 ) -> MysqlResult<Vec<R>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
     R: ReconcileRow + Clone + Send,
 {
     let retained: std::collections::HashSet<i64> =

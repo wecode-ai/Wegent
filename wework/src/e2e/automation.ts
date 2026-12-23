@@ -335,8 +335,17 @@ interface ElementMetricsSample {
   stop: () => void
 }
 
+interface TestIdPresenceObserver {
+  stop: () => {
+    matchedTestIds: string[]
+    mutationsObserved: number
+    connected: boolean
+  }
+}
+
 let activeScrollStabilitySample: ScrollStabilitySample | null = null
 let activeElementMetricsSample: ElementMetricsSample | null = null
+let activeTestIdPresenceObserver: TestIdPresenceObserver | null = null
 
 export interface WeworkAutomationBridge {
   version: 1
@@ -3396,6 +3405,72 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         })
       return JSON.stringify({ query, ranges })
     }
+    case 'startTestIdPresenceObserver': {
+      const testIds = JSON.parse(command.value ?? '[]') as unknown
+      if (
+        !Array.isArray(testIds) ||
+        testIds.length === 0 ||
+        testIds.some(id => typeof id !== 'string' || !id.trim())
+      ) {
+        throw new Error('startTestIdPresenceObserver requires a non-empty JSON array of testIds')
+      }
+      const root = findDesktopControlElements(command.selector)[0]
+      if (!root) throw new Error(`Unable to find selector "${command.selector}"`)
+      activeTestIdPresenceObserver?.stop()
+      const watched = new Set(testIds)
+      const watchedSelector = testIds.map(id => `[data-testid=${JSON.stringify(id)}]`).join(',')
+      const matched = new Set<string>()
+      let mutationsObserved = 0
+      const inspectNode = (node: Node) => {
+        if (!(node instanceof HTMLElement)) return
+        const id = node.dataset.testid
+        if (id && watched.has(id)) matched.add(id)
+        if (node.childElementCount === 0) return
+        for (const candidate of node.querySelectorAll<HTMLElement>(watchedSelector)) {
+          const candidateId = candidate.dataset.testid
+          if (candidateId) matched.add(candidateId)
+        }
+      }
+      const processMutations = (records: MutationRecord[]) => {
+        for (const record of records) {
+          mutationsObserved += 1
+          if (record.type === 'attributes') {
+            if (record.target instanceof HTMLElement) {
+              const id = record.target.dataset.testid
+              if (id && watched.has(id)) matched.add(id)
+            }
+            continue
+          }
+          for (const added of record.addedNodes) inspectNode(added)
+        }
+      }
+      inspectNode(root)
+      const observer = new MutationObserver(processMutations)
+      observer.observe(root, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-testid'],
+      })
+      activeTestIdPresenceObserver = {
+        stop: () => {
+          processMutations(observer.takeRecords())
+          observer.disconnect()
+          return {
+            matchedTestIds: [...matched],
+            mutationsObserved,
+            connected: root.isConnected,
+          }
+        },
+      }
+      return ''
+    }
+    case 'stopTestIdPresenceObserver': {
+      const active = activeTestIdPresenceObserver
+      if (!active) throw new Error('TestId presence observer has not started')
+      activeTestIdPresenceObserver = null
+      return JSON.stringify(active.stop())
+    }
     case 'startElementMetricsSampling': {
       const durationMs = Number(command.value)
       if (!Number.isFinite(durationMs) || durationMs <= 0) {
@@ -3468,6 +3543,9 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'getElementMetricsSample': {
       const sample = activeElementMetricsSample
       if (!sample) throw new Error('Element metrics sampling has not started')
+      if (command.action === 'getElementMetricsSample' && command.value === 'recentFrames') {
+        return JSON.stringify({ done: sample.done, frames: sample.frames.slice(-3) })
+      }
       if (command.action === 'getElementMetricsSample' && command.value === 'recentWidths') {
         return JSON.stringify({
           done: sample.done,

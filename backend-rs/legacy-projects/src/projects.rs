@@ -59,7 +59,7 @@ use wegent_task_store::task_store::ProjectTaskSummary;
 use crate::ProjectsState;
 use crate::http_compat::FastApiError;
 
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 /// `_extract_project_device_id`'s project read
 /// (`app/services/chat/task_device_resolution.py:195`): the owner's active
@@ -67,7 +67,7 @@ use wegent_backend_persistence::mysql_query::MysqlQuery;
 ///
 /// Runs on the caller's session handle because `chat:send` resolves the task
 /// device target inside its pinned transaction.
-pub async fn project_config_on<Q: MysqlQuery>(
+pub async fn project_config_on<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     project_id: i64,
@@ -407,6 +407,8 @@ pub(crate) struct ProjectTaskItem {
     is_group_chat: bool,
     project_id: i64,
     updated_at: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pending_cleanup: bool,
 }
 
 /// One `ProjectWithTasksResponse` item, in the pydantic model's field
@@ -583,6 +585,7 @@ fn task_item(task: &ProjectTaskRow, project_id: i64) -> ProjectTaskItem {
         is_group_chat: spec.and_then(|spec| spec.is_group_chat).unwrap_or(false),
         project_id,
         updated_at: pydantic_datetime(task.updated_at),
+        pending_cleanup: false,
     }
 }
 
@@ -731,6 +734,7 @@ async fn get_project(
             Some(&origin),
             None,
             None,
+            false,
             0,
             None,
         )

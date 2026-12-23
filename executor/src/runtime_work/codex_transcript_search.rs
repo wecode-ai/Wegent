@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -160,7 +161,7 @@ pub(super) async fn search_codex_transcript(
         query,
         limit,
         excluded_turn_ids,
-        presentations,
+        Arc::new(presentations.clone()),
         false,
     )
     .await
@@ -172,7 +173,7 @@ pub(super) async fn search_codex_transcript_with_mode(
     query: &str,
     limit: usize,
     excluded_turn_ids: &HashSet<String>,
-    presentations: &SearchUserPresentations,
+    presentations: Arc<SearchUserPresentations>,
     outcome_only: bool,
 ) -> Result<Value, String> {
     if limit == 0 {
@@ -195,7 +196,7 @@ pub(super) async fn search_codex_transcript_with_mode(
             query.to_owned(),
             limit,
             excluded_turn_ids.clone(),
-            presentations.clone(),
+            presentations,
             outcome_only,
         )
         .await;
@@ -206,7 +207,7 @@ pub(super) async fn search_codex_transcript_with_mode(
         query,
         limit,
         excluded_turn_ids,
-        presentations,
+        &presentations,
         outcome_only,
     )
     .await

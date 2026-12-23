@@ -62,6 +62,19 @@ fn connection_auth_target_accepts_unique_account_auth_only_connectors_and_preser
 #[test]
 fn strips_dingtalk_profile_flags_and_detects_output_files_without_corrupting_text() {
     let args = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert!(!has_profile(&args(&[
+        "--text",
+        "--profile=example",
+        "--query",
+        "--profile"
+    ])));
+    assert!(has_profile(&args(&[
+        "--text",
+        "--profile=example",
+        "--profile",
+        "corp:user"
+    ])));
+    assert!(has_profile(&args(&["--profile=corp:user"])));
     let (account, stripped) = strip_dingtalk_profile_arg(&args(&[
         "chat",
         "message",
@@ -488,6 +501,35 @@ async fn dingtalk_account_auth_router_synthesizes_metadata_parses_business_and_h
     .unwrap_err();
     assert_eq!(reconnect_err.code, "connector_auth_required");
 
+    for command in [
+        args(&["auth", "status", "--profile", "corp:user"]),
+        args(&["chat", "search", "--profile=corp:user"]),
+        args(&[
+            "chat",
+            "message",
+            "download-media",
+            "--profile=corp:user",
+            "--output",
+            "out.png",
+        ]),
+    ] {
+        let result = run_dingtalk_account_auth_with(
+            root.path(),
+            &manifest,
+            "dingtalk",
+            42,
+            &command,
+            |_| async { Err(AuthError("plugin_auth_device_not_granted")) },
+            no_accounts,
+            || async { panic!("named profiles cannot run in the local CLI") },
+        )
+        .await;
+        if command[0] == "auth" {
+            assert_eq!(result.unwrap()["authenticated"], false);
+        } else {
+            assert!(result.is_err());
+        }
+    }
     let download_fallback = run_dingtalk_account_auth_with(
         root.path(),
         &manifest,

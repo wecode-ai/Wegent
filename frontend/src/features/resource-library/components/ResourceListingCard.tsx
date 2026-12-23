@@ -27,6 +27,7 @@ interface ResourceListingCardProps {
   compact?: boolean
   presentation?: 'discovery' | 'management'
   managementFooterAction?: ReactNode
+  managementHeaderAction?: ReactNode
   tagLabels?: Record<string, string>
 }
 
@@ -55,6 +56,7 @@ export function ResourceListingCard({
   compact = false,
   presentation = 'discovery',
   managementFooterAction,
+  managementHeaderAction,
   tagLabels = {},
 }: ResourceListingCardProps) {
   const { t } = useTranslation('resource-library')
@@ -150,10 +152,16 @@ export function ResourceListingCard({
         data-testid={`view-resource-${listing.id}-button`}
       />
       {isTopRightAction && actionButton}
+      {managementHeaderAction && (
+        <div className="absolute right-3 top-3 z-20 flex h-11 items-center md:h-8">
+          {managementHeaderAction}
+        </div>
+      )}
       <div
         className={cn(
           'flex min-w-0 items-start gap-3',
           isTopRightSkillAction && 'pr-14',
+          managementHeaderAction && 'pr-14',
           isFloatingAgentAction && 'pr-20'
         )}
       >

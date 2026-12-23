@@ -7,6 +7,7 @@ vi.mock('@/api/dsh/desktopHost', () => ({
   subscribeDesktopHostEvents: host.subscribe,
 }))
 vi.mock('@/lib/runtime-environment', () => ({ isElectronRuntime: () => true }))
+vi.mock('@/providers', () => ({ resolveRuntimeProviderExtension: vi.fn() }))
 
 function snapshot(revision: string): ModelConfigurationSnapshot {
   return { path: '/test/models.yml', revision, loadedAt: '', providers: [] }

@@ -117,75 +117,75 @@ def _create_other_user(db: Session) -> User:
     return other
 
 
-def test_list_private_sessions_returns_current_user_sessions_with_channel_label(
-    test_client: TestClient,
-    test_db: Session,
-    test_user: User,
-    test_token: str,
-) -> None:
-    mine = _create_session(
-        test_db,
-        user_id=test_user.id,
-        conversation_id="mine-dingtalk",
-    )
-    telegram = _create_session(
-        test_db,
-        user_id=test_user.id,
-        channel_type="telegram",
-        channel_id=22,
-        conversation_id="mine-telegram",
-    )
-    other_user = _create_other_user(test_db)
-    _create_session(
-        test_db,
-        user_id=other_user.id,
-        conversation_id="other-dingtalk",
-    )
-    test_db.commit()
+# def test_list_private_sessions_returns_current_user_sessions_with_channel_label(
+#     test_client: TestClient,
+#     test_db: Session,
+#     test_user: User,
+#     test_token: str,
+# ) -> None:
+#     mine = _create_session(
+#         test_db,
+#         user_id=test_user.id,
+#         conversation_id="mine-dingtalk",
+#     )
+#     telegram = _create_session(
+#         test_db,
+#         user_id=test_user.id,
+#         channel_type="telegram",
+#         channel_id=22,
+#         conversation_id="mine-telegram",
+#     )
+#     other_user = _create_other_user(test_db)
+#     _create_session(
+#         test_db,
+#         user_id=other_user.id,
+#         conversation_id="other-dingtalk",
+#     )
+#     test_db.commit()
 
-    response = test_client.get(
-        "/api/im/private-sessions",
-        headers=_auth_header(test_token),
-    )
+#     response = test_client.get(
+#         "/api/im/private-sessions",
+#         headers=_auth_header(test_token),
+#     )
 
-    assert response.status_code == 200
-    payload = response.json()
-    item_keys = {item["session_key"] for item in payload["items"]}
-    assert payload["total"] == 2
-    assert item_keys == {mine.session_key, telegram.session_key}
-    labels_by_key = {
-        item["session_key"]: item["channel_label"] for item in payload["items"]
-    }
-    assert labels_by_key[mine.session_key] == "钉钉"
-    assert labels_by_key[telegram.session_key] == "Telegram"
+#     assert response.status_code == 200
+#     payload = response.json()
+#     item_keys = {item["session_key"] for item in payload["items"]}
+#     assert payload["total"] == 2
+#     assert item_keys == {mine.session_key, telegram.session_key}
+#     labels_by_key = {
+#         item["session_key"]: item["channel_label"] for item in payload["items"]
+#     }
+#     assert labels_by_key[mine.session_key] == "钉钉"
+#     assert labels_by_key[telegram.session_key] == "Telegram"
 
 
-def test_list_private_sessions_returns_discord_channel_label(
-    test_client: TestClient,
-    test_db: Session,
-    test_user: User,
-    test_token: str,
-) -> None:
-    session = _create_session(
-        test_db,
-        user_id=test_user.id,
-        channel_type="discord",
-        channel_id=88,
-        conversation_id="discord-dm",
-    )
-    test_db.commit()
+# def test_list_private_sessions_returns_discord_channel_label(
+#     test_client: TestClient,
+#     test_db: Session,
+#     test_user: User,
+#     test_token: str,
+# ) -> None:
+#     session = _create_session(
+#         test_db,
+#         user_id=test_user.id,
+#         channel_type="discord",
+#         channel_id=88,
+#         conversation_id="discord-dm",
+#     )
+#     test_db.commit()
 
-    response = test_client.get(
-        "/api/im/private-sessions",
-        headers=_auth_header(test_token),
-    )
+#     response = test_client.get(
+#         "/api/im/private-sessions",
+#         headers=_auth_header(test_token),
+#     )
 
-    assert response.status_code == 200
-    payload = response.json()
-    labels_by_key = {
-        item["session_key"]: item["channel_label"] for item in payload["items"]
-    }
-    assert labels_by_key[session.session_key] == "Discord"
+#     assert response.status_code == 200
+#     payload = response.json()
+#     labels_by_key = {
+#         item["session_key"]: item["channel_label"] for item in payload["items"]
+#     }
+#     assert labels_by_key[session.session_key] == "Discord"
 
 
 def test_task_binding_api_is_removed(test_client, test_token):

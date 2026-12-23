@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { waitForSnapshot } from './conversation-layout.mjs'
-import { waitForValue } from './wait.mjs'
+import { waitForValue, withTimeout } from './wait.mjs'
 import {
   ACTIVE_WORKBENCH_SELECTOR,
   COMPOSER_SELECTOR,
@@ -23,11 +23,12 @@ const PROMPT = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS'
 const COMPLETION = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_DONE'
 const SECOND_PROMPT = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_SECOND'
 const SECOND_COMPLETION = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_SECOND_DONE'
+const HELD_PROMPT = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_HELD'
+const HELD_COMPLETION = 'WEWORK_DESKTOP_E2E_RUNTIME_TOKEN_METRICS_HELD_DONE'
 
-// The client publishes no speed until the first delta is at least 250ms old, so
-// the fixture streams for well over a second before completing. Ending earlier
-// would settle the turn before any sample existed, and the assertion would be
-// reading a state the implementation never promised to produce.
+// The client exposes task speed only after the model call completes with usage.
+// Stream long enough to produce a meaningful decode-time window before the
+// response is completed.
 const CHUNK_COUNT = 48
 const CHUNK_INTERVAL_MS = 30
 
@@ -98,6 +99,21 @@ export function createRuntimeTokenMetricsChecks({
     await control.command('clickWhenEnabled', SEND_BUTTON, { timeoutMs: uiTimeoutMs })
   }
 
+  const submitFollowUp = async (control, prompt) => {
+    await control.command('fill', COMPOSER_SELECTOR, { value: prompt })
+    await control.command('clickWhenEnabled', SEND_BUTTON, { timeoutMs: uiTimeoutMs })
+  }
+
+  let markHeldRequestStarted
+  const heldRequestStarted = new Promise(resolve => {
+    markHeldRequestStarted = resolve
+  })
+  let releaseHeldResponse
+  const heldResponseReleased = new Promise(resolve => {
+    releaseHeldResponse = resolve
+  })
+  let heldRequestSeen = false
+
   const waitForMeasuredSummary = (control, message) =>
     waitForValue(
       () => control.command('getText', SUMMARY),
@@ -112,12 +128,20 @@ export function createRuntimeTokenMetricsChecks({
   return {
     async handleModelRequest(body, response, id) {
       const prompt = latestModelInputText(body)
-      const completion = prompt.includes(SECOND_PROMPT)
-        ? SECOND_COMPLETION
-        : prompt.includes(PROMPT)
-          ? COMPLETION
-          : null
+      const held = prompt.includes(HELD_PROMPT) && !heldRequestSeen
+      const completion = prompt.includes(HELD_PROMPT)
+        ? HELD_COMPLETION
+        : prompt.includes(SECOND_PROMPT)
+          ? SECOND_COMPLETION
+          : prompt.includes(PROMPT)
+            ? COMPLETION
+            : null
       if (!completion) return false
+      if (held) {
+        heldRequestSeen = true
+        markHeldRequestStarted()
+        await heldResponseReleased
+      }
       const stream = streamingEvents(id, completion, 'final_answer')
       response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
       response.flushHeaders()
@@ -130,7 +154,7 @@ export function createRuntimeTokenMetricsChecks({
       response.end(
         sse([
           ...stream.finish.filter(event => event.type !== 'response.completed'),
-          responseCompleted(id, undefined, 4_096),
+          responseCompleted(id, undefined, 4_096, 96),
         ])
       )
       return true
@@ -169,6 +193,17 @@ export function createRuntimeTokenMetricsChecks({
       )
       assert.match(popover, /输出速度|Output speed/, 'The popover omitted output speed')
       assert.match(popover, /缓存读取|Cache read/, 'The popover omitted cached input tokens')
+      assert.match(popover, /本任务统计|Task statistics/, 'The popover omitted the task scope')
+      assert.match(
+        popover,
+        /平均首字等待|Average first token wait/,
+        'The popover omitted first-token wait'
+      )
+      assert.doesNotMatch(
+        popover,
+        /上下文窗口|Context window|压缩上下文|Compact context|测速中|Measuring|最近一次调用|Latest call/,
+        'The popover duplicated context occupancy or retained the removed transient states'
+      )
       await control.command('press', 'body', { key: 'Escape' })
       await waitForSnapshot(
         control,
@@ -182,6 +217,25 @@ export function createRuntimeTokenMetricsChecks({
         'The settled summary lost its speed or cache rate'
       )
       assertMeasuredMetrics(settled, 'settled summary')
+
+      await submitFollowUp(control, HELD_PROMPT)
+      await withTimeout(
+        heldRequestStarted,
+        uiTimeoutMs,
+        'The held follow-up model request did not start'
+      )
+      try {
+        const heldSummary = await control.command('getText', SUMMARY)
+        assertMeasuredMetrics(heldSummary, 'summary while the next call is waiting')
+      } finally {
+        releaseHeldResponse()
+      }
+      await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
+      const afterHeld = await waitForMeasuredSummary(
+        control,
+        'The summary lost its measured value after the held follow-up completed'
+      )
+      assertMeasuredMetrics(afterHeld, 'summary after the held follow-up')
 
       // The metric is the lowest-priority composer chrome: it hides in a
       // genuinely narrow composer and comes back once the window widens again.

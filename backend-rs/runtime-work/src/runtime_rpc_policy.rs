@@ -6,12 +6,13 @@
 
 use serde_json::Value;
 
+use crate::device_identity::DeviceType;
 use crate::remote_control_is_enabled;
 
 use super::runtime_rpc::Route;
 use super::runtime_work_project_snapshot::PROJECT_TASK_SNAPSHOT_METHOD;
 
-const PERSONAL_TASK_METHODS: [&str; 29] = [
+const PERSONAL_TASK_METHODS: [&str; 31] = [
     "runtime.tasks.create",
     "runtime.tasks.open_platform_task",
     "runtime.tasks.list",
@@ -22,6 +23,8 @@ const PERSONAL_TASK_METHODS: [&str; 29] = [
     "runtime.tasks.permissions.set",
     "runtime.tasks.guidance",
     "runtime.tasks.cancel",
+    "runtime.text.predict_reply",
+    "runtime.text.cancel",
     "runtime.tasks.sequence.get",
     "runtime.tasks.sequence.append",
     "runtime.tasks.sequence.change",
@@ -130,9 +133,51 @@ const STAND_IN_ROLE_METHODS: [&str; 7] = [
 pub(super) enum TaskGrant {
     Unscoped,
     ProjectRead,
+    ImQuestionAnswer,
     StandInRole,
     AssistantShareDefinition,
     StandInOwner,
+}
+
+pub(super) enum TaskScope {
+    Personal,
+    ProjectRead,
+    ImQuestionAnswer,
+}
+
+impl TaskScope {
+    pub(super) fn for_read(project_read: bool) -> Self {
+        if project_read {
+            Self::ProjectRead
+        } else {
+            Self::Personal
+        }
+    }
+
+    pub(super) fn authorize(
+        self,
+        route: &Route,
+        method: &str,
+        payload: &Value,
+    ) -> Option<TaskGrant> {
+        match self {
+            Self::ImQuestionAnswer => {
+                if method != "runtime.tasks.send"
+                    || !payload["requestUserInputResponse"]["answers"]
+                        .as_object()
+                        .is_some_and(|answers| !answers.is_empty())
+                {
+                    return None;
+                }
+                if route.device_type == DeviceType::App {
+                    return Some(TaskGrant::ImQuestionAnswer);
+                }
+                authorize(route, method, false)
+            }
+            Self::Personal => authorize(route, method, false),
+            Self::ProjectRead => authorize(route, method, true),
+        }
+    }
 }
 
 pub(super) fn authorize(route: &Route, method: &str, project_read: bool) -> Option<TaskGrant> {
@@ -183,7 +228,6 @@ pub(super) fn personal_task_access(online: &serde_json::Map<String, Value>) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device_identity::DeviceType;
     use serde_json::json;
 
     fn route(access: Value) -> Route {
@@ -236,7 +280,14 @@ mod tests {
         for method in [
             "executor.remote_task_access.update",
             "device.execute_command",
+            "runtime.connections.subscriptions.cancel",
+            "runtime.connections.observations.refresh",
+            "runtime.connections.observers.start",
+            "runtime.connections.observers.renew",
+            "runtime.connections.observers.refresh",
+            "runtime.connections.observers.stop",
             "runtime.terminal.start",
+            "runtime.text.generate",
             "runtime.tasks.rollback",
             "runtime.worktrees.settings.update",
             "runtime.worktrees.prepare",
@@ -320,6 +371,35 @@ mod tests {
         ] {
             assert!(authorize(&target, method, false).is_none(), "{method}");
         }
+    }
+
+    #[test]
+    fn im_answers_are_scoped_to_the_verified_reply_path() {
+        let target = route(json!({"version":1,"enabled":false}));
+        let reply = json!({"requestUserInputResponse":{"answers":{"scope":{"answers":["yes"]}}}});
+        let send = "runtime.tasks.send";
+        assert_eq!(
+            TaskScope::ImQuestionAnswer.authorize(&target, send, &reply),
+            Some(TaskGrant::ImQuestionAnswer)
+        );
+        for scope in [TaskScope::Personal, TaskScope::ProjectRead] {
+            assert!(scope.authorize(&target, send, &reply).is_none());
+        }
+        for payload in [
+            json!({"message":"unrelated"}),
+            json!({"requestUserInputResponse":{"answers":{}}}),
+        ] {
+            assert!(
+                TaskScope::ImQuestionAnswer
+                    .authorize(&target, send, &payload)
+                    .is_none()
+            );
+        }
+        assert!(
+            TaskScope::ImQuestionAnswer
+                .authorize(&target, "runtime.tasks.create", &reply)
+                .is_none()
+        );
     }
 
     #[test]

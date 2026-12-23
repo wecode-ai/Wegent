@@ -692,6 +692,8 @@ fn list_project_tasks_declares_the_json_response_model() {
                 Option<String>,
                 Option<String>,
                 Option<String>,
+                Vec<String>,
+                Option<String>,
             ) -> Result<ProjectTasksResponse, FastApiError>,
     {
     }
@@ -758,6 +760,8 @@ async fn task_page_database_failure_uses_the_application_exception_response() {
         Some("false".into()),
         None,
         None,
+        Vec::new(),
+        None,
     )
     .await
     .expect_err("the task query failed");
@@ -792,6 +796,7 @@ fn summary(
         workspace_source: None,
         workspace_path: None,
         status,
+        pending_cleanup: false,
     }
 }
 
@@ -911,25 +916,30 @@ fn list_project_tasks_params_validate_query_bounds() {
         None,
         None,
         Some("false".to_string()),
+        Some("true".to_string()),
         None,
     )
     .unwrap();
     assert_eq!(params.page, 1);
     assert_eq!(params.limit, 50);
     assert!(!params.include_total);
+    assert!(params.include_pending_cleanup);
     assert_eq!(params.client_origin, "frontend");
 
     assert!(
-        ListProjectTasksParams::parse(Some("0".to_string()), None, None, None, None, None).is_err()
-    );
-    assert!(
-        ListProjectTasksParams::parse(None, Some("101".to_string()), None, None, None, None)
+        ListProjectTasksParams::parse(Some("0".to_string()), None, None, None, None, None, None)
             .is_err()
     );
     assert!(
-        ListProjectTasksParams::parse(None, None, Some("x".repeat(513)), None, None, None).is_err()
+        ListProjectTasksParams::parse(None, Some("101".to_string()), None, None, None, None, None)
+            .is_err()
     );
     assert!(
-        ListProjectTasksParams::parse(None, None, None, Some(String::new()), None, None).is_err()
+        ListProjectTasksParams::parse(None, None, Some("x".repeat(513)), None, None, None, None)
+            .is_err()
+    );
+    assert!(
+        ListProjectTasksParams::parse(None, None, None, Some(String::new()), None, None, None)
+            .is_err()
     );
 }

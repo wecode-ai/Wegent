@@ -268,8 +268,7 @@ mod tests {
         fs2::FileExt::lock_exclusive(&lock).unwrap();
         clean_cargo_cache(&target, cutoff).unwrap();
         assert!(target.exists());
-        // A concurrent fork can retain the descriptor until exec. Release the
-        // simulated build lock before exercising the unlocked cleanup case.
+        // A concurrent fork can retain the file description until exec.
         fs2::FileExt::unlock(&lock).unwrap();
         drop(lock);
         let source = root.path().join("crate");

@@ -445,6 +445,10 @@ export async function createDesktopScenario({
             )
             await control.command('waitFor', '[data-testid="plugin-connection-manage-group:sites"]')
             await control.command('click', '[data-testid="plugin-connection-manage-group:sites"]')
+            // The collapsed SDK select renders only the selected site's label.
+            await control.command('select', '[data-testid="plugin-connector-source-select"]', {
+              value: 'transfer',
+            })
             await control.command('waitFor', '[data-testid="plugin-connector-source-dialog"]', {
               text: 'git.three.example',
             })

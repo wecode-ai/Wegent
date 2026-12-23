@@ -315,6 +315,8 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/migrations-mysql.log
           cargo test --locked --lib runtime_observations -- --ignored --nocapture \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/runtime-observations-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-task-store archive_preserves_concurrent_changes_and_rejects_invalid_status \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/sandbox-archive-generation-mysql.log
 
       - name: Verify dispatch readiness with a lagging MySQL reader
         working-directory: backend-rs
@@ -389,6 +391,9 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/assignment-index-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-participation human_requests::mysql_tests \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/human-requests-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs \
+            loop_tasks::external_shadow::mysql_tests::bind_new_item_returns_persisted_binding_before_replication --exact \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/task-binding-mysql.log
 
       - name: Verify batched project roster permission compatibility with MySQL
         working-directory: backend-rs
@@ -400,6 +405,8 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-workbench-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-coordination cloud_projects::agent_deletion_mysql_tests \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-deletion-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-coordination cloud_projects::agent_writes::agreements::lists::count_and_inbox_accept_alternate_index_names \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-agreements-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-coordination cloud_projects::agent_writes::tests::write_handler_retries_a_deadlock_and_publishes_only_the_committed_attempt \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-write-retry-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-coordination cloud_projects::agent_writes::tests::write_deadlock_retries_are_bounded_and_ordinary_errors_do_not_retry \
@@ -694,6 +701,16 @@ jobs:
     needs: changes
     if: needs.changes.outputs.executor_manager == 'true'
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=2s
+          --health-timeout=5s
+          --health-retries=10
 
     steps:
       - name: Checkout code
@@ -715,6 +732,7 @@ jobs:
           COVERAGE_CORE: sysmon
           PYTHONUNBUFFERED: "1"
           PYTHONFAULTHANDLER: "1"
+          WEGENT_TEST_SANDBOX_GC_REDIS_URL: redis://127.0.0.1:6379/15
         run: uv run pytest tests/ --cov=executors --cov-report=xml --cov-report=term-missing -v -s
 
       - name: Upload coverage to Codecov

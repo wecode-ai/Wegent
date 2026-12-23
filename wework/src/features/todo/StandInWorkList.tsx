@@ -1,3 +1,4 @@
+import { activityOutcome, reportGroup } from './standInReportModel'
 import type { StandInExecutorApi, StandInInboxWork } from '@/api/standIn'
 import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteractionsContext'
 import { standInIssueLink, standInState } from '@/features/notifications/standInNotifications'
@@ -84,17 +85,20 @@ export function StandInWorkList({
   const statusLabel = (item: RuntimeTaskReminderItem) => {
     if (item.task.status === 'archived') return t('workbench.settings_category_archived')
     const work = workByTask.get(item.task.taskId)
+    const outcome = activityOutcome(item)
     return t(
       work && work.status !== 'sent'
         ? `standIn.workspace.inbox_${work.status}`
-        : `standIn.personal.activity_${standInState(item).status}`
+        : outcome
+          ? `standIn.report.${outcome}`
+          : `standIn.personal.activity_${standInState(item).status}`
     )
   }
   const filterStatus = (item: RuntimeTaskReminderItem) => {
     const work = workByTask.get(item.task.taskId)
     return work && ['pending', 'needs_grouping'].includes(work.status)
       ? 'waiting'
-      : standInState(item).status
+      : reportGroup(activityOutcome(item) ?? standInState(item).status)
   }
   const available = items.filter(item => workByTask.get(item.task.taskId)?.messageCount !== 0)
   const history = items.filter(item => {
@@ -203,6 +207,11 @@ export function StandInWorkList({
                 variant="unstyled"
                 key={item.key}
                 type="button"
+                data-outcome={
+                  work && work.status !== 'sent'
+                    ? work.status
+                    : (activityOutcome(item, status) ?? status.status)
+                }
                 data-testid={`stand-in-activity-task-${item.task.taskId}`}
                 aria-pressed={selectedKey === item.key}
                 aria-disabled={organization.choosing && !canDrop}

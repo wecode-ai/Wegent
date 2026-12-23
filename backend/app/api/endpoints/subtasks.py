@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.subtask import (
@@ -42,9 +41,6 @@ router = APIRouter()
 _MAX_CURSOR_ID = 2**63 - 1
 
 
-@standalone_route(
-    router.get("", response_model=SubtaskListResponse | TaskHistoryPageResponse)
-)
 def list_subtasks(
     task_id: int = Query(..., description="Task ID"),
     page: int = Query(1, ge=1, description="Page number"),
@@ -117,7 +113,6 @@ def list_subtasks(
     return {"total": total, "items": items}
 
 
-@standalone_route(router.get("/{subtask_id}", response_model=SubtaskInDB))
 def get_subtask(
     subtask_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -133,41 +128,6 @@ def get_subtask(
     return subtask
 
 
-@router.get(
-    "/{subtask_id}/file-changes/diff",
-    response_model=TurnFileChangesDiffResponse,
-)
-async def get_turn_file_changes_diff(
-    subtask_id: int,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-) -> TurnFileChangesDiffResponse:
-    """Load one assistant turn's validated diff from its execution device."""
-    return await turn_file_changes_service.get_diff(
-        db=db,
-        user_id=current_user.id,
-        subtask_id=subtask_id,
-    )
-
-
-@router.post(
-    "/{subtask_id}/file-changes/revert",
-    response_model=TurnFileChangesRevertResponse,
-)
-async def revert_turn_file_changes(
-    subtask_id: int,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-) -> TurnFileChangesRevertResponse:
-    """Reverse one assistant turn without overwriting later workspace changes."""
-    return await turn_file_changes_service.revert(
-        db=db,
-        user_id=current_user.id,
-        subtask_id=subtask_id,
-    )
-
-
-@router.put("/{subtask_id}", response_model=SubtaskInDB)
 def update_subtask(
     subtask_id: int,
     subtask_update: SubtaskUpdate,
@@ -180,7 +140,6 @@ def update_subtask(
     )
 
 
-@router.delete("/{subtask_id}")
 def delete_subtask(
     subtask_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -193,7 +152,6 @@ def delete_subtask(
     return {"message": "Subtask deleted successfully"}
 
 
-@standalone_route(router.post("/{subtask_id}/edit", response_model=MessageEditResponse))
 def edit_user_message(
     subtask_id: int,
     request: MessageEditRequest,
@@ -228,94 +186,6 @@ def edit_user_message(
     )
 
 
-@router.get("/tasks/{task_id}/messages/poll", response_model=PollMessagesResponse)
-async def poll_new_messages(
-    task_id: int,
-    last_subtask_id: Optional[int] = Query(
-        None, description="Last subtask ID received"
-    ),
-    since: Optional[str] = Query(None, description="ISO timestamp to filter messages"),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Poll for new messages in a group chat task.
-    Returns new messages since the given subtask ID or timestamp.
-    """
-    # Get new messages
-    messages = subtask_service.get_new_messages_since(
-        db=db,
-        task_id=task_id,
-        user_id=current_user.id,
-        last_subtask_id=last_subtask_id,
-        since=since,
-    )
-
-    # Check if there's an active stream
-    streaming_status = await session_manager.get_task_streaming_status(task_id)
-    has_streaming = streaming_status is not None
-    streaming_subtask_id = (
-        streaming_status.get("subtask_id") if streaming_status else None
-    )
-
-    return PollMessagesResponse(
-        messages=messages,
-        has_streaming=has_streaming,
-        streaming_subtask_id=streaming_subtask_id,
-    )
-
-
-@router.get("/tasks/{task_id}/streaming-status", response_model=StreamingStatus)
-async def get_streaming_status(
-    task_id: int,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Get current streaming status for a task.
-    Returns information about any active stream.
-    """
-    from app.services.task_member_service import task_member_service
-
-    # Check if user is authorized to access this task
-    is_member = task_member_service.is_member(db, task_id, current_user.id)
-    if not is_member:
-        from fastapi import HTTPException
-
-        raise HTTPException(status_code=403, detail="Not authorized")
-
-    # Get streaming status from Redis
-    streaming_status = await session_manager.get_task_streaming_status(task_id)
-
-    if not streaming_status:
-        return StreamingStatus(is_streaming=False)
-
-    # Get current streaming content
-    subtask_id = streaming_status.get("subtask_id")
-    current_content = None
-    if subtask_id:
-        current_content = await session_manager.get_streaming_content(subtask_id)
-
-    return StreamingStatus(
-        is_streaming=True,
-        subtask_id=subtask_id,
-        started_by_user_id=streaming_status.get("user_id"),
-        started_by_username=streaming_status.get("username"),
-        current_content=current_content,
-        started_at=(
-            datetime.fromisoformat(streaming_status.get("started_at"))
-            if streaming_status.get("started_at")
-            else None
-        ),
-        last_activity_at=(
-            datetime.fromisoformat(streaming_status.get("last_activity_at"))
-            if streaming_status.get("last_activity_at")
-            else None
-        ),
-    )
-
-
-@router.get("/tasks/{task_id}/stream/subscribe")
 async def subscribe_group_stream(
     task_id: int,
     subtask_id: int = Query(..., description="Subtask ID to subscribe to"),

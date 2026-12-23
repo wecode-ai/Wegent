@@ -14,6 +14,7 @@ import {
   getRuntimeConversationMessages,
   getRuntimeConversationMetadata,
   getRuntimeConversationSnapshot,
+  isLocalComposerAction,
   isRuntimeConversationArchived,
   runtimeConversationKey,
   subscribeRuntimeConversation,
@@ -70,7 +71,7 @@ export function createWorkbenchPaneSessionSource(
   const lifecycleStore = initial.lifecycleStore
   const ownerKey = JSON.stringify([lifecycleStore.notificationScope, accountId ?? null])
   const listeners = new Set<() => void>()
-  const transcriptListeners = new Set<() => void>()
+  const transcriptListeners = new Set<(textOnly?: boolean) => void>()
   let readerController = new AbortController()
   let goalReaderController = new AbortController()
   let goalReadScope: readonly unknown[] | undefined
@@ -562,7 +563,7 @@ export function createWorkbenchPaneSessionSource(
         ) {
           transcriptSnapshot = streamingTranscript
           if (isActive()) diagnostics.updateMessages(streamingTranscript.messages)
-          for (const listener of transcriptListeners) listener()
+          for (const listener of transcriptListeners) listener(true)
           streaming = false
           continue
         }
@@ -640,7 +641,7 @@ export function createWorkbenchPaneSessionSource(
         if (paneChanged) snapshot = next
         if (isActive()) diagnostics.observe(current)
         if (paneChanged) for (const listener of listeners) listener()
-        if (transcriptChanged) for (const listener of transcriptListeners) listener()
+        if (transcriptChanged) for (const listener of transcriptListeners) listener(textOnly)
         streaming = false
       } while (publishAgain)
     } finally {
@@ -717,7 +718,7 @@ export function createWorkbenchPaneSessionSource(
                 else if (!action) {
                   reconcile()
                   flushConversation()
-                } else if (windowActivity !== 'foreground' || action.type === 'user_added')
+                } else if (windowActivity !== 'foreground' || isLocalComposerAction(action))
                   flushConversation()
                 else publishConversation()
               },

@@ -20,7 +20,6 @@ from fastapi import (
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.core.exceptions import ConflictException, ForbiddenException, NotFoundException
 from app.models.user import User
@@ -65,67 +64,6 @@ router = APIRouter()
 # ==================== Work Queue Management ====================
 
 
-@router.post("", response_model=WorkQueueResponse, status_code=status.HTTP_201_CREATED)
-async def create_work_queue(
-    data: WorkQueueCreate,
-    current_user: User = Depends(security.get_current_user),
-):
-    """Create a new work queue."""
-    try:
-        return work_queue_service.create_queue(current_user.id, data)
-    except ConflictException as e:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
-
-
-@standalone_route(router.get("", response_model=WorkQueueListResponse))
-async def list_work_queues(
-    current_user: User = Depends(_ingest_auth),
-):
-    """List all work queues for the current user."""
-    queues = work_queue_service.list_queues(current_user.id)
-    return WorkQueueListResponse(items=queues, total=len(queues))
-
-
-@router.get("/{queue_id}", response_model=WorkQueueResponse)
-async def get_work_queue(
-    queue_id: int,
-    current_user: User = Depends(security.get_current_user),
-):
-    """Get a specific work queue."""
-    queue = work_queue_service.get_queue(current_user.id, queue_id)
-    if not queue:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Work queue not found"
-        )
-    return queue
-
-
-@router.put("/{queue_id}", response_model=WorkQueueResponse)
-async def update_work_queue(
-    queue_id: int,
-    data: WorkQueueUpdate,
-    current_user: User = Depends(security.get_current_user),
-):
-    """Update a work queue."""
-    try:
-        return work_queue_service.update_queue(current_user.id, queue_id, data)
-    except NotFoundException as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-
-
-@router.delete("/{queue_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_work_queue(
-    queue_id: int,
-    current_user: User = Depends(security.get_current_user),
-):
-    """Delete a work queue."""
-    try:
-        work_queue_service.delete_queue(current_user.id, queue_id)
-    except NotFoundException as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-
-
-@router.post("/{queue_id}/set-default", response_model=WorkQueueResponse)
 async def set_default_queue(
     queue_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -137,7 +75,6 @@ async def set_default_queue(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
-@router.post("/{queue_id}/regenerate-invite", response_model=WorkQueueResponse)
 async def regenerate_invite_code(
     queue_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -152,43 +89,6 @@ async def regenerate_invite_code(
 
 
 # ==================== Queue Messages ====================
-
-
-@standalone_route(
-    router.get("/{queue_id}/messages", response_model=QueueMessageListResponse)
-)
-async def list_queue_messages(
-    queue_id: int,
-    message_status: Optional[QueueMessageStatus] = Query(None, alias="status"),
-    priority: Optional[QueueMessagePriority] = Query(None),
-    sender_user_id: Optional[int] = Query(None),
-    skip: int = Query(0, ge=0),
-    limit: int = Query(50, ge=1, le=100),
-    sort_by: str = Query("created_at"),
-    sort_order: str = Query("desc"),
-    current_user: User = Depends(security.get_current_user),
-):
-    """List messages in a queue with filtering and pagination."""
-    # Verify queue ownership
-    queue = work_queue_service.get_queue(current_user.id, queue_id)
-    if not queue:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Work queue not found"
-        )
-
-    items, total, unread = queue_message_service.list_messages(
-        user_id=current_user.id,
-        queue_id=queue_id,
-        status=message_status,
-        priority=priority,
-        sender_user_id=sender_user_id,
-        skip=skip,
-        limit=limit,
-        sort_by=sort_by,
-        sort_order=sort_order,
-    )
-
-    return QueueMessageListResponse(items=items, total=total, unreadCount=unread)
 
 
 async def _build_ingest_request_with_files(
@@ -271,11 +171,6 @@ async def _build_ingest_request_with_files(
     )
 
 
-@router.post(
-    "/by-name/{queue_name}/messages/ingest",
-    response_model=QueueMessageResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 async def ingest_message_by_name(
     queue_name: str,
     db: Session = Depends(get_db),
@@ -339,65 +234,6 @@ async def ingest_message_by_name(
 messages_router = APIRouter()
 
 
-@messages_router.get("/{message_id}", response_model=QueueMessageResponse)
-async def get_queue_message(
-    message_id: int,
-    current_user: User = Depends(security.get_current_user),
-):
-    """Get a specific queue message."""
-    message = queue_message_service.get_message(current_user.id, message_id)
-    if not message:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Queue message not found"
-        )
-    return message
-
-
-@standalone_route(
-    messages_router.patch("/{message_id}/status", response_model=QueueMessageResponse)
-)
-async def update_message_status(
-    message_id: int,
-    data: QueueMessageStatusUpdate,
-    current_user: User = Depends(security.get_current_user),
-):
-    """Update message status."""
-    try:
-        return queue_message_service.update_status(
-            current_user.id, message_id, data.status
-        )
-    except NotFoundException as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-
-
-@messages_router.patch("/{message_id}/priority", response_model=QueueMessageResponse)
-async def update_message_priority(
-    message_id: int,
-    data: QueueMessagePriorityUpdate,
-    current_user: User = Depends(security.get_current_user),
-):
-    """Update message priority."""
-    try:
-        return queue_message_service.update_priority(
-            current_user.id, message_id, data.priority
-        )
-    except NotFoundException as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-
-
-@messages_router.delete("/{message_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_queue_message(
-    message_id: int,
-    current_user: User = Depends(security.get_current_user),
-):
-    """Delete (archive) a queue message."""
-    try:
-        queue_message_service.delete_message(current_user.id, message_id)
-    except NotFoundException as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-
-
-@messages_router.post("/{message_id}/retry", response_model=QueueMessageResponse)
 async def retry_message(
     message_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -420,7 +256,6 @@ async def retry_message(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
 
 
-@messages_router.post("/{message_id}/process", response_model=QueueMessageResponse)
 async def process_message(
     message_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -448,23 +283,6 @@ async def process_message(
 # ==================== Batch Operations ====================
 
 
-@messages_router.post("/batch/status", response_model=BatchOperationResult)
-async def batch_update_message_status(
-    data: BatchStatusUpdate,
-    current_user: User = Depends(security.get_current_user),
-):
-    """Batch update message status."""
-    success_count, failed_count, failed_ids = queue_message_service.batch_update_status(
-        current_user.id, data.messageIds, data.status
-    )
-    return BatchOperationResult(
-        successCount=success_count,
-        failedCount=failed_count,
-        failedIds=failed_ids,
-    )
-
-
-@messages_router.post("/batch/delete", response_model=BatchOperationResult)
 async def batch_delete_messages(
     data: BatchMessageIds,
     current_user: User = Depends(security.get_current_user),
@@ -485,7 +303,6 @@ async def batch_delete_messages(
 forward_router = APIRouter()
 
 
-@forward_router.post("", response_model=ForwardMessageResponse)
 async def forward_messages(
     data: ForwardMessageRequest,
     current_user: User = Depends(security.get_current_user),
@@ -504,7 +321,6 @@ async def forward_messages(
 users_router = APIRouter()
 
 
-@users_router.get("/{user_id}/public-queues", response_model=UserPublicQueuesResponse)
 async def get_user_public_queues(
     user_id: int,
     db: Session = Depends(get_db),
@@ -528,7 +344,6 @@ async def get_user_public_queues(
     )
 
 
-@users_router.get("/recent-contacts", response_model=RecentContactsListResponse)
 async def get_recent_contacts(
     limit: int = Query(20, ge=1, le=100),
     current_user: User = Depends(security.get_current_user),

@@ -131,6 +131,11 @@ pub(super) async fn routing_error(
         "environments":environments,"cloud_models":models,
         "cloud_only":false,"automatic":false
     });
+    if let (Some(bound), [target]) = (&choice.recovery_from, choice.devices.as_slice()) {
+        let request = &mut body["detail"]["runner_selection_request"];
+        request["recovery_from_environment_id"] = json!(bound);
+        request["execution_policy"] = json!({"mode":"fixed","environment_id":target.to_string()});
+    }
     Ok(FastApiError::json_body(
         StatusCode::UNPROCESSABLE_ENTITY,
         body,
@@ -296,6 +301,7 @@ pub(super) async fn resolve(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn assign(
     tx: &mut brz_mysql::MysqlTransactionService,
     state: &AppState,
@@ -304,6 +310,7 @@ pub(super) async fn assign(
     input: &AssignmentInput,
     write: super::AssignmentWrite,
     initial: bool,
+    keep_dispatch: Option<i64>,
 ) -> MysqlResult<Result<Effects, FastApiError>> {
     let (ordering, schema) = write.parts();
     let project = repository::project_node(&mut &mut *tx, scope.project).await?;
@@ -425,6 +432,7 @@ pub(super) async fn assign(
             .map(|order| order.own_order)
             .or(started.then_some(0)),
         started.then_some("in_progress"),
+        keep_dispatch,
     )
     .await?
     {
