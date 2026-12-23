@@ -5,9 +5,11 @@
 //! Compile the resolved session in request-preparation order.
 use super::*;
 
+mod diagnostics;
 mod model;
 mod stage;
 mod workspace;
+use diagnostics::{compilation_model_error, compilation_mysql_error};
 use model::selected_model;
 
 pub(super) async fn build_request_with_runtime(
@@ -186,7 +188,7 @@ pub(super) async fn build_request_with_runtime(
         // `_resolve_model_for_bot` call.
         let config = match selected_model(state, input, &model_name, &bot_spec, override_model_name)
             .await
-            .map_err(model_resolution_error)?
+            .map_err(|error| compilation_model_error(input, "resolve_model", error))?
         {
             Some(model) => {
                 let spec = model.json.0.get("spec").cloned().unwrap_or(Value::Null);
@@ -212,7 +214,17 @@ pub(super) async fn build_request_with_runtime(
                 config
             }
             // `_resolve_model_for_bot` returned no Model for the bot's modelRef.
-            None => return Err(flat_model_config_error(Some(&model_name), &input.bot.name)),
+            None => {
+                tracing::warn!(
+                    task_id = input.task_id,
+                    subtask_id = input.assistant_subtask_id,
+                    request_id = input.request_id,
+                    step = "resolve_model",
+                    reason = "model_not_found",
+                    "execution request model lookup failed"
+                );
+                return Err(flat_model_config_error(Some(&model_name), &input.bot.name));
+            }
         };
         (config, Some(model_name))
     };
@@ -237,7 +249,7 @@ pub(super) async fn build_request_with_runtime(
         .get("_api_key_template")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let resolve_key = || {
+    let resolve_key = || async {
         state
             .llm_proxy_credentials
             .provider_api_key(CredentialRequest {
@@ -246,6 +258,17 @@ pub(super) async fn build_request_with_runtime(
                 api_key_template: template.as_deref(),
                 user_id: input.user_id,
                 user_name: input.user_name,
+            })
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(
+                    task_id = input.task_id,
+                    subtask_id = input.assistant_subtask_id,
+                    request_id = input.request_id,
+                    step = "resolve_model_credentials",
+                    status = error.status().as_u16(),
+                    "execution request model credential resolution failed"
+                );
             })
     };
     let early_key = if is_subscription || device || generation_tool {
@@ -437,7 +460,7 @@ pub(super) async fn build_request_with_runtime(
     {
         selected_model(state, input, model_name, &bot_spec, override_model_name)
             .await
-            .map_err(model_resolution_error)?
+            .map_err(|error| compilation_model_error(input, "resolve_bot_model", error))?
             .map(|model| model.json.0.get("spec").cloned().unwrap_or(Value::Null))
     } else {
         None
@@ -643,7 +666,7 @@ pub(super) async fn build_request_with_runtime(
     let (inherited_sessions, legacy_session_bindings) =
         crate::session_context::build(state.mysql, &session_input)
             .await
-            .map_err(dependency)?;
+            .map_err(|error| compilation_mysql_error(input, "build_session_context", &error))?;
     let legacy_session_fallback = !input.new_session
         && crate::session_context::should_start_new_session(
             &session_input,
