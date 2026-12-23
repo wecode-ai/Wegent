@@ -268,6 +268,7 @@ export interface TaskTimingResponse {
   triage: TaskTimingCategory[]
   coverage: TaskTimingCategory[]
   contributors?: TaskTimingContributor[]
+  actors?: TaskTimingActor[]
   insights?: TaskTimingInsight[]
   spans: TaskTimingSpan[]
   has_spans?: boolean
@@ -283,6 +284,25 @@ export interface TaskTimingContributor {
   share_percent: number
   span_count: number
   rank: number
+}
+
+export interface TaskTimingActorCategory {
+  kind: string
+  duration_ms: number
+  span_count: number
+}
+
+export interface TaskTimingActor {
+  actor_id: string
+  actor_type: string
+  label: string
+  role: string
+  status: string
+  duration_ms: number
+  share_percent: number
+  span_count: number
+  rank: number
+  categories: TaskTimingActorCategory[]
 }
 
 export interface TaskTimingInsight {

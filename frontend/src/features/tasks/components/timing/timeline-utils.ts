@@ -385,6 +385,29 @@ export function buildMarkdownReport(
     }
   }
 
+  const actors = data.actors ?? []
+  if (actors.length > 0) {
+    lines.push(
+      '',
+      '## Participants',
+      '',
+      '| Rank | Role | Participant | Duration | Share | Calls | Operations |',
+      '| ---: | --- | --- | ---: | ---: | ---: | --- |'
+    )
+    for (const actor of actors) {
+      const operations = actor.categories
+        .map(category => `${category.kind} ${formatDuration(category.duration_ms)}`)
+        .join(', ')
+      lines.push(
+        `| ${actor.rank} | ${actor.role} | ${escapeMarkdownTableCell(
+          actor.label
+        )} | ${formatDuration(actor.duration_ms)} | ${actor.share_percent.toFixed(
+          1
+        )}% | ${actor.span_count} | ${escapeMarkdownTableCell(operations)} |`
+      )
+    }
+  }
+
   const insights = data.insights ?? []
   if (insights.length > 0) {
     lines.push('', '## Suggested investigations', '')

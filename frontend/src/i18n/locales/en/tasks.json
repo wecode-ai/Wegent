@@ -266,6 +266,16 @@
       "title": "Top latency contributors",
       "investigations": "Suggested investigations"
     },
+    "actors": {
+      "title": "Participants",
+      "hint": "Parallel participants each show their full busy time, so rows may add up to more than the session duration.",
+      "roles": {
+        "main_agent": "Main agent",
+        "subagent": "Subagent",
+        "model": "Model",
+        "tool": "Tool"
+      }
+    },
     "suggestions": {
       "model_dominates": "Model calls take most of the observed time. Check prompt and context size, and compare provider TTFT against Generation time.",
       "tool_dominates": "A tool call takes most of the observed time. Inspect the slowest tool's arguments, output size, and retry behavior.",

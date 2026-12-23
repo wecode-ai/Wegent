@@ -69,6 +69,12 @@ const LEGEND_CATEGORY_ORDER = [
   'other',
   'gap',
 ]
+const ACTOR_ROLE_CATEGORY: Record<string, string> = {
+  main_agent: 'agent',
+  subagent: 'subagent',
+  model: 'model',
+  tool: 'tool',
+}
 const DEFAULT_SPAN_PAGE_SIZE = 25
 const SPAN_PAGE_SIZE_OPTIONS = [10, 25, 50, 100]
 
@@ -290,6 +296,7 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
   )
   const gapCategory = legendCategories.find(category => category.kind === 'gap')
   const contributors = data.contributors ?? []
+  const actors = data.actors ?? []
   const insights = data.insights ?? []
 
   return (
@@ -466,6 +473,83 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
               </ul>
             </div>
           ) : null}
+        </section>
+      ) : null}
+
+      {actors.length > 0 ? (
+        <section
+          className="rounded-lg border border-border bg-surface p-3"
+          aria-labelledby="task-timing-actors-title"
+          data-testid="task-timing-actors"
+        >
+          <h3
+            id="task-timing-actors-title"
+            className="border-l-2 border-primary pl-2 text-xs font-semibold uppercase tracking-wide text-text-primary"
+          >
+            {t('timing.actors.title')}
+          </h3>
+          <div className="mt-2 space-y-2">
+            {actors.map(actor => (
+              <div
+                key={`${actor.actor_type}:${actor.actor_id}`}
+                data-testid="task-timing-actor"
+                data-role={actor.role}
+              >
+                <div className="flex items-center gap-2 text-xs">
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${categoryDot(
+                      ACTOR_ROLE_CATEGORY[actor.role] ?? actor.role
+                    )}`}
+                  />
+                  <span className="w-20 shrink-0 truncate font-medium text-text-primary">
+                    {t(`timing.actors.roles.${actor.role}`, {
+                      defaultValue: actor.role,
+                    })}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate" title={actor.label}>
+                    {actor.label}
+                  </span>
+                  <span className="w-12 shrink-0 text-right font-mono tabular-nums text-text-muted">
+                    ×{actor.span_count}
+                  </span>
+                  <span className="w-16 shrink-0 text-right font-mono tabular-nums text-text-primary">
+                    {formatDuration(actor.duration_ms)}
+                  </span>
+                  <span className="w-10 shrink-0 text-right font-mono tabular-nums text-text-muted">
+                    {Math.round(actor.share_percent)}%
+                  </span>
+                </div>
+                {actor.categories.length > 0 ? (
+                  <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 pl-4 text-[11px] text-text-muted">
+                    {actor.categories.map(category => (
+                      <span
+                        key={category.kind}
+                        className="inline-flex items-center gap-1"
+                        data-testid="task-timing-actor-category"
+                        data-kind={category.kind}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${categoryDot(
+                            category.kind
+                          )}`}
+                        />
+                        {t(`timing.summary.${category.kind}`, {
+                          defaultValue: category.kind,
+                        })}{' '}
+                        {formatDuration(category.duration_ms)}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+          <p
+            className="mt-2 text-[11px] leading-4 text-text-muted"
+            data-testid="task-timing-actors-hint"
+          >
+            {t('timing.actors.hint')}
+          </p>
         </section>
       ) : null}
 

@@ -4,6 +4,8 @@
 
 //! `GET /api/tasks/:task_id/timing` — task time triage and detailed spans.
 
+use std::collections::{BTreeMap, HashMap};
+
 use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response, StatusCode};
 use brz_mysql::FromMysqlRow;
 use serde::Serialize;
@@ -70,6 +72,7 @@ struct TaskTimingResponse {
     triage: Vec<TimingCategory>,
     coverage: Vec<TimingCategory>,
     contributors: Vec<TimingContributor>,
+    actors: Vec<TimingActor>,
     insights: Vec<TimingInsight>,
     spans: Vec<SpanView>,
     has_spans: bool,
@@ -102,6 +105,27 @@ struct TimingContributor {
     share_percent: f64,
     span_count: usize,
     rank: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TimingActor {
+    actor_id: String,
+    actor_type: String,
+    label: String,
+    role: &'static str,
+    status: String,
+    duration_ms: i64,
+    share_percent: f64,
+    span_count: usize,
+    rank: usize,
+    categories: Vec<TimingActorCategory>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TimingActorCategory {
+    kind: &'static str,
+    duration_ms: i64,
+    span_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -314,12 +338,11 @@ fn aggregate(
     spans.extend(inferred_waiting_spans);
 
     let wall_time_ms = window.map(|(start, end)| (end - start).max(0));
-    let observed_ms = window.map(|(start, end)| {
-        union_ms(&clip_intervals(
-            observable_intervals(&spans, Some((start, end))),
-            Some((start, end)),
-        ))
-    });
+    let observed_duration_ms = union_ms(&clip_intervals(
+        observable_intervals(&spans, window),
+        window,
+    ));
+    let observed_ms = window.map(|_| observed_duration_ms);
     let unobserved_ms = window
         .zip(observed_ms)
         .map(|((start, end), observed)| (end - start).max(0) - observed);
@@ -327,7 +350,9 @@ fn aggregate(
     let intervals = category_intervals(&spans, window);
     let triage = triage_categories(&spans, &intervals, window);
     let coverage = coverage_categories(&spans, window);
-    let contributors = latency_contributors(&spans, &intervals, window);
+    let actor_buckets = collect_actor_buckets(&spans, &intervals, window);
+    let contributors = latency_contributors(&actor_buckets, observed_duration_ms);
+    let actors = timing_actors(&actor_buckets, observed_duration_ms);
     let insights = latency_insights(&contributors, &triage, unobserved_ms, wall_time_ms);
     TaskTimingResponse {
         task_id,
@@ -341,6 +366,7 @@ fn aggregate(
         triage,
         coverage,
         contributors,
+        actors,
         insights,
         spans,
         has_spans,
@@ -595,19 +621,25 @@ const MAX_CONTRIBUTORS: usize = 6;
 
 const MAX_INSIGHTS: usize = 4;
 
-/// Rank individual spans by their share of each category's exclusive time so
-/// the top entries add up consistently with the triage summary.
-fn latency_contributors(
+/// Exclusive category time attributed to one actor before cross-category
+/// aggregation for the participant view.
+struct ActorBucket {
+    category: &'static str,
+    actor_id: String,
+    actor_type: String,
+    label: String,
+    status: String,
+    duration_ms: i64,
+    span_count: usize,
+}
+
+fn collect_actor_buckets(
     spans: &[SpanView],
     intervals: &CategoryIntervals,
     window: Option<(i64, i64)>,
-) -> Vec<TimingContributor> {
-    let observed_ms = union_ms(&clip_intervals(observable_intervals(spans, window), window)) as f64;
-    if observed_ms <= 0.0 {
-        return Vec::new();
-    }
-    // (category, actor_id, actor_type, label, status, attributed_ms, span_count)
-    let mut buckets: Vec<(&'static str, String, String, String, String, i64, usize)> = Vec::new();
+) -> Vec<ActorBucket> {
+    let mut buckets: Vec<ActorBucket> = Vec::new();
+    let mut index: HashMap<(&'static str, &str, &str), usize> = HashMap::new();
     for span in spans {
         let Some(category) = span_category(span) else {
             continue;
@@ -619,17 +651,7 @@ fn latency_contributors(
         if clipped.is_empty() {
             continue;
         }
-        let exclusive = match category {
-            "model" => &intervals.model,
-            "tool" => &intervals.tool,
-            "subagent" => &intervals.subagent,
-            "context_assembly" => &intervals.context_assembly,
-            "agent" => &intervals.agent,
-            "waiting_user" => &intervals.waiting_user,
-            "queue" => &intervals.queue,
-            "environment_setup" => &intervals.environment_setup,
-            _ => &intervals.other,
-        };
+        let exclusive = category_exclusive_intervals(category, intervals);
         let attributed_ms: i64 = clipped
             .iter()
             .map(|&interval| overlap_ms(interval, exclusive))
@@ -637,59 +659,218 @@ fn latency_contributors(
         if attributed_ms <= 0 {
             continue;
         }
-        let actor_id = span.actor_id.clone();
-        let actor_type = span.actor_type.clone();
         let label = if span.actor_label.is_empty() {
             category.to_string()
         } else {
             span.actor_label.clone()
         };
-        let status = span.status.clone();
-        if let Some(bucket) = buckets
-            .iter_mut()
-            .find(|bucket| bucket.0 == category && bucket.1 == actor_id && bucket.2 == actor_type)
-        {
-            bucket.5 += attributed_ms;
-            bucket.6 += 1;
-            if bucket.3.is_empty() {
-                bucket.3 = label;
+        let key = (category, span.actor_id.as_str(), span.actor_type.as_str());
+        if let Some(&position) = index.get(&key) {
+            let bucket = &mut buckets[position];
+            bucket.duration_ms += attributed_ms;
+            bucket.span_count += 1;
+            if bucket.label.is_empty() {
+                bucket.label = label;
             }
-            if bucket.4 != "failed" && status == "failed" {
-                bucket.4 = status;
+            if bucket.status != "failed" && span.status == "failed" {
+                bucket.status = span.status.clone();
             }
         } else {
-            buckets.push((
+            index.insert(key, buckets.len());
+            buckets.push(ActorBucket {
                 category,
-                actor_id,
-                actor_type,
+                actor_id: span.actor_id.clone(),
+                actor_type: span.actor_type.clone(),
                 label,
-                status,
-                attributed_ms,
-                1,
-            ));
+                status: span.status.clone(),
+                duration_ms: attributed_ms,
+                span_count: 1,
+            });
         }
     }
-    buckets.sort_by(|left, right| right.5.cmp(&left.5));
     buckets
+}
+
+fn category_exclusive_intervals<'a>(
+    category: &str,
+    intervals: &'a CategoryIntervals,
+) -> &'a [(i64, i64)] {
+    match category {
+        "model" => &intervals.model,
+        "tool" => &intervals.tool,
+        "subagent" => &intervals.subagent,
+        "context_assembly" => &intervals.context_assembly,
+        "agent" => &intervals.agent,
+        "waiting_user" => &intervals.waiting_user,
+        "queue" => &intervals.queue,
+        "environment_setup" => &intervals.environment_setup,
+        _ => &intervals.other,
+    }
+}
+
+fn round_share_percent(duration_ms: i64, observed_ms: i64) -> f64 {
+    if observed_ms <= 0 {
+        return 0.0;
+    }
+    ((duration_ms as f64 / observed_ms as f64) * 1000.0).round() / 10.0
+}
+
+/// Rank individual spans by their share of each category's exclusive time so
+/// the top entries add up consistently with the triage summary.
+fn latency_contributors(buckets: &[ActorBucket], observed_ms: i64) -> Vec<TimingContributor> {
+    if observed_ms <= 0 {
+        return Vec::new();
+    }
+    let mut ranked: Vec<&ActorBucket> = buckets.iter().collect();
+    ranked.sort_by(|left, right| right.duration_ms.cmp(&left.duration_ms));
+    ranked
         .into_iter()
         .take(MAX_CONTRIBUTORS)
         .enumerate()
-        .map(
-            |(rank, (category, actor_id, actor_type, label, status, duration_ms, span_count))| {
-                TimingContributor {
-                    category,
-                    label,
-                    actor_id,
-                    actor_type,
-                    status,
-                    duration_ms,
-                    share_percent: (duration_ms as f64 / observed_ms * 1000.0).round() / 10.0,
-                    span_count,
-                    rank: rank + 1,
-                }
-            },
-        )
+        .map(|(rank, bucket)| TimingContributor {
+            category: bucket.category,
+            label: bucket.label.clone(),
+            actor_id: bucket.actor_id.clone(),
+            actor_type: bucket.actor_type.clone(),
+            status: bucket.status.clone(),
+            duration_ms: bucket.duration_ms,
+            share_percent: round_share_percent(bucket.duration_ms, observed_ms),
+            span_count: bucket.span_count,
+            rank: rank + 1,
+        })
         .collect()
+}
+
+fn is_actor_category(category: &str) -> bool {
+    matches!(category, "agent" | "subagent" | "model" | "tool")
+}
+
+fn actor_role(category: &str) -> &'static str {
+    match category {
+        "agent" => "main_agent",
+        "subagent" => "subagent",
+        "model" => "model",
+        "tool" => "tool",
+        _ => "other",
+    }
+}
+
+fn actor_category_rank(category: &str) -> u8 {
+    match category {
+        "agent" => 0,
+        "subagent" => 1,
+        "model" => 2,
+        "tool" => 3,
+        _ => 4,
+    }
+}
+
+fn actor_role_rank(role: &str) -> u8 {
+    match role {
+        "main_agent" => 0,
+        "subagent" => 1,
+        "model" => 2,
+        "tool" => 3,
+        _ => 4,
+    }
+}
+
+struct ActorAccumulator {
+    actor_id: String,
+    actor_type: String,
+    label: String,
+    status: String,
+    duration_ms: i64,
+    span_count: usize,
+    categories: BTreeMap<&'static str, (i64, usize)>,
+}
+
+fn timing_actors(buckets: &[ActorBucket], observed_ms: i64) -> Vec<TimingActor> {
+    if observed_ms <= 0 {
+        return Vec::new();
+    }
+    let mut index: HashMap<(&str, &str), usize> = HashMap::new();
+    let mut accumulators: Vec<ActorAccumulator> = Vec::new();
+    for bucket in buckets
+        .iter()
+        .filter(|bucket| is_actor_category(bucket.category))
+    {
+        let key = (bucket.actor_id.as_str(), bucket.actor_type.as_str());
+        if let Some(&position) = index.get(&key) {
+            let actor = &mut accumulators[position];
+            actor.duration_ms += bucket.duration_ms;
+            actor.span_count += bucket.span_count;
+            if actor.label.is_empty() {
+                actor.label = bucket.label.clone();
+            }
+            if actor.status != "failed" && bucket.status == "failed" {
+                actor.status = bucket.status.clone();
+            }
+            let category = actor.categories.entry(bucket.category).or_insert((0, 0));
+            category.0 += bucket.duration_ms;
+            category.1 += bucket.span_count;
+        } else {
+            let mut categories = BTreeMap::new();
+            categories.insert(bucket.category, (bucket.duration_ms, bucket.span_count));
+            index.insert(key, accumulators.len());
+            accumulators.push(ActorAccumulator {
+                actor_id: bucket.actor_id.clone(),
+                actor_type: bucket.actor_type.clone(),
+                label: bucket.label.clone(),
+                status: bucket.status.clone(),
+                duration_ms: bucket.duration_ms,
+                span_count: bucket.span_count,
+                categories,
+            });
+        }
+    }
+    let mut actors: Vec<TimingActor> = accumulators
+        .into_iter()
+        .map(|actor| {
+            let mut categories: Vec<TimingActorCategory> = actor
+                .categories
+                .into_iter()
+                .map(|(kind, (duration_ms, span_count))| TimingActorCategory {
+                    kind,
+                    duration_ms,
+                    span_count,
+                })
+                .collect();
+            categories.sort_by(|left, right| {
+                right.duration_ms.cmp(&left.duration_ms).then_with(|| {
+                    actor_category_rank(left.kind).cmp(&actor_category_rank(right.kind))
+                })
+            });
+            let dominant = categories
+                .first()
+                .map(|category| category.kind)
+                .unwrap_or("other");
+            TimingActor {
+                actor_id: actor.actor_id,
+                actor_type: actor.actor_type,
+                label: actor.label,
+                role: actor_role(dominant),
+                status: actor.status,
+                duration_ms: actor.duration_ms,
+                share_percent: round_share_percent(actor.duration_ms, observed_ms),
+                span_count: actor.span_count,
+                rank: 0,
+                categories,
+            }
+        })
+        .collect();
+    actors.sort_by(|left, right| {
+        right
+            .duration_ms
+            .cmp(&left.duration_ms)
+            .then_with(|| actor_role_rank(left.role).cmp(&actor_role_rank(right.role)))
+            .then_with(|| left.actor_id.cmp(&right.actor_id))
+            .then_with(|| left.actor_type.cmp(&right.actor_type))
+    });
+    for (index, actor) in actors.iter_mut().enumerate() {
+        actor.rank = index + 1;
+    }
+    actors
 }
 
 /// Heuristic bottleneck candidates with a concrete investigation hint. Only
@@ -1179,6 +1360,22 @@ mod tests {
         row.actor_id = "provider/model".to_string();
         row.actor_type = "model".to_string();
         row.actor_label = "Model call: model".to_string();
+        row
+    }
+
+    fn actor_span(
+        kind: &str,
+        actor_id: &str,
+        actor_type: &str,
+        label: &str,
+        start: i64,
+        end: i64,
+    ) -> TimingSpanRow {
+        let mut row = span(kind, start, end);
+        row.span_id = format!("{kind}-{actor_id}-{start}-{end}");
+        row.actor_id = actor_id.to_string();
+        row.actor_type = actor_type.to_string();
+        row.actor_label = label.to_string();
         row
     }
 
@@ -1857,6 +2054,168 @@ mod tests {
                 .iter()
                 .all(|contributor| contributor.rank >= 1 && contributor.rank <= 6)
         );
+    }
+
+    #[test]
+    fn actors_exclude_task_stages_and_cover_serial_time() {
+        let rows = vec![
+            actor_span("agent", "main", "runtime", "Main execution", 0, 50),
+            actor_span(
+                "context_assembly",
+                "context",
+                "runtime",
+                "Context assembly",
+                0,
+                5,
+            ),
+            actor_span(
+                "agent",
+                "provider/model",
+                "model",
+                "Model call: model",
+                5,
+                20,
+            ),
+            actor_span("tool", "tool-a", "tool", "pnpm", 20, 25),
+            actor_span("subagent", "worker-1", "subagent", "worker-1", 30, 45),
+            actor_span("tool", "tool-b", "tool", "git", 35, 40),
+        ];
+        let response = aggregate(1, 7, "RUNNING", session(None, None), rows, Vec::new(), 50);
+        let observed = response.observed_ms.unwrap();
+        let participant_sum: i64 = response.actors.iter().map(|actor| actor.duration_ms).sum();
+        let stage_sum: i64 = response
+            .triage
+            .iter()
+            .filter(|category| {
+                matches!(
+                    category.kind,
+                    "context_assembly" | "waiting_user" | "queue" | "environment_setup" | "other"
+                )
+            })
+            .map(|category| category.duration_ms)
+            .sum();
+        assert_eq!(participant_sum + stage_sum, observed);
+        assert_eq!(response.actors.len(), 5);
+        assert!(
+            response
+                .actors
+                .iter()
+                .all(|actor| actor.actor_id != "context")
+        );
+
+        let main = response
+            .actors
+            .iter()
+            .find(|actor| actor.actor_id == "main")
+            .unwrap();
+        assert_eq!(main.role, "main_agent");
+        assert_eq!(main.duration_ms, 10);
+        assert_eq!(main.categories[0].kind, "agent");
+
+        let model = response
+            .actors
+            .iter()
+            .find(|actor| actor.actor_id == "provider/model")
+            .unwrap();
+        assert_eq!(model.role, "model");
+        assert_eq!(model.duration_ms, 15);
+
+        let subagent = response
+            .actors
+            .iter()
+            .find(|actor| actor.actor_id == "worker-1")
+            .unwrap();
+        assert_eq!(subagent.role, "subagent");
+        assert_eq!(subagent.duration_ms, 10);
+    }
+
+    #[test]
+    fn actors_keep_parallel_subagent_busy_time_independent() {
+        let rows = vec![
+            actor_span("agent", "main", "runtime", "Main", 0, 15),
+            actor_span("subagent", "worker-a", "subagent", "Worker A", 0, 10),
+            actor_span("subagent", "worker-b", "subagent", "Worker B", 0, 10),
+        ];
+        let response = aggregate(1, 7, "RUNNING", session(None, None), rows, Vec::new(), 15);
+        let subagent_category = response
+            .triage
+            .iter()
+            .find(|category| category.kind == "subagent")
+            .unwrap();
+        assert_eq!(subagent_category.duration_ms, 10);
+
+        let worker_a = response
+            .actors
+            .iter()
+            .find(|actor| actor.actor_id == "worker-a")
+            .unwrap();
+        let worker_b = response
+            .actors
+            .iter()
+            .find(|actor| actor.actor_id == "worker-b")
+            .unwrap();
+        assert_eq!(worker_a.duration_ms, 10);
+        assert_eq!(worker_b.duration_ms, 10);
+        assert_eq!(worker_a.role, "subagent");
+        assert!(worker_a.share_percent <= 100.0);
+        // Actor rows are real busy time. Parallel rows are intentionally not
+        // additive, while the triage category above remains a union.
+        let actor_sum: i64 = response.actors.iter().map(|actor| actor.duration_ms).sum();
+        assert_eq!(actor_sum, 25);
+        assert!(actor_sum > response.observed_ms.unwrap());
+    }
+
+    #[test]
+    fn triage_categories_partition_observed_time() {
+        let rows = vec![
+            actor_span("agent", "main", "runtime", "Main", 0, 10),
+            actor_span(
+                "context_assembly",
+                "context",
+                "runtime",
+                "Context assembly",
+                0,
+                2,
+            ),
+            actor_span(
+                "agent",
+                "provider/model",
+                "model",
+                "Model call: model",
+                2,
+                8,
+            ),
+            actor_span("subagent", "worker", "subagent", "Worker", 8, 10),
+        ];
+        let response = aggregate(1, 7, "RUNNING", session(None, None), rows, Vec::new(), 10);
+        let category_sum: i64 = response
+            .triage
+            .iter()
+            .filter(|category| category.kind != "gap")
+            .map(|category| category.duration_ms)
+            .sum();
+        assert_eq!(category_sum, response.observed_ms.unwrap());
+    }
+
+    #[test]
+    fn actors_derive_role_from_dominant_category() {
+        let rows = vec![
+            actor_span("agent", "shared", "custom", "Shared", 0, 30),
+            actor_span("tool", "shared", "custom", "Shared tool", 5, 15),
+        ];
+        let response = aggregate(1, 7, "RUNNING", session(None, None), rows, Vec::new(), 30);
+        let actor = response
+            .actors
+            .iter()
+            .find(|actor| actor.actor_id == "shared")
+            .unwrap();
+        assert_eq!(actor.role, "main_agent");
+        assert_eq!(actor.duration_ms, 30);
+        assert_eq!(actor.categories.len(), 2);
+        assert_eq!(actor.categories[0].kind, "agent");
+        assert_eq!(actor.categories[0].duration_ms, 20);
+        assert_eq!(actor.categories[1].kind, "tool");
+        assert_eq!(actor.categories[1].duration_ms, 10);
     }
 
     #[test]

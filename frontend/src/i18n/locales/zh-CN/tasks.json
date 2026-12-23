@@ -262,6 +262,16 @@
       "title": "耗时贡献排行",
       "investigations": "建议排查"
     },
+    "actors": {
+      "title": "参与者耗时",
+      "hint": "并行参与者各自计入完整忙碌时长，各行相加可能超过会话总时长。",
+      "roles": {
+        "main_agent": "主 Agent",
+        "subagent": "子 Agent",
+        "model": "模型",
+        "tool": "工具"
+      }
+    },
     "suggestions": {
       "model_dominates": "模型调用占观测时间大头。检查提示词与上下文规模，并对比 Provider TTFT 与生成时间。",
       "tool_dominates": "单个工具调用占观测时间大头。检查最慢工具的参数、输出规模与重试行为。",

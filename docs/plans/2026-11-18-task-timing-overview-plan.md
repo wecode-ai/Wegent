@@ -461,11 +461,11 @@ pnpm --dir frontend test --runTestsByPath \
 2. 排队耗时与环境准备耗时拆为一级分类；
 3. 上下文组装从 Agent self time 拆出，覆盖 `_process_chat` 开始到 Agent 构建完成。
 4. Top Latency Contributors 与 Suggested Investigations：backend-rs 复用 triage 的互斥区间归因，按 actor 聚合排出耗时贡献榜（与 triage 总和严格一致），并基于占比阈值产出瓶颈洞察；前端在总览与时间线之间新增贡献榜与建议排查区块，Markdown 报告同步输出两个新小节。
+5. 参与者耗时：backend-rs 复用同一份独占区间归因，按 `(actor_id, actor_type)` 聚合 Main Agent、Subagent、模型与工具参与者，保留各操作分类明细；并行参与者按真实忙碌时长展示，行间不可相加；前端新增 Participants 区块，Markdown 报告同步输出参与者小节。
 
 后续追踪项：
 
 1. 本地端到端验证新任务的 queue / environment setup / context assembly span；
 2. 模型调用 token 指标：输入 token、输出 token、输出速度，仅在数据源提供后展示；
 3. 细分 Agent self time 中的 state I/O、event processing、permission、retry；
-4. 增加 Main Agent / Subagent actor 维度分析；
-5. Suspected Bottlenecks 的进一步细化（工具级慢调用清单、TTFT 异常检测）在贡献榜数据之上按需扩展。
+4. Suspected Bottlenecks 的进一步细化（工具级慢调用清单、TTFT 异常检测）在贡献榜数据之上按需扩展。

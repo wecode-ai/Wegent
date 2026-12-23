@@ -80,6 +80,32 @@ const timingResponse: TaskTimingResponse = {
       rank: 2,
     },
   ],
+  actors: [
+    {
+      actor_id: 'provider/dsv4',
+      actor_type: 'model',
+      label: 'Model call: dsv4',
+      role: 'model',
+      status: 'completed',
+      duration_ms: 10_000,
+      share_percent: 83.3,
+      span_count: 1,
+      rank: 1,
+      categories: [{ kind: 'model', duration_ms: 10_000, span_count: 1 }],
+    },
+    {
+      actor_id: 'agent',
+      actor_type: 'runtime',
+      label: 'Agent execution',
+      role: 'main_agent',
+      status: 'completed',
+      duration_ms: 8_000,
+      share_percent: 66.7,
+      span_count: 1,
+      rank: 2,
+      categories: [{ kind: 'agent', duration_ms: 8_000, span_count: 1 }],
+    },
+  ],
   insights: [
     {
       category: 'model',
@@ -560,6 +586,8 @@ describe('TaskTimingPanel', () => {
     expect(report).toContain('# Wegent Timing Diagnostic Report')
     expect(report).toContain('- Status: COMPLETED')
     expect(report).toContain('| agent | 8s | 47.1% | 1 | yes |')
+    expect(report).toContain('## Participants')
+    expect(report).toContain('| 1 | model | Model call: dsv4 | 10s | 83.3% | 1 | model 10s |')
     expect(report).not.toContain('## Top spans')
     expect(report).toContain('| 11 | agent | Agent execution | 2s → 14s |')
     expect(report).toContain('| agent-1 | executor-manager | executor |')
@@ -764,5 +792,33 @@ describe('TaskTimingPanel', () => {
     await screen.findByTestId('task-timing-summary')
     expect(screen.queryByTestId('task-timing-contributors')).not.toBeInTheDocument()
     expect(screen.queryByTestId('task-timing-insights')).not.toBeInTheDocument()
+  })
+
+  it('renders participant actors with role, calls, share, and category detail', async () => {
+    mockGetTaskTiming.mockResolvedValue(timingResponse)
+    renderPanel()
+
+    const section = await screen.findByTestId('task-timing-actors')
+    const rows = within(section).getAllByTestId('task-timing-actor')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].dataset.role).toBe('model')
+    expect(rows[0]).toHaveTextContent('timing.actors.roles.model')
+    expect(rows[0]).toHaveTextContent('Model call: dsv4')
+    expect(rows[0]).toHaveTextContent('10s')
+    expect(rows[0]).toHaveTextContent('83%')
+    expect(within(rows[0]).getByTestId('task-timing-actor-category')).toHaveTextContent('model')
+    expect(rows[1].dataset.role).toBe('main_agent')
+    expect(within(rows[1]).getByTestId('task-timing-actor-category')).toHaveTextContent('agent')
+    expect(within(section).getByTestId('task-timing-actors-hint')).toHaveTextContent(
+      'timing.actors.hint'
+    )
+  })
+
+  it('omits the participants section when the backend returns no actors', async () => {
+    mockGetTaskTiming.mockResolvedValue({ ...timingResponse, actors: [] })
+    renderPanel()
+
+    await screen.findByTestId('task-timing-summary')
+    expect(screen.queryByTestId('task-timing-actors')).not.toBeInTheDocument()
   })
 })
