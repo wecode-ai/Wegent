@@ -3,7 +3,9 @@
 use std::{sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use wegent_execution_request::memory_context::{self, TaskMemoryCleanupProgress};
+use wegent_execution_request::memory_context::{
+    self, TaskMemoryCleanupOutcome, TaskMemoryCleanupProgress,
+};
 
 use super::{BackgroundJobRegistry, Completion, SubmitResult};
 use crate::{AppState, responses::dispatch::DispatchJob};
@@ -41,7 +43,8 @@ pub(super) fn register(
         let state = Arc::clone(&state);
         async move {
             let mut cleanup: Cleanup = serde_json::from_value(payload)?;
-            if !memory_context::enabled() || !run_slice(&state.attachment_http, &mut cleanup).await
+            if !memory_context::enabled()
+                || !run_slice(&state.attachment_http, &mut cleanup).await?
             {
                 return Ok(Completion::Success(serde_json::Value::Null));
             }
@@ -86,8 +89,11 @@ pub(crate) async fn enqueue(state: &AppState, owner: i64, task_id: i64) {
 }
 
 /// Returns true when a time slice ended after making forward progress.
-pub(crate) async fn run_slice(http: &brz_http::Client, cleanup: &mut Cleanup) -> bool {
-    if tokio::time::timeout(
+pub(crate) async fn run_slice(
+    http: &brz_http::Client,
+    cleanup: &mut Cleanup,
+) -> anyhow::Result<bool> {
+    match tokio::time::timeout(
         CLEANUP_TIMEOUT,
         memory_context::cleanup_task_memories(
             http,
@@ -97,17 +103,12 @@ pub(crate) async fn run_slice(http: &brz_http::Client, cleanup: &mut Cleanup) ->
         ),
     )
     .await
-    .is_err()
     {
-        if cleanup.progress.made_progress() {
-            return true;
-        }
-        tracing::warn!(
-            task_id = cleanup.task_id,
-            "memory cleanup timed out without making progress"
-        );
+        Ok(TaskMemoryCleanupOutcome::Complete) => Ok(false),
+        Ok(TaskMemoryCleanupOutcome::Retry) => anyhow::bail!("task memory cleanup incomplete"),
+        Err(_) if cleanup.progress.made_progress() => Ok(true),
+        Err(_) => anyhow::bail!("task memory cleanup timed out without making progress"),
     }
-    false
 }
 
 #[cfg(test)]

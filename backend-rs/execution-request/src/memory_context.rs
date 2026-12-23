@@ -398,16 +398,22 @@ impl TaskMemoryCleanupProgress {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum TaskMemoryCleanupOutcome {
+    Complete,
+    Retry,
+}
+
 pub async fn cleanup_task_memories(
     http: &brz_http::Client,
     owner: i64,
     task_id: i64,
     progress: &mut TaskMemoryCleanupProgress,
-) {
+) -> TaskMemoryCleanupOutcome {
     progress.deleted_in_slice = 0;
     let base = memory_base_url();
     if base.is_empty() {
-        return;
+        return TaskMemoryCleanupOutcome::Complete;
     }
     let api_key = env_or_dotenv("MEMORY_API_KEY").unwrap_or_default();
     let timeout = memory_timeout("MEMORY_TIMEOUT_SECONDS", 2.0);
@@ -420,7 +426,7 @@ pub async fn cleanup_task_memories(
         task_id,
         progress,
     )
-    .await;
+    .await
 }
 
 async fn cleanup_task_memories_at(
@@ -431,7 +437,7 @@ async fn cleanup_task_memories_at(
     user_id: &str,
     task_id: i64,
     cleanup: &mut TaskMemoryCleanupProgress,
-) {
+) -> TaskMemoryCleanupOutcome {
     let search_url = format!("{base}/search");
     let search_body = task_memory_search(user_id, task_id);
     let search = async || -> Option<TaskMemoryPage> {
@@ -452,12 +458,13 @@ async fn cleanup_task_memories_at(
     while no_progress < 3 {
         let Some(page) = search().await else {
             tracing::warn!(task_id, "could not search memories for deleted task");
-            return;
+            return TaskMemoryCleanupOutcome::Retry;
         };
         if page.results.is_empty() {
-            return;
+            return TaskMemoryCleanupOutcome::Complete;
         }
         let mut progress = false;
+        let mut failed_delete = false;
         for memory in page.results {
             if removed.contains(&memory.id) {
                 continue;
@@ -489,14 +496,20 @@ async fn cleanup_task_memories_at(
                 recently_deleted.push_back(memory.id);
                 cleanup.deleted_in_slice += 1;
                 progress = true;
+            } else {
+                failed_delete = true;
             }
         }
         no_progress = if progress { 0 } else { no_progress + 1 };
+        if no_progress == 3 && failed_delete {
+            return TaskMemoryCleanupOutcome::Retry;
+        }
     }
     tracing::warn!(
         task_id,
         "task memory cleanup made no progress after three attempts"
     );
+    TaskMemoryCleanupOutcome::Complete
 }
 
 /// `settings.MEMORY_BASE_URL` without its trailing slash (source default
@@ -608,7 +621,7 @@ mod tests {
         } else {
             TaskMemoryCleanupProgress::default()
         };
-        cleanup_task_memories_at(
+        let outcome = cleanup_task_memories_at(
             &http,
             &base,
             "test-token",
@@ -618,6 +631,14 @@ mod tests {
             &mut progress,
         )
         .await;
+        assert_eq!(
+            outcome,
+            if stale_page {
+                TaskMemoryCleanupOutcome::Complete
+            } else {
+                TaskMemoryCleanupOutcome::Retry
+            }
+        );
         assert_eq!(progress.deleted_in_slice, usize::from(!resumed));
         assert_eq!(progress.recently_deleted, ["memory-a"]);
         tokio::time::timeout(Duration::from_secs(3), server)

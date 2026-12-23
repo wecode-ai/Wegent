@@ -34,7 +34,9 @@ pub async fn claim_embedded_chat_dispatch<M: Mysql>(
     task_id: i64,
     subtask_id: i64,
 ) -> MysqlResult<bool> {
-    use wegent_task_store::task_store_delete::EMBEDDED_CHAT_DISPATCH_PATH;
+    use wegent_task_store::task_store_delete::{
+        BLOCKED_CHAT_DISPATCH, EMBEDDED_CHAT_DISPATCH_PATH, PROJECT_DELETION_CLAIM,
+    };
 
     mysql
         .route(wegent_backend_persistence::task_routing::ByTaskId(task_id as u64))
@@ -45,12 +47,15 @@ pub async fn claim_embedded_chat_dispatch<M: Mysql>(
                     (task_id,),
                 )
                 .await?;
-            let Some(task) = task.filter(sql::is_active_task) else {
+            let Some(task) = task else {
                 return Ok(false);
             };
+            let active = sql::is_active_task(&task);
             let Json(payload) = task_column::<Json<Value>>(&task, "json")
                 .ok_or_else(|| MysqlError::ColumnNotFound("task json".into()))?;
-            if sql::dispatchable_task_status(&payload).is_none() {
+            let blocking_claim = task_column::<i64>(&task, "is_active") == Some(4)
+                && payload[PROJECT_DELETION_CLAIM]["token"].is_string();
+            if !(active || blocking_claim) || sql::dispatchable_task_status(&payload).is_none() {
                 return Ok(false);
             }
             // Fetch a scoped assistant under the parent lock. An already
@@ -65,6 +70,20 @@ pub async fn claim_embedded_chat_dispatch<M: Mysql>(
                 )
                 .await?;
             if turn.is_none() {
+                return Ok(false);
+            }
+            if blocking_claim {
+                // Restoring the task would leave this unlaunched turn running.
+                // Keep the claim token intact for the deletion worker.
+                tx.execute(
+                    format!(
+                        "UPDATE {task_table} SET json=JSON_SET(json, \
+                         '$.{PROJECT_DELETION_CLAIM}.{BLOCKED_CHAT_DISPATCH}', CAST('true' AS JSON)) \
+                         WHERE id=?"
+                    ),
+                    (task_id,),
+                )
+                .await?;
                 return Ok(false);
             }
             tx.execute(
@@ -353,7 +372,13 @@ mod tests {
 
     #[tokio::test]
     async fn embedded_dispatch_marks_the_turn_without_replacing_its_executor_or_status() {
-        for (active, eligible) in [(true, true), (true, false), (false, true)] {
+        for (active, eligible, claimed) in [
+            (true, true, false),
+            (true, false, false),
+            (false, true, false),
+            (false, true, true),
+            (false, false, true),
+        ] {
             let fixture = MysqlRows::start_results_with_text_updates(move |sql| {
                 if sql.starts_with("UPDATE ") {
                     return (vec![], vec![vec![]]);
@@ -367,7 +392,11 @@ mod tests {
                         ("namespace", Cell::Text("default".into())),
                         (
                             "json",
-                            Cell::Text(r#"{"status":{"status":"RUNNING"}}"#.into()),
+                            Cell::Text(if claimed {
+                                r#"{"status":{"status":"RUNNING"},"_project_deletion_claim":{"token":"current"}}"#.into()
+                            } else {
+                                r#"{"status":{"status":"RUNNING"}}"#.into()
+                            }),
                         ),
                         ("is_active", Cell::I64(if active { 1 } else { 4 })),
                     ];
@@ -387,7 +416,7 @@ mod tests {
             let queries = fixture.queries();
             assert!(queries[0].contains("FROM tasks_0007"));
             assert!(queries[0].ends_with("FOR UPDATE"));
-            if active {
+            if active || claimed {
                 assert!(queries[1].contains("AND status IN ('PENDING','RUNNING') FOR UPDATE"));
             }
             if active && eligible {
@@ -396,9 +425,13 @@ mod tests {
                 assert!(!queries[2].contains("executor_name"));
                 assert!(!queries[2].contains("SET status"));
             }
+            if claimed && eligible {
+                assert!(queries[2].contains("UPDATE tasks_0007 SET json=JSON_SET("));
+                assert!(queries[2].contains("$._project_deletion_claim.blocked_chat_dispatch"));
+            }
             assert_eq!(
                 queries.len(),
-                if !active {
+                if !active && !claimed {
                     1
                 } else if eligible {
                     3

@@ -244,6 +244,9 @@ async fn deliver_terminal_callback(
         let mut saved = event.to_value();
         saved["executor_name"] = json!(executor.0);
         saved["executor_namespace"] = json!(executor.1);
+        if mode == CallbackMode::EmbeddedChat {
+            saved[recovery::EMBEDDED_CHAT] = json!(true);
+        }
         saved
     });
     recovery::track(
@@ -289,7 +292,9 @@ async fn deliver_terminal_callback(
     }) = completion
     else {
         if mode == CallbackMode::EmbeddedChat {
-            return close_project_chat_stream(state, redis, event).await;
+            return close_project_chat_stream(state, redis, event)
+                .await
+                .map(|published| published.unwrap_or(false));
         }
         return Ok(false);
     };
@@ -401,7 +406,7 @@ pub(crate) async fn close_project_chat_stream(
     state: &AppState,
     redis: &brz_redis::RedisService,
     event: &event::ExecutionEvent,
-) -> Result<bool, FastApiError> {
+) -> Result<Option<bool>, FastApiError> {
     let task_id = event.task_id;
     let (task_table, _) = completion::resolve_tables(Some(state), tables(state), task_id)
         .await
@@ -419,7 +424,7 @@ pub(crate) async fn close_project_chat_stream(
         .await
         .map_err(|_| FastApiError::internal())?;
     if !matches!(task_state, Some(0 | 4)) {
-        return Ok(false);
+        return Ok(None);
     }
 
     let mut cancelled =
@@ -433,7 +438,7 @@ pub(crate) async fn close_project_chat_stream(
     {
         tracing::warn!(%error, task_id, "could not retire stopped Chat delivery");
     }
-    Ok(published)
+    Ok(Some(published))
 }
 
 pub(crate) async fn prepare_interactive_form_event(

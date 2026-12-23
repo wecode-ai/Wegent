@@ -22,8 +22,9 @@ use wegent_python_compat::json_compat::python_json_value;
 use wegent_task_store::{
     task_store::{MessageEditTables, task_column_index, task_projection},
     task_store_delete::{
-        INPROCESS_CHAT_EXECUTORS, INPROCESS_CHAT_NAMESPACE, ProjectDeletionRuntime,
-        finish_task_delete, project_deletion_executor_refs,
+        BLOCKED_CHAT_DISPATCH, INPROCESS_CHAT_EXECUTORS, INPROCESS_CHAT_NAMESPACE,
+        PROJECT_DELETION_CLAIM as CLAIM, ProjectDeletionRuntime, finish_task_delete,
+        project_deletion_executor_refs,
     },
 };
 
@@ -32,7 +33,6 @@ use wegent_task_store::sql_support::{
     render_source_text,
 };
 
-const CLAIM: &str = "_project_deletion_claim";
 const DELETING: i8 = 4;
 const PROJECT_LOCK: &str = "SELECT projects.id AS projects_id \nFROM projects \nWHERE projects.id = ? AND projects.user_id = ? AND projects.client_origin = ? AND projects.is_active = true \n LIMIT 1 FOR SHARE NOWAIT ";
 
@@ -56,15 +56,17 @@ struct Task {
 }
 
 impl Task {
-    fn release(&mut self, token: &str) -> MysqlResult<()> {
+    fn release(&mut self, token: &str) -> MysqlResult<bool> {
         if self.state != DELETING || self.payload[CLAIM]["token"].as_str() != Some(token) {
             return Err(input_error("deletion claim changed"));
         }
+        let blocked_chat_dispatch =
+            self.payload[CLAIM][BLOCKED_CHAT_DISPATCH].as_bool() == Some(true);
         self.payload
             .as_object_mut()
             .ok_or_else(|| input_error("invalid task payload"))?
             .remove(CLAIM);
-        Ok(())
+        Ok(!blocked_chat_dispatch)
     }
 }
 
@@ -466,7 +468,7 @@ async fn delete_one(
         .with_transaction(async |tx| {
             let mut task = lock(tx, &tables.tasks, id, owner, false).await?;
             let previous_state = task.state;
-            task.release(&lease.token)?;
+            let can_restore = task.release(&lease.token)?;
             let updated = Local::now();
             if matches!(outcome, Outcome::Deleted) {
                 finish_task_delete(tx, &tables, id, owner, |at| {
@@ -475,7 +477,7 @@ async fn delete_one(
                 .await
                 .map(Some)
             } else {
-                if restore_original {
+                if restore_original && can_restore {
                     task.state = lease.original;
                 }
                 let sql = claim_update(&tables.tasks, id, &task, previous_state, updated)?;
@@ -852,9 +854,12 @@ mod tests {
         assert!(task.release("owner").is_err());
         task.state = DELETING;
         assert!(task.release("other").is_err());
-        task.release("owner").unwrap();
+        assert!(task.release("owner").unwrap());
         assert_eq!(task.payload, json!({"spec":{}}));
         assert!(task.release("owner").is_err());
+        task.payload[CLAIM] = json!({"token":"new", (BLOCKED_CHAT_DISPATCH):true});
+        assert!(!task.release("new").unwrap());
+        assert_eq!(task.state, DELETING);
     }
 
     #[test]

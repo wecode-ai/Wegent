@@ -509,8 +509,12 @@ where
         DispatchJob::Pipeline(..) => unreachable!("nested pipeline dispatch"),
         DispatchJob::MemoryCleanup { owner, task_id } => {
             use crate::background_jobs::memory_cleanup::{Cleanup, run_slice};
-            if run_slice(http, &mut Cleanup::new(owner, task_id)).await {
-                tracing::warn!(task_id, "best-effort memory cleanup reached the time limit");
+            match run_slice(http, &mut Cleanup::new(owner, task_id)).await {
+                Ok(false) => {}
+                Ok(true) => {
+                    tracing::warn!(task_id, "best-effort memory cleanup reached the time limit");
+                }
+                Err(error) => tracing::warn!(%error, task_id, "best-effort memory cleanup failed"),
             }
         }
         DispatchJob::MemorySave(save) => {

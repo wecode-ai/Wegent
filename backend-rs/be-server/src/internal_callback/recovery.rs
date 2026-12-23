@@ -25,6 +25,8 @@ use super::{completion, deliver_terminal_callback, event::ExecutionEvent, tables
 
 pub(super) const QUEUE: &str = "wegent:terminal-delivery:pending:rust";
 pub(super) const EVENTS: &str = "{wegent:terminal-delivery:pending:rust}:events";
+pub(crate) const EMBEDDED_CHAT: &str = "_embedded_chat";
+pub(crate) const CLOSE_ONLY: &str = "close_only";
 const DEVICE_DISPATCH_PREFIX: &str = "device-dispatch:";
 const RETRY_SECONDS: i64 = 5;
 const MAX_RECOVERIES: usize = 8;
@@ -293,6 +295,25 @@ async fn recover_locked(
         })
         .await?;
     let Some((Json(task),)) = task else {
+        let queue = state.recovery_mode.native_queue();
+        let member = format!("{task_id}:{subtask_id}");
+        if let Some(raw) = redis
+            .hget::<_, _, String>(queue.events, queue.encode(&member).as_ref())
+            .await?
+            && let Ok(saved) = serde_json::from_str::<Value>(&raw)
+            && (saved[EMBEDDED_CHAT].as_bool() == Some(true)
+                || saved[EMBEDDED_CHAT].as_str() == Some(CLOSE_ONLY))
+        {
+            let event = ExecutionEvent::from_value(&saved);
+            if (event.task_id, event.subtask_id) == (task_id, subtask_id)
+                && super::close_project_chat_stream(state, redis, &event)
+                    .await
+                    .map_err(|_| anyhow::anyhow!("stopped Chat delivery is still pending"))?
+                    .is_some()
+            {
+                return Ok(());
+            }
+        }
         retire(state.recovery_mode, redis, task_id, subtask_id).await?;
         return Ok(());
     };
@@ -324,14 +345,21 @@ async fn recover_locked(
                 retire(state.recovery_mode, redis, task_id, subtask_id).await?;
                 return Ok(());
             };
-            if completion::read_terminal_result(&state.mysql, &subtask_table, task_id, subtask_id)
+            let saved: Value = serde_json::from_str(&raw)?;
+            if saved[EMBEDDED_CHAT].as_str() == Some(CLOSE_ONLY)
+                || completion::read_terminal_result(
+                    &state.mysql,
+                    &subtask_table,
+                    task_id,
+                    subtask_id,
+                )
                 .await?
                 .is_some()
             {
                 retire(state.recovery_mode, redis, task_id, subtask_id).await?;
                 return Ok(());
             }
-            ExecutionEvent::from_value(&serde_json::from_str(&raw)?)
+            ExecutionEvent::from_value(&saved)
         }
     };
     replay_event(state, redis, event).await

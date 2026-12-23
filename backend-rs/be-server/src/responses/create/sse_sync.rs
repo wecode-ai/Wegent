@@ -87,12 +87,27 @@ pub(crate) async fn collect<M: Mysql, R: Redis + Clone>(
             if error == wegent_responses_streaming::streaming_bridge::SUBTASK_NOT_DISPATCHABLE
                 && let Some(redis) = app.redis.as_ref()
             {
-                let cancelled =
+                let mut cancelled =
                     ExecutionEvent::new(EventType::Cancelled, request.task_id, request.subtask_id);
+                cancelled.message_id = message_id;
                 if let Err(error) =
                     crate::internal_callback::close_project_chat_stream(app, redis, &cancelled)
                         .await
                 {
+                    let mut pending = cancelled.to_value();
+                    pending[crate::internal_callback::recovery::EMBEDDED_CHAT] =
+                        serde_json::json!(crate::internal_callback::recovery::CLOSE_ONLY);
+                    if let Err(error) = crate::internal_callback::recovery::track(
+                        app.recovery_mode,
+                        redis,
+                        request.task_id,
+                        request.subtask_id,
+                        Some(&pending),
+                    )
+                    .await
+                    {
+                        tracing::warn!(%error, task_id = request.task_id, "could not schedule fenced Chat stream recovery");
+                    }
                     tracing::warn!(
                         ?error,
                         task_id = request.task_id,

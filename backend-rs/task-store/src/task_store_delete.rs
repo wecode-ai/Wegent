@@ -190,6 +190,8 @@ async fn write_delete(
 pub const INPROCESS_CHAT_NAMESPACE: &str = "standalone";
 pub const INPROCESS_CHAT_EXECUTORS: [&str; 2] = ["inprocess-chat", "inprocess_chat"];
 pub const EMBEDDED_CHAT_DISPATCH_PATH: &str = "$._embedded_chat_dispatch";
+pub const PROJECT_DELETION_CLAIM: &str = "_project_deletion_claim";
+pub const BLOCKED_CHAT_DISPATCH: &str = "blocked_chat_dispatch";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProjectDeletionRuntime {
