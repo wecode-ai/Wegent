@@ -78,17 +78,29 @@ pub(in super::super) fn connection_received(
     if logical_id.is_null() {
         return;
     }
-    let identity = json!([
-        role,
-        source["profile"],
-        source["accountId"],
-        if message["objectId"].is_null() {
-            &source["id"]
-        } else {
-            &Value::Null
-        },
-        logical_id
-    ]);
+    let resource_id = if message["objectId"].is_null() {
+        &source["id"]
+    } else {
+        &Value::Null
+    };
+    let identity = if channel == "email" && provider != personal_stand_in::EMAIL_PROVIDER {
+        json!([
+            provider,
+            role,
+            source["profile"],
+            source["accountId"],
+            resource_id,
+            logical_id
+        ])
+    } else {
+        json!([
+            role,
+            source["profile"],
+            source["accountId"],
+            resource_id,
+            logical_id
+        ])
+    };
     observe(tx, user, MessageDirection::Received, channel, &identity);
 }
 
@@ -268,5 +280,28 @@ mod tests {
             rows[0]["properties"],
             json!({"domain": "stand_in", "channel": "email"})
         );
+
+        // A second custom email provider with the same profile/resource/messageId must get a
+        // distinct receipt key rather than being deduplicated away by INSERT OR IGNORE.
+        let other_source = json!({
+            "providerId": "@example/other-mail/inbox",
+            "channel": "email",
+            "profile": "acct",
+            "id": "INBOX"
+        });
+        store
+            .enqueue_stand_in_event(
+                7,
+                json!("delivery-custom-2"),
+                json!({
+                    "kind": "connection",
+                    "roleIds": ["@primary"],
+                    "source": other_source,
+                    "message": message
+                }),
+            )
+            .unwrap();
+        let rows = store.list_stand_in_telemetry(7).unwrap();
+        assert_eq!(rows["items"].as_array().unwrap().len(), 2);
     }
 }

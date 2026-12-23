@@ -393,6 +393,11 @@ where
         .as_str()
         .ok_or_else(|| action_denied("Connector slug is unavailable"))?;
 
+    let admission = || {
+        verify_lease(token, provider_id)?;
+        admit()
+    };
+
     super::local_connector_auth::run_connection_tool_checked(
         &root,
         &key,
@@ -401,7 +406,7 @@ where
         &args,
         installed_id,
         None,
-        &|| admit(),
+        &admission,
     )
     .await
 }
@@ -701,7 +706,7 @@ impl ActionOutbox {
 }
 
 /// Errors proven to occur strictly before external delivery are safe to roll back.
-/// Timeouts, transport disconnects, and ambiguous CLI exits retain `sending`.
+/// Timeouts, cancellations, transport disconnects, and post-launch CLI failures retain `sending`.
 pub(crate) fn is_pre_delivery_rejection(error: &AppIpcError) -> bool {
     matches!(
         error.code.as_str(),
@@ -711,13 +716,14 @@ pub(crate) fn is_pre_delivery_rejection(error: &AppIpcError) -> bool {
             | "connection_tool_denied"
             | "connection_tool_unavailable"
             | "dependency_unavailable"
+            | "local_auth_tool_missing"
+            | "python_runtime_unavailable"
             | "stand_in_reply_authorization_revoked"
             | "invalid_connection"
             | "bad_request"
             | "forbidden"
             | "connection_host_unavailable"
             | "connection_cli_unavailable"
-            | "connection_cli_request_failed"
             | "connector_account_selection_required"
             | "email_confirmation_required"
             | "email_sender_changed"
@@ -890,5 +896,25 @@ mod tests {
             }
             OutboxReservation::Reserved => panic!("expected duplicate sent"),
         }
+    }
+
+    #[test]
+    fn pre_delivery_classification_allows_tool_prep_recovery_and_retains_ambiguous_cli_failures() {
+        assert!(is_pre_delivery_rejection(&AppIpcError::new(
+            "local_auth_tool_missing",
+            "tool missing"
+        )));
+        assert!(is_pre_delivery_rejection(&AppIpcError::new(
+            "python_runtime_unavailable",
+            "python missing"
+        )));
+        assert!(!is_pre_delivery_rejection(&AppIpcError::new(
+            "connection_cli_request_failed",
+            "execution failed or cancelled"
+        )));
+        assert!(!is_pre_delivery_rejection(&AppIpcError::new(
+            "connection_cli_timeout",
+            "timed out"
+        )));
     }
 }

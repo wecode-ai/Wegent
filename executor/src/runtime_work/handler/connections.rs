@@ -46,6 +46,7 @@ impl RuntimeWorkRpcHandler {
             plugin_import::PluginAccountScope, plugin_recovery::default_plugin_store,
         };
 
+        let account_gen = super::super::connection_host::account_generation();
         let Some(connection) = self.backend_connection_snapshot()? else {
             return Ok(json!({"items":[],"accountKey":"local"}));
         };
@@ -102,10 +103,18 @@ impl RuntimeWorkRpcHandler {
                             .ok()
                             .is_some_and(|guard| guard.as_ref() == Some(&fp));
                         if !unchanged {
-                            let manifests = load_account_bundle_manifests(&store, &scope, value);
-                            super::super::connection_host::set_account_bundle_manifests(manifests);
-                            if let Ok(mut guard) = account_bundle_manifest_fingerprint().lock() {
-                                *guard = Some(fp);
+                            let (manifests, complete) =
+                                load_account_bundle_manifests(&store, &scope, value);
+                            let published =
+                                super::super::connection_host::set_account_bundle_manifests_if_generation(
+                                    account_gen,
+                                    manifests,
+                                );
+                            if complete && published {
+                                if let Ok(mut guard) = account_bundle_manifest_fingerprint().lock()
+                                {
+                                    *guard = Some(fp);
+                                }
                             }
                         }
                     }
@@ -132,6 +141,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         use super::super::managed_connection_packages as managed;
 
+        let account_gen = super::super::connection_host::account_generation();
         let Some(connection) = self.backend_connection_snapshot()? else {
             return Ok(if payload["accountOnly"] == true {
                 json!({"accountKey": "local"})
@@ -210,8 +220,12 @@ impl RuntimeWorkRpcHandler {
                 }));
             }
             let manifests = managed::load_verified_manifests_cached(&base_dir, &scope);
-            super::super::connection_host::set_managed_manifests(manifests);
-            managed::mark_manifests_published(&base_dir, &scope);
+            if super::super::connection_host::set_managed_manifests_if_generation(
+                account_gen,
+                manifests,
+            ) {
+                managed::mark_manifests_published(&base_dir, &scope);
+            }
             let state = managed::load_state(&managed::account_dir(&base_dir, &scope))
                 .ok()
                 .flatten()
@@ -241,6 +255,7 @@ impl RuntimeWorkRpcHandler {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        let account_gen = super::super::connection_host::account_generation();
         let Ok(Some(connection)) = self.backend_connection_snapshot() else {
             return;
         };
@@ -273,10 +288,14 @@ impl RuntimeWorkRpcHandler {
                     super::super::managed_connection_packages::load_verified_manifests_cached(
                         &base_dir, &scope,
                     );
-                super::super::connection_host::set_managed_manifests(manifests);
-                super::super::managed_connection_packages::mark_manifests_published(
-                    &base_dir, &scope,
-                );
+                if super::super::connection_host::set_managed_manifests_if_generation(
+                    account_gen,
+                    manifests,
+                ) {
+                    super::super::managed_connection_packages::mark_manifests_published(
+                        &base_dir, &scope,
+                    );
+                }
             })
             .await;
         });
@@ -358,6 +377,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
+        let account_gen = super::super::connection_host::account_generation();
         let (root, owner) = self.temporary_connection_store()?;
         if payload["ownerId"].as_i64() != Some(owner.user_id) {
             return Err(AppIpcError::new(
@@ -368,7 +388,10 @@ impl RuntimeWorkRpcHandler {
         tokio::task::spawn_blocking(move || {
             let result = temporary_package::approved(&root, &owner, &payload)?;
             let manifests = temporary_package::load_all_approved_manifests(&root, &owner);
-            super::super::connection_host::set_temporary_manifests(manifests);
+            super::super::connection_host::set_temporary_manifests_if_generation(
+                account_gen,
+                manifests,
+            );
             Ok(result)
         })
         .await
@@ -381,6 +404,7 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         decide: bool,
     ) -> Result<Value, AppIpcError> {
+        let account_gen = super::super::connection_host::account_generation();
         let (root, owner) = self.temporary_connection_store()?;
         if authenticated_owner != Some(owner.user_id) {
             return Err(AppIpcError::new(
@@ -409,7 +433,10 @@ impl RuntimeWorkRpcHandler {
             let resolved = temporary_package::resolve(&root, &owner, &task_id, &payload)?;
             if resolved.1["status"] == "approved" {
                 let manifests = temporary_package::load_all_approved_manifests(&root, &owner);
-                super::super::connection_host::set_temporary_manifests(manifests);
+                super::super::connection_host::set_temporary_manifests_if_generation(
+                    account_gen,
+                    manifests,
+                );
             }
             Ok::<_, AppIpcError>(resolved)
         })
@@ -432,32 +459,40 @@ fn load_account_bundle_manifests(
     store: &crate::local::capabilities::GlobalCapabilityStore,
     scope: &PluginAccountScope,
     listed: &Value,
-) -> Vec<Value> {
+) -> (Vec<Value>, bool) {
     let mut manifests = Vec::new();
+    let mut complete = true;
     for item in listed["items"].as_array().into_iter().flatten() {
         let (Some(key), Some(checksum)) = (item["key"].as_str(), item["checksum"].as_str()) else {
+            complete = false;
             continue;
         };
         let Ok(resolved) = store.account_connection_packages(scope, Some((key, checksum))) else {
+            complete = false;
             continue;
         };
         let Some(root) = resolved["root"].as_str() else {
+            complete = false;
             continue;
         };
         let manifest_path = Path::new(root).join("package.json");
         let Ok(meta) = fs::symlink_metadata(&manifest_path) else {
+            complete = false;
             continue;
         };
         if !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
+            complete = false;
             continue;
         }
-        if let Ok(bytes) = fs::read(&manifest_path) {
-            if let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) {
-                manifests.push(manifest);
-            }
+        match fs::read(&manifest_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        {
+            Some(manifest) => manifests.push(manifest),
+            None => complete = false,
         }
     }
-    manifests
+    (manifests, complete)
 }
 
 async fn resolve_temporary_connection_source(

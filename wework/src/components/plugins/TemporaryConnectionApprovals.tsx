@@ -28,6 +28,12 @@ function formatDependency(
   return source || alias || null
 }
 
+function withProviderIdentity(providerId: string | undefined, label: string | null): string | null {
+  if (!label) return null
+  const provider = providerId?.trim()
+  return provider ? `${provider} · ${label}` : label
+}
+
 function formatCliReadTool(
   entry: NonNullable<TemporaryConnectionDeclaredCapabilities['cliReadTools']>[number]
 ): string | null {
@@ -36,10 +42,12 @@ function formatCliReadTool(
   const operations = (Array.isArray(entry.operations) ? entry.operations : entry.tools)
     ?.map(item => (typeof item === 'string' ? item.trim() : ''))
     .filter(Boolean)
-  if (operations?.length)
-    return alias ? `${alias}: ${operations.join(', ')}` : operations.join(', ')
+  if (operations?.length) {
+    const label = alias ? `${alias}: ${operations.join(', ')}` : operations.join(', ')
+    return withProviderIdentity(entry.providerId, label)
+  }
   const target = entry.tool?.trim() || entry.toolId?.trim() || entry.connectorSlug?.trim()
-  return [alias, target].filter(Boolean).join(':') || null
+  return withProviderIdentity(entry.providerId, [alias, target].filter(Boolean).join(':') || null)
 }
 
 function formatCliActionTool(
@@ -51,7 +59,10 @@ function formatCliActionTool(
     const actions = entry.actions
       .map(item => (typeof item === 'string' ? item.trim() : ''))
       .filter(Boolean)
-    if (actions.length) return alias ? `${alias}: ${actions.join(', ')}` : actions.join(', ')
+    if (actions.length) {
+      const label = alias ? `${alias}: ${actions.join(', ')}` : actions.join(', ')
+      return withProviderIdentity(entry.providerId, label)
+    }
   } else if (entry.actions && typeof entry.actions === 'object') {
     const formatted = Object.entries(entry.actions)
       .map(([actionId, ops]) => {
@@ -63,11 +74,17 @@ function formatCliActionTool(
         return cleanOps.length ? `${cleanId} (${cleanOps.join(', ')})` : cleanId
       })
       .filter((item): item is string => Boolean(item))
-    if (formatted.length) return alias ? `${alias}: ${formatted.join(', ')}` : formatted.join(', ')
+    if (formatted.length) {
+      const label = alias ? `${alias}: ${formatted.join(', ')}` : formatted.join(', ')
+      return withProviderIdentity(entry.providerId, label)
+    }
   }
   const actionId = entry.actionId?.trim()
   const target = entry.tool?.trim() || entry.toolId?.trim() || entry.connectorSlug?.trim()
-  return [alias, actionId, target].filter(Boolean).join(':') || null
+  return withProviderIdentity(
+    entry.providerId,
+    [alias, actionId, target].filter(Boolean).join(':') || null
+  )
 }
 
 function formatAction(
@@ -77,7 +94,7 @@ function formatAction(
   const id = entry.id?.trim()
   if (!id) return null
   const kinds = entry.resourceKinds?.map(item => item.trim()).filter(Boolean)
-  return kinds?.length ? `${id} (${kinds.join(', ')})` : id
+  return withProviderIdentity(entry.providerId, kinds?.length ? `${id} (${kinds.join(', ')})` : id)
 }
 
 function buildCapabilitySections(

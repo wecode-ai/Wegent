@@ -89,6 +89,7 @@ pub(crate) fn sanitize_task_summary(
         "askBeforeAct",
         "manual",
         "sourceProvider",
+        "sourceProviders",
     ] {
         if !origin[key].is_null() {
             safe_origin.insert(key.into(), origin[key].clone());

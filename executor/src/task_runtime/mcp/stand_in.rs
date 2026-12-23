@@ -1297,13 +1297,18 @@ async fn reply_to_work(
                     .await
                     {
                         Ok(res) if res["status"] == "sent" => {
-                            if let Some(sent_id) = res["messageId"].as_str() {
-                                let _ = outbox.commit_sent(
-                                    &outbox_key,
-                                    sent_id,
-                                    res["inReplyTo"].as_str(),
+                            let Some(sent_id) = res["messageId"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|id| !id.is_empty())
+                            else {
+                                return Err(
+                                    "email_send_unknown: Email action completed without a message receipt; do not retry automatically".into(),
                                 );
-                            }
+                            };
+                            outbox
+                                .commit_sent(&outbox_key, sent_id, res["inReplyTo"].as_str())
+                                .map_err(|e| format!("{}: {}", e.code, e.message))?;
                             Ok(res)
                         }
                         Ok(_) => Err(

@@ -162,3 +162,22 @@ test('rejects unsupported wework.connections.apiVersion', async () => {
     )
   })
 })
+
+test('rejects archives exceeding the delivery size limit before publishing output', async () => {
+  await withTempDir(async root => {
+    const source = join(root, 'source')
+    const outDir = join(root, 'out')
+    const pkgDir = await createPackage(source, 'conn-large', baseManifest('@example/conn-large'))
+    await writeFile(join(pkgDir, 'asset.bin'), Buffer.alloc(4096, 0x41))
+
+    await assert.rejects(
+      stageManagedConnectionPackages({
+        sources: [source],
+        outDir,
+        maxArchiveBytes: 256,
+      }),
+      /exceeds delivery limit/,
+    )
+    await assert.rejects(readdir(outDir))
+  })
+})

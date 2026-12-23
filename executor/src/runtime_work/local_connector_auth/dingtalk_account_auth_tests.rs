@@ -1328,3 +1328,88 @@ async fn dingtalk_account_auth_maps_managed_recovery_states_for_status_and_busin
         assert_eq!(business.provider_code.as_deref(), Some(code));
     }
 }
+
+#[tokio::test]
+async fn structural_account_id_forwards_to_dingtalk_execution_and_rejects_profile_conflict() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = json!({"name": "dingtalk", "version": "1.0.0"});
+    let args = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let no_accounts = |_: u64, _: String| async { Ok(Vec::new()) };
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(None::<Option<String>>));
+
+    // Explicit structural accountId without --profile reaches ExecutionRequest.
+    let seen = std::sync::Arc::clone(&captured);
+    let result = run_dingtalk_account_auth_with_account(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        Some("corp-b:user-b".to_owned()),
+        &args(&["chat", "search", "--query", "ops", "--format", "json"]),
+        move |req| {
+            let seen = std::sync::Arc::clone(&seen);
+            async move {
+                *seen.lock().unwrap() = Some(req.account_id);
+                Ok(json!({"success": true, "items": []}).to_string())
+            }
+        },
+        no_accounts,
+        || async { None },
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["success"], true);
+    assert_eq!(
+        captured.lock().unwrap().as_ref().and_then(|v| v.as_deref()),
+        Some("corp-b:user-b")
+    );
+
+    // Matching explicit accountId and --profile succeeds.
+    let matched = run_dingtalk_account_auth_with_account(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        Some("corp-b:user-b".to_owned()),
+        &args(&[
+            "chat",
+            "search",
+            "--profile",
+            "corp-b:user-b",
+            "--format",
+            "json",
+        ]),
+        |req| async move {
+            assert_eq!(req.account_id.as_deref(), Some("corp-b:user-b"));
+            Ok(json!({"success": true}).to_string())
+        },
+        no_accounts,
+        || async { None },
+    )
+    .await
+    .unwrap();
+    assert_eq!(matched["success"], true);
+
+    // Conflicting explicit accountId and --profile is rejected before execution.
+    let conflict = run_dingtalk_account_auth_with_account(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        Some("corp-b:user-b".to_owned()),
+        &args(&[
+            "chat",
+            "search",
+            "--profile",
+            "corp-a:user-a",
+            "--format",
+            "json",
+        ]),
+        |_| async move { panic!("conflicting account selection must not execute") },
+        no_accounts,
+        || async { None },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(conflict.code, "connection_cli_request_failed");
+}

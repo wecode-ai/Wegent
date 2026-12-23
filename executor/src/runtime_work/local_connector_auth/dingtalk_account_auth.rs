@@ -25,11 +25,13 @@ pub(super) fn has_account_auth(manifest: &Value, connector_slug: &str) -> bool {
     super::account_auth_bridge::has_account_auth(manifest, connector_slug)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_registered(
     root: &Path,
     manifest: &Value,
     connector_slug: &str,
     installation: ManagedInstallation,
+    account_id: Option<String>,
     args: &[String],
     output: Option<&mut tempfile::NamedTempFile>,
     admit: &ToolAdmission<'_>,
@@ -59,7 +61,15 @@ pub(super) async fn run_registered(
                 "Update the DingTalk plugin to read images with this account",
             ));
         }
-        return download_source_image(&broker, connector_slug, installation, args, file).await;
+        return download_source_image(
+            &broker,
+            connector_slug,
+            installation,
+            account_id,
+            args,
+            file,
+        )
+        .await;
     }
     if args
         .first()
@@ -68,11 +78,12 @@ pub(super) async fn run_registered(
         return Err(invalid_download());
     }
     let admission = || admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"));
-    run_dingtalk_account_auth_with(
+    run_dingtalk_account_auth_with_account(
         root,
         manifest,
         connector_slug,
         installation.id,
+        account_id,
         args,
         |request| broker.execute_checked(request, installation.checksum.clone(), &admission),
         |id, slug| broker.list_accounts(id, slug),
@@ -85,6 +96,7 @@ async fn download_source_image(
     broker: &broker::ConnectionAccount,
     connector_slug: &str,
     installation: ManagedInstallation,
+    explicit_account_id: Option<String>,
     args: &[String],
     file: &mut tempfile::NamedTempFile,
 ) -> Result<Value, AppIpcError> {
@@ -95,8 +107,9 @@ async fn download_source_image(
     if Path::new(path) != file.path() || uses_output_file(args) {
         return Err(invalid_download());
     }
-    let (account_id, args) = strip_dingtalk_profile_arg(args)?;
-    let account = account_id.ok_or_else(invalid_download)?;
+    let (profile_account_id, args) = strip_dingtalk_profile_arg(args)?;
+    let account = resolve_dingtalk_account_id(explicit_account_id, profile_account_id)?
+        .ok_or_else(invalid_download)?;
     let expected = ["chat", "message", "download-media", "--type", "mediaId"];
     if !args
         .iter()
@@ -185,6 +198,7 @@ pub(super) async fn try_run(
     root: &Path,
     manifest: &Value,
     connector_slug: &str,
+    account_id: Option<String>,
     args: &[String],
     admit: &ToolAdmission<'_>,
 ) -> Option<Result<Value, AppIpcError>> {
@@ -193,11 +207,12 @@ pub(super) async fn try_run(
     }
     match local_lifecycle::installed_plugin_id_for_connector(root, connector_slug).await {
         Ok(Some(installed_plugin_id)) => Some(
-            run_dingtalk_account_auth_with(
+            run_dingtalk_account_auth_with_account(
                 root,
                 manifest,
                 connector_slug,
                 installed_plugin_id,
+                account_id,
                 args,
                 |request| async move {
                     broker::execute_local_checked(request, &|| {
@@ -252,12 +267,61 @@ fn classify_dingtalk_command(args: &[String]) -> DingTalkCommand {
     }
 }
 
+fn resolve_dingtalk_account_id(
+    explicit_account_id: Option<String>,
+    profile_account_id: Option<String>,
+) -> Result<Option<String>, AppIpcError> {
+    match (explicit_account_id, profile_account_id) {
+        (Some(explicit), Some(profile)) if explicit != profile => Err(AppIpcError::new(
+            "connection_cli_request_failed",
+            "Conflicting DingTalk accountId and profile arguments",
+        )),
+        (Some(explicit), _) => Ok(Some(explicit)),
+        (None, profile) => Ok(profile),
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn run_dingtalk_account_auth_with<F, Fut, A, AFut, L, LFut>(
     root: &Path,
     manifest: &Value,
     connector_slug: &str,
     installed_plugin_id: u64,
+    args: &[String],
+    execute_local: F,
+    list_accounts: A,
+    fallback_local: L,
+) -> Result<Value, AppIpcError>
+where
+    F: Fn(ExecutionRequest) -> Fut,
+    Fut: Future<Output = Result<String, AuthError>>,
+    A: FnOnce(u64, String) -> AFut,
+    AFut: Future<Output = Result<Vec<String>, AuthError>>,
+    L: FnOnce() -> LFut,
+    LFut: Future<Output = Option<Result<Value, AppIpcError>>>,
+{
+    run_dingtalk_account_auth_with_account(
+        root,
+        manifest,
+        connector_slug,
+        installed_plugin_id,
+        None,
+        args,
+        execute_local,
+        list_accounts,
+        fallback_local,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_dingtalk_account_auth_with_account<F, Fut, A, AFut, L, LFut>(
+    root: &Path,
+    manifest: &Value,
+    connector_slug: &str,
+    installed_plugin_id: u64,
+    explicit_account_id: Option<String>,
     args: &[String],
     execute_local: F,
     list_accounts: A,
@@ -280,7 +344,8 @@ where
             )),
         };
     }
-    let (account_id, stripped_args) = strip_dingtalk_profile_arg(args)?;
+    let (profile_account_id, stripped_args) = strip_dingtalk_profile_arg(args)?;
+    let account_id = resolve_dingtalk_account_id(explicit_account_id, profile_account_id)?;
     if stripped_args.first().map(String::as_str) == Some("version") {
         return Ok(dws_account_auth_component_info(root, manifest));
     }

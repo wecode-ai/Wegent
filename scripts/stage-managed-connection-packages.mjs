@@ -16,6 +16,7 @@ import { deflateRawSync } from 'node:zlib'
 
 const CATALOG_SCHEMA_VERSION = 1
 const ARCHIVE_FILENAME_RE = /^[0-9a-f]{64}\.zip$/
+const MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 const DOS_TIME_EPOCH = 0x0000
 const DOS_DATE_EPOCH = 0x0021 // 1980-01-01 00:00:00 UTC
 const MAX_UINT32 = 0xffff_ffff
@@ -335,7 +336,11 @@ async function atomicWriteFile(targetPath, data) {
   }
 }
 
-export async function stageManagedConnectionPackages({ sources, outDir }) {
+export async function stageManagedConnectionPackages({
+  sources,
+  outDir,
+  maxArchiveBytes = MAX_ARCHIVE_BYTES,
+}) {
   if (!Array.isArray(sources) || sources.length === 0) {
     throw new Error('At least one --source directory must be provided')
   }
@@ -368,6 +373,11 @@ export async function stageManagedConnectionPackages({ sources, outDir }) {
       seenNames.set(manifest.name, packageDir)
 
       const archive = buildDeterministicZip(files)
+      if (archive.length > maxArchiveBytes) {
+        throw new Error(
+          `Managed connection package "${manifest.name}" archive (${archive.length} bytes) exceeds delivery limit (${maxArchiveBytes} bytes)`,
+        )
+      }
       const sha256 = sha256Hex(archive)
       staged.push({
         item: {

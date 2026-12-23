@@ -741,12 +741,12 @@ function StandInSourceConnectionsContent({
             {!dingTalk && allScope}
             {(!dingTalk || editor === 'kind') && showResults && (
               <>
-                {!listSelection && (
+                {(!listSelection || (!dingTalk && provider.resourceKinds.length > 1)) && (
                   <form
                     className="flex flex-wrap gap-2"
                     onSubmit={event => {
                       event.preventDefault()
-                      void search()
+                      if (!listSelection) void search()
                     }}
                   >
                     {!dingTalk && provider.resourceKinds.length > 1 && (
@@ -759,6 +759,7 @@ function StandInSourceConnectionsContent({
                           setResults([])
                           setNextCursor(undefined)
                           setSearched(false)
+                          if (listSelection) void loadResources('')
                         }}
                       >
                         <SelectTrigger
@@ -774,30 +775,34 @@ function StandInSourceConnectionsContent({
                         </SelectContent>
                       </SelectRoot>
                     )}
-                    <ControlInput
-                      data-testid={`${prefix}-query`}
-                      value={query}
-                      disabled={disabled || busy}
-                      onChange={event => {
-                        setQuery(event.target.value)
-                        setResults([])
-                        setNextCursor(undefined)
-                        setSearched(false)
-                      }}
-                      className="min-w-0 flex-1"
-                      aria-label={queryLabel}
-                      placeholder={queryLabel}
-                    />
-                    <ControlButton
-                      variant="outline"
-                      size="sm"
-                      type="submit"
-                      data-testid={`${prefix}-search`}
-                      disabled={disabled || busy || !query.trim()}
-                    >
-                      <Search className="h-4 w-4" />
-                      {t('standIn.workspace.search')}
-                    </ControlButton>
+                    {!listSelection && (
+                      <>
+                        <ControlInput
+                          data-testid={`${prefix}-query`}
+                          value={query}
+                          disabled={disabled || busy}
+                          onChange={event => {
+                            setQuery(event.target.value)
+                            setResults([])
+                            setNextCursor(undefined)
+                            setSearched(false)
+                          }}
+                          className="min-w-0 flex-1"
+                          aria-label={queryLabel}
+                          placeholder={queryLabel}
+                        />
+                        <ControlButton
+                          variant="outline"
+                          size="sm"
+                          type="submit"
+                          data-testid={`${prefix}-search`}
+                          disabled={disabled || busy || !query.trim()}
+                        >
+                          <Search className="h-4 w-4" />
+                          {t('standIn.workspace.search')}
+                        </ControlButton>
+                      </>
+                    )}
                   </form>
                 )}
                 {savedScope.length > 0 && (
@@ -805,9 +810,23 @@ function StandInSourceConnectionsContent({
                 )}
                 {busy && <p role="status">{t('standIn.loading')}</p>}
                 {error && (
-                  <p role="alert" className="text-sm text-error">
-                    {error.message}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p role="alert" className="text-sm text-error">
+                      {error.message}
+                    </p>
+                    {listSelection && !busy && (
+                      <ControlButton
+                        variant="outline"
+                        size="sm"
+                        type="button"
+                        data-testid={`${prefix}-retry`}
+                        disabled={disabled}
+                        onClick={() => void loadResources('')}
+                      >
+                        {t('workbench.retry')}
+                      </ControlButton>
+                    )}
+                  </div>
                 )}
                 {searched && !results.length && (
                   <p>{t('standIn.workspace.no_connections_found')}</p>

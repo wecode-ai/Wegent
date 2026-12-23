@@ -260,15 +260,22 @@ pub(in crate::runtime_work) async fn run_connection_tool_checked(
                     &manifest,
                     connector_slug,
                     installation,
+                    account_id,
                     args,
                     output,
                     admit,
                 )
                 .await;
             }
-        } else if let Some(result) =
-            super::dingtalk_account_auth::try_run(root, &manifest, connector_slug, args, admit)
-                .await
+        } else if let Some(result) = super::dingtalk_account_auth::try_run(
+            root,
+            &manifest,
+            connector_slug,
+            account_id,
+            args,
+            admit,
+        )
+        .await
         {
             return result;
         }

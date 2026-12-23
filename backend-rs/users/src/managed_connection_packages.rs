@@ -359,17 +359,15 @@ mod tests {
 
     #[test]
     fn routes_are_registered_in_users_crate() {
+        const GET_METHOD_BIT: u16 = 1 << 1;
         let routes = crate::registered_routes();
-        assert!(
-            routes
-                .iter()
-                .any(|(path, _)| *path == "/api/users/me/managed-connection-packages")
-        );
-        assert!(
-            routes
-                .iter()
-                .any(|(path, _)| *path == "/api/users/me/managed-connection-packages/:sha256")
-        );
+        assert!(routes.iter().any(|(path, methods)| {
+            *path == "/api/users/me/managed-connection-packages" && methods & GET_METHOD_BIT != 0
+        }));
+        assert!(routes.iter().any(|(path, methods)| {
+            *path == "/api/users/me/managed-connection-packages/:sha256"
+                && methods & GET_METHOD_BIT != 0
+        }));
     }
 
     #[test]

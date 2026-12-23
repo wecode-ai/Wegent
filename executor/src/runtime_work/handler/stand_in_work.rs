@@ -635,6 +635,15 @@ impl RuntimeWorkRpcHandler {
             .into_iter()
             .find(|role| role["id"] == work["roleId"])
             .ok_or_else(|| AppIpcError::new("role_removed", "Role no longer exists"))?;
+        let mut work_providers = Vec::new();
+        let mut seen_work_providers = std::collections::BTreeSet::new();
+        for message in &visible.messages {
+            let provider =
+                crate::task_runtime::personal_stand_in::source_provider(&message["source"]);
+            if seen_work_providers.insert(provider) {
+                work_providers.push(provider.to_owned());
+            }
+        }
         let pending =
             selected_pending_connection_messages(visible.messages, manual, selected_records)?;
         let task_id = work["taskId"]
@@ -671,7 +680,7 @@ impl RuntimeWorkRpcHandler {
             .filter_map(|message| message["recordId"].as_str().map(str::to_owned))
             .collect::<Vec<_>>();
         let client_id = dingtalk_client_id(work_id, &ids);
-        let origin = json!({"type":"connection_work","initiatedBy":"stand_in","userId":user,"standInId":role["id"],"roleName":role["name"],"deviceId":self.device_id,"workId":work_id,"askBeforeAct":ask,"manual":manual,"sourceProvider":crate::task_runtime::personal_stand_in::source_provider(&pending[0]["source"])});
+        let origin = json!({"type":"connection_work","initiatedBy":"stand_in","userId":user,"standInId":role["id"],"roleName":role["name"],"deviceId":self.device_id,"workId":work_id,"askBeforeAct":ask,"manual":manual,"sourceProvider":crate::task_runtime::personal_stand_in::source_provider(&pending[0]["source"]),"sourceProviders":work_providers});
         let context_pending =
             crate::task_runtime::mcp::connection_context::summarize(json!(pending));
         let gap_instructions =

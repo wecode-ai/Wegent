@@ -347,9 +347,32 @@ test('TemporaryConnectionApprovals displays declaredCapabilities when non-empty 
         scope: 'task:1',
         declaredCapabilities: {
           dependencies: [{ alias: 'mail-cli', marketplaceId: 'official', pluginId: 'mail-cli' }],
-          cliReadTools: ['mail-cli:list-messages'],
-          cliActionTools: ['mail-cli:send_email:send-message'],
-          actions: [{ id: 'send_email', resourceKinds: ['inbox'] }],
+          cliReadTools: [
+            {
+              providerId: '@example/mail-connector/inbox',
+              alias: 'mail-cli',
+              operations: ['list'],
+            },
+            {
+              providerId: '@example/mail-connector/alerts',
+              alias: 'mail-cli',
+              operations: ['list'],
+            },
+          ],
+          cliActionTools: [
+            {
+              providerId: '@example/mail-connector/inbox',
+              alias: 'mail-cli',
+              actions: { send_email: ['send'] },
+            },
+          ],
+          actions: [
+            {
+              providerId: '@example/mail-connector/inbox',
+              id: 'send_email',
+              resourceKinds: ['inbox'],
+            },
+          ],
         },
       },
       {
@@ -373,9 +396,76 @@ test('TemporaryConnectionApprovals displays declaredCapabilities when non-empty 
 
   const capabilities = await screen.findByTestId('temporary-connection-capabilities')
   expect(capabilities).toHaveTextContent('mail-cli (official/mail-cli)')
-  expect(capabilities).toHaveTextContent('mail-cli:list-messages')
-  expect(capabilities).toHaveTextContent('mail-cli:send_email:send-message')
-  expect(capabilities).toHaveTextContent('send_email (inbox)')
+  expect(capabilities).toHaveTextContent('@example/mail-connector/inbox · mail-cli: list')
+  expect(capabilities).toHaveTextContent('@example/mail-connector/alerts · mail-cli: list')
+  expect(capabilities).toHaveTextContent(
+    '@example/mail-connector/inbox · mail-cli: send_email (send)'
+  )
+  expect(capabilities).toHaveTextContent('@example/mail-connector/inbox · send_email (inbox)')
   expect(screen.getAllByTestId('temporary-connection-capabilities')).toHaveLength(1)
   expect(screen.getAllByTestId('temporary-connection-confirm')).toHaveLength(2)
+})
+
+test('list provider keeps kind selector for multi-kind discovery and offers explicit retry on initial load failure', async () => {
+  const provider = createMetadataMailProvider({
+    resourceKinds: ['inbox', 'sent'],
+    resourceLabels: { inbox: 'Inbox', sent: 'Sent' },
+  })
+  const searchConnectionResources = vi
+    .fn<StandInExecutorApi['searchConnectionResources']>()
+    .mockRejectedValueOnce(new Error('Temporary network outage'))
+    .mockResolvedValueOnce({
+      items: [
+        {
+          id: 'inbox-1',
+          name: 'alice@example.com',
+          kind: 'inbox',
+          profile: 'acct-alice',
+          accountId: 'acct-alice',
+          providerId: provider.id,
+        },
+      ],
+      hasMore: false,
+    })
+
+  const api = {
+    searchConnectionResources,
+  } as unknown as StandInExecutorApi
+
+  render(
+    <StandInSourceConnections
+      role={{ ...newStandInPrimaryRole('local'), connections: [] }}
+      provider={provider}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+
+  const prefix = `stand-in-connection-${provider.id}`
+  expect(screen.queryByTestId(`${prefix}-query`)).not.toBeInTheDocument()
+  expect(screen.queryByTestId(`${prefix}-search`)).not.toBeInTheDocument()
+  expect(screen.getByTestId(`${prefix}-kind`)).toBeInTheDocument()
+
+  await waitFor(() => {
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(screen.getByTestId(`${prefix}-retry`)).toBeInTheDocument()
+  })
+  // Failed initial auto-load must not spin into an automatic retry loop.
+  expect(searchConnectionResources).toHaveBeenCalledTimes(1)
+
+  fireEvent.click(screen.getByTestId(`${prefix}-retry`))
+  await waitFor(() => {
+    expect(screen.getByTestId(`${prefix}-result-inbox-1`)).toBeInTheDocument()
+  })
+  expect(searchConnectionResources).toHaveBeenCalledTimes(2)
+  expect(searchConnectionResources).toHaveBeenLastCalledWith(
+    'local',
+    provider.id,
+    'inbox',
+    '',
+    undefined
+  )
 })

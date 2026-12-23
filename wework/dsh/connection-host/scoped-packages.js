@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
-import { ConnectionError } from '@wegent/dsh-plugin-runtime/connections'
+import { readFile, realpath } from 'node:fs/promises'
+import { join } from 'node:path'
+import { ConnectionError, parseConnections } from '@wegent/dsh-plugin-runtime/connections'
 import { startConnectionPackage } from './package-process.js'
 
 const PREFIX = 'temporary-connection:'
@@ -38,29 +40,68 @@ function withProvider(resource, id) {
   return resource && typeof resource === 'object' ? { ...resource, providerId: id } : resource
 }
 
-function prefixedBridge(bridge, prefix) {
-  if (!bridge || !prefix) return bridge
+const PROVIDER_SCOPED_BRIDGE_METHODS = new Set([
+  'runtime.connections.cli',
+  'runtime.connections.mcp',
+  'runtime.connections.cliAction',
+])
+
+async function readDeclaredNativeProviders(packageRoot) {
+  const realRoot = await realpath(packageRoot)
+  const manifestPath = join(realRoot, 'package.json')
+  if ((await realpath(manifestPath)) !== manifestPath)
+    throw new ConnectionError('invalid_connection', 'Provider manifest is not a package file')
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  const definition = parseConnections(manifest)
+  if (!definition)
+    throw new ConnectionError('invalid_connection', 'Missing connection package declaration')
+  return new Set(definition.providers.map(provider => `${definition.packageName}/${provider.id}`))
+}
+
+function assertAllowedProvider(providerId, allowedNativeProviders) {
+  if (typeof providerId !== 'string' || !allowedNativeProviders.has(providerId)) {
+    throw new ConnectionError(
+      'connection_dependency_denied',
+      'Connection provider does not belong to this package'
+    )
+  }
+}
+
+function scopedBridge(bridge, prefix, allowedNativeProviders) {
+  if (!bridge) return bridge
   return {
     ...bridge,
     inventory: (params, signal) => {
-      const references = Array.isArray(params?.references)
-        ? params.references.map(ref =>
-            ref && typeof ref.providerId === 'string'
-              ? { ...ref, providerId: prefix + ref.providerId }
-              : ref
-          )
-        : params?.references
+      if (!params || !Array.isArray(params.references)) {
+        throw new ConnectionError(
+          'connection_dependency_denied',
+          'Connection dependency inventory requires declared package references'
+        )
+      }
+      const references = params.references.map(ref => {
+        assertAllowedProvider(ref?.providerId, allowedNativeProviders)
+        return prefix ? { ...ref, providerId: prefix + ref.providerId } : ref
+      })
       return bridge.inventory(
-        params ? { ...params, ...(references !== undefined ? { references } : {}) } : params,
+        {
+          references,
+          ...(params.localOnly !== undefined ? { localOnly: Boolean(params.localOnly) } : {}),
+        },
         signal
       )
     },
     request: (method, params, options) => {
-      const nextParams =
-        params && typeof params.providerId === 'string'
-          ? { ...params, providerId: prefix + params.providerId }
-          : params
-      return bridge.request(method, nextParams, options)
+      if (PROVIDER_SCOPED_BRIDGE_METHODS.has(method)) {
+        assertAllowedProvider(params?.providerId, allowedNativeProviders)
+        const nextParams = prefix ? { ...params, providerId: prefix + params.providerId } : params
+        return bridge.request(method, nextParams, options)
+      }
+      if (params && typeof params === 'object' && params.providerId !== undefined) {
+        assertAllowedProvider(params.providerId, allowedNativeProviders)
+        const nextParams = prefix ? { ...params, providerId: prefix + params.providerId } : params
+        return bridge.request(method, nextParams, options)
+      }
+      return bridge.request(method, params, options)
     },
   }
 }
@@ -79,10 +120,11 @@ export function createScopedPackages(
       if (!scope || !/^[a-f0-9]{64}$/.test(options.sha256) || lifetime.signal.aborted)
         throw unavailable()
       const prefix = providerPrefix(scope, options.sha256)
+      const allowedNativeProviders = await readDeclaredNativeProviders(root)
       const worker = await startConnectionPackage(root, {
         home: options.home,
         signal: lifetime.signal,
-        bridge: prefixedBridge(options.bridge ?? defaultBridge, prefix),
+        bridge: scopedBridge(options.bridge ?? defaultBridge, prefix, allowedNativeProviders),
         ownerId: options.ownerId,
         allowSecureStorage: options.allowSecureStorage === true,
         allowGitBridge: options.allowGitBridge === true,
@@ -95,6 +137,11 @@ export function createScopedPackages(
           lifetime.signal
         )
         if (lifetime.signal.aborted) throw unavailable()
+        if (catalog.some(provider => !allowedNativeProviders.has(provider.id)))
+          throw new ConnectionError(
+            'invalid_connection',
+            'Worker catalog contains undeclared provider'
+          )
         const entries = catalog.map(provider => ({
           scope,
           worker,

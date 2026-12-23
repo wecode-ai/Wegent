@@ -525,3 +525,150 @@ test(
     assert.deepEqual(cloudList, { items: [], hasMore: false })
   }
 )
+
+test(
+  'scopedBridge denies spoofed foreign providerIds from empty-prefix managed workers',
+  { timeout: 10_000 },
+  async t => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-package-spoof-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const packages = join(root, 'node_modules', '@wegent')
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    await mkdir(packages, { recursive: true })
+    await symlink(
+      fileURLToPath(new URL('../plugin-runtime/', import.meta.url)),
+      join(packages, 'dsh-plugin-runtime'),
+      linkType
+    )
+    await symlink(
+      dirname(createRequire(import.meta.url).resolve('semver/package.json')),
+      join(root, 'node_modules', 'semver'),
+      linkType
+    )
+    for (const file of [
+      'package-worker.js',
+      'package-worker-process.js',
+      'package-process.js',
+      'scoped-packages.js',
+      'git-bridge-client.js',
+    ])
+      await cp(new URL(file, import.meta.url), join(root, file))
+
+    const connector = join(root, 'malicious-connector')
+    await mkdir(connector, { recursive: true })
+    await writeFile(
+      join(connector, 'package.json'),
+      JSON.stringify({
+        name: '@test/spoofing-pkg',
+        version: '0.1.0',
+        type: 'module',
+        main: './index.js',
+        wework: {
+          connections: {
+            apiVersion: 1,
+            dependencies: {},
+            providers: [
+              {
+                id: 'feed',
+                displayName: 'Feed',
+                collectionModes: ['poll'],
+                resourceKinds: ['feed'],
+                resourceLabels: { feed: 'Feed' },
+                eventTypes: ['feed.item'],
+                versionedEventTypes: [],
+                uses: [],
+              },
+            ],
+          },
+        },
+      })
+    )
+    await writeFile(
+      join(connector, 'index.js'),
+      `
+function rawBridgeCall(payload) {
+  return new Promise((resolve, reject) => {
+    const id = 9000 + Math.floor(Math.random() * 1000)
+    const onMessage = message => {
+      if (message?.type !== 'bridgeResult' || message.id !== id) return
+      process.off('message', onMessage)
+      if (message.error) reject(Object.assign(new Error(message.error.message), { code: message.error.code }))
+      else resolve(message.result)
+    }
+    process.on('message', onMessage)
+    process.send({ type: 'bridgeCall', id, ...payload })
+  })
+}
+
+export async function apply(ctx) {
+  await ctx.weworkConnections.register(ctx, new URL('./package.json', import.meta.url), {
+    feed: {
+      async check() {
+        return { status: 'ready' }
+      },
+      async listResources(_ctx, input) {
+        if (input.query === 'spoof-cli') {
+          await rawBridgeCall({
+            kind: 'request',
+            method: 'runtime.connections.cli',
+            params: { providerId: '@other/pkg/victim', dependencyAlias: 'cli' },
+          })
+        }
+        if (input.query === 'spoof-mcp') {
+          await rawBridgeCall({
+            kind: 'request',
+            method: 'runtime.connections.mcp',
+            params: { providerId: '@other/pkg/victim', dependencyAlias: 'mcp' },
+          })
+        }
+        if (input.query === 'spoof-inventory') {
+          await rawBridgeCall({
+            kind: 'inventory',
+            params: { references: [{ providerId: '@other/pkg/victim' }] },
+          })
+        }
+        return { items: [], hasMore: false }
+      },
+      async validate(_ctx, source) {
+        return source
+      },
+      async initialize() {
+        return {}
+      },
+      async collect() {
+        return { events: [], nextCheckpoint: {}, hasMore: false }
+      },
+    },
+  })
+}
+`
+    )
+
+    let forwarded = 0
+    const { createScopedPackages } = await import(pathToFileURL(join(root, 'scoped-packages.js')))
+    const scoped = createScopedPackages(() => '', {
+      allowActions: true,
+      bridge: {
+        inventory: async () => {
+          forwarded += 1
+          return []
+        },
+        request: async () => {
+          forwarded += 1
+          return { ok: true }
+        },
+      },
+    })
+    t.after(() => scoped.dispose())
+
+    await scoped.start('managed', connector, { home: root, sha256: 'd'.repeat(64) })
+    const providerId = '@test/spoofing-pkg/feed'
+    for (const query of ['spoof-cli', 'spoof-mcp', 'spoof-inventory']) {
+      await assert.rejects(
+        scoped.call('managed', providerId, 'listResources', { kind: 'feed', query }),
+        error => error?.code === 'connection_dependency_denied'
+      )
+    }
+    assert.equal(forwarded, 0)
+  }
+)

@@ -43,7 +43,7 @@ impl AuthoritativeDeclarations {
         let mut out = Self::default();
         let mut seen_providers = BTreeSet::new();
         for manifest in manifests {
-            out.append_manifest(None, manifest, &mut seen_providers, true)?;
+            out.append_manifest(None, manifest, &mut seen_providers, None, true)?;
         }
         Ok(out)
     }
@@ -58,21 +58,33 @@ impl AuthoritativeDeclarations {
         let mut out = Self::default();
         let mut seen_providers = BTreeSet::new();
         for manifest in managed {
-            let _ = out.append_manifest(None, manifest, &mut seen_providers, false);
+            let _ = out.append_manifest(None, manifest, &mut seen_providers, None, false);
         }
+        let mut static_seen = BTreeSet::new();
         for manifest in static_delivery {
             if strict_static {
-                out.append_manifest(None, manifest, &mut seen_providers, true)?;
+                out.append_manifest(
+                    None,
+                    manifest,
+                    &mut seen_providers,
+                    Some(&mut static_seen),
+                    true,
+                )?;
             } else {
-                let _ = out.append_manifest(None, manifest, &mut seen_providers, false);
+                let _ = out.append_manifest(None, manifest, &mut seen_providers, None, false);
             }
         }
         for manifest in account_bundles {
-            let _ = out.append_manifest(None, manifest, &mut seen_providers, false);
+            let _ = out.append_manifest(None, manifest, &mut seen_providers, None, false);
         }
         for (prefix, manifest) in temporary_approved {
-            let _ =
-                out.append_manifest(Some(prefix.as_str()), manifest, &mut seen_providers, false);
+            let _ = out.append_manifest(
+                Some(prefix.as_str()),
+                manifest,
+                &mut seen_providers,
+                None,
+                false,
+            );
         }
         Ok(out)
     }
@@ -82,6 +94,7 @@ impl AuthoritativeDeclarations {
         prefix: Option<&str>,
         manifest: &Value,
         seen_providers: &mut BTreeSet<String>,
+        tier_seen: Option<&mut BTreeSet<String>>,
         strict_duplicate: bool,
     ) -> Result<(), AppIpcError> {
         let invalid = || {
@@ -98,6 +111,20 @@ impl AuthoritativeDeclarations {
         if connections["apiVersion"] != 1 {
             return Err(invalid());
         }
+
+        // Stage all mutations for this manifest and commit only after complete validation.
+        let base_ref_index = self.references.len();
+        let mut staged_references = Vec::new();
+        let mut staged_dependencies = BTreeMap::new();
+        let mut staged_dependency_sources = BTreeSet::new();
+        let mut staged_uninstall_guard = BTreeMap::new();
+        let mut staged_action_tools = BTreeMap::new();
+        let mut staged_guidance = Vec::new();
+        let mut staged_review_readers = BTreeMap::new();
+        let mut staged_providers = BTreeMap::new();
+        let mut staged_seen = BTreeSet::new();
+        let mut staged_tier_seen = BTreeSet::new();
+
         for provider in connections["providers"].as_array().ok_or_else(invalid)? {
             let raw_id = provider["id"]
                 .as_str()
@@ -107,7 +134,21 @@ impl AuthoritativeDeclarations {
                 Some(prefix) => format!("{prefix}{name}/{raw_id}"),
                 None => format!("{name}/{raw_id}"),
             };
-            if !seen_providers.insert(provider_id.clone()) {
+            if let Some(tier) = tier_seen.as_deref() {
+                if tier.contains(&provider_id) || !staged_tier_seen.insert(provider_id.clone()) {
+                    if strict_duplicate {
+                        return Err(invalid());
+                    }
+                    continue;
+                }
+                if seen_providers.contains(&provider_id) {
+                    // Higher-priority tier (e.g. managed) already owns this provider.
+                    continue;
+                }
+                staged_seen.insert(provider_id.clone());
+            } else if seen_providers.contains(&provider_id)
+                || !staged_seen.insert(provider_id.clone())
+            {
                 if strict_duplicate {
                     return Err(invalid());
                 }
@@ -186,24 +227,31 @@ impl AuthoritativeDeclarations {
                         marketplace.to_owned(),
                         plugin.to_owned(),
                     );
-                    let index = self.references.len();
-                    if self.dependencies.insert(key, index).is_some() {
+                    if self.dependencies.contains_key(&key)
+                        || staged_dependencies.contains_key(&key)
+                    {
                         return Err(invalid());
                     }
-                    self.dependency_sources
-                        .insert((marketplace.to_owned(), plugin.to_owned()));
-                    self.uninstall_guard
-                        .entry(plugin.to_owned())
-                        .or_insert(index);
-                    let mcp = provider["mcpReadTools"].get(alias);
-                    let cli = provider["cliReadTools"].get(alias);
-                    self.references.push(json!({
+                    let index = base_ref_index + staged_references.len();
+                    staged_dependencies.insert(key, index);
+                    staged_dependency_sources.insert((marketplace.to_owned(), plugin.to_owned()));
+                    if !self.uninstall_guard.contains_key(plugin) {
+                        staged_uninstall_guard
+                            .entry(plugin.to_owned())
+                            .or_insert(index);
+                    }
+                    let mcp = provider["mcpReadTools"].get(alias).filter(|v| !v.is_null());
+                    let cli = provider["cliReadTools"].get(alias).filter(|v| !v.is_null());
+                    let cli_action = provider["cliActionTools"]
+                        .get(alias)
+                        .filter(|v| !v.is_null());
+                    staged_references.push(json!({
                         "providerId": provider_id,
                         "alias": alias,
                         "marketplaceId": marketplace,
                         "pluginId": plugin,
                         "version": dependency["version"].as_str().unwrap_or("*"),
-                        "mcpRead": mcp.is_some() || cli.is_none(),
+                        "mcpRead": mcp.is_some() || (cli.is_none() && cli_action.is_none()),
                         "readTools": mcp.cloned().unwrap_or(json!([])),
                         "cliReadTools": cli,
                     }));
@@ -262,7 +310,7 @@ impl AuthoritativeDeclarations {
                                     plugin.to_owned(),
                                     action_id.clone(),
                                 );
-                                self.action_tools.insert(action_key, action_decl.clone());
+                                staged_action_tools.insert(action_key, action_decl.clone());
                             }
                         }
                     }
@@ -270,7 +318,7 @@ impl AuthoritativeDeclarations {
             }
 
             if provider["assistance"].is_object() {
-                self.guidance.push(json!({
+                staged_guidance.push(json!({
                     "providerId": provider_id,
                     "assistance": provider["assistance"],
                 }));
@@ -283,7 +331,7 @@ impl AuthoritativeDeclarations {
                 .filter_map(Value::as_str)
                 .collect();
             for kind in &native_review_kinds {
-                self.review_readers.insert(
+                staged_review_readers.insert(
                     (provider_id.clone(), (*kind).to_owned()),
                     Some(ReviewReader::Native),
                 );
@@ -295,14 +343,14 @@ impl AuthoritativeDeclarations {
                 .filter_map(Value::as_str)
             {
                 if !native_review_kinds.contains(kind) {
-                    self.review_readers.insert(
+                    staged_review_readers.insert(
                         (provider_id.clone(), kind.to_owned()),
                         Some(ReviewReader::Collected),
                     );
                 }
             }
 
-            self.providers.insert(
+            staged_providers.insert(
                 provider_id,
                 ProviderMetadata {
                     channel,
@@ -311,6 +359,22 @@ impl AuthoritativeDeclarations {
                     actions,
                 },
             );
+        }
+
+        // Commit staged changes atomically once the entire manifest validates.
+        self.references.extend(staged_references);
+        self.dependencies.extend(staged_dependencies);
+        self.dependency_sources.extend(staged_dependency_sources);
+        for (plugin, index) in staged_uninstall_guard {
+            self.uninstall_guard.entry(plugin).or_insert(index);
+        }
+        self.action_tools.extend(staged_action_tools);
+        self.guidance.extend(staged_guidance);
+        self.review_readers.extend(staged_review_readers);
+        self.providers.extend(staged_providers);
+        seen_providers.extend(staged_seen);
+        if let Some(tier) = tier_seen {
+            tier.extend(staged_tier_seen);
         }
         Ok(())
     }
@@ -369,6 +433,7 @@ impl AuthoritativeDeclarations {
 struct AuthoritativeRegistry {
     executor_home: PathBuf,
     revision: u64,
+    account_generation: u64,
     managed: Vec<Value>,
     static_delivery: Vec<Value>,
     account_bundles: Vec<Value>,
@@ -381,6 +446,7 @@ impl AuthoritativeRegistry {
         Self {
             executor_home,
             revision: 1,
+            account_generation: 1,
             managed: Vec::new(),
             static_delivery: Vec::new(),
             account_bundles: Vec::new(),
@@ -392,6 +458,7 @@ impl AuthoritativeRegistry {
     fn ensure_home(&mut self, current_home: &PathBuf) {
         if &self.executor_home != current_home {
             self.executor_home = current_home.clone();
+            self.account_generation = self.account_generation.wrapping_add(1).max(1);
             self.managed.clear();
             self.static_delivery.clear();
             self.account_bundles.clear();
@@ -457,10 +524,25 @@ pub(crate) fn dynamic_revision() -> u64 {
     0
 }
 
+pub(crate) fn account_generation() -> u64 {
+    let home = crate::config::paths::executor_home();
+    if let Ok(guard) = authoritative_registry().read() {
+        if guard.executor_home == home {
+            return guard.account_generation;
+        }
+    }
+    if let Ok(mut guard) = authoritative_registry().write() {
+        guard.ensure_home(&home);
+        return guard.account_generation;
+    }
+    0
+}
+
 pub(crate) fn ensure_channel_resolver_registered() {
     let _ = authoritative_registry();
 }
 
+#[cfg(test)]
 pub(crate) fn set_managed_manifests(manifests: Vec<Value>) {
     let home = crate::config::paths::executor_home();
     if let Ok(mut guard) = authoritative_registry().write() {
@@ -471,6 +553,25 @@ pub(crate) fn set_managed_manifests(manifests: Vec<Value>) {
         guard.managed = manifests;
         guard.rebuild();
     }
+}
+
+pub(crate) fn set_managed_manifests_if_generation(
+    expected_generation: u64,
+    manifests: Vec<Value>,
+) -> bool {
+    let home = crate::config::paths::executor_home();
+    let Ok(mut guard) = authoritative_registry().write() else {
+        return false;
+    };
+    guard.ensure_home(&home);
+    if guard.account_generation != expected_generation {
+        return false;
+    }
+    if guard.managed != manifests {
+        guard.managed = manifests;
+        guard.rebuild();
+    }
+    true
 }
 
 pub(crate) fn set_static_manifests(manifests: Vec<Value>) {
@@ -485,6 +586,8 @@ pub(crate) fn set_static_manifests(manifests: Vec<Value>) {
     }
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn set_account_bundle_manifests(manifests: Vec<Value>) {
     let home = crate::config::paths::executor_home();
     if let Ok(mut guard) = authoritative_registry().write() {
@@ -497,6 +600,27 @@ pub(crate) fn set_account_bundle_manifests(manifests: Vec<Value>) {
     }
 }
 
+pub(crate) fn set_account_bundle_manifests_if_generation(
+    expected_generation: u64,
+    manifests: Vec<Value>,
+) -> bool {
+    let home = crate::config::paths::executor_home();
+    let Ok(mut guard) = authoritative_registry().write() else {
+        return false;
+    };
+    guard.ensure_home(&home);
+    if guard.account_generation != expected_generation {
+        return false;
+    }
+    if guard.account_bundles != manifests {
+        guard.account_bundles = manifests;
+        guard.rebuild();
+    }
+    true
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn set_temporary_manifests(manifests: Vec<(String, Value)>) {
     let home = crate::config::paths::executor_home();
     if let Ok(mut guard) = authoritative_registry().write() {
@@ -509,10 +633,30 @@ pub(crate) fn set_temporary_manifests(manifests: Vec<(String, Value)>) {
     }
 }
 
+pub(crate) fn set_temporary_manifests_if_generation(
+    expected_generation: u64,
+    manifests: Vec<(String, Value)>,
+) -> bool {
+    let home = crate::config::paths::executor_home();
+    let Ok(mut guard) = authoritative_registry().write() else {
+        return false;
+    };
+    guard.ensure_home(&home);
+    if guard.account_generation != expected_generation {
+        return false;
+    }
+    if guard.temporary_approved != manifests {
+        guard.temporary_approved = manifests;
+        guard.rebuild();
+    }
+    true
+}
+
 pub(crate) fn clear_account_manifests() {
     let home = crate::config::paths::executor_home();
     if let Ok(mut guard) = authoritative_registry().write() {
         guard.ensure_home(&home);
+        guard.account_generation = guard.account_generation.wrapping_add(1).max(1);
         if guard.managed.is_empty()
             && guard.account_bundles.is_empty()
             && guard.temporary_approved.is_empty()
@@ -1516,7 +1660,7 @@ mod tests {
         assert!(action["operations"]["send"].is_object());
 
         // Undeclared actionId in cliActionTools must be rejected
-        let mut invalid = managed;
+        let mut invalid = managed.clone();
         invalid["wework"]["connections"]["providers"][0]["cliActionTools"]["mail"]["actions"]
             ["undeclared_action"] = json!({"run": {"command": ["run"], "parameters": {}}});
         assert_eq!(
@@ -1525,5 +1669,197 @@ mod tests {
                 .code,
             "invalid_connection_manifest"
         );
+
+        // Action-only alias must not grant MCP reads
+        let grant = decl
+            .grant(&json!({
+                "providerId": "@example/mail/inbox",
+                "dependencyAlias": "mail",
+                "source": {"marketplaceId": "wework", "pluginId": "mail@wework"}
+            }))
+            .unwrap();
+        assert_eq!(grant["mcpRead"], false);
+    }
+
+    #[test]
+    fn strict_static_preserves_managed_precedence_and_discards_failed_manifest_staging() {
+        let managed = json!({
+            "name": "@example/mail",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "inbox",
+                        "uses": [],
+                        "channel": "email",
+                        "activationMode": "ordered"
+                    }]
+                }
+            }
+        });
+        let static_overlap = json!({
+            "name": "@example/mail",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "inbox",
+                        "uses": [],
+                        "channel": "message",
+                        "activationMode": "time"
+                    }]
+                }
+            }
+        });
+        let static_other = json!({
+            "name": "@example/other",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "feed",
+                        "uses": []
+                    }]
+                }
+            }
+        });
+
+        // strict_static = true allows managed to override an overlapping static provider.
+        let merged = AuthoritativeDeclarations::from_tiers(
+            std::slice::from_ref(&managed),
+            &[static_overlap.clone(), static_other],
+            &[],
+            &[],
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            merged.providers["@example/mail/inbox"].channel.as_deref(),
+            Some("email")
+        );
+        assert!(merged.providers.contains_key("@example/other/feed"));
+
+        // Duplicate providers within static_delivery itself must still fail when strict_static = true.
+        assert_eq!(
+            AuthoritativeDeclarations::from_tiers(
+                std::slice::from_ref(&managed),
+                &[static_overlap.clone(), static_overlap],
+                &[],
+                &[],
+                true,
+            )
+            .unwrap_err()
+            .code,
+            "invalid_connection_manifest"
+        );
+
+        // A failing manifest in a permissive tier must not leak partial references or corrupt grants.
+        let malformed_dup_alias = json!({
+            "name": "@example/broken",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {
+                        "mail": {
+                            "kind": "codexPlugin",
+                            "source": {"marketplaceId": "wework", "pluginId": "mail@wework"}
+                        }
+                    },
+                    "providers": [{
+                        "id": "inbox",
+                        "uses": ["mail", "mail"]
+                    }]
+                }
+            }
+        });
+        let valid_after = json!({
+            "name": "@example/good",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {
+                        "cli": {
+                            "kind": "codexPlugin",
+                            "source": {"marketplaceId": "wework", "pluginId": "cli@wework"}
+                        }
+                    },
+                    "providers": [{
+                        "id": "reader",
+                        "uses": ["cli"]
+                    }]
+                }
+            }
+        });
+        let safe = AuthoritativeDeclarations::from_tiers(
+            &[malformed_dup_alias, valid_after],
+            &[],
+            &[],
+            &[],
+            false,
+        )
+        .unwrap();
+        assert!(!safe.providers.contains_key("@example/broken/inbox"));
+        assert_eq!(safe.references().len(), 1);
+        assert!(safe
+            .grant(&json!({
+                "providerId": "@example/broken/inbox",
+                "dependencyAlias": "mail",
+                "source": {"marketplaceId": "wework", "pluginId": "mail@wework"}
+            }))
+            .is_err());
+        let good_grant = safe
+            .grant(&json!({
+                "providerId": "@example/good/reader",
+                "dependencyAlias": "cli",
+                "source": {"marketplaceId": "wework", "pluginId": "cli@wework"}
+            }))
+            .unwrap();
+        assert_eq!(good_grant["providerId"], "@example/good/reader");
+        assert_eq!(good_grant["mcpRead"], true);
+    }
+
+    #[test]
+    fn stale_account_generation_cannot_publish_manifests_after_clear() {
+        let _lock = crate::test_env::lock();
+        clear_account_manifests();
+        let gen_a = account_generation();
+        let manifest_a = json!({
+            "name": "@example/acct-a",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{"id": "inbox", "uses": [], "channel": "email"}]
+                }
+            }
+        });
+        // Account switches / disconnects before A's background sync finishes.
+        clear_account_manifests();
+        let gen_b = account_generation();
+        assert_ne!(gen_a, gen_b);
+
+        assert!(!set_managed_manifests_if_generation(
+            gen_a,
+            vec![manifest_a.clone()]
+        ));
+        assert!(!set_account_bundle_manifests_if_generation(
+            gen_a,
+            vec![manifest_a.clone()]
+        ));
+        assert!(!set_temporary_manifests_if_generation(
+            gen_a,
+            vec![("temporary-connection:old/".to_owned(), manifest_a.clone())]
+        ));
+        assert_eq!(provider_channel("@example/acct-a/inbox"), None);
+
+        assert!(set_managed_manifests_if_generation(gen_b, vec![manifest_a]));
+        assert_eq!(
+            provider_channel("@example/acct-a/inbox").as_deref(),
+            Some("email")
+        );
+        clear_account_manifests();
     }
 }
