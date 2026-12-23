@@ -21,10 +21,13 @@ fn source_requires_send_confirmation(origin: &Value) -> bool {
 
     origin["askBeforeAct"] == true
         && match origin["type"].as_str() {
-            Some("connection_work") => matches!(
-                origin["sourceProvider"].as_str(),
-                Some(EMAIL_PROVIDER | DINGTALK_PROVIDER)
-            ),
+            Some("connection_work") => {
+                crate::runtime_work::custom_connection_work(origin)
+                    || matches!(
+                        origin["sourceProvider"].as_str(),
+                        Some(EMAIL_PROVIDER | DINGTALK_PROVIDER)
+                    )
+            }
             Some("dingtalk_work") => true,
             _ => false,
         }
@@ -33,7 +36,9 @@ fn source_requires_send_confirmation(origin: &Value) -> bool {
 pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
     if uses_source_reviewer(request) {
         let origin = request.extra.get("origin").unwrap_or(&Value::Null);
-        let manual = super::external_work::git_work(request)
+        let manual = (crate::runtime_work::custom_connection_work(origin)
+            && request.stand_in_task_permissions.is_none())
+            || super::external_work::git_work(request)
             || crate::runtime_work::calendar_confirmation(request) == Some(true)
             // Codex selects a reviewer per turn. One-time source sends must reach the owner.
             || source_requires_send_confirmation(origin)
@@ -349,6 +354,35 @@ mod tests {
                 }))
                 .unwrap();
                 request.stand_in_command_approval = Some(StandInCommandApproval::Ai);
+                assert_eq!(native_reviewer(&request), Some(reviewer));
+            }
+        }
+    }
+
+    #[test]
+    fn custom_connection_needs_independent_tool_authorization() {
+        use crate::protocol::{
+            StandInCommandApproval::{Ai, Manual},
+            StandInPermissionMode::WorkspaceWrite,
+            StandInTaskPermissions,
+        };
+        for ask in [false, true] {
+            let mut request: ExecutionRequest = serde_json::from_value(json!({
+                "origin":{"type":"connection_work","initiatedBy":"stand_in",
+                          "sourceProvider":"example/mr","askBeforeAct":ask}
+            }))
+            .unwrap();
+            assert_eq!(native_reviewer(&request), Some("user"));
+            for approval in [Ai, Manual] {
+                request.stand_in_task_permissions = Some(StandInTaskPermissions {
+                    permission_mode: WorkspaceWrite,
+                    command_approval: Some(approval),
+                });
+                let reviewer = if ask || approval == Manual {
+                    "user"
+                } else {
+                    "auto_review"
+                };
                 assert_eq!(native_reviewer(&request), Some(reviewer));
             }
         }

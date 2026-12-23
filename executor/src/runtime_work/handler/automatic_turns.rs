@@ -128,6 +128,7 @@ impl RuntimeWorkRpcHandler {
         mut turn: SpawnTurnRequest,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> bool {
+        let connection = self.connection_grant(&turn).await;
         let user = turn.request.extra.get("user_id").and_then(Value::as_i64);
         let gate = self.task_send_gate(&format!("stand-in-processing:{}", user.unwrap_or(-1)));
         let guard = gate.lock().await;
@@ -140,18 +141,23 @@ impl RuntimeWorkRpcHandler {
                 .await;
             return false;
         }
-        if let Err(error) =
-            self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)
-        {
-            let _ =
-                self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
-                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
-                });
-            self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
-                .await;
-            return false;
-        }
-        match self.begin_authorized_turn(turn, permit) {
+        let connection = match self.refresh_source_policy(&turn.local_task_id, &mut turn.request) {
+            Ok(true) => connection,
+            Ok(false) => None,
+            Err(error) => {
+                let _ = self.with_reservation_owner(
+                    &turn.local_task_id,
+                    turn.reservation_owner(),
+                    || {
+                        self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                    },
+                );
+                self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
+                    .await;
+                return false;
+            }
+        };
+        match self.begin_authorized_turn(turn, permit, connection) {
             super::turns::AuthorizedLaunchAction::Finished(started) => started,
             super::turns::AuthorizedLaunchAction::Async {
                 turn,

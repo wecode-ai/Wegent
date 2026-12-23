@@ -2624,6 +2624,18 @@ impl RuntimeWorkRpcHandler {
             });
             return true;
         }
+        if turn
+            .request
+            .extra
+            .get("origin")
+            .is_some_and(crate::runtime_work::custom_connection_work)
+        {
+            let handler = self.clone();
+            tokio::spawn(async move {
+                handler.launch_authorized_turn(turn, restore_permit).await;
+            });
+            return true;
+        }
         self.start_authorized_turn(turn, restore_permit)
     }
 
@@ -2632,7 +2644,7 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> bool {
-        match self.begin_authorized_turn(turn, restore_permit) {
+        match self.begin_authorized_turn(turn, restore_permit, None) {
             AuthorizedLaunchAction::Finished(started) => started,
             AuthorizedLaunchAction::Async {
                 turn,
@@ -2663,7 +2675,8 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> bool {
-        match self.begin_authorized_turn(turn, restore_permit) {
+        let connection = self.connection_grant(&turn).await;
+        match self.begin_authorized_turn(turn, restore_permit, connection) {
             AuthorizedLaunchAction::Finished(started) => started,
             AuthorizedLaunchAction::Async {
                 turn,
@@ -2690,6 +2703,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         mut turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+        connection: Option<super::stand_in_task_permissions::ConnectionGrant>,
     ) -> AuthorizedLaunchAction {
         let refresh_credentials = if needs_restored_issue_credentials(&turn.request) {
             let previous = turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT).cloned();
@@ -2737,7 +2751,9 @@ impl RuntimeWorkRpcHandler {
             // A verified specialist must own a cancellable preparation before launch.
             self.fail_session_shell_preparation(turn, super::stand_in_role_delegation::denied());
             AuthorizedLaunchAction::Finished(false)
-        } else if let Some(launch) = self.prepare_authorized_launch(turn, restore_permit, None) {
+        } else if let Some(launch) =
+            self.prepare_authorized_launch(turn, restore_permit, None, connection)
+        {
             launch();
             AuthorizedLaunchAction::Finished(true)
         } else {
@@ -2910,7 +2926,7 @@ impl RuntimeWorkRpcHandler {
             });
         let (state, failed_projection) = match grant {
             Some(Ok(grant)) => {
-                let launch = self.prepare_authorized_launch(turn, restore_permit, grant);
+                let launch = self.prepare_authorized_launch(turn, restore_permit, grant, None);
                 self.set_issue_reservation_handoff(&task, owner, false)
                     .await;
                 drop(send);
@@ -3271,6 +3287,7 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
         issue_grant: Option<super::stand_in_task_permissions::IssueAccountGrant>,
+        connection: Option<super::stand_in_task_permissions::ConnectionGrant>,
     ) -> Option<impl FnOnce() + Send + '_> {
         self.store.refresh_index_from_disk_if_changed();
         let _lifecycle_guard = self
@@ -3299,7 +3316,12 @@ impl RuntimeWorkRpcHandler {
                 self.take_issue_grant_preparation(&turn);
                 Some(self.prepare_delivery_shell(turn, binding))
             }
-            None => self.prepare_session_shell(turn, restore_permit, issue_grant.as_ref()),
+            None => self.prepare_session_shell(
+                turn,
+                restore_permit,
+                issue_grant.as_ref(),
+                connection.as_ref(),
+            ),
         };
         shell.map(|shell| self.register_shell_turn(shell))
     }
@@ -3330,6 +3352,7 @@ impl RuntimeWorkRpcHandler {
         mut turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
         issue_grant: Option<&super::stand_in_task_permissions::IssueAccountGrant>,
+        connection: Option<&super::stand_in_task_permissions::ConnectionGrant>,
     ) -> Option<PreparedShell<'_>> {
         // Earlier queue records did not persist the account required by an already-bound grant.
         let queued_grant_account = turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT).cloned();
@@ -3432,6 +3455,30 @@ impl RuntimeWorkRpcHandler {
             self.fail_session_shell_preparation(turn, error);
             return None;
         }
+        let connection = if turn.request.extra.get("standInAutomatic") == Some(&Value::Bool(true)) {
+            // Already checked under the per-user automatic processing gate.
+            connection
+        } else if turn.request.extra.contains_key("standInSourceBindings")
+            && turn.request.extra.get("origin").is_some_and(|origin| {
+                origin["initiatedBy"] == "stand_in"
+                    && matches!(
+                        origin["type"].as_str(),
+                        Some("connection_work" | "dingtalk_work")
+                    )
+            })
+        {
+            match self.refresh_source_policy(&turn.local_task_id, &mut turn.request) {
+                Ok(true) => connection,
+                Ok(false) => None,
+                Err(error) => {
+                    self.fail_session_shell_preparation(turn, error);
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
+        self.apply_connection_grant(&mut turn, connection);
         let task_policy = self.store.read_task(&turn.local_task_id, |link| {
             super::providers::session_permission_policy(&turn.runtime, &turn.request, link)
         });
@@ -3444,23 +3491,6 @@ impl RuntimeWorkRpcHandler {
             }
         };
         let direct_private_owner = super::providers::allows_direct_private_owner(&turn);
-        if turn.request.extra.get("standInAutomatic") != Some(&Value::Bool(true))
-            && turn.request.extra.contains_key("standInSourceBindings")
-            && turn.request.extra.get("origin").is_some_and(|origin| {
-                origin["initiatedBy"] == "stand_in"
-                    && matches!(
-                        origin["type"].as_str(),
-                        Some("connection_work" | "dingtalk_work")
-                    )
-            })
-        {
-            if let Err(error) =
-                self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)
-            {
-                self.fail_session_shell_preparation(turn, error);
-                return None;
-            }
-        }
         if let Some(expected) = turn
             .request
             .extra
@@ -5002,7 +5032,9 @@ mod tests {
                     .insert(USE_SAVED_STAND_IN_PERMISSIONS.into(), Value::Bool(true));
             }
             let turn = SpawnTurnRequest::new(task_id.into(), "claude_code".into(), request);
-            assert!(handler.prepare_session_shell(turn, None, None).is_none());
+            assert!(handler
+                .prepare_session_shell(turn, None, None, None)
+                .is_none());
             let task = handler.store.get_task(task_id).unwrap();
             assert_eq!(task.status, "failed");
             assert_eq!(

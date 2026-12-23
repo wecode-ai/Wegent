@@ -59,6 +59,8 @@ export async function verifyStandInResourceScopes(control, rpc, providerId) {
     await control.command('clickWhenEnabled', confirm)
     await control.command('clickWhenEnabled', `[data-testid="${policyId}-allow-replies"]`)
     await control.command('waitFor', `${confirm}[aria-checked="false"]`)
+    await control.command('clickWhenEnabled', `[data-testid="${policyId}-environment"]`)
+    await control.command('clickWhenEnabled', `[data-testid="${policyId}-allow-environment"]`)
     const draft = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
     assert.deepEqual(draft, all, 'Scope changes are a draft until saved')
     await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-save"]')
@@ -68,6 +70,10 @@ export async function verifyStandInResourceScopes(control, rpc, providerId) {
     assert.deepEqual(
       rows.map(row => row.id),
       ['record-1', 'record-2']
+    )
+    assert.deepEqual(
+      rows.map(row => row.policy.useAssistantPermissions === true),
+      [true, false]
     )
     assert.deepEqual(
       rows.map(row => row.policy.askBeforeAct),

@@ -12,6 +12,84 @@ use super::*;
 
 pub(super) use stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
 
+pub(super) enum ConnectionGrant {
+    Local,
+    Account {
+        user: i64,
+        role: String,
+        connection: Box<ConnectionConfig>,
+        permissions: StandInTaskPermissions,
+    },
+}
+
+impl RuntimeWorkRpcHandler {
+    // Authorization is optional. Bound the wait outside the processing gate
+    // and never substitute a stale device copy for a signed-in account.
+    pub(super) async fn connection_grant(
+        &self,
+        turn: &SpawnTurnRequest,
+    ) -> Option<ConnectionGrant> {
+        let (user, role) = self.custom_connection_role(turn)?;
+        if user == 0 {
+            return Some(ConnectionGrant::Local);
+        }
+        let connection = self.require_runtime_connection().ok()?;
+        let permissions = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.account_role_permissions_for_user(&connection, user, &role),
+        )
+        .await
+        .ok()?
+        .ok()??;
+        Some(ConnectionGrant::Account {
+            user,
+            role,
+            connection: Box::new(connection),
+            permissions,
+        })
+    }
+
+    pub(super) fn apply_connection_grant(
+        &self,
+        turn: &mut SpawnTurnRequest,
+        grant: Option<&ConnectionGrant>,
+    ) {
+        let Some(origin) = turn
+            .request
+            .extra
+            .get("origin")
+            .filter(|origin| crate::runtime_work::custom_connection_work(origin))
+        else {
+            return;
+        };
+        turn.request.stand_in_task_permissions = match grant {
+            Some(ConnectionGrant::Local)
+                if origin["userId"] == 0
+                    && turn.request.extra.get("user_id") == Some(&json!(0)) =>
+            {
+                origin["standInId"]
+                    .as_str()
+                    .and_then(|role| self.stored_assistant_permissions(0, role))
+            }
+            Some(ConnectionGrant::Account {
+                user,
+                role,
+                connection,
+                permissions,
+            }) if origin["userId"] == *user
+                && origin["standInId"].as_str() == Some(role.as_str())
+                && turn.request.extra.get("user_id").and_then(Value::as_i64) == Some(*user)
+                && connection.authenticated_user_id == Some(*user)
+                && self.backend_connection_snapshot().ok().flatten().as_ref()
+                    == Some(connection.as_ref()) =>
+            {
+                Some(*permissions)
+            }
+            _ => None,
+        };
+    }
+}
+
 fn saved_permission_account(link: &RuntimeTaskLink) -> StandInPermissionSource {
     StandInPermissionSource::from_queued_value(
         link.runtime_handle.get("standInTaskPermissionsAccount"),
@@ -896,7 +974,7 @@ impl RuntimeWorkRpcHandler {
         crate::runtime_work::response::local_task_json(link)
     }
 
-    fn stored_assistant_issue_permissions(
+    fn stored_assistant_permissions(
         &self,
         user: i64,
         role_id: &str,
@@ -948,7 +1026,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Option<IssueTaskPermissions> {
         let user = origin["userId"].as_i64()?;
         let grant = saved.or_else(|| match user {
-            0 => self.stored_assistant_issue_permissions(user, origin["standInId"].as_str()?),
+            0 => self.stored_assistant_permissions(user, origin["standInId"].as_str()?),
             _ => account.and_then(|account| {
                 let current = account.identity == identity
                     && (origin["projectStore"] == "local"

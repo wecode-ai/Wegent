@@ -134,18 +134,28 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         request: &mut ExecutionRequest,
     ) -> Result<(), AppIpcError> {
+        self.refresh_source_policy(local_task_id, request)
+            .map(|_| ())
+    }
+
+    // Only a live, verified batch with unanimous opt-in may use the role grant.
+    pub(super) fn refresh_source_policy(
+        &self,
+        local_task_id: &str,
+        request: &mut ExecutionRequest,
+    ) -> Result<bool, AppIpcError> {
         request.verified_dingtalk_source = None;
         let Some(origin) = request.extra.get("origin") else {
-            return Ok(());
+            return Ok(false);
         };
         if origin["initiatedBy"] != "stand_in" {
-            return Ok(());
+            return Ok(false);
         }
         if origin["type"] == "stand_in_schedule" {
-            return Ok(());
+            return Ok(false);
         }
         let Some(user) = origin["userId"].as_i64() else {
-            return Ok(());
+            return Ok(false);
         };
         if origin["type"] == "stand_in_task" {
             if origin["roleDelegation"].is_object() {
@@ -192,14 +202,14 @@ impl RuntimeWorkRpcHandler {
             if request.extra.get("standInManualConfirmation") == Some(&json!(true)) {
                 request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(true);
             }
-            return Ok(());
+            return Ok(false);
         }
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         if matches!(
             origin["type"].as_str(),
             Some("dingtalk_work" | "connection_work")
         ) {
-            let (confirm, profile) =
+            let (confirm, profile, inherit) =
                 self.connection_work_confirmation(&store, user, local_task_id, request)?;
             request.verified_dingtalk_source = profile.map(|profile| (user, profile));
             let manual = request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true));
@@ -213,7 +223,7 @@ impl RuntimeWorkRpcHandler {
                     })?
                     .insert("askBeforeAct".into(), json!(confirm));
             }
-            return Ok(());
+            return Ok(inherit);
         }
         let settings = store
             .personal_stand_in(user, &self.device_id)
@@ -233,7 +243,7 @@ impl RuntimeWorkRpcHandler {
         if confirm {
             request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     fn connection_work_confirmation(
@@ -242,7 +252,7 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         local_task_id: &str,
         request: &ExecutionRequest,
-    ) -> Result<(bool, Option<String>), AppIpcError> {
+    ) -> Result<(bool, Option<String>, bool), AppIpcError> {
         let unavailable = || {
             AppIpcError::new("source_removed", "The work's verified source binding is unavailable; start it again from its work entry")
         };
@@ -287,6 +297,10 @@ impl RuntimeWorkRpcHandler {
             .find(|role| role["id"] == work["roleId"])
             .ok_or_else(unavailable)?;
         let manual = request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true));
+        let mut inherit = crate::runtime_work::custom_connection_work(origin)
+            && role["enabled"] == true
+            && settings["lifecycle"]["status"].is_null()
+            && !request.extra.contains_key("resource_event_keys");
         let mut confirm = manual;
         let mut profile = messages
             .first()
@@ -317,10 +331,38 @@ impl RuntimeWorkRpcHandler {
             if !manual && (role["enabled"] != true || source["policy"]["automatic"] != true) {
                 return Err(unavailable());
             }
+            inherit &= source["policy"]["useAssistantPermissions"] == true
+                && origin["sourceProvider"]
+                    == crate::task_runtime::personal_stand_in::source_provider(source);
             confirm |= source["policy"]["askBeforeAct"] != false;
         }
-        Ok((confirm, profile.map(str::to_owned)))
+        Ok((confirm, profile.map(str::to_owned), inherit))
     }
+    // A cheap preflight for the optional cloud lookup only. The launch-time
+    // refresh verifies every bound message and rechecks the live policies.
+    pub(super) fn custom_connection_role(&self, turn: &SpawnTurnRequest) -> Option<(i64, String)> {
+        let origin = turn.request.extra.get("origin")?;
+        if !crate::runtime_work::custom_connection_work(origin)
+            || origin["initiatedBy"] != "stand_in"
+            || origin["deviceId"] != self.device_id
+        {
+            return None;
+        }
+        let user = origin["userId"].as_i64()?;
+        if turn.request.extra.get("user_id").and_then(Value::as_i64) != Some(user) {
+            return None;
+        }
+        let source = &turn.request.extra.get("standInSourceBindings")?[0]["source"];
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).ok()?;
+        let settings = store.personal_stand_in(user, &self.device_id).ok()?;
+        let role = stand_in_identities(&settings)
+            .into_iter()
+            .find(|role| role["id"] == origin["standInId"] && role["enabled"] == true)?;
+        let scope = stand_in_connection(&role, source)?;
+        (scope["policy"]["useAssistantPermissions"] == true)
+            .then_some((user, role["id"].as_str()?.to_owned()))
+    }
+
     fn stand_in_report_runs(
         &self,
         user: i64,

@@ -379,6 +379,10 @@ Select a receive scope for the external connector and expand **Processing**. **C
 
 This setting covers routine replies under the assistant’s instructions in that scope, independently of when processing starts. It grants no write access to read-only connections and leaves tool approvals intact. Built-in GitHub and GitLab connections still require confirmation for each write.
 
+**Use assistant runtime permissions** is a separate opt-in. Custom connector work in Codex defaults to read-only with manual review for tools that require approval. Enable it only for trusted scopes. After saving, new turns use the assistant’s saved task permissions and tool review settings under **Runtime environment**, including subsequent changes. If the assistant has full access, external events can trigger tasks with full access.
+
+For a batch, every source must opt in. A revoked or unverifiable grant cannot carry forward write access. Codex selects one reviewer per turn, so confirming each send may also route other approval requests to you. Turning off send confirmation does not automatically approve shell commands.
+
 Open **My assistants → Assistant details → Manage assistant → Connections → source details → Processing**. A DingTalk scope with one policy shows its settings directly. For sources with a collapsed policy summary, select **Configure** to reveal the settings or **Collapse** to hide them. Save the stand-in settings to apply changes:
 
 - **Processing**: Use the menu to choose **Handle manually**, **Queue in background**, or **Handle on trigger**. Background handling waits five minutes from the first pending event of the same source, then evaluates what needs action. New DingTalk sources default to handling on trigger. Saved sources keep their selected processing mode.

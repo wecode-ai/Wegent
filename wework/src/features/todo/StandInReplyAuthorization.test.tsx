@@ -27,6 +27,19 @@ function fixture(askBeforeAct = true, disabled = false, source: ReplySource = 'd
 }
 
 describe('source reply authorization', () => {
+  it('keeps runtime permissions separate from reply authorization', async () => {
+    const { user, onChange, policy } = fixture(false, false, 'custom')
+    const environment = screen.getByTestId('source-reply-policy-environment')
+    expect(environment).toHaveAttribute('aria-checked', 'false')
+    await user.click(environment)
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('完整访问权限')
+    await user.click(screen.getByTestId('source-reply-policy-keep-read-only'))
+    expect(onChange).not.toHaveBeenCalled()
+    await user.click(environment)
+    await user.click(screen.getByTestId('source-reply-policy-allow-environment'))
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ ...policy, useAssistantPermissions: true })
+  })
+
   it('shows per-action confirmation without granting persistent authority on mount', () => {
     const { toggle, onChange } = fixture()
     expect(toggle).toHaveAttribute('aria-checked', 'true')

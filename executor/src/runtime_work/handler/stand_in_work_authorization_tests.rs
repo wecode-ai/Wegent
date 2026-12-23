@@ -151,12 +151,28 @@ fn source_confirmation_fixture_for(
     Value,
     ExecutionRequest,
 ) {
+    source_fixture_for_provider(
+        role_id,
+        crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,
+    )
+}
+
+fn source_fixture_for_provider(
+    role_id: &str,
+    provider: &str,
+) -> (
+    tempfile::TempDir,
+    RuntimeWorkRpcHandler,
+    LocalTaskStore,
+    Value,
+    ExecutionRequest,
+) {
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-    let source = |id, ask| json!({"providerId":crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,"profile":"corp","kind":"group","id":id,"name":id,"policy":{"automatic":true,"askBeforeAct":ask,"immediate":false}});
+    let source = |id, ask| json!({"providerId":provider,"profile":"corp","kind":"group","id":id,"name":id,"policy":{"automatic":true,"askBeforeAct":ask,"immediate":false}});
     let mut settings = store.personal_stand_in(7, "mac").unwrap();
     let role = if role_id == "@primary" {
         settings["primary"] = json!({
@@ -196,6 +212,83 @@ fn source_confirmation_fixture_for(
         json!([{"recordId":messages[0]["recordId"],"source":messages[0]["source"]}]),
     );
     (root, handler, store, settings, request)
+}
+
+#[tokio::test]
+async fn custom_connection_checks_live_opt_in_and_account_at_launch() {
+    use crate::protocol::StandInPermissionMode;
+    let (_root, handler, store, mut settings, mut request) =
+        source_fixture_for_provider("default", "example/mr");
+    request.extra.insert("user_id".into(), json!(7));
+    request.extra.get_mut("origin").unwrap()["sourceProvider"] = json!("example/mr");
+    request.extra.get_mut("standInSourceBindings").unwrap()[0]["source"]["policy"]
+        ["useAssistantPermissions"] = json!(true);
+    let mut turn = SpawnTurnRequest::new(request.task_id.clone(), "codex".into(), request);
+    assert!(
+        handler.custom_connection_role(&turn).is_none(),
+        "event policy cannot opt in"
+    );
+
+    settings["roles"][0]["connections"][0]["policy"]["useAssistantPermissions"] = json!(true);
+    settings["roles"][0]["taskPermissions"] = json!({"permissionMode":"full-access"});
+    let mut settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    assert_eq!(
+        handler.custom_connection_role(&turn),
+        Some((7, "default".into()))
+    );
+    assert!(
+        handler.connection_grant(&turn).await.is_none(),
+        "offline device cannot grant cloud access"
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().route(
+        "/api/users/me", axum::routing::get(|| async { axum::Json(json!({"id":7})) }),
+    ).route(
+        "/api/v1/personal-assistant",
+        axum::routing::get(|| async { axum::Json(json!({
+            "roleId":"default", "taskPermissions":{"permissionMode":"workspace-write","commandApproval":"ai"}
+        })) }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let connection = ConnectionConfig {
+        backend_url,
+        auth_token: "test-token".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    };
+    *handler.backend_connection.lock().unwrap() = Some(connection.clone());
+    let grant = handler.connection_grant(&turn).await.unwrap();
+    for ask in [true, false] {
+        settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(ask);
+        settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+        assert!(handler
+            .refresh_source_policy(&turn.local_task_id, &mut turn.request)
+            .unwrap());
+        handler.apply_connection_grant(&mut turn, Some(&grant));
+        assert_eq!(
+            turn.request
+                .stand_in_task_permissions
+                .unwrap()
+                .permission_mode,
+            StandInPermissionMode::WorkspaceWrite
+        );
+        assert_eq!(turn.request.extra["origin"]["askBeforeAct"], ask);
+    }
+    *handler.backend_connection.lock().unwrap() = None;
+    handler.apply_connection_grant(&mut turn, Some(&grant));
+    assert!(turn.request.stand_in_task_permissions.is_none());
+    *handler.backend_connection.lock().unwrap() = Some(connection);
+    settings["roles"][0]["connections"][0]["policy"]["useAssistantPermissions"] = json!(false);
+    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let inherit = handler
+        .refresh_source_policy(&turn.local_task_id, &mut turn.request)
+        .unwrap();
+    assert!(!inherit);
+    handler.apply_connection_grant(&mut turn, inherit.then_some(&grant));
+    assert!(turn.request.stand_in_task_permissions.is_none());
+    server.abort();
 }
 
 #[test]
