@@ -183,15 +183,29 @@ impl AcpProvider {
     }
 
     fn public_models<'a>(&'a self, discovery: &'a Discovery) -> impl Iterator<Item = Value> + 'a {
+        self.public_models_with_overlay(discovery, None)
+    }
+
+    fn public_models_with_overlay<'a>(
+        &'a self,
+        discovery: &'a Discovery,
+        overlay: Option<&'a stale_models::StaleAntigravityOverlay>,
+    ) -> impl Iterator<Item = Value> + 'a {
         let supported_command_approvals =
             supported_command_approvals(&self.kind, &discovery.capabilities);
-        let aliases = &discovery.provider_model_aliases;
+        let aliases: &[String] = match overlay {
+            Some(overlay) => overlay.cleaned_aliases(),
+            None => &discovery.provider_model_aliases,
+        };
         discovery
             .models
             .iter()
+            .filter(move |model| overlay.is_none_or(|overlay| !overlay.is_stale(&model.id)))
             .enumerate()
             .map(move |(index, model)| {
-                let is_default = model.is_default;
+                let is_default = model.is_default
+                    || (index == 0
+                        && overlay.is_some_and(|overlay| overlay.promotes_first_to_default()));
                 let mut entry = json!({
                     "runtime": "acp", "provider": self.id, "provider_instance_id": self.id,
                     "model_id": model.id, "local_model_id": model.id, "label": model.label,
@@ -374,7 +388,7 @@ impl RuntimeWorkRpcHandler {
         let removed = stored_provider(&tx, id)?;
         tx.execute("DELETE FROM providers WHERE id = ?1", [id])
             .map_err(store_error)?;
-        inventory::commit_change(tx, before, id, None)?;
+        inventory::commit_change(tx, before, id, None, None)?;
         if id == ANTIGRAVITY_ID {
             stale_models::invalidate_cleaned(&provider_db_path());
         }
@@ -475,7 +489,7 @@ impl RuntimeWorkRpcHandler {
             ),
             Ok(1)
         ) && model_index::replace(&tx, &provider, &discovery).is_ok()
-            && inventory::commit_change(tx, before, ANTIGRAVITY_ID, None).is_ok()
+            && inventory::commit_change(tx, before, ANTIGRAVITY_ID, None, Some(&discovery)).is_ok()
         {
             stale_models::record_cleaned(&provider_db_path(), expected_generation.to_owned());
             self.live_acp_sessions
@@ -581,10 +595,9 @@ pub(super) fn read_catalog(
         None
     };
     let tx = db.transaction().map_err(store_error)?;
-    let mut visible = Vec::new();
+    let mut models = Vec::new();
     let mut disconnected = false;
-    let mut overlay = None;
-    inventory::visit(&tx, |provider, discovery, generation| {
+    inventory::visit(&tx, include_models, |provider, discovery, generation| {
         let mut descriptor = provider.descriptor(&discovery, include_config);
         if provider.id == app_key::ID {
             disconnected = discovery.error.is_some();
@@ -598,7 +611,19 @@ pub(super) fn read_catalog(
                 Err(error) => return Err(error),
             }
         }
-        let descriptor_available = descriptor["available"] == true;
+        if include_models && descriptor["available"] == true {
+            if provider.id == app_key::ID {
+                if discovery.indexed_models && !inventory::append_app_models(&tx, &mut models)? {
+                    descriptor["available"] = json!(false);
+                    descriptor["error"] = json!("invalid_provider_snapshot");
+                }
+            } else {
+                let overlay = stale_antigravity.as_deref().filter(|overlay| {
+                    provider.id == ANTIGRAVITY_ID && overlay.generation() == generation
+                });
+                models.extend(provider.public_models_with_overlay(&discovery, overlay));
+            }
+        }
         match provider.id.as_str() {
             ANTIGRAVITY_ID => descriptors[0] = descriptor,
             OPENCODE_ID if include_config => descriptors[1] = descriptor,
@@ -607,17 +632,8 @@ pub(super) fn read_catalog(
             }
             _ => descriptors.push(descriptor),
         }
-        if include_models && descriptor_available && discovery.indexed_models {
-            if provider.id == ANTIGRAVITY_ID {
-                overlay = stale_antigravity
-                    .as_deref()
-                    .filter(|value| value.generation() == generation);
-            }
-            visible.push(provider.id);
-        }
         Ok(())
     })?;
-    let models = inventory::catalog_models(&tx, &visible, &mut descriptors, overlay)?;
     drop(tx);
     if disconnected {
         app_key::resume_cleanup(db)?;
@@ -788,7 +804,7 @@ fn persist_provider(
     } else {
         None
     };
-    inventory::commit_change(tx, before, &provider.id, verified)?;
+    inventory::commit_change(tx, before, &provider.id, verified, Some(discovery))?;
     if provider.id == ANTIGRAVITY_ID && !stale_models::has_stale_models(discovery) {
         stale_models::record_cleaned(&provider_db_path(), generation);
     }

@@ -83,6 +83,14 @@ impl StaleAntigravityOverlay {
         &self.generation
     }
 
+    pub(super) fn cleaned_aliases(&self) -> &[String] {
+        &self.cleaned_aliases
+    }
+
+    pub(super) fn promotes_first_to_default(&self) -> bool {
+        self.promote_first_to_default
+    }
+
     pub(super) fn is_stale(&self, model_id: &str) -> bool {
         self.stale_ids.contains(model_id)
     }
@@ -796,7 +804,7 @@ fn try_heal_antigravity_row(db: &mut Connection) -> Result<Option<String>, ()> {
     if written > 0 {
         model_index::replace(&tx, &provider, &discovery).map_err(|_| ())?;
     }
-    inventory::commit_change(tx, before, ANTIGRAVITY_ID, None).map_err(|_| ())?;
+    inventory::commit_change(tx, before, ANTIGRAVITY_ID, None, Some(&discovery)).map_err(|_| ())?;
     Ok(Some(generation))
 }
 

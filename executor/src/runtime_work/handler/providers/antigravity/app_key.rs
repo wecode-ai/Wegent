@@ -439,7 +439,7 @@ fn mark_unavailable(generation: &str) -> Result<Option<(Connection, String)>, Ap
         ],
     )
     .map_err(store_error)?;
-    super::inventory::commit_change(tx, before, ID, None)?;
+    super::inventory::commit_change(tx, before, ID, None, None)?;
     Ok(Some((db, fence)))
 }
 

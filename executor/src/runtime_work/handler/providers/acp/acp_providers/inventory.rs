@@ -30,7 +30,7 @@ struct Cache {
     revision: String,
     entries: BTreeMap<String, Arc<Summary>>,
     catalog: Option<Arc<Catalog>>,
-    defaults: Option<Vec<String>>,
+    defaults: Option<Defaults>,
 }
 
 static CACHE: Mutex<Cache> = Mutex::new(Cache {
@@ -76,6 +76,7 @@ pub(super) fn commit_change(
     before: String,
     id: &str,
     verified: Option<app_key::ReadVersion>,
+    discovery: Option<&Discovery>,
 ) -> Result<(), AppIpcError> {
     let after = revision(&tx)?;
     if let Some(read) = verified {
@@ -89,7 +90,12 @@ pub(super) fn commit_change(
         if cache.revision == before && before != after {
             cache.revision = after;
             cache.entries.remove(id);
-            cache.defaults = None;
+            if let Some(defaults) = &mut cache.defaults {
+                defaults.update(
+                    id,
+                    discovery.is_some_and(|d| d.error.is_none() && !d.models.is_empty()),
+                );
+            }
             _previous = cache.catalog.take();
         }
     }
@@ -232,46 +238,76 @@ pub(super) fn unavailable(db: &Connection, id: &str) -> Result<bool, AppIpcError
     Ok(lookup(db, id)?.is_some_and(|info| info.unavailable()))
 }
 
-// A default is unambiguous only with one visible provider. Keep up to two
-// ordinary candidates plus App Key, whose billing validity is checked live.
+// Retain a validated prefix ending at the second ordinary candidate. App Key
+// eligibility depends on live billing. When a candidate disappears, resume
+// after the prefix rather than rescanning earlier unavailable providers.
+#[derive(Clone)]
+struct Defaults {
+    ids: Vec<String>,
+    after: Option<String>,
+}
+
+impl Defaults {
+    fn second_ordinary(&self) -> Option<usize> {
+        self.ids
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| id.as_str() != app_key::ID)
+            .nth(1)
+            .map(|(index, _)| index)
+    }
+
+    fn update(&mut self, id: &str, visible: bool) {
+        if self.after.as_deref().is_some_and(|last| id > last) {
+            return;
+        }
+        self.ids.retain(|candidate| candidate != id);
+        if visible {
+            let index = self
+                .ids
+                .partition_point(|candidate| candidate.as_str() < id);
+            self.ids.insert(index, id.to_owned());
+        }
+        if let Some(index) = self.second_ordinary() {
+            self.ids.truncate(index + 1);
+            self.after = Some(self.ids[index].clone());
+        }
+    }
+}
+
 pub(super) fn default_candidates(db: &Connection) -> Result<Vec<String>, AppIpcError> {
     let token = revision(db)?;
-    {
+    let mut candidates = {
         let cache = CACHE.lock().map_err(store_error)?;
-        if cache.revision == token {
-            if let Some(ids) = &cache.defaults {
-                return Ok(ids.clone());
-            }
-        }
+        cache.defaults.clone().filter(|_| cache.revision == token)
+    }
+    .unwrap_or_else(|| Defaults {
+        ids: Vec::new(),
+        after: Some(String::new()),
+    });
+    if candidates.after.is_none() || candidates.second_ordinary().is_some() {
+        return Ok(candidates.ids);
     }
     let mut next = db.prepare_cached(
         "SELECT provider_id FROM provider_models WHERE provider_id > ?1 ORDER BY provider_id LIMIT 1",
     ).map_err(store_error)?;
-    let mut after = String::new();
-    let mut ids = Vec::new();
-    let mut ordinary = 0;
-    while let Some(id) = next
-        .query_row([&after], |row| row.get::<_, String>(0))
-        .optional()
-        .map_err(store_error)?
-    {
-        after.clone_from(&id);
-        if id != app_key::ID {
-            if unavailable(db, &id)? {
-                continue;
-            }
-            ordinary += 1;
-        }
-        ids.push(id);
-        if ordinary == 2 {
+    while candidates.second_ordinary().is_none() {
+        candidates.after = next
+            .query_row([&candidates.after], |row| row.get(0))
+            .optional()
+            .map_err(store_error)?;
+        let Some(id) = &candidates.after else {
             break;
+        };
+        if id == app_key::ID || !unavailable(db, id)? {
+            candidates.ids.push(id.clone());
         }
     }
     let mut cache = CACHE.lock().map_err(store_error)?;
     if cache.revision == token {
-        cache.defaults = Some(ids.clone());
+        cache.defaults = Some(candidates.clone());
     }
-    Ok(ids)
+    Ok(candidates.ids)
 }
 
 pub(super) fn cleanup_generation(db: &Connection) -> Result<Option<String>, AppIpcError> {
@@ -280,11 +316,25 @@ pub(super) fn cleanup_generation(db: &Connection) -> Result<Option<String>, AppI
         .map(|s| s.generation.clone()))
 }
 
+fn read_provider(row: &rusqlite::Row<'_>) -> Result<AcpProvider, AppIpcError> {
+    let id: String = row.get(0).map_err(store_error)?;
+    let config: String = row.get(1).map_err(store_error)?;
+    let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
+    if id != provider.id || (id == app_key::ID) != (provider.kind == app_key::ID) {
+        return Err(invalid_provider("Invalid ACP provider identity"));
+    }
+    Ok(provider)
+}
+
 pub(super) fn visit(
     db: &Connection,
+    include_models: bool,
     mut consume: impl FnMut(AcpProvider, Discovery, &str) -> Result<(), AppIpcError>,
 ) -> Result<(), AppIpcError> {
     let token = revision(db)?;
+    if include_models {
+        return visit_full(db, &token, consume);
+    }
     {
         let warm = {
             let cache = CACHE.lock().map_err(store_error)?;
@@ -303,12 +353,7 @@ pub(super) fn visit(
         .map_err(store_error)?;
     let mut rows = query.query([]).map_err(store_error)?;
     while let Some(row) = rows.next().map_err(store_error)? {
-        let id: String = row.get(0).map_err(store_error)?;
-        let config: String = row.get(1).map_err(store_error)?;
-        let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
-        if id != provider.id || (id == app_key::ID) != (provider.kind == app_key::ID) {
-            return Err(invalid_provider("Invalid ACP provider identity"));
-        }
+        let provider = read_provider(row)?;
         providers.push(provider);
     }
     let ids = providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
@@ -328,83 +373,74 @@ pub(super) fn visit(
     Ok(())
 }
 
-// Read only visible provider ranges in primary-key order, including aliases
-// and model families. An invalidated provider can still have pending cleanup.
-pub(super) fn catalog_models(
+// Ordinary providers retain their native snapshot. Decode it directly for
+// the full catalog instead of reading a larger public JSON payload per model.
+fn visit_full(
     db: &Connection,
-    visible: &[String],
-    descriptors: &mut [Value],
-    overlay: Option<&stale_models::StaleAntigravityOverlay>,
-) -> Result<Vec<Value>, AppIpcError> {
-    let mut models = Vec::new();
-    if visible.is_empty() {
-        return Ok(models);
-    }
+    token: &str,
+    mut consume: impl FnMut(AcpProvider, Discovery, &str) -> Result<(), AppIpcError>,
+) -> Result<(), AppIpcError> {
     let mut query = db
         .prepare(
-            "SELECT provider_id, payload FROM provider_models
-         WHERE provider_id IN (SELECT value FROM json_each(?1))
-         ORDER BY provider_id, ordinal",
+            "SELECT id,config,CASE WHEN id<>?1 THEN snapshot END,
+         CASE WHEN id<>?1 THEN generation END FROM providers ORDER BY id",
         )
         .map_err(store_error)?;
-    let mut rows = query
-        .query([serde_json::to_string(visible).map_err(store_error)?])
-        .map_err(store_error)?;
-    let mut damaged = std::collections::BTreeSet::new();
-    let mut current = String::new();
-    let mut start = 0;
-    let mut skip = false;
+    let mut rows = query.query([app_key::ID]).map_err(store_error)?;
     while let Some(row) = rows.next().map_err(store_error)? {
-        let id = row
-            .get_ref(0)
-            .map_err(store_error)?
-            .as_str()
-            .map_err(store_error)?;
-        if id != current {
-            current.clear();
-            current.push_str(id);
-            start = models.len();
-            skip = false;
+        let provider = read_provider(row)?;
+        if provider.id == app_key::ID {
+            let info = lookup(db, app_key::ID)?
+                .ok_or_else(|| invalid_provider("Missing App Key provider"))?;
+            consume(provider, info.status.clone(), &info.generation)?;
+        } else {
+            let discovery = migrate_discovery(
+                row.get_ref(2)
+                    .map_err(store_error)?
+                    .as_bytes()
+                    .map_err(store_error)?,
+            );
+            let generation: String = row.get(3).map_err(store_error)?;
+            if cached(token, &provider.id)?.is_none() {
+                remember(
+                    token,
+                    &provider.id,
+                    Summary {
+                        generation: generation.clone(),
+                        status: compact(&discovery),
+                    },
+                )?;
+            }
+            consume(provider, discovery, &generation)?;
         }
-        if skip {
-            continue;
-        }
+    }
+    Ok(())
+}
+
+pub(super) fn append_app_models(
+    db: &Connection,
+    models: &mut Vec<Value>,
+) -> Result<bool, AppIpcError> {
+    let mut query = db
+        .prepare("SELECT payload FROM provider_models WHERE provider_id=?1 ORDER BY ordinal")
+        .map_err(store_error)?;
+    let mut rows = query.query([app_key::ID]).map_err(store_error)?;
+    let start = models.len();
+    while let Some(row) = rows.next().map_err(store_error)? {
         let payload = row
-            .get_ref(1)
+            .get_ref(0)
             .map_err(store_error)?
             .as_bytes()
             .map_err(store_error)?;
-        let mut model = match serde_json::from_slice::<Value>(payload) {
-            Ok(model) if model["provider_instance_id"] == id => model,
+        match serde_json::from_slice::<Value>(payload) {
+            Ok(model) if model["provider_instance_id"] == app_key::ID => models.push(model),
             _ => {
-                // The index is ordered by provider. Discard any earlier models
-                // from this provider without losing other healthy instances.
                 models.truncate(start);
-                damaged.insert(id.to_owned());
-                skip = true;
-                continue;
-            }
-        };
-        if let Some(overlay) = overlay {
-            if overlay.is_stale_payload(&model) {
-                continue;
-            }
-            overlay.normalize_payload(&mut model);
-        }
-        models.push(model);
-    }
-    if !damaged.is_empty() {
-        for descriptor in descriptors {
-            if descriptor["id"]
-                .as_str()
-                .is_some_and(|id| damaged.contains(id))
-            {
-                descriptor["available"] = json!(false);
-                descriptor["error"] = json!("invalid_provider_snapshot");
+                return Ok(false);
             }
         }
     }
-    Ok(models)
+    Ok(models.len() > start)
 }
 
 pub(super) fn migrate_discovery(snapshot: &[u8]) -> Discovery {
@@ -422,33 +458,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn invalid_index_payload_only_disables_its_provider() {
+    fn defaults_continue_after_a_removed_candidate_and_see_reinsertions() {
         crate::test_env::run_with_executor_home(async {
-            let broken = AcpProvider::opencode();
-            let healthy = AcpProvider::antigravity();
-            let mut available = Discovery::available_for_test();
-            persist_provider(&healthy, &available, None).unwrap();
-            available.models.push(ProviderModel {
-                id: "other".into(),
-                ..available.models[0].clone()
-            });
-            persist_provider(&broken, &available, None).unwrap();
-            assert!(model_index::default_model(None).unwrap().is_none());
-            for invalid in ["invalid", r#"{"provider_instance_id":"other"}"#] {
-                provider_db()
-                    .unwrap()
-                    .execute(
-                        "UPDATE provider_models SET payload=?1 WHERE provider_id=?2 AND ordinal=1",
-                        params![invalid, broken.id],
-                    )
-                    .unwrap();
-                let (instances, models) = read_catalog(false, true).unwrap();
-                assert_eq!(models.len(), 1);
-                assert_eq!(models[0]["provider_instance_id"], healthy.id);
-                assert!(instances.iter().any(|p| p["id"] == broken.id
-                    && p["available"] == false
-                    && p["error"] == "invalid_provider_snapshot"));
+            let available = Discovery::available_for_test();
+            let provider = |id: &str| AcpProvider {
+                id: id.into(),
+                kind: "acp".into(),
+                ..AcpProvider::opencode()
+            };
+            for id in ["a", "b", "c"] {
+                persist_provider(&provider(id), &available, None).unwrap();
             }
+            let default = || model_index::default_model(None).unwrap();
+            assert!(default().is_none());
+            let handler = RuntimeWorkRpcHandler::new("device", "unused");
+            handler.remove_acp_provider(json!({"id":"a"})).unwrap();
+            assert!(default().is_none());
+            handler.remove_acp_provider(json!({"id":"b"})).unwrap();
+            assert_eq!(default().unwrap()["provider_instance_id"], "c");
+            persist_provider(&provider("a"), &available, None).unwrap();
+            assert!(default().is_none());
         });
     }
 

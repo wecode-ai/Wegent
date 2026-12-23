@@ -263,3 +263,35 @@ fn beta_subscription_is_read_without_migration_and_keeps_its_version() {
         }
     });
 }
+
+#[test]
+fn invalid_index_payload_only_disables_its_provider() {
+    crate::test_env::run_with_executor_home(async {
+        let broken = AcpProvider::antigravity_app();
+        let healthy = AcpProvider::antigravity();
+        let mut available = Discovery::available_for_test();
+        persist_provider(&healthy, &available, None).unwrap();
+        available.models.push(super::super::super::ProviderModel {
+            id: "other".into(),
+            ..available.models[0].clone()
+        });
+        available.app_key_read = Some(ReadVersion::observe(false).unwrap());
+        persist_provider(&broken, &available, None).unwrap();
+        assert!(model_index::default_model(None).unwrap().is_none());
+        for invalid in ["invalid", r#"{"provider_instance_id":"other"}"#] {
+            provider_db()
+                .unwrap()
+                .execute(
+                    "UPDATE provider_models SET payload=?1 WHERE provider_id=?2 AND ordinal=1",
+                    rusqlite::params![invalid, broken.id],
+                )
+                .unwrap();
+            let (instances, models) = read_catalog(false, true).unwrap();
+            assert_eq!(models.len(), 1);
+            assert_eq!(models[0]["provider_instance_id"], healthy.id);
+            assert!(instances.iter().any(|p| p["id"] == broken.id
+                && p["available"] == false
+                && p["error"] == "invalid_provider_snapshot"));
+        }
+    });
+}
