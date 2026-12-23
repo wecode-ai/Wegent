@@ -2,18 +2,18 @@
   "resourceBudget": {
     "mode": "observe",
     "mysqlStatements": {
-      "expected": 1404,
-      "max": 2106
+      "expected": 2353,
+      "max": 3530
     },
     "mysqlRowsExamined": {
-      "expected": 531,
-      "max": 797
+      "expected": 2862,
+      "max": 4293
     },
     "redisCommands": {
-      "expected": 10501,
-      "max": 15752
+      "expected": 15277,
+      "max": 22916
     },
-    "reason": "Observed in Wework E2E run 46487411607, including background work."
+    "reason": "Observed in Wework E2E run 51240031413 (job 158279482560), including background work, post-#5630 Rust kinds queries, and cross-device Antigravity model sync verification (~10s, ~55 HTTP calls / ~200 SQL statements)."
   },
   "order": 131500,
   "scenario": "./scenarios/remote-worktree-access.scenario.mjs",
