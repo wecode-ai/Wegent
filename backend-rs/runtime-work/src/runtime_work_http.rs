@@ -107,6 +107,17 @@ async fn apply_user_message_identity(
     payload: &mut serde_json::Map<String, Value>,
     body: &Value,
 ) -> Result<(), FastApiError> {
+    if let Some(expected) = body.get("expectedStandInRun") {
+        if !expected.as_i64().is_some_and(|at| at > 0)
+            || !body["requestUserInputResponse"].is_null()
+            || !body["clientUserMessageId"]
+                .as_str()
+                .is_some_and(|id| !id.trim().is_empty())
+        {
+            return Err(invalid("expectedStandInRun"));
+        }
+        payload.insert("expectedStandInRun".into(), expected.clone());
+    }
     let Some(id) = body["clientUserMessageId"]
         .as_str()
         .map(str::trim)
@@ -438,6 +449,35 @@ mod tests {
             .unwrap();
         assert_eq!(payload["clientUserMessageId"], "abc");
         assert!(payload["createdAt"].is_i64());
+    }
+
+    #[tokio::test]
+    async fn owner_handoff_preserves_the_reviewed_run_for_executor_validation() {
+        let mut payload = serde_json::Map::new();
+        let mut body =
+            json!({"clientUserMessageId":"choice","expectedStandInRun":1797966000123_i64});
+        apply_user_message_identity(&mut payload, &body)
+            .await
+            .unwrap();
+        assert_eq!(payload["expectedStandInRun"], body["expectedStandInRun"]);
+        body["requestUserInputResponse"] = json!({"answers":{}});
+        assert!(
+            apply_user_message_identity(&mut payload, &body)
+                .await
+                .is_err()
+        );
+        for invalid in [json!(0), json!("123"), Value::Null] {
+            assert!(
+                apply_user_message_identity(
+                    &mut payload,
+                    &json!({
+                        "clientUserMessageId":"choice","expectedStandInRun":invalid
+                    })
+                )
+                .await
+                .is_err()
+            );
+        }
     }
 
     #[test]

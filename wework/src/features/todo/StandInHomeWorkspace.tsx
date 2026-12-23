@@ -25,9 +25,10 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import { resolveAssistantExecutionDevice } from './personalAssistantDeviceSettings'
+import { StandInHandoffSession } from './StandInHandoff'
 import { StandInConversation } from './StandInConversation'
 import { StandInHomeSetupPrompt } from './StandInHomeSetup'
-import { mergeStandInWorkItems, standInWorkRole } from './standInWork'
+import { indexStandInWorkItems, standInWorkRole } from './standInWork'
 import { useStandInInbox } from './useStandInInbox'
 import type { PersonalHomeCollaborationWork } from './WeworkPersonalHome'
 import type { PersonalAssistantAccount } from '@/api/personalAssistantAccount'
@@ -69,7 +70,8 @@ export function StandInHomeWorkspace(props: Props) {
   const [opened, setOpened] = useState<
     Array<{ key: string; title: string; address: RuntimeTaskAddress }>
   >([])
-  const items = mergeStandInWorkItems(taskReminderItems, inbox.items, deviceId, projects)
+  const workIndex = indexStandInWorkItems(taskReminderItems, inbox.items, deviceId, projects)
+  const items = [...workIndex.values()]
     .filter(item => {
       const independent = standInIndependentIssueOrigin(item)
       if (independent) return independent.userId === userId && item.address.deviceId === deviceId
@@ -114,7 +116,7 @@ export function StandInHomeWorkspace(props: Props) {
     )
     setView(key)
   }
-  return (
+  const surface = (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="personal-home-workspace">
       <header className="flex min-h-11 flex-wrap items-center gap-2 border-b border-border px-4 py-2">
         {view !== 'list' && view !== 'conversation' && (
@@ -191,6 +193,7 @@ export function StandInHomeWorkspace(props: Props) {
               roleStopped={definition?.stopped || definition?.startPending}
               stoppedActions={definition && props.roleLifecycleActions?.(definition)}
               scope="collaboration"
+              findWork={(device, task) => workIndex.get(`${device}\0${task}`)}
               active={active && view === 'conversation'}
               onOpenTask={props.onOpenTask}
             />
@@ -372,4 +375,5 @@ export function StandInHomeWorkspace(props: Props) {
       </div>
     </div>
   )
+  return <StandInHandoffSession key={userId}>{surface}</StandInHandoffSession>
 }

@@ -39,6 +39,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { StandInReport } from './StandInReport'
+import { StandInHandoffSession } from './StandInHandoff'
 import { StandInConversation } from './StandInConversation'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
 import { StandInSettingsError, StandInSettingsHeader } from './StandInSettingsLayout'
@@ -539,7 +540,7 @@ export function StandInOverviewPage({
       (work.messageCount > 0 || work.task) &&
       !(work.task && isStandInMemoryReviewTask(work.task))
   )
-  const { work, findConversation } = useMemo(
+  const { work, findConversation, findWork } = useMemo(
     () =>
       collectStandInOverview(
         taskReminderItems,
@@ -1184,6 +1185,7 @@ export function StandInOverviewPage({
             linkedConversationAvailable &&
             (team || shared || roleId || !resumeSetup) ? (
               <StandInConversation
+                findWork={team || shared ? undefined : findWork}
                 readOnly={stoppedConversation}
                 delegationPopover={
                   delegationAnchor
@@ -1695,7 +1697,7 @@ export function StandInOverviewPage({
       </main>
     </section>
   )
-  return api ? (
+  const surface = api ? (
     <StandInOnboarding
       key={`${props.userId}:${deviceId}`}
       api={api}
@@ -1757,4 +1759,5 @@ export function StandInOverviewPage({
   ) : (
     content()
   )
+  return <StandInHandoffSession key={props.userId}>{surface}</StandInHandoffSession>
 }

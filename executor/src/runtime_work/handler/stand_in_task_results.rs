@@ -165,7 +165,13 @@ impl StandInCompletion {
             let automatic = status == "done"
                 && stand_in_outcome::automatic(&link.runtime_handle["origin"], |key| &request[key]);
             let report_only = automatic && outcome.report_only();
-            let business = automatic.then(|| outcome.report_status());
+            let owner_attention = status == "done"
+                && !automatic
+                && matches!(outcome, Outcome::NeedsOwner | Outcome::Risk)
+                && stand_in_outcome::owner_work(&link.runtime_handle["origin"], |key| {
+                    &request[key]
+                });
+            let business = (automatic || owner_attention).then(|| outcome.report_status());
             completion.new_result = !report_only;
             let completed_at = link.completed_at.unwrap_or_else(now_ms);
             crate::runtime_work::stand_in_report::finish(
@@ -593,6 +599,15 @@ impl RuntimeWorkRpcHandler {
         } else {
             message
         };
+        let handoff = !role_task
+            && !source_parent
+            && (status == "failed"
+                || matches!(attention, Some("needs_owner" | "risk" | "unconfirmed")));
+        let message = if handoff {
+            format!("{message}\n{}", stand_in_outcome::HANDOFF)
+        } else {
+            message
+        };
         let preview = if let Some(outcome) = attention {
             let reason = match outcome {
                 "done" => "按约汇报",
@@ -616,6 +631,9 @@ impl RuntimeWorkRpcHandler {
             message,
             preview,
         );
+        if handoff {
+            payload["userMessagePresentation"]["source"]["handoffAt"] = json!(completed);
+        }
         payload["roleId"] = json!(recipient_role);
         payload["automaticStandIn"] = json!(source_parent || role_task);
         payload["manualStandInConfirmation"] = json!(manual);
@@ -871,6 +889,18 @@ mod tests {
             handler.stand_in_result_delivery(&child).unwrap()["taskId"],
             identity
         );
+        assert!(child.runtime_handle["standInResult"]["businessOutcome"].is_null());
+        let mut next = child;
+        next.runtime_handle["executionRequest"]["runtime_command_id"] = json!("blocked-retry");
+        next.runtime_handle["standInTiming"] = json!({"start":500,"wait":0});
+        next.completed_at = Some(600);
+        StandInCompletion::record(&mut next, "done", true, Outcome::NeedsOwner);
+        assert!(stand_in_outcome::accepts_handoff(&next, &json!(600)));
+        assert_eq!(
+            handler.stand_in_result_delivery(&next).unwrap()["userMessagePresentation"]["source"]
+                ["handoffAt"],
+            600
+        );
     }
 
     #[test]
@@ -916,6 +946,27 @@ mod tests {
             assert_eq!(delivery.is_none(), quiet);
             if let Some(payload) = delivery {
                 assert_eq!(payload["taskId"], primary);
+                let timestamp = &payload["userMessagePresentation"]["source"]["handoffAt"];
+                assert_eq!(timestamp.is_i64(), expected != "done");
+                if expected != "done" {
+                    assert!(stand_in_outcome::accepts_handoff(&link, timestamp));
+                    assert!(!stand_in_outcome::accepts_handoff(&link, &json!(122)));
+                    let mut pending = link.clone();
+                    pending.interaction_status = Some("waitingForApproval".into());
+                    assert!(!stand_in_outcome::accepts_handoff(&pending, timestamp));
+                    pending.interaction_status = None;
+                    pending.runtime_handle["pendingAsyncQuestions"] =
+                        json!({"seq":2,"settledSeq":1});
+                    assert!(!stand_in_outcome::accepts_handoff(&pending, timestamp));
+                    pending.runtime_handle["pendingAsyncQuestions"]["settledSeq"] = json!(2);
+                    assert!(stand_in_outcome::accepts_handoff(
+                        &pending.continuation_snapshot(),
+                        timestamp
+                    ));
+                    pending.runtime_handle["executionRequest"]["runtime_command_id"] =
+                        json!("newer");
+                    assert!(!stand_in_outcome::accepts_handoff(&pending, timestamp));
+                }
                 assert!(payload["message"]
                     .as_str()
                     .unwrap()

@@ -43,6 +43,8 @@ import {
   type ReportRow,
 } from './standInReportModel'
 
+import { StandInHandoff } from './StandInHandoff'
+import { handoffPreview, handoffState } from './standInHandoffModel'
 import { useStandInRunHistory } from './useStandInRunHistory'
 
 type Props = {
@@ -247,7 +249,15 @@ function ReportBrief({
   )
 }
 
-function ResultPreview({ row, api }: { row: ReportRow; api: NonNullable<Props['api']> }) {
+function ResultPreview({
+  row,
+  api,
+  handoff,
+}: {
+  row: ReportRow
+  api: NonNullable<Props['api']>
+  handoff?: Actions
+}) {
   const { t } = useTranslation('common')
   const { deviceId, taskId } = row.item.address
   const { start, end } = row.latest
@@ -269,7 +279,7 @@ function ResultPreview({ row, api }: { row: ReportRow; api: NonNullable<Props['a
             const at = new Date(message.createdAt).getTime()
             return at >= start && at <= end
           })
-        return reply?.content.trim().slice(0, 480) ?? ''
+        return reply?.content.trim().slice(0, 4096) ?? ''
       }),
     [api, deviceId, taskId, start, end]
   )
@@ -278,21 +288,35 @@ function ResultPreview({ row, api }: { row: ReportRow; api: NonNullable<Props['a
     resource.getSnapshot,
     resource.getSnapshot
   )
-  if (snapshot.status === 'error')
-    return (
-      <Button
-        variant="outline"
-        size="sm"
-        data-testid="stand-in-report-retry"
-        onClick={() => void resource.reload()}
-      >
-        {t('standIn.report.retry')}
-      </Button>
-    )
   return (
-    <p className="line-clamp-4 whitespace-pre-wrap break-words" role="status">
-      {snapshot.data == null ? t('standIn.loading') : snapshot.data || t('standIn.report.notReady')}
-    </p>
+    <>
+      {snapshot.status === 'error' ? (
+        <Button
+          variant="outline"
+          size="sm"
+          data-testid="stand-in-report-retry"
+          onClick={() => void resource.reload()}
+        >
+          {t('standIn.report.retry')}
+        </Button>
+      ) : (
+        <p className="line-clamp-4 whitespace-pre-wrap break-words" role="status">
+          {snapshot.data == null
+            ? t('standIn.loading')
+            : (handoff ? handoffPreview(snapshot.data) : snapshot.data.slice(0, 480)) ||
+              t('standIn.report.notReady')}
+        </p>
+      )}
+      {handoff && (
+        <StandInHandoff
+          key={end}
+          item={row.item}
+          expected={end}
+          content={snapshot.data ?? ''}
+          onOpenTask={handoff.onOpenTask}
+        />
+      )}
+    </>
   )
 }
 
@@ -313,19 +337,27 @@ function RunDetails({ row, actions }: { row: ReportRow; actions: Actions }) {
   const pending = (item.task.runtimeHandle?.origin as Record<string, unknown> | undefined)
     ?.inboxStatus
   const [error, setError] = useState(false)
+  const handoff = !offline && !pending && handoffState(item, latest.end).pending
+  const preview =
+    actions.api && !offline && !latest.current && latest.start != null && !pending && !row.error
   return (
     <div
       className="space-y-3 rounded-b-lg bg-muted px-4 pb-4 pt-2 text-sm"
       data-testid="stand-in-report-details"
     >
-      {row.error ? (
-        <p role="alert">{row.error}</p>
+      {row.error && <p role="alert">{row.error}</p>}
+      {preview && actions.api ? (
+        <ResultPreview api={actions.api} row={row} handoff={handoff ? actions : undefined} />
       ) : (
-        actions.api &&
-        !offline &&
-        !latest.current &&
-        latest.start != null &&
-        !pending && <ResultPreview api={actions.api} row={row} />
+        handoff && (
+          <StandInHandoff
+            key={latest.end}
+            item={item}
+            expected={latest.end}
+            content=""
+            onOpenTask={actions.onOpenTask}
+          />
+        )
       )}
       <ol className="space-y-1 text-xs text-text-secondary">
         {row.runs.map((run, index) => (
@@ -352,47 +384,49 @@ function RunDetails({ row, actions }: { row: ReportRow; actions: Actions }) {
           </li>
         ))}
       </ol>
-      <div className="flex flex-wrap gap-2">
-        {issue && (
-          <Button
-            variant="outline"
-            size="sm"
-            data-testid="stand-in-report-issue"
-            onClick={() => openWeworkScheme(issue)}
-          >
-            {t('standIn.workspace.open_issue')}
-            <ArrowUpRight />
-          </Button>
-        )}
-        {actions.onOpenTask && !pending ? (
-          <Button
-            variant="outline"
-            size="sm"
-            data-testid="stand-in-report-open"
-            onClick={async () => {
-              try {
-                setError(false)
-                await actions.onOpenTask?.(item.address)
-              } catch {
-                setError(true)
-              }
-            }}
-          >
-            {t('standIn.report.open')}
-            <ArrowUpRight />
-          </Button>
-        ) : (
-          <Button
-            data-testid="stand-in-report-activity"
-            size="sm"
-            variant="outline"
-            onClick={actions.onActivity}
-          >
-            {t('standIn.report.openAll')}
-          </Button>
-        )}
-        {error && <span role="alert">{t('standIn.report.notReady')}</span>}
-      </div>
+      {!handoff && (
+        <div className="flex flex-wrap gap-2">
+          {issue && (
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="stand-in-report-issue"
+              onClick={() => openWeworkScheme(issue)}
+            >
+              {t('standIn.workspace.open_issue')}
+              <ArrowUpRight />
+            </Button>
+          )}
+          {actions.onOpenTask && !pending ? (
+            <Button
+              variant={latest.status === 'waiting' ? 'primary' : 'outline'}
+              size="sm"
+              data-testid="stand-in-report-open"
+              onClick={async () => {
+                try {
+                  setError(false)
+                  await actions.onOpenTask?.(item.address)
+                } catch {
+                  setError(true)
+                }
+              }}
+            >
+              {t(latest.status === 'waiting' ? 'standIn.handoff.pending' : 'standIn.report.open')}
+              <ArrowUpRight />
+            </Button>
+          ) : (
+            <Button
+              data-testid="stand-in-report-activity"
+              size="sm"
+              variant="outline"
+              onClick={actions.onActivity}
+            >
+              {t('standIn.report.openAll')}
+            </Button>
+          )}
+          {error && <span role="alert">{t('standIn.report.notReady')}</span>}
+        </div>
+      )}
     </div>
   )
 }

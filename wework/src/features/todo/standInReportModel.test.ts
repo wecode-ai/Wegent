@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest'
 import { runtimeItem } from '@/features/notifications/standInNotifications.fixtures'
+import { createHandoffSession } from './standInHandoffSession'
+import { handoffPreview, handoffState, handoffSuggestions } from './standInHandoffModel'
 import { activityOutcome, buildReport, groupReportRows } from './standInReportModel'
 
 const day = new Date(2026, 11, 22).getTime()
@@ -106,6 +108,10 @@ test('automatic runs count the business outcome separately from successful execu
       },
     })
   )
+  expect(
+    items.filter(item => handoffState(item, day + 2000).pending).map(item => item.key)
+  ).toEqual(['needs_owner', 'risk', 'unconfirmed'])
+  expect(handoffState(items[0], day + 1000).pending).toBe(false)
   const report = buildReport(items, 'today', now)
   expect(report.counts).toMatchObject({ all: 6, completed: 1, waiting: 3, running: 2 })
   expect(report.completed.map(row => row.item.key)).toEqual(['done'])
@@ -131,4 +137,52 @@ test('automatic runs count the business outcome separately from successful execu
   items[0].task.runtimeHandle.standInLastRun[3] = 'done'
   items[1].task.status = 'archived'
   expect(buildReport(items, 'today', now + 9 * 86400000).carried).toHaveLength(3)
+  const failed = items[0]
+  failed.task.status = 'failed'
+  failed.task.runtimeHandle.standInLastRun[3] = 'failed'
+  expect(handoffState(failed).pending).toBe(true)
+  expect(buildReport([failed], 'today', now + 86400000).carried).toHaveLength(1)
+})
+
+test('only bounded standalone drafts are offered and a credential-bearing PR URL cannot become a shortcut', () => {
+  const links = '[Issue](https://example.org/issue/7) [PR](https://github.com/a/b/pull/5478)'
+  expect(handoffSuggestions(links).change?.number).toBe('5478')
+  expect(handoffSuggestions(links + ' [PR](https://github.com/a/b/pull/2)').change).toBeNull()
+  expect(
+    handoffPreview('【需要接手】\n**[PR #5478](https://github.com/a/b/pull/5478)** 缺少 CI\n详情')
+  ).toBe('PR #5478 缺少 CI')
+  expect(
+    handoffSuggestions(
+      [
+        '> 【建议操作】引用 | quoted',
+        '【建议操作】核对提交｜核对最新提交',
+        '【建议操作】核对提交 | duplicate',
+        '[Suggested action] Stop | Do not merge',
+        '[Suggested action] Hidden | hidden\u202etext',
+        '[Suggested action] Long | ' + 'x'.repeat(281),
+        '[PR](https://github.com@other.example/a/b/pull/5478)',
+      ].join('\n')
+    )
+  ).toEqual({
+    choices: [
+      { label: '核对提交', draft: '核对最新提交' },
+      { label: 'Stop', draft: 'Do not merge' },
+    ],
+    change: null,
+  })
+})
+
+test('remounted alerts share one submission with the report and ignore late results from older runs', () => {
+  const session = createHandoffSession()
+  const alert = session('device/task', 12)
+  alert.update({ draft: 'Only review this commit' })
+  const report = session('device/task', 12)
+  expect(report.submit()).toBe('Only review this commit')
+  expect(alert.submit()).toBeUndefined()
+  expect(session('other/task', 12).getSnapshot()).toEqual({})
+  const next = session('device/task', 13)
+  expect(next.getSnapshot()).toEqual({})
+  next.update({ draft: 'New instruction' })
+  alert.update({ delivery: 'submitted' })
+  expect(next.getSnapshot()).toEqual({ draft: 'New instruction' })
 })

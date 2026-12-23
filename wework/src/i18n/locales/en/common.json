@@ -6276,6 +6276,25 @@
     "connect": "Connect to the cloud to view notifications"
   },
   "standIn": {
+    "handoff": {
+      "details": "View details",
+      "kept": "Kept in the work report without automatic reminders.",
+      "resume": "Resume",
+      "review": "Review the instruction for the original task. Any required approval remains separate.",
+      "issueReview": "The assistant’s response may be public on the Issue. Any required approval remains separate.",
+      "submit": "Send to assistant",
+      "cancel": "Cancel",
+      "failed": "Submission could not be confirmed. Check the original task before trying again.",
+      "custom": "Add instructions",
+      "retryDraft": "Check the latest state and continue within existing permissions. Ask me if the target or scope has changed. Do not repeat completed actions.",
+      "pending": "Review request",
+      "open": "Open original task",
+      "later": "Later",
+      "updated": "Task updated",
+      "sending": "Submitting",
+      "submitted": "Submitted, awaiting execution",
+      "continue": "Ask assistant to continue"
+    },
     "report": {
       "title": "Work report",
       "sourceFilter": "Filter by work source",
