@@ -12,7 +12,7 @@ sidebar_position: 20
 | --- | --- | --- |
 | `SCHEDULED_TASKS_ENABLED` | `true` | Schedule all registered periodic and startup jobs |
 | `EMBEDDED_CELERY_ENABLED` | `true` | Run the native worker for all registered kinds |
-| `WEGENT_RS_RUNTIME_OBSERVATION_JOBS_ENABLED` | `false` | Register connection event collection and delivery in the standalone open-source backend. Set this on both scheduler and worker processes. |
+| `WEGENT_RS_RUNTIME_OBSERVATIONS_ENABLED` | `false` | Register both connection event collection and delivery jobs on standalone schedulers and workers |
 | `WEGENT_RS_JOBS_SHUTDOWN_GRACE_SECONDS` | `30` | Cooperative drain period after claims stop |
 
 Rust enables every registered kind subject to business settings. Disable both switches to stop the runtime. Rust does not consume Celery queues.

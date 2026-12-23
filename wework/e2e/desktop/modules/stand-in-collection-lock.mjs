@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { storyUntil } from './stand-in-source-story-evidence.mjs'
+import { assertAutomaticOutcome, storyUntil } from './stand-in-source-story-evidence.mjs'
 
 /** Reproduce the persisted SQLite failure on an added assistant's all-contact subscription. */
 export async function verifyCollectionLockRecovery({
+  executorHome,
   database,
   rpc,
   root,
@@ -129,21 +130,7 @@ export async function verifyCollectionLockRecovery({
     )
     .get(userId, messageId)
   assert.equal(messages.count, 1, 'Recovered collection must deduplicate the source message')
-  await storyUntil(
-    () =>
-      rpc('runtime.tasks.transcript', {
-        taskId: `stand-in-chat-${userId}-role-${roleId}`,
-        limit: 20,
-      }),
-    value =>
-      value.messages?.some(
-        message =>
-          message.role === 'assistant' &&
-          message.content?.includes(`任务 ${work.taskId}（done）：${outcome}`)
-      ),
-    timeoutMs,
-    'Recovered intake must report its completed task before removing the assistant'
-  )
+  await assertAutomaticOutcome(rpc, executorHome, work.taskId, outcome, timeoutMs)
   await rpc('runtime.stand_in.personal.save', {
     userId,
     settings: { ...originalSettings, version: saved.version },

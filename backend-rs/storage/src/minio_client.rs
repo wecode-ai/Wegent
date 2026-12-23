@@ -89,6 +89,8 @@ pub enum StorageError {
     /// `None` and the endpoint renders 500 `Failed to retrieve attachment
     /// data`).
     Unavailable,
+    /// The object exceeded the caller's byte budget while streaming.
+    TooLarge,
     /// The object is absent: the object store answered `404`, which `minio-py`
     /// surfaces as an `S3Error` with a `NoSuchKey`/`NoSuchObject`/`NotFound`
     /// code. The attachment read path collapses this into the same `None` as
@@ -307,7 +309,7 @@ pub async fn get_object_limited(
         .content_length()
         .is_some_and(|len| len > limit as u64)
     {
-        return Err(StorageError::Unavailable);
+        return Err(StorageError::TooLarge);
     }
     let mut body = Vec::new();
     while let Some(chunk) = response
@@ -316,7 +318,7 @@ pub async fn get_object_limited(
         .map_err(|_| StorageError::Unavailable)?
     {
         if chunk.len() > limit - body.len() {
-            return Err(StorageError::Unavailable);
+            return Err(StorageError::TooLarge);
         }
         body.extend_from_slice(&chunk);
     }

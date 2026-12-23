@@ -58,5 +58,6 @@
   "runtimeTokenMetrics": "运行时 token 指标",
   "runtimeSpeedAndCache": "速度与缓存命中",
   "runtimeCacheMiss": "缓存命中为零",
-  "runtimeSettled": "结算后保留"
+  "runtimeSettled": "结算后保留",
+  "runtimeUsageOnly": "仅有缓存用量"
 }

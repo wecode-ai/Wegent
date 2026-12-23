@@ -43,6 +43,9 @@ use crate::device_identity::{DeviceKindRow, resolve_owned_device_alias};
 use crate::device_online_state::read_online_state;
 use crate::http_compat::FastApiError;
 
+mod observation;
+pub use observation::{ObservationCommand, ObservationRpc};
+
 /// `DeviceNamespace("/local-executor")`.
 const LOCAL_EXECUTOR_NAMESPACE: &str = "/local-executor";
 /// `LocalDeviceCommandService.execute_command`'s event name.
@@ -54,47 +57,6 @@ pub struct DeviceCommandServices<'a> {
     pub mysql: &'a MysqlService,
     pub redis: Option<&'a brz_redis::RedisService>,
     pub socketio_rpc: Option<&'a SocketIoRpc>,
-}
-
-/// Only these two device commands can address an existing conversation watch.
-#[derive(Clone, Copy)]
-pub enum SubscriptionAction {
-    Cancel,
-    Refresh,
-}
-
-impl SubscriptionAction {
-    fn for_key(key: &str) -> Option<Self> {
-        match key {
-            "connection_subscription_cancel" => Some(Self::Cancel),
-            "connection_observation_refresh" => Some(Self::Refresh),
-            _ => None,
-        }
-    }
-
-    fn payload(args: &[String]) -> Result<Value, FastApiError> {
-        match args {
-            [task, key] if !task.trim().is_empty() && !key.trim().is_empty() => {
-                Ok(serde_json::json!({"taskId":task,"subscriptionKey":key}))
-            }
-            _ => Err(device_command_error(
-                "A conversation and subscription are required",
-            )),
-        }
-    }
-}
-
-#[async_trait::async_trait]
-pub trait SubscriptionRpc: Send + Sync {
-    async fn call(
-        &self,
-        state: &DevicesState,
-        owner: i64,
-        device_id: &str,
-        action: SubscriptionAction,
-        payload: Value,
-        timeout_seconds: i64,
-    ) -> Result<Value, FastApiError>;
 }
 
 /// `app.schemas.device.DeviceType`.
@@ -147,27 +109,18 @@ async fn execute_device_command(
     #[auth] user: SessionUser,
 ) -> Result<DeviceCommandResponse, FastApiError> {
     let request = DeviceCommandRequest::validated(&body)?;
-    if let Some(action) = SubscriptionAction::for_key(&request.command_key) {
-        let payload = SubscriptionAction::payload(&request.args)?;
-        let start = std::time::Instant::now();
-        // The owned Runtime route performs device lookup and remote-control authorization.
-        let result = state
-            .subscription_rpc
-            .call(
-                state,
-                i64::from(user.0.id),
-                &device_id,
-                action,
-                payload,
-                request.timeout_seconds,
-            )
+    // Observation commands are owned Runtime operations, never shell commands.
+    // The Runtime resolves the owner and the live installation in one lookup.
+    if let Some(command) = ObservationCommand::parse(&request)? {
+        let started = std::time::Instant::now();
+        let receipt = state
+            .observation_rpc
+            .call(state, i64::from(user.0.id), &device_id, command)
             .await?;
-        return response_from_result(Map::from_iter([
-            ("success".into(), Value::Bool(true)),
-            ("exit_code".into(), 0.into()),
-            ("stdout".into(), result),
-            ("duration".into(), start.elapsed().as_secs_f64().into()),
-        ]));
+        return Ok(DeviceCommandResponse::observation(
+            receipt,
+            started.elapsed(),
+        ));
     }
     let services = DeviceCommandServices {
         mysql: &state.mysql,
@@ -733,26 +686,6 @@ fn mysql_failure(error: MysqlError, context: &'static str) -> FastApiError {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn subscription_commands_require_exactly_one_task_and_one_key() {
-        use super::SubscriptionAction;
-        assert!(SubscriptionAction::for_key("runtime.connections.subscriptions.cancel").is_none());
-        for args in [
-            vec![],
-            vec!["task"],
-            vec![" ", "event"],
-            vec!["task", " "],
-            vec!["task", "event", "extra"],
-        ] {
-            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
-            assert!(SubscriptionAction::payload(&args).is_err());
-        }
-        assert_eq!(
-            SubscriptionAction::payload(&["task".into(), "event".into()]).unwrap(),
-            serde_json::json!({"taskId":"task","subscriptionKey":"event"})
-        );
-    }
-
     #[test]
     fn artifact_reads_do_not_enable_app_remote_control_or_other_commands() {
         assert!(!super::app_artifact_read_allowed(

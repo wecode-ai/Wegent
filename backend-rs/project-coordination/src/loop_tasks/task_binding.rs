@@ -303,7 +303,7 @@ pub async fn refresh(
         .fetch_one(
             "SELECT id, cloud_project_id, loop_item_id, task_user_id, device_id, task_id, \
          task_title, backend_task_id, linked_by_user_id, linked_at, unlinked_at, metadata \
-         FROM loop_items WHERE id = ? AND resource_type = 'execution'",
+         FROM loop_items WHERE id = ? AND resource_type = 'execution' FOR UPDATE",
             (id,),
         )
         .await?;

@@ -335,6 +335,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                   style={[styles.app, { backgroundColor: theme.colors.background }]}
                 >
                   <ConversationScreen
+                    replyPrediction={runtime.replyPrediction}
                     api={runtime.api}
                     composerFocusRequest={isNewConversation ? composerFocusRequest : 0}
                     onComposerFocusHandled={handleComposerFocus}

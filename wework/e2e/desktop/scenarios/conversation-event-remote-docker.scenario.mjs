@@ -241,7 +241,7 @@ export function createDesktopScenario(options) {
   return {
     requiresCloudEnvironment: true,
     backendEnv: {
-      WEGENT_RS_RUNTIME_OBSERVATION_JOBS_ENABLED: 'true',
+      WEGENT_RS_RUNTIME_OBSERVATIONS_ENABLED: 'true',
       SCHEDULED_TASKS_ENABLED: 'true',
       EMBEDDED_CELERY_ENABLED: 'true',
     },

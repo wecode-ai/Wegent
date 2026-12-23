@@ -32,6 +32,7 @@ import {
 } from '@/domain/conversationSelector'
 import type { NewConversationOptions } from '@/hooks/useMobileRuntime'
 import type { RuntimePermissionMode } from '@/services/runtimePermissionPreference'
+import type { ReplyPredictionTarget } from '@/services/replyPredictions'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type {
   ChatMessage,
@@ -69,6 +70,7 @@ export interface ConversationWorkspaceChoice {
 }
 
 interface ConversationScreenProps {
+  replyPrediction?: ReplyPredictionTarget | null
   api: Pick<
     RuntimeApi,
     | 'getSubagentTranscript'
@@ -537,6 +539,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
             </View>
           ) : null}
           <ChatComposer
+            replyPrediction={props.replyPrediction}
             active={isFocused && !quickModelVisible && selector === null}
             focusRequest={props.composerFocusRequest}
             onFocusRequestHandled={props.onComposerFocusHandled}

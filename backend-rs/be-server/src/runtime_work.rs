@@ -96,40 +96,36 @@ impl DeviceRuntime {
 }
 
 #[async_trait::async_trait]
-impl wegent_devices::device_command::SubscriptionRpc for DeviceRuntime {
+impl wegent_devices::device_command::ObservationRpc for DeviceRuntime {
     async fn call(
         &self,
         state: &wegent_devices::DevicesState,
         owner: i64,
-        device_id: &str,
-        action: wegent_devices::device_command::SubscriptionAction,
-        payload: serde_json::Value,
-        timeout_seconds: i64,
+        device: &str,
+        command: wegent_devices::device_command::ObservationCommand,
     ) -> Result<serde_json::Value, crate::http_compat::FastApiError> {
         use crate::http_compat::FastApiError;
-        use wegent_devices::device_command::SubscriptionAction;
+        use brz_http_server::StatusCode;
         use wegent_runtime_work::CallFailure;
-        let method = match action {
-            SubscriptionAction::Cancel => "runtime.connections.subscriptions.cancel",
-            SubscriptionAction::Refresh => "runtime.connections.observations.refresh",
-        };
+
+        let (method, payload, timeout) = command.into_rpc();
         wegent_runtime_work::call_owned_runtime(
             &self.services(state),
             owner,
-            device_id,
+            device,
             method,
             payload,
-            timeout_seconds,
+            timeout,
             false,
             None,
         )
         .await
         .map_err(|failure| match failure {
             CallFailure::Rpc(error) if error.code == "device_not_found" => {
-                FastApiError::not_found("Device not found or access denied")
+                FastApiError::detail(StatusCode::NOT_FOUND, "Device not found or access denied")
             }
             CallFailure::Rpc(error) => FastApiError::detail(
-                brz_http_server::StatusCode::BAD_REQUEST,
+                StatusCode::BAD_REQUEST,
                 format!("{}: {}", error.code, error.message),
             ),
             CallFailure::Internal => FastApiError::unhandled(),

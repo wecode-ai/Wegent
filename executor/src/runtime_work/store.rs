@@ -92,6 +92,9 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "standInTaskPermissionsAccount",
     "standInOwnerRequest",
     OWNER_STOPPED_THROUGH,
+    "standInTiming",
+    "standInRuns",
+    "standInTruncatedAt",
     "standInResult",
     "standInResultReceipt",
     "standInRoleConsumedResults",
@@ -614,8 +617,7 @@ impl RuntimeWorkIndex {
             }
             issue_publications::seed_counts(&mut task.runtime_handle);
             if let Some(updated_at) = pending_stand_in_result_at(task) {
-                self.stand_in_results
-                    .insert((Reverse(updated_at), id.clone()));
+                self.stand_in_results.insert((updated_at, id.clone()));
             }
             if issue_publications::ready(task) {
                 self.issue_publications.insert(id.clone());

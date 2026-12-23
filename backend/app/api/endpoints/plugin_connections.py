@@ -58,7 +58,6 @@ def connection_transaction(db: Session) -> Iterator[None]:
         raise
 
 
-# @router.get("", response_model=list[PluginAccountConnectionResponse])
 def list_connections(
     db: Session = Depends(get_plugin_db),
     user: User = Depends(get_current_user),
@@ -66,7 +65,6 @@ def list_connections(
     return connections.list_connections(db, user_id=user.id)
 
 
-# @router.get("/automation", response_model=PluginAuthAutomationPolicy)
 def automation_policy(
     db: Session = Depends(get_plugin_db),
     user: User = Depends(get_current_user),
@@ -74,7 +72,6 @@ def automation_policy(
     return {"enabled": plugin_auth_automation.enabled(db, user.id)}
 
 
-# @router.patch("/automation", response_model=PluginAuthAutomationPolicy)
 def configure_automation(
     payload: PluginAuthAutomationPolicy,
     db: Session = Depends(get_plugin_db),
@@ -84,7 +81,6 @@ def configure_automation(
         return plugin_auth_automation.configure(db, user.id, payload.enabled)
 
 
-# @router.post("/{connection_id}/devices", response_model=PluginAccountConnectionResponse)
 def grant_device(
     connection_id: str,
     payload: PluginDeviceGrantWrite,
@@ -101,10 +97,6 @@ def grant_device(
         )
 
 
-# @router.delete(
-#     "/{connection_id}/devices/{device_id}",
-#     response_model=PluginAccountConnectionResponse,
-# )
 def revoke_device(
     connection_id: str,
     device_id: str,
@@ -122,7 +114,6 @@ def revoke_device(
         )
 
 
-# @router.delete("/{connection_id}", response_model=PluginAccountConnectionResponse)
 def disconnect(
     connection_id: str,
     payload: PluginDisconnectRequest,
@@ -139,9 +130,6 @@ def disconnect(
         )
 
 
-# @router.post(
-#     "/{connection_id}/retry-revocation", response_model=PluginAccountConnectionResponse
-# )
 def retry_revocation(
     connection_id: str,
     payload: PluginDeviceGrantWrite,
@@ -158,10 +146,6 @@ def retry_revocation(
         )
 
 
-# @router.post(
-#     "/{connection_id}/confirm-provider-revocation",
-#     response_model=PluginAccountConnectionResponse,
-# )
 def confirm_provider_revocation(
     connection_id: str,
     payload: PluginProviderRevocationConfirmation,
@@ -177,7 +161,6 @@ def confirm_provider_revocation(
         )
 
 
-# @router.post("/migrations", response_model=PluginMigrationResponse)
 def create_migration(
     payload: PluginMigrationCreate,
     db: Session = Depends(get_plugin_db),

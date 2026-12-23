@@ -543,7 +543,8 @@ async fn verify_replaced_assignment(mysql: &MysqlService) -> Result<()> {
         .with_transaction_options(store::automation_write_options(), async |tx| {
             let issue = store::locked(tx, "task", "root").await?.unwrap();
             assert!(
-                groups::replace_dispatch_on(tx, "1001", "root", &issue.metadata.0, Some("new")).await?
+                groups::replace_dispatch_on(tx, "1001", "root", &issue.metadata.0, Some("new"), None)
+                    .await?
             );
             tx.execute("SET SESSION innodb_lock_wait_timeout=1", ()).await?;
             peer.with_transaction_options(store::automation_write_options(), async |independent| {

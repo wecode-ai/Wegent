@@ -32,7 +32,7 @@ pub mod executor_version;
 #[derive(Clone)]
 pub struct DevicesState {
     pub capacity_probe: Arc<dyn device_upgrade::CapacityProbe>,
-    pub subscription_rpc: Arc<dyn device_command::SubscriptionRpc>,
+    pub observation_rpc: Arc<dyn device_command::ObservationRpc>,
     pub mysql: brz_mysql::MysqlService,
     pub redis: Option<brz_redis::RedisService>,
     pub socketio_redis: Option<brz_redis::RedisService>,

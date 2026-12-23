@@ -1,3 +1,4 @@
+import type { ReplyPredictionTarget } from '@/services/replyPredictions'
 import type { RuntimeFailureAction } from './useRuntimeFailures'
 import type { RuntimePermissionMode } from '@/services/runtimePermissionPreference'
 import type { RuntimeApi } from '@/services/runtimeApi'
@@ -22,6 +23,7 @@ import type {
 
 export interface MobileRuntimeState {
   api: RuntimeApi
+  replyPrediction?: ReplyPredictionTarget | null
   fileTarget: MobileWorkspaceFileTarget | null
   work: RuntimeWorkListResponse
   taskRunningByKey: ReadonlyMap<string, boolean>

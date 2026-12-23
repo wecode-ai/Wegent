@@ -91,6 +91,7 @@ pub(crate) async fn initial_assignment(
         &assignment,
         super::AssignmentWrite::Direct(None),
         true,
+        None,
     )
     .await?
     .map(InitialEffects))

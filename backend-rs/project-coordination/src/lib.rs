@@ -40,7 +40,7 @@ pub mod project_routing_diagnostics;
 pub mod project_runner_recovery;
 pub mod project_store;
 
-mod cloud_files;
+pub mod cloud_files;
 mod cloud_project_automations;
 pub use cloud_project_automations::{feedback_handoff, schedule as automation_schedule};
 mod cloud_projects_members;
