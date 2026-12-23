@@ -1,5 +1,6 @@
 {
   "resourceBudget": "local",
+  "resources": ["macos-inspector-foreground"],
   "order": 199110,
   "scenario": "./scenarios/antigravity-billing.scenario.mjs",
   "scenarioOnly": true,

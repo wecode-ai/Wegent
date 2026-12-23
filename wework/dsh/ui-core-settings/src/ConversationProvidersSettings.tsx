@@ -32,6 +32,7 @@ const connectedProviderStatus = (kind: ProviderKind) => providerManager.connecte
 interface ProviderDraft {
   id?: string
   expectedAppKey?: boolean
+  connectionGeneration?: string
   kind: ProviderKind
   label: string
   executable: string
@@ -53,6 +54,7 @@ function toDraft(instance: ProviderInstance): ProviderDraft | null {
   }
   return {
     id: instance.error === 'not_configured' ? undefined : instance.id,
+    connectionGeneration: instance.connection_generation,
     expectedAppKey:
       instance.id === 'antigravity_app' ? instance.use_for_new_chats === true : undefined,
     kind: instance.kind,
@@ -167,6 +169,24 @@ export function ConversationProvidersSettings() {
     })
     notifyProviderChange({ inventory })
     notifyProviderModelsChanged(snapshot.data?.device_id)
+    return inventory
+  }
+  const refreshUnavailableApp = async (edited?: ProviderDraft) => {
+    // Losing Keychain access rotates the generation. Only open a fresh
+    // confirmation for the unavailable entry returned by the same device.
+    await refreshCatalog()
+    const current = catalog.getSnapshot()
+    if (current.status !== 'ready' || current.data?.device_id !== snapshot.data?.device_id) return
+    const unavailable = current.data?.provider_instances?.find(
+      item => item.id === 'antigravity_app' && item.error === 'app_key_unavailable'
+    )
+    if (!unavailable) return
+    const fresh = toDraft(unavailable)
+    if (fresh && edited) {
+      fresh.executable = edited.executable
+      fresh.argsText = edited.argsText
+    }
+    beginEdit(fresh)
   }
   const saved = () => {
     beginEdit(null)
@@ -204,9 +224,9 @@ export function ConversationProvidersSettings() {
         return
       }
       if (error) {
-        if (error !== 'save') beginEdit(toDraft(app))
+        if (error === 'app_key_unavailable') await refreshUnavailableApp()
+        else if (error === 'app_key_pending') beginEdit(toDraft(app))
         setFailure(error)
-        if (error === 'app_key_unavailable') refreshCatalog()
         return
       }
       const enabled = mode === 'app'
@@ -235,7 +255,7 @@ export function ConversationProvidersSettings() {
     setFailure(null)
     try {
       if (action === 'remove') {
-        if (draft.id) await providerManager.removeInstance(draft.id)
+        if (draft.id) await providerManager.removeInstance(draft.id, draft.connectionGeneration)
       } else {
         const result = await providerManager.saveInstance(
           providerCapabilities(draft.kind).connectInstalled
@@ -264,8 +284,8 @@ export function ConversationProvidersSettings() {
           } else if (result.error === 'app_key_unavailable') {
             if (action === 'connect' && draft.id) setDraft(draft)
             if (draft.connected) {
-              if (action === 'save') setDraft({ ...draft, connected: false })
-              refreshCatalog()
+              if (action === 'save') await refreshUnavailableApp(draft)
+              else refreshCatalog()
             }
             setFailure(result.error)
           } else if (result.error === 'app_key_pending') setFailure(result.error)

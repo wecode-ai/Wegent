@@ -44,6 +44,7 @@ interface TemporaryChatSendContext extends Pick<
   | 'interruptAndSendRuntimePaneMessage'
 > {
   address: RuntimeTaskAddress | null
+  opening?: boolean
   source: RuntimeTaskAddress | null
   active: boolean
   readOnly: boolean
@@ -92,7 +93,7 @@ interface TemporaryChatSendContext extends Pick<
   setTrialGuide: Dispatch<SetStateAction<PluginTrialGuide | null>>
   setSending: TemporaryChatSessionCommands['setSending']
   setMessages: TemporaryChatSessionCommands['setMessages']
-  setAddress: Dispatch<SetStateAction<RuntimeTaskAddress | null>>
+  setAddress(address: RuntimeTaskAddress): void
   setGoalDraftActive: Dispatch<SetStateAction<boolean>>
   setAcceptedSourceMessageIds: TemporaryChatSessionCommands['setAcceptedSourceMessageIds']
   sessionCommands: TemporaryChatSessionCommands
@@ -181,7 +182,7 @@ export async function sendTemporaryChatMessage(
   if (!standalone) context.onValidSubmit?.()
   setError(null)
   const transactionalDraft =
-    !standalone && nativeConversation && address && !replaceConversation
+    !standalone && nativeConversation && address && !context.opening && !replaceConversation
       ? draft?.beginSubmission
       : undefined
   if (!standalone && !transactionalDraft) setInput('')
@@ -244,10 +245,9 @@ export async function sendTemporaryChatMessage(
     ...sessionStartFields,
     ...submissionContext,
   }
-  if (!address && sessionCommands.nativeSubmissionPending()) {
-    // The first task is still opening without an address. Keep the duplicate
-    // fork protection, but admit this draft locally into the pending
-    // conversation queue; it binds to the created conversation on success.
+  if (context.opening || (!address && sessionCommands.nativeSubmissionPending())) {
+    // An optimistic address can change or disappear. Keep one ordered draft
+    // queue until creation confirms the task that may consume it.
     conversationQueue.enqueue(queuedMessage)
     if (!standalone) context.onComposerMessageAdmitted?.(queuedMessage.id)
     return true
@@ -373,13 +373,7 @@ export async function sendTemporaryChatMessage(
     if (!sessionCommands.isCurrent()) return true
     if (!address) {
       const bound = runtimePaneQueue(lifecycleStore, targetAddress, instanceId)
-      if (bound !== conversationQueue) {
-        for (const pending of conversationQueue.getSnapshot()) {
-          if (pending.status !== 'queued') continue
-          const taken = conversationQueue.take(pending.id)
-          if (taken) bound.enqueue(taken)
-        }
-      }
+      conversationQueue.moveQueuedTo(bound)
     }
     setMessages(getRuntimeConversationMessages(targetAddress))
     updateAddress(targetAddress)

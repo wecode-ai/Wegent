@@ -9,6 +9,16 @@ wework_desktop_other_e2e_matrix={"include":[]}
 wework_desktop_macos_segments=antigravity-billing' \
   "wework/e2e/desktop/scenarios/antigravity-billing.scenario.mjs"
 
+shared_with_billing="$(GITHUB_OUTPUT=/dev/stdout "$desktop_classifier" --pull-request \
+  wework/src/features/workbench/unregisteredFeature.ts \
+  wework/e2e/desktop/scenarios/antigravity-billing.scenario.mjs)"
+for path in \
+  wework/src/features/workbench/antigravityBillingPicker.ts \
+  wework/src/features/workbench/useRuntimeTaskModelSelection.ts; do
+  assert_desktop_case "macOS billing preserves shared desktop coverage: $path" \
+    "$shared_with_billing" --pull-request "$path"
+done
+
 for path in \
   wework/e2e/desktop/catalog/component-update.json \
   wework/e2e/desktop/scenarios/component-update.scenario.mjs; do

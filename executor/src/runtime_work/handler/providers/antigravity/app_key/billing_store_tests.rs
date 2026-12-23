@@ -174,6 +174,23 @@ fn beta_subscription_is_read_without_migration_and_keeps_its_version() {
             enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), version INTEGER NOT NULL CHECK(version > 0))").unwrap();
         db.execute("INSERT INTO antigravity_billing VALUES (?1,0,7)", [ID])
             .unwrap();
+        db.execute(
+            "UPDATE antigravity_billing SET version='broken' WHERE id=?1",
+            [ID],
+        )
+        .unwrap();
+        assert!(matches!(turn::selection(&db), Err(e) if e.code == "invalid_billing"));
+        let (providers, models) = read_catalog(true, true).unwrap();
+        assert!(providers
+            .iter()
+            .any(|p| p["id"] == ID && p["error"] == "invalid_billing"));
+        assert_eq!(models.len(), 1);
+        assert_eq!(
+            models[0]["provider_instance_id"],
+            AcpProvider::antigravity().id
+        );
+        db.execute("UPDATE antigravity_billing SET version=7 WHERE id=?1", [ID])
+            .unwrap();
         let version = |pragma| {
             db.query_row(pragma, [], |row| row.get::<_, i64>(0))
                 .unwrap()
@@ -215,6 +232,20 @@ fn beta_subscription_is_read_without_migration_and_keeps_its_version() {
             )
             .unwrap();
         assert_eq!(beta, (false, 7));
+        for invalid in [
+            r#"{"billing":{"enabled":false,"version":9},"billing":{"enabled":true,"version":9}}"#,
+            r#"{"billing":{"enabled":false,"enabled":true,"version":9}}"#,
+            r#"{"billing":[true,9]}"#,
+        ] {
+            let tx = db.unchecked_transaction().unwrap();
+            tx.execute("UPDATE providers SET config=?2 WHERE id=?1", [ID, invalid])
+                .unwrap();
+            assert!(matches!(turn::selection(&tx), Err(e) if e.code == "invalid_billing"));
+            assert!(
+                matches!(write_billing(&tx, false, None), Err(e) if e.code == "invalid_billing")
+            );
+            tx.rollback().unwrap();
+        }
         db.execute(
             "UPDATE providers SET config=json_set(config,'$.billing',null) WHERE id=?1",
             [ID],
@@ -245,21 +276,48 @@ fn beta_subscription_is_read_without_migration_and_keeps_its_version() {
         {
             let handler =
                 crate::runtime_work::handler::RuntimeWorkRpcHandler::new("device", "unused");
-            handler
-                .dispatch_method(
+            let subscription = handler
+                .live_acp_sessions
+                .acquire(&account.id, &account.revision());
+            let remove = |generation: &str| {
+                handler.dispatch_method(
                     "runtime.runner.acp_provider.remove",
-                    serde_json::json!({"id":ID}),
+                    serde_json::json!({"id":ID, "expectedGeneration":generation}),
                 )
-                .await
-                .unwrap();
-            assert_eq!(
-                turn::resolve(&account.id, &account.revision())
-                    .unwrap()
-                    .0
-                    .id,
-                account.id
-            );
-            assert_eq!(read_catalog(false, true).unwrap().1, models);
+            };
+            let mut previous = String::new();
+            for corrupt_config in [false, true] {
+                if corrupt_config {
+                    persist_provider(&AcpProvider::antigravity_app(), &discovery, None).unwrap();
+                    db.execute("UPDATE providers SET config='invalid' WHERE id=?1", [ID])
+                        .unwrap();
+                }
+                let active = handler.live_acp_sessions.acquire(ID, "configured");
+                assert!(turn::resolve(&account.id, &account.revision()).is_err());
+                let (catalog, _) = read_catalog(true, false).unwrap();
+                let entry = catalog.iter().find(|p| p["id"] == ID).unwrap();
+                let generation = entry["connection_generation"].as_str().unwrap();
+                if !previous.is_empty() {
+                    assert!(
+                        matches!(remove(&previous).await, Err(e) if e.code == "acp_provider_update_conflict")
+                    );
+                    assert!(!*active.revocation().borrow());
+                }
+                assert!(remove("").await.is_err());
+                assert_eq!(remove(generation).await.unwrap()["removed"], true);
+                previous = generation.to_owned();
+                assert!(*active.revocation().borrow());
+                assert!(!*subscription.revocation().borrow());
+                assert_eq!(remove(generation).await.unwrap()["removed"], false);
+                assert_eq!(
+                    turn::resolve(&account.id, &account.revision())
+                        .unwrap()
+                        .0
+                        .id,
+                    account.id
+                );
+                assert_eq!(read_catalog(false, true).unwrap().1, models);
+            }
         }
     });
 }

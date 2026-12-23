@@ -67,6 +67,27 @@ struct Preference {
     version: i64,
 }
 
+// Derived fields reject duplicate keys. A missing preference is a preview
+// install, while an explicit null or a non-object is damaged configuration.
+#[derive(serde::Deserialize)]
+struct BillingConfig {
+    #[serde(default, deserialize_with = "present_preference")]
+    billing: Option<Preference>,
+}
+
+fn present_preference<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Preference>, D::Error> {
+    use serde::Deserialize;
+    let value = <&serde_json::value::RawValue>::deserialize(input)?;
+    if !value.get().starts_with('{') {
+        return Err(serde::de::Error::custom("Expected a billing object"));
+    }
+    serde_json::from_str(value.get())
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
 fn invalid_billing() -> AppIpcError {
     AppIpcError::new("invalid_billing", "Invalid Antigravity billing preference")
 }
@@ -81,10 +102,11 @@ pub(super) fn billing(db: &Connection) -> Result<(bool, i64), AppIpcError> {
     let Some(config) = config else {
         return Ok((true, 0));
     };
-    let mut config: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(&config).map_err(|_| invalid_billing())?;
-    if let Some(value) = config.remove("billing") {
-        let pref: Preference = serde_json::from_value(value).map_err(|_| invalid_billing())?;
+    if !config.trim_start().starts_with('{') {
+        return Err(invalid_billing());
+    }
+    let config: BillingConfig = serde_json::from_str(&config).map_err(|_| invalid_billing())?;
+    if let Some(pref) = config.billing {
         if pref.version < 0 {
             return Err(invalid_billing());
         }
@@ -101,7 +123,10 @@ pub(super) fn billing(db: &Connection) -> Result<(bool, i64), AppIpcError> {
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
         )
         .optional()
-        .map_err(store_error)?;
+        .map_err(|error| match error {
+            rusqlite::Error::InvalidColumnType(..) => invalid_billing(),
+            other => store_error(other),
+        })?;
     match row {
         None => Ok((true, 0)),
         Some((enabled @ (0 | 1), version)) if version > 0 => Ok((enabled == 1, version)),

@@ -212,7 +212,8 @@ function buildPathTargets(entries) {
     const patterns = [
       `wework/e2e/desktop/catalog/${entry.id}.json`,
       ...(entry.scenario ? [`wework/e2e/desktop/${entry.scenario.slice(2)}`] : []),
-      ...(entry.paths ?? []),
+      // macOS-only dependencies add a lane without replacing shared desktop coverage.
+      ...(entry.ci?.macos ? [] : (entry.paths ?? [])),
     ]
     for (const pattern of patterns)
       paths.set(pattern, [...new Set([...(paths.get(pattern) ?? []), ...targets])])

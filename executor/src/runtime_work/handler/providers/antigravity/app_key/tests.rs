@@ -960,8 +960,13 @@ mod native {
                 }
             }
             assert_ne!(session_id, fork_id);
+            let (providers, _) = super::super::super::read_catalog(true, false).unwrap();
+            let app = providers.iter().find(|p| p["id"] == ID).unwrap();
             handler
-                .dispatch_method("runtime.runner.acp_provider.remove", json!({"id":ID}))
+                .dispatch_method(
+                    "runtime.runner.acp_provider.remove",
+                    json!({"id":ID, "expectedGeneration":app["connection_generation"]}),
+                )
                 .await
                 .unwrap();
             assert!(handler.resolve_acp_provider(ID).is_err());

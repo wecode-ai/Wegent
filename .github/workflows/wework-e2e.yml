@@ -1601,7 +1601,15 @@ jobs:
           test -x "$WEWORK_E2E_EXECUTOR_BIN"
           node wework/e2e/desktop/run-checkpoints.mjs --memory-only
 
+      - name: Prepare isolated Antigravity billing checkpoint
+        id: billing
+        if: needs.changes.outputs.wework_desktop_macos_segments != '' && github.event_name != 'merge_group'
+        run: |
+          binary="$(bash .github/scripts/prepare-antigravity-macos.sh)"
+          echo "WEWORK_E2E_ANTIGRAVITY_BINARY=$binary" >> "$GITHUB_ENV"
+
       - name: Run Wework desktop macOS Inspector E2E
+        id: inspector
         if: >-
           ${{ !cancelled() && steps.macos-build.outcome == 'success' &&
           !inputs.macos_codex_native_catalog_only &&
@@ -1612,6 +1620,7 @@ jobs:
         env:
           CI: true
           WEWORK_E2E_PARALLEL_CHECKPOINTS: "3"
+          MACOS_SEGMENTS: ${{ needs.changes.outputs.wework_desktop_macos_segments }}
           COMPONENT_UPDATE_E2E: ${{ contains(needs.changes.outputs.wework_desktop_core_e2e_matrix, 'component-update') }}
         run: |
           test -x "$CODEX_BIN"
@@ -1621,17 +1630,17 @@ jobs:
           if [[ "$COMPONENT_UPDATE_E2E" == "true" ]]; then
             segments+=,component-update
           fi
+          if [[ -n "$MACOS_SEGMENTS" ]]; then
+            segments+=",$MACOS_SEGMENTS"
+          fi
           node wework/e2e/desktop/run-checkpoints.mjs \
             --parallel-segments "$segments"
 
-      - name: Verify Antigravity billing with an isolated macOS Keychain
-        if: needs.changes.outputs.wework_desktop_macos_segments != '' && github.event_name != 'merge_group'
+      - name: Run standalone macOS checkpoints
+        if: steps.inspector.outcome == 'skipped' && steps.billing.outcome == 'success'
         env:
           MACOS_SEGMENTS: ${{ needs.changes.outputs.wework_desktop_macos_segments }}
-        run: |
-          WEWORK_E2E_ANTIGRAVITY_BINARY="$(bash .github/scripts/prepare-antigravity-macos.sh)"
-          export WEWORK_E2E_ANTIGRAVITY_BINARY
-          node wework/e2e/desktop/run-checkpoints.mjs --parallel-segments "$MACOS_SEGMENTS"
+        run: node wework/e2e/desktop/run-checkpoints.mjs --parallel-segments "$MACOS_SEGMENTS"
 
       - name: Run Wework desktop macOS Codex native catalog E2E
         if: inputs.macos_codex_native_catalog_only

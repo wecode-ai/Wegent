@@ -52,8 +52,11 @@ export const acpInstanceManagementService: RuntimeProviderInstanceManagementServ
     return undefined
   },
 
-  async removeInstance(id: string) {
-    await requestLocalExecutor('runtime.runner.acp_provider.remove', { id })
+  async removeInstance(id, expectedGeneration) {
+    await requestLocalExecutor('runtime.runner.acp_provider.remove', {
+      id,
+      ...(expectedGeneration !== undefined && { expectedGeneration }),
+    })
   },
 
   capabilities(kind: ManagedProviderKind | undefined): ManagedProviderCapabilities {

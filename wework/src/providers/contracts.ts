@@ -524,6 +524,7 @@ export interface RuntimeProviderLifecycleService {
 export type ManagedProviderKind = string
 
 export interface ManagedProviderInstance extends ConversationToolInstance {
+  connection_generation?: string
   kind: ManagedProviderKind
   executable?: string
   args?: string[]
@@ -572,7 +573,7 @@ export interface RuntimeProviderInstanceManagementService {
   setAntigravityBilling(
     useAppKey: boolean
   ): Promise<'app_key_pending' | 'app_key_unavailable' | undefined>
-  removeInstance(id: string): Promise<void>
+  removeInstance(id: string, expectedGeneration?: string): Promise<void>
   capabilities(kind: ManagedProviderKind | undefined): ManagedProviderCapabilities
   connectedStatus(kind: ManagedProviderKind): string
   missingExecutableKey(kind: ManagedProviderKind | undefined): string

@@ -118,6 +118,7 @@ test('one Antigravity row switches billing directly and remembers the configured
     executable: 'agy',
     available: false,
     error: 'not_configured' as string | undefined,
+    connection_generation: 'connected',
     use_for_new_chats: false,
   }
   const rpc = vi.mocked(requestLocalExecutor)
@@ -130,6 +131,8 @@ test('one Antigravity row switches billing directly and remembers the configured
     if (method === 'runtime.runner.acp_provider.list')
       return { device_id: 'local', provider_instances: [sub, { ...app }] }
     if (method === 'runtime.runner.acp_provider.remove' && params?.id === id) {
+      if (params.expectedGeneration !== app.connection_generation)
+        throw new Error('Stale connection')
       app.available = false
       app.error = 'not_configured'
       return { removed: true }
@@ -438,6 +441,7 @@ test('one Antigravity row switches billing directly and remembers the configured
   rpc.mockImplementationOnce(async () => {
     app.available = false
     app.error = 'app_key_unavailable'
+    app.connection_generation = 'unavailable'
     return { error: app.error }
   })
   fireEvent.click(screen.getByTestId('antigravity-billing-app'))
@@ -517,7 +521,14 @@ test.each(['superseded', 'committed last', 'unavailable', 'rejected'])(
 test('invalid billing keeps the App Key editable and restores subscription after confirmed removal', async () => {
   const id = 'antigravity_app'
   const sub = { id: 'antigravity', kind: 'antigravity', label: 'Antigravity', available: true }
-  const app = { id, kind: id, label: 'Antigravity · App Key', executable: 'agy', available: false }
+  const app = {
+    id,
+    kind: id,
+    label: 'Antigravity · App Key',
+    executable: 'agy',
+    available: false,
+    connection_generation: 'original',
+  }
   let removed = false
   const writes: unknown[] = []
   vi.mocked(requestLocalExecutor).mockImplementation(async (method, params) => {
@@ -544,7 +555,12 @@ test('invalid billing keeps the App Key editable and restores subscription after
     'data-checked'
   )
   expect(screen.queryByText(app.label)).toBeNull()
-  expect(writes).toEqual([{ method: 'runtime.runner.acp_provider.remove', params: { id } }])
+  expect(writes).toEqual([
+    {
+      method: 'runtime.runner.acp_provider.remove',
+      params: { id, expectedGeneration: 'original' },
+    },
+  ])
 })
 
 test('a hidden draft cannot use old App Key billing while inventory reloads or fails', async () => {

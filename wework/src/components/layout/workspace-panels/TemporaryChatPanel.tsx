@@ -259,9 +259,10 @@ export function TemporaryChatPanel({
     deleteAttachment: services.attachmentApi?.deleteAttachment,
     scopeKey: instanceId,
   })
-  const [localAddress, setAddress] = useState<RuntimeTaskAddress | null>(initialAddress)
+  const [localTask, setLocalTask] = useState({ address: initialAddress, opening: false })
   const [starterTarget, setStarterTarget] = useState<HTMLDivElement | null>(null)
-  const address = controlledAddress === undefined ? localAddress : controlledAddress
+  const address = controlledAddress === undefined ? localTask.address : controlledAddress
+  const opening = controlledAddress === undefined && localTask.opening
   const requestUserInputHost = useRuntimeInteractionInputHost(address, coordinateUserInput)
   const [inputSubmissions, setInputSubmissions] = useState<
     Record<string, { pending: boolean; error?: string }>
@@ -708,7 +709,7 @@ export function TemporaryChatPanel({
   )
 
   const lifecycleStore = useRuntimeTaskLifecycleStore()
-  const conversationQueue = runtimePaneQueue(lifecycleStore, address, instanceId)
+  const conversationQueue = runtimePaneQueue(lifecycleStore, opening ? null : address, instanceId)
   const messageViewId = useId()
   const [chatSession] = useState(createTemporaryChatSession)
   const storedDraft = useScopedDraft(projectChat.draftStore, `pane:${instanceId}`)
@@ -728,6 +729,7 @@ export function TemporaryChatPanel({
   const observation = chatSession.observe({
     instanceId,
     address,
+    opening,
     initialAddress,
     initialInput,
     draft,
@@ -860,7 +862,7 @@ export function TemporaryChatPanel({
 
   const updateAddress = (nextAddress: RuntimeTaskAddress | null) => {
     if (!sessionCommands.isCurrent()) return
-    setAddress(nextAddress)
+    setLocalTask({ address: nextAddress, opening: false })
     onAddressChange?.(nextAddress)
   }
 
@@ -1027,7 +1029,7 @@ export function TemporaryChatPanel({
     message: RuntimePaneQueuedMessage,
     forceActiveTurn = false
   ) => {
-    if (!active || readOnly || !sessionCommands.isCurrent()) return false
+    if (opening || !active || readOnly || !sessionCommands.isCurrent()) return false
     return conversationQueue.guide(
       message.id,
       queuePort,
@@ -1059,6 +1061,7 @@ export function TemporaryChatPanel({
     sendTemporaryChatMessage(
       {
         address,
+        opening,
         active,
         readOnly,
         nativeConversation,
@@ -1101,7 +1104,8 @@ export function TemporaryChatPanel({
         setTrialGuide,
         setSending,
         setMessages,
-        setAddress,
+        setAddress: next =>
+          setLocalTask({ address: next, opening: !address && !replaceConversation }),
         setGoalDraftActive,
         setAcceptedSourceMessageIds,
         onValidatedSubmit:
@@ -1568,7 +1572,9 @@ export function TemporaryChatPanel({
                       setError(null)
                     }}
                     onSubmit={send}
-                    clearOnSubmit={!(nativeConversation && address && draft?.beginSubmission)}
+                    clearOnSubmit={
+                      opening || !(nativeConversation && address && draft?.beginSubmission)
+                    }
                     disabled={
                       (!modelControls && taskModelIdentityPending) ||
                       (nativeConversation && sending)
@@ -1641,7 +1647,7 @@ export function TemporaryChatPanel({
                     }
                     queuedMessages={visibleQueuedMessages}
                     onCancelQueuedMessage={cancelQueuedMessage}
-                    onSendQueuedAsGuidance={guideQueuedMessage}
+                    onSendQueuedAsGuidance={opening ? undefined : guideQueuedMessage}
                     onEditQueuedMessage={editQueuedMessage}
                     isStreaming={busy}
                     isPersistentTurnActive={paneStatus.isPersistentTurnActive}

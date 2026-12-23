@@ -65,7 +65,13 @@ export function createDesktopScenario({
   assert.ok(executable && isAbsolute(executable))
   const root = join(executorHome, 'runtime-work')
   const keychain = join(root, 'billing.keychain-db')
-  const security = (...args) => execFileSync('/usr/bin/security', [...args, keychain])
+  const security = (operation, ...args) => {
+    try {
+      execFileSync('/usr/bin/security', [operation, ...args, keychain], { timeout: uiTimeoutMs })
+    } catch (error) {
+      throw new Error(`Keychain ${operation} failed (${error.code ?? error.status})`)
+    }
+  }
   const item = ['-s', 'antigravity.byok', '-a', 'sample']
   const model = billingModel()
   let created = false
@@ -183,18 +189,7 @@ export function createDesktopScenario({
           toggle(mode) + '[data-checked]:not([aria-disabled="true"])'
         )
       }
-      const switchTo = async (mode, restart) => {
-        await settings(mode === 'app' ? 'subscription' : 'app')
-        await control.command('clickWhenEnabled', toggle(mode))
-        await control.command(
-          'waitFor',
-          toggle(mode) + '[data-checked]:not([aria-disabled="true"])',
-          { timeoutMs: 25000 }
-        )
-        if (restart) {
-          await restartDesktopApp()
-          await settings(mode)
-        }
+      const reopenWithBilling = async mode => {
         const billing = await requestExecutor(
           control,
           'runtime.runner.catalog',
@@ -209,6 +204,20 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         })
       }
+      const switchTo = async (mode, restart) => {
+        await settings(mode === 'app' ? 'subscription' : 'app')
+        await control.command('clickWhenEnabled', toggle(mode))
+        await control.command(
+          'waitFor',
+          toggle(mode) + '[data-checked]:not([aria-disabled="true"])',
+          { timeoutMs: 25000 }
+        )
+        if (restart) {
+          await restartDesktopApp()
+          await settings(mode)
+        }
+        await reopenWithBilling(mode)
+      }
       for (const mode of ['app', 'subscription']) {
         await switchTo(mode, true)
         await send(mode)
@@ -218,14 +227,28 @@ export function createDesktopScenario({
       security('delete-generic-password', ...item)
       const before = model.turns.length
       await submit('Unavailable key must not use the subscription')
-      await until(
-        readTask,
-        task => task?.status === 'failed',
-        'Expected missing Keychain item to fail the turn',
-        modelResponseTimeoutMs
-      )
-      await control.command('waitFor', 'body', { text: 'Antigravity App Key is unavailable' })
+      await control.command('waitFor', 'body', {
+        text: 'Antigravity App Key is unavailable',
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      assert.equal(readTask().status, 'failed', 'Missing Keychain item must fail the turn')
       assert.equal(model.turns.length, before)
+
+      await settings('app')
+      await control.command(
+        'clickWhenEnabled',
+        testId('conversation-provider-edit-antigravity_app')
+      )
+      const remove = testId('conversation-provider-remove')
+      await control.command('clickWhenEnabled', remove)
+      await control.command('clickWhenEnabled', remove)
+      await control.command(
+        'waitFor',
+        toggle('subscription') + '[data-checked]:not([aria-disabled="true"])'
+      )
+      await reopenWithBilling('subscription')
+      await send('subscription')
+      assert.equal(readTask().runtime_handle.executorSession.sessionId, session)
     },
   }
 }

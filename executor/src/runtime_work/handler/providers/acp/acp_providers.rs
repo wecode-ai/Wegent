@@ -385,17 +385,39 @@ impl RuntimeWorkRpcHandler {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(store_error)?;
         let before = inventory::revision(&tx)?;
-        let removed = stored_provider(&tx, id)?;
-        tx.execute("DELETE FROM providers WHERE id = ?1", [id])
-            .map_err(store_error)?;
+        // The reserved App Key row can be explicitly removed even if its config
+        // is unreadable. Never derive an identity or a launch from damaged JSON.
+        let previous = if id == app_key::ID {
+            let expected = payload["expectedGeneration"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| invalid_provider("Missing App Key connection generation"))?;
+            if let Some(current) = app_key_connection_generation(&tx)? {
+                if current != expected {
+                    return Err(AppIpcError::new(
+                        "acp_provider_update_conflict",
+                        "App Key connection changed. Reopen settings to retry.",
+                    ));
+                }
+            }
+            None
+        } else {
+            stored_provider(&tx, id)?
+        };
+        let removed = tx
+            .execute("DELETE FROM providers WHERE id = ?1", [id])
+            .map_err(store_error)?
+            != 0;
         inventory::commit_change(tx, before, id, None, None)?;
         if id == ANTIGRAVITY_ID {
             stale_models::invalidate_cleaned(&provider_db_path());
         }
-        if let Some(provider) = removed.as_ref() {
+        if removed && id == app_key::ID {
+            self.live_acp_sessions.invalidate_instance(id);
+        } else if let Some(provider) = previous {
             self.live_acp_sessions.invalidate(id, &provider.revision());
         }
-        Ok(json!({"removed": removed.is_some()}))
+        Ok(json!({"removed": removed}))
     }
 
     pub(super) fn persist_acp_provider(
@@ -561,6 +583,18 @@ pub(super) fn has_configured_provider() -> Result<bool, AppIpcError> {
     .map_err(store_error)
 }
 
+// Removal identifies the saved connection, even when its JSON is unreadable.
+// Model invalidation may rotate the inventory generation without reconnecting.
+fn app_key_connection_generation(db: &Connection) -> Result<Option<String>, AppIpcError> {
+    db.query_row(
+        "SELECT generation FROM providers WHERE id=?1",
+        [app_key::ID],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(store_error)
+}
+
 pub(super) fn read_catalog(
     include_config: bool,
     include_models: bool,
@@ -647,6 +681,11 @@ pub(super) fn read_catalog(
             json!({"id":id,"kind":kind,"label":label,"runtime":"acp",
             "available":false,"error":error,"capabilities":null}),
         );
+    }
+    if include_config && cfg!(target_os = "macos") {
+        if let Some(generation) = app_key_connection_generation(&tx)? {
+            descriptors[2]["connection_generation"] = json!(generation);
+        }
     }
     drop(tx);
     if disconnected {

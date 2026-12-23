@@ -146,6 +146,7 @@ function temporarySendContext({
     setAcceptedSourceMessageIds: vi.fn(),
     sessionCommands: {
       isCurrent: () => true,
+      markCreatedAddress: vi.fn(),
       nativeSubmissionPending: () => submitting,
       setNativeSubmissionPending: (value: boolean) => {
         submitting = value
@@ -194,6 +195,54 @@ test('admits the next draft to the opening side chat queue and binds it to the c
   )
 })
 
+test('hands off a burst once when an optimistic side-chat address already has messages', async () => {
+  const context = temporarySendContext({
+    instanceId: 'opening-side-chat',
+    attachments: [],
+    captureAttachmentsForScope: vi.fn(() => []),
+    resetAttachments: vi.fn(),
+    addExistingAttachment: vi.fn(),
+    sendRuntimePaneMessage: vi.fn(),
+  })
+  context.address = null
+  context.createTask = undefined
+  const queue = runtimePaneQueue(context.lifecycleStore, null, context.instanceId)
+  context.conversationQueue = queue
+  const target = { deviceId: 'device', taskId: 'optimistic-task' }
+  const bound = runtimePaneQueue(context.lifecycleStore, target, context.instanceId)
+  let finish!: (address: RuntimeTaskAddress | false) => void
+  let showOptimisticAddress!: () => void
+  const pendingAddress = { ...target, taskId: 'pending-task' }
+  context.createTemporaryRuntimeTask = (_, options) =>
+    new Promise<RuntimeTaskAddress | false>(resolve => {
+      showOptimisticAddress = () => void options?.onRuntimeTaskOptimisticOpen?.(pendingAddress)
+      finish = resolve
+    })
+  const opening = sendTemporaryChatMessage(context, 'first')
+  const burst = Array.from({ length: 32 }, (_, index) => 'draft ' + index)
+  await sendTemporaryChatMessage(context, burst[0])
+  showOptimisticAddress()
+  expect(context.setAddress).toHaveBeenCalledWith(pendingAddress)
+  const provisional = { ...context, address: pendingAddress, opening: true }
+  for (const text of burst.slice(1)) await sendTemporaryChatMessage(provisional, text)
+  expect(context.sendRuntimePaneMessage).not.toHaveBeenCalled()
+  const [first] = queue.getSnapshot()
+  if (!first) throw new Error('Expected an opening draft')
+  bound.enqueue({ ...first, content: 'already received' })
+  const transferred = vi.fn(() => expect(queue.getSnapshot()).toEqual([]))
+  const drained = vi.fn(() => expect(bound.getSnapshot()).toHaveLength(burst.length))
+  bound.subscribe(transferred)
+  queue.subscribe(drained)
+  finish(target)
+  await expect(opening).resolves.toBe(true)
+  expect(drained).toHaveBeenCalledTimes(1)
+  expect(transferred).toHaveBeenCalledTimes(1)
+  expect(bound.getSnapshot().map(item => item.content)).toEqual([
+    'already received',
+    ...burst.slice(1),
+  ])
+})
+
 test('retains the queued next draft when opening the first side chat fails', async () => {
   const queue = new RuntimeConversationQueue<number>()
   const capture = vi.fn(() => [])
@@ -221,10 +270,15 @@ test('retains the queued next draft when opening the first side chat fails', asy
   await expect(sendTemporaryChatMessage(context, 'new draft')).resolves.toBe(true)
   expect(queue.getSnapshot()).toMatchObject([{ content: 'new draft', status: 'queued' }])
 
+  const pending = { ...context, address: { deviceId: 'device', taskId: 'pending' }, opening: true }
+  await expect(sendTemporaryChatMessage(pending, 'another draft')).resolves.toBe(true)
   fail()
   await expect(opening).resolves.toBe(false)
   expect(context.sessionCommands.nativeSubmissionPending()).toBe(false)
-  expect(queue.getSnapshot()).toMatchObject([{ content: 'new draft', status: 'queued' }])
+  expect(queue.getSnapshot()).toMatchObject([
+    { content: 'new draft', status: 'queued' },
+    { content: 'another draft', status: 'queued' },
+  ])
   expect(context.createTemporaryRuntimeTask).toHaveBeenCalledTimes(1)
 })
 

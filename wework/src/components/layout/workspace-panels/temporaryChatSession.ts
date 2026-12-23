@@ -34,6 +34,7 @@ interface TemporaryChatDraftPort {
 export interface TemporaryChatSessionOptions {
   instanceId: string
   address: RuntimeTaskAddress | null
+  opening?: boolean
   initialAddress: RuntimeTaskAddress | null
   initialInput: string
   draft?: TemporaryChatDraftPort
@@ -181,7 +182,8 @@ export function createTemporaryChatSession() {
       addressKey(requested.address) === addressKey(options.address) ||
       (!requested.address &&
         createdOwner === observedOwner &&
-        createdAddressKey === addressKey(options.address))
+        // The confirmed address can arrive before React commits the provisional rename.
+        (options.opening === true || createdAddressKey === addressKey(options.address)))
     )
   }
   function releaseViewed() {
@@ -445,7 +447,7 @@ export function createTemporaryChatSession() {
       set('replaceDraftKey', current => current + 1)
       requested.onDraftRequestConsumed?.(requested.draftRequest.id)
     }
-    if (requested.address && requested.active && !requested.readOnly) {
+    if (requested.address && !requested.opening && requested.active && !requested.readOnly) {
       const lifecycle = requested.lifecycleStore.getTask(requested.address)
       const busy =
         state.sending ||
