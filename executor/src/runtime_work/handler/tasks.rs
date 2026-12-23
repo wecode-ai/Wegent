@@ -3689,6 +3689,7 @@ impl RuntimeWorkRpcHandler {
                         &guidance_id,
                         &message,
                         attachments,
+                        payload.get("questionReplies"),
                     );
                 }
                 if !preserve_interaction && event_operation.is_none() && issue_comment.is_none() {
@@ -3792,8 +3793,9 @@ impl RuntimeWorkRpcHandler {
         guidance_id: &str,
         message: &str,
         attachments: &[Value],
+        question_replies: Option<&Value>,
     ) {
-        let payload = json!({"clientUserMessageId": guidance_id, "message": message, "attachments": attachments});
+        let payload = json!({"questionReplies": question_replies, "clientUserMessageId": guidance_id, "message": message, "attachments": attachments});
         if let Some(mut presentation) = user_message_presentation(&payload) {
             presentation["turnId"] = json!(turn_id);
             presentation["ensureVisible"] = json!(false);

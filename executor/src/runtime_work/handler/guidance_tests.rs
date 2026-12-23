@@ -53,8 +53,14 @@ async fn async_question_guidance_accepts_one_reply_before_native_history_catches
     // The fixture deliberately keeps the question pending after turn/steer accepts it.
     handler.finish_local_task_execution("task-1", execution);
     let reloaded = RuntimeWorkStore::new(handler.store.index_path().to_owned());
-    let remembered =
-        reloaded.get_task("task-1").unwrap().runtime_handle["answeredAsyncQuestions"].clone();
+    let restored = reloaded.get_task("task-1").unwrap();
+    let remembered = &restored.runtime_handle["answeredAsyncQuestions"];
+    let presentations = user_message_presentations(&restored);
+    assert!(presentations.iter().any(|row| row["questionReplies"]
+        == json!([{
+            "questionItemId":"question-1", "interactionScope":"turn-1",
+            "questionId":"q", "answer":"Yes"
+        }])));
     handler
         .codex_app_server
         .request("test/stop", json!({}))
