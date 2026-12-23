@@ -1,7 +1,7 @@
 {
   "revision": "b76c5148a2df",
   "parents": ["a48dce2fe173"],
-  "source": "20261223_b76c5148a2df_installed_plugin_lookup",
+  "source": "20261223_b76c5148a2df_installed_plugin_lookup.py",
   "upgrade": [
     {
       "sql": [
