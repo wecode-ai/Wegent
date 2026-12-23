@@ -19,6 +19,8 @@ export interface ComposerVoiceInput {
   stop: (send?: boolean) => void
 }
 
+class VoiceSetupError extends Error {}
+
 const voiceLanguage = 'zh-CN'
 const waveformBars = 36
 const quietLevels = () => Array.from({ length: waveformBars }, () => 0)
@@ -32,7 +34,7 @@ function androidOfflineMessage(): string {
 function errorMessageFor(code: string): string {
   switch (code) {
     case 'not-allowed':
-      return '请在系统设置中允许 WeWork 使用麦克风和语音识别'
+      return '请在系统设置中允许 WeWork 使用麦克风'
     case 'no-speech':
     case 'speech-timeout':
       return '没有识别到语音'
@@ -60,9 +62,9 @@ async function ensureAndroidLocaleInstalled(): Promise<void> {
     await ExpoSpeechRecognitionModule.androidTriggerOfflineModelDownload({
       locale: voiceLanguage,
     })
-    throw new Error('请先在系统弹窗中下载中文离线语音包')
+    throw new VoiceSetupError('请先在系统弹窗中下载中文离线语音包')
   } catch (error) {
-    if (error instanceof Error && error.message.includes('离线语音包')) throw error
+    if (error instanceof VoiceSetupError) throw error
     // Older Android versions cannot enumerate locales. Starting the recognizer
     // still gives the platform a chance to report a precise language error.
   }
@@ -76,6 +78,7 @@ export function useComposerVoiceInput({
   const [errorMessage, setErrorMessage] = useState('')
   const stateRef = useRef<ComposerVoiceState>('idle')
   const committedTranscriptRef = useRef('')
+  const interimRef = useRef('')
   const deliveredRef = useRef(false)
   const sendAfterTranscriptRef = useRef(false)
   const startTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -91,9 +94,12 @@ export function useComposerVoiceInput({
   const deliverTranscript = useCallback(() => {
     if (deliveredRef.current) return
     deliveredRef.current = true
-    const transcript = committedTranscriptRef.current.trim()
+    const send = sendAfterTranscriptRef.current && !interimRef.current
+    const transcript = [committedTranscriptRef.current, interimRef.current]
+      .filter(Boolean)
+      .join(' ')
     committedTranscriptRef.current = ''
-    const send = sendAfterTranscriptRef.current
+    interimRef.current = ''
     sendAfterTranscriptRef.current = false
     if (!transcript) {
       setErrorMessage('没有识别到语音')
@@ -124,6 +130,7 @@ export function useComposerVoiceInput({
     if (stateRef.current === 'starting' || stateRef.current === 'recording') return
     const attempt = ++attemptRef.current
     committedTranscriptRef.current = ''
+    interimRef.current = ''
     deliveredRef.current = false
     sendAfterTranscriptRef.current = false
     setErrorMessage('')
@@ -132,19 +139,22 @@ export function useComposerVoiceInput({
     clearStartTimeout()
 
     try {
-      const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync()
+      const permission =
+        Platform.OS === 'ios'
+          ? await ExpoSpeechRecognitionModule.requestMicrophonePermissionsAsync()
+          : await ExpoSpeechRecognitionModule.requestPermissionsAsync()
       if (attemptRef.current !== attempt) return
       if (!permission.granted) {
-        throw new Error('请在系统设置中允许 WeWork 使用麦克风和语音识别')
+        throw new VoiceSetupError('请在系统设置中允许 WeWork 使用麦克风')
       }
       if (Platform.OS === 'android' && Number(Platform.Version) < 33) {
-        throw new Error('本地语音输入需要 Android 13 或更高版本')
+        throw new VoiceSetupError('本地语音输入需要 Android 13 或更高版本')
       }
       if (!ExpoSpeechRecognitionModule.isRecognitionAvailable()) {
-        throw new Error('当前设备没有可用的本地语音识别服务')
+        throw new VoiceSetupError('当前设备没有可用的本地语音识别服务')
       }
       if (!ExpoSpeechRecognitionModule.supportsOnDeviceRecognition()) {
-        throw new Error(
+        throw new VoiceSetupError(
           Platform.OS === 'android' ? androidOfflineMessage() : '当前设备不支持中文离线语音识别'
         )
       }
@@ -168,7 +178,7 @@ export function useComposerVoiceInput({
     } catch (error) {
       if (attemptRef.current !== attempt) return
       clearStartTimeout()
-      setErrorMessage(error instanceof Error ? error.message : '转文字出错')
+      setErrorMessage(error instanceof VoiceSetupError ? error.message : '无法启动本地语音识别')
       updateState('error')
     }
   }, [clearStartTimeout, updateState])
@@ -193,6 +203,7 @@ export function useComposerVoiceInput({
     clearStartTimeout()
     deliveredRef.current = true
     committedTranscriptRef.current = ''
+    interimRef.current = ''
     sendAfterTranscriptRef.current = false
     ExpoSpeechRecognitionModule.abort()
     setLevels(quietLevels())
@@ -216,12 +227,15 @@ export function useComposerVoiceInput({
   })
 
   useSpeechRecognitionEvent('result', event => {
-    const transcript = event.results[0]?.transcript ?? ''
-    if (!event.isFinal || !transcript.trim()) return
+    const transcript = event.results[0]?.transcript.trim() ?? ''
+    if (deliveredRef.current || !transcript) return
+    if (!event.isFinal) {
+      interimRef.current = transcript
+      return
+    }
+    interimRef.current = ''
     const existing = committedTranscriptRef.current.trim()
-    committedTranscriptRef.current = existing
-      ? `${existing} ${transcript.trim()}`
-      : transcript.trim()
+    committedTranscriptRef.current = existing ? `${existing} ${transcript}` : transcript
   })
 
   useSpeechRecognitionEvent('nomatch', () => {
@@ -242,7 +256,9 @@ export function useComposerVoiceInput({
       }
       return
     }
-    if (committedTranscriptRef.current.trim()) {
+    if (deliveredRef.current || stateRef.current === 'idle') return
+    if (committedTranscriptRef.current || interimRef.current) {
+      sendAfterTranscriptRef.current = false
       deliverTranscript()
       return
     }

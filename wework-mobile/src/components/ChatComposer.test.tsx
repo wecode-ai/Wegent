@@ -1,3 +1,4 @@
+import { Platform } from 'react-native'
 import { getDocumentAsync } from 'expo-document-picker'
 import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
@@ -24,6 +25,7 @@ const speech = vi.hoisted(() => {
     }),
     isRecognitionAvailable: vi.fn(() => true),
     listeners,
+    requestMicrophonePermissionsAsync: vi.fn().mockResolvedValue({ granted: true }),
     requestPermissionsAsync: vi.fn().mockResolvedValue({ granted: true }),
     start: vi.fn(),
     stop: vi.fn(),
@@ -576,6 +578,26 @@ describe('ChatComposer', () => {
     )
   })
 
+  it('keeps the latest iOS dictation segment when stop ends without a final result', async () => {
+    const platform = Platform.OS
+    Object.assign(Platform, { OS: 'ios' })
+    try {
+      await render()
+      await act(() => element('chat-input').props.onFocus())
+      await act(async () => element('composer-voice-mic').props.onPress())
+      expect(speech.requestMicrophonePermissionsAsync).toHaveBeenCalledOnce()
+      await act(() => speech.emit('start'))
+      for (const transcript of ['你', '你好']) {
+        await act(() => speech.emit('result', { isFinal: false, results: [{ transcript }] }))
+      }
+      await act(() => element('composer-voice-stop').props.onPress())
+      await act(() => speech.emit('end'))
+      expect(element('chat-input').props.value).toBe('你好')
+    } finally {
+      Object.assign(Platform, { OS: platform })
+    }
+  })
+
   it('shows the transcript error state and retries', async () => {
     await render()
     await act(() => element('chat-input').props.onFocus())
@@ -583,7 +605,7 @@ describe('ChatComposer', () => {
     await act(() => speech.emit('start'))
     await act(() => speech.emit('error', { error: 'no-speech', message: '' }))
     await act(() => speech.emit('end'))
-    expect(element('composer-voice-error').props.children).toBe('转文字出错')
+    expect(element('composer-voice-error').props.children).toBe('没有识别到语音')
     expect(element('composer-voice-retry')).toBeTruthy()
     speech.start.mockClear()
     await act(async () => element('composer-voice-retry').props.onPress())
