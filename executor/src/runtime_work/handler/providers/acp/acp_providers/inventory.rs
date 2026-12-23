@@ -24,7 +24,10 @@ pub(super) struct Summary {
     pub status: Discovery,
 }
 
-type Catalog = Vec<(Arc<AcpProvider>, Arc<Summary>)>;
+struct Catalog {
+    entries: Vec<(Arc<AcpProvider>, Arc<Summary>)>,
+    invalid: Vec<String>,
+}
 
 struct Cache {
     revision: String,
@@ -206,16 +209,35 @@ fn projection(db: &Connection) -> Result<String, AppIpcError> {
     }
 }
 
-fn read_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<Summary> {
-    let raw = row.get_ref(2)?.as_bytes()?;
+// SQLite has already stepped to the row. Serialize only the CPU work of
+// decoding a large legacy snapshot, never the database read or a warm hit.
+fn read_summary(
+    row: &rusqlite::Row<'_>,
+    token: &str,
+    id: &str,
+) -> Result<Arc<Summary>, AppIpcError> {
+    static LARGE_DECODE: Mutex<()> = Mutex::new(());
+    let raw = row
+        .get_ref(2)
+        .map_err(store_error)?
+        .as_bytes()
+        .map_err(store_error)?;
+    let indexed = row.get::<_, Option<bool>>(4).map_err(store_error)?;
+    let generation = row.get(3).map_err(store_error)?;
+    let _guard = if raw.len() > 4096 {
+        let guard = LARGE_DECODE.lock().map_err(store_error)?;
+        if let Some(info) = cached(token, id)? {
+            return Ok(info);
+        }
+        Some(guard)
+    } else {
+        None
+    };
     let mut status = compact(&migrate_discovery(raw));
-    if let Some(indexed) = row.get::<_, Option<bool>>(4)? {
+    if let Some(indexed) = indexed {
         status.indexed_models = indexed;
     }
-    Ok(Summary {
-        generation: row.get(3)?,
-        status,
-    })
+    remember(token, id, Summary { generation, status })
 }
 
 pub(super) fn compact(discovery: &Discovery) -> Discovery {
@@ -239,11 +261,12 @@ pub(super) fn lookup(db: &Connection, id: &str) -> Result<Option<Arc<Summary>>, 
         return Ok(Some(entry));
     }
     let sql = format!("{} WHERE p.id=?1", projection(db)?);
-    let info = db
-        .query_row(&sql, [id], read_summary)
-        .optional()
-        .map_err(store_error)?;
-    info.map(|info| remember(&token, id, info)).transpose()
+    let mut statement = db.prepare_cached(&sql).map_err(store_error)?;
+    let mut rows = statement.query([id]).map_err(store_error)?;
+    rows.next()
+        .map_err(store_error)?
+        .map(|row| read_summary(row, &token, id))
+        .transpose()
 }
 
 impl Summary {
@@ -279,7 +302,7 @@ fn summaries(
             .map_err(store_error)?;
         while let Some(row) = rows.next().map_err(store_error)? {
             let id: String = row.get(0).map_err(store_error)?;
-            let summary = remember(token, &id, read_summary(row).map_err(store_error)?)?;
+            let summary = read_summary(row, token, &id)?;
             result.insert(id, summary);
         }
     }
@@ -418,21 +441,36 @@ pub(super) fn cleanup_generation(db: &Connection) -> Result<Option<String>, AppI
         .map(|s| s.generation.clone()))
 }
 
-fn read_provider(row: &rusqlite::Row<'_>) -> Result<AcpProvider, AppIpcError> {
+// Keep broken configuration out of the execution path. The settings list
+// can report the affected primary key without trusting the stored command.
+fn read_provider(
+    row: &rusqlite::Row<'_>,
+    invalid: &mut Vec<String>,
+) -> Result<Option<AcpProvider>, AppIpcError> {
     let id: String = row.get(0).map_err(store_error)?;
-    let config: String = row.get(1).map_err(store_error)?;
-    let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
-    if id != provider.id || (id == app_key::ID) != (provider.kind == app_key::ID) {
-        return Err(invalid_provider("Invalid ACP provider identity"));
+    let config = row
+        .get_ref(1)
+        .map_err(store_error)?
+        .as_bytes()
+        .map_err(store_error)?;
+    match serde_json::from_slice::<AcpProvider>(config) {
+        Ok(provider)
+            if id == provider.id && (id == app_key::ID) == (provider.kind == app_key::ID) =>
+        {
+            Ok(Some(provider))
+        }
+        _ => {
+            invalid.push(id);
+            Ok(None)
+        }
     }
-    Ok(provider)
 }
 
 pub(super) fn visit(
     db: &Connection,
     include_models: bool,
     mut consume: impl FnMut(AcpProvider, Discovery, &str) -> Result<(), AppIpcError>,
-) -> Result<(), AppIpcError> {
+) -> Result<Vec<String>, AppIpcError> {
     let token = revision(db)?;
     if include_models {
         return visit_full(db, &token, consume);
@@ -446,26 +484,27 @@ pub(super) fn visit(
         )
     };
     if let Some(catalog) = previous.as_ref().filter(|_| !dirty) {
-        for (provider, info) in catalog.iter() {
+        for (provider, info) in catalog.entries.iter() {
             consume(
                 provider.as_ref().clone(),
                 info.status.clone(),
                 &info.generation,
             )?;
         }
-        return Ok(());
+        return Ok(catalog.invalid.clone());
     }
     // Keep the previous sorted catalog off the write path. Reuse a parsed
     // config only if its exact summary survived all intervening commits.
     let mut prior = previous
         .iter()
-        .flat_map(|entries| entries.iter())
+        .flat_map(|catalog| catalog.entries.iter())
         .peekable();
     let mut providers = Vec::new();
     let mut query = db
         .prepare("SELECT id,config FROM providers ORDER BY id")
         .map_err(store_error)?;
     let mut rows = query.query([]).map_err(store_error)?;
+    let mut invalid = Vec::new();
     while let Some(row) = rows.next().map_err(store_error)? {
         let id = row
             .get_ref(0)
@@ -479,7 +518,9 @@ pub(super) fn visit(
                 continue;
             }
         }
-        providers.push(Arc::new(read_provider(row)?));
+        if let Some(provider) = read_provider(row, &mut invalid)? {
+            providers.push(Arc::new(provider));
+        }
     }
     let ids = providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
     let mut found = summaries(db, &token, &ids)?;
@@ -502,10 +543,13 @@ pub(super) fn visit(
     let mut cache = CACHE.lock().map_err(store_error)?;
     if cache.revision == token && cache.corrections == corrections {
         cache.defaults = Some(defaults);
-        cache.catalog = Some(Arc::new(catalog));
+        cache.catalog = Some(Arc::new(Catalog {
+            entries: catalog,
+            invalid: invalid.clone(),
+        }));
         cache.catalog_dirty = false;
     }
-    Ok(())
+    Ok(invalid)
 }
 
 // Ordinary providers retain their native snapshot. Decode it directly for
@@ -514,7 +558,7 @@ fn visit_full(
     db: &Connection,
     token: &str,
     mut consume: impl FnMut(AcpProvider, Discovery, &str) -> Result<(), AppIpcError>,
-) -> Result<(), AppIpcError> {
+) -> Result<Vec<String>, AppIpcError> {
     let skipped = {
         let cache = CACHE.lock().map_err(store_error)?;
         let mut ids = BTreeMap::new();
@@ -544,8 +588,11 @@ fn visit_full(
     let mut rows = query
         .query([serde_json::to_string(&skip_ids).map_err(store_error)?])
         .map_err(store_error)?;
+    let mut invalid = Vec::new();
     while let Some(row) = rows.next().map_err(store_error)? {
-        let provider = read_provider(row)?;
+        let Some(provider) = read_provider(row, &mut invalid)? else {
+            continue;
+        };
         if matches!(
             row.get_ref(2).map_err(store_error)?,
             rusqlite::types::ValueRef::Null
@@ -579,7 +626,7 @@ fn visit_full(
             consume(provider, discovery, &generation)?;
         }
     }
-    Ok(())
+    Ok(invalid)
 }
 
 pub(super) fn append_app_models(

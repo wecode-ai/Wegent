@@ -405,6 +405,21 @@ mod tests {
             .unwrap();
             check_matches();
             assert!(pinned_labels(&broken.id, "stale-0").unwrap().is_none());
+            for full in [true, false, false] {
+                let (instances, models) = read_catalog(true, full).unwrap();
+                assert!(instances
+                    .iter()
+                    .any(|p| p["id"] == healthy.id && p["available"] == true));
+                for id in [&broken.id[..], app_key::ID] {
+                    assert!(instances.iter().any(|p| p["id"] == id
+                        && p["available"] == false
+                        && p.get("executable").is_none()));
+                }
+                if full {
+                    assert_eq!(models.len(), 1);
+                    assert_eq!(models[0]["provider_instance_id"], healthy.id);
+                }
+            }
         });
     }
 

@@ -597,7 +597,13 @@ pub(super) fn read_catalog(
     let tx = db.transaction().map_err(store_error)?;
     let mut models = Vec::new();
     let mut disconnected = false;
-    inventory::visit(&tx, include_models, |provider, discovery, generation| {
+    let mut add_descriptor = |id: &str, descriptor: Value| match id {
+        ANTIGRAVITY_ID => descriptors[0] = descriptor,
+        OPENCODE_ID if include_config => descriptors[1] = descriptor,
+        app_key::ID if include_config && cfg!(target_os = "macos") => descriptors[2] = descriptor,
+        _ => descriptors.push(descriptor),
+    };
+    let invalid = inventory::visit(&tx, include_models, |provider, discovery, generation| {
         let mut descriptor = provider.descriptor(&discovery, include_config);
         if provider.id == app_key::ID {
             disconnected = discovery.error.is_some();
@@ -626,16 +632,22 @@ pub(super) fn read_catalog(
                 models.extend(provider.public_models_with_overlay(&discovery, overlay));
             }
         }
-        match provider.id.as_str() {
-            ANTIGRAVITY_ID => descriptors[0] = descriptor,
-            OPENCODE_ID if include_config => descriptors[1] = descriptor,
-            app_key::ID if include_config && cfg!(target_os = "macos") => {
-                descriptors[2] = descriptor
-            }
-            _ => descriptors.push(descriptor),
-        }
+        add_descriptor(&provider.id, descriptor);
         Ok(())
     })?;
+    for id in invalid {
+        let (kind, label, error) = match id.as_str() {
+            ANTIGRAVITY_ID => (ANTIGRAVITY_ID, "Antigravity", "invalid_provider_snapshot"),
+            OPENCODE_ID => (OPENCODE_KIND, "OpenCode", "invalid_provider_snapshot"),
+            app_key::ID => (app_key::ID, app_key::LABEL, "invalid_billing"),
+            _ => ("acp", id.as_str(), "invalid_provider_snapshot"),
+        };
+        add_descriptor(
+            &id,
+            json!({"id":id,"kind":kind,"label":label,"runtime":"acp",
+            "available":false,"error":error,"capabilities":null}),
+        );
+    }
     drop(tx);
     if disconnected {
         app_key::resume_cleanup(db)?;
