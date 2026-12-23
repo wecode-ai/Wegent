@@ -249,6 +249,8 @@ Turning off **Task updates → IM** stops proactive desktop-task notifications. 
 
 Synchronous answers release the original waiting request. Asynchronous answers steer the original running task or continue its idle conversation, preserving its model and execution configuration. Questions already answered on the desktop, cancelled, or expired cannot be submitted again. Business answers in IM do not replace execution approvals, MCP confirmations, or account authorization.
 
+<a id="task-split-panes"></a>
+
 ## Split tasks by dragging
 
 In the task title bar, select **Split pane actions** and choose left, right, up, or down. When multiple panes are open, you can close the current pane at the bottom of the same menu.
