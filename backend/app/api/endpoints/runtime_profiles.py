@@ -24,39 +24,12 @@ project_router = APIRouter()
 reference_router = APIRouter()
 
 
-async def list_runtime_profiles(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> list[RuntimeProfileView]:
-    devices = await device_service.get_all_devices(db, current_user.id)
-    runtime_profile_service.ensure_device_defaults(db, current_user.id, devices)
-    return runtime_profile_service.list(db, current_user.id)
-
-
 def create_runtime_profile(
     values: RuntimeProfileCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> RuntimeProfileView:
     return runtime_profile_service.create(db, current_user.id, values)
-
-
-def update_runtime_profile(
-    profile_id: str,
-    values: RuntimeProfileUpdate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> RuntimeProfileView:
-    return runtime_profile_service.update(db, current_user.id, profile_id, values)
-
-
-def delete_runtime_profile(
-    profile_id: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> Response:
-    runtime_profile_service.delete(db, current_user.id, profile_id)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @reference_router.get(
@@ -69,14 +42,3 @@ def get_project_runtime_default(
     current_user: User = Depends(get_current_user),
 ) -> ProjectRuntimeDefaultView:
     return runtime_profile_service.get_project_default(db, project_id, current_user.id)
-
-
-def set_project_runtime_default(
-    project_id: str,
-    values: ProjectRuntimeDefaultUpdate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> ProjectRuntimeDefaultView:
-    return runtime_profile_service.set_project_default(
-        db, project_id, current_user.id, values.runtime_profile_id
-    )

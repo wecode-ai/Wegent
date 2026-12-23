@@ -127,20 +127,6 @@ def list_automations(
     return project_automation_service.list(db, project_id, current_user.id)
 
 
-def migrate_workflow_automation(
-    project_id: str,
-    values: ProjectAutomationWorkflowMigration,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> ProjectAutomationWorkflowMigrationView:
-    return project_automation_service.migrate_workflow(
-        db,
-        project_id,
-        current_user.id,
-        values,
-    )
-
-
 @reference_router.post(
     "/{project_id}/automations",
     response_model=ProjectAutomationView,

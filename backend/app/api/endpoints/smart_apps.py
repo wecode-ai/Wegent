@@ -93,47 +93,6 @@ def get_marketplace_item(
         _raise_storage_unavailable(exc)
 
 
-def download_marketplace_artifact(
-    smart_app_id: int,
-    token: str = Query(..., description="Short-lived Smart app download token"),
-    db: Session = Depends(get_db),
-) -> StreamingResponse:
-    """Stream a ticketed Smart app package through the Backend HTTPS origin."""
-    try:
-        claims = verify_smart_app_download_token(token)
-    except InvalidSmartAppDownloadToken as exc:
-        raise HTTPException(
-            status_code=403, detail="Invalid or expired Smart app download link"
-        ) from exc
-    if claims.smart_app_id != smart_app_id:
-        raise HTTPException(
-            status_code=403, detail="Invalid or expired Smart app download link"
-        )
-
-    try:
-        artifact = smart_app_marketplace_service.download_artifact(
-            db,
-            smart_app_id=smart_app_id,
-            release_id=claims.release_id,
-            user_id=claims.user_id,
-        )
-        chunks = marketplace_artifact_storage.open_download(artifact.storage_key)
-    except MarketplaceArtifactStorageError as exc:
-        _raise_storage_unavailable(exc)
-
-    encoded_filename = quote(artifact.filename, safe="")
-    return StreamingResponse(
-        chunks,
-        media_type="application/zip",
-        headers={
-            "Cache-Control": "private, no-store",
-            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}",
-            "Content-Length": str(artifact.size_bytes),
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
-
-
 def init_submission(
     request: SmartAppSubmissionInitRequest,
     db: Session = Depends(get_db),

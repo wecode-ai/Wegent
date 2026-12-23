@@ -59,7 +59,6 @@ def test_route_path_canonicalization(path: str, expected: str) -> None:
     ("module", "names"),
     [
         ("deliveries", ("list_issue_assignments", "list_loop_item_tasks")),
-        ("internal.robot_queue", ("emit_runtime_rpc",)),
         ("loop_item_executions", ("execution_statuses",)),
         ("groups", ("list_groups",)),
         (

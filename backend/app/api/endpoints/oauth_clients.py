@@ -41,19 +41,6 @@ async def list_oauth_clients(
     return OAuthClientListResponse(items=items, total=len(items))
 
 
-async def create_oauth_client(
-    request: OAuthClientCreateRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> OAuthClientResponse:
-    try:
-        return oauth_provider_service.create_client(
-            db, request, owner_user_id=current_user.id
-        )
-    except OAuthProviderError as exc:
-        _raise_error(exc)
-
-
 async def update_oauth_client(
     client_kind_id: int,
     request: OAuthClientUpdateRequest,
@@ -65,21 +52,6 @@ async def update_oauth_client(
             db,
             client_kind_id,
             request,
-            owner_user_id=current_user.id,
-        )
-    except OAuthProviderError as exc:
-        _raise_error(exc)
-
-
-async def rotate_oauth_client_secret(
-    client_kind_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> OAuthClientResponse:
-    try:
-        return oauth_provider_service.rotate_client_secret(
-            db,
-            client_kind_id,
             owner_user_id=current_user.id,
         )
     except OAuthProviderError as exc:

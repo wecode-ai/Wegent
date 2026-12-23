@@ -90,29 +90,6 @@ def create_task_id(
     }
 
 
-def create_task_with_optional_id(
-    task_create: TaskCreate,
-    task_id: Optional[int] = None,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Create new task with optional task_id in parameters"""
-    result = task_kinds_service.create_task_or_append(
-        db=db, obj_in=task_create, user=current_user, task_id=task_id
-    )
-
-    # Record task creation metric (only if telemetry is enabled)
-    if settings.OTEL_ENABLED:
-        from shared.telemetry.metrics import record_task_created
-
-        record_task_created(
-            user_id=str(current_user.id),
-            team_id=str(task_create.team_id) if task_create.team_id else None,
-        )
-
-    return result
-
-
 def archive_all_user_chats(
     scope: Literal["all", "standalone"] = Query(
         "all",
@@ -137,18 +114,6 @@ def archive_all_user_chats(
     return {"message": "Chats archived successfully", "count": count}
 
 
-def create_task_with_id(
-    task_create: TaskCreate,
-    task_id: int = Depends(with_task_telemetry),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Create new task with specified task_id"""
-    return task_kinds_service.create_task_or_append(
-        db=db, obj_in=task_create, user=current_user, task_id=task_id
-    )
-
-
 def fork_task(
     task_id: int,
     request: TaskForkRequest,
@@ -171,36 +136,6 @@ def fork_task(
         client_origin=client_origin,
     )
     return {"task_id": forked_task.id, "task": task_detail}
-
-
-def get_tasks_lite(
-    page: int = Query(1, ge=1, description="Page number"),
-    limit: int = Query(10, ge=1, le=100, description="Items per page"),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Get current user's lightweight task list (paginated) for fast loading, excluding DELETE status tasks"""
-    skip = (page - 1) * limit
-    items, total = task_kinds_service.get_user_tasks_lite(
-        db=db, user_id=current_user.id, skip=skip, limit=limit
-    )
-    return {"total": total, "items": items}
-
-
-def get_group_tasks_lite(
-    page: int = Query(1, ge=1, description="Page number"),
-    limit: int = Query(50, ge=1, le=100, description="Items per page"),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Get current user's group chat task list (paginated) for fast loading.
-    Returns only group chat tasks sorted by updated_at descending (most recent activity first).
-    """
-    skip = (page - 1) * limit
-    items, total = task_kinds_service.get_user_group_tasks_lite(
-        db=db, user_id=current_user.id, skip=skip, limit=limit
-    )
-    return {"total": total, "items": items}
 
 
 @trace_sync("get_personal_task_groups_lite", "tasks.api")
@@ -246,37 +181,6 @@ def search_tasks_by_title(
         db=db, user_id=current_user.id, title=title, skip=skip, limit=limit
     )
     return {"total": total, "items": items}
-
-
-def get_archived_tasks(
-    page: int = Query(1, ge=1, description="Page number"),
-    limit: int = Query(100, ge=1, le=200, description="Items per page"),
-    client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
-    account: security.RuntimeAccount = Depends(security.get_runtime_account),
-    db: Session = Depends(get_db),
-):
-    """Get archived chats owned by the current user."""
-    skip = (page - 1) * limit
-    items, total = task_kinds_service.list_archived_tasks(
-        db=db,
-        user_id=account.user.id,
-        skip=skip,
-        limit=limit,
-        client_origin=client_origin,
-    )
-    return {"total": total, "items": items}
-
-
-def delete_archived_tasks(
-    client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Soft delete all archived chats owned by the current user."""
-    count = task_kinds_service.delete_all_archived_tasks(
-        db=db, user_id=current_user.id, client_origin=client_origin
-    )
-    return {"message": "Archived chats deleted successfully", "count": count}
 
 
 @trace_sync("bulk_delete_tasks", "tasks.api")
@@ -357,115 +261,6 @@ def unarchive_task(
     return {"message": "Chat unarchived successfully", "task_id": task_id}
 
 
-def get_remote_workspace_file(
-    path: str = Query(..., description="Workspace file path"),
-    disposition: str = Query(
-        "inline", pattern="^(inline|attachment)$", description="File disposition"
-    ),
-    task_id: int = Depends(with_task_telemetry),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Stream remote workspace file for inline preview or attachment download."""
-    return remote_workspace_service.stream_file(
-        db=db,
-        task_id=task_id,
-        user_id=current_user.id,
-        path=path,
-        disposition=disposition,
-    )
-
-
-def generate_task_prompt_draft(
-    request: PromptDraftGenerateRequest,
-    task_id: int = Depends(with_task_telemetry),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Generate a prompt draft from current task conversation."""
-    try:
-        return prompt_draft_service.generate_prompt_draft(
-            db=db,
-            task_id=task_id,
-            current_user=current_user,
-            model=request.model,
-            source=request.source,
-            current_prompt=request.current_prompt,
-            regenerate=request.regenerate,
-        )
-    except prompt_draft_service.PromptDraftTaskNotFoundError:
-        raise HTTPException(status_code=404, detail="Task not found")
-    except prompt_draft_service.PromptDraftConversationTooShortError:
-        raise HTTPException(
-            status_code=400, detail="Conversation is too short to generate prompt"
-        )
-    except prompt_draft_service.PromptDraftModelUnavailableError:
-        raise HTTPException(
-            status_code=400,
-            detail="No available model for prompt draft generation",
-        )
-    except prompt_draft_service.PromptDraftGenerationFailedError:
-        raise HTTPException(status_code=502, detail="Prompt draft generation failed")
-    except ValueError as exc:
-        if str(exc) == "task_not_found":
-            raise HTTPException(status_code=404, detail="Task not found")
-        if str(exc) == "model_not_found":
-            raise HTTPException(status_code=400, detail="Model not found")
-        raise
-    except RuntimeError as exc:
-        if str(exc) == "conversation_too_short":
-            raise HTTPException(
-                status_code=400, detail="Conversation is too short to generate prompt"
-            )
-        raise
-
-
-async def generate_task_prompt_draft_stream(
-    request: PromptDraftGenerateRequest,
-    task_id: int = Depends(with_task_telemetry),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Generate prompt draft as SSE stream events."""
-
-    try:
-        # Pre-check to return 4xx before streaming starts.
-        prompt_draft_service.validate_prompt_draft_context(
-            db=db, task_id=task_id, current_user=current_user, model=request.model
-        )
-    except prompt_draft_service.PromptDraftTaskNotFoundError:
-        raise HTTPException(status_code=404, detail="Task not found")
-    except prompt_draft_service.PromptDraftConversationTooShortError:
-        raise HTTPException(
-            status_code=400, detail="Conversation is too short to generate prompt"
-        )
-    except prompt_draft_service.PromptDraftModelUnavailableError:
-        raise HTTPException(
-            status_code=400,
-            detail="No available model for prompt draft generation",
-        )
-    except ValueError as exc:
-        if str(exc) == "task_not_found":
-            raise HTTPException(status_code=404, detail="Task not found")
-        if str(exc) == "model_not_found":
-            raise HTTPException(status_code=400, detail="Model not found")
-        raise
-
-    async def event_stream():
-        async for event in prompt_draft_service.generate_prompt_draft_stream(
-            db=db,
-            task_id=task_id,
-            current_user=current_user,
-            model=request.model,
-            source=request.source,
-            current_prompt=request.current_prompt,
-            regenerate=request.regenerate,
-        ):
-            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
-
-
 def update_task(
     task_update: TaskUpdate,
     task_id: int = Depends(with_task_telemetry),
@@ -530,22 +325,6 @@ def share_task(
 
     return shared_task_service.share_task(
         db=db, task_id=task_id, user_id=current_user.id
-    )
-
-
-def get_task_share_info(
-    share_token: str = Query(..., description="Share token from URL"),
-    db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(security.get_current_user_optional),
-):
-    """
-    Get task share information from share token.
-    This endpoint doesn't require authentication, so anyone with the link can view.
-    """
-    return shared_task_service.get_share_info(
-        db=db,
-        share_token=share_token,
-        viewer_id=current_user.id if current_user else None,
     )
 
 
@@ -865,55 +644,6 @@ def update_task_services(
     return {"app": app_data}
 
 
-def delete_task_services(
-    delete_request: ServiceDeleteRequest,
-    task_id: int = Depends(with_task_telemetry),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Delete specified fields from task services/app configuration.
-
-    Removes the specified field names from the app object.
-    """
-    from app.services.task_member_service import task_member_service
-
-    # Check if user has access to the task
-    if not task_member_service.is_member(db, task_id, current_user.id):
-        raise HTTPException(status_code=404, detail="Task not found")
-
-    from app.models.task import TaskResource
-
-    task = task_store.get_task_by_states(
-        db,
-        task_id=task_id,
-        states=TaskResource.is_active_query(),
-    )
-
-    if not task:
-        raise HTTPException(status_code=404, detail="Task not found")
-
-    # Get existing app data
-    # App data is stored under status.app
-    task_json = task.json or {}
-    status_data = task_json.get("status", {}) or {}
-    app_data = status_data.get("app", {}) or {}
-
-    # Remove specified fields
-    for field_name in delete_request.fields:
-        app_data.pop(field_name, None)
-
-    # Update task JSON under status.app
-    status_data["app"] = app_data
-    task_json["status"] = status_data
-    task_store.update_json(db, task=task, payload=task_json)
-
-    db.commit()
-    db.refresh(task)
-
-    return {"app": app_data}
-
-
 def set_preserve_executor(
     task_id: int = Depends(with_task_telemetry),
     current_user: User = Depends(security.get_current_user),
@@ -930,24 +660,6 @@ def set_preserve_executor(
     """
     return task_kinds_service.set_preserve_executor(
         db=db, task_id=task_id, user_id=current_user.id, preserve=True
-    )
-
-
-def cancel_preserve_executor(
-    task_id: int = Depends(with_task_telemetry),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Cancel preserve executor flag for a task.
-
-    Removes the preserve flag, allowing the executor pod to be cleaned up
-    by the cleanup_stale_executors job when the task expires.
-
-    Only task owner or group chat members can cancel this flag.
-    """
-    return task_kinds_service.set_preserve_executor(
-        db=db, task_id=task_id, user_id=current_user.id, preserve=False
     )
 
 

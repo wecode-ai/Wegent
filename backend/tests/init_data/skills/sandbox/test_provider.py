@@ -4,8 +4,9 @@
 
 """Tests for sandbox skill provider parameter preparation."""
 
-from chat_shell.skills import SkillToolContext
 from init_data.skills.sandbox.provider import SandboxToolProvider
+
+from chat_shell.skills import SkillToolContext
 
 
 def test_prepare_base_params_includes_skill_identity_token():
