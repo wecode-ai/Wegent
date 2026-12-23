@@ -102,6 +102,7 @@ struct SaveProvider {
     workspace_path: Option<PathBuf>,
     use_for_new_chats: Option<bool>,
     expected_app_key: Option<bool>,
+    expected_generation: Option<String>,
 }
 
 impl AcpProvider {

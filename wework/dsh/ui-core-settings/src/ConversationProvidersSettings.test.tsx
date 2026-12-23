@@ -444,10 +444,25 @@ test('one Antigravity row switches billing directly and remembers the configured
     app.connection_generation = 'unavailable'
     return { error: app.error }
   })
-  fireEvent.click(screen.getByTestId('antigravity-billing-app'))
-  expect((await screen.findByRole('alert')).textContent).toBe(
-    'workbench.antigravity_app_key_unavailable'
-  )
+  let finishReload!: () => void
+  const reload = new Promise<void>(resolve => {
+    finishReload = resolve
+  })
+  rpc.mockImplementationOnce(async method => {
+    expect(method).toBe('runtime.runner.acp_provider.list')
+    await reload
+    return { device_id: 'local', provider_instances: [sub, { ...app }] }
+  })
+  try {
+    fireEvent.click(screen.getByTestId('antigravity-billing-app'))
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'workbench.antigravity_app_key_unavailable'
+    )
+    expect(screen.queryByTestId('conversation-provider-remove')).toBeNull()
+  } finally {
+    await act(async () => finishReload())
+  }
+  expect(screen.getByRole('alert')).toHaveTextContent('workbench.antigravity_app_key_unavailable')
   fireEvent.click(screen.getByTestId('conversation-provider-remove'))
   fireEvent.click(screen.getByTestId('conversation-provider-remove'))
   await waitFor(() => expect(screen.queryByTestId('conversation-provider-form')).toBeNull())

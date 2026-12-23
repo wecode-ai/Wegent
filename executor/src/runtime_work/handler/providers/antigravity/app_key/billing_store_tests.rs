@@ -289,6 +289,19 @@ fn beta_subscription_is_read_without_migration_and_keeps_its_version() {
             for corrupt_config in [false, true] {
                 if corrupt_config {
                     persist_provider(&AcpProvider::antigravity_app(), &discovery, None).unwrap();
+                    // A replacement connection can have the same billing mode as the old one.
+                    for stale in [serde_json::json!(previous), serde_json::Value::Null] {
+                        let result = handler
+                            .dispatch_method(
+                                "runtime.runner.acp_provider.save",
+                                serde_json::json!({"id":ID,"kind":ID,"executable":"agy",
+                                "expectedAppKey": true, "expectedGeneration": stale}),
+                            )
+                            .await;
+                        assert!(
+                            matches!(result, Err(e) if e.code == "acp_provider_update_conflict")
+                        );
+                    }
                     db.execute("UPDATE providers SET config='invalid' WHERE id=?1", [ID])
                         .unwrap();
                 }

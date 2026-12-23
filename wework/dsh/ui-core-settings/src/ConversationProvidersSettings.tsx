@@ -54,7 +54,8 @@ function toDraft(instance: ProviderInstance): ProviderDraft | null {
   }
   return {
     id: instance.error === 'not_configured' ? undefined : instance.id,
-    connectionGeneration: instance.connection_generation,
+    connectionGeneration:
+      instance.error === 'not_configured' ? undefined : instance.connection_generation,
     expectedAppKey:
       instance.id === 'antigravity_app' ? instance.use_for_new_chats === true : undefined,
     kind: instance.kind,
@@ -174,6 +175,7 @@ export function ConversationProvidersSettings() {
   const refreshUnavailableApp = async (edited?: ProviderDraft) => {
     // Losing Keychain access rotates the generation. Only open a fresh
     // confirmation for the unavailable entry returned by the same device.
+    setFailure('app_key_unavailable')
     await refreshCatalog()
     const current = catalog.getSnapshot()
     if (current.status !== 'ready' || current.data?.device_id !== snapshot.data?.device_id) return
@@ -186,7 +188,8 @@ export function ConversationProvidersSettings() {
       fresh.executable = edited.executable
       fresh.argsText = edited.argsText
     }
-    beginEdit(fresh)
+    setConfirmRemove(false)
+    setDraft(fresh)
   }
   const saved = () => {
     beginEdit(null)
@@ -263,6 +266,7 @@ export function ConversationProvidersSettings() {
             : {
                 id: draft.id,
                 expectedAppKey: draft.expectedAppKey,
+                expectedGeneration: draft.connectionGeneration,
                 kind: draft.kind,
                 label: draft.label.trim(),
                 executable: draft.executable.trim(),

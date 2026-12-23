@@ -187,11 +187,15 @@ pub(super) fn prepare_save(
     if provider.id != ID {
         return super::provider_generation(&provider.id);
     }
-    let (generation, enabled, version) = current_versions()?;
+    let mut db = provider_db()?;
+    let tx = db.transaction().map_err(store_error)?;
+    let connection = super::app_key_connection_generation(&tx)?;
+    let (generation, enabled, version) = versions_in(&tx)?;
     // A form opened before a switch to subscription must not opt back in.
     // Discovery is separately guarded by the captured generation and version.
     if input.expected_app_key != Some(generation.is_some() && enabled)
         || input.id.is_some() != generation.is_some()
+        || input.expected_generation != connection
     {
         return Err(AppIpcError::new(
             "acp_provider_update_conflict",
@@ -205,8 +209,12 @@ pub(super) fn prepare_save(
 fn current_versions() -> Result<(Option<String>, bool, i64), AppIpcError> {
     let mut db = provider_db()?;
     let tx = db.transaction().map_err(store_error)?;
-    let generation = super::generation_in(&tx, ID)?;
-    let (enabled, version) = billing(&tx)?;
+    versions_in(&tx)
+}
+
+fn versions_in(db: &Connection) -> Result<(Option<String>, bool, i64), AppIpcError> {
+    let generation = super::generation_in(db, ID)?;
+    let (enabled, version) = billing(db)?;
     Ok((generation, enabled, version))
 }
 

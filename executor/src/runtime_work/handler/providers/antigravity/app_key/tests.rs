@@ -471,6 +471,15 @@ mod native {
                 "kind":ID,"executable":std::env::var("WEWORK_E2E_ANTIGRAVITY_BINARY").unwrap(),
                 "args":["ignored"],"label":"untrusted","expectedAppKey":false
             });
+            let edit = || {
+                let (providers, _) = super::super::super::read_catalog(true, false).unwrap();
+                let app = providers.iter().find(|p| p["id"] == ID).unwrap();
+                let mut request = save.clone();
+                request["id"] = json!(ID);
+                request["expectedAppKey"] = json!(true);
+                request["expectedGeneration"] = app["connection_generation"].clone();
+                request
+            };
             let method = "runtime.runner.acp_provider.save";
             let failed = handler.dispatch_method(method, save.clone()).await.unwrap();
             assert_eq!(failed["error"], "app_key_unavailable");
@@ -560,9 +569,7 @@ mod native {
                         assert_eq!(app["use_for_new_chats"], false);
                         let generation = super::super::super::provider_generation(ID).unwrap();
                         let versions = current_versions().unwrap();
-                        let mut stale_edit = save.clone();
-                        stale_edit["id"] = json!(ID);
-                        stale_edit["expectedAppKey"] = json!(true);
+                        let stale_edit = edit();
                         let result = handler.dispatch_method(method, stale_edit).await;
                         assert!(
                             matches!(result, Err(error) if error.code == "acp_provider_update_conflict")
@@ -601,9 +608,7 @@ mod native {
                         chain
                             .set_generic_password(service, "sample", b"go-keyring-base64:dGhpcmQ=")
                             .unwrap();
-                        let mut reconnect = save.clone();
-                        reconnect["id"] = json!(ID);
-                        reconnect["expectedAppKey"] = json!(true);
+                        let reconnect = edit();
                         let restored = handler.dispatch_method(method, reconnect).await.unwrap();
                         assert_eq!(restored["available"], true);
                         assert_eq!(restored["use_for_new_chats"], true);
@@ -745,9 +750,7 @@ mod native {
                         chain
                             .set_generic_password(service, "sample", b"go-keyring-base64:Zmlyc3Q=")
                             .unwrap();
-                        let mut reconnect = save.clone();
-                        reconnect["id"] = json!(ID);
-                        reconnect["expectedAppKey"] = json!(true);
+                        let reconnect = edit();
                         let restored = handler.dispatch_method(method, reconnect).await.unwrap();
                         assert_eq!(restored["available"], true);
                         chain
@@ -770,9 +773,7 @@ mod native {
                         chain
                             .set_generic_password(service, "sample", b"go-keyring-base64:Zmlyc3Q=")
                             .unwrap();
-                        let mut reconnect = save.clone();
-                        reconnect["id"] = json!(ID);
-                        reconnect["expectedAppKey"] = json!(true);
+                        let reconnect = edit();
                         assert_eq!(
                             handler.dispatch_method(method, reconnect).await.unwrap()["available"],
                             true
@@ -808,9 +809,7 @@ mod native {
                         chain
                             .set_generic_password(service, "sample", b"go-keyring-base64:Zmlyc3Q=")
                             .unwrap();
-                        let mut reconnect = save.clone();
-                        reconnect["id"] = json!(ID);
-                        reconnect["expectedAppKey"] = json!(true);
+                        let reconnect = edit();
                         assert_eq!(
                             handler.dispatch_method(method, reconnect).await.unwrap()["available"],
                             true

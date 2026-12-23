@@ -32,6 +32,9 @@ export const acpInstanceManagementService: RuntimeProviderInstanceManagementServ
         : {
             id: input.id,
             ...(input.expectedAppKey !== undefined && { expectedAppKey: input.expectedAppKey }),
+            ...(input.expectedGeneration !== undefined && {
+              expectedGeneration: input.expectedGeneration,
+            }),
             kind: input.kind,
             label: input.label?.trim() ?? '',
             executable: input.executable?.trim() ?? '',

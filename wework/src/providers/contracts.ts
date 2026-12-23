@@ -560,6 +560,7 @@ export interface ManagedProviderCapabilities {
 export interface ManagedProviderSaveInput {
   id?: string
   expectedAppKey?: boolean
+  expectedGeneration?: string
   kind: ManagedProviderKind
   label?: string
   executable?: string

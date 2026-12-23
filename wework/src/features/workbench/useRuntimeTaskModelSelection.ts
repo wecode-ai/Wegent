@@ -90,7 +90,10 @@ export function useRuntimeTaskModelSelection({
     setSelectedModelOptionForScope,
     setSelectionForScope,
   } = modelStore
-  const deviceBilling = deviceAntigravityBilling(providerInstances)
+  const deviceBilling = useMemo(
+    () => deviceAntigravityBilling(providerInstances),
+    [providerInstances]
+  )
   const modelIndex = useMemo(
     () => ({
       selection: createModelSelectionIndex(models),
