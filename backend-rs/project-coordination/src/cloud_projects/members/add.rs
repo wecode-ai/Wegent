@@ -305,6 +305,17 @@ async fn add_project_member(
     .content_type("application/json"))
 }
 
+#[brz_http_server::post("/api/v1/projects/:project_id/members",group=project_coordination)]
+async fn add_project_member_alias(
+    #[inject(state)] state: &ProjectState,
+    #[inject(mysql)] mysql: RequestMysql<'_>,
+    project_id: &str,
+    #[auth] principal: TransactionSessionUser,
+    body: Value,
+) -> Result<Response, FastApiError> {
+    add_project_member(state, mysql, project_id, principal, body).await
+}
+
 async fn reload(
     tx: &mut impl MysqlTransaction,
     id: i64,

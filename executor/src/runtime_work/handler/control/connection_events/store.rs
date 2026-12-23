@@ -212,9 +212,12 @@ fn save(
     Ok(())
 }
 
+fn empty_state() -> Value {
+    json!({"version":1,"operations":{},"observations":{},"observers":{},"inquiries":{}})
+}
+
 fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError> {
-    let mut state =
-        json!({"version":1,"operations":{},"observations":{},"observers":{},"inquiries":{}});
+    let mut state = empty_state();
     let now = now_ms();
     let (sql, args): (&str, Vec<&dyn rusqlite::ToSql>) = match &scope {
         Scope::Row(section, id) => ("SELECT section,id,value FROM records WHERE section=?1 AND id=?2", vec![section,id]),
@@ -267,6 +270,10 @@ pub(super) fn read<T>(
     scope: Scope<'_>,
     query: impl FnOnce(&Value) -> Result<T, AppIpcError>,
 ) -> Result<T, AppIpcError> {
+    // Polls before the first subscription must not initialize an empty SQLite database.
+    if !path.try_exists().map_err(storage)? {
+        return query(&empty_state());
+    }
     let connection = open(path)?;
     query(&load(&connection, scope)?)
 }
@@ -276,6 +283,9 @@ pub(super) fn due_local_observations(
     now: i64,
     authorized_inquiry_owner: impl Fn(i64) -> bool,
 ) -> Result<std::collections::BTreeSet<(String, Option<String>)>, AppIpcError> {
+    if !path.try_exists().map_err(storage)? {
+        return Ok(Default::default());
+    }
     let connection = open(path)?;
     let mut statement = connection
         .prepare(
@@ -409,6 +419,9 @@ pub(in crate::runtime_work::handler) fn transact<T>(
 /// The indexed consumer count is updated in the same transaction as each lease.
 /// A bounded batch keeps reclamation independent of the number of past activations.
 pub(super) fn unreferenced(path: &Path) -> Result<Vec<String>, AppIpcError> {
+    if !path.try_exists().map_err(storage)? {
+        return Ok(Vec::new());
+    }
     let connection = open(path)?;
     let mut statement = connection
         .prepare("SELECT id FROM records WHERE section='observations' AND consumers=0 LIMIT 32")

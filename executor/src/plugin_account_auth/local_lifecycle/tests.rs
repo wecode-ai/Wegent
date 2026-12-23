@@ -4,6 +4,7 @@ use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex};
 
 #[cfg(unix)]
 mod background_login;
+mod durable_sync;
 
 type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
@@ -640,63 +641,6 @@ async fn registration_reuses_installation_but_reads_the_new_account_binding() {
         .unwrap();
     assert_eq!(explicit["account_id"], "explicit");
     assert_eq!(explicit["connection_id"], "other");
-}
-
-#[tokio::test]
-async fn registration_deadline_includes_target_admission_and_leaves_other_packages_available() {
-    let _guard = super::super::broker::test_lock().lock().await;
-    let temp = tempfile::tempdir().unwrap();
-    let (_, _, root, _) = relocated_fixture(temp.path());
-    let other = temp.path().join("local");
-    fs::create_dir_all(other.join(".codex-plugin")).unwrap();
-    fs::write(
-        other.join(".codex-plugin/plugin.json"),
-        r#"{"connectors":[]}"#,
-    )
-    .unwrap();
-    let (ready, held) = oneshot::channel();
-    let (release, blocked) = std::sync::mpsc::channel();
-    let busy = tokio::spawn(authorization::blocking_target(root.clone(), move || {
-        ready.send(()).unwrap();
-        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
-        Ok(())
-    }));
-    held.await.unwrap();
-    let connected = Arc::new(AtomicBool::new(true));
-    let transport = Transport::default();
-    *transport.1.lock().unwrap() = Some(json!({"user_id":42}));
-    let _running = super::super::broker::start(transport, temp.path().to_owned(), connected, false)
-        .await
-        .unwrap();
-    queue_login(prepare_login(&root, "mail", false));
-    assert!(login_pending(&root, "mail"));
-    let other_plugin = ResolvedConnector {
-        id: 43,
-        root: &other,
-        slug: "other",
-        scope: AuthorizationScope::capture(),
-    };
-    let status = tokio::time::timeout(
-        Duration::from_secs(1),
-        other_plugin.exchange("status", &Value::Null, None),
-    )
-    .await
-    .expect("a blocked login must not occupy the lifecycle worker")
-    .unwrap();
-    assert_eq!(status["status"], "ok");
-    background::cancel(&root, "mail");
-    assert!(!login_pending(&root, "mail"));
-    let (expired, available) = tokio::join!(
-        register(&root, "mail", &Value::Null, None, Duration::from_millis(50)),
-        tokio::time::timeout(Duration::from_secs(1), exchange(&other, "mail", "status")),
-    );
-    release.send(()).unwrap();
-    busy.await.unwrap().unwrap();
-    assert_eq!(expired, Err(AuthError("plugin_auth_timeout")));
-    assert_eq!(
-        available.expect("another plugin must not wait for this target"),
-        Ok(None)
-    );
 }
 
 #[tokio::test]

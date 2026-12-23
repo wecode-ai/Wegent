@@ -397,16 +397,13 @@ def check_knowledge_base_access_for_restricted_analyst_by_ids(
         .all()
     )
 
-    for kb in kbs:
-        # Personal knowledge bases (namespace='default') are always accessible
-        if kb.namespace == "default":
-            continue
+    from app.services.knowledge import group_permissions
 
-        # Check if user is a Restricted Analyst in this group
-        has_access, reason = check_knowledge_base_access_for_restricted_analyst(
-            db, user_id, kb.namespace
+    names = sorted({kb.namespace for kb in kbs if kb.namespace != "default"})
+    if group_permissions.get_restricted_analyst_groups(db, user_id, names):
+        return False, (
+            "Restricted Analysts cannot access knowledge base content. "
+            "You can view conversations but cannot retrieve document content, "
+            "structure, or summaries from group knowledge bases."
         )
-        if not has_access:
-            return has_access, reason
-
     return True, ""

@@ -77,6 +77,22 @@ def _parse_client_credentials(
     return unquote_plus(basic_client_id), unquote_plus(basic_secret)
 
 
+def _provider_base_url() -> str:
+    return oauth_provider_issuer()
+
+
+async def oauth_provider_metadata() -> OAuthProviderMetadata:
+    base = _provider_base_url()
+    return OAuthProviderMetadata(
+        issuer=base,
+        authorization_endpoint=f"{base}/external/oauth/authorize",
+        token_endpoint=f"{base}/external/oauth/token",
+        revocation_endpoint=f"{base}/external/oauth/revoke",
+        jwks_uri=f"{base}/external/oauth/jwks",
+        userinfo_endpoint=f"{base}/external/oauth/userinfo",
+    )
+
+
 async def jwks(db: Session = Depends(get_db)) -> OAuthJwks:
     return oauth_provider_service.jwks(db)
 
@@ -124,6 +140,32 @@ async def get_authorization_request(
 ):
     try:
         return await oauth_provider_service.get_authorization_request(db, request_id)
+    except OAuthProviderError as exc:
+        return _oauth_error(exc)
+
+
+async def approve_authorization_request(
+    request_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    try:
+        return await oauth_provider_service.decide_authorization(
+            db, request_id=request_id, user=current_user, approved=True
+        )
+    except OAuthProviderError as exc:
+        return _oauth_error(exc)
+
+
+async def deny_authorization_request(
+    request_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    try:
+        return await oauth_provider_service.decide_authorization(
+            db, request_id=request_id, user=current_user, approved=False
+        )
     except OAuthProviderError as exc:
         return _oauth_error(exc)
 

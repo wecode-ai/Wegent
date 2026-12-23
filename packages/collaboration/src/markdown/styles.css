@@ -147,3 +147,16 @@
 .composer-mention-label {
   font: inherit;
 }
+
+@media (hover: hover) and (pointer: fine) {
+  .markdown-diagram:not(:hover):not(:has(.diagram-toolbar :focus-visible)) > .diagram-toolbar {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .markdown-diagram > .diagram-toolbar {
+    transition: opacity 120ms ease-out;
+  }
+}

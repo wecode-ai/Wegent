@@ -10,12 +10,13 @@ import {
 } from '@/api/cloud/connectorApps'
 import {
   canSyncLocalLogin,
+  deviceAuthTarget,
   isLocalBrowserConnector,
   isLocalConnector,
   isLocalConnectorAuthBusy,
   isPythonRuntimeUnavailableError,
   localConnectorAuthHealth,
-  localConnectorAuthDisplayState,
+  pluginDetailAuthState,
   localConnectorAuthLogout,
   localConnectorAuthStart,
   LocalConnectorAuthLogoutError,
@@ -196,8 +197,16 @@ export function usePluginWorkspaceConnectors({
         authorized = false
         continue
       }
+      let loginTarget = deviceAuthTarget(target)
       try {
-        const health = await waitForLocalConnectorAuthAvailability(target)
+        const health = await waitForLocalConnectorAuthAvailability(loginTarget)
+        if (target.localAuth?.managedRecovery && health.actionScope !== 'local') {
+          loginTarget = {
+            ...target,
+            accountId: health.accountId,
+            connectionId: health.connectionId,
+          }
+        }
         if (!isCurrent()) return false
         const action = localQrManageActionFromHealth(health)
         if (action === 'logout') continue
@@ -215,7 +224,7 @@ export function usePluginWorkspaceConnectors({
       try {
         if (!isCurrent()) return false
         await promptLocalConnectorAuth({
-          target,
+          target: loginTarget,
           purpose: 'install',
           title: isLocalBrowserConnector(connector)
             ? t('workbench.plugins_local_browser_install_title', {
@@ -329,15 +338,8 @@ export function usePluginWorkspaceConnectors({
       if (action !== 'logout') {
         try {
           const login = !state || state === 'disconnected' || state === 'disabled'
-          const localLogin =
-            canSyncLocalLogin(operationTarget) &&
-            (login || (state === 'local_only' && !target.localAuth?.managedRecovery))
-          if (localLogin)
-            operationTarget = {
-              ...target,
-              purpose: 'local_with_sync',
-              ...(target.localAuth?.managedRecovery ? { preferLocalLogin: true } : {}),
-            }
+          const localLogin = canSyncLocalLogin(operationTarget) && login
+          if (localLogin) operationTarget = deviceAuthTarget(target)
           // Reuse and enqueue in one local check; only a missing login opens the dialog.
           const health = localLogin
             ? await localConnectorAuthStart({ ...operationTarget, reuseLocalAuth: true })
@@ -364,12 +366,6 @@ export function usePluginWorkspaceConnectors({
             )
             return
           }
-          if (nextAction === 'wait' || (localLogin && nextAction === 'logout')) {
-            const state = localConnectorAuthDisplayState(health)
-            if (state) connectorHealth.remember(slug, state, binding)
-            return
-          }
-          action = nextAction === 'disabled' ? 'login' : nextAction
           // Isolated recovery requires a proof unless the CLI confirmed an independent profile.
           if (
             !localLogin ||
@@ -384,6 +380,22 @@ export function usePluginWorkspaceConnectors({
               ...(health.connectionId ? { connectionId: health.connectionId } : {}),
             }
           }
+          if (
+            state === 'pending' ||
+            nextAction === 'wait' ||
+            (localLogin && nextAction === 'logout')
+          ) {
+            const nextState = pluginDetailAuthState(health, target, state)
+            const { accountId, connectionId } = operationTarget
+            if (nextState)
+              connectorHealth.remember(
+                slug,
+                nextState,
+                accountId || connectionId ? { accountId, connectionId } : undefined
+              )
+            return
+          }
+          action = nextAction === 'disabled' ? 'login' : nextAction
         } catch (error) {
           if (!detailIsCurrent()) return
           if (isPythonRuntimeUnavailableError(error)) {
@@ -421,9 +433,11 @@ export function usePluginWorkspaceConnectors({
         connectorHealth.clearError()
         setPluginDetailActionError(null)
         try {
-          const result = await localConnectorAuthLogout(operationTarget)
+          const result = await localConnectorAuthLogout(deviceAuthTarget(operationTarget))
           if (!detailIsCurrent()) return
-          connectorHealth.remember(slug, result.connected === true ? 'connected' : 'disconnected')
+          const signedOut = target.purpose === 'managed_recovery' ? 'disabled' : 'disconnected'
+          if (result.connected === true) connectorHealth.remember(slug, 'connected', binding)
+          else connectorHealth.remember(slug, signedOut)
           if (githubCli) notifyLocalPluginSkillsChanged()
         } catch (error) {
           if (isLocalConnectorAuthBusy(error)) {

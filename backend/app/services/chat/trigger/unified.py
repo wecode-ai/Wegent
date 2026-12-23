@@ -261,6 +261,38 @@ async def build_execution_request(
         allow_new_session_fallback=allow_new_session_fallback,
     )
 
+    return await enrich_execution_request(
+        request=request,
+        task=task,
+        assistant_subtask=assistant_subtask,
+        team=team,
+        user=user,
+        message=message,
+        user_subtask_id=user_subtask_id,
+        payload=payload,
+        knowledge_base_refs=knowledge_base_refs,
+        knowledge_base_names=knowledge_base_names,
+        attachment_ids=attachment_ids,
+        web_runtime_guidance=web_runtime_guidance,
+    )
+
+
+async def enrich_execution_request(
+    *,
+    request: "ExecutionRequest",
+    task: TaskResource,
+    assistant_subtask: Subtask,
+    team: Kind,
+    user: User,
+    message: Union[str, list],
+    user_subtask_id: Optional[int],
+    payload: Any = None,
+    knowledge_base_refs: Optional[List[Dict[str, Any]]] = None,
+    knowledge_base_names: Optional[List[Dict[str, str]]] = None,
+    attachment_ids: Optional[List[int]] = None,
+    web_runtime_guidance: Optional[bool] = None,
+) -> "ExecutionRequest":
+    """Apply caller-owned contexts and guidance to a prepared request."""
     from app.services.execution import TaskRequestBuilder
 
     db = SessionLocal()

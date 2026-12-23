@@ -261,7 +261,9 @@ export async function verifyPluginAuthSourceRecovery({
       `[data-testid="plugins-installed-strip-item-${installedId}"]`
     )
     await control.command('click', '[data-testid="plugin-connection-manage-group:sites"]')
-    await control.command('waitFor', '[data-testid="plugin-connector-source-disconnect"]', {
+    // The independent CLI is still signed in during managed recovery.
+    await control.command('waitFor', '[data-testid="plugin-connector-source-continue"]', {
+      text: '退出登录',
       enabled: true,
     })
     await control.command('click', '[data-testid="plugin-connector-source-cancel"]')

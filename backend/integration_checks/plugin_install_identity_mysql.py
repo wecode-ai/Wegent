@@ -108,6 +108,10 @@ def _seed_catalog(context, active: bool, warm_state: bool):
 def test_http_reinstall_uses_existing_identity_with_real_mysql_and_redis(
     context, monkeypatch, caplog, entry, active, warm_state
 ):
+    # This test app has no Rust listener. Validate the JWT against the test database.
+    from tests.ipc_auth import install_session
+
+    install_session(monkeypatch)
     plugin_id, slug, name, state_id = _seed_catalog(context, active, warm_state)
 
     @contextmanager

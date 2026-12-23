@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_db
 from app.core.config import settings
 from app.core.session_token import MODEL_INFERENCE_SCOPE, is_user_session_payload
+from app.ipc import auth as session_auth
 from app.models.api_key import KEY_TYPE_PERSONAL, KEY_TYPE_SERVICE, APIKey
 from app.models.user import User
 from app.schemas.user import TokenData
@@ -82,8 +83,28 @@ def extract_authorization_token(authorization: Optional[str]) -> str:
 def get_current_user(
     token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)
 ) -> User:
-    user, _ = _authenticated_user(token, db, allow_inference=False)
-    return user
+    with _get_tracer().start_as_current_span("auth.get_current_user") as span:
+        if is_telemetry_enabled():
+            span.set_attribute(SpanAttributes.AUTH_METHOD, "jwt")
+            span.set_attribute(SpanAttributes.AUTH_TOKEN_TYPE, "bearer")
+            span.set_attribute(SpanAttributes.AUTH_SOURCE, "authorization_header")
+        try:
+            user = session_auth.session_user(db, token)
+            if user is None:
+                raise session_auth.unauthorized()
+            if not user.is_active:
+                raise session_auth.unauthorized("User not activated")
+        except HTTPException as exc:
+            if is_telemetry_enabled():
+                span.set_attribute(SpanAttributes.AUTH_RESULT, "failure")
+                span.set_attribute(SpanAttributes.AUTH_FAILURE_REASON, exc.detail)
+            raise
+        if is_telemetry_enabled():
+            span.set_attribute(SpanAttributes.USER_NAME, user.user_name)
+            span.set_attribute(SpanAttributes.AUTH_RESULT, "success")
+            span.set_attribute(SpanAttributes.USER_ID, str(user.id))
+            _set_user_context(user_id=str(user.id), user_name=user.user_name)
+        return user
 
 
 @dataclass(frozen=True)
@@ -455,6 +476,17 @@ def get_admin_user(current_user: User = Depends(get_current_user)) -> User:
 
 
 def get_current_user_from_token(token: str, db: Session) -> Optional[User]:
+    if not token:
+        return None
+    user = session_auth.optional_session_user(db, token)
+    if user is None or not user.is_active:
+        return None
+    if is_telemetry_enabled():
+        _set_user_context(user_id=str(user.id), user_name=user.user_name)
+    return user
+
+
+def _legacy_get_current_user_from_token(token: str, db: Session) -> Optional[User]:
     """
     Get current user from a JWT token, returning ``None`` only when it is invalid.
 
@@ -614,9 +646,8 @@ def get_auth_context(
                     token = parts[1].strip()
                     # Skip wg- prefixed tokens: already handled by get_api_key_from_header
                     if not token.startswith("wg-"):
-                        from app.core.auth_utils import verify_jwt_token_with_db
 
-                        user = verify_jwt_token_with_db(db, token)
+                        user = session_auth.optional_session_user(db, token)
                         if user and user.is_active:
                             if is_telemetry_enabled():
                                 span.set_attribute(SpanAttributes.AUTH_METHOD, "jwt")
@@ -641,9 +672,7 @@ def get_auth_context(
                             return AuthContext(user=user, api_key_name=None)
 
                         # Try task token as fallback
-                        from app.services.auth.task_token import verify_task_token
-
-                        token_info = verify_task_token(token)
+                        token_info = session_auth.verify_task_token(token)
                         if token_info:
                             user = (
                                 db.query(User)
@@ -935,7 +964,7 @@ def get_current_user_flexible_for_executor(
     Raises:
         HTTPException: 401 if authentication fails
     """
-    from app.core.auth_utils import is_api_key, verify_api_key, verify_jwt_token_with_db
+    from app.core.auth_utils import is_api_key, verify_api_key
 
     with _get_tracer().start_as_current_span(
         "auth.get_current_user_flexible_for_executor"
@@ -1006,7 +1035,7 @@ def get_current_user_flexible_for_executor(
                 span.set_attribute(SpanAttributes.AUTH_METHOD, "jwt")
                 span.set_attribute(SpanAttributes.AUTH_SOURCE, "authorization_header")
 
-            user = verify_jwt_token_with_db(db, token)
+            user = session_auth.optional_session_user(db, token)
             if user:
                 if is_telemetry_enabled():
                     span.set_attribute(SpanAttributes.AUTH_RESULT, "success")
@@ -1073,7 +1102,7 @@ def get_current_user_jwt_apikey_tasktoken(
     Raises:
         HTTPException: 401 if authentication fails
     """
-    from app.core.auth_utils import is_api_key, verify_api_key, verify_jwt_token_with_db
+    from app.core.auth_utils import is_api_key, verify_api_key
     from app.services.auth.task_token import verify_task_token
 
     with _get_tracer().start_as_current_span(
@@ -1144,7 +1173,7 @@ def get_current_user_jwt_apikey_tasktoken(
                 span.set_attribute(SpanAttributes.AUTH_METHOD, "jwt")
                 span.set_attribute(SpanAttributes.AUTH_SOURCE, "authorization_header")
 
-            user = verify_jwt_token_with_db(db, token)
+            user = session_auth.optional_session_user(db, token)
             if user:
                 if oauth2_token == token:
                     request.state.user_session_id = user.id
@@ -1223,6 +1252,20 @@ def get_personal_resource_user(
 
 
 def get_current_user_optional(
+    token: Optional[str] = Depends(oauth2_scheme_optional),
+    db: Session = Depends(get_db),
+) -> Optional[User]:
+    if not token:
+        return None
+    user = session_auth.optional_session_user(db, token)
+    if user is None or not user.is_active:
+        return None
+    if is_telemetry_enabled():
+        _set_user_context(user_id=str(user.id), user_name=user.user_name)
+    return user
+
+
+def _legacy_get_current_user_optional(
     token: Optional[str] = Depends(oauth2_scheme_optional),
     db: Session = Depends(get_db),
 ) -> Optional[User]:
