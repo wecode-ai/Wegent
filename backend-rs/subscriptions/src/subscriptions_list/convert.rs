@@ -246,10 +246,9 @@ pub(crate) fn convert_to_subscription_in_db(
         preserve_history: spec.preserve_history.unwrap_or(false),
         history_message_count: spec.history_message_count.unwrap_or(10),
         knowledge_base_refs: spec.knowledge_base_refs.clone(),
-        notification_webhooks: spec
-            .notification_webhooks
-            .clone()
-            .unwrap_or_else(|| Value::Null),
+        notification_webhooks: decrypt_webhook_secrets(
+            spec.notification_webhooks.clone().unwrap_or(Value::Null),
+        ),
         skill_refs: spec.skill_refs.clone(),
         market_whitelist_user_ids: Some(market_whitelist_user_ids),
         id: row.id,
@@ -292,6 +291,35 @@ pub(crate) fn convert_to_subscription_in_db(
         created_at: pydantic_datetime(row.created_at),
         updated_at: pydantic_datetime(row.updated_at),
     }
+}
+
+/// _decrypt_webhook_secrets: stored webhook signing keys keep the source's
+/// ENC: marker; the API returns them decrypted for display.
+fn decrypt_webhook_secrets(webhooks: Value) -> Value {
+    let Value::Array(entries) = webhooks else {
+        return webhooks;
+    };
+    let entries = entries
+        .into_iter()
+        .map(|entry| {
+            let Value::Object(mut object) = entry else {
+                return entry;
+            };
+            let raw = object
+                .get("secret")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if let Some(raw) = raw
+                && let Some(encrypted) = raw.strip_prefix("ENC:")
+            {
+                let decrypted = wegent_identity::sensitive_data::decrypt_sensitive_data(encrypted)
+                    .unwrap_or(raw);
+                object.insert("secret".to_string(), json!(decrypted));
+            }
+            Value::Object(object)
+        })
+        .collect();
+    Value::Array(entries)
 }
 
 /// The follow service builds SubscriptionInDB from a smaller field set than

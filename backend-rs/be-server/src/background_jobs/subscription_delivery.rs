@@ -231,7 +231,10 @@ fn secret(value: &Value, key: &str) -> Result<String> {
     let Some(raw) = value[key].as_str().filter(|v| !v.is_empty()) else {
         return Ok(String::new());
     };
-    wegent_identity::sensitive_data::decrypt_sensitive_data(raw)
+    // Subscription webhook signing keys carry the source's ENC: marker; the
+    // legacy dispatcher strips it before decrypting.
+    let encrypted = raw.strip_prefix("ENC:").unwrap_or(raw);
+    wegent_identity::sensitive_data::decrypt_sensitive_data(encrypted)
         .map_err(|_| anyhow::anyhow!("Notification credential decryption failed"))
 }
 async fn post(
@@ -556,6 +559,20 @@ mod tests {
         }
         let config = json!({"notification_level":"notify","notification_channel_ids":[42,31]});
         assert_eq!(notification_channels(&config).collect::<Vec<_>>(), [42, 31]);
+    }
+    #[test]
+    fn webhook_signing_key_accepts_the_enc_marker() {
+        wegent_identity::sensitive_data::use_test_key();
+        let plain = "SECtest-signing-key";
+        let encrypted = format!(
+            "ENC:{}",
+            wegent_identity::sensitive_data::encrypt_sensitive_data(plain).unwrap()
+        );
+        let stored =
+            json!({"url":"https://oapi.dingtalk.com/robot/send?access_token=t","secret":encrypted});
+        assert_eq!(secret(&stored, "secret").unwrap(), plain);
+        let raw = json!({"url":"u","secret":plain});
+        assert_eq!(secret(&raw, "secret").unwrap(), plain);
     }
     #[test]
     fn signatures_use_provider_specific_key_and_message_order() {
