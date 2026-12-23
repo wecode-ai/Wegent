@@ -27,7 +27,7 @@ export function createWorkbenchOwnerObservations(state: WorkbenchSessionState, t
       })
   }
   return {
-    observe(services: WorkbenchServices, cloud: boolean) {
+    observe(services: WorkbenchServices, cloud: boolean, active = true) {
       if (!releaseFocus) {
         state.lifecycleStore.setWindowFocused(isMainWindowFocused())
         releaseFocus = subscribeMainWindowFocus(focused =>
@@ -36,8 +36,13 @@ export function createWorkbenchOwnerObservations(state: WorkbenchSessionState, t
         trace('mounted')
       }
       const current = state.getSnapshot().state
-      if (
+      if (!active) {
+        previousApi = undefined
+        previousWork = undefined
+        previousDevices = undefined
+      } else if (
         services.deviceApi &&
+        (!current.isBootstrapping || current.devices.length > 0) &&
         (previousApi !== services.deviceApi ||
           previousWork !== current.runtimeWork ||
           previousDevices !== current.devices)
@@ -47,7 +52,10 @@ export function createWorkbenchOwnerObservations(state: WorkbenchSessionState, t
         previousDevices = current.devices
         getChangeRequestMonitor(services.deviceApi).syncConnectionObservations(
           current.runtimeWork,
-          current.devices
+          current.devices,
+          current.isBootstrapping && current.runtimeWork === null
+            ? { preserveObservations: true }
+            : undefined
         )
       }
       if (import.meta.env.VITE_WEWORK_E2E === 'true') {
