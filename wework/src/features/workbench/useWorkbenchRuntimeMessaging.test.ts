@@ -2,6 +2,8 @@ import i18n from '@/i18n'
 import { createPaneSubmissionCommands } from '@/components/layout/workbenchPaneSubmissionCommands'
 import { createPaneQueueGoalCommands } from '@/components/layout/workbenchPaneQueueGoalCommands'
 import { sendTemporaryChatMessage } from '@/components/layout/workspace-panels/temporaryChatSend'
+import { createTemporaryChatSession } from '@/components/layout/workspace-panels/temporaryChatSession'
+import { createRuntimeContextUsageStore } from '@wegent/chat-core/runtime-context-usage'
 import { runtimePaneQueue } from '@/components/layout/workspace-panels/runtimePaneQueues'
 import { RuntimeConversationQueue } from '@wegent/collaboration/execution/runtimeConversationQueue'
 import type { RuntimePaneQueuedMessage } from '@/types/workbench'
@@ -257,11 +259,50 @@ test('retains the queued next draft when opening the first side chat fails', asy
   context.address = null
   context.createTask = undefined
   context.conversationQueue = queue
+  const session = createTemporaryChatSession()
+  const observe = (address: RuntimeTaskAddress | null) =>
+    session.observe({
+      instanceId: context.instanceId,
+      address,
+      opening: Boolean(address),
+      initialAddress: null,
+      initialInput: '',
+      writeDraft: vi.fn(),
+      autoSubmitInitialInput: false,
+      sendInitialInput: vi.fn(),
+      modelPending: false,
+      active: true,
+      readOnly: false,
+      sendEphemeral: true,
+      hideProcessing: false,
+      markReadWhenActive: false,
+      messageViewId: context.instanceId,
+      lifecycleStore: context.lifecycleStore,
+      contextUsageStore: createRuntimeContextUsageStore(),
+      loadTranscript: vi.fn(),
+      subscribeStream: () => () => {},
+      queue,
+      queuePort: () => context.queuePort,
+    })
+  let observation = observe(null)
+  let unsubscribe = observation.subscribe(vi.fn())
+  context.sessionCommands = observation.commands
+  context.setError = observation.commands.setError
+  context.setAddress = context.updateAddress = address => {
+    unsubscribe()
+    observation = observe(address)
+    unsubscribe = observation.subscribe(vi.fn())
+  }
+  const provisional = { deviceId: 'device', taskId: 'pending' }
   let fail!: () => void
-  context.createTemporaryRuntimeTask = vi.fn(
-    () =>
+  context.createTemporaryRuntimeTask = vi.fn<typeof context.createTemporaryRuntimeTask>(
+    (_message, options) =>
       new Promise<false>(resolve => {
-        fail = () => resolve(false)
+        fail = () => {
+          options?.onError?.('Source not ready')
+          resolve(false)
+        }
+        void options?.onRuntimeTaskOptimisticOpen?.(provisional)
       })
   )
 
@@ -270,10 +311,13 @@ test('retains the queued next draft when opening the first side chat fails', asy
   await expect(sendTemporaryChatMessage(context, 'new draft')).resolves.toBe(true)
   expect(queue.getSnapshot()).toMatchObject([{ content: 'new draft', status: 'queued' }])
 
-  const pending = { ...context, address: { deviceId: 'device', taskId: 'pending' }, opening: true }
+  const pending = { ...context, address: provisional, opening: true }
   await expect(sendTemporaryChatMessage(pending, 'another draft')).resolves.toBe(true)
   fail()
   await expect(opening).resolves.toBe(false)
+  const failure = observation.getSnapshot().error
+  unsubscribe()
+  expect(failure).toBe('Source not ready')
   expect(context.sessionCommands.nativeSubmissionPending()).toBe(false)
   expect(queue.getSnapshot()).toMatchObject([
     { content: 'new draft', status: 'queued' },

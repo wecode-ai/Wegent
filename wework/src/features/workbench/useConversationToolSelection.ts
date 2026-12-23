@@ -146,8 +146,9 @@ export function currentAntigravityBilling(
   read: ReadCatalog | undefined,
   device: string
 ): AntigravityBillingState {
-  const data = read ? liveCatalogs.get(read)?.get(device)?.getSnapshot().data : undefined
-  if (!data || data.billingPending) return { known: false, useAppKey: false }
+  const snapshot = read ? liveCatalogs.get(read)?.get(device)?.getSnapshot() : undefined
+  const data = snapshot?.status === 'ready' ? snapshot.data : undefined
+  if (!data || data.failed || data.billingPending) return { known: false, useAppKey: false }
   return { known: true, useAppKey: data.useAppKey === true }
 }
 

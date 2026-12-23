@@ -551,7 +551,11 @@ export function createTemporaryChatSession() {
                         historyError: null,
                         historyLoadingMoreBefore: false,
                         pendingTerminalTurnId: null,
-                        error: null,
+                        // A rejected optimistic open returns to the same draft with its send error.
+                        error:
+                          options?.opening && !identity && ownerKey(requested) === observedOwner
+                            ? state.error
+                            : null,
                         sending: false,
                         acceptedSourceMessageIds: [],
                         hiddenRequestUserInputIds: new Set<string>(),

@@ -45,6 +45,25 @@ function deferred<T>() {
 }
 
 describe('useConversationToolCatalog', () => {
+  test('keeps other tools visible without assuming subscription when the ACP store fails', async () => {
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({
+        models: [],
+        provider_instances: [{ id: 'codex', runtime: 'codex', label: 'Codex', available: true }],
+        errors: ['acp_provider_store_unavailable'],
+      })
+      .mockResolvedValueOnce({ models: [], provider_instances: providerInstances(true) })
+    const { result } = renderHook(() => useConversationToolCatalog('device-a', read, true))
+    await waitFor(() => expect(result.current.failed).toBe(true))
+    expect(result.current.instances?.[0]?.id).toBe('codex')
+    expect(currentAntigravityBilling(read, 'device-a').known).toBe(false)
+
+    act(() => result.current.reload())
+    await waitFor(() => expect(result.current.failed).toBe(false))
+    expect(currentAntigravityBilling(read, 'device-a')).toEqual({ known: true, useAppKey: true })
+  })
+
   test('keeps the loaded inventory visible while cross-window billing eligibility refreshes', async () => {
     const billing: {
       current?: ReturnType<typeof deferred<{ models: []; antigravity_app_key: boolean }>>
