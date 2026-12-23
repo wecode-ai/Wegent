@@ -69,7 +69,13 @@ async function verifyDeviceRenameWithoutLoadingFlicker(control, deviceId, origin
   const renameButton = `[data-testid="connection-rename-button-${deviceId}"]`
   const renameInput = `[data-testid="connection-rename-input-${deviceId}"]`
   const renameSave = `[data-testid="connection-rename-save-${deviceId}"]`
-  const deviceRow = `[data-testid="connection-device-${deviceId}"]`
+  const deviceSelect = `[data-testid="cloud-work-select-${deviceId}"]`
+  const waitForExactName = expected =>
+    waitForCondition(
+      async () => (await control.command('getText', deviceSelect)).trim() === expected,
+      DEFAULT_STEP_TIMEOUT_MS,
+      `Device name did not update to "${expected}"`
+    )
   await observeWithoutCloudWorkLoading(control, { label: 'cloud-device-rename' }, async () => {
     await control.command('clickWhenEnabled', renameButton)
     await control.command('fill', renameInput, { value: renamed })
@@ -78,10 +84,7 @@ async function verifyDeviceRenameWithoutLoadingFlicker(control, deviceId, origin
       visible: false,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
-    await control.command('waitFor', deviceRow, {
-      text: renamed,
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
+    await waitForExactName(renamed)
     await control.command('clickWhenEnabled', renameButton)
     await control.command('fill', renameInput, { value: originalName })
     await control.command('clickWhenEnabled', renameSave)
@@ -89,10 +92,7 @@ async function verifyDeviceRenameWithoutLoadingFlicker(control, deviceId, origin
       visible: false,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
-    await control.command('waitFor', deviceRow, {
-      text: originalName,
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
+    await waitForExactName(originalName)
   })
 }
 
@@ -714,6 +714,11 @@ export async function verifyCloudDeviceLifecycleFlow(control, cloud, createProje
   await control.command('waitFor', versionBadge, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
   await captureVerificationScreenshot(control, 'cloud-device-01-online.png')
   assert.match(await control.command('getText', versionBadge), /有新版本|update available/i)
+  await control.command(
+    'waitFor',
+    '[data-testid="cloud-work-projects-empty"], [data-testid^="cloud-work-project-"]',
+    { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
   await verifyDeviceRenameWithoutLoadingFlicker(
     control,
     CLOUD_DEVICE_ID,
