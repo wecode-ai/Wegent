@@ -74,6 +74,14 @@ def assert_rust_api_log(
         time.sleep(0.05)
 
 
+def assert_python_did_not_handle(request_id: str) -> None:
+    log = Path(os.environ["E2E_PYTHON_LOG"])
+    assert log.is_file(), "Python gateway log is required"
+    assert request_id not in log.read_text(), (
+        f"Access request {request_id} reached the Python fallback"
+    )
+
+
 class RecordingSitesServer:
     """Record Sites upstream calls and return scripted JSON responses."""
 
@@ -403,6 +411,7 @@ def verify_access_success(
         "expected_revision_number": 2,
     }
     assert_rust_api_log("PUT", f"/api/sites/{siteid}/access", 200, request_id)
+    assert_python_did_not_handle(request_id)
 
 
 def verify_access_validation(
@@ -425,6 +434,7 @@ def verify_access_validation(
     assert body["errors"][0]["type"] == "value_error"
     assert len(server.requests) == before, "Invalid access updates must not reach Sites"
     assert_rust_api_log("PUT", f"/api/sites/{siteid}/access", 422, request_id)
+    assert_python_did_not_handle(request_id)
 
 
 def verify_access_passthrough(
@@ -464,33 +474,38 @@ def verify_access_passthrough(
             "expected_revision_number": 2,
         }
         assert_rust_api_log("PUT", f"/api/sites/{siteid}/access", status, request_id)
+        assert_python_did_not_handle(request_id)
 
 
 def verify_access_auth(
     client: httpx.Client, siteid: str, owner: str, server: RecordingSitesServer
 ) -> None:
     before = len(server.requests)
+    anonymous_id = f"access-anon-{uuid4().hex[:8]}"
     response = client.put(
         f"/api/sites/{siteid}/access",
         headers={
             "Idempotency-Key": f"site-access-{uuid4().hex[:12]}",
-            "X-Request-ID": f"access-anon-{uuid4().hex[:8]}",
+            "X-Request-ID": anonymous_id,
         },
         json={"audience": "all"},
     )
     assert response.status_code == 401, response.text
     assert response.json() == {"detail": "Not authenticated"}
+    assert_python_did_not_handle(anonymous_id)
+    invalid_id = f"access-invalid-{uuid4().hex[:8]}"
     response = client.put(
         f"/api/sites/{siteid}/access",
         headers={
             "Authorization": "Bearer invalid-access-token",
             "Idempotency-Key": f"site-access-{uuid4().hex[:12]}",
-            "X-Request-ID": f"access-invalid-{uuid4().hex[:8]}",
+            "X-Request-ID": invalid_id,
         },
         json={"audience": "all"},
     )
     assert response.status_code == 401, response.text
     assert response.json() == {"detail": "Could not validate credentials"}
+    assert_python_did_not_handle(invalid_id)
     assert len(server.requests) == before, (
         "Unauthenticated updates must not reach Sites"
     )
