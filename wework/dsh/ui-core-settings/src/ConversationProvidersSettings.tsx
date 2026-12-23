@@ -197,7 +197,9 @@ export function ConversationProvidersSettings() {
         if (error === 'app_key_unavailable') refreshCatalog()
         else {
           void catalog.reload()
-          notifyProviderChange({ billingOnly: true })
+          // A rejected save did not change billing. Other panes already
+          // received the original invalidation, including those still loading.
+          if (!error) notifyProviderChange({ billingOnly: true })
         }
         return
       }

@@ -29,16 +29,20 @@ type Catalog = Vec<(Arc<AcpProvider>, Arc<Summary>)>;
 struct Cache {
     revision: String,
     entries: BTreeMap<String, Arc<Summary>>,
+    generations: BTreeMap<String, String>,
     catalog: Option<Arc<Catalog>>,
     catalog_dirty: bool,
+    corrections: u64,
     defaults: Option<Defaults>,
 }
 
 static CACHE: Mutex<Cache> = Mutex::new(Cache {
     revision: String::new(),
     entries: BTreeMap::new(),
+    generations: BTreeMap::new(),
     catalog: None,
     catalog_dirty: false,
+    corrections: 0,
     defaults: None,
 });
 
@@ -51,7 +55,7 @@ fn cached(revision: &str, id: &str) -> Result<Option<Arc<Summary>>, AppIpcError>
     })
 }
 
-fn remember(revision: &str, id: &str, summary: Summary) -> Result<Arc<Summary>, AppIpcError> {
+fn update_cache<T>(revision: &str, update: impl FnOnce(&mut Cache) -> T) -> Result<T, AppIpcError> {
     // Drop the previous catalog after releasing the lock.
     let _old;
     let mut cache = CACHE.lock().map_err(store_error)?;
@@ -61,14 +65,75 @@ fn remember(revision: &str, id: &str, summary: Summary) -> Result<Arc<Summary>, 
             Cache {
                 revision: revision.to_owned(),
                 entries: BTreeMap::new(),
+                generations: BTreeMap::new(),
                 catalog: None,
                 catalog_dirty: false,
+                corrections: 0,
                 defaults: None,
             },
         );
     }
-    let value = Arc::new(summary);
-    cache.entries.insert(id.to_owned(), value.clone());
+    Ok(update(&mut cache))
+}
+
+fn remember(revision: &str, id: &str, summary: Summary) -> Result<Arc<Summary>, AppIpcError> {
+    update_cache(revision, |cache| {
+        // A full decode can detect corruption that a same-length edit hides
+        // from the compact summary. Never republish the stale summary.
+        if let Some(existing) = cache.entries.get(id) {
+            if summary.status.error.as_deref() != Some("invalid_provider_snapshot")
+                || existing.status.error.as_deref() == Some("invalid_provider_snapshot")
+            {
+                return existing.clone();
+            }
+            cache.catalog_dirty = true;
+            cache.corrections += 1;
+            cache.defaults = None;
+        }
+        let value = Arc::new(summary);
+        cache.entries.insert(id.to_owned(), value.clone());
+        value
+    })
+}
+
+pub(super) fn generation(db: &Connection, id: &str) -> Result<Option<String>, AppIpcError> {
+    if id == app_key::ID {
+        return Ok(lookup(db, id)?.map(|info| info.generation.clone()));
+    }
+    let _snapshot = if db.is_autocommit() {
+        Some(db.unchecked_transaction().map_err(store_error)?)
+    } else {
+        None
+    };
+    let token = revision(db)?;
+    {
+        let cache = CACHE.lock().map_err(store_error)?;
+        if cache.revision == token {
+            if let Some(value) = cache
+                .entries
+                .get(id)
+                .map(|info| &info.generation)
+                .or_else(|| cache.generations.get(id))
+            {
+                return Ok(Some(value.clone()));
+            }
+        }
+    }
+    // A binding check needs only the version, even for pre-summary rows.
+    let sql = if model_index::table_exists(db, "provider_inventory").map_err(store_error)? {
+        "SELECT generation FROM providers INDEXED BY providers_binding WHERE id=?1"
+    } else {
+        "SELECT coalesce(json_extract(config,'$.inventory.generation'),generation) FROM providers WHERE id=?1"
+    };
+    let value: Option<String> = db
+        .query_row(sql, [id], |row| row.get(0))
+        .optional()
+        .map_err(store_error)?;
+    if let Some(value) = &value {
+        update_cache(&token, |cache| {
+            cache.generations.insert(id.to_owned(), value.clone());
+        })?;
+    }
     Ok(value)
 }
 
@@ -92,6 +157,7 @@ pub(super) fn commit_change(
         if cache.revision == before && before != after {
             cache.revision = after;
             cache.entries.remove(id);
+            cache.generations.remove(id);
             if let Some(defaults) = &mut cache.defaults {
                 defaults.update(
                     id,
@@ -263,14 +329,23 @@ impl Defaults {
 
 pub(super) fn default_candidates(db: &Connection) -> Result<Vec<String>, AppIpcError> {
     let token = revision(db)?;
-    let (mut ids, mut after) = {
+    let (mut ids, mut after, corrections) = {
         let cache = CACHE.lock().map_err(store_error)?;
         match cache.defaults.as_ref().filter(|_| cache.revision == token) {
             Some(c) => (
                 c.ids.iter().take(3).cloned().collect::<Vec<_>>(),
                 c.after.clone(),
+                cache.corrections,
             ),
-            None => (Vec::new(), Some(String::new())),
+            None => (
+                Vec::new(),
+                Some(String::new()),
+                if cache.revision == token {
+                    cache.corrections
+                } else {
+                    0
+                },
+            ),
         }
     };
     let mut ordinary = ids.iter().filter(|id| id.as_str() != app_key::ID).count();
@@ -297,7 +372,7 @@ pub(super) fn default_candidates(db: &Connection) -> Result<Vec<String>, AppIpcE
         ids.push(id.clone());
     }
     let mut cache = CACHE.lock().map_err(store_error)?;
-    if cache.revision == token {
+    if cache.revision == token && cache.corrections == corrections {
         cache.defaults = Some(Defaults {
             ids: ids.iter().cloned().collect(),
             after,
@@ -331,11 +406,12 @@ pub(super) fn visit(
     if include_models {
         return visit_full(db, &token, consume);
     }
-    let (previous, dirty) = {
+    let (previous, dirty, corrections) = {
         let cache = CACHE.lock().map_err(store_error)?;
         (
             cache.catalog.clone().filter(|_| cache.revision == token),
             cache.catalog_dirty,
+            cache.corrections,
         )
     };
     if let Some(catalog) = previous.as_ref().filter(|_| !dirty) {
@@ -389,7 +465,7 @@ pub(super) fn visit(
         catalog.push((provider, info));
     }
     let mut cache = CACHE.lock().map_err(store_error)?;
-    if cache.revision == token {
+    if cache.revision == token && cache.corrections == corrections {
         cache.catalog = Some(Arc::new(catalog));
         cache.catalog_dirty = false;
     }
@@ -405,7 +481,7 @@ fn visit_full(
 ) -> Result<(), AppIpcError> {
     let skipped = {
         let cache = CACHE.lock().map_err(store_error)?;
-        let mut ids = vec![app_key::ID.to_owned()];
+        let mut ids = BTreeMap::new();
         if cache.revision == token {
             ids.extend(
                 cache
@@ -414,7 +490,7 @@ fn visit_full(
                     .filter(|(_, info)| {
                         info.status.error.as_deref() == Some("invalid_provider_snapshot")
                     })
-                    .map(|(id, _)| id.clone()),
+                    .map(|(id, info)| (id.clone(), info.clone())),
             );
         }
         ids
@@ -427,8 +503,10 @@ fn visit_full(
          FROM providers ORDER BY id",
         )
         .map_err(store_error)?;
+    let mut skip_ids = skipped.keys().map(String::as_str).collect::<Vec<_>>();
+    skip_ids.push(app_key::ID);
     let mut rows = query
-        .query([serde_json::to_string(&skipped).map_err(store_error)?])
+        .query([serde_json::to_string(&skip_ids).map_err(store_error)?])
         .map_err(store_error)?;
     while let Some(row) = rows.next().map_err(store_error)? {
         let provider = read_provider(row)?;
@@ -436,8 +514,11 @@ fn visit_full(
             row.get_ref(2).map_err(store_error)?,
             rusqlite::types::ValueRef::Null
         ) {
-            let info = lookup(db, &provider.id)?
-                .ok_or_else(|| invalid_provider("Missing ACP provider summary"))?;
+            let info = match skipped.get(&provider.id) {
+                Some(info) => info.clone(),
+                None => lookup(db, &provider.id)?
+                    .ok_or_else(|| invalid_provider("Missing ACP provider summary"))?,
+            };
             consume(provider, info.status.clone(), &info.generation)?;
         } else {
             let discovery = migrate_discovery(
@@ -447,7 +528,9 @@ fn visit_full(
                     .map_err(store_error)?,
             );
             let generation: String = row.get(3).map_err(store_error)?;
-            if cached(token, &provider.id)?.is_none() {
+            if discovery.error.as_deref() == Some("invalid_provider_snapshot")
+                || cached(token, &provider.id)?.is_none()
+            {
                 remember(
                     token,
                     &provider.id,
@@ -502,6 +585,43 @@ pub(super) fn migrate_discovery(snapshot: &[u8]) -> Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_read_invalidates_a_stale_same_size_summary() {
+        crate::test_env::run_with_executor_home(async {
+            let id = AcpProvider::opencode().id;
+            persist_provider(
+                &AcpProvider::opencode(),
+                &Discovery::available_for_test(),
+                None,
+            )
+            .unwrap();
+            let db = provider_db().unwrap();
+            let raw = serde_json::to_string(&Discovery::available_for_test()).unwrap();
+            for summary_first in [true, false] {
+                db.execute(
+                    "UPDATE providers SET snapshot=?2 WHERE id=?1",
+                    params![
+                        id,
+                        raw.replace("models", if summary_first { "broken" } else { "absent" })
+                    ],
+                )
+                .unwrap();
+                if summary_first {
+                    read_catalog(false, false).unwrap();
+                    model_index::default_model(None).unwrap();
+                }
+                let (full, models) = read_catalog(false, true).unwrap();
+                assert!(models.is_empty());
+                assert_eq!(read_catalog(false, false).unwrap().0, full);
+                assert!(model_index::default_model(None).unwrap().is_none());
+                assert!(model_index::pinned_model(&id, "test-model")
+                    .unwrap()
+                    .is_none());
+                assert!(model_index::search("test-model", None).unwrap().is_empty());
+            }
+        });
+    }
 
     #[test]
     fn defaults_continue_after_a_removed_candidate_and_see_reinsertions() {

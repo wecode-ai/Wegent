@@ -736,7 +736,7 @@ fn provider_db() -> Result<Connection, AppIpcError> {
 }
 
 fn generation_in(db: &Connection, id: &str) -> Result<Option<String>, AppIpcError> {
-    Ok(inventory::lookup(db, id)?.map(|info| info.generation.clone()))
+    inventory::generation(db, id)
 }
 
 pub(super) fn provider_generation(id: &str) -> Result<Option<String>, AppIpcError> {
