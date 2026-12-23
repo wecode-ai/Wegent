@@ -309,6 +309,8 @@ The send button and its **Send options** menu share a button group inside the bo
 
 Failed comment persistence retains the draft and selections without applying changes. If the comment succeeds but assignment or movement fails, an error states that the comment is already sent and retains unfinished selections. Retrying performs remaining work without repeating the original comment or successful changes. A concurrent change to the source lane requires reselection instead of overwriting another member's move.
 
+<a id="code-project-menu"></a>
+
 ## Individual code-project menu operations
 
 Hover **left sidebar → Projects → project** and select …, or right-click the project. This menu manages a code project, not a project-space board's settings.
@@ -317,7 +319,7 @@ Hover **left sidebar → Projects → project** and select …, or right-click t
 | ------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | Pin/unpin project         | Toggle in the menu to organize frequently used projects | Requires available project state and owning device                                                     |
 | Edit/rename               | Open the corresponding action, review fields and save   | Editable fields depend on source; renaming does not move code                                          |
-| Change project appearance | Use the appearance action to cycle project styling      | Not the global theme setting                                                                           |
+| Change project color     | Open the color action from the project menu and pick the target color directly in the fan picker             | The color tints the project folder icon; Default sits in the fan beside the colors. Not the global theme setting  |
 | Reveal in file manager    | Choose Finder/system file manager                       | Requires an accessible local path                                                                      |
 | Create permanent worktree | Select the action and complete its dialog               | Requires a supported Git source; differs from a temporary task worktree eligible for automatic cleanup |
 | Archive all chats         | Confirm the scope to archive in the background        | Archives project conversations and preserves the repository                                          |

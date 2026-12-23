@@ -6473,6 +6473,7 @@ dependencies = [
  "wegent-backend-config",
  "wegent-http-compat",
  "wegent-identity",
+ "wegent-python-compat",
 ]
 
 [[package]]

@@ -223,6 +223,7 @@ async fn group_member_role_reads_the_namespace_when_the_cache_misses() {
 #[derive(Default)]
 struct RecordingRequestSql {
     calls: std::sync::Mutex<Vec<(crate::request_sql::RouteKey, String, usize)>>,
+    optional_read_error: Option<brz_mysql::MysqlError>,
 }
 
 impl RecordingRequestSql {
@@ -259,7 +260,10 @@ impl crate::request_sql::RequestSql for RecordingRequestSql {
             .lock()
             .unwrap()
             .push((route, sql.to_string(), arguments.len()));
-        Ok(None)
+        match self.optional_read_error.take() {
+            Some(error) => Err(error),
+            None => Ok(None),
+        }
     }
 
     async fn fetch_all_rows(
@@ -501,6 +505,26 @@ async fn bot_cache_miss_reads_through_the_request_handle() {
         "{calls:?}"
     );
     assert!(mysql.queries().is_empty(), "{:?}", mysql.queries());
+}
+
+#[tokio::test]
+async fn bot_lookup_preserves_the_mysql_failure() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let store: KindCacheStore<'_, _> = KindCacheStore::sql(&mysql);
+    let mut sql = RecordingRequestSql {
+        optional_read_error: Some(brz_mysql::MysqlError::Database {
+            code: Some(1205),
+            sql_state: None,
+            message: "test lock timeout".into(),
+        }),
+        ..Default::default()
+    };
+
+    let result = store
+        .get_by_name_and_namespace_row_on(&mut sql, 1, "Bot", "default", "stage")
+        .await;
+
+    assert_eq!(result.unwrap_err().database_code(), Some(1205));
 }
 
 #[tokio::test]
