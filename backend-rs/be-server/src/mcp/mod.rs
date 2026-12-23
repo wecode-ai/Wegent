@@ -18,6 +18,7 @@ mod media_understanding;
 mod media_understanding_tool;
 mod prompt_optimization;
 mod system;
+mod video;
 mod wework_space;
 
 use wegent_mcp_transport::{protocol, tools, transport};

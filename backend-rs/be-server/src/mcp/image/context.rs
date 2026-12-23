@@ -199,7 +199,11 @@ impl Context {
         })
     }
 
-    async fn visible_models(&self, state: &AppState) -> Result<Vec<(u8, String)>, String> {
+    async fn visible_models(
+        &self,
+        state: &AppState,
+        kind: &str,
+    ) -> Result<Vec<(u8, String)>, String> {
         use wegent_models::{
             aggregation::list_available_model_resources_for_user, models::UnifiedQuery,
         };
@@ -208,7 +212,7 @@ impl Context {
             include_config: false,
             scope: "all".into(),
             group_name: None,
-            model_category_type: Some("image".into()),
+            model_category_type: Some(kind.into()),
             client_origin: None,
         };
         let models = list_available_model_resources_for_user(
@@ -242,30 +246,43 @@ pub(super) async fn model(
     auth: &TaskTokenIdentity,
     prompt: &str,
 ) -> Result<Value, String> {
+    generation_model(state, auth, prompt, "image").await
+}
+
+pub(in crate::mcp) async fn generation_model(
+    state: &AppState,
+    auth: &TaskTokenIdentity,
+    prompt: &str,
+    kind: &str,
+) -> Result<Value, String> {
     let context = Context::load(state, auth).await?;
     let initial = context.build(state, auth, prompt, &context.task).await?;
-    if initial["modelType"] == "image" {
+    if initial["modelType"] == kind {
         return Ok(initial);
     }
-    let default =
-        crate::config::env_or_dotenv("DEFAULT_IMAGE_GENERATION_MODEL").unwrap_or_default();
+    let default = crate::config::env_or_dotenv(if kind == "video" {
+        "DEFAULT_VIDEO_GENERATION_MODEL"
+    } else {
+        "DEFAULT_IMAGE_GENERATION_MODEL"
+    })
+    .unwrap_or_default();
     let name = if default.trim().is_empty() {
         let selected = context
-            .visible_models(state)
+            .visible_models(state,kind)
             .await?
             .into_iter()
             .filter(|(_, name)| !name.is_empty())
             .min()
-            .ok_or("No available image model was found. Please configure a image model and retry.")?
+            .ok_or_else(||format!("No available {kind} model was found. Please configure a {kind} model and retry."))?
             .1;
         if !context
-            .visible_models(state)
+            .visible_models(state, kind)
             .await?
             .iter()
             .any(|(_, name)| *name == selected)
         {
             return Err(format!(
-                "Selected image model '{selected}' is not available"
+                "Selected {kind} model '{selected}' is not available"
             ));
         }
         selected
@@ -276,8 +293,8 @@ pub(super) async fn model(
     selected["metadata"]["labels"]["modelId"] = json!(name);
     selected["metadata"]["labels"]["forceOverrideBotModel"] = json!("true");
     let model = context.build(state, auth, prompt, &selected).await?;
-    if model["modelType"] != "image" {
-        return Err(format!("Model '{name}' is not a image model"));
+    if model["modelType"] != kind {
+        return Err(format!("Model '{name}' is not a {kind} model"));
     }
     Ok(model)
 }

@@ -16,7 +16,7 @@ pub use wegent_video_jobs::{
     VideoStatus,
 };
 
-fn services(app: &AppState) -> VideoJobs {
+pub(crate) fn services(app: &AppState) -> VideoJobs {
     let recovery_mode = app.recovery_mode;
     VideoJobs {
         mysql: app.mysql.clone(),

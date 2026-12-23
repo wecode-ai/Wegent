@@ -15,7 +15,7 @@ pub(super) struct Media {
     pub audios: Vec<Value>,
 }
 
-fn normalize_prompt(text: &str) -> String {
+pub fn normalize_prompt(text: &str) -> String {
     let text = text
         .split_once("[User Question]:")
         .map(|(_, text)| text)
@@ -146,7 +146,11 @@ pub(super) async fn uploaded(
         if row.user_id != user {
             continue;
         }
-        let data = row.type_data.map(|data| data.0).unwrap_or(json!({}));
+        let data = row
+            .type_data
+            .as_ref()
+            .map(|data| data.0.clone())
+            .unwrap_or(json!({}));
         let mime = data["mime_type"].as_str().unwrap_or("");
         let kind = if mime.starts_with("image/") {
             "image"
@@ -157,20 +161,7 @@ pub(super) async fn uploaded(
         } else {
             continue;
         };
-        let mut descriptor = json!({"attachment_id":row.id,"storage_backend":data["storage_backend"].as_str().unwrap_or("mysql"),"storage_key":data["storage_key"].as_str().unwrap_or(""),"updated_at":row.updated_at.format("%Y-%m-%dT%H:%M:%S%.f").to_string(),"filename":data["original_filename"].as_str().unwrap_or(&row.name),"file_extension":data["file_extension"].as_str().unwrap_or(""),"file_size":data["file_size"].as_i64().unwrap_or(0),"mime_type":mime});
-        if kind != "image" {
-            if let Some(external) = state
-                .video_extensions
-                .resolve_uploaded_material(&data, kind, user, row.id)
-                .await?
-            {
-                if let Some(map) = external.as_object() {
-                    descriptor.as_object_mut().unwrap().extend(map.clone());
-                }
-            } else {
-                descriptor["url"] = json!(public_url(state, row.id)?);
-            }
-        }
+        let descriptor = descriptor(state, &row, &data, kind, user).await?;
         match kind {
             "image" => media.images.push(descriptor),
             "video" => media.videos.push(descriptor),
@@ -178,6 +169,80 @@ pub(super) async fn uploaded(
         }
     }
     Ok(media)
+}
+
+async fn descriptor(
+    state: &VideoJobs,
+    row: &Attachment,
+    data: &Value,
+    kind: &str,
+    user: i64,
+) -> Result<Value> {
+    let mime = data["mime_type"].as_str().unwrap_or("");
+    let mut descriptor = json!({"attachment_id":row.id,"storage_backend":data["storage_backend"].as_str().unwrap_or("mysql"),"storage_key":data["storage_key"].as_str().unwrap_or(""),"updated_at":row.updated_at.format("%Y-%m-%dT%H:%M:%S%.f").to_string(),"filename":data["original_filename"].as_str().unwrap_or(&row.name),"file_extension":data["file_extension"].as_str().unwrap_or(""),"file_size":data["file_size"].as_i64().unwrap_or(0),"mime_type":mime});
+    {
+        if let Some(external) = state
+            .video_extensions
+            .resolve_uploaded_material(data, kind, user, row.id)
+            .await?
+        {
+            if let Some(map) = external.as_object() {
+                descriptor.as_object_mut().unwrap().extend(map.clone());
+            }
+        } else if kind != "image" {
+            descriptor["url"] = json!(public_url(state, row.id)?);
+        }
+    }
+
+    Ok(descriptor)
+}
+
+pub(super) async fn references(
+    state: &VideoJobs,
+    user: i64,
+    kind: &str,
+    values: Vec<Reference>,
+) -> Result<Vec<Value>> {
+    let mut result = Vec::new();
+    for raw in values {
+        let text = match raw {
+            Reference::Text(t) => t,
+            Reference::Id(id) => id.to_string(),
+        };
+        let value = text.trim();
+        if value.is_empty() {
+            continue;
+        }
+        if ["https://", "http://", "data:"]
+            .iter()
+            .any(|s| value.starts_with(s))
+        {
+            result.push(json!({"url":value}));
+            continue;
+        }
+        let id = value
+            .parse::<i64>()
+            .ok()
+            .filter(|_| value.bytes().all(|b| b.is_ascii_digit()))
+            .with_context(|| format!("Invalid reference {kind}: use an attachment ID or URL"))?;
+        let row:Attachment=state.mysql.fetch_optional("SELECT id,user_id,name,type_data,updated_at FROM subtask_contexts WHERE id=? AND user_id=? AND context_type='attachment'",(id,user)).await?.with_context(||format!("Reference attachment not found: {value}"))?;
+        let data = row.type_data.as_ref().map_or(&Value::Null, |d| &d.0);
+        if !data["mime_type"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with(&format!("{kind}/"))
+        {
+            bail!("Attachment {value} is not a {kind} attachment")
+        }
+        result.push(descriptor(state, &row, data, kind, user).await?);
+    }
+    Ok(result)
+}
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub enum Reference {
+    Text(String),
+    Id(i64),
 }
 
 pub(super) fn public_url(state: &VideoJobs, id: i64) -> Result<String> {
