@@ -84,11 +84,10 @@ function structuredHint(value: unknown, depth = 0): ConnectorAuthHint | null {
 }
 
 function textHint(text: string): ConnectorAuthHint | null {
-  if (text.length > TEXT_LIMIT) return null
-  const matches = [...text.matchAll(marker)]
-  if (!matches.length) return null
+  // Ordinary stream updates have no protocol record. Avoid materializing matches.
+  if (text.length > TEXT_LIMIT || text.search(marker) < 0) return null
   const literals = collectMarkdownLiteralRanges(text)
-  for (const match of matches) {
+  for (const match of text.matchAll(marker)) {
     const start = match.index
     const end = start + match[0].length
     // Individually backticked protocol atoms are allowed, but code blocks and
@@ -117,14 +116,30 @@ function textHint(text: string): ConnectorAuthHint | null {
 }
 
 type MessageBlock = NonNullable<WorkbenchMessage['blocks']>[number]
-const stringBlockHints = new WeakMap<
-  MessageBlock,
+const stringHints = new WeakMap<
+  MessageBlock | WorkbenchMessage,
   {
     toolOutput: string | null | undefined
     text: string | undefined
     hint: ConnectorAuthHint | null
   }
 >()
+
+// Adjacent transcript updates inspect the same message as both the new and
+// previous tail. Reuse the result only while its inspected strings still match.
+function stringAuthHint(
+  source: MessageBlock | WorkbenchMessage,
+  text: string | undefined,
+  toolOutput?: string | null
+): ConnectorAuthHint | null {
+  const cached = stringHints.get(source)
+  if (cached && cached.toolOutput === toolOutput && cached.text === text) return cached.hint
+  const hint =
+    structuredHint(toolOutput) ??
+    (text === undefined ? null : (structuredHint(text) ?? textHint(text)))
+  stringHints.set(source, { toolOutput, text, hint })
+  return hint
+}
 
 function blockAuthHint(block: MessageBlock): ConnectorAuthHint | null {
   const output = 'toolOutput' in block ? block.toolOutput : undefined
@@ -138,12 +153,7 @@ function blockAuthHint(block: MessageBlock): ConnectorAuthHint | null {
       (text === undefined ? null : (structuredHint(text) ?? textHint(text)))
     )
   }
-  const cached = stringBlockHints.get(block)
-  if (cached && cached.toolOutput === output && cached.text === text) return cached.hint
-  const hint =
-    structuredHint(output) ?? (text === undefined ? null : (structuredHint(text) ?? textHint(text)))
-  stringBlockHints.set(block, { toolOutput: output, text, hint })
-  return hint
+  return stringAuthHint(block, text, output)
 }
 
 export function latestConnectorAuthMessage(
@@ -160,6 +170,6 @@ export function latestConnectorAuthMessage(
       hint = blockAuthHint(blocks[index])
     }
   }
-  hint ??= structuredHint(message.content) ?? textHint(message.content)
+  hint ??= stringAuthHint(message, message.content)
   return hint ? { message, hint } : null
 }

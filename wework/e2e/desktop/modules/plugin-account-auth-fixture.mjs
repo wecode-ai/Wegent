@@ -471,15 +471,41 @@ raise SystemExit(result)
 }
 
 async function createManagedBrowserFixture(root, home) {
+  // A previous transfer left an account receipt, but this device has no grant.
+  await writeFile(join(home, 'isolated-receipt'), 'isolated@example.test')
+  await writeFile(
+    join(root, 'scripts/isolated-probe.py'),
+    `import json
+from pathlib import Path
+from wegent_plugin_auth import AuthError, error_result, run_account_command
+account = (Path.home() / "isolated-receipt").read_text()
+try:
+    run_account_command(Path(__file__).resolve().parents[1], "isolated", ["health"], account_id=account)
+except AuthError as error:
+    result = error_result(error, stage="source_probe")
+    assert result["code"] == "plugin_auth_device_not_granted", result["code"]
+    result.update(localAvailable=None, managedState="unavailable", probeOutcome="confirmed")
+    print(json.dumps(result))
+    (Path.home() / "isolated-denied").touch()
+else:
+    raise AssertionError("Unbound device unexpectedly executed a managed command")
+`
+  )
   await writeFile(
     join(root, 'scripts/isolated-login.mjs'),
-    `import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+    `import { execFileSync } from 'node:child_process'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const home = ${JSON.stringify(home)}
 const context = JSON.parse(process.env.WEGENT_PLUGIN_AUTH_CONTEXT ?? '{}')
 const directory = context.source_configuration?.AUTH_DIR
 const source = directory && join(directory, 'credential.json')
 const action = process.argv[2]
+if (action === 'health' && !source && existsSync(join(home, 'isolated-receipt'))) {
+  execFileSync(process.platform === 'win32' ? 'python' : 'python3',
+    [join(import.meta.dirname, 'isolated-probe.py')], { stdio: 'inherit' })
+  process.exit(1)
+}
 const save = (path, origin) => writeFileSync(path, JSON.stringify({
   account: 'isolated@example.test',
   access_token: 'synthetic-' + origin + '-access',

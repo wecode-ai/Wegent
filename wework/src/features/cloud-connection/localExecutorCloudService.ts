@@ -48,6 +48,8 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
   const backendUrl = isConnected ? configuredBackendUrl : null
   const authToken = isConnected ? token : null
   const connected = Boolean(backendUrl && socketBaseUrl && authToken)
+  const restoring = Boolean(!connected && input.restorePluginScope && configuredBackendUrl && user)
+  let restoreRequested = false
   let cancelled = false
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
   let statusTimer: ReturnType<typeof setTimeout> | null = null
@@ -71,7 +73,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
   }
 
   const scheduleRetry = () => {
-    if (!isCurrentConnectionAttempt() || !connected) return
+    if (!isCurrentConnectionAttempt() || (!connected && !restoring)) return
     if (refreshTimer) clearTimeout(refreshTimer)
     retryScheduled = true
     refreshTimer = setTimeout(() => {
@@ -170,6 +172,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
           backendUrl: configuredBackendUrl,
           socketBaseUrl,
           isConnected,
+          restorePluginScope: input.restorePluginScope,
           token,
           user,
         },
@@ -212,9 +215,18 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
         scheduleRetry()
         return
       }
+      if (restoring) {
+        console.warn('[CloudConnection] Failed to restore local plugin service', error)
+        if (!restoreRequested) scheduleRetry()
+        return
+      }
       console.error('[CloudConnection] Failed to disconnect runtime task service from cloud', error)
     } finally {
       applyingConnection = false
+      if (restoreRequested && isCurrentConnectionAttempt()) {
+        restoreRequested = false
+        void applyConnection()
+      }
       if (recheckStatusRequested && !checkingStatus && isCurrentConnectionAttempt()) {
         recheckStatusRequested = false
         void refreshConnectionStatus()
@@ -223,8 +235,8 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
   }
 
   const handleExecutorRestarted = () => {
-    if (!isCurrentConnectionAttempt() || !connected || !apiBaseUrl) return false
-    needsRuntimeConfigResync = true
+    if (!isCurrentConnectionAttempt()) return false
+    if (!connected && !restoring) return false
     if (retryScheduled) {
       retryScheduled = false
       if (refreshTimer) {
@@ -232,6 +244,13 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
         refreshTimer = null
       }
     }
+    if (restoring) {
+      if (applyingConnection) restoreRequested = true
+      else void applyConnection()
+      return false
+    }
+    if (!apiBaseUrl) return false
+    needsRuntimeConfigResync = true
     if (applyingConnection) {
       recheckStatusRequested = true
       return true
@@ -367,6 +386,7 @@ export function createLocalExecutorCloudService() {
         next.backendUrl,
         next.user?.id,
         next.isConnected,
+        next.restorePluginScope,
       ])
       if (authOwnerKey !== nextAuthOwnerKey) {
         authOwnerKey = nextAuthOwnerKey
@@ -381,6 +401,7 @@ export function createLocalExecutorCloudService() {
         next.backendUrl,
         next.socketBaseUrl,
         next.isConnected,
+        next.restorePluginScope,
         next.token,
         next.user?.id,
         next.preferencesLoaded,

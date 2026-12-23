@@ -202,42 +202,78 @@ pub(super) async fn try_run(
     args: &[String],
     admit: &ToolAdmission<'_>,
 ) -> Option<Result<Value, AppIpcError>> {
-    if !broker::is_available() {
+    let explicit_account = account_id.is_some() || has_profile(args);
+    if !broker::is_available() && !explicit_account {
         return None;
     }
     match local_lifecycle::installed_plugin_id_for_connector(root, connector_slug).await {
-        Ok(Some(installed_plugin_id)) => Some(
-            run_dingtalk_account_auth_with_account(
-                root,
-                manifest,
-                connector_slug,
-                installed_plugin_id,
-                account_id,
-                args,
-                |request| async move {
-                    broker::execute_local_checked(request, &|| {
-                        admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"))
-                    })
+        Ok(Some(installed_plugin_id)) => {
+            // Only unbound device commands can use the independently selected CLI profile.
+            // Registered sources and named profiles must keep their original authority.
+            let check = |error| map_plugin_auth_error(error, "dingtalk", connector_slug);
+            let permit =
+                match local_lifecycle::CommandPermit::acquire(installed_plugin_id, connector_slug)
                     .await
-                },
-                |id, slug| async move { broker::list_local_accounts(id, &slug).await },
-                || async {
-                    match prepare_connection_tool_from_manifest(
-                        root,
-                        manifest,
-                        "dingtalk",
-                        connector_slug,
-                    )
-                    .await
-                    {
-                        Ok(prepared) => Some(prepared.run_checked(args, admit).await),
-                        Err(_) => None,
-                    }
-                },
+                {
+                    Ok(permit) => permit,
+                    Err(error) => return Some(Err(check(error))),
+                };
+            let checked = || {
+                permit.check().map_err(check)?;
+                admit()
+            };
+            if permit.local && !explicit_account {
+                let prepared = match prepare_connection_tool_from_manifest(
+                    root,
+                    manifest,
+                    "dingtalk",
+                    connector_slug,
+                )
+                .await
+                {
+                    Ok(prepared) => prepared,
+                    Err(error) => return Some(Err(error)),
+                };
+                return Some(prepared.run_checked(args, &checked).await);
+            }
+            Some(
+                run_dingtalk_account_auth_with_account(
+                    root,
+                    manifest,
+                    connector_slug,
+                    installed_plugin_id,
+                    account_id,
+                    args,
+                    |request| async move {
+                        broker::execute_local_checked(request, &|| {
+                            admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"))
+                        })
+                        .await
+                    },
+                    |id, slug| async move { broker::list_local_accounts(id, &slug).await },
+                    || async {
+                        match prepare_connection_tool_from_manifest(
+                            root,
+                            manifest,
+                            "dingtalk",
+                            connector_slug,
+                        )
+                        .await
+                        {
+                            Ok(prepared) => Some(prepared.run_checked(args, &checked).await),
+                            Err(_) => None,
+                        }
+                    },
+                )
+                .await,
             )
-            .await,
-        ),
+        }
         Ok(None) => None,
+        Err(error) if explicit_account => Some(Err(map_plugin_auth_error(
+            error,
+            "dingtalk",
+            connector_slug,
+        ))),
         Err(error) => Some(
             match prepare_connection_tool_from_manifest(root, manifest, "dingtalk", connector_slug)
                 .await
@@ -335,17 +371,20 @@ where
     L: FnOnce() -> LFut,
     LFut: Future<Output = Option<Result<Value, AppIpcError>>>,
 {
-    if uses_output_file(args) {
-        return match fallback_local().await {
-            Some(result) => result,
-            None => Err(AppIpcError::new(
-                "connection_cli_request_failed",
-                "Image download is not supported by the account-authenticated DingTalk adapter",
-            )),
-        };
-    }
     let (profile_account_id, stripped_args) = strip_dingtalk_profile_arg(args)?;
     let account_id = resolve_dingtalk_account_id(explicit_account_id, profile_account_id)?;
+    let named_profile = account_id.is_some();
+    if uses_output_file(args) {
+        if !named_profile {
+            if let Some(result) = fallback_local().await {
+                return result;
+            }
+        }
+        return Err(AppIpcError::new(
+            "connection_cli_request_failed",
+            "Image download is not supported by the account-authenticated DingTalk adapter",
+        ));
+    }
     if stripped_args.first().map(String::as_str) == Some("version") {
         return Ok(dws_account_auth_component_info(root, manifest));
     }
@@ -393,7 +432,7 @@ where
             "Automatic reply authorization was revoked; reply was not sent",
         )),
         Err(error) => {
-            if is_local_dws_fallback_error(command, error) {
+            if !named_profile && is_local_dws_fallback_error(command, error) {
                 if let Some(result) = fallback_local().await {
                     return result;
                 }
@@ -454,28 +493,33 @@ where
     Ok(synthesize_list_profiles_many(&statuses))
 }
 
-fn uses_output_file(args: &[String]) -> bool {
-    let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
-        if matches!(arg.as_str(), "--text" | "--query") {
-            index += 2;
-            continue;
+// Message and search values are opaque even when they look like CLI options.
+fn option_args(args: &[String]) -> impl Iterator<Item = &str> {
+    let mut operand = false;
+    args.iter().map(String::as_str).filter(move |arg| {
+        if std::mem::take(&mut operand) {
+            return false;
         }
+        operand = matches!(*arg, "--text" | "--query");
+        !operand
+    })
+}
+
+fn has_profile(args: &[String]) -> bool {
+    option_args(args).any(|arg| arg == "--profile" || arg.starts_with("--profile="))
+}
+
+fn uses_output_file(args: &[String]) -> bool {
+    option_args(args).any(|arg| {
         let name = arg.split('=').next().unwrap_or(arg);
-        if name == "--output"
+        name == "--output"
             || name == "-o"
             || (name.starts_with("-o") && !name.starts_with("--"))
             || (name.starts_with('-')
                 && !name.starts_with("--")
                 && !name.starts_with("-f")
                 && name[1..].contains('o'))
-        {
-            return true;
-        }
-        index += 1;
-    }
-    false
+    })
 }
 
 fn strip_dingtalk_profile_arg(

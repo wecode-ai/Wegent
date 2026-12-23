@@ -292,6 +292,7 @@ pub(in crate::runtime_work) async fn run_connection_tool_checked(
             .await;
         } else if let Some(result) = super::account_auth_bridge::try_run_local(
             root,
+            &manifest,
             plugin_key,
             connector_slug,
             account_id,

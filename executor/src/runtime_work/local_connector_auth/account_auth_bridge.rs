@@ -8,7 +8,10 @@ use std::{collections::BTreeSet, future::Future, path::Path};
 use serde_json::Value;
 
 use super::super::connection_managed_plugins::ManagedInstallation;
-use super::{connection_tools::ToolAdmission, diagnostics, read_plugin_manifest, AppIpcError};
+use super::{
+    connection_tools::{prepare_connection_tool_from_manifest, ToolAdmission},
+    diagnostics, read_plugin_manifest, AppIpcError,
+};
 use crate::plugin_account_auth::{broker, local_lifecycle, AuthError, ExecutionRequest};
 
 pub(super) fn has_account_auth(manifest: &Value, connector_slug: &str) -> bool {
@@ -209,35 +212,90 @@ pub(super) async fn run_registered(
     .await
 }
 
+fn has_local_auth_tool(manifest: &Value, connector_slug: &str) -> bool {
+    manifest["connectors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|connector| {
+            connector["slug"].as_str() == Some(connector_slug)
+                && connector["localAuth"]["tool"].is_object()
+        })
+}
+
 pub(super) async fn try_run_local(
     root: &Path,
+    manifest: &Value,
     plugin_key: &str,
     connector_slug: &str,
     account_id: Option<String>,
     args: &[String],
     admit: &ToolAdmission<'_>,
 ) -> Option<Result<Value, AppIpcError>> {
+    let explicit_account = account_id.is_some();
     if !broker::is_available() {
-        return None;
-    }
-    match local_lifecycle::installed_plugin_id_for_connector(root, connector_slug).await {
-        Ok(Some(installed_plugin_id)) => Some(
-            run_with_executor(
+        return explicit_account.then(|| {
+            Err(map_plugin_auth_error(
+                AuthError("plugin_auth_broker_unavailable"),
                 plugin_key,
                 connector_slug,
-                installed_plugin_id,
-                account_id,
-                args,
-                |request| async move {
-                    broker::execute_local_checked(request, &|| {
-                        admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"))
-                    })
+            ))
+        });
+    }
+    match local_lifecycle::installed_plugin_id_for_connector(root, connector_slug).await {
+        Ok(Some(installed_plugin_id)) => {
+            // Only unbound device commands can use the independently selected local CLI.
+            // Explicit account selections must keep their managed authority.
+            let check = |error| map_plugin_auth_error(error, plugin_key, connector_slug);
+            let permit =
+                match local_lifecycle::CommandPermit::acquire(installed_plugin_id, connector_slug)
                     .await
-                },
+                {
+                    Ok(permit) => permit,
+                    Err(error) => return Some(Err(check(error))),
+                };
+            let checked = || {
+                permit.check().map_err(check)?;
+                admit()
+            };
+            if permit.local && !explicit_account && has_local_auth_tool(manifest, connector_slug) {
+                let prepared = match prepare_connection_tool_from_manifest(
+                    root,
+                    manifest,
+                    plugin_key,
+                    connector_slug,
+                )
+                .await
+                {
+                    Ok(prepared) => prepared,
+                    Err(error) => return Some(Err(error)),
+                };
+                return Some(prepared.run_checked(args, &checked).await);
+            }
+            Some(
+                run_with_executor(
+                    plugin_key,
+                    connector_slug,
+                    installed_plugin_id,
+                    account_id,
+                    args,
+                    |request| async move {
+                        broker::execute_local_checked(request, &|| {
+                            admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"))
+                        })
+                        .await
+                    },
+                )
+                .await,
             )
-            .await,
-        ),
-        Ok(None) => None,
+        }
+        Ok(None) => explicit_account.then(|| {
+            Err(map_plugin_auth_error(
+                AuthError("plugin_auth_connection_not_found"),
+                plugin_key,
+                connector_slug,
+            ))
+        }),
         Err(error) => Some(Err(map_plugin_auth_error(
             error,
             plugin_key,
@@ -304,7 +362,13 @@ pub(super) async fn list_accounts(
     } else if broker::is_available() {
         match local_lifecycle::installed_plugin_id_for_connector(root, connector_slug).await {
             Ok(Some(installed_plugin_id)) => {
-                broker::list_local_accounts(installed_plugin_id, connector_slug).await
+                match local_lifecycle::CommandPermit::acquire(installed_plugin_id, connector_slug)
+                    .await
+                {
+                    Ok(permit) if permit.revoking => Err(AuthError("plugin_auth_disconnected")),
+                    Ok(_) => broker::list_local_accounts(installed_plugin_id, connector_slug).await,
+                    Err(error) => Err(error),
+                }
             }
             Ok(None) => return Ok(Vec::new()),
             Err(error) => Err(error),

@@ -10,7 +10,7 @@ import {
   publishIndependentPluginReleases,
   verifyIndependentPluginMutations,
 } from './plugin-write-coordination.mjs'
-import { pluginApi, until } from './plugin-regression-fixture.mjs'
+import { pathExists, pluginApi, until } from './plugin-regression-fixture.mjs'
 import { verifyPluginAuthSourceRecovery } from './plugin-auth-source-recovery.mjs'
 import {
   assertBackgroundPluginAuthPaused,
@@ -40,6 +40,21 @@ export async function verifyPluginAuthCoordination({
   invokeCloud,
 }) {
   const evidence = []
+  const isolated = '[data-testid="plugin-connection-manage-connector:isolated"]'
+  await until(
+    () => pathExists(join(homePath, 'isolated-denied')),
+    Boolean,
+    'The installed connector did not receive a real device grant rejection',
+    5_000
+  )
+  await until(
+    () => control.command('getText', isolated),
+    text => text.trim() === '登录',
+    'Device grant rejection must offer login instead of a generic retry',
+    5_000
+  )
+  await rm(join(homePath, 'isolated-receipt'))
+  evidence.push({ case: 'ungranted-device-offers-managed-login', installedId })
   const auth = async (action, sessionId) =>
     JSON.parse(
       await control.command('localConnectorAuth', 'body', {

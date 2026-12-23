@@ -4,38 +4,34 @@ impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn poll_ui_observers(
         &self,
     ) -> Result<(), AppIpcError> {
-        event_store::update(
-            &self.event_subscription_path(),
-            event_store::Scope::Observers,
-            |state| {
-                validate_observer_map(state)?;
-                let Some(rows) = state.get_mut("observers").and_then(Value::as_object_mut) else {
-                    return Ok(());
-                };
-                for record in rows.values_mut().filter(|row| {
-                    row["status"] != "stopped"
-                        && row["expires_at"].as_i64().unwrap_or_default() <= now_ms()
-                }) {
-                    mark_stopped(record, "expired");
-                }
-                Ok(())
-            },
-        )?;
+        let path = self.event_subscription_path();
+        if matches!(path.try_exists(), Ok(false)) {
+            return Ok(());
+        }
+        event_store::update(&path, event_store::Scope::Observers, |state| {
+            validate_observer_map(state)?;
+            let Some(rows) = state.get_mut("observers").and_then(Value::as_object_mut) else {
+                return Ok(());
+            };
+            for record in rows.values_mut().filter(|row| {
+                row["status"] != "stopped"
+                    && row["expires_at"].as_i64().unwrap_or_default() <= now_ms()
+            }) {
+                mark_stopped(record, "expired");
+            }
+            Ok(())
+        })?;
         if let Err(error) = self.reclaim_event_observations() {
             log_executor_event("Observation reclamation deferred", &[("code", error.code)]);
         }
-        let candidate = event_store::read(
-            &self.event_subscription_path(),
-            event_store::Scope::PendingStops,
-            |state| {
-                Ok(state["observers"]
-                    .as_object()
-                    .unwrap()
-                    .keys()
-                    .next()
-                    .cloned())
-            },
-        )?;
+        let candidate = event_store::read(&path, event_store::Scope::PendingStops, |state| {
+            Ok(state["observers"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .next()
+                .cloned())
+        })?;
         let Some(id) = candidate else {
             return Ok(());
         };

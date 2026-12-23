@@ -490,6 +490,9 @@ pub(crate) fn scan_report(
             "sensitive_files",
         ],
     });
+    if parsed.connection_bundle {
+        report["connectionBundle"] = Value::Bool(true);
+    }
     if let (Some(target), Some(source)) = (report.as_object_mut(), security_report.as_object()) {
         for (key, value) in source {
             target.insert(key.clone(), value.clone());
