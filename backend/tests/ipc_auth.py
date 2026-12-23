@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Weibo, Inc.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Model the session service using the caller's SQLite transaction."""
+"""Model the session service using the caller's database transaction."""
 
 
-def install(monkeypatch):
+def install_session(monkeypatch):
     from jose import JWTError
     from jose import jwt as jose_jwt
 
@@ -25,6 +25,13 @@ def install(monkeypatch):
         return db.query(User).filter(User.user_name == claims["sub"]).first()
 
     monkeypatch.setattr(auth, "session_user", session_user)
+
+
+def install(monkeypatch):
+    from app.core.config import settings
+    from app.ipc import auth
+
+    install_session(monkeypatch)
 
     def verify(token, endpoint, adapter):
         import jwt
