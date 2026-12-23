@@ -7,9 +7,13 @@ use super::super::metadata::validate_length;
 use super::{ACCESS, AccessPolicy, SessionUser, SitesClient, WriteHeaders, quote, validated};
 use crate::http_compat::{
     FastApiError,
-    validation::{Issue, Rule, issues, optional, required},
+    validation::{Issue, Rule, issues, lax_i64, optional, required},
 };
 use serde_json::{Value, json};
+
+// Keep u64 acceptance local to Sites so shared `Rule::Integer` callers that
+// deserialize into i64 retain their existing validation boundary.
+const JSON_INTEGER: Rule = Rule::Check(json_integer);
 
 #[brz_http_server::put("/api/sites/:siteid/access")]
 async fn update_access_policy(
@@ -46,7 +50,7 @@ async fn replace(
     // Pydantic accepts integer and boolean spellings before checking the policy.
     if let Ok(Some(policy)) = &mut response {
         let fields = [
-            required("revision_number", Rule::Integer),
+            required("revision_number", JSON_INTEGER),
             optional("department_sharing", Rule::Boolean),
         ];
         if !issues(policy, &fields, vec![]).is_empty() {
@@ -108,7 +112,7 @@ fn value_error(loc: Value, input: &Value, message: &str) -> Value {
 }
 
 fn positive(value: &mut Value) -> Result<(), Issue> {
-    if value.as_i64().is_some_and(|n| n >= 1) {
+    if value.as_u64().is_some_and(|n| n >= 1) {
         Ok(())
     } else {
         Err(Issue::new(
@@ -117,6 +121,63 @@ fn positive(value: &mut Value) -> Result<(), Issue> {
         )
         .context(json!({"ge":1})))
     }
+}
+
+/// Pydantic integer coercion that also accepts revisions above `i64::MAX`.
+fn json_integer(value: &mut Value) -> Result<(), Issue> {
+    if value.is_i64() || value.is_u64() {
+        return Ok(());
+    }
+    if let Some(flag) = value.as_bool() {
+        *value = json!(i64::from(flag));
+        return Ok(());
+    }
+    if let Some(text) = value.as_str() {
+        if let Ok(number) = lax_i64(text) {
+            *value = json!(number);
+            return Ok(());
+        }
+        if let Ok(number) = lax_u64(text) {
+            *value = json!(number);
+            return Ok(());
+        }
+        return Err(Issue::new(
+            "int_parsing",
+            "Input should be a valid integer, unable to parse string as an integer",
+        ));
+    }
+    if let Some(number) = value.as_f64() {
+        if number.fract() == 0.0 && number >= i64::MIN as f64 && number < -(i64::MIN as f64) {
+            *value = json!(number as i64);
+            return Ok(());
+        }
+        return Err(Issue::new(
+            "int_from_float",
+            "Input should be a valid integer, got a number with a fractional part",
+        ));
+    }
+    Err(Issue::new("int_type", "Input should be a valid integer"))
+}
+
+fn lax_u64(raw: &str) -> Result<u64, std::num::ParseIntError> {
+    let value = raw.trim();
+    let base = match value.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() && fraction.bytes().all(|b| b == b'0') => {
+            whole
+        }
+        _ => value,
+    };
+    let digits = base.strip_prefix('+').unwrap_or(base);
+    if !digits.contains('_') {
+        return digits.parse();
+    }
+    if digits
+        .split('_')
+        .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return digits.parse();
+    }
+    digits.replace('_', "").parse()
 }
 
 fn validate_fields(input: &mut Value, username: &str, errors: &mut Vec<Value>) -> Option<Value> {
@@ -142,7 +203,7 @@ fn validate_fields(input: &mut Value, username: &str, errors: &mut Vec<Value>) -
         &mut revision,
         &[optional(
             "expected_revision_number",
-            Rule::After(&Rule::Integer, positive),
+            Rule::After(&JSON_INTEGER, positive),
         )],
         vec![json!("body")],
     ));

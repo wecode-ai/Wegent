@@ -56,6 +56,44 @@ fn mixed_grants_accept_both_limits() {
 }
 
 #[test]
+fn revisions_above_i64_max_are_accepted() {
+    let large = 9_223_372_036_854_775_808_u64;
+    for revision in [json!(large), json!("9223372036854775808")] {
+        let (_, payload) = prepare(
+            KEY,
+            json!({"audience":"custom","department_ids":["7"],"expected_revision_number":revision}),
+            "owner",
+        )
+        .unwrap();
+        assert_eq!(payload["expected_revision_number"], json!(large));
+    }
+    let err = prepare(
+        KEY,
+        json!({"audience":"owner","expected_revision_number":0}),
+        "owner",
+    )
+    .unwrap_err();
+    let error = &err.body_json()["errors"][0];
+    assert_eq!(error["type"], "greater_than_equal");
+    assert_eq!(error["input"], 0);
+}
+
+#[test]
+fn json_decode_errors_match_python_escapes_and_columns() {
+    let error = decode(br#"{"a":"\x"}"#, Some("application/json")).unwrap_err();
+    let body = error.body_json();
+    assert_eq!(body["errors"][0]["loc"], json!(["body", 6]));
+    assert_eq!(body["errors"][0]["ctx"]["error"], "Invalid \\escape");
+    let error = decode("{\"é\":1,}".as_bytes(), Some("application/json")).unwrap_err();
+    let body = error.body_json();
+    assert_eq!(body["errors"][0]["loc"], json!(["body", 7]));
+    assert_eq!(
+        body["errors"][0]["ctx"]["error"],
+        "Expecting property name enclosed in double quotes"
+    );
+}
+
+#[test]
 fn invalid_grants_report_the_original_input_and_location() {
     for (input, loc, kind) in [
         (json!({"audience":"custom"}), json!(["body"]), "value_error"),
