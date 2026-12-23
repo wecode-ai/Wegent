@@ -25,8 +25,24 @@ const EMPTY_TOOL_INDEX = new Map<string, ConversationExecutionTool>()
 
 type ReadCatalog = StandInExecutorApi['catalog']
 
+// Panes share an immutable provider list per device snapshot, including lists
+// without App Key support. A refresh replaces the list and its index together.
+const appKeyIndexes = new WeakMap<ConversationToolInstance[], number>()
+
+function appKeyIndex(instances: ConversationToolInstance[]) {
+  const cached = appKeyIndexes.get(instances)
+  if (cached !== undefined) return cached
+  const index = instances.findIndex(instance => instance.id === 'antigravity_app')
+  appKeyIndexes.set(instances, index)
+  return index
+}
+
+export function deviceAntigravityBilling(instances: ConversationToolInstance[] | undefined) {
+  return instances?.[appKeyIndex(instances)]?.use_for_new_chats
+}
+
 function inventory(instances: ConversationToolInstance[], failed = false) {
-  const appIndex = instances.findIndex(instance => instance.id === 'antigravity_app')
+  const appIndex = appKeyIndex(instances)
   return { instances, failed, appIndex, useAppKey: instances[appIndex]?.use_for_new_chats }
 }
 
@@ -178,6 +194,7 @@ export interface UseConversationToolSelectionOptions {
   ownershipKey: string
   deviceId: string | null | undefined
   readCatalog: StandInExecutorApi['catalog'] | undefined
+  providerInstances?: ConversationToolInstance[]
   models: UnifiedModel[]
   selectedModel: UnifiedModel | null
   boundToolId?: string
@@ -211,6 +228,7 @@ export function useConversationToolSelection({
   ownershipKey,
   deviceId,
   readCatalog,
+  providerInstances,
   models,
   selectedModel,
   boundToolId,
@@ -225,9 +243,10 @@ export function useConversationToolSelection({
   const catalog = useConversationToolCatalog(
     deviceId,
     readCatalog,
-    enabled && (catalogEnabled || toolMenuOpen),
+    enabled && providerInstances === undefined && (catalogEnabled || toolMenuOpen),
     canSwitchTools
   )
+  const effectiveInstances = providerInstances ?? catalog.instances
   const { toolIndex, conversationTools, hasSelectableTools } = useMemo(() => {
     if (!enabled) {
       return {
@@ -236,7 +255,7 @@ export function useConversationToolSelection({
         hasSelectableTools: false,
       }
     }
-    const tools = conversationExecutionTools(models, catalog.instances ?? [], canSwitchTools)
+    const tools = conversationExecutionTools(models, effectiveInstances ?? [], canSwitchTools)
     const list = [...tools.values()]
     let hasSelectable = false
     if (canSwitchTools) {
@@ -248,7 +267,7 @@ export function useConversationToolSelection({
       }
     }
     return { toolIndex: tools, conversationTools: list, hasSelectableTools: hasSelectable }
-  }, [enabled, models, catalog.instances, canSwitchTools])
+  }, [enabled, models, effectiveInstances, canSwitchTools])
   const {
     selectedToolId: pickerId,
     modelToolId,
@@ -298,14 +317,15 @@ export function useConversationToolSelection({
     },
     [modelToolId, onSelectModel, ownershipKey, scopeKey, selectedModel]
   )
+  const { failed: catalogFailed, reload: reloadCatalog } = catalog
   const handleToolMenuOpenChange = useCallback(
     (open: boolean) => {
       setToolMenuOpen(open)
-      if (open && catalog.failed) {
-        catalog.reload()
+      if (open && catalogFailed) {
+        reloadCatalog()
       }
     },
-    [catalog]
+    [catalogFailed, reloadCatalog]
   )
 
   return {

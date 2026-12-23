@@ -1,0 +1,33 @@
+.interaction-comparison {
+  container: interaction-comparison / inline-size;
+}
+
+.interaction-comparison-layout {
+  flex-direction: column;
+}
+
+.interaction-comparison-summary {
+  border-bottom-width: 1px;
+}
+
+.interaction-comparison-question {
+  display: none;
+}
+
+/* Keep the original conversation readable as the user resizes the queue. */
+@container interaction-comparison (min-width: 68rem) {
+  .interaction-comparison-layout {
+    flex-direction: row;
+  }
+
+  .interaction-comparison-summary {
+    width: min(33.333%, 28rem);
+    overflow-y: auto;
+    border-bottom-width: 0;
+    border-right-width: 1px;
+  }
+
+  .interaction-comparison-question {
+    display: block;
+  }
+}

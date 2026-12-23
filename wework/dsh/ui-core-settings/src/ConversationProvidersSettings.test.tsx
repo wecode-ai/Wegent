@@ -145,10 +145,22 @@ test('one Antigravity row switches billing directly and remembers the configured
   }
   const reopened = renderHook(() =>
     useRuntimeTaskModelSelection({
+      devices: [
+        {
+          id: 1,
+          device_id: source.deviceId,
+          name: 'Local',
+          status: 'online',
+          is_default: true,
+          device_type: 'local',
+          bind_shell: 'claudecode',
+        },
+      ],
       userId: 1,
       readCatalog: read,
       resolveTask: () => null,
       modelStore: {
+        catalogDeviceId: null,
         models,
         hasSelectionForScope: () => false,
         getSelectedModelForScope: () => null,

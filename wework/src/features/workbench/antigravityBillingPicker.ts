@@ -196,7 +196,7 @@ export function useAntigravityBillingPicker<
   address: RuntimeTaskAddress | null | undefined,
   handle: RuntimeTaskAddress['runtimeHandle'],
   catalog: UnifiedModel[],
-  useAppKey: boolean | undefined
+  useAppKey = tools.get(appKey)?.use_for_new_chats
 ): T {
   const [menu, setMenu] = useState<{ open: boolean; lastTool?: string }>({ open: false })
   return useMemo(() => {

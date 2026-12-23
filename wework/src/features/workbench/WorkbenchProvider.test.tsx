@@ -20,6 +20,8 @@ import {
   RUNTIME_RETRY_CONTINUATION_PROMPT,
   useWorkbenchPaneSession,
 } from '@/components/layout/useWorkbenchPaneSession'
+import { useConversationToolCatalog } from './useConversationToolSelection'
+import { useDesktopPaneContext } from '@/components/layout/useDesktopPaneContext'
 import {
   getWorkbenchPaneKey,
   type WorkbenchPaneIdentity,
@@ -21153,5 +21155,428 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(createRuntimeTask.mock.calls[0]?.[0]?.clientUserMessageId).toBe(pendingMessageId)
     await waitFor(() => expect(screen.getByTestId('blank-sending')).toHaveTextContent('idle'))
     expect(screen.getByTestId('blank-messages')).toHaveTextContent('')
+  })
+
+  test('split panes on another device use their target device catalog for display, default model, and send validation', async () => {
+    const modelA: UnifiedModel = {
+      name: 'codex-only-on-device-a',
+      displayName: 'Device A Codex',
+      type: 'runtime',
+      provider: 'local',
+      runtime: { family: 'openai.openai-responses' },
+      config: { modelPickerDefault: true },
+    }
+    const modelB: UnifiedModel = {
+      name: 'acp:["antigravity","gemini-4-carbon"]',
+      displayName: 'Gemini 4 Carbon',
+      type: 'runtime',
+      provider: 'antigravity',
+      runtime: { family: 'acp', provider: 'antigravity' },
+      config: {
+        providerInstanceId: 'antigravity',
+        nativeModelId: 'gemini-4-carbon',
+        modelPickerDefault: true,
+      },
+    }
+    const localOptions = { providerInstanceId: 'antigravity', nativeModelId: 'gemini-4-neon' }
+    const localModel: UnifiedModel = {
+      ...modelB,
+      name: 'acp:["antigravity","gemini-4-neon"]',
+      displayName: 'Gemini 4 Neon',
+      config: localOptions,
+    }
+    const taskA: RuntimeTaskAddress = {
+      deviceId: 'device-a',
+      taskId: 'task-on-device-a',
+      workspacePath: '/workspace/a',
+      runtime: 'codex',
+    }
+    const localSide: RuntimeTaskAddress = {
+      ...taskA,
+      taskId: 'local-side',
+      runtime: 'acp',
+      runtimeHandle: {
+        providerInstanceId: 'antigravity',
+        modelSelection: { modelName: localModel.name, modelType: 'runtime', options: localOptions },
+      },
+    }
+    const taskBValid: RuntimeTaskAddress = {
+      deviceId: 'device-b',
+      taskId: 'task-on-device-b-valid',
+      runtimeHandle: { providerInstanceId: 'antigravity' },
+      workspacePath: '/workspace/b',
+      runtime: 'acp',
+    }
+    const taskBUnavailable: RuntimeTaskAddress = {
+      deviceId: 'device-b',
+      taskId: 'task-on-device-b-unavailable',
+      workspacePath: '/workspace/b',
+      runtime: 'codex',
+    }
+    const projectB: ProjectWithTasks = {
+      id: 902,
+      name: 'Remote Project B',
+      user_id: 1,
+      is_active: true,
+      sort_order: 0,
+      is_expanded: true,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      tasks: [],
+      deviceId: 'device-b',
+      localPath: '/workspace/b',
+      source: 'runtime_local',
+      projectKey: 'project-b',
+      runtimeKind: 'device',
+    }
+    const sendRuntimeMessage = vi
+      .fn()
+      .mockResolvedValue({ accepted: true, taskId: taskBValid.taskId })
+    const createRuntimeTask = vi.fn().mockResolvedValue({
+      accepted: true,
+      taskId: 'created-on-device-b',
+      deviceId: 'device-b',
+      workspacePath: '/workspace/b',
+      runtime: 'acp',
+    })
+    let useAppKey = false
+    const listModels = vi
+      .fn()
+      .mockImplementation(async (options?: { deviceId?: string | null }) => ({
+        data: options?.deviceId === 'device-b-host' ? [modelB] : [modelA, localModel],
+        providerInstances:
+          options?.deviceId === 'device-b-host'
+            ? [
+                {
+                  id: 'antigravity',
+                  label: 'Antigravity',
+                  runtime: 'acp' as const,
+                  available: true,
+                  managed_model_available: true,
+                },
+                {
+                  id: 'antigravity_app',
+                  label: 'Antigravity App Key',
+                  runtime: 'acp' as const,
+                  available: true,
+                  use_for_new_chats: useAppKey,
+                },
+              ]
+            : undefined,
+      }))
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      listRuntimeWork: vi.fn().mockResolvedValue(
+        createRuntimeWork({
+          projects: [
+            {
+              project: { id: projectB.id, name: 'Remote Project B' },
+              deviceWorkspaces: [
+                {
+                  id: 9020,
+                  projectId: projectB.id,
+                  deviceId: 'device-b',
+                  deviceName: 'Remote Device B',
+                  deviceStatus: 'online',
+                  workspacePath: '/workspace/b',
+                  mapped: true,
+                  available: true,
+                  tasks: [
+                    {
+                      taskId: taskBValid.taskId,
+                      workspacePath: '/workspace/b',
+                      runtime: 'acp',
+                      title: 'Valid Remote Task',
+                      running: false,
+                      continuable: true,
+                      updatedAt: '2026-01-02T00:00:00Z',
+                      modelSelection: {
+                        modelName: modelB.name,
+                        modelType: 'runtime',
+                        options: {
+                          providerInstanceId: 'antigravity',
+                          nativeModelId: 'gemini-4-carbon',
+                        },
+                      },
+                    },
+                    {
+                      taskId: taskBUnavailable.taskId,
+                      workspacePath: '/workspace/b',
+                      runtime: 'codex',
+                      title: 'Unavailable Remote Task',
+                      running: false,
+                      continuable: true,
+                      updatedAt: '2026-01-02T00:00:00Z',
+                      modelSelection: {
+                        modelName: modelA.name,
+                        modelType: 'runtime',
+                        options: {},
+                      },
+                    },
+                  ],
+                },
+              ],
+              totalTasks: 2,
+            },
+          ],
+          chats: [
+            {
+              deviceId: 'device-a',
+              deviceName: 'Local Device A',
+              deviceStatus: 'online',
+              workspacePath: '/workspace/a',
+              available: true,
+              tasks: [
+                {
+                  taskId: taskA.taskId,
+                  workspacePath: '/workspace/a',
+                  runtime: 'codex',
+                  title: 'Local Task A',
+                  running: false,
+                  continuable: true,
+                  updatedAt: '2026-01-02T00:00:00Z',
+                  modelSelection: {
+                    modelName: modelA.name,
+                    modelType: 'runtime',
+                    options: {},
+                  },
+                },
+              ],
+            },
+          ],
+          totalTasks: 3,
+        })
+      ),
+      getRuntimeTranscript: vi.fn().mockResolvedValue({
+        taskId: taskA.taskId,
+        workspacePath: '/workspace/a',
+        runtime: 'codex',
+        messages: [],
+      }),
+      sendRuntimeMessage,
+      createRuntimeTask,
+    })
+    const services = createWorkbenchServices({
+      modelApi: { listModels },
+      standInApi: {
+        readTask: vi.fn().mockResolvedValue({ success: false }),
+        catalog: vi.fn().mockResolvedValue({
+          models: [],
+          provider_instances: [
+            {
+              id: 'antigravity_app',
+              label: 'App Key',
+              runtime: 'acp',
+              available: true,
+              use_for_new_chats: false,
+            },
+          ],
+        }),
+      } as Partial<NonNullable<WorkbenchServices['standInApi']>> as WorkbenchServices['standInApi'],
+      deviceApi: {
+        listDevices: vi.fn().mockResolvedValue([
+          createDevice({ device_id: 'device-a', device_type: 'local', status: 'online' }),
+          createDevice({
+            device_id: 'device-b-host',
+            execution_target_id: 'device-b',
+            device_type: 'remote',
+            status: 'online',
+          }),
+        ]),
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    })
+
+    function DualDeviceSplitPaneProbe() {
+      const workbench = useWorkbench()
+      const localCatalog = useConversationToolCatalog(
+        taskA.deviceId,
+        services.standInApi?.catalog,
+        true,
+        false
+      )
+      const localPane = useDesktopPaneContext({
+        pane: {
+          currentProject: null,
+          currentRuntimeTask: localSide,
+          newChatScopeKey: 'runtime:local-side',
+        },
+        workbenchVisible: true,
+        presentation: 'inline',
+        environmentInfoVisibilityByPane: {},
+        activeLocalHarnessSession: null,
+      })
+      const validRemotePane = useDesktopPaneContext({
+        pane: {
+          currentProject: null,
+          currentRuntimeTask: taskBValid,
+          newChatScopeKey: 'runtime:device-b:valid',
+        },
+        workbenchVisible: true,
+        presentation: 'inline',
+        environmentInfoVisibilityByPane: {},
+        activeLocalHarnessSession: null,
+      })
+      const unavailableRemotePane = useDesktopPaneContext({
+        pane: {
+          currentProject: null,
+          currentRuntimeTask: taskBUnavailable,
+          newChatScopeKey: 'runtime:device-b:unavailable',
+        },
+        workbenchVisible: true,
+        presentation: 'inline',
+        environmentInfoVisibilityByPane: {},
+        activeLocalHarnessSession: null,
+      })
+      const blankRemotePane = useDesktopPaneContext({
+        pane: {
+          currentProject: projectB,
+          currentRuntimeTask: null,
+          newChatScopeKey: 'blank:remote-b',
+        },
+        workbenchVisible: true,
+        presentation: 'inline',
+        environmentInfoVisibilityByPane: {},
+        activeLocalHarnessSession: null,
+      })
+      return (
+        <div>
+          <button type="button" onClick={() => void workbench.openRuntimeTask(taskBValid)}>
+            open task b
+          </button>
+          <button
+            type="button"
+            disabled={
+              localCatalog.useAppKey !== false || !localPane.paneModelChat.isModelSelectionReady
+            }
+            onClick={() => void localPane.paneSession.send('Continue on Device A')}
+          >
+            send local side
+          </button>
+          <span data-testid="active-models">
+            {workbench.projectChat.models.map(m => m.name).join(',')}
+          </span>
+          <span data-testid="valid-pane-models">
+            {validRemotePane.paneModelChat.models.map(m => m.name).join(',')}
+          </span>
+          <span data-testid="valid-pane-selected">
+            {validRemotePane.paneModelChat.selectedModel?.name ?? ''}
+          </span>
+          <button
+            type="button"
+            onClick={() => validRemotePane.paneProjectChat.onModelSelectorOpenChange?.(true)}
+          >
+            refresh device b
+          </button>
+          <span data-testid="valid-pane-ready">
+            {String(validRemotePane.paneModelChat.isModelSelectionReady)}
+          </span>
+          <span data-testid="unavailable-pane-ready">
+            {String(unavailableRemotePane.paneModelChat.isModelSelectionReady)}
+          </span>
+          <span data-testid="unavailable-pane-error">
+            {unavailableRemotePane.paneSession.error ?? ''}
+          </span>
+          <span data-testid="blank-pane-selected">
+            {blankRemotePane.paneModelChat.selectedModel?.name ?? ''}
+          </span>
+          <button type="button" onClick={() => void workbench.openRuntimeTask(taskA)}>
+            open task a
+          </button>
+          <button
+            type="button"
+            onClick={() => void validRemotePane.paneSession.send('Continue on Device B')}
+          >
+            send valid b
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void unavailableRemotePane.paneSession.send('Should block unavailable model')
+            }
+          >
+            send unavailable b
+          </button>
+          <button
+            type="button"
+            onClick={() => void blankRemotePane.paneSession.send('Start new chat on Device B')}
+          >
+            send blank b
+          </button>
+        </div>
+      )
+    }
+
+    renderWorkbench(<DualDeviceSplitPaneProbe />, services)
+    await waitFor(() => expect(runtimeWorkApi.listRuntimeWork).toHaveBeenCalledTimes(1))
+    await userEvent.click(screen.getByText('open task a'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('active-models')).toHaveTextContent(modelA.name)
+      expect(screen.getByTestId('valid-pane-models')).toHaveTextContent(modelB.name)
+      expect(screen.getByTestId('valid-pane-selected')).toHaveTextContent(modelB.name)
+      expect(screen.getByTestId('valid-pane-ready')).toHaveTextContent('true')
+      expect(screen.getByTestId('unavailable-pane-ready')).toHaveTextContent('false')
+      expect(screen.getByTestId('blank-pane-selected')).toHaveTextContent(modelB.name)
+    })
+
+    // Only the subscription on B offers Carbon. Refreshing B must not use A's inventory.
+    for (const enabled of [true, false, true, false]) {
+      useAppKey = enabled
+      await userEvent.click(screen.getByText('refresh device b'))
+      await waitFor(() =>
+        expect(screen.getByTestId('valid-pane-ready')).toHaveTextContent(String(!enabled))
+      )
+      if (enabled) {
+        await userEvent.click(screen.getByText('send valid b'))
+        expect(sendRuntimeMessage).not.toHaveBeenCalled()
+      }
+    }
+
+    // 1. Continuation on Device B with Device B's model must succeed even though Device A lacks it.
+    await userEvent.click(screen.getByText('send valid b'))
+    await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(1))
+    expect(sendRuntimeMessage.mock.calls[0]?.[0]).toMatchObject({
+      address: expect.objectContaining({ deviceId: 'device-b', taskId: taskBValid.taskId }),
+      modelId: modelB.name,
+      modelOptions: expect.objectContaining({
+        providerInstanceId: 'antigravity',
+        nativeModelId: 'gemini-4-carbon',
+      }),
+    })
+
+    // 2. Continuation on Device B with Device A's model must be blocked because Device B lacks it.
+    await userEvent.click(screen.getByText('send unavailable b'))
+    await waitFor(() =>
+      expect(screen.getByTestId('unavailable-pane-error')).toHaveTextContent(
+        i18n.t('workbench.harness_model_required')
+      )
+    )
+    expect(sendRuntimeMessage).toHaveBeenCalledTimes(1)
+
+    // 3. Blank split pane on Device B must launch with Device B's default model and inferred runtime.
+    await userEvent.click(screen.getByText('send blank b'))
+    await waitFor(() => expect(createRuntimeTask).toHaveBeenCalledTimes(1))
+    expect(createRuntimeTask.mock.calls[0]?.[0]).toMatchObject({
+      runtime: 'acp',
+      modelId: modelB.name,
+      modelOptions: expect.objectContaining({
+        providerInstanceId: 'antigravity',
+        nativeModelId: 'gemini-4-carbon',
+      }),
+    })
+
+    // With B focused, its catalog must not veto a local side chat's explicit model.
+    await userEvent.click(screen.getByText('open task b'))
+    await waitFor(() => {
+      expect(screen.getByTestId('active-models')).toHaveTextContent(modelB.name)
+      expect(screen.getByText('send local side')).toBeEnabled()
+    })
+    await userEvent.click(screen.getByText('send local side'))
+    await waitFor(() => expect(sendRuntimeMessage).toHaveBeenCalledTimes(2))
+    expect(sendRuntimeMessage.mock.calls[1]?.[0]).toMatchObject({
+      address: expect.objectContaining({ deviceId: taskA.deviceId, taskId: localSide.taskId }),
+      modelId: localModel.name,
+      modelOptions: expect.objectContaining(localOptions),
+    })
   })
 })

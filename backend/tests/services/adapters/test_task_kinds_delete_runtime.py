@@ -4,10 +4,13 @@ from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 import app.stores.tasks as task_stores
+from app.api.endpoints.internal import services
 from app.models.kind import Kind
 from app.models.project import Project
 from app.models.subtask import Subtask, SubtaskStatus
@@ -23,6 +26,31 @@ from app.services.execution.device_socketio import (
     ProjectDeviceClose,
     ProjectDeviceRoutes,
 )
+
+
+def test_internal_standalone_stop_requires_auth_and_acknowledges_exit(monkeypatch):
+    monkeypatch.setattr(
+        services.settings, "INTERNAL_SERVICE_TOKEN", "test-internal-token"
+    )
+    monkeypatch.setattr(services.settings, "STANDALONE_MODE", True)
+    stop = Mock(side_effect=[False, True])
+    monkeypatch.setattr(inprocess_chat, "stop_inprocess_chat", stop)
+    app = FastAPI()
+    app.include_router(services.router)
+    path = "/services/tasks/13/stop-local-chat"
+    body = {"timeout": 3}
+    headers = {"Authorization": "Bearer test-internal-token"}
+    with TestClient(app) as client:
+        assert client.post(path, json=body).status_code == 401
+        assert (
+            client.post(path, json={"timeout": 6}, headers=headers).status_code == 422
+        )
+        assert client.post(path, json=body, headers=headers).status_code == 409
+        assert client.post(path, json=body, headers=headers).status_code == 204
+        monkeypatch.setattr(services.settings, "STANDALONE_MODE", False)
+        assert client.post(path, json=body, headers=headers).status_code == 404
+    assert stop.call_count == 2
+    stop.assert_called_with(13, timeout=3)
 
 
 def _create_mock_task_resource(task_id: int, user_id: int) -> Mock:

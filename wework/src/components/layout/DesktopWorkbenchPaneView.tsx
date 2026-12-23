@@ -128,7 +128,7 @@ export function DesktopWorkbenchPaneView({
     background,
     state,
     workspaceFileApi,
-    projectChat,
+    paneDeviceModels,
     forkCurrentRuntimeTask,
     prepareDeviceWorkspace,
     deleteDeviceWorkspace,
@@ -504,6 +504,7 @@ export function DesktopWorkbenchPaneView({
                 currentProject={workspaceProject}
                 canBrowseFiles={canBrowseFiles}
                 currentRuntimeTask={currentRuntimeConversationSource}
+                projectChatOverride={model.paneProjectChat}
                 devices={devices}
                 workspaceTarget={workspacePanelTarget}
                 fileWorkspaceTarget={fileWorkspaceTarget}
@@ -704,7 +705,7 @@ export function DesktopWorkbenchPaneView({
           defaultModelSelection={appPreferences?.preferences.supervisorModelSelection ?? null}
           defaultIntervalSeconds={appPreferences?.preferences.supervisorIntervalSeconds ?? 30}
           defaultInstructions={appPreferences?.preferences.supervisorPrinciples ?? ''}
-          models={projectChat.models}
+          models={paneDeviceModels}
           onOpenChange={open =>
             setSupervisorDialogTaskKey(
               open && !issueExecutionReadOnly ? supervisorDialogScopeKey : null

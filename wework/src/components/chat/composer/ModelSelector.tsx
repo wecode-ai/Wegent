@@ -56,9 +56,14 @@ function subscribeDesktopViewportRightBoundary(
 
 export function ModelSelector({
   emptyState,
+  catalogNotice,
   hasConversationContext,
   ...props
-}: ModelSelectorProps & { emptyState?: ReactNode; hasConversationContext?: boolean }) {
+}: ModelSelectorProps & {
+  emptyState?: ReactNode
+  catalogNotice?: ReactNode
+  hasConversationContext?: boolean
+}) {
   const model = props.selectedModel
   const provider = model?.config?.providerInstanceId ?? model?.runtime?.provider
   const compactAntigravity =
@@ -80,6 +85,7 @@ export function ModelSelector({
       isMobile={isMobile}
       persistentModeEnabled={persistentModeEnabled}
       shortcut={shortcut}
+      catalogNotice={catalogNotice}
       {...(emptyState === undefined
         ? { onOpenModelSettings: () => navigateTo('/settings/personal/models') }
         : { emptyState })}

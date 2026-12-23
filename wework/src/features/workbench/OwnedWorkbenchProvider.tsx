@@ -41,6 +41,8 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { runtimeContextUsageMetrics } from '@/lib/runtime-context-usage'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
+import { getActiveWorkbenchDeviceId, resolveRemoteModelDeviceId } from '@/lib/workbench-device'
+import { workspaceTargetDeviceId } from '@/lib/workspace-target'
 import { WORKBENCH_NEW_CHAT_REQUEST_EVENT } from '@/lib/workbenchComposerFocus'
 import { normalizeAiModelId } from '@/telemetry/modelCatalog'
 import type { LocalDeviceApp, PluginPathComponent, RuntimeTaskAddress, User } from '@/types/api'
@@ -467,10 +469,33 @@ export function OwnedWorkbenchProvider({
   const requestTaskComposerCatalogs = useRequestTaskComposerCatalogs({
     setTaskComposerCatalogsRequested,
   })
+  const rawModelDeviceId = useMemo(() => {
+    if (state.currentRuntimeTask?.deviceId) return state.currentRuntimeTask.deviceId
+    if (state.currentProject) {
+      if (selectedProjectPreferenceWorkspace?.available) {
+        return workspaceTargetDeviceId(selectedProjectPreferenceWorkspace)
+      }
+      return getActiveWorkbenchDeviceId({
+        currentProject: state.currentProject,
+        standaloneDeviceId: state.standaloneDeviceId,
+      })
+    }
+    return state.standaloneDeviceId
+  }, [
+    selectedProjectPreferenceWorkspace,
+    state.currentProject,
+    state.currentRuntimeTask?.deviceId,
+    state.standaloneDeviceId,
+  ])
+  const activeModelDeviceId = useMemo(
+    () => resolveRemoteModelDeviceId(state.devices, rawModelDeviceId),
+    [state.devices, rawModelDeviceId]
+  )
   const modelSelection = useWorkbenchModels({
     api: resolvedServices.modelApi,
     locked: false,
     enabled: taskComposerCatalogsEnabled,
+    deviceId: activeModelDeviceId,
     scopeKey: modelSelectionScopeKey,
     persistSelection: !state.currentRuntimeTask && !projectModelSelection,
     selectionConfig: modelSelectionConfig,
@@ -519,6 +544,7 @@ export function OwnedWorkbenchProvider({
     setRuntimeTaskSelectedModelAndOptions,
     setRuntimeTaskSelectedModelOption,
   } = useRuntimeTaskModelSelection({
+    devices: state.devices,
     readCatalog: resolvedServices.standInApi?.catalog,
     userId: currentUser.id,
     resolveTask: resolveRuntimeTaskSummary,
@@ -860,6 +886,11 @@ export function OwnedWorkbenchProvider({
     personalHomeTaskDraftStore,
     setGoalDraftActiveForScope,
     models: conversationModels,
+    activeModelDeviceId,
+    modelProviderInstances: modelSelection.providerInstances,
+    modelDeviceCatalogLoading: modelSelection.deviceCatalogLoading,
+    modelDeviceCatalogError: modelSelection.deviceCatalogError,
+    refreshModels,
     skills: skillSelection.skills,
     selectedModel: modelSelection.selectedModel,
     activeModel,

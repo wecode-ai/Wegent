@@ -46,7 +46,7 @@ export function localCodexModelSource(model: {
   } satisfies Pick<UnifiedModel, 'provider' | 'config'>
 }
 
-function codexPickerDisplayName(displayName: string): string {
+export function codexPickerDisplayName(displayName: string): string {
   return displayName.replace(/(?<=\d)-(?=[A-Za-z])/g, ' ')
 }
 

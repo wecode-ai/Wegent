@@ -103,6 +103,7 @@ import {
 import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
 import {
   inferRuntimeName,
+  type ConversationToolInstance,
   requiresNewConversationForModelSwitch,
   selectedModelExecutionFields,
 } from '@/features/workbench/runtimeModelSelection'
@@ -161,10 +162,13 @@ function useSideDraft(
   return source ? antigravitySideDraft(source, summary(source), resolve) : null
 }
 
+const emptyProviderInstances: ConversationToolInstance[] = []
+
 export function TemporaryChatPanel({
   currentProject,
   source,
   catalogWorkspace = source,
+  projectChatOverride,
   instanceId,
   testId = 'right-workspace-chat-panel',
   initialInput = '',
@@ -235,7 +239,7 @@ export function TemporaryChatPanel({
   const {
     services,
     state,
-    projectChat,
+    projectChat: workbenchProjectChat,
     createTemporaryRuntimeTask,
     sendRuntimePaneMessage,
     interruptAndSendRuntimePaneMessage,
@@ -248,6 +252,7 @@ export function TemporaryChatPanel({
     revertTurnFileChanges,
     refreshWorkLists,
   } = useWorkbenchPaneContext()
+  const projectChat = projectChatOverride ?? workbenchProjectChat
   const remindOnUse = useCloudDeviceUpgradeReminder()
   const attachmentSelection = useWorkbenchAttachments({
     uploadAttachment: services.attachmentApi?.uploadAttachment,
@@ -478,6 +483,10 @@ export function TemporaryChatPanel({
     ownershipKey,
     deviceId: catalogDeviceId,
     readCatalog: services.standInApi?.catalog,
+    providerInstances:
+      projectChat.activeModelDeviceId && projectChat.activeModelDeviceId === catalogDeviceId
+        ? (projectChat.modelProviderInstances ?? emptyProviderInstances)
+        : undefined,
     models: projectChat.models,
     selectedModel:
       address && taskModelSelection ? taskModelSelection.selectedModel : draftSelectedModel,

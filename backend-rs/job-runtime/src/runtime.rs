@@ -1,15 +1,22 @@
 //! One supervised scheduler/worker lifecycle for public and private handlers.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
-use brz_schedule::{Scheduler, SchedulerOptions, Worker, WorkerOptions};
+use brz_schedule::{JobProvider, Scheduler, SchedulerOptions, Worker, WorkerOptions};
+use brz_schedule_redis::{RedisConfig, RedisProvider};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
 };
 
 use super::{BackgroundJobRegistry, BackgroundJobsClient};
+
+const NAMESPACE: &str = "wegent:rs:schedule:v1";
 
 pub struct BackgroundJobsRuntime {
     stop: watch::Sender<bool>,
@@ -23,7 +30,7 @@ impl BackgroundJobsRuntime {
         client: &BackgroundJobsClient,
     ) -> Result<Self> {
         let config = &client.config;
-        let (handlers, schedules, policies, startup) = registry.build()?;
+        let (handlers, schedules, policies, startup, dedicated) = registry.build()?;
         let (stop, _) = watch::channel(false);
         let (failure_tx, failure) = mpsc::unbounded_channel();
         let mut runtime = Self {
@@ -35,28 +42,41 @@ impl BackgroundJobsRuntime {
             return Ok(runtime);
         }
         let redis = wegent_backend_config::RedisConfig::from_env()?;
-        let (jobs, locks): (
-            Arc<dyn brz_schedule::JobProvider>,
-            Arc<dyn brz_schedule::LockProvider>,
-        ) = {
-            let provider = Arc::new(
-                brz_schedule_redis::RedisProvider::connect(brz_schedule_redis::RedisConfig {
-                    endpoint: redis.endpoint(),
-                    password: redis.password.clone(),
-                    namespace: "wegent:rs:schedule:v1".to_owned(),
-                    ..Default::default()
-                })
+        let provider_config = RedisConfig {
+            endpoint: redis.endpoint(),
+            password: redis.password,
+            namespace: NAMESPACE.to_owned(),
+            ..Default::default()
+        };
+        let shared = Arc::new(
+            RedisProvider::connect(provider_config.clone())
                 .await
                 .context("failed to connect durable background-job provider")?,
-            );
-            let locks = provider.locks(brz_schedule_redis::LockKeyPolicy::Raw);
-            (provider, Arc::new(locks))
-        };
-        let kinds = policies
-            .keys()
+        );
+        let locks = Arc::new(shared.locks(brz_schedule_redis::LockKeyPolicy::Raw));
+        let jobs: Arc<dyn JobProvider> = shared;
+        let mut dedicated_providers: BTreeMap<String, Arc<dyn JobProvider>> = BTreeMap::new();
+        for group in &dedicated {
+            let provider = RedisProvider::connect(RedisConfig {
+                namespace: format!("{NAMESPACE}:{}", group.name),
+                ..provider_config.clone()
+            })
+            .await
+            .with_context(|| format!("failed to connect dedicated queue for {}", group.name))?;
+            dedicated_providers.insert(group.name.clone(), Arc::new(provider));
+        }
+        let kinds: BTreeSet<_> = policies.keys().cloned().collect();
+        let shared_kinds: BTreeSet<_> = kinds
+            .iter()
+            .filter(|name| !dedicated_providers.contains_key(*name))
             .cloned()
-            .collect::<std::collections::BTreeSet<_>>();
-        client.bind_providers(jobs.clone(), locks, policies)?;
+            .collect();
+        client.bind_dedicated_providers(
+            jobs.clone(),
+            locks,
+            policies,
+            dedicated_providers.clone(),
+        )?;
         if config.scheduler_enabled {
             for (name, delay) in startup {
                 let at = chrono::Utc::now() + chrono::Duration::from_std(delay)?;
@@ -64,17 +84,28 @@ impl BackgroundJobsRuntime {
                     .submit(&name, serde_json::Value::Null, Some(at), None)
                     .await?;
             }
-            let scheduler = Scheduler::new(
-                jobs.clone(),
-                SchedulerOptions {
-                    allowed_kinds: Some(kinds.clone()),
-                    ..Default::default()
-                },
-            )?;
-            for schedule in schedules {
-                scheduler.register(schedule).await?;
-            }
-            {
+            let scheduler_groups = std::iter::once((jobs.clone(), shared_kinds.clone())).chain(
+                dedicated_providers
+                    .iter()
+                    .map(|(name, provider)| (provider.clone(), BTreeSet::from([name.clone()]))),
+            );
+            for (provider, allowed_kinds) in scheduler_groups {
+                if allowed_kinds.is_empty() {
+                    continue;
+                }
+                let scheduler = Scheduler::new(
+                    provider,
+                    SchedulerOptions {
+                        allowed_kinds: Some(allowed_kinds.clone()),
+                        ..Default::default()
+                    },
+                )?;
+                for schedule in schedules
+                    .iter()
+                    .filter(|schedule| allowed_kinds.contains(&schedule.job.kind))
+                {
+                    scheduler.register(schedule.clone()).await?;
+                }
                 let receiver = runtime.stop.subscribe();
                 runtime.tasks.push(spawn(failure_tx.clone(), async move {
                     run_provider_task(
@@ -86,20 +117,43 @@ impl BackgroundJobsRuntime {
             }
         }
         if config.worker_enabled {
-            let options = WorkerOptions {
-                name: format!("wegent-rs-{}", std::process::id()),
-                shutdown_grace: config.shutdown_grace,
-                ..Default::default()
-            };
-            let worker = Worker::new(jobs, handlers, options)?;
-            let receiver = runtime.stop.subscribe();
-            runtime.tasks.push(spawn(failure_tx, async move {
-                run_provider_task(
-                    || worker.run_until(stopped(receiver.clone())),
-                    receiver.clone(),
-                )
-                .await
-            }));
+            let mut workers = Vec::new();
+            if !shared_kinds.is_empty() {
+                workers.push((
+                    String::new(),
+                    handlers,
+                    WorkerOptions::default().concurrency,
+                    jobs,
+                ));
+            }
+            for group in dedicated {
+                let provider = dedicated_providers
+                    .remove(&group.name)
+                    .context("dedicated background-job provider was not initialized")?;
+                workers.push((
+                    format!("-{}", group.name),
+                    group.handlers,
+                    group.concurrency,
+                    provider,
+                ));
+            }
+            for (suffix, handlers, concurrency, provider) in workers {
+                let options = WorkerOptions {
+                    name: format!("wegent-rs-{}{suffix}", std::process::id()),
+                    concurrency,
+                    shutdown_grace: config.shutdown_grace,
+                    ..Default::default()
+                };
+                let worker = Worker::new(provider, handlers, options)?;
+                let receiver = runtime.stop.subscribe();
+                runtime.tasks.push(spawn(failure_tx.clone(), async move {
+                    run_provider_task(
+                        || worker.run_until(stopped(receiver.clone())),
+                        receiver.clone(),
+                    )
+                    .await
+                }));
+            }
         }
         tracing::info!(scheduler=config.scheduler_enabled, worker=config.worker_enabled,
             jobs=?kinds, "Rust background job runtime started");

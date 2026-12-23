@@ -1,12 +1,13 @@
 import { localModelIdFromModelName } from '@/features/model-settings/localModelSettings'
 import { resolveProtectedTaskModelName as protectedTaskModelName } from '@/providers'
 import { useCallback, useMemo } from 'react'
+import { resolveRemoteModelDeviceId } from '@/lib/workbench-device'
 import { modelSelectionKey, withoutPersistentMode } from '@/lib/model-ui'
 import { modelCatalogIndex } from '@wegent/collaboration/controls/model-selector-utils'
 import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
 import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
 import type { StandInExecutorApi } from '@/api/standIn'
-import { currentAntigravityBilling } from './useConversationToolSelection'
+import { currentAntigravityBilling, deviceAntigravityBilling } from './useConversationToolSelection'
 import { billingModel, followsAntigravityBilling } from './antigravityBillingPicker'
 import {
   modelFromTaskSnapshot,
@@ -14,17 +15,21 @@ import {
   restoreNativeModelOptions,
 } from '@wegent/chat-core/runtime-model-selection'
 import type {
+  DeviceInfo,
   ModelOptions,
   ModelSelectionConfig,
   RuntimeTaskAddress,
   RuntimeTaskSummary,
   UnifiedModel,
+  UnifiedModelListResponse,
 } from '@/types/api'
 import type { RuntimeTaskModelSelectionControls } from './workbenchContextTypes'
 import { createModelSelectionIndex, modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
 import { getRuntimeTaskChatScopeKey } from './workbenchProviderHelpers'
 
 interface RuntimeTaskModelStore {
+  catalogDeviceId: string | null
+  providerInstances?: UnifiedModelListResponse['providerInstances']
   models: UnifiedModel[]
   hasSelectionForScope: (scopeKey: string) => boolean
   /** Resolve the scoped selection against the current catalog when available. */
@@ -47,6 +52,7 @@ interface RuntimeTaskModelStore {
 }
 
 interface UseRuntimeTaskModelSelectionOptions {
+  devices: DeviceInfo[]
   readCatalog?: StandInExecutorApi['catalog']
   userId: number
   resolveTask: (address: RuntimeTaskAddress) => RuntimeTaskSummary | null
@@ -64,6 +70,7 @@ function runtimeTaskModelScopeKey(userId: number, address: RuntimeTaskAddress): 
 }
 
 export function useRuntimeTaskModelSelection({
+  devices,
   readCatalog,
   userId,
   resolveTask,
@@ -72,6 +79,8 @@ export function useRuntimeTaskModelSelection({
 }: UseRuntimeTaskModelSelectionOptions) {
   const persistentModeEnabled = usePersistentModeEnabled()
   const {
+    catalogDeviceId,
+    providerInstances,
     getSelectedModelForScope,
     getSelectedModelOptionsForScope,
     hasSelectionForScope,
@@ -81,6 +90,7 @@ export function useRuntimeTaskModelSelection({
     setSelectedModelOptionForScope,
     setSelectionForScope,
   } = modelStore
+  const deviceBilling = deviceAntigravityBilling(providerInstances)
   const modelIndex = useMemo(
     () => ({
       selection: createModelSelectionIndex(models),
@@ -172,8 +182,11 @@ export function useRuntimeTaskModelSelection({
             : { ...savedOptions, ...scopedModelOptions }
       const handle = task?.runtimeHandle ?? address.runtimeHandle
       const owner = handle?.providerInstanceId
+      // A global send guard can also inspect another pane's explicit selection.
+      // Only the catalog of the addressed device can decide its availability.
       const billing =
         typeof owner === 'string' &&
+        catalogDeviceId === resolveRemoteModelDeviceId(devices, address.deviceId) &&
         followsAntigravityBilling(
           providerExecutionToolId(owner),
           address,
@@ -181,7 +194,9 @@ export function useRuntimeTaskModelSelection({
           effectiveModel,
           taskOptions
         )
-          ? currentAntigravityBilling(readCatalog, address.deviceId)
+          ? catalogDeviceId
+            ? deviceBilling
+            : currentAntigravityBilling(readCatalog, address.deviceId)
           : undefined
       const selectedModel =
         billing !== undefined && typeof owner === 'string'
@@ -211,6 +226,9 @@ export function useRuntimeTaskModelSelection({
       }
     },
     [
+      catalogDeviceId,
+      deviceBilling,
+      devices,
       getSelectedModelForScope,
       getSelectedModelOptionsForScope,
       hasSelectionForScope,

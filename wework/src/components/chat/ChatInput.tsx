@@ -138,6 +138,8 @@ export interface ProjectChatControls {
   isOptionsLocked: boolean
   parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
+  modelSelectorEmptyState?: ReactNode
+  modelSelectorCatalogNotice?: ReactNode
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   setSelectedModel: (model: UnifiedModel | null) => void
   setSelectedModelAndOptions?: (model: UnifiedModel, options: ModelOptions) => void
@@ -1214,6 +1216,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             projectWorkBarTrailingContext={projectWorkBarTrailingContext}
             projectWorkBarEndContext={projectWorkBarEndContext}
             modelSelectorOverride={fixedModel ?? modelSelectorOverride}
+            modelSelectorEmptyState={controls.modelSelectorEmptyState}
+            modelSelectorCatalogNotice={controls.modelSelectorCatalogNotice}
             isStreaming={isStreaming}
             showPauseButton={showPauseButton}
             onPause={onPause}
