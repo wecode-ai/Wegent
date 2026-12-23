@@ -23,26 +23,6 @@ from shared.telemetry.decorators import add_span_event, set_span_attribute, trac
 router = APIRouter()
 
 
-def login_swagger(
-    db: Session = Depends(get_db), form_data: OAuth2PasswordRequestForm = Depends()
-) -> LoginResponse:
-    """
-    Swagger-style login interface (form format)
-    Returns JWT token
-    """
-    user = authenticate_user(db, form_data.username, form_data.password)
-    if not user:
-        raise HTTPException(status_code=400, detail="Invalid username or password")
-
-    # Update auth_source if it was unknown
-    if user.auth_source == "unknown":
-        user.auth_source = "password"
-        db.commit()
-
-    access_token = create_access_token(data={"sub": user.user_name, "user_id": user.id})
-    return {"access_token": access_token, "token_type": "bearer"}
-
-
 def login(db: Session = Depends(get_db), login_data: LoginRequest = Body(...)):
     """
     JSON format login interface

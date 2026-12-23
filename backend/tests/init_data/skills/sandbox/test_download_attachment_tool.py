@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-
 from init_data.skills.sandbox import download_attachment_tool
 from init_data.skills.sandbox.download_attachment_tool import (
     SandboxDownloadAttachmentTool,

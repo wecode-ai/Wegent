@@ -19,16 +19,15 @@ For terminal events (DONE, ERROR, CANCELLED), StatusUpdatingEmitter handles:
 
 import json
 import logging
-from typing import Any, Optional
+from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from app.core.async_utils import run_in_threadpool_with_cleanup
 from app.core.cache import cache_manager
 from app.db.session import SessionLocal
 from app.models.task import TaskResource
-from app.services.channels.callback import forward_event_to_channel_callbacks
 
 # Import channel callback modules to ensure they register with
 # ChannelCallbackRegistry in this worker process. Without these imports,

@@ -59,42 +59,6 @@ def get_team(
     )
 
 
-def update_team(
-    team_id: int,
-    team_update: TeamUpdate,
-    force_identity_change: bool = Query(False),
-    confirm_name: str | None = Query(None),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Update Team information"""
-    return team_kinds_service.update_with_user(
-        db=db,
-        team_id=team_id,
-        obj_in=team_update,
-        user_id=current_user.id,
-        force_identity_change=force_identity_change,
-        confirm_name=confirm_name,
-    )
-
-
-def delete_team(
-    team_id: int,
-    force: bool = Query(False, description="Confirm destructive deletion"),
-    confirm_name: str | None = Query(None),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    team_kinds_service.delete_with_user(
-        db=db,
-        team_id=team_id,
-        user_id=current_user.id,
-        force=force,
-        confirm_name=confirm_name,
-    )
-    return {"message": "Team deleted successfully"}
-
-
 def get_copy_preflight(
     team_id: int,
     target_namespace: str = Query(..., description="Target namespace to copy into"),
@@ -146,18 +110,6 @@ def copy_team(
         target_namespace=target_namespace,
         copy_skills=copy_skills,
     )
-
-
-def check_team_running_tasks(
-    team_id: int,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Check if team has any running tasks"""
-    result = team_kinds_service.check_running_tasks(
-        db=db, team_id=team_id, user_id=current_user.id
-    )
-    return result
 
 
 def share_team(

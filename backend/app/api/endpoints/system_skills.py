@@ -27,14 +27,6 @@ router = APIRouter(tags=["system-skills"])
 logger = logging.getLogger(__name__)
 
 
-def list_system_skill_providers(
-    current_user: User = Depends(security.get_current_user),
-) -> SystemSkillProviderListResponse:
-    """List available system skill providers."""
-    _ = current_user
-    return system_skill_provider_service.list_providers()
-
-
 async def list_system_skills(
     providerKey: Optional[str] = Query(None),
     keyword: Optional[str] = Query(None),

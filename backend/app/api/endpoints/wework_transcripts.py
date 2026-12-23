@@ -18,19 +18,14 @@ from app.models.wework_transcript import (
     EPOCH_TIME,
     WeworkTranscript,
     WeworkTranscriptArchive,
-    WeworkTranscriptTurn,
 )
 from app.schemas.wework_transcript import (
     TranscriptAppendResponse,
-    TranscriptArchiveRequest,
     TranscriptArchiveResponse,
-    TranscriptLeaseReleaseRequest,
     TranscriptLeaseRequest,
     TranscriptLeaseResponse,
     TranscriptResponse,
     TranscriptSegmentCommitRequest,
-    TranscriptTurnResponse,
-    TranscriptTurnsResponse,
 )
 from app.services import wework_transcript_service
 from app.services.wework_transcript_service import WeworkTranscriptError
@@ -65,23 +60,6 @@ def get_transcript_endpoint(
     )
 
 
-def acquire_lease_endpoint(
-    transcript_id: str,
-    request: TranscriptLeaseRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    transcript = _translate(
-        lambda: wework_transcript_service.acquire_lease(
-            db,
-            user_id=current_user.id,
-            transcript_id=transcript_id,
-            request=request,
-        )
-    )
-    return _lease_response(transcript)
-
-
 def renew_lease_endpoint(
     transcript_id: str,
     fencing_token: int,
@@ -99,23 +77,6 @@ def renew_lease_endpoint(
         )
     )
     return _lease_response(transcript)
-
-
-def release_lease_endpoint(
-    transcript_id: str,
-    request: TranscriptLeaseReleaseRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    _translate(
-        lambda: wework_transcript_service.release_lease(
-            db,
-            user_id=current_user.id,
-            transcript_id=transcript_id,
-            request=request,
-        )
-    )
-    return {"released": True}
 
 
 @reference_router.post(
@@ -149,51 +110,6 @@ def upload_segment_endpoint(
         "currentSequence": transcript.current_sequence,
         "appended": int(appended),
     }
-
-
-def list_turns_endpoint(
-    transcript_id: str,
-    after_sequence: int = Query(default=0, ge=0, alias="after"),
-    limit: int = Query(default=100, ge=1, le=500),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    transcript = _translate(
-        lambda: wework_transcript_service.get_transcript(
-            db,
-            user_id=current_user.id,
-            transcript_id=transcript_id,
-        )
-    )
-    turns = wework_transcript_service.list_turns(
-        db,
-        transcript_db_id=transcript.id,
-        after_sequence=after_sequence,
-        limit=limit + 1,
-    )
-    return TranscriptTurnsResponse(
-        turns=[_turn_response(turn) for turn in turns[:limit]],
-        currentSequence=transcript.current_sequence,
-        archivedThroughSequence=transcript.archived_through_sequence,
-        hasMore=len(turns) > limit,
-    )
-
-
-def archive_transcript_endpoint(
-    transcript_id: str,
-    request: TranscriptArchiveRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    transcript = _translate(
-        lambda: wework_transcript_service.archive_transcript(
-            db,
-            user_id=current_user.id,
-            transcript_id=transcript_id,
-            request=request,
-        )
-    )
-    return _transcript_response(db, transcript)
 
 
 def get_archive_download_endpoint(
@@ -272,15 +188,6 @@ def _archive_response(
         sizeBytes=archive.size_bytes,
         format=archive.format,
         createdAt=archive.created_at,
-    )
-
-
-def _turn_response(turn: WeworkTranscriptTurn) -> TranscriptTurnResponse:
-    return TranscriptTurnResponse(
-        turnId=turn.turn_id,
-        sequence=turn.sequence,
-        payload=turn.payload,
-        createdAt=turn.created_at,
     )
 
 

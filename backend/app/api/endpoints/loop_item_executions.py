@@ -296,32 +296,6 @@ def _execution_view(
     )
 
 
-def select_execution_runtime(
-    project_id: int,
-    execution_id: int,
-    values: ExecutionRuntimeSelect,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> LoopItemExecutionView:
-    require_cloud_project_role(db, project_id, current_user.id, BaseRole.Viewer)
-    row = _require_project_execution(
-        db, project_id=project_id, execution_id=execution_id
-    )
-    if row.executor_owner_user_id != current_user.id:
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN,
-            "Only the Runtime owner can configure this execution",
-        )
-    selected = runtime_profile_service.select_execution(
-        db,
-        execution_id=execution_id,
-        user_id=current_user.id,
-        profile_id=values.runtime_profile_id,
-        version=values.version,
-    )
-    return _execution_view(db, selected, viewer_user_id=current_user.id)
-
-
 @reference_router.get(
     "/{project_id}/executions",
     response_model=LoopItemExecutionListResponse,
@@ -997,53 +971,6 @@ def decide_collaboration_issue_status(
     return decision.response
 
 
-def _claimed_execution_view(
-    db: Session,
-    row: LoopItemExecution,
-) -> LoopItemExecutionView:
-    """Materialize a claimed run or durably fail an unavailable model."""
-
-    try:
-        return _execution_view(db, row, include_runtime_payload=True)
-    except WeworkRuntimeConfigurationError as exc:
-        logger.warning(
-            "[LoopItemExecution] Runtime configuration unavailable "
-            "execution=%s model_error=%s",
-            row.id,
-            str(exc),
-        )
-        loop_item_execution_service.fail_runtime_preflight(
-            db,
-            execution_id=row.id,
-            error=str(exc),
-            note="runtime_configuration_unavailable",
-        )
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-
-
-def heartbeat_execution(
-    project_id: int,
-    execution_id: int,
-    values: LoopItemExecutionHeartbeat,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> Optional[LoopItemExecutionView]:
-    _require_run_owner(
-        db,
-        project_id=project_id,
-        execution_id=execution_id,
-        user_id=current_user.id,
-    )
-    row = loop_item_execution_service.heartbeat(
-        db,
-        execution_id=execution_id,
-        runtime_device_id=values.runtime_device_id,
-        runtime_task_id=values.runtime_task_id,
-        lease_seconds=values.lease_seconds,
-    )
-    return _execution_view(db, row) if row else None
-
-
 def request_runtime_start(
     project_id: int,
     execution_id: int,
@@ -1091,31 +1018,6 @@ def report_runtime_dispatch_unknown(
         error=values.error,
     )
     return _execution_view(db, row) if row else None
-
-
-def runtime_start_execution(
-    project_id: int,
-    execution_id: int,
-    values: LoopItemExecutionRuntimeStart,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> Optional[LoopItemExecutionView]:
-    """Record Runtime acceptance without claiming that execution has started."""
-
-    _require_run_owner(
-        db,
-        project_id=project_id,
-        execution_id=execution_id,
-        user_id=current_user.id,
-    )
-    accepted = loop_item_execution_service.accept_runtime_and_open_activity(
-        db,
-        execution_id=execution_id,
-        runtime_device_id=values.runtime_device_id,
-        runtime_task_id=values.runtime_task_id,
-        prompt=values.prompt,
-    )
-    return _execution_view(db, accepted) if accepted is not None else None
 
 
 def fail_runtime_preflight(
