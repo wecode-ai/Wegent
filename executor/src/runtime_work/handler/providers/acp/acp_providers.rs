@@ -49,7 +49,7 @@ pub(super) struct Discovery {
     pub(super) error: Option<String>,
     capabilities: Value,
     models: Vec<ProviderModel>,
-    // New snapshots keep the model list in provider_models.
+    // Compact summaries refer to the model list in provider_models.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     indexed_models: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -463,7 +463,8 @@ impl RuntimeWorkRpcHandler {
         // any completed sign-in or config save rotates `generation` and rejects stale turns.
         if matches!(
             tx.execute(
-                "UPDATE providers SET snapshot = ?2 WHERE id = ?1 AND generation = ?3",
+                "UPDATE providers SET snapshot = ?2, config=json_remove(config,'$.inventory')
+                 WHERE id = ?1 AND generation = ?3",
                 params![ANTIGRAVITY_ID, snapshot, expected_generation],
             ),
             Ok(1)
@@ -581,8 +582,17 @@ pub(super) fn read_catalog(
         let mut descriptor = provider.descriptor(&discovery, include_config);
         if provider.id == app_key::ID {
             disconnected = discovery.error.is_some();
-            descriptor["use_for_new_chats"] = json!(app_key::billing(&tx)?.0);
+            match app_key::billing(&tx) {
+                Ok((enabled, _)) => descriptor["use_for_new_chats"] = json!(enabled),
+                Err(error) if error.code == "invalid_billing" => {
+                    // Keep the configured entry editable. Send-time selection still fails closed.
+                    descriptor["available"] = json!(false);
+                    descriptor["error"] = json!(error.code);
+                }
+                Err(error) => return Err(error),
+            }
         }
+        let descriptor_available = descriptor["available"] == true;
         match provider.id.as_str() {
             ANTIGRAVITY_ID => descriptors[0] = descriptor,
             OPENCODE_ID if include_config => descriptors[1] = descriptor,
@@ -591,7 +601,7 @@ pub(super) fn read_catalog(
             }
             _ => descriptors.push(descriptor),
         }
-        if include_models && discovery.error.is_none() && discovery.indexed_models {
+        if include_models && descriptor_available && discovery.indexed_models {
             if provider.id == ANTIGRAVITY_ID {
                 overlay = stale_antigravity
                     .as_deref()
@@ -704,7 +714,7 @@ fn provider_db() -> Result<Connection, AppIpcError> {
 }
 
 fn generation_in(db: &Connection, id: &str) -> Result<Option<String>, AppIpcError> {
-    Ok(inventory::lookup(db, id)?.map(|entry| entry.generation.clone()))
+    inventory::generation(db, id)
 }
 
 pub(super) fn provider_generation(id: &str) -> Result<Option<String>, AppIpcError> {
@@ -730,25 +740,25 @@ fn persist_provider(
     } else {
         None
     };
-    let config = if provider.id == app_key::ID {
-        app_key::saved_config(&tx, provider)?
-    } else {
-        serde_json::to_string(provider).map_err(store_error)?
-    };
-    // The legacy healer needs the original models only while pruning is pending.
-    let stale = provider.id == ANTIGRAVITY_ID && stale_models::has_stale_models(discovery);
-    let snapshot = if stale {
-        serde_json::to_string(discovery)
-    } else {
-        serde_json::to_string(&inventory::compact(discovery))
-    }
-    .map_err(store_error)?;
     let generation = uuid::Uuid::new_v4().to_string();
+    let (config, snapshot) = if provider.id == app_key::ID {
+        (
+            app_key::saved_config(&tx, provider)?,
+            serde_json::to_string(&inventory::compact(discovery)).map_err(store_error)?,
+        )
+    } else {
+        let snapshot = serde_json::to_string(discovery).map_err(store_error)?;
+        (
+            inventory::config(provider, discovery, &generation, snapshot.len())?,
+            snapshot,
+        )
+    };
     let written = match previous_generation {
-        Some(previous) if generation_in(&tx, &provider.id)?.as_deref() != Some(previous) => Ok(0),
-        Some(_) => tx.execute(
-            "UPDATE providers SET config = ?2, snapshot = ?3, generation = ?4 WHERE id = ?1",
-            params![provider.id, config, snapshot, generation],
+        Some(previous) if provider.id == app_key::ID && generation_in(&tx, &provider.id)?.as_deref() != Some(previous) => Ok(0),
+        Some(previous) => tx.execute(
+            "UPDATE providers SET config = ?2, snapshot = ?3, generation = ?4
+             WHERE id = ?1 AND (id = ?6 OR generation = ?5)",
+            params![provider.id, config, snapshot, generation, previous, app_key::ID],
         ),
         None => tx.execute(
             "INSERT OR IGNORE INTO providers (id, config, snapshot, generation) VALUES (?1, ?2, ?3, ?4)",
@@ -770,7 +780,7 @@ fn persist_provider(
     } else {
         tx.commit().map_err(store_error)?;
     }
-    if provider.id == ANTIGRAVITY_ID && !stale {
+    if provider.id == ANTIGRAVITY_ID && !stale_models::has_stale_models(discovery) {
         stale_models::record_cleaned(&provider_db_path(), generation);
     }
     Ok(previous)

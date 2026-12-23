@@ -202,5 +202,25 @@ fn beta_subscription_is_read_without_migration_and_keeps_its_version() {
         )
         .unwrap();
         assert!(turn::selection(&db).is_err());
+        let (providers, models) = read_catalog(true, true).unwrap();
+        let broken = providers.iter().find(|p| p["id"] == ID).unwrap();
+        assert_eq!(broken["available"], false);
+        assert_eq!(broken["error"], "invalid_billing");
+        assert_eq!(broken["executable"], "agy");
+        assert_eq!(models.len(), 1);
+        let account = AcpProvider::antigravity();
+        assert_eq!(models[0]["provider_instance_id"], account.id);
+        assert!(model_index::pinned_model(ID, "test-model")
+            .unwrap()
+            .is_none());
+        let snapshot: String = db
+            .query_row(
+                "SELECT snapshot FROM providers WHERE id=?1",
+                [&account.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let legacy: Discovery = serde_json::from_str(&snapshot).unwrap();
+        assert_eq!(account.public_models(&legacy).collect::<Vec<_>>(), models);
     });
 }

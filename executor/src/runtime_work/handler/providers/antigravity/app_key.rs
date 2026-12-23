@@ -40,6 +40,10 @@ struct Preference {
     version: i64,
 }
 
+fn invalid_billing() -> AppIpcError {
+    AppIpcError::new("invalid_billing", "Invalid Antigravity billing preference")
+}
+
 pub(super) fn billing(db: &Connection) -> Result<(bool, i64), AppIpcError> {
     let config: Option<String> = db
         .query_row("SELECT config FROM providers WHERE id=?1", [ID], |row| {
@@ -53,11 +57,9 @@ pub(super) fn billing(db: &Connection) -> Result<(bool, i64), AppIpcError> {
     let mut config: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(&config).map_err(store_error)?;
     if let Some(value) = config.remove("billing") {
-        let pref: Preference = serde_json::from_value(value).map_err(store_error)?;
+        let pref: Preference = serde_json::from_value(value).map_err(|_| invalid_billing())?;
         if pref.version < 0 {
-            return Err(super::invalid_provider(
-                "Invalid Antigravity billing version",
-            ));
+            return Err(invalid_billing());
         }
         return Ok((pref.enabled, pref.version));
     }
@@ -76,9 +78,7 @@ pub(super) fn billing(db: &Connection) -> Result<(bool, i64), AppIpcError> {
     match row {
         None => Ok((true, 0)),
         Some((enabled @ (0 | 1), version)) if version > 0 => Ok((enabled == 1, version)),
-        _ => Err(super::invalid_provider(
-            "Invalid Antigravity billing preference",
-        )),
+        _ => Err(invalid_billing()),
     }
 }
 

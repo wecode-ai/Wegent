@@ -66,17 +66,53 @@ fn remember(revision: &str, id: &str, summary: Summary) -> Result<Arc<Summary>, 
     Ok(value)
 }
 
+// Keep the full non-App-Key snapshot readable by older executors. Its first
+// config column can serve the small status and generation without loading
+// model data. Older writers replace config on save or write a small error
+// snapshot on logout. octet_length reads the SQLite record header only.
+pub(super) fn config(
+    provider: &AcpProvider,
+    discovery: &Discovery,
+    generation: &str,
+    bytes: usize,
+) -> Result<String, AppIpcError> {
+    let mut config = serde_json::to_value(provider).map_err(store_error)?;
+    config["inventory"] =
+        json!({"status":compact(discovery),"generation":generation,"bytes":bytes});
+    Ok(config.to_string())
+}
+
+pub(super) fn generation(db: &Connection, id: &str) -> Result<Option<String>, AppIpcError> {
+    if id == app_key::ID {
+        return Ok(lookup(db, id)?.map(|s| s.generation.clone()));
+    }
+    let sql = if model_index::table_exists(db, "provider_inventory").map_err(store_error)? {
+        "SELECT generation FROM providers INDEXED BY providers_binding WHERE id=?1"
+    } else {
+        "SELECT coalesce(json_extract(config,'$.inventory.generation'),generation) FROM providers WHERE id=?1"
+    };
+    db.query_row(sql, [id], |r| r.get(0))
+        .optional()
+        .map_err(store_error)
+}
+
 // A preview install can already have summaries and an invalidation fence.
-// Read them without installing any schema. Its snapshot trigger discards the
-// old summary on refresh, so rows saved here use the regular compact snapshot.
-fn projection(db: &Connection) -> Result<&'static str, AppIpcError> {
+// Read them without installing any schema. Its snapshot trigger discards
+// the old summary on refresh.
+fn projection(db: &Connection) -> Result<String, AppIpcError> {
+    const STATUS: &str =
+        "CASE WHEN json_extract(p.config,'$.inventory.bytes')=octet_length(p.snapshot)
+        THEN json_extract(p.config,'$.inventory.status') ELSE p.snapshot END";
     if model_index::table_exists(db, "provider_inventory").map_err(store_error)? {
-        Ok("SELECT p.id,p.config,coalesce(i.status,p.snapshot),
+        Ok(format!(
+            "SELECT p.id,p.config,coalesce(i.status,{STATUS}),
             coalesce(i.invalidated_generation,p.generation),i.has_models
             FROM providers p INDEXED BY providers_binding
-            LEFT JOIN provider_inventory i ON i.provider_id=p.id")
+            LEFT JOIN provider_inventory i ON i.provider_id=p.id"
+        ))
     } else {
-        Ok("SELECT p.id,p.config,p.snapshot,p.generation,NULL FROM providers p")
+        Ok(format!("SELECT p.id,p.config,{STATUS},
+            coalesce(json_extract(p.config,'$.inventory.generation'),p.generation),NULL FROM providers p"))
     }
 }
 
@@ -121,6 +157,13 @@ pub(super) fn lookup(db: &Connection, id: &str) -> Result<Option<Arc<Summary>>, 
 }
 
 pub(super) fn unavailable(db: &Connection, id: &str) -> Result<bool, AppIpcError> {
+    if id == app_key::ID {
+        match app_key::billing(db) {
+            Err(e) if e.code == "invalid_billing" => return Ok(true),
+            Err(e) => return Err(e),
+            Ok(_) => {}
+        }
+    }
     Ok(lookup(db, id)?
         .is_some_and(|info| info.status.error.is_some() || !info.status.indexed_models))
 }

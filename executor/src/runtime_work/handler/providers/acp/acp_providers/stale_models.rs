@@ -776,13 +776,20 @@ fn try_heal_antigravity_row(db: &mut Connection) -> Result<Option<String>, ()> {
     if !prune_discovery(&mut discovery) {
         return Ok(Some(generation));
     }
-    let updated_snapshot =
-        serde_json::to_string(&inventory::compact(&discovery)).map_err(|_| ())?;
+    let updated_snapshot = serde_json::to_string(&discovery).map_err(|_| ())?;
+    let config = inventory::config(&provider, &discovery, &generation, updated_snapshot.len())
+        .map_err(|_| ())?;
     let written = tx
         .execute(
-            "UPDATE providers SET snapshot = ?2
+            "UPDATE providers SET snapshot = ?2, config = ?5
              WHERE id = ?1 AND generation = ?3 AND snapshot = ?4",
-            params![provider.id, updated_snapshot, generation, raw_snapshot],
+            params![
+                provider.id,
+                updated_snapshot,
+                generation,
+                raw_snapshot,
+                config
+            ],
         )
         .map_err(|_| ())?;
     if written > 0 {
