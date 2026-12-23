@@ -3,6 +3,39 @@ use super::*;
 
 mod temporary_package;
 use crate::local::plugin_import::PluginAccountScope;
+use std::sync::OnceLock;
+
+type AccountBundleFingerprint = (PluginAccountScope, Vec<(String, String)>);
+
+fn account_bundle_manifest_fingerprint() -> &'static Mutex<Option<AccountBundleFingerprint>> {
+    static CACHE: OnceLock<Mutex<Option<AccountBundleFingerprint>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+pub(super) fn clear_account_bundle_manifest_cache() {
+    if let Ok(mut guard) = account_bundle_manifest_fingerprint().lock() {
+        *guard = None;
+    }
+}
+
+fn account_bundle_fingerprint(
+    scope: &PluginAccountScope,
+    listed: &Value,
+) -> AccountBundleFingerprint {
+    let mut pairs: Vec<(String, String)> = listed["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            Some((
+                item["key"].as_str()?.to_owned(),
+                item["checksum"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    pairs.sort();
+    (scope.clone(), pairs)
+}
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn account_connection_packages(
@@ -19,7 +52,7 @@ impl RuntimeWorkRpcHandler {
         let Some(owner) = connection.authenticated_user_id.filter(|id| *id > 0) else {
             return Ok(json!({"items":[],"accountKey":"local"}));
         };
-        if let Some(bound_owner) = payload.get("ownerId") {
+        if let Some(bound_owner) = payload.get("ownerId").filter(|value| !value.is_null()) {
             if bound_owner.as_i64() != Some(owner) {
                 return Err(AppIpcError::new(
                     "permission_denied",
@@ -37,7 +70,7 @@ impl RuntimeWorkRpcHandler {
         if payload["accountOnly"] == true {
             return Ok(json!({"accountKey":account_key}));
         }
-        tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             let package = match (payload.get("key"), payload.get("checksum")) {
                 (None, None) => None,
                 (Some(Value::String(key)), Some(Value::String(checksum))) => {
@@ -60,7 +93,24 @@ impl RuntimeWorkRpcHandler {
                 })?;
                 store.authorize_account_connection_package(&scope, key, checksum)
             } else {
-                store.account_connection_packages(&scope, package)
+                let listed = store.account_connection_packages(&scope, package);
+                if package.is_none() {
+                    if let Ok(ref value) = listed {
+                        let fp = account_bundle_fingerprint(&scope, value);
+                        let unchanged = account_bundle_manifest_fingerprint()
+                            .lock()
+                            .ok()
+                            .is_some_and(|guard| guard.as_ref() == Some(&fp));
+                        if !unchanged {
+                            let manifests = load_account_bundle_manifests(&store, &scope, value);
+                            super::super::connection_host::set_account_bundle_manifests(manifests);
+                            if let Ok(mut guard) = account_bundle_manifest_fingerprint().lock() {
+                                *guard = Some(fp);
+                            }
+                        }
+                    }
+                }
+                listed
             };
             result
                 .map(|mut result| {
@@ -72,12 +122,170 @@ impl RuntimeWorkRpcHandler {
                 })
         })
         .await
+        .map_err(|error| AppIpcError::new("connection_package_unavailable", error.to_string()))?;
+        result
+    }
+
+    pub(super) async fn managed_connection_packages(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        use super::super::managed_connection_packages as managed;
+
+        let Some(connection) = self.backend_connection_snapshot()? else {
+            return Ok(if payload["accountOnly"] == true {
+                json!({"accountKey": "local"})
+            } else {
+                json!({"accountKey": "local", "revision": Value::Null, "items": []})
+            });
+        };
+        let Some(owner) = connection.authenticated_user_id.filter(|id| *id > 0) else {
+            return Ok(if payload["accountOnly"] == true {
+                json!({"accountKey": "local"})
+            } else {
+                json!({"accountKey": "local", "revision": Value::Null, "items": []})
+            });
+        };
+        if let Some(bound_owner) = payload.get("ownerId").filter(|value| !value.is_null()) {
+            if bound_owner.as_i64() != Some(owner) {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "Connection service account changed",
+                ));
+            }
+        }
+        let scope = PluginAccountScope::new(connection.backend_url.clone(), owner)
+            .map_err(|error| AppIpcError::new("permission_denied", error))?;
+        let account_key = managed::account_hash(&scope);
+        if payload["accountOnly"] == true {
+            return Ok(json!({"accountKey": account_key}));
+        }
+
+        let package = match (payload.get("key"), payload.get("checksum")) {
+            (None, None) => None,
+            (Some(Value::String(key)), Some(Value::String(checksum))) => {
+                Some((key.clone(), checksum.clone()))
+            }
+            _ => {
+                return Err(AppIpcError::new(
+                    "invalid_payload",
+                    "Invalid managed connection package identity",
+                ))
+            }
+        };
+        let authorize_only = payload["authorizeOnly"] == true;
+        let base_dir = managed::default_base_dir();
+        let should_sync = !authorize_only && package.is_none();
+        if should_sync {
+            let force = payload["refresh"] == true;
+            if let Err(error) =
+                managed::sync_with_backend(&base_dir, &connection, &scope, force).await
+            {
+                log_executor_event(
+                    "Managed connection packages sync deferred",
+                    &[("error", error)],
+                );
+            }
+        }
+
+        tokio::task::spawn_blocking(move || {
+            if authorize_only {
+                let (key, checksum) = package.ok_or_else(|| {
+                    AppIpcError::new(
+                        "invalid_payload",
+                        "Managed package authorization requires an identity",
+                    )
+                })?;
+                let authorized = managed::is_package_authorized(&base_dir, &scope, &key, &checksum);
+                return Ok(json!({
+                    "accountKey": account_key,
+                    "authorized": authorized
+                }));
+            }
+            if let Some((key, checksum)) = package {
+                let root = managed::resolve_package_root(&base_dir, &scope, &key, &checksum)?;
+                return Ok(json!({
+                    "accountKey": account_key,
+                    "root": root
+                }));
+            }
+            let manifests = managed::load_verified_manifests_cached(&base_dir, &scope);
+            super::super::connection_host::set_managed_manifests(manifests);
+            managed::mark_manifests_published(&base_dir, &scope);
+            let state = managed::load_state(&managed::account_dir(&base_dir, &scope))
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let items: Vec<Value> = state
+                .items
+                .into_iter()
+                .map(|item| {
+                    json!({
+                        "key": item.key,
+                        "checksum": item.checksum,
+                        "version": item.version,
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "accountKey": account_key,
+                "revision": state.revision,
+                "items": items
+            }))
+        })
+        .await
         .map_err(|error| AppIpcError::new("connection_package_unavailable", error.to_string()))?
+    }
+
+    pub(super) fn trigger_managed_connection_packages_sync(&self, force: bool) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let Ok(Some(connection)) = self.backend_connection_snapshot() else {
+            return;
+        };
+        let Some(owner) = connection.authenticated_user_id.filter(|id| *id > 0) else {
+            return;
+        };
+        let Ok(scope) = PluginAccountScope::new(connection.backend_url.clone(), owner) else {
+            return;
+        };
+        let base_dir = super::super::managed_connection_packages::default_base_dir();
+        if !force && super::super::managed_connection_packages::has_fresh_sync(&base_dir, &scope) {
+            return;
+        }
+        runtime.spawn(async move {
+            if let Err(error) = super::super::managed_connection_packages::sync_with_backend(
+                &base_dir,
+                &connection,
+                &scope,
+                force,
+            )
+            .await
+            {
+                log_executor_event(
+                    "Background managed connection packages sync deferred",
+                    &[("error", error)],
+                );
+            }
+            let _ = tokio::task::spawn_blocking(move || {
+                let manifests =
+                    super::super::managed_connection_packages::load_verified_manifests_cached(
+                        &base_dir, &scope,
+                    );
+                super::super::connection_host::set_managed_manifests(manifests);
+                super::super::managed_connection_packages::mark_manifests_published(
+                    &base_dir, &scope,
+                );
+            })
+            .await;
+        });
     }
 
     pub(super) fn configure_connection_host(&self, payload: Value) -> Result<Value, AppIpcError> {
         let poll = payload["poll"] == true;
         super::super::connection_host::configure(payload)?;
+        self.trigger_managed_connection_packages_sync(false);
         if poll {
             self.schedule_connection_subscribers();
         }
@@ -157,11 +365,14 @@ impl RuntimeWorkRpcHandler {
                 "Connection service account changed",
             ));
         }
-        tokio::task::spawn_blocking(move || temporary_package::approved(&root, &owner, &payload))
-            .await
-            .map_err(|error| {
-                AppIpcError::new("connection_package_unavailable", error.to_string())
-            })?
+        tokio::task::spawn_blocking(move || {
+            let result = temporary_package::approved(&root, &owner, &payload)?;
+            let manifests = temporary_package::load_all_approved_manifests(&root, &owner);
+            super::super::connection_host::set_temporary_manifests(manifests);
+            Ok(result)
+        })
+        .await
+        .map_err(|error| AppIpcError::new("connection_package_unavailable", error.to_string()))?
     }
 
     pub(super) async fn resolve_temporary_connection_approval(
@@ -195,7 +406,12 @@ impl RuntimeWorkRpcHandler {
             return temporary_package::pending(&root, &owner, &task_id);
         }
         let (scope, result) = tokio::task::spawn_blocking(move || {
-            temporary_package::resolve(&root, &owner, &task_id, &payload)
+            let resolved = temporary_package::resolve(&root, &owner, &task_id, &payload)?;
+            if resolved.1["status"] == "approved" {
+                let manifests = temporary_package::load_all_approved_manifests(&root, &owner);
+                super::super::connection_host::set_temporary_manifests(manifests);
+            }
+            Ok::<_, AppIpcError>(resolved)
         })
         .await
         .map_err(|error| AppIpcError::new("connection_package_unavailable", error.to_string()))??;
@@ -210,6 +426,38 @@ impl RuntimeWorkRpcHandler {
         }
         Ok(result)
     }
+}
+
+fn load_account_bundle_manifests(
+    store: &crate::local::capabilities::GlobalCapabilityStore,
+    scope: &PluginAccountScope,
+    listed: &Value,
+) -> Vec<Value> {
+    let mut manifests = Vec::new();
+    for item in listed["items"].as_array().into_iter().flatten() {
+        let (Some(key), Some(checksum)) = (item["key"].as_str(), item["checksum"].as_str()) else {
+            continue;
+        };
+        let Ok(resolved) = store.account_connection_packages(scope, Some((key, checksum))) else {
+            continue;
+        };
+        let Some(root) = resolved["root"].as_str() else {
+            continue;
+        };
+        let manifest_path = Path::new(root).join("package.json");
+        let Ok(meta) = fs::symlink_metadata(&manifest_path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
+            continue;
+        }
+        if let Ok(bytes) = fs::read(&manifest_path) {
+            if let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) {
+                manifests.push(manifest);
+            }
+        }
+    }
+    manifests
 }
 
 async fn resolve_temporary_connection_source(

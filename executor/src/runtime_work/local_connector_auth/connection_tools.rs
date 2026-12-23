@@ -144,6 +144,7 @@ pub(crate) async fn run_declared_plugin_tool_checked(
         &root,
         plugin_key,
         &connector_slug,
+        None,
         args,
         installed_id,
         None,
@@ -160,13 +161,9 @@ fn resolve_declared_plugin_target<'a>(
 ) -> futures_util::future::BoxFuture<'a, Result<DeclaredPluginTarget, AppIpcError>> {
     // Erase the MCP-handler/app-server startup future cycle without changing execution.
     Box::pin(async move {
-        let root = if plugin_key == "dingtalk" {
-            super::super::connection_managed_plugins::ManagedPlugins::load(None)
-                .await?
-                .dingtalk_reply_root()?
-        } else {
-            None
-        };
+        let root = super::super::connection_managed_plugins::ManagedPlugins::load(None)
+            .await?
+            .reply_root(plugin_key)?;
         let (root, installed_id) = match root {
             Some((root, installed_id)) => (root, Some(installed_id)),
             None => {
@@ -202,13 +199,24 @@ pub(crate) async fn run_connection_tool(
     connector_slug: &str,
     args: &[String],
 ) -> Result<Value, AppIpcError> {
-    run_connection_tool_with_installation(root, plugin_key, connector_slug, args, None, None).await
+    run_connection_tool_with_installation(root, plugin_key, connector_slug, None, args, None, None)
+        .await
+}
+
+pub(in crate::runtime_work) async fn list_connection_accounts(
+    root: &Path,
+    plugin_key: &str,
+    connector_slug: &str,
+    installation: Option<ManagedInstallation>,
+) -> Result<Vec<String>, AppIpcError> {
+    super::account_auth_bridge::list_accounts(root, plugin_key, connector_slug, installation).await
 }
 
 pub(in crate::runtime_work) async fn run_connection_tool_with_installation(
     root: &Path,
     plugin_key: &str,
     connector_slug: &str,
+    account_id: Option<String>,
     args: &[String],
     installation: Option<ManagedInstallation>,
     output: Option<&mut tempfile::NamedTempFile>,
@@ -217,6 +225,7 @@ pub(in crate::runtime_work) async fn run_connection_tool_with_installation(
         root,
         plugin_key,
         connector_slug,
+        account_id,
         args,
         installation,
         output,
@@ -225,10 +234,12 @@ pub(in crate::runtime_work) async fn run_connection_tool_with_installation(
     .await
 }
 
-async fn run_connection_tool_checked(
+#[allow(clippy::too_many_arguments)]
+pub(in crate::runtime_work) async fn run_connection_tool_checked(
     root: &Path,
     plugin_key: &str,
     connector_slug: &str,
+    account_id: Option<String>,
     args: &[String],
     installation: Option<ManagedInstallation>,
     output: Option<&mut tempfile::NamedTempFile>,
@@ -258,6 +269,29 @@ async fn run_connection_tool_checked(
         } else if let Some(result) =
             super::dingtalk_account_auth::try_run(root, &manifest, connector_slug, args, admit)
                 .await
+        {
+            return result;
+        }
+    } else if super::account_auth_bridge::has_account_auth(&manifest, connector_slug) {
+        if let Some(installation) = installation {
+            return super::account_auth_bridge::run_registered(
+                plugin_key,
+                connector_slug,
+                installation,
+                account_id,
+                args,
+                admit,
+            )
+            .await;
+        } else if let Some(result) = super::account_auth_bridge::try_run_local(
+            root,
+            plugin_key,
+            connector_slug,
+            account_id,
+            args,
+            admit,
+        )
+        .await
         {
             return result;
         }

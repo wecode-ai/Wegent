@@ -21,10 +21,10 @@ fn source_requires_send_confirmation(origin: &Value) -> bool {
 
     origin["askBeforeAct"] == true
         && match origin["type"].as_str() {
-            Some("connection_work") => matches!(
-                origin["sourceProvider"].as_str(),
-                Some(EMAIL_PROVIDER | DINGTALK_PROVIDER)
-            ),
+            Some("connection_work") => origin["sourceProvider"].as_str().is_some_and(|provider| {
+                matches!(provider, EMAIL_PROVIDER | DINGTALK_PROVIDER)
+                    || crate::runtime_work::connection_host::has_outbound_actions(provider)
+            }),
             Some("dingtalk_work") => true,
             _ => false,
         }
@@ -352,6 +352,42 @@ mod tests {
                 assert_eq!(native_reviewer(&request), Some(reviewer));
             }
         }
+    }
+
+    #[test]
+    fn dynamically_declared_outbound_action_provider_requires_owner_review_when_ask_before_act() {
+        use crate::protocol::StandInCommandApproval;
+        let _lock = crate::test_env::lock();
+        let manifest = json!({
+            "name": "@example/custom-mail",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "inbox",
+                        "uses": [],
+                        "channel": "email",
+                        "actions": [{"id": "send_email", "resourceKinds": ["inbox"]}]
+                    }]
+                }
+            }
+        });
+        crate::runtime_work::connection_host::set_managed_manifests(vec![manifest]);
+        for (ask, reviewer) in [(true, "user"), (false, "auto_review")] {
+            let mut request: ExecutionRequest = serde_json::from_value(json!({
+                "origin": {
+                    "type": "connection_work",
+                    "initiatedBy": "stand_in",
+                    "sourceProvider": "@example/custom-mail/inbox",
+                    "askBeforeAct": ask
+                }
+            }))
+            .unwrap();
+            request.stand_in_command_approval = Some(StandInCommandApproval::Ai);
+            assert_eq!(native_reviewer(&request), Some(reviewer));
+        }
+        crate::runtime_work::connection_host::clear_account_manifests();
     }
 
     #[test]

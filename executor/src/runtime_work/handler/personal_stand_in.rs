@@ -1150,10 +1150,9 @@ impl RuntimeWorkRpcHandler {
                     }
                     continue;
                 }
-                if crate::task_runtime::personal_stand_in::source_provider(source)
-                    != crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
-                    && !(crate::task_runtime::personal_stand_in::source_provider(source)
-                        .starts_with(super::super::git_connections::PACKAGE)
+                if provider != crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
+                    && !crate::runtime_work::connection_host::uses_ordered_activation(provider)
+                    && !(provider.starts_with(super::super::git_connections::PACKAGE)
                         && super::super::git_connections::uses_webhook(source))
                 {
                     continue;

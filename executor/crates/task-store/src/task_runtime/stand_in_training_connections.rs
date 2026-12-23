@@ -170,7 +170,7 @@ impl LocalTaskStore {
         if let Some(task) = provider_task_id {
             metadata["providerTaskId"] = json!(task);
         }
-        if source["providerId"] == super::personal_stand_in::EMAIL_PROVIDER {
+        if super::personal_stand_in::is_email_source(source) {
             metadata["bodyDigest"] = json!(email_body_digest(text));
         }
         // An idempotent retry preserves the first receipt's versions, timestamp and evidence.
@@ -232,7 +232,7 @@ impl LocalTaskStore {
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some((key, row)) = native_receipt(&tx, user, &source, native_id)? {
-            let valid_content = source["providerId"] != super::personal_stand_in::EMAIL_PROVIDER
+            let valid_content = !super::personal_stand_in::is_email_source(&source)
                 || (!quoted.is_empty() && row["bodyDigest"] == email_body_digest(text));
             let matches = row["roleId"] == role
                 && row["userId"] == user

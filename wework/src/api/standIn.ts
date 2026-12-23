@@ -49,6 +49,10 @@ export interface ConnectionProviderDescriptor {
   id: string
   packageName?: string
   displayName: string
+  channel?: 'email' | 'message' | 'git'
+  activationMode?: 'ordered' | 'time'
+  resourceSelection?: 'search' | 'list'
+  actions?: Array<{ id: string; resourceKinds: string[] }>
   resourceKinds: string[]
   allResourceLabel?: string
   allResourceKinds?: string[]

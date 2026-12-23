@@ -1,0 +1,381 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
+import { expect, test, vi } from 'vitest'
+import {
+  newStandInPrimaryRole,
+  STAND_IN_DINGTALK_PROVIDER,
+  type StandInRole,
+} from '@/api/personalStandIn'
+import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/standIn'
+import type { TemporaryConnectionApprovalApi } from '@/api/backend/temporaryConnectionApproval'
+import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
+import { StandInConnectionCatalog } from './StandInConnectionCatalog'
+import { StandInConnectionSettings } from './StandInConnectionSettings'
+import { StandInSourceConnections } from './StandInSourceConnections'
+
+function createMetadataMailProvider(
+  overrides: Partial<ConnectionProviderDescriptor> = {}
+): ConnectionProviderDescriptor {
+  return {
+    id: '@example/connection-mail/mailbox',
+    displayName: 'Example Mail',
+    channel: 'email',
+    activationMode: 'ordered',
+    resourceSelection: 'list',
+    actions: [{ id: 'send_email', resourceKinds: ['inbox'] }],
+    resourceKinds: ['inbox'],
+    resourceLabels: { inbox: 'Inbox' },
+    dependencies: [],
+    availability: { status: 'ready', accountName: 'Workspace Mail' },
+    ...overrides,
+  }
+}
+
+test('metadata-driven email-channel list provider auto-loads multiple accounts, hides search form, binds multiple accounts, and shows email outbound policy', async () => {
+  const provider = createMetadataMailProvider()
+  const searchConnectionResources = vi
+    .fn<StandInExecutorApi['searchConnectionResources']>()
+    .mockResolvedValueOnce({
+      items: [
+        {
+          id: 'inbox-primary',
+          name: 'alice@example.com',
+          kind: 'inbox',
+          profile: 'acct-alice',
+          accountId: 'acct-alice',
+          providerId: provider.id,
+        },
+        {
+          id: 'inbox-support',
+          name: 'support@example.com',
+          kind: 'inbox',
+          profile: 'acct-support',
+          accountId: 'acct-support',
+          providerId: provider.id,
+        },
+      ],
+      hasMore: true,
+      nextCursor: 'page-2',
+    })
+    .mockResolvedValueOnce({
+      items: [
+        {
+          id: 'inbox-billing',
+          name: 'billing@example.com',
+          kind: 'inbox',
+          profile: 'acct-billing',
+          accountId: 'acct-billing',
+          providerId: provider.id,
+        },
+      ],
+      hasMore: false,
+    })
+
+  const api = {
+    searchConnectionResources,
+  } as unknown as StandInExecutorApi
+
+  function Harness() {
+    const [role, setRole] = useState<StandInRole>(() => ({
+      ...newStandInPrimaryRole('local'),
+      connections: [],
+    }))
+    return (
+      <StandInSourceConnections
+        role={role}
+        provider={provider}
+        api={api}
+        deviceId="local"
+        localDeviceId="local"
+        disabled={false}
+        onChange={setRole}
+      />
+    )
+  }
+
+  render(<Harness />)
+
+  const prefix = `stand-in-connection-${provider.id}`
+
+  // Keyword search form is hidden for list-selection providers.
+  expect(screen.queryByTestId(`${prefix}-query`)).not.toBeInTheDocument()
+  expect(screen.queryByTestId(`${prefix}-search`)).not.toBeInTheDocument()
+
+  // Auto-loads resources once with empty query on mount.
+  await waitFor(() => {
+    expect(screen.getByTestId(`${prefix}-result-inbox-primary`)).toBeInTheDocument()
+    expect(screen.getByTestId(`${prefix}-result-inbox-support`)).toBeInTheDocument()
+  })
+  expect(searchConnectionResources).toHaveBeenCalledTimes(1)
+  expect(searchConnectionResources).toHaveBeenCalledWith(
+    'local',
+    provider.id,
+    'inbox',
+    '',
+    undefined
+  )
+
+  // Pagination works with empty query for list-selection providers.
+  fireEvent.click(screen.getByTestId(`${prefix}-search-more`))
+  await waitFor(() => {
+    expect(screen.getByTestId(`${prefix}-result-inbox-billing`)).toBeInTheDocument()
+  })
+  expect(searchConnectionResources).toHaveBeenNthCalledWith(
+    2,
+    'local',
+    provider.id,
+    'inbox',
+    '',
+    'page-2'
+  )
+
+  // Bind multiple accounts and verify email outbound reply confirmation policy.
+  fireEvent.click(screen.getByTestId(`${prefix}-result-inbox-primary`))
+  fireEvent.click(screen.getByTestId(`${prefix}-result-inbox-support`))
+
+  await waitFor(() => {
+    expect(screen.getByTestId('stand-in-processing-settings')).toBeInTheDocument()
+  })
+  fireEvent.click(screen.getByTestId('stand-in-processing-settings-toggle'))
+
+  const primaryConfirmSwitch = screen.getByTestId(`${prefix}-policy-inbox-primary-confirm-replies`)
+  const supportConfirmSwitch = screen.getByTestId(`${prefix}-policy-inbox-support-confirm-replies`)
+  expect(primaryConfirmSwitch).toBeChecked()
+  expect(supportConfirmSwitch).toBeChecked()
+
+  // Unchecking opens the email-specific confirmation dialog (mentions original senders / new recipients).
+  fireEvent.click(primaryConfirmSwitch)
+  await waitFor(() => {
+    expect(
+      screen.getByTestId(`${prefix}-policy-inbox-primary-authorization-dialog`)
+    ).toHaveTextContent(/new recipients|新收件人/i)
+  })
+})
+
+test('list provider resets auto-load across authorization loss and recovery while search provider preserves manual search', async () => {
+  const listProvider = createMetadataMailProvider({
+    availability: { status: 'auth_required' },
+  })
+  const searchConnectionResources = vi
+    .fn<StandInExecutorApi['searchConnectionResources']>()
+    .mockResolvedValue({
+      items: [
+        {
+          id: 'inbox-1',
+          name: 'ops@example.com',
+          kind: 'inbox',
+          profile: 'acct-ops',
+          accountId: 'acct-ops',
+          providerId: listProvider.id,
+        },
+      ],
+      hasMore: false,
+    })
+
+  const api = {
+    searchConnectionResources,
+  } as unknown as StandInExecutorApi
+
+  const role: StandInRole = { ...newStandInPrimaryRole('local'), connections: [] }
+  const { rerender } = render(
+    <StandInSourceConnections
+      role={role}
+      provider={listProvider}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+
+  // Does not auto-load while auth_required.
+  expect(searchConnectionResources).not.toHaveBeenCalled()
+
+  // Transitions to ready -> auto-loads once.
+  rerender(
+    <StandInSourceConnections
+      role={role}
+      provider={createMetadataMailProvider({ availability: { status: 'ready' } })}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+  await waitFor(() => expect(searchConnectionResources).toHaveBeenCalledTimes(1))
+
+  // Losing authorization and becoming ready again reloads once.
+  rerender(
+    <StandInSourceConnections
+      role={role}
+      provider={createMetadataMailProvider({ availability: { status: 'auth_required' } })}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+  rerender(
+    <StandInSourceConnections
+      role={role}
+      provider={createMetadataMailProvider({ availability: { status: 'ready' } })}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+  await waitFor(() => expect(searchConnectionResources).toHaveBeenCalledTimes(2))
+
+  // Search-based provider (default) does not auto-load and keeps search form visible.
+  const searchProvider: ConnectionProviderDescriptor = {
+    id: '@example/connection-chat/channel',
+    displayName: 'Example Chat',
+    channel: 'message',
+    resourceSelection: 'search',
+    resourceKinds: ['group'],
+    dependencies: [],
+    availability: { status: 'ready', profile: 'default' },
+  }
+  const searchApi = {
+    searchConnectionResources: vi.fn<StandInExecutorApi['searchConnectionResources']>(),
+  } as unknown as StandInExecutorApi
+  render(
+    <StandInSourceConnections
+      role={role}
+      provider={searchProvider}
+      api={searchApi}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+  expect(screen.getByTestId(`stand-in-connection-${searchProvider.id}-query`)).toBeInTheDocument()
+  expect(screen.getByTestId(`stand-in-connection-${searchProvider.id}-search`)).toBeInTheDocument()
+  expect(searchApi.searchConnectionResources).not.toHaveBeenCalled()
+})
+
+test('catalog and settings derive email/git metadata without hardcoded internal provider IDs', async () => {
+  const emailProvider = createMetadataMailProvider()
+  const gitProvider: ConnectionProviderDescriptor = {
+    id: '@example/connection-scm/repo',
+    displayName: 'Example Git',
+    channel: 'git',
+    resourceKinds: ['repository'],
+    dependencies: [],
+    availability: { status: 'ready' },
+  }
+  const dingTalkProvider: ConnectionProviderDescriptor = {
+    id: STAND_IN_DINGTALK_PROVIDER,
+    displayName: 'DingTalk',
+    channel: 'message',
+    resourceKinds: ['group', 'direct'],
+    dependencies: [],
+    availability: { status: 'ready' },
+  }
+  const role: StandInRole = { ...newStandInPrimaryRole('local'), connections: [] }
+
+  const onSelect = vi.fn()
+  const { unmount } = render(
+    <StandInConnectionCatalog
+      role={role}
+      projects={[]}
+      providers={[emailProvider, gitProvider, dingTalkProvider]}
+      loading={false}
+      disabled={false}
+      scheduling={false}
+      onSelect={onSelect}
+    />
+  )
+
+  const mailCatalogButton = screen.getByTestId(`stand-in-add-${emailProvider.id}-connection`)
+  const gitCatalogButton = screen.getByTestId(`stand-in-add-${gitProvider.id}-connection`)
+  expect(mailCatalogButton.querySelector('.lucide-mail')).toBeInTheDocument()
+  expect(gitCatalogButton.querySelector('.lucide-git-branch')).toBeInTheDocument()
+  expect(screen.getByTestId('stand-in-add-dingtalk-connection')).toBeInTheDocument()
+  unmount()
+
+  // Selecting the metadata-driven email provider in StandInConnectionSettings uses scopeEditor
+  // (suppresses duplicate detail header when onDetailTitleChange is supplied).
+  const onDetailTitleChange = vi.fn()
+  const api = {
+    connectionProviders: vi.fn(async () => ({ items: [emailProvider] })),
+    searchConnectionResources: vi.fn(async () => ({ items: [], hasMore: false })),
+  } as unknown as StandInExecutorApi
+
+  render(
+    <StandInConnectionSettings
+      role={role}
+      projects={[]}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+      onDetailTitleChange={onDetailTitleChange}
+    />
+  )
+
+  fireEvent.click(await screen.findByTestId(`stand-in-add-${emailProvider.id}-connection`))
+
+  await waitFor(() => {
+    expect(
+      screen.getByTestId(`stand-in-connection-${emailProvider.id}-connections`)
+    ).toBeInTheDocument()
+  })
+  expect(onDetailTitleChange).toHaveBeenCalledWith(
+    emailProvider.displayName,
+    emailProvider.id,
+    null
+  )
+  expect(screen.queryByRole('heading', { name: emailProvider.displayName })).not.toBeInTheDocument()
+})
+
+test('TemporaryConnectionApprovals displays declaredCapabilities when non-empty and omits when absent', async () => {
+  const api: TemporaryConnectionApprovalApi = {
+    list: vi.fn(async () => [
+      {
+        approvalId: 'approval-with-caps',
+        name: '@example/mail-connector',
+        version: '0.2.0',
+        sha256: 'a'.repeat(64),
+        scope: 'task:1',
+        declaredCapabilities: {
+          dependencies: [{ alias: 'mail-cli', marketplaceId: 'official', pluginId: 'mail-cli' }],
+          cliReadTools: ['mail-cli:list-messages'],
+          cliActionTools: ['mail-cli:send_email:send-message'],
+          actions: [{ id: 'send_email', resourceKinds: ['inbox'] }],
+        },
+      },
+      {
+        approvalId: 'approval-without-caps',
+        name: '@example/plain-connector',
+        version: '0.1.0',
+        sha256: 'b'.repeat(64),
+        scope: 'task:1',
+      },
+    ]),
+    resolve: vi.fn(async () => ({})),
+  }
+
+  render(
+    <TemporaryConnectionApprovals
+      api={api}
+      address={{ deviceId: 'cloud-1', taskId: 'task-1' }}
+      waiting={false}
+    />
+  )
+
+  const capabilities = await screen.findByTestId('temporary-connection-capabilities')
+  expect(capabilities).toHaveTextContent('mail-cli (official/mail-cli)')
+  expect(capabilities).toHaveTextContent('mail-cli:list-messages')
+  expect(capabilities).toHaveTextContent('mail-cli:send_email:send-message')
+  expect(capabilities).toHaveTextContent('send_email (inbox)')
+  expect(screen.getAllByTestId('temporary-connection-capabilities')).toHaveLength(1)
+  expect(screen.getAllByTestId('temporary-connection-confirm')).toHaveLength(2)
+})

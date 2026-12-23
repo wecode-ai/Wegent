@@ -123,7 +123,15 @@ function StandInSourceConnectionsContent({
     model.set('nextCursor', value)
   const setSearched = (value: Parameters<typeof model.set<'searched'>>[1]) =>
     model.set('searched', value)
-  const { search, select, selectAll, setAllDingTalkMessages, changeDingTalkRule, identity } = model
+  const {
+    loadResources,
+    search,
+    select,
+    selectAll,
+    setAllDingTalkMessages,
+    changeDingTalkRule,
+    identity,
+  } = model
   const [editor, setScopeEditor] = useState<'choose' | 'all' | 'kind' | 'item' | null>(null)
   const setScopeTitle = useConnectionScopeTitle()
   const setEditor = (next: typeof editor, title?: string) => {
@@ -143,6 +151,8 @@ function StandInSourceConnectionsContent({
   const allRows = role.connections ?? []
   const rows = allRows.filter(row => row.providerId === provider.id)
   const dingTalk = provider.id === STAND_IN_DINGTALK_PROVIDER
+  const isEmailChannel = provider.channel === 'email'
+  const listSelection = provider.resourceSelection === 'list'
   const profile = provider.availability.profile
   const accountRows = rows.filter(row => !dingTalk || row.profile === profile)
   const otherAccountRows = rows.filter(row => dingTalk && row.profile !== profile)
@@ -379,7 +389,7 @@ function StandInSourceConnectionsContent({
     key: identity(row),
     name: combinePolicies ? t('standIn.workspace.dingtalk_every_message') : row.name,
     policy: row.policy,
-    outbound: dingTalk,
+    outbound: isEmailChannel ? ('email' as const) : dingTalk,
     testId:
       row.scope === 'all'
         ? `${prefix}-policy-all-${combinePolicies ? 'messages' : row.kind}`
@@ -731,63 +741,65 @@ function StandInSourceConnectionsContent({
             {!dingTalk && allScope}
             {(!dingTalk || editor === 'kind') && showResults && (
               <>
-                <form
-                  className="flex flex-wrap gap-2"
-                  onSubmit={event => {
-                    event.preventDefault()
-                    void search()
-                  }}
-                >
-                  {!dingTalk && provider.resourceKinds.length > 1 && (
-                    <SelectRoot
-                      value={normalizeSelectValue(kind)}
+                {!listSelection && (
+                  <form
+                    className="flex flex-wrap gap-2"
+                    onSubmit={event => {
+                      event.preventDefault()
+                      void search()
+                    }}
+                  >
+                    {!dingTalk && provider.resourceKinds.length > 1 && (
+                      <SelectRoot
+                        value={normalizeSelectValue(kind)}
+                        disabled={disabled || busy}
+                        onValueChange={value => {
+                          if (value === null) return
+                          setKind(value)
+                          setResults([])
+                          setNextCursor(undefined)
+                          setSearched(false)
+                        }}
+                      >
+                        <SelectTrigger
+                          aria-label={t('standIn.workspace.message_kind')}
+                          data-testid={`${prefix}-kind`}
+                        />
+                        <SelectContent>
+                          {provider.resourceKinds.map(value => (
+                            <SelectItem key={value} value={value}>
+                              {provider.resourceLabels?.[value] ?? value}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </SelectRoot>
+                    )}
+                    <ControlInput
+                      data-testid={`${prefix}-query`}
+                      value={query}
                       disabled={disabled || busy}
-                      onValueChange={value => {
-                        if (value === null) return
-                        setKind(value)
+                      onChange={event => {
+                        setQuery(event.target.value)
                         setResults([])
                         setNextCursor(undefined)
                         setSearched(false)
                       }}
+                      className="min-w-0 flex-1"
+                      aria-label={queryLabel}
+                      placeholder={queryLabel}
+                    />
+                    <ControlButton
+                      variant="outline"
+                      size="sm"
+                      type="submit"
+                      data-testid={`${prefix}-search`}
+                      disabled={disabled || busy || !query.trim()}
                     >
-                      <SelectTrigger
-                        aria-label={t('standIn.workspace.message_kind')}
-                        data-testid={`${prefix}-kind`}
-                      />
-                      <SelectContent>
-                        {provider.resourceKinds.map(value => (
-                          <SelectItem key={value} value={value}>
-                            {provider.resourceLabels?.[value] ?? value}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </SelectRoot>
-                  )}
-                  <ControlInput
-                    data-testid={`${prefix}-query`}
-                    value={query}
-                    disabled={disabled || busy}
-                    onChange={event => {
-                      setQuery(event.target.value)
-                      setResults([])
-                      setNextCursor(undefined)
-                      setSearched(false)
-                    }}
-                    className="min-w-0 flex-1"
-                    aria-label={queryLabel}
-                    placeholder={queryLabel}
-                  />
-                  <ControlButton
-                    variant="outline"
-                    size="sm"
-                    type="submit"
-                    data-testid={`${prefix}-search`}
-                    disabled={disabled || busy || !query.trim()}
-                  >
-                    <Search className="h-4 w-4" />
-                    {t('standIn.workspace.search')}
-                  </ControlButton>
-                </form>
+                      <Search className="h-4 w-4" />
+                      {t('standIn.workspace.search')}
+                    </ControlButton>
+                  </form>
+                )}
                 {savedScope.length > 0 && (
                   <div className="max-h-48 overflow-y-auto">{savedScope}</div>
                 )}
@@ -806,7 +818,9 @@ function StandInSourceConnectionsContent({
                     type="button"
                     data-testid={`${prefix}-search-more`}
                     disabled={disabled || busy}
-                    onClick={() => void search(nextCursor)}
+                    onClick={() =>
+                      void (listSelection ? loadResources('', nextCursor) : search(nextCursor))
+                    }
                   >
                     {t('standIn.workspace.load_more')}
                   </ControlButton>

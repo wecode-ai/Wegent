@@ -3,6 +3,7 @@ import { ConnectionError } from '@wegent/dsh-plugin-runtime/connections'
 import { startConnectionPackage } from './package-process.js'
 
 const PREFIX = 'temporary-connection:'
+const EMAIL_PROVIDER_ID = '@wegent/dsh-connection-runtime/email'
 const METHODS = new Set([
   'check',
   'listResources',
@@ -10,6 +11,12 @@ const METHODS = new Set([
   'initializeObservation',
   'collectObservation',
   'readSource',
+])
+const ACTION_METHODS = new Set([
+  'executeAction',
+  'dependencyPlan',
+  'planDependencyInstallation',
+  'manageEmailAccounts',
 ])
 
 export function isTemporaryProvider(id) {
@@ -31,18 +38,54 @@ function withProvider(resource, id) {
   return resource && typeof resource === 'object' ? { ...resource, providerId: id } : resource
 }
 
-export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
+function prefixedBridge(bridge, prefix) {
+  if (!bridge || !prefix) return bridge
+  return {
+    ...bridge,
+    inventory: (params, signal) => {
+      const references = Array.isArray(params?.references)
+        ? params.references.map(ref =>
+            ref && typeof ref.providerId === 'string'
+              ? { ...ref, providerId: prefix + ref.providerId }
+              : ref
+          )
+        : params?.references
+      return bridge.inventory(
+        params ? { ...params, ...(references !== undefined ? { references } : {}) } : params,
+        signal
+      )
+    },
+    request: (method, params, options) => {
+      const nextParams =
+        params && typeof params.providerId === 'string'
+          ? { ...params, providerId: prefix + params.providerId }
+          : params
+      return bridge.request(method, nextParams, options)
+    },
+  }
+}
+
+export function createScopedPackages(
+  providerPrefix = temporaryProviderPrefix,
+  { allowActions = false, bridge: defaultBridge } = {}
+) {
   const providers = new Map()
   const scopes = new Map()
+  const prefixes = new Map()
   const lifetime = new AbortController()
   return {
     // Package contents and scope come from an approved host operation.
     async start(scope, root, options) {
       if (!scope || !/^[a-f0-9]{64}$/.test(options.sha256) || lifetime.signal.aborted)
         throw unavailable()
+      const prefix = providerPrefix(scope, options.sha256)
       const worker = await startConnectionPackage(root, {
         home: options.home,
         signal: lifetime.signal,
+        bridge: prefixedBridge(options.bridge ?? defaultBridge, prefix),
+        ownerId: options.ownerId,
+        allowSecureStorage: options.allowSecureStorage === true,
+        allowGitBridge: options.allowGitBridge === true,
       })
       try {
         const catalog = await worker.call(
@@ -52,7 +95,6 @@ export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
           lifetime.signal
         )
         if (lifetime.signal.aborted) throw unavailable()
-        const prefix = providerPrefix(scope, options.sha256)
         const entries = catalog.map(provider => ({
           scope,
           worker,
@@ -66,10 +108,13 @@ export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
           )
         const scoped = scopes.get(scope) ?? new Set()
         scopes.set(scope, scoped)
+        const scopedPrefixes = prefixes.get(scope) ?? new Map()
+        prefixes.set(scope, scopedPrefixes)
         for (const entry of entries) {
           providers.set(entry.id, entry)
           scoped.add(entry)
         }
+        scopedPrefixes.set(prefix, (scopedPrefixes.get(prefix) ?? 0) + entries.length)
         let stopping
         const stop = () => {
           stopping ??= (async () => {
@@ -77,6 +122,11 @@ export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
               if (providers.get(entry.id) === entry) providers.delete(entry.id)
               scoped.delete(entry)
             }
+            const remaining = (scopedPrefixes.get(prefix) ?? 0) - entries.length
+            if (remaining > 0) scopedPrefixes.set(prefix, remaining)
+            else scopedPrefixes.delete(prefix)
+            if (!scopedPrefixes.size && prefixes.get(scope) === scopedPrefixes)
+              prefixes.delete(scope)
             if (!scoped.size && scopes.get(scope) === scoped) scopes.delete(scope)
             await worker.dispose()
             await options.cleanup?.()
@@ -127,8 +177,7 @@ export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
       })
     },
     hasPackage(scope, prefix) {
-      for (const entry of scopes.get(scope) ?? []) if (entry.id.startsWith(prefix)) return true
-      return false
+      return (prefixes.get(scope)?.get(prefix) ?? 0) > 0
     },
     has(scope, id) {
       return providers.get(id)?.scope === scope
@@ -141,7 +190,12 @@ export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
     },
     async call(scope, id, method, input, signal) {
       const entry = providers.get(id)
-      if (!entry || entry.scope !== scope || !METHODS.has(method)) throw unavailable()
+      const allowed =
+        METHODS.has(method) ||
+        (allowActions &&
+          ACTION_METHODS.has(method) &&
+          (method !== 'manageEmailAccounts' || entry?.nativeId === EMAIL_PROVIDER_ID))
+      if (!entry || entry.scope !== scope || !allowed) throw unavailable()
       let parameters = input
       if (input?.source)
         parameters = { ...input, source: withProvider(input.source, entry.nativeId) }

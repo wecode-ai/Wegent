@@ -245,6 +245,10 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
 
     fn backend_connection_changed(&self) {
         self.quota_wake.notify_one();
+        super::super::connection_host::clear_account_manifests();
+        super::super::managed_connection_packages::mark_all_manifests_unpublished();
+        super::connections::clear_account_bundle_manifest_cache();
+        self.trigger_managed_connection_packages_sync(false);
     }
 
     fn backend_device_registered(&self) {
@@ -338,6 +342,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
             let initializing = self.connection_owner_initialization.lock().await;
             let owner = self.initialize_connection_service_owner().await?;
             drop(initializing);
+            self.trigger_managed_connection_packages_sync(false);
             self.restore_project_programs(owner);
             Ok(owner)
         })
@@ -349,6 +354,9 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         payload: Value,
         grant: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
+        if method == "runtime.connections.managedPackages" {
+            return Box::pin(self.managed_connection_packages(payload));
+        }
         if method == "runtime.connections.packages" {
             return Box::pin(self.account_connection_packages(payload));
         }

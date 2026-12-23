@@ -2,11 +2,657 @@ use crate::local::app_ipc::AppIpcError;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    path::PathBuf,
+    sync::{Arc, Mutex, Once, OnceLock, RwLock},
     time::Duration,
 };
+
 type DependencySource = (String, String);
 type DependencyKey = (String, String, String, String);
+type ActionToolKey = (String, String, String, String, String);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReviewReader {
+    Native,
+    Collected,
+}
+
+#[derive(Clone, Debug)]
+struct ProviderMetadata {
+    channel: Option<String>,
+    activation_mode: String,
+    #[allow(dead_code)]
+    resource_selection: String,
+    actions: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[derive(Default, Clone, Debug)]
+pub(crate) struct AuthoritativeDeclarations {
+    references: Vec<Value>,
+    dependencies: BTreeMap<DependencyKey, usize>,
+    dependency_sources: BTreeSet<DependencySource>,
+    uninstall_guard: BTreeMap<String, usize>,
+    action_tools: BTreeMap<ActionToolKey, Value>,
+    providers: BTreeMap<String, ProviderMetadata>,
+    guidance: Vec<Value>,
+    review_readers: BTreeMap<(String, String), Option<ReviewReader>>,
+}
+
+impl AuthoritativeDeclarations {
+    pub(crate) fn parse_manifests(manifests: &[Value]) -> Result<Self, AppIpcError> {
+        let mut out = Self::default();
+        let mut seen_providers = BTreeSet::new();
+        for manifest in manifests {
+            out.append_manifest(None, manifest, &mut seen_providers, true)?;
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn from_tiers(
+        managed: &[Value],
+        static_delivery: &[Value],
+        account_bundles: &[Value],
+        temporary_approved: &[(String, Value)],
+        strict_static: bool,
+    ) -> Result<Self, AppIpcError> {
+        let mut out = Self::default();
+        let mut seen_providers = BTreeSet::new();
+        for manifest in managed {
+            let _ = out.append_manifest(None, manifest, &mut seen_providers, false);
+        }
+        for manifest in static_delivery {
+            if strict_static {
+                out.append_manifest(None, manifest, &mut seen_providers, true)?;
+            } else {
+                let _ = out.append_manifest(None, manifest, &mut seen_providers, false);
+            }
+        }
+        for manifest in account_bundles {
+            let _ = out.append_manifest(None, manifest, &mut seen_providers, false);
+        }
+        for (prefix, manifest) in temporary_approved {
+            let _ =
+                out.append_manifest(Some(prefix.as_str()), manifest, &mut seen_providers, false);
+        }
+        Ok(out)
+    }
+
+    fn append_manifest(
+        &mut self,
+        prefix: Option<&str>,
+        manifest: &Value,
+        seen_providers: &mut BTreeSet<String>,
+        strict_duplicate: bool,
+    ) -> Result<(), AppIpcError> {
+        let invalid = || {
+            AppIpcError::new(
+                "invalid_connection_manifest",
+                "Installed connection declaration is invalid",
+            )
+        };
+        let name = manifest["name"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .ok_or_else(invalid)?;
+        let connections = &manifest["wework"]["connections"];
+        if connections["apiVersion"] != 1 {
+            return Err(invalid());
+        }
+        for provider in connections["providers"].as_array().ok_or_else(invalid)? {
+            let raw_id = provider["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(invalid)?;
+            let provider_id = match prefix {
+                Some(prefix) => format!("{prefix}{name}/{raw_id}"),
+                None => format!("{name}/{raw_id}"),
+            };
+            if !seen_providers.insert(provider_id.clone()) {
+                if strict_duplicate {
+                    return Err(invalid());
+                }
+                continue;
+            }
+
+            let channel = match provider.get("channel").and_then(Value::as_str) {
+                Some("email" | "message" | "git") => {
+                    provider["channel"].as_str().map(str::to_owned)
+                }
+                Some(_) => return Err(invalid()),
+                None => None,
+            };
+            let activation_mode = match provider.get("activationMode").and_then(Value::as_str) {
+                Some("ordered") => "ordered".to_owned(),
+                Some("time") | None => "time".to_owned(),
+                Some(_) => return Err(invalid()),
+            };
+            let resource_selection = match provider.get("resourceSelection").and_then(Value::as_str)
+            {
+                Some("list") => "list".to_owned(),
+                Some("search") | None => "search".to_owned(),
+                Some(_) => return Err(invalid()),
+            };
+
+            let mut actions = BTreeMap::new();
+            if let Some(raw_actions) = provider.get("actions").and_then(Value::as_array) {
+                for action in raw_actions {
+                    let Some(action_id) = action["id"].as_str().filter(|id| !id.is_empty()) else {
+                        return Err(invalid());
+                    };
+                    let kinds: BTreeSet<String> = action["resourceKinds"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .filter(|k| !k.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    actions
+                        .entry(action_id.to_owned())
+                        .or_insert_with(BTreeSet::new)
+                        .extend(kinds);
+                }
+            }
+
+            let uses = provider["uses"].as_array().ok_or_else(invalid)?;
+            let mut declared_aliases = BTreeSet::new();
+            for alias in uses {
+                let alias = alias
+                    .as_str()
+                    .filter(|a| !a.is_empty())
+                    .ok_or_else(invalid)?;
+                declared_aliases.insert(alias.to_owned());
+                let dependency = &connections["dependencies"][alias];
+                if dependency["kind"] != "codexPlugin" {
+                    return Err(invalid());
+                }
+                for source in std::iter::once(&dependency["source"]).chain(
+                    dependency["alternateSources"]
+                        .as_array()
+                        .into_iter()
+                        .flatten(),
+                ) {
+                    let marketplace = source["marketplaceId"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .ok_or_else(invalid)?;
+                    let plugin = source["pluginId"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .ok_or_else(invalid)?;
+                    let key = (
+                        provider_id.clone(),
+                        alias.to_owned(),
+                        marketplace.to_owned(),
+                        plugin.to_owned(),
+                    );
+                    let index = self.references.len();
+                    if self.dependencies.insert(key, index).is_some() {
+                        return Err(invalid());
+                    }
+                    self.dependency_sources
+                        .insert((marketplace.to_owned(), plugin.to_owned()));
+                    self.uninstall_guard
+                        .entry(plugin.to_owned())
+                        .or_insert(index);
+                    let mcp = provider["mcpReadTools"].get(alias);
+                    let cli = provider["cliReadTools"].get(alias);
+                    self.references.push(json!({
+                        "providerId": provider_id,
+                        "alias": alias,
+                        "marketplaceId": marketplace,
+                        "pluginId": plugin,
+                        "version": dependency["version"].as_str().unwrap_or("*"),
+                        "mcpRead": mcp.is_some() || cli.is_none(),
+                        "readTools": mcp.cloned().unwrap_or(json!([])),
+                        "cliReadTools": cli,
+                    }));
+                }
+            }
+
+            if let Some(cli_action_tools) = provider.get("cliActionTools") {
+                if !cli_action_tools.is_null() {
+                    let map = cli_action_tools.as_object().ok_or_else(invalid)?;
+                    for (alias, spec) in map {
+                        if !declared_aliases.contains(alias) {
+                            return Err(invalid());
+                        }
+                        let dependency = &connections["dependencies"][alias];
+                        let output_args = spec
+                            .get("outputArgs")
+                            .and_then(Value::as_array)
+                            .ok_or_else(invalid)?;
+                        if !output_args
+                            .iter()
+                            .all(|item| item.as_str().is_some_and(|s| !s.is_empty()))
+                        {
+                            return Err(invalid());
+                        }
+                        let actions_map = spec
+                            .get("actions")
+                            .and_then(Value::as_object)
+                            .ok_or_else(invalid)?;
+                        for (action_id, operations) in actions_map {
+                            if !actions.contains_key(action_id) || !operations.is_object() {
+                                return Err(invalid());
+                            }
+                            let mut action_decl = json!({
+                                "outputArgs": output_args,
+                                "operations": operations,
+                            });
+                            if let Some(slug) = spec.get("connectorSlug").and_then(Value::as_str) {
+                                action_decl["connectorSlug"] = json!(slug);
+                            }
+                            if let Some(tool_id) = spec.get("toolId").and_then(Value::as_str) {
+                                action_decl["toolId"] = json!(tool_id);
+                            }
+                            for source in std::iter::once(&dependency["source"]).chain(
+                                dependency["alternateSources"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten(),
+                            ) {
+                                let marketplace =
+                                    source["marketplaceId"].as_str().ok_or_else(invalid)?;
+                                let plugin = source["pluginId"].as_str().ok_or_else(invalid)?;
+                                let action_key = (
+                                    provider_id.clone(),
+                                    alias.clone(),
+                                    marketplace.to_owned(),
+                                    plugin.to_owned(),
+                                    action_id.clone(),
+                                );
+                                self.action_tools.insert(action_key, action_decl.clone());
+                            }
+                        }
+                    }
+                }
+            }
+
+            if provider["assistance"].is_object() {
+                self.guidance.push(json!({
+                    "providerId": provider_id,
+                    "assistance": provider["assistance"],
+                }));
+            }
+
+            let native_review_kinds: BTreeSet<&str> = provider["reviewHistory"]["resourceKinds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            for kind in &native_review_kinds {
+                self.review_readers.insert(
+                    (provider_id.clone(), (*kind).to_owned()),
+                    Some(ReviewReader::Native),
+                );
+            }
+            for kind in provider["resourceKinds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if !native_review_kinds.contains(kind) {
+                    self.review_readers.insert(
+                        (provider_id.clone(), kind.to_owned()),
+                        Some(ReviewReader::Collected),
+                    );
+                }
+            }
+
+            self.providers.insert(
+                provider_id,
+                ProviderMetadata {
+                    channel,
+                    activation_mode,
+                    resource_selection,
+                    actions,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn references(&self) -> &[Value] {
+        &self.references
+    }
+
+    pub(crate) fn grant(&self, params: &Value) -> Result<Value, AppIpcError> {
+        let source = &params["source"];
+        let lookup = || {
+            let key = (
+                params["providerId"].as_str()?.to_owned(),
+                params["dependencyAlias"].as_str()?.to_owned(),
+                source["marketplaceId"].as_str()?.to_owned(),
+                source["pluginId"].as_str()?.to_owned(),
+            );
+            self.dependencies
+                .get(&key)
+                .map(|index| self.references[*index].clone())
+        };
+        lookup().ok_or_else(|| {
+            AppIpcError::new(
+                "connection_dependency_denied",
+                "Connection dependency is not installed for this collector",
+            )
+        })
+    }
+
+    pub(crate) fn action_tool(
+        &self,
+        provider: &str,
+        source: &Value,
+        alias: &str,
+        action_id: &str,
+    ) -> Result<Value, AppIpcError> {
+        let lookup = || {
+            let key = (
+                provider.to_owned(),
+                alias.to_owned(),
+                source["marketplaceId"].as_str()?.to_owned(),
+                source["pluginId"].as_str()?.to_owned(),
+                action_id.to_owned(),
+            );
+            self.action_tools.get(&key).cloned()
+        };
+        lookup().ok_or_else(|| {
+            AppIpcError::new(
+                "connection_action_denied",
+                "Connection action tool is not declared in installed manifests",
+            )
+        })
+    }
+}
+
+struct AuthoritativeRegistry {
+    executor_home: PathBuf,
+    revision: u64,
+    managed: Vec<Value>,
+    static_delivery: Vec<Value>,
+    account_bundles: Vec<Value>,
+    temporary_approved: Vec<(String, Value)>,
+    merged: Arc<AuthoritativeDeclarations>,
+}
+
+impl AuthoritativeRegistry {
+    fn new(executor_home: PathBuf) -> Self {
+        Self {
+            executor_home,
+            revision: 1,
+            managed: Vec::new(),
+            static_delivery: Vec::new(),
+            account_bundles: Vec::new(),
+            temporary_approved: Vec::new(),
+            merged: Arc::new(AuthoritativeDeclarations::default()),
+        }
+    }
+
+    fn ensure_home(&mut self, current_home: &PathBuf) {
+        if &self.executor_home != current_home {
+            self.executor_home = current_home.clone();
+            self.managed.clear();
+            self.static_delivery.clear();
+            self.account_bundles.clear();
+            self.temporary_approved.clear();
+            self.rebuild();
+        }
+    }
+
+    fn rebuild(&mut self) {
+        self.revision = self.revision.wrapping_add(1).max(1);
+        let merged = AuthoritativeDeclarations::from_tiers(
+            &self.managed,
+            &self.static_delivery,
+            &self.account_bundles,
+            &self.temporary_approved,
+            false,
+        )
+        .unwrap_or_default();
+        self.merged = Arc::new(merged);
+    }
+}
+
+fn authoritative_registry() -> &'static RwLock<AuthoritativeRegistry> {
+    static CHANNEL_RESOLVER_INIT: Once = Once::new();
+    CHANNEL_RESOLVER_INIT.call_once(|| {
+        crate::task_runtime::personal_stand_in::register_provider_channel_resolver(
+            provider_channel,
+        );
+    });
+    static REGISTRY: OnceLock<RwLock<AuthoritativeRegistry>> = OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        RwLock::new(AuthoritativeRegistry::new(
+            crate::config::paths::executor_home(),
+        ))
+    })
+}
+
+fn current_authoritative() -> Arc<AuthoritativeDeclarations> {
+    let home = crate::config::paths::executor_home();
+    if let Ok(guard) = authoritative_registry().read() {
+        if guard.executor_home == home {
+            return Arc::clone(&guard.merged);
+        }
+    }
+    if let Ok(mut guard) = authoritative_registry().write() {
+        guard.ensure_home(&home);
+        return Arc::clone(&guard.merged);
+    }
+    Arc::new(AuthoritativeDeclarations::default())
+}
+
+pub(crate) fn dynamic_revision() -> u64 {
+    let home = crate::config::paths::executor_home();
+    if let Ok(guard) = authoritative_registry().read() {
+        if guard.executor_home == home {
+            return guard.revision;
+        }
+    }
+    if let Ok(mut guard) = authoritative_registry().write() {
+        guard.ensure_home(&home);
+        return guard.revision;
+    }
+    0
+}
+
+pub(crate) fn ensure_channel_resolver_registered() {
+    let _ = authoritative_registry();
+}
+
+pub(crate) fn set_managed_manifests(manifests: Vec<Value>) {
+    let home = crate::config::paths::executor_home();
+    if let Ok(mut guard) = authoritative_registry().write() {
+        guard.ensure_home(&home);
+        if guard.managed == manifests {
+            return;
+        }
+        guard.managed = manifests;
+        guard.rebuild();
+    }
+}
+
+pub(crate) fn set_static_manifests(manifests: Vec<Value>) {
+    let home = crate::config::paths::executor_home();
+    if let Ok(mut guard) = authoritative_registry().write() {
+        guard.ensure_home(&home);
+        if guard.static_delivery == manifests {
+            return;
+        }
+        guard.static_delivery = manifests;
+        guard.rebuild();
+    }
+}
+
+pub(crate) fn set_account_bundle_manifests(manifests: Vec<Value>) {
+    let home = crate::config::paths::executor_home();
+    if let Ok(mut guard) = authoritative_registry().write() {
+        guard.ensure_home(&home);
+        if guard.account_bundles == manifests {
+            return;
+        }
+        guard.account_bundles = manifests;
+        guard.rebuild();
+    }
+}
+
+pub(crate) fn set_temporary_manifests(manifests: Vec<(String, Value)>) {
+    let home = crate::config::paths::executor_home();
+    if let Ok(mut guard) = authoritative_registry().write() {
+        guard.ensure_home(&home);
+        if guard.temporary_approved == manifests {
+            return;
+        }
+        guard.temporary_approved = manifests;
+        guard.rebuild();
+    }
+}
+
+pub(crate) fn clear_account_manifests() {
+    let home = crate::config::paths::executor_home();
+    if let Ok(mut guard) = authoritative_registry().write() {
+        guard.ensure_home(&home);
+        if guard.managed.is_empty()
+            && guard.account_bundles.is_empty()
+            && guard.temporary_approved.is_empty()
+        {
+            return;
+        }
+        guard.managed.clear();
+        guard.account_bundles.clear();
+        guard.temporary_approved.clear();
+        guard.rebuild();
+    }
+}
+
+pub(crate) fn merge_with_static_seed(
+    static_seed: &[Value],
+) -> Result<(u64, AuthoritativeDeclarations), AppIpcError> {
+    let home = crate::config::paths::executor_home();
+    let (revision, managed, static_delivery, account_bundles, temporary_approved) = {
+        let mut guard = authoritative_registry()
+            .write()
+            .map_err(|_| unavailable())?;
+        guard.ensure_home(&home);
+        (
+            guard.revision,
+            guard.managed.clone(),
+            if static_seed.is_empty() {
+                guard.static_delivery.clone()
+            } else {
+                static_seed.to_vec()
+            },
+            guard.account_bundles.clone(),
+            guard.temporary_approved.clone(),
+        )
+    };
+    let merged = AuthoritativeDeclarations::from_tiers(
+        &managed,
+        &static_delivery,
+        &account_bundles,
+        &temporary_approved,
+        !static_seed.is_empty(),
+    )?;
+    Ok((revision, merged))
+}
+
+fn live_host() -> Option<Arc<ConnectionHost>> {
+    HOST.lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .filter(|host| host_is_live(host))
+}
+
+pub(crate) fn provider_channel(provider_id: &str) -> Option<String> {
+    let auth = current_authoritative();
+    if let Some(meta) = auth.providers.get(provider_id) {
+        return meta.channel.clone();
+    }
+    live_host().and_then(|host| {
+        host.providers
+            .get(provider_id)
+            .and_then(|meta| meta.channel.clone())
+    })
+}
+
+pub(crate) fn uses_ordered_activation(provider_id: &str) -> bool {
+    let auth = current_authoritative();
+    if let Some(meta) = auth.providers.get(provider_id) {
+        return meta.activation_mode == "ordered";
+    }
+    live_host().is_some_and(|host| {
+        host.providers
+            .get(provider_id)
+            .is_some_and(|meta| meta.activation_mode == "ordered")
+    })
+}
+
+pub(crate) fn provider_supports_action(
+    provider_id: &str,
+    kind: Option<&str>,
+    action_id: &str,
+) -> bool {
+    let matches_action = |meta: &ProviderMetadata| {
+        meta.actions.get(action_id).is_some_and(|kinds| match kind {
+            Some(kind) => kinds.contains(kind),
+            None => true,
+        })
+    };
+    let auth = current_authoritative();
+    if let Some(meta) = auth.providers.get(provider_id) {
+        return matches_action(meta);
+    }
+    live_host().is_some_and(|host| host.providers.get(provider_id).is_some_and(matches_action))
+}
+
+pub(crate) fn has_outbound_actions(provider_id: &str) -> bool {
+    let auth = current_authoritative();
+    if let Some(meta) = auth.providers.get(provider_id) {
+        return !meta.actions.is_empty();
+    }
+    live_host().is_some_and(|host| {
+        host.providers
+            .get(provider_id)
+            .is_some_and(|meta| !meta.actions.is_empty())
+    })
+}
+
+pub(crate) fn declared_action_tool(
+    provider: &str,
+    source: &Value,
+    alias: &str,
+    action_id: &str,
+) -> Result<Value, AppIpcError> {
+    let auth = current_authoritative();
+    if auth.providers.contains_key(provider) {
+        return auth.action_tool(provider, source, alias, action_id);
+    }
+    if let Ok(decl) = auth.action_tool(provider, source, alias, action_id) {
+        return Ok(decl);
+    }
+    if let Some(host) = live_host() {
+        if let (Some(marketplace), Some(plugin)) = (
+            source["marketplaceId"].as_str(),
+            source["pluginId"].as_str(),
+        ) {
+            let key = (
+                provider.to_owned(),
+                alias.to_owned(),
+                marketplace.to_owned(),
+                plugin.to_owned(),
+                action_id.to_owned(),
+            );
+            if let Some(decl) = host.action_tools.get(&key) {
+                return Ok(decl.clone());
+            }
+        }
+    }
+    Err(AppIpcError::new(
+        "connection_action_denied",
+        "Connection action tool is not declared in installed manifests",
+    ))
+}
 
 struct ConnectionHost {
     url: String,
@@ -17,6 +663,8 @@ struct ConnectionHost {
     dependencies: BTreeMap<DependencyKey, usize>,
     dependency_sources: BTreeSet<DependencySource>,
     uninstall_guard: BTreeMap<String, usize>,
+    action_tools: BTreeMap<ActionToolKey, Value>,
+    providers: BTreeMap<String, ProviderMetadata>,
     review_readers: BTreeMap<(String, String), Option<ReviewReader>>,
 }
 
@@ -25,9 +673,10 @@ static HOST: Mutex<Option<Arc<ConnectionHost>>> = Mutex::new(None);
 impl ConnectionHost {
     fn new(mut value: Value) -> Self {
         let references = take_array(&mut value["dependencyReferences"]);
-        let dependency_sources = references.iter().filter_map(dependency_source).collect();
         let mut dependencies = BTreeMap::new();
+        let mut dependency_sources = BTreeSet::new();
         let mut uninstall_guard = BTreeMap::new();
+        let mut action_tools = BTreeMap::new();
         for (index, reference) in references.iter().enumerate() {
             let Some(plugin) = reference["pluginId"].as_str() else {
                 continue;
@@ -40,6 +689,7 @@ impl ConnectionHost {
             ) else {
                 continue;
             };
+            dependency_sources.insert((marketplace.to_owned(), plugin.to_owned()));
             dependencies
                 .entry((
                     provider.into(),
@@ -48,33 +698,85 @@ impl ConnectionHost {
                     plugin.into(),
                 ))
                 .or_insert(index);
+            if let Some(cli_action) = reference.get("cliActionTools").filter(|v| v.is_object()) {
+                if let (Some(output_args), Some(actions_map)) = (
+                    cli_action.get("outputArgs").and_then(Value::as_array),
+                    cli_action.get("actions").and_then(Value::as_object),
+                ) {
+                    for (action_id, operations) in actions_map {
+                        if !operations.is_object() {
+                            continue;
+                        }
+                        let mut decl = json!({
+                            "outputArgs": output_args,
+                            "operations": operations,
+                        });
+                        if let Some(slug) = cli_action.get("connectorSlug").and_then(Value::as_str)
+                        {
+                            decl["connectorSlug"] = json!(slug);
+                        }
+                        if let Some(tool_id) = cli_action.get("toolId").and_then(Value::as_str) {
+                            decl["toolId"] = json!(tool_id);
+                        }
+                        action_tools
+                            .entry((
+                                provider.to_owned(),
+                                alias.to_owned(),
+                                marketplace.to_owned(),
+                                plugin.to_owned(),
+                                action_id.clone(),
+                            ))
+                            .or_insert(decl);
+                    }
+                }
+            }
         }
-        let mut review_readers = BTreeMap::new();
-        for (field, reader) in [
-            ("reviewHistoryProviders", ReviewReader::Native),
-            ("observationOnlyProviders", ReviewReader::Collected),
-        ] {
-            for declaration in take_array(&mut value[field]) {
-                let Some(provider) = declaration["providerId"].as_str() else {
+        let mut providers = BTreeMap::new();
+        for entry in take_array(&mut value["providers"]) {
+            let Some(provider_id) = entry["providerId"].as_str().filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            let channel = entry
+                .get("channel")
+                .and_then(Value::as_str)
+                .filter(|ch| matches!(*ch, "email" | "message" | "git"))
+                .map(str::to_owned);
+            let activation_mode = match entry.get("activationMode").and_then(Value::as_str) {
+                Some("ordered") => "ordered".to_owned(),
+                _ => "time".to_owned(),
+            };
+            let resource_selection = match entry.get("resourceSelection").and_then(Value::as_str) {
+                Some("list") => "list".to_owned(),
+                _ => "search".to_owned(),
+            };
+            let mut actions = BTreeMap::new();
+            for action in entry["actions"].as_array().into_iter().flatten() {
+                let Some(id) = action["id"].as_str().filter(|id| !id.is_empty()) else {
                     continue;
                 };
-                for kind in declaration["resourceKinds"]
+                let resource_kinds = action["resourceKinds"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_str)
-                {
-                    review_readers
-                        .entry((provider.to_owned(), kind.to_owned()))
-                        .and_modify(|existing| {
-                            if *existing != Some(reader) {
-                                *existing = None;
-                            }
-                        })
-                        .or_insert(Some(reader));
-                }
+                    .filter(|k| !k.is_empty())
+                    .map(str::to_owned);
+                actions
+                    .entry(id.to_owned())
+                    .or_insert_with(BTreeSet::new)
+                    .extend(resource_kinds);
             }
+            providers.insert(
+                provider_id.to_owned(),
+                ProviderMetadata {
+                    channel,
+                    activation_mode,
+                    resource_selection,
+                    actions,
+                },
+            );
         }
+        let review_readers = parse_rpc_review_readers(&mut value);
         Self {
             url: value["url"].as_str().unwrap_or_default().to_owned(),
             token: value["token"].as_str().unwrap_or_default().to_owned(),
@@ -84,9 +786,49 @@ impl ConnectionHost {
             dependencies,
             dependency_sources,
             uninstall_guard,
+            action_tools,
+            providers,
             review_readers,
         }
     }
+
+    /// Construct from a live RPC registration. On `connection_read_only` endpoints,
+    /// `app_ipc` replaces `dependencyReferences` with disk-verified declarations and
+    /// strips `providers`/`cliActionTools` before calling `configure`. On desktop owner
+    /// endpoints, live static declarations serve as fallback behind `AuthoritativeRegistry`.
+    fn from_rpc(value: Value) -> Self {
+        Self::new(value)
+    }
+}
+
+fn parse_rpc_review_readers(value: &mut Value) -> BTreeMap<(String, String), Option<ReviewReader>> {
+    let mut review_readers = BTreeMap::new();
+    for (field, reader) in [
+        ("reviewHistoryProviders", ReviewReader::Native),
+        ("observationOnlyProviders", ReviewReader::Collected),
+    ] {
+        for declaration in take_array(&mut value[field]) {
+            let Some(provider) = declaration["providerId"].as_str() else {
+                continue;
+            };
+            for kind in declaration["resourceKinds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                review_readers
+                    .entry((provider.to_owned(), kind.to_owned()))
+                    .and_modify(|existing| {
+                        if *existing != Some(reader) {
+                            *existing = None;
+                        }
+                    })
+                    .or_insert(Some(reader));
+            }
+        }
+    }
+    review_readers
 }
 
 fn take_array(value: &mut Value) -> Vec<Value> {
@@ -102,10 +844,13 @@ fn unavailable() -> AppIpcError {
         "The Wework connection runtime is unavailable on this device",
     )
 }
+
 pub(crate) fn configure(mut value: Value) -> Result<(), AppIpcError> {
     validate_host(&value)?;
+    // Ensure channel resolver is registered even before any manifest setter runs.
+    let _ = current_authoritative();
     value["registeredAt"] = json!(chrono::Utc::now().timestamp());
-    let host = Arc::new(ConnectionHost::new(value));
+    let host = Arc::new(ConnectionHost::from_rpc(value));
     *HOST.lock().map_err(|_| unavailable())? = Some(host);
     Ok(())
 }
@@ -135,13 +880,35 @@ pub(super) fn validate_host(payload: &Value) -> Result<(), AppIpcError> {
 }
 
 pub(crate) fn assert_dependency_unused(plugin_id: &str) -> Result<(), AppIpcError> {
-    let guard = HOST.lock().map_err(|_| unavailable())?;
-    if let Some(host) = guard.as_ref() {
-        assert_host_dependency_unused(host, plugin_id)?;
+    let host = HOST.lock().map_err(|_| unavailable())?.clone();
+    let Some(host) = host.filter(|h| host_is_live(h)) else {
+        return Ok(());
+    };
+    let auth = current_authoritative();
+    if let Some(index) = auth.uninstall_guard.get(plugin_id) {
+        let reference = &auth.references[*index];
+        return Err(AppIpcError::new(
+            "connection_dependency_in_use",
+            format!(
+                "Disable connection plugin {} before removing its Codex dependency",
+                reference["providerId"].as_str().unwrap_or_default()
+            ),
+        ));
+    }
+    if let Some(index) = host.uninstall_guard.get(plugin_id) {
+        let reference = &host.references[*index];
+        return Err(AppIpcError::new(
+            "connection_dependency_in_use",
+            format!(
+                "Disable connection plugin {} before removing its Codex dependency",
+                reference["providerId"].as_str().unwrap_or_default()
+            ),
+        ));
     }
     Ok(())
 }
 
+#[cfg(test)]
 fn assert_host_dependency_unused(
     host: &ConnectionHost,
     plugin_id: &str,
@@ -168,25 +935,44 @@ fn host_is_live(host: &ConnectionHost) -> bool {
 }
 
 pub(crate) fn provider_guidance() -> Vec<Value> {
-    HOST.lock()
-        .ok()
-        .and_then(|host| host.as_deref().map(live_provider_guidance))
-        .unwrap_or_default()
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum ReviewReader {
-    Native,
-    Collected,
+    let host = HOST.lock().ok().and_then(|host| host.clone());
+    let Some(host) = host.filter(|h| host_is_live(h)) else {
+        return Vec::new();
+    };
+    let auth = current_authoritative();
+    let mut combined = auth.guidance.clone();
+    for entry in &host.guidance {
+        if let Some(provider_id) = entry["providerId"].as_str() {
+            if !auth.providers.contains_key(provider_id) {
+                combined.push(entry.clone());
+            }
+        }
+    }
+    combined
 }
 
 /// The live plugin declaration only selects a reader. The role's current source grant
 /// must still authorize the concrete resource on every page.
 pub(crate) fn review_reader(provider: &str, kind: &str) -> Option<ReviewReader> {
-    let guard = HOST.lock().ok()?;
-    live_review_reader(guard.as_ref()?, provider, kind)
+    let host = HOST.lock().ok().and_then(|guard| guard.clone())?;
+    if !host_is_live(&host) {
+        return None;
+    }
+    let auth = current_authoritative();
+    if auth.providers.contains_key(provider) {
+        return auth
+            .review_readers
+            .get(&(provider.to_owned(), kind.to_owned()))
+            .copied()
+            .flatten();
+    }
+    host.review_readers
+        .get(&(provider.to_owned(), kind.to_owned()))
+        .copied()
+        .flatten()
 }
 
+#[cfg(test)]
 fn live_review_reader(host: &ConnectionHost, provider: &str, kind: &str) -> Option<ReviewReader> {
     if !host_is_live(host) {
         return None;
@@ -197,6 +983,7 @@ fn live_review_reader(host: &ConnectionHost, provider: &str, kind: &str) -> Opti
         .flatten()
 }
 
+#[cfg(test)]
 fn live_provider_guidance(host: &ConnectionHost) -> Vec<Value> {
     if !host_is_live(host) {
         return Vec::new();
@@ -214,18 +1001,22 @@ fn dependency_source(source: &Value) -> Option<DependencySource> {
 pub(super) fn declared_dependency_sources(
     requested: &Value,
 ) -> Result<BTreeSet<DependencySource>, AppIpcError> {
-    let guard = HOST.lock().map_err(|_| unavailable())?;
-    let host = guard
-        .as_ref()
+    let host = HOST
+        .lock()
+        .map_err(|_| unavailable())?
+        .clone()
         .filter(|host| host_is_live(host))
         .ok_or_else(unavailable)?;
+    let auth = current_authoritative();
+    let mut combined = auth.dependency_sources.clone();
+    combined.extend(host.dependency_sources.iter().cloned());
     let Some(requested) = requested.as_array() else {
-        return Ok(host.dependency_sources.clone());
+        return Ok(combined);
     };
     Ok(requested
         .iter()
         .filter_map(dependency_source)
-        .filter(|source| host.dependency_sources.contains(source))
+        .filter(|source| combined.contains(source))
         .collect())
 }
 
@@ -234,14 +1025,42 @@ pub(crate) fn declared_dependency(
     source: &Value,
     alias: Option<&str>,
 ) -> Result<Value, AppIpcError> {
-    let guard = HOST.lock().map_err(|_| unavailable())?;
-    let host = guard
-        .as_ref()
+    let host = HOST
+        .lock()
+        .map_err(|_| unavailable())?
+        .clone()
         .filter(|host| host_is_live(host))
         .ok_or_else(unavailable)?;
-    find_declared_dependency(host, provider, source, alias)
+    let auth = current_authoritative();
+    let key = (|| {
+        Some((
+            provider.to_owned(),
+            alias?.to_owned(),
+            source["marketplaceId"].as_str()?.to_owned(),
+            source["pluginId"].as_str()?.to_owned(),
+        ))
+    })()
+    .ok_or_else(|| {
+        AppIpcError::new(
+            "connection_dependency_denied",
+            "Connection dependency is not registered",
+        )
+    })?;
+    if let Some(index) = auth.dependencies.get(&key) {
+        return Ok(auth.references[*index].clone());
+    }
+    if !auth.providers.contains_key(provider) {
+        if let Some(index) = host.dependencies.get(&key) {
+            return Ok(host.references[*index].clone());
+        }
+    }
+    Err(AppIpcError::new(
+        "connection_dependency_denied",
+        "Connection dependency is not registered",
+    ))
 }
 
+#[cfg(test)]
 fn find_declared_dependency(
     host: &ConnectionHost,
     provider: &str,
@@ -586,5 +1405,125 @@ mod tests {
         host["registeredAt"] = json!(chrono::Utc::now().timestamp() - 30);
         let snapshot = ConnectionHost::new(host);
         assert!(assert_host_dependency_unused(&snapshot, "mail@wework-personal").is_ok());
+    }
+
+    #[test]
+    fn authoritative_declarations_merge_priority_and_validate_cli_action_tools() {
+        let managed = json!({
+            "name": "@example/mail",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {
+                        "mail": {
+                            "kind": "codexPlugin",
+                            "source": {"marketplaceId": "wework", "pluginId": "mail@wework"}
+                        }
+                    },
+                    "providers": [{
+                        "id": "inbox",
+                        "uses": ["mail"],
+                        "channel": "email",
+                        "activationMode": "ordered",
+                        "resourceSelection": "list",
+                        "resourceKinds": ["inbox", "sent"],
+                        "reviewHistory": {"resourceKinds": ["inbox"]},
+                        "actions": [{"id": "send_email", "resourceKinds": ["inbox"]}],
+                        "cliActionTools": {
+                            "mail": {
+                                "connectorSlug": "mail-acct",
+                                "outputArgs": ["--json"],
+                                "actions": {
+                                    "send_email": {
+                                        "send": {"command": ["send"], "parameters": {"to": "--to"}}
+                                    }
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let static_old = json!({
+            "name": "@example/mail",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "inbox",
+                        "uses": [],
+                        "channel": "message",
+                        "activationMode": "time"
+                    }]
+                }
+            }
+        });
+        let temp_pkg = json!({
+            "name": "@example/temp",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "feed",
+                        "uses": [],
+                        "resourceKinds": ["feed"]
+                    }]
+                }
+            }
+        });
+
+        let decl = AuthoritativeDeclarations::from_tiers(
+            std::slice::from_ref(&managed),
+            &[static_old],
+            &[],
+            &[("temporary-connection:abc/".to_owned(), temp_pkg)],
+            false,
+        )
+        .unwrap();
+
+        // Managed overrides static for same providerId
+        assert_eq!(
+            decl.providers["@example/mail/inbox"].channel.as_deref(),
+            Some("email")
+        );
+        assert_eq!(
+            decl.providers["@example/mail/inbox"].activation_mode,
+            "ordered"
+        );
+        assert_eq!(
+            decl.review_readers[&("@example/mail/inbox".into(), "inbox".into())],
+            Some(ReviewReader::Native)
+        );
+        assert_eq!(
+            decl.review_readers[&("@example/mail/inbox".into(), "sent".into())],
+            Some(ReviewReader::Collected)
+        );
+        assert!(decl
+            .providers
+            .contains_key("temporary-connection:abc/@example/temp/feed"));
+
+        let action = decl
+            .action_tool(
+                "@example/mail/inbox",
+                &json!({"marketplaceId": "wework", "pluginId": "mail@wework"}),
+                "mail",
+                "send_email",
+            )
+            .unwrap();
+        assert_eq!(action["connectorSlug"], "mail-acct");
+        assert!(action["operations"]["send"].is_object());
+
+        // Undeclared actionId in cliActionTools must be rejected
+        let mut invalid = managed;
+        invalid["wework"]["connections"]["providers"][0]["cliActionTools"]["mail"]["actions"]
+            ["undeclared_action"] = json!({"run": {"command": ["run"], "parameters": {}}});
+        assert_eq!(
+            AuthoritativeDeclarations::parse_manifests(&[invalid])
+                .unwrap_err()
+                .code,
+            "invalid_connection_manifest"
+        );
     }
 }

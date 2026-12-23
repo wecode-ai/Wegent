@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -20,6 +21,11 @@ test(
       join(packages, 'dsh-plugin-runtime'),
       linkType
     )
+    await symlink(
+      dirname(createRequire(import.meta.url).resolve('semver/package.json')),
+      join(root, 'node_modules', 'semver'),
+      linkType
+    )
     await cp(new URL('./package-worker.js', import.meta.url), join(root, 'package-worker.js'))
     const connector = join(root, 'connector')
     const example =
@@ -30,6 +36,7 @@ test(
       'package-process.js',
       'scoped-packages.js',
       'account-packages.js',
+      'git-bridge-client.js',
     ])
       await cp(new URL(file, import.meta.url), join(root, file))
     let version = '1.0.0'
@@ -169,5 +176,352 @@ test(
     await runtime.dispose()
     await rejected
     assert.deepEqual(await runtime.catalog(scope), [])
+  }
+)
+
+test(
+  'bridges CLI, cliAction, email helpers, and secret isolation across package worker IPC',
+  { timeout: 10_000 },
+  async t => {
+    const root = await mkdtemp(join(tmpdir(), 'connection-package-bridge-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const packages = join(root, 'node_modules', '@wegent')
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    await mkdir(packages, { recursive: true })
+    await symlink(
+      fileURLToPath(new URL('../plugin-runtime/', import.meta.url)),
+      join(packages, 'dsh-plugin-runtime'),
+      linkType
+    )
+    await symlink(
+      dirname(createRequire(import.meta.url).resolve('semver/package.json')),
+      join(root, 'node_modules', 'semver'),
+      linkType
+    )
+    for (const file of [
+      'package-worker.js',
+      'package-worker-process.js',
+      'package-process.js',
+      'scoped-packages.js',
+      'git-bridge-client.js',
+    ])
+      await cp(new URL(file, import.meta.url), join(root, file))
+
+    const connector = join(root, 'external-connector')
+    await mkdir(connector, { recursive: true })
+    await writeFile(
+      join(connector, 'package.json'),
+      JSON.stringify({
+        name: '@test/bridged-mail',
+        version: '0.1.0',
+        type: 'module',
+        main: 'index.js',
+        wework: {
+          connections: {
+            apiVersion: 1,
+            dependencies: {
+              mail: {
+                kind: 'codexPlugin',
+                source: { marketplaceId: 'public', pluginId: 'mail@public' },
+                version: '^1.0.0',
+              },
+            },
+            providers: [
+              {
+                id: 'inbox',
+                displayName: 'Bridged Mail',
+                channel: 'email',
+                resourceSelection: 'list',
+                uses: ['mail'],
+                collectionModes: ['poll'],
+                resourceKinds: ['inbox'],
+                resourceLabels: { inbox: 'Inbox' },
+                eventTypes: ['mail.received'],
+                versionedEventTypes: [],
+                actions: [
+                  {
+                    id: 'send_email',
+                    resourceKinds: ['inbox'],
+                    inputSchema: {
+                      type: 'object',
+                      properties: { to: { type: 'string' }, text: { type: 'string' } },
+                      required: ['to', 'text'],
+                      additionalProperties: false,
+                    },
+                    resultSchema: {
+                      type: 'object',
+                      properties: { status: { const: 'sent' }, hasSecrets: { type: 'boolean' } },
+                      required: ['status', 'hasSecrets'],
+                      additionalProperties: false,
+                    },
+                  },
+                ],
+                cliReadTools: {
+                  mail: {
+                    connectorSlug: 'mail-cli',
+                    outputArgs: ['--format', 'json'],
+                    operations: { list: { command: ['list'], parameters: {} } },
+                  },
+                },
+                cliActionTools: {
+                  mail: {
+                    connectorSlug: 'mail-cli',
+                    outputArgs: ['--format', 'json'],
+                    actions: {
+                      send_email: {
+                        send: {
+                          command: ['send'],
+                          parameters: { to: '--to' },
+                          inputFiles: { body: { flag: '--body-file' } },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      })
+    )
+    await writeFile(
+      join(connector, 'index.js'),
+      `import { isValidEmail } from '@wegent/dsh-plugin-runtime/email-helpers'
+export async function apply(ctx) {
+  await ctx.weworkConnections.register(ctx, new URL('./package.json', import.meta.url), {
+    inbox: {
+      async check(context) {
+        const { accounts } = await context.cli.listAccounts('mail')
+        return { status: 'ready', accountId: accounts[0] }
+      },
+      async listResources(context) {
+        const data = await context.cli.callTool('mail', {
+          tool: 'list',
+          accountId: 'acct-1',
+          arguments: {},
+        })
+        return {
+          items: [
+            {
+              providerId: '@test/bridged-mail/inbox',
+              id: 'INBOX',
+              profile: data.accountId,
+              kind: 'inbox',
+              name: isValidEmail(data.email) ? data.email : 'invalid',
+            },
+          ],
+        }
+      },
+      async validate(_context, source) {
+        return source
+      },
+      async initialize() {
+        return { cursor: 0 }
+      },
+      async collect() {
+        return { events: [], nextCheckpoint: { cursor: 1 }, hasMore: false }
+      },
+      async executeAction(context, input) {
+        await context.cli.callActionTool('mail', {
+          actionToken: input.actionToken,
+          tool: 'send',
+          accountId: input.source.profile,
+          arguments: { to: input.to },
+          inputFiles: { body: input.text },
+        })
+        return {
+          status: 'sent',
+          hasSecrets: Boolean(
+            process.env.WEGENT_AUTH_TOKEN || process.env.WEWORK_EXECUTOR_TOKEN
+          ),
+        }
+      },
+    },
+  })
+}
+`
+    )
+
+    const previousAuth = process.env.WEGENT_AUTH_TOKEN
+    const previousExec = process.env.WEWORK_EXECUTOR_TOKEN
+    process.env.WEGENT_AUTH_TOKEN = 'parent-secret-auth'
+    process.env.WEWORK_EXECUTOR_TOKEN = 'parent-secret-exec'
+    t.after(() => {
+      if (previousAuth === undefined) delete process.env.WEGENT_AUTH_TOKEN
+      else process.env.WEGENT_AUTH_TOKEN = previousAuth
+      if (previousExec === undefined) delete process.env.WEWORK_EXECUTOR_TOKEN
+      else process.env.WEWORK_EXECUTOR_TOKEN = previousExec
+    })
+
+    const bridgeRequests = []
+    const { createScopedPackages } = await import(pathToFileURL(join(root, 'scoped-packages.js')))
+    const scoped = createScopedPackages(() => '', {
+      allowActions: true,
+      bridge: {
+        inventory: async () => [
+          {
+            marketplaceId: 'public',
+            pluginId: 'mail@public',
+            installed: true,
+            enabled: true,
+            version: '1.2.0',
+          },
+        ],
+        request: async (method, params) => {
+          bridgeRequests.push({ method, params })
+          if (method === 'runtime.connections.cli' && params.operation === 'listAccounts') {
+            return { accounts: ['acct-1'] }
+          }
+          if (method === 'runtime.connections.cli' && params.operation === 'callTool') {
+            return { accountId: params.accountId, email: 'owner@example.com' }
+          }
+          if (method === 'runtime.connections.cliAction') {
+            return { delivered: true }
+          }
+          throw new Error(`Unexpected method ${method}`)
+        },
+      },
+    })
+    t.after(() => scoped.dispose())
+
+    await scoped.start('managed', connector, { home: root, sha256: 'a'.repeat(64) })
+    const providerId = '@test/bridged-mail/inbox'
+    const [descriptor] = await scoped.catalog('managed', { providerId })
+    assert.equal(descriptor.availability.status, 'ready')
+    assert.equal(descriptor.availability.accountId, 'acct-1')
+
+    const resources = await scoped.call('managed', providerId, 'listResources', {
+      kind: 'inbox',
+      query: '',
+    })
+    assert.equal(resources.items[0].name, 'owner@example.com')
+
+    const plan = await scoped.call('managed', providerId, 'dependencyPlan', {})
+    assert.equal(plan[0].status, 'ready')
+
+    const sent = await scoped.call('managed', providerId, 'executeAction', {
+      source: resources.items[0],
+      action: 'send_email',
+      actionToken: 'tok-abc',
+      to: 'recipient@example.com',
+      text: 'Hello over bridge',
+    })
+    assert.deepEqual(sent, { status: 'sent', hasSecrets: false })
+    assert.equal(bridgeRequests.at(-1).method, 'runtime.connections.cliAction')
+    assert.equal(bridgeRequests.at(-1).params.actionToken, 'tok-abc')
+    assert.equal(bridgeRequests.at(-1).params.accountId, 'acct-1')
+    assert.deepEqual(bridgeRequests.at(-1).params.inputFiles, { body: 'Hello over bridge' })
+  }
+)
+
+test(
+  'runs @wegent/dsh-connection-runtime dynamically via desktop secureStorage bridge and cloud owner HOME',
+  { timeout: 10_000 },
+  async t => {
+    const root = await mkdtemp(join(tmpdir(), 'connection-email-worker-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const packages = join(root, 'node_modules', '@wegent')
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    await mkdir(packages, { recursive: true })
+    await symlink(
+      fileURLToPath(new URL('../plugin-runtime/', import.meta.url)),
+      join(packages, 'dsh-plugin-runtime'),
+      linkType
+    )
+    await symlink(
+      dirname(createRequire(import.meta.url).resolve('semver/package.json')),
+      join(root, 'node_modules', 'semver'),
+      linkType
+    )
+    for (const file of [
+      'package-worker.js',
+      'package-worker-process.js',
+      'package-process.js',
+      'scoped-packages.js',
+      'git-bridge-client.js',
+    ])
+      await cp(new URL(file, import.meta.url), join(root, file))
+
+    const emailRoot = join(root, 'connection-runtime-pkg')
+    await cp(fileURLToPath(new URL('../connection-runtime/', import.meta.url)), emailRoot, {
+      recursive: true,
+    })
+
+    const { createScopedPackages } = await import(pathToFileURL(join(root, 'scoped-packages.js')))
+    const secureStore = new Map([
+      [
+        'email-accounts:accounts',
+        JSON.stringify({
+          acct1: {
+            id: 'acct1',
+            email: 'owner@example.com',
+            username: 'owner@example.com',
+            password: 'secret',
+            imap: { host: 'imap.example.com', port: 993, secure: true },
+            smtp: { host: 'smtp.example.com', port: 465, secure: true },
+          },
+        }),
+      ],
+    ])
+    const desktopHome = join(root, 'desktop-home')
+    await mkdir(desktopHome, { recursive: true })
+    const desktopScoped = createScopedPackages(() => '', { allowActions: true })
+    t.after(() => desktopScoped.dispose())
+    await desktopScoped.start('managed', emailRoot, {
+      home: desktopHome,
+      sha256: 'b'.repeat(64),
+      allowSecureStorage: true,
+      bridge: {
+        inventory: async () => [],
+        request: async () => {
+          throw new Error('Unexpected request')
+        },
+        secureStorage: async (method, scopeName, key, value) => {
+          const storeKey = `${scopeName}:${key}`
+          if (method === 'get') return secureStore.get(storeKey)
+          if (method === 'set') {
+            secureStore.set(storeKey, value)
+            return undefined
+          }
+          if (method === 'delete') {
+            secureStore.delete(storeKey)
+            return undefined
+          }
+          throw new Error(`Unsupported method ${method}`)
+        },
+      },
+    })
+    const desktopList = await desktopScoped.call(
+      'managed',
+      '@wegent/dsh-connection-runtime/email',
+      'manageEmailAccounts',
+      { action: 'list' }
+    )
+    assert.equal(desktopList.items.length, 1)
+    assert.equal(desktopList.items[0].email, 'owner@example.com')
+
+    const cloudHome = join(root, 'cloud-owner-home')
+    await mkdir(cloudHome, { recursive: true })
+    const cloudScoped = createScopedPackages(() => '', { allowActions: true })
+    t.after(() => cloudScoped.dispose())
+    await cloudScoped.start('managed', emailRoot, {
+      home: cloudHome,
+      cleanup: () => {},
+      ownerId: 7,
+      sha256: 'c'.repeat(64),
+      bridge: {
+        inventory: async () => [],
+        request: async () => {
+          throw new Error('Unexpected request')
+        },
+      },
+    })
+    const cloudList = await cloudScoped.call(
+      'managed',
+      '@wegent/dsh-connection-runtime/email',
+      'manageEmailAccounts',
+      { action: 'list' }
+    )
+    assert.deepEqual(cloudList, { items: [], hasMore: false })
   }
 )

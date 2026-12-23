@@ -317,7 +317,7 @@ impl RuntimeWorkRpcHandler {
             if !manual && (role["enabled"] != true || source["policy"]["automatic"] != true) {
                 return Err(unavailable());
             }
-            confirm |= source["policy"]["askBeforeAct"] != false;
+            confirm |= message_requires_send_confirmation(source, message);
         }
         Ok((confirm, profile.map(str::to_owned)))
     }
@@ -663,7 +663,7 @@ impl RuntimeWorkRpcHandler {
             if !manual && (role["enabled"] != true || source["policy"]["automatic"] != true) {
                 return Ok(json!({"pending":true}));
             }
-            ask |= source["policy"]["askBeforeAct"] == true;
+            ask |= message_requires_send_confirmation(source, message);
             self.validate_git_source(source).await?;
         }
         let ids = pending
@@ -998,6 +998,10 @@ fn dingtalk_client_id(work: &str, ids: &[String]) -> String {
     )
 }
 
+pub(super) fn message_requires_send_confirmation(source: &Value, message: &Value) -> bool {
+    source["policy"]["askBeforeAct"] != false || message["replyAddressVerified"] == false
+}
+
 fn connection_source_identity(source: &Value) -> Value {
     json!([
         crate::task_runtime::personal_stand_in::source_provider(source),
@@ -1029,6 +1033,28 @@ mod authorization_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unverified_reply_address_forces_send_confirmation_even_when_ask_before_act_is_false() {
+        let auto_source = json!({"policy": {"automatic": true, "askBeforeAct": false}});
+        let manual_source = json!({"policy": {"automatic": true, "askBeforeAct": true}});
+        assert!(!message_requires_send_confirmation(
+            &auto_source,
+            &json!({"replyAddressVerified": true})
+        ));
+        assert!(!message_requires_send_confirmation(
+            &auto_source,
+            &json!({})
+        ));
+        assert!(message_requires_send_confirmation(
+            &auto_source,
+            &json!({"replyAddressVerified": false})
+        ));
+        assert!(message_requires_send_confirmation(
+            &manual_source,
+            &json!({"replyAddressVerified": true})
+        ));
+    }
 
     #[test]
     fn delegated_messages_remain_scoped_to_their_account_inside_a_shared_work() {

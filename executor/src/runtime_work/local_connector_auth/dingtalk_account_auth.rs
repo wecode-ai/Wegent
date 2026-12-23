@@ -22,14 +22,7 @@ use std::{
 };
 
 pub(super) fn has_account_auth(manifest: &Value, connector_slug: &str) -> bool {
-    manifest["connectors"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|connector| {
-            connector["slug"].as_str() == Some(connector_slug)
-                && connector["accountAuth"].is_object()
-        })
+    super::account_auth_bridge::has_account_auth(manifest, connector_slug)
 }
 
 pub(super) async fn run_registered(
@@ -660,16 +653,7 @@ fn is_local_dws_fallback_error(command: DingTalkCommand, error: AuthError) -> bo
 }
 
 fn is_auth_required_error(error: AuthError) -> bool {
-    matches!(
-        error.0,
-        "plugin_auth_device_not_granted"
-            | "plugin_auth_disconnected"
-            | "plugin_auth_reconnect_required"
-            | "plugin_auth_connection_not_found"
-            | "plugin_auth_recovery_expired"
-            | "plugin_auth_recovery_not_completed"
-            | "plugin_auth_recovery_mismatch"
-    )
+    super::account_auth_bridge::is_auth_required_error(error)
 }
 
 fn is_auth_status_pending_error(error: AuthError) -> bool {
@@ -712,55 +696,7 @@ fn handle_dingtalk_account_auth_error(
 }
 
 fn map_plugin_auth_error(error: AuthError, plugin_key: &str, connector_slug: &str) -> AppIpcError {
-    if is_auth_required_error(error) {
-        return AppIpcError::new(
-            "connector_auth_required",
-            format!("pluginKey={plugin_key} connectorSlug={connector_slug}"),
-        );
-    }
-    let (code, message) = match error.0 {
-        "plugin_auth_account_selection_required" => (
-            "dingtalk_account_changed",
-            "Multiple DingTalk accounts are granted on this device; select an explicit account",
-        ),
-        "plugin_auth_execution_cancelled" => (
-            "connection_cli_request_failed",
-            "Plugin account request was cancelled",
-        ),
-        "plugin_auth_timeout" | "plugin_auth_execution_timeout" => {
-            ("connection_cli_timeout", "Plugin account request timed out")
-        }
-        "plugin_auth_output_too_large"
-        | "plugin_auth_invalid_output"
-        | "plugin_auth_invalid_response" => (
-            "connection_cli_response_invalid",
-            "Plugin account response was invalid",
-        ),
-        "plugin_auth_backend_unavailable"
-        | "plugin_auth_broker_unavailable"
-        | "plugin_auth_broker_busy"
-        | "plugin_auth_owner_unavailable"
-        | "plugin_auth_refresh_required"
-        | "plugin_auth_refresh_in_progress"
-        | "plugin_auth_recovery_pending"
-        | "plugin_auth_source_unavailable"
-        | "plugin_auth_source_retry_pending"
-        | "plugin_auth_busy_retry_later"
-        | "plugin_auth_exchange_failed"
-        | "plugin_auth_transport_unavailable"
-        | "plugin_auth_transport_failed"
-        | "plugin_auth_package_sync_required" => (
-            "connection_cli_request_unavailable",
-            "Plugin account request is temporarily unavailable",
-        ),
-        _ => (
-            "connection_cli_request_failed",
-            "Plugin account request failed",
-        ),
-    };
-    let mut mapped = AppIpcError::new(code, message);
-    mapped.provider_code = Some(error.0.to_owned());
-    mapped
+    super::account_auth_bridge::map_plugin_auth_error(error, plugin_key, connector_slug)
 }
 
 #[cfg(test)]

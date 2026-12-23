@@ -1170,8 +1170,15 @@ async fn reply_to_work(
     let text = arguments["text"].as_str().unwrap_or_default();
     let versions = delivery.and_then(DeliveryContext::versions);
     let result = if email {
-        if crate::task_runtime::personal_stand_in::source_provider(source)
-            != crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
+        let provider = crate::task_runtime::personal_stand_in::source_provider(source);
+        let is_generic_email = provider == crate::task_runtime::personal_stand_in::EMAIL_PROVIDER;
+        let supports_send_email = is_generic_email
+            || crate::runtime_work::connection_host::provider_supports_action(
+                provider,
+                source["kind"].as_str(),
+                "send_email",
+            );
+        if !supports_send_email
             || (source["policy"]["askBeforeAct"] == true && !identity.ask_before_act)
             || (!identity.ask_before_act && arguments["reply"] == false)
         {
@@ -1179,6 +1186,51 @@ async fn reply_to_work(
                 "Email sending requires current source authorization; new recipients require native user confirmation".into(),
             );
         }
+
+        let admit_store_path = store.path().to_path_buf();
+        let admit_user = identity.user;
+        let admit_device = identity.device.clone();
+        let admit_ask_before_act = identity.ask_before_act;
+        let admit_role_id = record["roleId"].clone();
+        let admit_message_source = message_source.clone();
+        let admit: crate::runtime_work::connection_action_lease::AdmitCallback =
+            Arc::new(move || {
+                if admit_ask_before_act {
+                    return Ok(());
+                }
+                let denied = || {
+                    crate::local::app_ipc::AppIpcError::new(
+                        "stand_in_reply_authorization_revoked",
+                        "Automatic reply authorization was revoked; reply was not sent",
+                    )
+                };
+                let live_store = LocalTaskStore::open(&admit_store_path).map_err(|_| denied())?;
+                let settings = live_store
+                    .configured_personal_stand_in(admit_user, &admit_device)
+                    .map_err(|_| denied())?;
+                let identities =
+                    crate::task_runtime::personal_stand_in::stand_in_identities(&settings);
+                let role = identities
+                    .iter()
+                    .find(|role| role["id"] == admit_role_id)
+                    .ok_or_else(denied)?;
+                let source = stand_in_connection(role, &admit_message_source).ok_or_else(denied)?;
+                if role["enabled"] != true
+                    || source["policy"]["automatic"] != true
+                    || source["policy"]["askBeforeAct"] != false
+                {
+                    return Err(denied());
+                }
+                Ok(())
+            });
+
+        let lease = crate::runtime_work::connection_action_lease::mint(
+            identity.user,
+            provider,
+            "send_email",
+            admit,
+        );
+
         let mut input = arguments.clone();
         input["source"] = source.clone();
         input["messageId"] = message["id"].clone();
@@ -1189,13 +1241,91 @@ async fn reply_to_work(
             "continuous_reply"
         });
         input["action"] = json!("send_email");
-        crate::runtime_work::connection_host::call(
-            "executeAction",
-            Some(crate::task_runtime::personal_stand_in::EMAIL_PROVIDER),
-            input,
-        )
-        .await
-        .map_err(|e| format!("{}: {}", e.code, e.message))?
+        input["actionToken"] = json!(lease.token());
+
+        let action_scope = crate::runtime_work::connection_host::is_temporary_provider(provider)
+            .then(|| {
+                crate::runtime_work::connection_host::assistant_scope(
+                    identity.user,
+                    role["id"].as_str().unwrap_or("@primary"),
+                )
+            });
+
+        let send_result = if is_generic_email {
+            crate::runtime_work::connection_host::call_scoped(
+                "executeAction",
+                Some(provider),
+                input,
+                action_scope.as_deref(),
+            )
+            .await
+            .map_err(|e| format!("{}: {}", e.code, e.message))
+        } else {
+            use crate::runtime_work::connection_action_lease::{
+                is_pre_delivery_rejection, ActionOutbox, EmailOutboxKey, OutboxReservation,
+            };
+            let outbox = ActionOutbox::default_store();
+            let outbox_key = ActionOutbox::key_for_email(&EmailOutboxKey {
+                user: identity.user,
+                provider,
+                profile: &source["profile"],
+                source_id: &source["id"],
+                message_id: &message["id"],
+                work_id: work,
+                to: &arguments["to"],
+                subject: &arguments["subject"],
+                text: &arguments["text"],
+                reply: arguments["reply"].as_bool().unwrap_or(true),
+            });
+            match outbox
+                .reserve_sending(&outbox_key)
+                .map_err(|e| format!("{}: {}", e.code, e.message))?
+            {
+                OutboxReservation::DuplicateSent(entry) => Ok(json!({
+                    "status": "sent",
+                    "messageId": entry.message_id,
+                    "inReplyTo": entry.in_reply_to,
+                    "duplicate": true,
+                })),
+                OutboxReservation::Reserved => {
+                    match crate::runtime_work::connection_host::call_scoped(
+                        "executeAction",
+                        Some(provider),
+                        input,
+                        action_scope.as_deref(),
+                    )
+                    .await
+                    {
+                        Ok(res) if res["status"] == "sent" => {
+                            if let Some(sent_id) = res["messageId"].as_str() {
+                                let _ = outbox.commit_sent(
+                                    &outbox_key,
+                                    sent_id,
+                                    res["inReplyTo"].as_str(),
+                                );
+                            }
+                            Ok(res)
+                        }
+                        Ok(_) => Err(
+                            "email_send_unknown: Email action completed with an unrecognized status; do not retry automatically".into(),
+                        ),
+                        Err(err) => {
+                            if is_pre_delivery_rejection(&err) {
+                                let _ = outbox.rollback_sending(&outbox_key);
+                                Err(format!("{}: {}", err.code, err.message))
+                            } else {
+                                Err(format!(
+                                    "email_send_unknown: {} ({})",
+                                    err.message, err.code
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        drop(lease);
+        send_result?
     } else {
         if crate::task_runtime::personal_stand_in::source_provider(source)
             != crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER

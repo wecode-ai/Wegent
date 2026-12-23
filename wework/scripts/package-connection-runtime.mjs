@@ -19,6 +19,7 @@ export async function packageConnectionRuntime({
   nodeExecutable,
   destination,
   preparedCollectors,
+  shellOnly = false,
 }) {
   runtimeRoot = resolve(runtimeRoot)
   dshRoot = resolve(dshRoot)
@@ -47,7 +48,11 @@ export async function packageConnectionRuntime({
     '@wegent/dsh-coordination-runtime',
     '@wegent/dsh-executor-runtime',
     '@wegent/dsh-plugin-runtime',
-    ...[...packages].filter(([, item]) => item.manifest.wework?.connections).map(([name]) => name),
+    ...(shellOnly
+      ? []
+      : [...packages]
+          .filter(([, item]) => item.manifest.wework?.connections)
+          .map(([name]) => name)),
   ])
   for (const name of selected) {
     const item = packages.get(name)
@@ -107,7 +112,8 @@ export async function packageDeviceConnectionRuntime(
   materializedRoot,
   nodeExecutable,
   destination,
-  preparedCollectors
+  preparedCollectors,
+  { shellOnly = false } = {}
 ) {
   const catalog = packagedHarnessRuntimeCatalog(
     await readJson(join(materializedRoot, 'runtimes.json'))
@@ -119,14 +125,28 @@ export async function packageDeviceConnectionRuntime(
     nodeExecutable,
     destination,
     preparedCollectors,
+    shellOnly,
   })
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const [materializedRoot, nodeExecutable, destination, ...extra] = process.argv.slice(2)
+  let shellOnly = false
+  const positional = []
+  for (const arg of process.argv.slice(2)) {
+    if (arg === '--shell-only') {
+      shellOnly = true
+    } else if (arg.startsWith('--')) {
+      throw new Error(`Unsupported option: ${arg}`)
+    } else {
+      positional.push(arg)
+    }
+  }
+  const [materializedRoot, nodeExecutable, destination, ...extra] = positional
   if (!materializedRoot || !nodeExecutable || !destination || extra.length)
     throw new Error(
       'Expected the materialized runtime root, delivered Node executable and output directory'
     )
-  await packageDeviceConnectionRuntime(materializedRoot, nodeExecutable, destination)
+  await packageDeviceConnectionRuntime(materializedRoot, nodeExecutable, destination, undefined, {
+    shellOnly,
+  })
 }

@@ -4,8 +4,17 @@ import { join } from 'node:path'
 import { ConnectionError } from '@wegent/dsh-plugin-runtime/connections'
 import { createScopedPackages } from './scoped-packages.js'
 
-export function createAccountPackages(inventory) {
-  const scope = 'account'
+export function createAccountPackages(
+  inventory,
+  {
+    scope = 'account',
+    tempPrefix = 'wework-account-connection-',
+    label = 'account',
+    allowActions = false,
+    allowEmptyOwner = false,
+    workerOptions,
+  } = {}
+) {
   const active = new Map()
   const providers = new Map()
   let desired = new Map()
@@ -19,7 +28,10 @@ export function createAccountPackages(inventory) {
 
   async function currentOwner() {
     const { accountKey } = await inventory({ accountOnly: true })
-    if (!accountKey) throw accountChanged()
+    if (!accountKey) {
+      if (allowEmptyOwner) return null
+      throw accountChanged()
+    }
     return accountKey
   }
 
@@ -55,18 +67,27 @@ export function createAccountPackages(inventory) {
   async function prepare(key, checksum, accountKey) {
     const { root, accountKey: actual } = await inventory({ key, checksum })
     if (actual !== accountKey) throw accountChanged()
-    const home = await mkdtemp(join(tmpdir(), 'wework-account-connection-'))
-    const cleanup = () => rm(home, { recursive: true, force: true })
-    const packages = createScopedPackages(() => '')
+    const custom = (await workerOptions?.({ key, checksum, root, accountKey })) ?? {}
+    let home = custom.home
+    let cleanup = custom.cleanup
+    if (!home) {
+      home = await mkdtemp(join(tmpdir(), tempPrefix))
+      cleanup = () => rm(home, { recursive: true, force: true })
+    }
+    const packages = createScopedPackages(() => '', { allowActions })
     try {
       const worker = await packages.start(scope, root, {
         home,
         sha256: checksum.replace(/^sha256:/, ''),
         cleanup,
+        bridge: custom.bridge,
+        ownerId: custom.ownerId,
+        allowSecureStorage: custom.allowSecureStorage === true,
+        allowGitBridge: custom.allowGitBridge === true,
       })
       return { ...worker, packages, key, checksum }
     } catch (error) {
-      await cleanup()
+      await cleanup?.()
       throw error
     }
   }
@@ -77,6 +98,7 @@ export function createAccountPackages(inventory) {
       owner = accountKey
       await clear()
     }
+    if (!accountKey && allowEmptyOwner) return
     const snapshot = await inventory({})
     if (snapshot.accountKey !== owner) throw accountChanged()
     desired = new Map(snapshot.items.map(entry => [entry.key, entry.checksum]))
@@ -100,7 +122,7 @@ export function createAccountPackages(inventory) {
         active.set(key, next)
         for (const id of next.providers) providers.set(id, next)
       } catch (error) {
-        console.warn('[wework-connections] account package could not start', {
+        console.warn(`[wework-connections] ${label} package could not start`, {
           code: error.code ?? 'connection_package_unavailable',
         })
       }
@@ -130,7 +152,8 @@ export function createAccountPackages(inventory) {
         const page = await item.packages.catalog(scope, options, signal)
         return owner === accountKey && find(options.providerId) === item ? page : []
       }
-      if ((await currentOwner()) !== owner) return []
+      const activeOwner = await currentOwner()
+      if (activeOwner !== owner || (!activeOwner && allowEmptyOwner)) return []
       const current = [...active.values()].filter(
         item => item.alive() && desired.get(item.key) === item.checksum
       )
@@ -153,7 +176,7 @@ export function createAccountPackages(inventory) {
             return item.catalog
           })().catch(error => {
             item.checkedCatalog = undefined
-            console.warn('[wework-connections] account package check failed', {
+            console.warn(`[wework-connections] ${label} package check failed`, {
               code: error.code ?? 'connection_package_unavailable',
             })
             return []
