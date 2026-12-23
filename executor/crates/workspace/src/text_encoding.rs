@@ -93,11 +93,12 @@ fn is_mostly_utf8(bytes: &[u8]) -> bool {
 /// Detection is unreliable for a handful of characters, so a short text also counts
 /// as Chinese when every character is common Chinese in GB2312: level-1 hanzi
 /// (rows B0-D7) or punctuation and full-width forms (rows A1 and A3). Text that is
-/// mostly valid two-byte UTF-8 is damaged UTF-8 instead.
+/// mostly accented Latin letters in UTF-8 (lead byte C3) is damaged UTF-8 instead;
+/// other two-byte sequences are too common in GBK, such as in "小学班".
 fn is_short_common_chinese(bytes: &[u8], truncated: bool) -> bool {
     let mut rest = bytes;
     let mut characters = 0;
-    let mut utf8_characters = 0;
+    let mut latin_characters = 0;
     while let [first, tail @ ..] = rest {
         rest = tail;
         if first.is_ascii() {
@@ -110,9 +111,9 @@ fn is_short_common_chinese(bytes: &[u8], truncated: bool) -> bool {
             _ => return false,
         }
         characters += 1;
-        utf8_characters += usize::from(std::str::from_utf8(&[*first, tail[0]]).is_ok());
+        latin_characters += usize::from(*first == 0xc3 && tail[0] <= 0xbf);
     }
-    characters <= MAX_SHORT_TEXT_CHARACTERS && utf8_characters * 2 <= characters
+    characters <= MAX_SHORT_TEXT_CHARACTERS && latin_characters * 2 <= characters
 }
 
 #[cfg(test)]
@@ -137,6 +138,7 @@ mod tests {
             "合计,100",
             "你好，北京。",
             "朱镕基",
+            "小学班",
             "id,备注\n1,已完成\n",
             "价格：￥100（含税）",
             "生僻字㐀𠀀与常用字混排",
