@@ -1,3 +1,4 @@
+import { createComposerChipLabel } from './composerChipLabel'
 import { parsePluginMentionReference } from "@wegent/chat-core/plugin-reference";
 import { encodeUriComponentStrict } from "@wegent/chat-core/uri-component";
 import { COMPOSER_SKILL_ICON_PATHS } from "./composerSkillIconPaths";
@@ -334,7 +335,6 @@ export function createComposerMentionElement(
     element.setAttribute("role", "link");
   }
   element.setAttribute("contenteditable", "false");
-  element.setAttribute("aria-label", displayLabel);
   element.setAttribute("spellcheck", "false");
   element.setAttribute("tabindex", pluginReference ? "0" : "-1");
 
@@ -376,11 +376,7 @@ export function createComposerMentionElement(
                     ),
   );
 
-  const label = document.createElement("span");
-  label.className = "composer-mention-label";
-  label.textContent = displayLabel;
-
-  element.append(iconSlot, label);
+  element.append(iconSlot, createComposerChipLabel(element, displayLabel))
   return element;
 }
 
