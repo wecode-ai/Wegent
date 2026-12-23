@@ -107,6 +107,26 @@ def rent_subscription(
     )
 
 
+def get_my_rentals(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+) -> RentalSubscriptionsListResponse:
+    """
+    Get current user's rental subscriptions.
+
+    Returns all subscriptions where is_rental=true for the current user.
+    """
+    items, total = subscription_market_service.get_user_rentals(
+        db,
+        user_id=current_user.id,
+        skip=skip,
+        limit=limit,
+    )
+    return RentalSubscriptionsListResponse(total=total, items=items)
+
+
 def get_rental_count(
     subscription_id: int,
     db: Session = Depends(get_db),

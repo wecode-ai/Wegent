@@ -208,6 +208,69 @@ def validate_and_prepare_resource(
         )
 
 
+def handle_resource_operation_errors(
+    operation: str,
+    kind: str,
+    name: Optional[str] = None,
+    user_id: Optional[int] = None,
+    admin_context: bool = False,
+):
+    """
+    Resource operation error handling decorator
+
+    Args:
+        operation: Operation name (list, get, create, update, delete)
+        kind: Resource type
+        name: Resource name (optional)
+        user_id: User ID (optional, for admin context)
+        admin_context: Whether in admin context
+
+    Returns:
+        Decorator function
+    """
+
+    def decorator(func):
+        def wrapper(*args, **kwargs):
+            try:
+                return func(*args, **kwargs)
+            except NotFoundException as e:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND, detail=str(e)
+                )
+            except ConflictException as e:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+            except HTTPException:
+                raise
+            except Exception as e:
+                # Build error message
+                if admin_context and user_id:
+                    user_prefix = f"User {user_id}'s "
+                else:
+                    user_prefix = ""
+
+                if name:
+                    resource_desc = f"{user_prefix}{kind} resource '{name}'"
+                else:
+                    resource_desc = f"{user_prefix}{kind} resource"
+
+                operation_en = {
+                    "list": "listing",
+                    "get": "getting",
+                    "create": "creating",
+                    "update": "updating",
+                    "delete": "deleting",
+                }.get(operation, operation)
+
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=f"Error {operation_en} {resource_desc}: {str(e)}",
+                )
+
+        return wrapper
+
+    return decorator
+
+
 def prepare_batch_resources(resources: List[Dict[str, Any]], namespace: str) -> None:
     """
     Prepare resource data for batch operations

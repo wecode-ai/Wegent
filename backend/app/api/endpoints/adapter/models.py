@@ -69,6 +69,60 @@ def list_model_names(
     return {"data": data}
 
 
+def get_unified_model(
+    model_name: str,
+    model_type: Optional[str] = Query(
+        None, description="Model type ('public', 'user', 'group', or 'runtime')"
+    ),
+    client_origin: Optional[str] = Query(
+        None, description="Client surface; 'wework' applies Wework availability"
+    ),
+    model_category_type: Optional[str] = Query(
+        None, description="Required model category, such as 'llm'"
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """
+    Get a specific model by name, optionally with type hint.
+
+    If model_type is not provided, it will try to find the model
+    in the following order:
+    1. User's own models (type='user')
+    2. Public models (type='public')
+
+    Parameters:
+    - model_name: Model name
+    - model_type: Optional model type hint ('public', 'user', 'group', or 'runtime')
+
+    Response:
+    {
+      "name": "model-name",
+      "type": "public" | "user" | "group" | "runtime",
+      "displayName": "Human Readable Name",
+      "provider": "openai" | "claude",
+      "modelId": "gpt-4",
+      "config": {...},
+      "isActive": true
+    }
+    """
+    from fastapi import HTTPException
+
+    result = model_aggregation_service.resolve_model(
+        db=db,
+        current_user=current_user,
+        name=model_name,
+        model_type=model_type,
+        client_origin=client_origin,
+        model_category_type=model_category_type,
+    )
+
+    if not result:
+        raise HTTPException(status_code=404, detail="Model not found")
+
+    return result
+
+
 def create_model(
     model_create: ModelCreate,
     group_name: Optional[str] = Query(None, description="Group name (namespace)"),
@@ -149,6 +203,86 @@ def bulk_create_models(
         "updated": updated,
         "skipped": result.get("skipped", []),
     }
+
+
+def get_compatible_models(
+    shell_type: str = Query(..., description="Shell type (Agno, Codex, or ClaudeCode)"),
+    current_user: User = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Get models compatible with a specific shell type
+
+    Parameters:
+    - shell_type: "Agno", "Codex", or "ClaudeCode"
+
+    Response:
+    {
+      "models": [
+        {"name": "my-gpt4-model"},
+        {"name": "my-gpt4o-model"}
+      ]
+    }
+    """
+    from app.schemas.kind import Model as ModelCRD
+
+    # Query all active Model CRDs from kinds table
+    models = (
+        db.query(Kind)
+        .filter(
+            Kind.user_id == current_user.id,
+            Kind.kind == "Model",
+            Kind.namespace == "default",
+            Kind.is_active.is_(True),
+        )
+        .all()
+    )
+
+    compatible_models = []
+
+    for model_kind in models:
+        try:
+            if not model_kind.json:
+                continue
+            model_crd = ModelCRD.model_validate(model_kind.json)
+            if model_crd.spec.modelType != "llm":
+                continue
+            model_config = model_crd.spec.modelConfig
+            if isinstance(model_config, dict):
+                env = model_config.get("env", {})
+                model_type = env.get("model", "")
+                api_format = getattr(model_crd.spec.apiFormat, "value", None)
+                protocol = model_crd.spec.protocol
+                is_codex_compatible = (
+                    api_format == "responses"
+                    or protocol == "openai-responses"
+                    or model_config.get("wire_api") == "responses"
+                )
+
+                # Filter compatible models
+                # Agno supports OpenAI, Claude and Gemini models
+                if shell_type == "Agno" and model_type in [
+                    "openai",
+                    "claude",
+                    "gemini",
+                ]:
+                    compatible_models.append({"name": model_kind.name})
+                elif (
+                    shell_type == "Codex"
+                    and model_type == "openai"
+                    and is_codex_compatible
+                ):
+                    compatible_models.append({"name": model_kind.name})
+                elif shell_type == "ClaudeCode" and (
+                    model_type == "claude"
+                    or (model_type == "openai" and is_codex_compatible)
+                ):
+                    compatible_models.append({"name": model_kind.name})
+        except Exception as e:
+            logger.warning(f"Failed to parse model {model_kind.name}: {e}")
+            continue
+
+    return {"models": compatible_models}
 
 
 def get_model(
@@ -257,3 +391,161 @@ async def test_model_connection(
     except Exception as e:
         logger.error(f"Model connection test failed: {str(e)}")
         return {"success": False, "message": f"Connection failed: {str(e)}"}
+
+
+def fetch_available_models(
+    fetch_data: dict,
+    current_user: User = Depends(security.get_current_user),
+):
+    """
+    Fetch available models from API provider
+
+    Request body:
+    {
+      "provider_type": "openai" | "anthropic" | "gemini" | "custom",
+      "api_key": "sk-...",
+      "base_url": "https://api.openai.com/v1",  // optional
+      "custom_headers": {"header-name": "header-value"}  // optional
+    }
+
+    Response:
+    {
+      "success": true | false,
+      "models": [
+        {
+          "id": "gpt-4-turbo",
+          "name": "GPT-4 Turbo",
+          "created": 1234567890,
+          "owned_by": "openai"
+        }
+      ],
+      "message": "Error message"  // only present on failure
+    }
+    """
+    import httpx
+
+    provider_type = fetch_data.get("provider_type")
+    api_key = fetch_data.get("api_key")
+    base_url = fetch_data.get("base_url")
+    custom_headers = fetch_data.get("custom_headers", {})
+
+    if not provider_type or not api_key:
+        return {
+            "success": False,
+            "message": "Missing required fields: provider_type, api_key",
+            "models": [],
+        }
+
+    # Ensure custom_headers is a dict
+    if not isinstance(custom_headers, dict):
+        custom_headers = {}
+
+    try:
+        # OpenAI and custom OpenAI-compatible APIs
+        if provider_type in ["openai", "custom"]:
+            url = f"{base_url or 'https://api.openai.com/v1'}/models"
+            headers = {
+                "Authorization": f"Bearer {api_key}",
+                **custom_headers,
+            }
+
+            with httpx.Client(timeout=30.0) as client:
+                response = client.get(url, headers=headers)
+                response.raise_for_status()
+                data = response.json()
+
+                models = []
+                for model in data.get("data", []):
+                    models.append(
+                        {
+                            "id": model.get("id"),
+                            "name": model.get(
+                                "id"
+                            ),  # OpenAI doesn't provide display names
+                            "created": model.get("created"),
+                            "owned_by": model.get("owned_by"),
+                        }
+                    )
+
+                return {"success": True, "models": models}
+
+        # Anthropic
+        elif provider_type == "anthropic":
+            url = f"{base_url or 'https://api.anthropic.com'}/v1/models"
+            headers = {
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                **custom_headers,
+            }
+
+            with httpx.Client(timeout=30.0) as client:
+                response = client.get(url, headers=headers)
+                response.raise_for_status()
+                data = response.json()
+
+                models = []
+                for model in data.get("data", []):
+                    models.append(
+                        {
+                            "id": model.get("id"),
+                            "name": model.get("display_name") or model.get("id"),
+                            "created": model.get("created_at"),
+                        }
+                    )
+
+                return {"success": True, "models": models}
+
+        # Gemini
+        elif provider_type == "gemini":
+            url = f"{base_url or 'https://generativelanguage.googleapis.com'}/v1/models"
+            params = {"key": api_key}
+
+            with httpx.Client(timeout=30.0) as client:
+                response = client.get(url, params=params, headers=custom_headers)
+                response.raise_for_status()
+                data = response.json()
+
+                models = []
+                for model in data.get("models", []):
+                    model_id = model.get("name", "").replace("models/", "")
+                    models.append(
+                        {
+                            "id": model_id,
+                            "name": model.get("displayName") or model_id,
+                        }
+                    )
+
+                return {"success": True, "models": models}
+
+        else:
+            return {
+                "success": False,
+                "message": f"Unsupported provider type: {provider_type}",
+                "models": [],
+            }
+
+    except httpx.HTTPStatusError as e:
+        status_code = e.response.status_code
+        if status_code == 401:
+            message = "API Key authentication failed"
+        elif status_code == 403:
+            message = "Permission denied"
+        elif status_code == 404:
+            message = "API endpoint not found"
+        else:
+            message = f"HTTP error {status_code}"
+
+        logger.error(f"Failed to fetch models from {provider_type}: {message}")
+        return {"success": False, "message": message, "models": []}
+
+    except httpx.RequestError as e:
+        logger.error(f"Network error fetching models from {provider_type}: {str(e)}")
+        return {
+            "success": False,
+            "message": "Network connection failed",
+            "models": [],
+        }
+
+    except Exception as e:
+        logger.error(f"Unexpected error fetching models from {provider_type}: {str(e)}")
+        return {"success": False, "message": str(e), "models": []}
