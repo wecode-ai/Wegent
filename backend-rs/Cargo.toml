@@ -156,6 +156,7 @@ tokio-util = "0.7"
 toml = "0.8"
 tracing = "0.1"
 turbojpeg = { version = "=1.5.1", default-features = false }
+unicase = "=2.10.0"
 unicode-normalization = "=0.1.25"
 url = "2"
 wegent-access = { path = "access" }

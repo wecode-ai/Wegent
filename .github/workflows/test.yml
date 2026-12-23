@@ -391,6 +391,9 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/assignment-index-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-participation human_requests::mysql_tests \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/human-requests-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs \
+            loop_tasks::external_shadow::mysql_tests::bind_new_item_returns_persisted_binding_before_replication --exact \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/task-binding-mysql.log
 
       - name: Verify batched project roster permission compatibility with MySQL
         working-directory: backend-rs

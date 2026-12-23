@@ -47,7 +47,7 @@ Storybook 配置启用了 `@storybook/addon-mcp` 和组件清单功能。启动�
 - 单选的每次激活都会执行后续操作时使用 `activateSelected`。例如任务已经关联到某个项目时，再次选中同一项目可以改绑其中的事项。
 - 开关使用 `Switch`；独立勾选使用 `Checkbox`；互斥选项使用 `RadioGroup` 和 `Radio`。
 - 页面标签使用 `TabsRoot`、`TabsList`、`TabsTab`。桌面窗口顶部使用 `appearance="surface"`，由选中页签的底色标识当前工作区。
-- 少量互斥设置使用 `SegmentedControl`。在同一列表中切换筛选条件时，优先使用[滑动式分段控件](../../../wework/DESIGN.md#68-sliding-segmented-controls) `SegmentedControl appearance="sliding"`。例如在云端工作中切换「在线 / 离线 / 全部」时，只有选中底块滑动，图标、文字和数量保持原位。可在 [Storybook 示例](../../../wework/src/stories/SegmentedControl.stories.tsx)中对比 `Default` 和 `Sliding`。
+- 互斥设置和同一视图内的筛选统一使用[滑动式分段控件](../../../wework/DESIGN.md#68-sliding-segmented-controls) `SegmentedControl`，包括智能体的「能力来源」和紧凑设置。各选项单行等宽排列，切换时只有选中底块滑动，文字、图标和数量保持原位。开启「减少动态效果」时立即切换。页面导航使用标签页。参见 [Storybook 示例](../../../wework/src/stories/SegmentedControl.stories.tsx)。
 - 设置页面复用 `SettingsGroup`、`SettingsRow`，不要再定义另一套行高、边框和标签布局。
 
 ```tsx
@@ -122,7 +122,7 @@ Business/BranchPicker 包含加载、空分支、目录失败后重试和分支�
 | [Button](../../../wework/src/stories/Button.stories.tsx)                                       | 生产组件与适用状态                                                       |
 | [Checkbox](../../../wework/src/stories/Checkbox.stories.tsx)                                   | 生产组件与适用状态                                                       |
 | [Collapsible](../../../wework/src/stories/Collapsible.stories.tsx)                             | 关闭、初始展开；保留面板输入值                                           |
-| [ComposerComparison](../../../wework/src/stories/ComposerComparison.stories.tsx)               | 三条生产输入链，以及运行时速度与缓存命中摘要、零命中、结算后状态；在 Persistent Commands 中切换持续模式开关，比较 `/goal`、`/persistent` 与「＋ → 目标」。真实输入框使用本地模拟发送，可验证连续追发 |
+| [ComposerComparison](../../../wework/src/stories/ComposerComparison.stories.tsx)               | 三条生产输入链，以及任务级输出速度与缓存摘要、零命中、结算后和仅有缓存用量的状态；在 Persistent Commands 中切换持续模式开关，比较 `/goal`、`/persistent` 与「＋ → 目标」。真实输入框使用本地模拟发送，可验证连续追发 |
 | [ComposerProjectSelector](../../../wework/src/stories/ComposerProjectSelector.stories.tsx)     | 生产组件与适用状态                                                       |
 | [DeviceSelect](../../../wework/src/stories/DeviceSelect.stories.tsx)                           | 生产组件与适用状态                                                       |
 | [Dialogs](../../../wework/src/stories/Dialogs.stories.tsx)                                     | 生产组件与适用状态                                                       |

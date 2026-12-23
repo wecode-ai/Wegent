@@ -193,7 +193,7 @@ async fn require_viewer<M: Mysql>(
 
 /// `CloudFileListResponse` (`app.schemas.cloud_file`): the `items` envelope.
 #[derive(Debug, serde::Serialize)]
-struct CloudFileListResponse {
+pub struct CloudFileListResponse {
     items: Vec<CloudFileResponse>,
 }
 
@@ -286,7 +286,7 @@ async fn list_cloud_files(
 /// `resource_type='file'` rows ordered by `kind DESC, path`. A non-empty
 /// `prefix` is normalized by `normalize_cloud_path` and filters the rows to
 /// that path or its descendants.
-async fn cloud_files<M: Mysql>(
+pub async fn cloud_files<M: Mysql>(
     mysql: &M,
     project_id: &str,
     user_id: i32,

@@ -48,6 +48,25 @@ describe('creating a conversation on the only computer', () => {
     await act(() => state.startNewConversation())
   }
 
+  it('offers only the current completed assistant turn and retires it when sending', async () => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    await mount()
+    expect(state.replyPrediction).toBeNull()
+    mocks.transcript.mockResolvedValue({
+      taskId: 'task',
+      running: false,
+      messages: [
+        { id: 'answer', role: 'assistant', turnId: 'turn-1', content: 'Done', status: 'completed' },
+      ],
+    })
+    await act(() => state.openConversation(state.conversations[0]!))
+    expect(state.replyPrediction?.key).toContain('turn-1')
+    await act(async () => {
+      await state.send('Continue')
+    })
+    expect(state.replyPrediction).toBeNull()
+  })
+
   it.each(['new', 'existing'] as const)(
     'keeps complete %s message attachments through sending, confirmation and transcript reload',
     async kind => {

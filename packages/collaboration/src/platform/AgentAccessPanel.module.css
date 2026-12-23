@@ -126,12 +126,9 @@
 .panel .segments {
   width: fit-content;
   max-width: 100%;
-  flex-wrap: wrap;
 }
 
 .panel .segments button {
-  flex: 1 0 auto;
-  max-width: 100%;
   padding-inline: 12px;
 }
 

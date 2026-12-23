@@ -46,6 +46,7 @@ vi.mock('react-native', () => ({
   },
   View: 'View',
   TextInput: 'TextInput',
+  Switch: 'Switch',
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
   ActivityIndicator: 'ActivityIndicator',
@@ -141,6 +142,12 @@ describe('full-page local settings', () => {
       )
       expect(control('settings-page-scroll').props.keyboardShouldPersistTaps).toBe('handled')
       expect(renderer.root.findAllByType('Dialog' as never)).toHaveLength(0)
+      const prediction = () => control('settings-reply-prediction').props
+      expect(prediction().value).toBe(true)
+      await act(() => prediction().onValueChange(false))
+      expect(prediction().value).toBe(false)
+      expect(stored.raw).toBe('false')
+      await act(() => prediction().onValueChange(true))
       await act(() => control('settings-models').props.onPress())
       await act(() => control('settings-backend').props.onPress())
       await act(() => control('settings-privacy-policy').props.onPress())

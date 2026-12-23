@@ -226,7 +226,7 @@ pub async fn resolve_agent(mut mysql: &MysqlService, project_id: &str, id: &str)
     resolve_agent_on(&mut mysql, project_id, id).await
 }
 
-async fn resolve_agent_on(
+pub async fn resolve_agent_on(
     query: &mut impl MysqlExecutor,
     project_id: &str,
     id: &str,

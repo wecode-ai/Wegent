@@ -12,7 +12,6 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import get_current_user
 from app.models.user import User
 from app.models.wework_transcript import (
@@ -25,6 +24,7 @@ from app.schemas.wework_transcript import (
     TranscriptAppendResponse,
     TranscriptArchiveRequest,
     TranscriptArchiveResponse,
+    TranscriptLeaseReleaseRequest,
     TranscriptLeaseRequest,
     TranscriptLeaseResponse,
     TranscriptResponse,
@@ -44,11 +44,6 @@ router = APIRouter()
 reference_router = APIRouter()
 
 
-# @router.get(
-#     "/{transcript_id}",
-#     response_model=TranscriptResponse,
-#     response_model_by_alias=True,
-# )
 def get_transcript_endpoint(
     transcript_id: str,
     portable_archive_sequence: int | None = Query(
@@ -70,13 +65,23 @@ def get_transcript_endpoint(
     )
 
 
-# @standalone_route(
-#     router.put(
-#         "/{transcript_id}/lease/{fencing_token}",
-#         response_model=TranscriptLeaseResponse,
-#         response_model_by_alias=True,
-#     )
-# )
+def acquire_lease_endpoint(
+    transcript_id: str,
+    request: TranscriptLeaseRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    transcript = _translate(
+        lambda: wework_transcript_service.acquire_lease(
+            db,
+            user_id=current_user.id,
+            transcript_id=transcript_id,
+            request=request,
+        )
+    )
+    return _lease_response(transcript)
+
+
 def renew_lease_endpoint(
     transcript_id: str,
     fencing_token: int,
@@ -96,7 +101,23 @@ def renew_lease_endpoint(
     return _lease_response(transcript)
 
 
-# @router.post('/{transcript_id}/segments')  # Public route handled by Rust.
+def release_lease_endpoint(
+    transcript_id: str,
+    request: TranscriptLeaseReleaseRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _translate(
+        lambda: wework_transcript_service.release_lease(
+            db,
+            user_id=current_user.id,
+            transcript_id=transcript_id,
+            request=request,
+        )
+    )
+    return {"released": True}
+
+
 @reference_router.post(
     "/{transcript_id}/segments",
     response_model=TranscriptAppendResponse,
@@ -130,11 +151,6 @@ def upload_segment_endpoint(
     }
 
 
-# @router.get(
-#     "/{transcript_id}/turns",
-#     response_model=TranscriptTurnsResponse,
-#     response_model_by_alias=True,
-# )
 def list_turns_endpoint(
     transcript_id: str,
     after_sequence: int = Query(default=0, ge=0, alias="after"),
@@ -163,11 +179,6 @@ def list_turns_endpoint(
     )
 
 
-# @router.post(
-#     "/{transcript_id}/archive",
-#     response_model=TranscriptResponse,
-#     response_model_by_alias=True,
-# )
 def archive_transcript_endpoint(
     transcript_id: str,
     request: TranscriptArchiveRequest,
@@ -185,7 +196,6 @@ def archive_transcript_endpoint(
     return _transcript_response(db, transcript)
 
 
-# @standalone_route(router.get("/{transcript_id}/archives/{archive_id}/download"))
 def get_archive_download_endpoint(
     transcript_id: str,
     archive_id: int,

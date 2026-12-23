@@ -13,7 +13,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.services.api_key_service import create_api_key_for_remote_device
@@ -60,12 +59,6 @@ class DockerRemoteDeviceCommandResponse(BaseModel):
     commands: list[RemoteDeviceStartupCommand] = Field(default_factory=list)
 
 
-# @standalone_route(
-#     router.post(
-#         "/docker/start-command",
-#         response_model=DockerRemoteDeviceCommandResponse,
-#     )
-# )
 async def create_docker_start_command(
     request: Request,
     body: Optional[CreateDockerRemoteDeviceRequest] = None,

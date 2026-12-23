@@ -96,7 +96,7 @@ class _LegacyRoute(BaseRoute):
         if (
             # The board dispatcher and installed skills use this unprefixed
             # transport. Other MCP endpoints keep their local ownership.
-            (not path.startswith(self.root) and path != "/mcp/wework-space/sse")
+            not path.startswith(self.root)
             or path.startswith(self.root + "mcp/")
             or ".." in path.split("/")
             or any(name.lower() == _FORWARDED for name, _ in scope.get("headers", ()))

@@ -39,7 +39,6 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.api.router import is_python_fallback
 from app.core.config import settings
 from app.mcp_server.auth import (
     MCPAuthInfo,
@@ -828,12 +827,6 @@ MCP_CONTEXT_SERVER_NAMES = frozenset(
 
 
 def _mounted_specs() -> tuple[McpAppSpec, ...]:
-    if is_python_fallback():
-        return tuple(
-            spec
-            for spec in MCP_APP_SPECS
-            if spec.mount_path == KNOWLEDGE_MCP_MOUNT_PATH
-        )
     return tuple(MCP_APP_SPECS)
 
 
