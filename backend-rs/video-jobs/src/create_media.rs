@@ -203,6 +203,27 @@ pub(super) async fn references(
     kind: &str,
     values: Vec<Reference>,
 ) -> Result<Vec<Value>> {
+    // Fetch only numeric references, retaining the caller's order (including
+    // repeated IDs and inline URLs) when evaluating materials below.
+    let ids: Vec<i64> = values
+        .iter()
+        .filter_map(|value| match value {
+            Reference::Text(text) => text.trim().parse().ok(),
+            Reference::Id(id) => Some(*id),
+        })
+        .collect();
+    let mut rows = std::collections::HashMap::new();
+    for chunk in ids.chunks(128) {
+        let list = chunk
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let attachments:Vec<Attachment>=state.mysql.fetch_all(
+            format!("SELECT id,user_id,name,type_data,updated_at FROM subtask_contexts WHERE user_id=? AND context_type='attachment' AND id IN ({list})"),(user,)
+        ).await?;
+        rows.extend(attachments.into_iter().map(|a| (a.id, a)));
+    }
     let mut result = Vec::new();
     for raw in values {
         let text = match raw {
@@ -225,7 +246,9 @@ pub(super) async fn references(
             .ok()
             .filter(|_| value.bytes().all(|b| b.is_ascii_digit()))
             .with_context(|| format!("Invalid reference {kind}: use an attachment ID or URL"))?;
-        let row:Attachment=state.mysql.fetch_optional("SELECT id,user_id,name,type_data,updated_at FROM subtask_contexts WHERE id=? AND user_id=? AND context_type='attachment'",(id,user)).await?.with_context(||format!("Reference attachment not found: {value}"))?;
+        let row = rows
+            .get(&id)
+            .with_context(|| format!("Reference attachment not found: {value}"))?;
         let data = row.type_data.as_ref().map_or(&Value::Null, |d| &d.0);
         if !data["mime_type"]
             .as_str()
@@ -234,7 +257,7 @@ pub(super) async fn references(
         {
             bail!("Attachment {value} is not a {kind} attachment")
         }
-        result.push(descriptor(state, &row, data, kind, user).await?);
+        result.push(descriptor(state, row, data, kind, user).await?);
     }
     Ok(result)
 }

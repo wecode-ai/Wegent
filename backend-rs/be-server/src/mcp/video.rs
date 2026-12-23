@@ -4,6 +4,7 @@
 
 use crate::state::AppState;
 use brz_http_server::{Response, StatusCode};
+use serde::Deserialize;
 use serde_json::json;
 use wegent_mcp_transport::security::{self, McpHeader};
 
@@ -197,8 +198,7 @@ async fn call(
     let Some(auth) = wegent_identity::task_token::verify(&state.auth, authorization) else {
         return json!({"error":"Authentication required"});
     };
-    let Ok(mut input) = serde_json::from_value::<wegent_video_jobs::VideoInput>(arguments.clone())
-    else {
+    let Ok(mut input) = wegent_video_jobs::VideoInput::deserialize(arguments) else {
         return json!({"error":"Invalid arguments for tool: generate_video"});
     };
     input.prompt = wegent_video_jobs::normalize_prompt(&input.prompt);
