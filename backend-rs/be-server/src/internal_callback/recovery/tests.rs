@@ -23,6 +23,65 @@ async fn payload(redis: &RedisService, queue: &NativeQueue, member: &str) -> Opt
 
 #[tokio::test]
 #[ignore = "requires explicit disposable WEGENT_TEST_REDIS_ADDRESS"]
+async fn claimed_chat_recovery_delivers_cancel_instead_of_discarding_the_terminal() {
+    let address: std::net::SocketAddr = std::env::var("WEGENT_TEST_REDIS_ADDRESS")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(address.ip().is_loopback());
+    let redis = RedisService::single(address.to_string()).await.unwrap();
+    let mysql = MysqlRows::start_results(|sql| {
+        use wegent_backend_test_support::mysql_rows::Value::I64;
+        if sql.contains("SELECT is_active") {
+            let row = vec![("is_active", I64(4))];
+            return (row.clone(), vec![row]);
+        }
+        (
+            vec![(
+                "json",
+                wegent_backend_test_support::mysql_rows::Value::Text("{}".into()),
+            )],
+            vec![],
+        )
+    })
+    .await;
+    let state = crate::app_test_support::app(mysql.mysql.clone());
+    let (task_id, subtask_id) = (7151, 7152);
+    let callback = format!("callback:channel:{subtask_id}");
+    let mut subscriber = redis.subscribe(callback).await.unwrap();
+    let mut pending =
+        ExecutionEvent::new(super::super::event::EventType::Done, task_id, subtask_id).to_value();
+    pending[EMBEDDED_CHAT] = json!(true);
+    track(
+        state.recovery_mode,
+        &redis,
+        task_id,
+        subtask_id,
+        Some(&pending),
+    )
+    .await
+    .unwrap();
+
+    recover_locked(&state, &redis, task_id, subtask_id)
+        .await
+        .unwrap();
+    let message = tokio::time::timeout(Duration::from_secs(2), subscriber.next_message())
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("cancel notification from recovery");
+    let event: Value = serde_json::from_slice(&message.payload).unwrap();
+    assert_eq!(event["type"], "cancelled");
+    assert!(
+        payload(&redis, &state.recovery_mode.native_queue(), "7151:7152")
+            .await
+            .is_none()
+    );
+    subscriber.unsubscribe().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires explicit disposable WEGENT_TEST_REDIS_ADDRESS"]
 async fn unified_recovery_reserves_mixed_work_and_keeps_failed_native_delivery() {
     let address: std::net::SocketAddr = std::env::var("WEGENT_TEST_REDIS_ADDRESS")
         .unwrap()

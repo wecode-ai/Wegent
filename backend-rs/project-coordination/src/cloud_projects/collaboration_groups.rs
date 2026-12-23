@@ -97,6 +97,14 @@ pub(super) struct CollaborationGroupRow {
     pub(super) updated_at: NaiveDateTime,
 }
 
+/// One project-bound collaboration group offered as an assignment candidate.
+#[derive(Debug, Serialize)]
+pub struct CollaborationGroupCandidate {
+    pub id: String,
+    pub name: String,
+    pub capability: String,
+}
+
 /// GET /api/v1/cloud-projects/{project_id}/collaboration-groups: the
 /// collaboration-groups free function, injecting the process-lifetime
 /// application state.
@@ -225,6 +233,29 @@ pub async fn workspace_groups(
         .map(|row| group_values(row, workspace_id, "workspace", workspace_id))
         .collect::<Result<_, _>>()?;
     Ok(CollaborationGroupListResponse { items })
+}
+
+/// `list_project_collaboration_groups` for the assignment candidates tool:
+/// only approved groups granted to the requested project.
+pub async fn project_group_candidates(
+    mysql: &impl Mysql,
+    project_id: i64,
+    workspace_id: i64,
+) -> Result<Vec<CollaborationGroupCandidate>, FastApiError> {
+    let project_key = project_id.to_string();
+    let rows = collaboration_group_rows(mysql, &project_key)
+        .await
+        .map_err(internal_error)?;
+    rows.iter()
+        .map(|row| {
+            let item = group_response(row, workspace_id, &project_key)?;
+            Ok(CollaborationGroupCandidate {
+                id: item.id,
+                name: item.name,
+                capability: item.description,
+            })
+        })
+        .collect()
 }
 
 fn group_values(

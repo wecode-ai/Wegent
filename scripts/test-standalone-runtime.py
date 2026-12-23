@@ -196,6 +196,7 @@ def check_startup(mode: str) -> None:
             MYSQL_DATA_DIR=str(root / "app/data/mysql"),
             CODEX_HOME=str(root / "app/data/codex"),
             BACKEND_PORT="8000",
+            WEGENT_IPC_SOCKET=str(root / "ipc" / "backend.sock"),
             FRONTEND_PORT="3002",
         )
         output_path = root / "output.log"

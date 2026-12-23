@@ -167,7 +167,7 @@ Wegent is an AI-native operating system for defining, organizing, and running ag
 <!-- prettier-ignore -->
 | Area | Technology | Responsibility |
 | --- | --- | --- |
-| `backend/` | FastAPI, SQLAlchemy, MySQL | Remaining Python-owned APIs and business logic |
+| `backend/` | FastAPI, SQLAlchemy, MySQL | Knowledge base APIs |
 | `backend-rs/` | Rust, Tokio, Breeze | Primary Backend API implementation and hybrid gateway |
 | `frontend/` | Next.js, React, TypeScript | Main web product |
 | `wework/` | Electron, Vite, React, TypeScript | Desktop workbench and local coding experience |
@@ -189,16 +189,10 @@ Use `docs/en/` and `docs/zh/` for detailed architecture and guides. Keep this fi
 
 Web and Wework must use one collaboration implementation in `packages/collaboration/`. When behavior differs, use Wework as the reference and move its flow into the shared package. Keep host adapters limited to platform services, transport and presentation integration. Remove superseded Web paths. Share defaults, validation, routing, capability selection and persistence. New reusable agents defer device and model selection to delegation. Preserve explicit bindings when editing existing resources.
 
-## Backend migration ownership
+## Backend API ownership
 
-Implement new APIs in `backend-rs/` and register their handlers with
-`Application`. Check the method and path in the assembled router when
-changing an existing API. The gateway forwards unmatched requests to
-`backend/`. A Rust handler's response, including a 404, is final.
-
-Keep Python-only endpoints and Legacy mode functional. Migrate an existing
-endpoint or upgrade Rust dependencies only within explicit task scope.
-Include focused compatibility tests when ownership changes.
+Use [backend/](backend/AGENTS.md) for knowledge base APIs only. Implement
+all other Backend APIs in [backend-rs/](backend-rs/AGENTS.md).
 
 ## Domain model
 
@@ -325,8 +319,8 @@ pnpm --dir frontend test
 
 ## Module quick reference
 
-- Python-owned Backend endpoints: API route in `backend/app/api/`, schemas in `backend/app/schemas/`, logic in `backend/app/services/`. Persistent model changes require an Alembic migration; verify `upgrade head` and the rollback before handing off.
-- Rust Backend: read `backend-rs/AGENTS.md` before changing it. Implement new Backend APIs here and add active route entries for them; routes that remain Python-owned continue to proxy to `backend/`.
+- Knowledge base endpoints: API route in `backend/app/api/`, schemas in `backend/app/schemas/`, logic in `backend/app/services/`. Persistent model changes require an Alembic migration; verify `upgrade head` and the rollback before handing off.
+- Rust Backend: register handlers with `Application` and test the method and path.
 - Executor types live in `executors/`; scheduler/orchestration lives in `executor_manager/`.
 - Knowledge Runtime serves internal RAG APIs on port 8200. The converter uses the `knowledge_conversion` Celery queue.
 - Chat Shell supports `http`, `package`, and `cli` modes.

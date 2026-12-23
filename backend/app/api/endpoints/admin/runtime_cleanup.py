@@ -108,7 +108,6 @@ async def _cleanup_stale_sandbox_for_task(
     }
 
 
-@router.post("/runtime-cleanup/stale", response_model=Dict[str, Any])
 async def cleanup_stale_runtimes(
     request: RuntimeCleanupRequest,
     db: AsyncSession = Depends(get_async_db),
@@ -157,7 +156,6 @@ async def cleanup_stale_runtimes(
     }
 
 
-@router.post("/runtime-cleanup/sandbox", response_model=Dict[str, Any])
 async def cleanup_sandbox_runtime(
     request: SandboxCleanupRequest,
     current_user: User = Depends(get_admin_user),

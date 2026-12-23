@@ -3,9 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Initialize personal submissions under the owner's catalog lock.
-use super::super::db::{
-    PLUGIN_COLUMNS, PluginReleaseRow, PluginRow, RELEASE_COLUMNS, UserRepository,
-};
+use super::super::db::{PLUGIN_COLUMNS, PluginReleaseRow, PluginRow, RELEASE_COLUMNS};
 use crate::plugin_release_publish::{valid_slug, valid_version};
 use crate::{
     CatalogState,
@@ -33,9 +31,11 @@ struct Init {
     #[serde(default)]
     private_first_install: bool,
     #[serde(default)]
+    restore_deleted: bool,
+    #[serde(default)]
     allow_copy: bool,
     #[serde(default)]
-    targets: Vec<serde::de::IgnoredAny>,
+    targets: Vec<super::grants::Target>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,14 +45,14 @@ struct Ticket {
     release_id: i64,
     upload_url: String,
     expires_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    private_first_install: Option<bool>,
+    #[serde(skip)]
+    abandoned_upload: Option<String>,
 }
 #[derive(FromMysqlRow)]
 struct Identity {
     plugins_id: i64,
-}
-#[derive(FromMysqlRow)]
-struct Submitted {
-    plugin_submissions_id: i64,
 }
 fn invalid(detail: &'static str) -> FastApiError {
     FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail)
@@ -96,12 +96,6 @@ impl Init {
         }
         if self.private_first_install && (self.allow_copy || !self.targets.is_empty()) {
             return Err(invalid("First private install cannot grant access"));
-        }
-        if self.allow_copy || !self.targets.is_empty() || self.private_first_install {
-            return Err(FastApiError::detail(
-                StatusCode::NOT_IMPLEMENTED,
-                "Additional personal installation settings are unavailable",
-            ));
         }
         Ok(())
     }
@@ -163,6 +157,29 @@ async fn identity<T: MysqlTransaction>(
     if p.owner_user_id != owner {
         return Err(conflict("Plugin slug is already owned"));
     }
+    if input.private_first_install {
+        super::private_install::check_identity(&p)?;
+        if input.restore_deleted && p.status == "deleted" && p.latest_release_id != 0 {
+            let latest: Option<(i64,)> = tx
+                .fetch_optional(
+                    "SELECT id FROM plugin_releases WHERE id=? AND plugin_id=? \
+                     AND status='ready' AND scan_status='passed'",
+                    (p.latest_release_id, p.id),
+                )
+                .await
+                .map_err(db_error)?;
+            let (release_id,) =
+                latest.ok_or_else(|| FastApiError::not_found("Installable release not found"))?;
+            return Err(FastApiError::json_body(
+                StatusCode::CONFLICT,
+                serde_json::json!({
+                    "detail": {"code":"PRIVATE_PLUGIN_REINSTALL_REQUIRED",
+                        "message":"Reinstall the existing verified private release",
+                        "pluginId":p.id,"releaseId":release_id}
+                }),
+            ));
+        }
+    }
     if p.listing_type != listing {
         return Err(conflict("Plugin listing type cannot be changed"));
     }
@@ -186,6 +203,16 @@ async fn create<T: MysqlTransaction>(
     owner: i64,
     input: &Init,
 ) -> Result<Ticket, FastApiError> {
+    let mut report =
+        serde_json::json!({"filename":input.filename,"requestedVisibility":"personal"});
+    if input.private_first_install {
+        report["privateFirstInstall"] = true.into();
+    }
+    if !input.targets.is_empty() || input.allow_copy {
+        report["pendingAccess"] = serde_json::json!(
+            super::grants::validate(tx, owner, &input.targets, input.allow_copy).await?
+        );
+    }
     let plugin = identity(tx, owner, input).await?;
     let duplicate: Option<PluginReleaseRow> = tx
         .fetch_optional(
@@ -197,11 +224,23 @@ async fn create<T: MysqlTransaction>(
         )
         .await
         .map_err(db_error)?;
-    if duplicate.is_some() {
-        return Err(conflict("Plugin version already exists"));
+    let mut abandoned_upload = None;
+    if let Some(duplicate) = duplicate {
+        if !input.private_first_install || duplicate.status == "ready" {
+            return Err(conflict("Plugin version already exists"));
+        }
+        if !super::private_install::reclaim(tx, plugin.id, duplicate.id, owner).await? {
+            return Err(super::private_install::conflict());
+        }
+        if duplicate
+            .storage_key
+            .starts_with(&format!("plugins/staging/{}/", duplicate.id))
+        {
+            abandoned_upload = Some(duplicate.storage_key);
+        }
     }
     let sha = input.sha256.to_ascii_lowercase();
-    let report = serde_json::json!({"filename":input.filename,"requestedVisibility":"personal"});
+
     let release = tx
         .execute(
             "INSERT INTO plugin_releases (plugin_id, version, manifest_json, \
@@ -254,6 +293,8 @@ async fn create<T: MysqlTransaction>(
         release_id: release,
         upload_url,
         expires_at,
+        private_first_install: input.private_first_install.then_some(true),
+        abandoned_upload,
     })
 }
 #[brz_http_server::post("/api/plugins/submissions/init")]
@@ -265,7 +306,7 @@ async fn init_plugin_submission(
     let input: Init =
         serde_json::from_slice(body).map_err(|_| invalid("Invalid submission metadata"))?;
     input.validate()?;
-    let t = transaction_outcome::run(
+    let mut t = transaction_outcome::run(
         &state.mysql,
         async |tx| {
             create(tx, user.id.into(), &input)
@@ -275,37 +316,27 @@ async fn init_plugin_submission(
         FastApiError::internal,
     )
     .await?;
-    // SQLAlchemy expires the three mapped rows on commit and refreshes their
-    // identities in response field order.
-    let cols = super::SUBMISSION_COLUMNS;
-    let submitted: Submitted = state
-        .mysql
-        .fetch_one(
-            format!("SELECT {cols} FROM plugin_submissions WHERE plugin_submissions.id = ?"),
-            (t.submission_id,),
-        )
-        .await
-        .map_err(db_error)?;
-    let plugin = UserRepository::find_plugin_by_id(&state.mysql, t.plugin_id)
-        .await
-        .map_err(db_error)?
-        .ok_or_else(FastApiError::internal)?;
-    let release = UserRepository::find_release_by_id(&state.mysql, t.release_id)
-        .await
-        .map_err(db_error)?
-        .ok_or_else(FastApiError::internal)?;
-    Ok(HttpResponse::new(Ticket {
-        submission_id: submitted.plugin_submissions_id,
-        plugin_id: plugin.id,
-        release_id: release.id,
-        ..t
-    })
-    .status(StatusCode::CREATED))
+    if let Some(key) = t.abandoned_upload.take() {
+        wegent_storage::plugin_package::Storage::discard_staging(vec![key]);
+    }
+    Ok(HttpResponse::new(t).status(StatusCode::CREATED))
 }
 #[test]
 fn accepts_personal_semver_and_checks_digest_before_writes() {
     let mut i:Init=serde_json::from_value(serde_json::json!({"slug":"my-plugin","displayName":"My plugin","version":"1.2.0-rc.1","filename":"test.zip","sha256":"a".repeat(64),"sizeBytes":123})).unwrap();
     assert!(i.validate().is_ok());
+    i.targets =
+        serde_json::from_value(serde_json::json!([{"entityType":"user","entityId":"2"}])).unwrap();
+    assert!(i.validate().is_ok());
+    i.allow_copy = true;
+    assert!(i.validate().is_ok());
+    i.private_first_install = true;
+    assert!(i.validate().is_err());
+    i.targets.clear();
+    assert!(i.validate().is_err());
+    i.allow_copy = false;
+    assert!(i.validate().is_ok());
+    i.private_first_install = false;
     i.sha256.push('b');
     assert!(i.validate().is_err());
     i.sha256.pop();

@@ -22,8 +22,16 @@ use tokio::{
     task::JoinHandle,
 };
 
+mod admission;
 mod background;
+mod outbox;
+pub(crate) use admission::CommandPermit;
+pub(crate) use background::queue_logout;
+pub(super) use background::resume;
 pub(crate) use background::{login_pending, prepare_login, queue_login, PreparedLogin};
+pub(crate) use outbox::cleanup::finish as finish_logout;
+pub(super) use outbox::logged_out;
+pub(crate) use outbox::pending_at;
 
 pub(super) struct Request {
     payload: Value,
@@ -233,10 +241,30 @@ pub async fn exchange_target(
         }
         let mut status = connector.exchange(action, target, None).await?;
         if action == "status"
-            && super::broker::authorization_epoch()
+            && (super::broker::authorization_epoch()
                 .is_some_and(|(logins, _)| logins.registering(connector.id, slug))
+                || target["purpose"] == "managed_recovery"
+                    && outbox::device_login(connector.id, slug)
+                        .await
+                        .is_ok_and(|device| device.login_pending))
         {
             status["localSyncPending"] = json!(true);
+        }
+        connector.scope.ensure_current()?;
+        if action == "status"
+            && target["purpose"] == "managed_recovery"
+            && target["accountId"].is_null()
+            && target["connectionId"].is_null()
+            && status["localSyncPending"] != true
+            && status["probeOutcome"] == "confirmed"
+        {
+            if let Some((logins, revision)) = &connector.scope.epoch {
+                logins.observe_connection(
+                    *revision,
+                    (connector.id, slug.to_owned()),
+                    status["reasonCode"] == "plugin_auth_disconnected",
+                );
+            }
         }
         Ok(Some(status))
     })
@@ -266,12 +294,14 @@ pub(crate) async fn register(
             let connector = resolve(root, slug, false, true)
                 .await?
                 .ok_or(AuthError("plugin_auth_package_sync_required"))?;
-            background::cancel(root, slug);
+            let _hold = background::Delivery::hold(root, slug);
+            let revision = outbox::revision(&connector.scope, connector.id, slug, true).await?;
             if proof.is_none() {
                 authorization::mark_login(connector.id, slug, connector.scope.clone(), None)
                     .await?;
             }
             connector.exchange("login", target, proof).await?;
+            outbox::clear(&connector.scope, revision).await?;
             Ok(connector)
         })
         .await?;
@@ -295,16 +325,22 @@ pub(crate) async fn revoke(
             return Ok(None);
         };
         scope.ensure_current()?;
-        background::cancel(root, slug);
+        let hold = background::Delivery::hold(root, slug);
+        let revision = outbox::revision(&connector.scope, connector.id, slug, false).await?;
         let cleanup = authorization::prepare_disconnect(connector.id, slug, scope).await?;
         let response = connector.exchange("logout", &Value::Null, None).await?;
-        Ok(Some((response, cleanup)))
+        Ok(Some((response, cleanup, connector.scope, revision, hold)))
     })
     .await?;
-    let Some((response, cleanup)) = revoked else {
+    let Some((response, cleanup, scope, revision, _hold)) = revoked else {
         return Ok(None);
     };
-    Ok(Some((response, authorization::disconnect(cleanup).await?)))
+    // Keep the generation fenced until its binding has been retired.
+    let unchanged = authorization::disconnect(cleanup).await?;
+    if unchanged {
+        outbox::clear(&scope, revision).await?;
+    }
+    Ok(Some((response, unchanged)))
 }
 
 struct ResolvedConnector<'a> {
@@ -454,6 +490,62 @@ fn project_managed_response(response: &Value, action: &str) -> Result<Value, Aut
         })),
         _ => Err(AuthError("plugin_auth_invalid_response")),
     }
+}
+
+#[derive(Default)]
+pub(crate) struct DeviceStatus<'a> {
+    pub login_pending: bool,
+    pub disconnected: bool,
+    pub needs_reconnect: bool,
+    transferred: Option<ResolvedConnector<'a>>,
+}
+
+impl DeviceStatus<'_> {
+    // A completed transfer can leave only the managed binding. This is a
+    // display and logout target, never proof for credential access.
+    pub async fn transferred_account(&self) -> Result<Option<Value>, AuthError> {
+        let Some(connector) = &self.transferred else {
+            return Ok(None);
+        };
+        let binding = connector.payload("status", &Value::Null, None).await?;
+        if binding["connection_id"].is_null() {
+            return Ok(None);
+        }
+        let current = outbox::device_login(connector.id, connector.slug).await?;
+        connector.scope.ensure_current()?;
+        if current.revoking || current.login_pending {
+            return Ok(None);
+        }
+        Ok(Some(json!({
+            "status":"ok", "actionScope":"managed", "localAvailable":false,
+            "accountId":binding["account_id"], "connectionId":binding["connection_id"]
+        })))
+    }
+}
+
+pub(crate) async fn device_state<'a>(
+    root: &'a Path,
+    slug: &'a str,
+) -> Result<DeviceStatus<'a>, AuthError> {
+    if AuthorizationScope::capture().account.is_none() {
+        return Ok(Default::default());
+    }
+    let Some(connector) = resolve(root, slug, true, true).await? else {
+        return Ok(Default::default());
+    };
+    let state = outbox::device_login(connector.id, slug).await?;
+    connector.scope.ensure_current()?;
+    Ok(DeviceStatus {
+        login_pending: state.login_pending,
+        disconnected: state.login == Some(false),
+        needs_reconnect: !state.login_pending
+            && connector
+                .scope
+                .epoch
+                .as_ref()
+                .is_some_and(|(logins, _)| logins.needs_reconnect(connector.id, slug)),
+        transferred: (!state.login_pending && !state.revoking).then_some(connector),
+    })
 }
 
 /// Resolve a managed installation ID for any connector with `accountAuth`,

@@ -5,11 +5,11 @@
 //! Every statement is rendered the way the source's PyMySQL session records
 //! it: inlined literals and SQLAlchemy labels, because Replay matches the
 //! statement shape and the positional arguments of the recorded exchanges.
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_project_coordination::cloud_projects::members::{self, ProjectEntityRow};
 use wegent_project_coordination::cloud_projects::{
     ProjectAccessRow, ProjectListRow, project_access_point_statement,
@@ -30,7 +30,7 @@ pub(super) struct AccessPoint {
 
 /// `project_access_query(...).first()` on the caller's transaction: the
 /// recorded `_require_scope` access point.
-pub(super) async fn access_point_on<Q: MysqlQuery>(
+pub(super) async fn access_point_on<Q: MysqlExecutor>(
     query: &mut Q,
     project_id: i64,
     user_id: i32,
@@ -53,7 +53,7 @@ pub(super) async fn access_point_on<Q: MysqlQuery>(
 
 /// `collaboration_permission_service.project_sources`: the parent workspace
 /// Kind and the approved grants, on the caller's transaction.
-pub(super) async fn record_sources_on<Q: MysqlQuery>(
+pub(super) async fn record_sources_on<Q: MysqlExecutor>(
     query: &mut Q,
     project_id: i64,
     user_id: i32,
@@ -72,7 +72,7 @@ pub(super) async fn record_sources_on<Q: MysqlQuery>(
 
 /// `require_cloud_project_role`'s complete read (access point and sources) on
 /// the caller's transaction.
-pub(crate) async fn project_access_details_on<Q: MysqlQuery>(
+pub(crate) async fn project_access_details_on<Q: MysqlExecutor>(
     query: &mut Q,
     project_id: i64,
     user_id: i32,
@@ -157,7 +157,7 @@ impl BareMessageRow {
 
 /// `db.refresh(row)`: the unlabeled column refresh, on the publication
 /// session's transaction.
-pub(super) async fn reload_message_on<Q: MysqlQuery>(
+pub(super) async fn reload_message_on<Q: MysqlExecutor>(
     query: &mut Q,
     id: i64,
 ) -> brz_mysql::MysqlResult<Option<BareMessageRow>> {
@@ -182,7 +182,7 @@ pub(super) async fn reload_message_on<Q: MysqlQuery>(
 /// `message_provenance.message_actor_id`'s actor reload on the publication
 /// session's transaction: the labeled `db.get(User, id)` read with the id
 /// inlined.
-pub(super) async fn user_name_on<Q: MysqlQuery>(
+pub(super) async fn user_name_on<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> brz_mysql::MysqlResult<Option<String>> {
@@ -740,7 +740,7 @@ fn python_set_iteration(insertions: &[i64]) -> Vec<i64> {
 /// is re-read as the full labeled entity, then collaborators and project
 /// members complete the recipient set. All three reads run on the publication
 /// session's transaction, matching the recorded single connection.
-pub(super) async fn change_recipients_on<Q: MysqlQuery>(
+pub(super) async fn change_recipients_on<Q: MysqlExecutor>(
     query: &mut Q,
     item_id: &str,
     actor_user_id: i64,
@@ -779,7 +779,7 @@ pub(super) async fn change_recipients_on<Q: MysqlQuery>(
     .map(Some)
 }
 
-pub(crate) async fn change_recipients_for_item_on<Q: MysqlQuery>(
+pub(crate) async fn change_recipients_for_item_on<Q: MysqlExecutor>(
     query: &mut Q,
     item_id: &str,
     project_id: String,

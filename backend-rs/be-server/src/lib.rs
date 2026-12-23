@@ -132,6 +132,10 @@ pub(crate) use wegent_git_repositories::git_repositories;
 mod groups;
 use wegent_http_compat::fallback as http_fallback;
 pub(crate) use wegent_identity::headers;
+#[cfg(unix)]
+mod ipc;
+#[cfg(unix)]
+brz_http_server::registry!(group = ipc, dependencies(state: Arc<AppState>));
 mod hybrid;
 mod im_private_sessions;
 mod im_stand_in_bindings;

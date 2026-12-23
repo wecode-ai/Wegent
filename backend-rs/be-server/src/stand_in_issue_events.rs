@@ -1,10 +1,10 @@
 //! Recipient-owned durable Issue wakeups are independent of human notifications.
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{
     FromMysqlRow, Json, MysqlIsolationLevel, MysqlResult, MysqlTransaction, MysqlTransactionOptions,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use crate::{
     http_compat::FastApiError, stand_in_comment_events::CommentEventRequest, state::AppState,
@@ -160,7 +160,7 @@ async fn list_stand_in_issue_events(
 }
 
 async fn read_inbox_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     user_id: i32,
     after: i64,
 ) -> MysqlResult<Value> {
@@ -199,7 +199,7 @@ struct EventPoll {
 }
 
 async fn poll_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     user_id: i32,
     body: &EventPoll,
 ) -> MysqlResult<Value> {

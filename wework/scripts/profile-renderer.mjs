@@ -274,7 +274,7 @@ export function formatRendererThreadTiming(
     if (ph === 'M' && name === 'thread_name' && rendererThreadName.test(args?.name))
       return [{ name, ph, pid, tid, ts: 0, args: { name: args.name } }]
     if (ph === 'I' && rendererTimingMarkers.has(name) && Number.isFinite(ts))
-      return [{ name, ph, pid, tid, ts, s: 't' }]
+      return [{ name, ph, pid, tid, ts, s: 't', ...(Number.isFinite(tts) && { tts }) }]
     if (name === 'TimerInstall' || name === 'TimerRemove' || name === 'TimerFire') {
       const key = rendererTimerKey({ pid, tid, args })
       const fire = name === 'TimerFire'
@@ -2269,12 +2269,11 @@ export function createDesktopScenario({
           ).catch(() => '')
           report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
           // Surface wall time and thread CPU together without changing the wall-time gate.
-          for (const { status, task } of singleTaskTrace?.result?.turnTasks ?? []) {
+          for (const { status, task, timing } of singleTaskTrace?.result?.turnTasks ?? []) {
             if (!task || task.dur < limits.maxTurnUpdateLongTaskMs * 1000) continue
             console.warn('[renderer-profile] Long turn update', {
               status,
-              wallMs: task.dur / 1000,
-              threadCpuMs: Number.isFinite(task.tdur) ? task.tdur / 1000 : null,
+              ...timing,
             })
           }
         }

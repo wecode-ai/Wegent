@@ -103,7 +103,7 @@ pub(crate) fn user_by_name_query(user_name: &str) -> (String, Vec<&str>) {
     )
 }
 
-mod current_grant;
+pub(super) mod current_grant;
 
 /// Read a dynamic grant only while its binding belongs to the current app epoch.
 pub(crate) async fn find_bound_app_connection<M: Mysql>(
@@ -488,19 +488,20 @@ where
     M: Mysql,
 {
     mysql
-        .fetch_optional(
-            &format!(
-                "SELECT {KIND_COLUMNS} \
+        .fetch_optional(connector_connection_statement(slug, user_id), ())
+        .await
+}
+
+pub(super) fn connector_connection_statement(slug: &str, user_id: i64) -> String {
+    format!(
+        "SELECT {KIND_COLUMNS} \
                  FROM kinds \
                  WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' \
                  AND kinds.name = {} AND kinds.user_id = {} AND kinds.is_active = 1 \
                  LIMIT 1",
-                quote_sql_literal(slug),
-                user_id
-            ),
-            (),
-        )
-        .await
+        quote_sql_literal(slug),
+        user_id
+    )
 }
 
 /// Even a revoked connection supersedes the legacy personal MCP configuration.
@@ -509,10 +510,17 @@ pub async fn has_connector_history<M: Mysql>(
     user_id: i64,
     slug: &str,
 ) -> MysqlResult<bool> {
-    let row:Option<KindRow>=mysql.fetch_optional(format!(
+    Ok(connector_history(mysql, user_id, slug).await?.is_some())
+}
+
+pub(crate) async fn connector_history<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    slug: &str,
+) -> MysqlResult<Option<KindRow>> {
+    mysql.fetch_optional(format!(
         "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' AND kinds.name = {} AND kinds.user_id = {user_id} LIMIT 1",
-        quote_sql_literal(slug)),()).await?;
-    Ok(row.is_some())
+        quote_sql_literal(slug)),()).await
 }
 
 #[cfg(test)]

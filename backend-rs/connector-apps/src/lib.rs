@@ -19,6 +19,8 @@ mod admin_connector_apps;
 mod apps_catalog;
 mod apps_installed;
 mod connector_runtime;
+mod connector_status;
+pub use connector_status::{ConnectorStatus, connector_status};
 mod execution_apps;
 pub mod external_authorization;
 mod mcp_server;

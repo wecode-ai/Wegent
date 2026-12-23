@@ -29,6 +29,7 @@ pub(crate) mod model;
 mod mysql_tests;
 #[path = "subscription_schedule.rs"]
 mod schedule;
+pub(crate) use schedule::claim_wiki_slot;
 #[path = "subscription_state.rs"]
 pub(crate) mod state;
 

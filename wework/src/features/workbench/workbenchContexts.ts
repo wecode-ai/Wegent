@@ -10,6 +10,16 @@ export const WorkbenchQueueActionsContext = createContext<Pick<
   'forceStartRuntimeTask' | 'reorderQueuedRuntimeTask' | 'setWorkbenchError'
 > | null>(null)
 
+export const WorkbenchTaskStatusContext = createContext<
+  | (Pick<
+      WorkbenchPaneContextValue,
+      'setWorkbenchError' | 'sendRuntimePaneGuidance' | 'sendRuntimePaneMessage'
+    > & {
+      deviceApi?: WorkbenchPaneContextValue['services']['deviceApi']
+    })
+  | null
+>(null)
+
 export const WorkbenchSidebarRemindersContext = createContext<Pick<
   RuntimeTaskReminderState,
   'unreadTaskKeys' | 'unreadMessageCounts' | 'markRuntimeTaskRead' | 'unreadKeySource'

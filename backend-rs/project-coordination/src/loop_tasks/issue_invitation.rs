@@ -54,7 +54,7 @@ pub async fn permits_read<M: Mysql>(mysql: &M, item_id: &str, user_id: i32) -> M
 }
 
 pub async fn permits_read_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     item_id: &str,
     user_id: i32,
 ) -> MysqlResult<bool> {
@@ -139,7 +139,7 @@ pub const ACTIVE_ASSIGNED_ISSUES_SQL: &str = invitation_scope!(
 
 /** Batch the existing native Issue invitation guard for a comment-feed page. */
 pub async fn invited_issue_ids_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     user_id: i32,
     ids: &[String],
 ) -> MysqlResult<std::collections::BTreeSet<String>> {
@@ -171,7 +171,7 @@ pub async fn invited_recipients<M: Mysql>(
     project_id: &str,
     users: &std::collections::HashSet<i64>,
 ) -> MysqlResult<std::collections::HashSet<i64>> {
-    use wegent_backend_persistence::mysql_query::MysqlQuery;
+    use brz_mysql::MysqlExecutor;
     use wegent_backend_persistence::sql_support::StatementArg;
     if users.is_empty() {
         return Ok(Default::default());
@@ -194,6 +194,6 @@ pub async fn invited_recipients<M: Mysql>(
         StatementArg::Str(project_id.into()),
     ];
     args.extend(users.iter().copied().map(StatementArg::Int));
-    let rows: Vec<Recipient> = MysqlQuery::fetch_all(&mut &*mysql, sql, args).await?;
+    let rows: Vec<Recipient> = MysqlExecutor::fetch_all(&mut &*mysql, sql, args).await?;
     Ok(rows.into_iter().map(|row| row.user_id).collect())
 }

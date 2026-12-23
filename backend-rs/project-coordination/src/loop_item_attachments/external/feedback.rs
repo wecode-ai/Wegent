@@ -132,7 +132,7 @@ pub async fn upload_feedback(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::loop_item_attachments) async fn upload_gitlab(
+pub async fn upload_gitlab(
     state: &ExternalIssueReads<'_>,
     project_id: &str,
     item_id: &str,
@@ -142,46 +142,8 @@ pub(in crate::loop_item_attachments) async fn upload_gitlab(
     max: usize,
     feedback: bool,
 ) -> Result<Option<super::AttachmentResponse>, FastApiError> {
-    let project = LoopItemRepository::new(state.mysql)
-        .find_external_project(item_id)
-        .await
-        .map_err(HttpError::internal)?
-        .ok_or_else(HttpError::todo_not_found)?;
-    if project.id != project_id || project.task_provider() != "gitlab" {
-        return Err(HttpError::todo_not_found().into());
-    }
-    let access = BoardSnapshotRepository::new(state.mysql)
-        .require_cloud_project_role(
-            project
-                .id
-                .parse()
-                .map_err(|_| HttpError::cloud_project_not_found())?,
-            user_id,
-        )
-        .await
-        .map_err(HttpError::internal)?
-        .ok_or_else(HttpError::cloud_project_not_found)?;
-    if !has_permission(&access.role, "Developer") {
-        return Err(HttpError::insufficient_permission().into());
-    }
-    let number = item_number(&project, item_id).ok_or_else(HttpError::todo_not_found)?;
+    let (project, number, issue) = editable_issue(state, project_id, item_id, user_id).await?;
     let http = state.attachment_http;
-    let issue = get_issue(http, state.jwt_key, &project, number).await?;
-    let view = issue_response_with(
-        state.mysql,
-        &project,
-        &access.role,
-        user_id,
-        &issue,
-        true,
-        true,
-        None,
-    )
-    .await
-    .map_err(HttpError::internal)?;
-    if !view.can_view_detail() {
-        return Err(HttpError::todo_not_found().into());
-    }
     let description = issue.raw_body("gitlab");
     let existing = description.contains(name);
     let default_mime = if feedback {
@@ -294,6 +256,103 @@ pub(in crate::loop_item_attachments) async fn upload_gitlab(
         Some(created),
         Some(markdown),
     )))
+}
+
+async fn editable_issue(
+    state: &ExternalIssueReads<'_>,
+    project_id: &str,
+    item_id: &str,
+    user_id: i32,
+) -> Result<
+    (
+        crate::board_snapshot::repository::ProjectRow,
+        i64,
+        crate::loop_item_pages::PageIssue,
+    ),
+    FastApiError,
+> {
+    let project = LoopItemRepository::new(state.mysql)
+        .find_external_project(item_id)
+        .await
+        .map_err(HttpError::internal)?
+        .ok_or_else(HttpError::todo_not_found)?;
+    if project.id != project_id || project.task_provider() != "gitlab" {
+        return Err(HttpError::todo_not_found().into());
+    }
+    let access = BoardSnapshotRepository::new(state.mysql)
+        .require_cloud_project_role(
+            project
+                .id
+                .parse()
+                .map_err(|_| HttpError::cloud_project_not_found())?,
+            user_id,
+        )
+        .await
+        .map_err(HttpError::internal)?
+        .ok_or_else(HttpError::cloud_project_not_found)?;
+    if !has_permission(&access.role, "Developer") {
+        return Err(HttpError::insufficient_permission().into());
+    }
+    let number = item_number(&project, item_id).ok_or_else(HttpError::todo_not_found)?;
+    let http = state.attachment_http;
+    let issue = get_issue(http, state.jwt_key, &project, number).await?;
+    let view = issue_response_with(
+        state.mysql,
+        &project,
+        &access.role,
+        user_id,
+        &issue,
+        true,
+        true,
+        None,
+    )
+    .await
+    .map_err(HttpError::internal)?;
+    if !view.can_view_detail() {
+        return Err(HttpError::todo_not_found().into());
+    }
+    Ok((project, number, issue))
+}
+
+pub async fn delete_gitlab(
+    state: &ExternalIssueReads<'_>,
+    project_id: &str,
+    item_id: &str,
+    user_id: i32,
+    attachment_id: &str,
+) -> Result<(), FastApiError> {
+    if decode_attachment_id(attachment_id)?.0 != item_id {
+        return Err(HttpError::todo_not_found().into());
+    }
+    let (project, number, issue) = editable_issue(state, project_id, item_id, user_id).await?;
+    let http = state.attachment_http;
+    let description = issue.raw_body("gitlab");
+
+    let mut markers = find_matches(description, match_wegent_at);
+    markers.extend(find_matches(description, match_legacy_at));
+    let mut updated = description.to_owned();
+    for marker in markers.into_iter().filter(|m| m.id == attachment_id) {
+        updated = updated.replace(&marker.text, "");
+    }
+    if updated == description {
+        return Err(HttpError::todo_not_found().into());
+    }
+    let conflict = |s: String| FastApiError::detail(StatusCode::CONFLICT, s);
+    let (config, token) =
+        provider::resolve_provider_config(state.jwt_key, &project).map_err(conflict)?;
+    let repo = provider::provider_repository(&config).map_err(conflict)?;
+    let url = provider::issue_get_url("gitlab", &config, &repo, number);
+    let request = http
+        .request(Method::PUT, &url)
+        .map_err(|_| unavailable())?
+        .json(&json!({"description":updated.trim()}));
+    provider::send_json(provider::authorize(request, &token, "gitlab"))
+        .await
+        .map_err(RequestError::into_fastapi)?;
+    delivery_storage::delete_object(http, &external_attachment_key(attachment_id))
+        .await
+        .map_err(|_| unavailable())?;
+    Ok(())
 }
 
 #[cfg(test)]

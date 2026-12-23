@@ -96,6 +96,18 @@ describe('SkillShareScopeDialog', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
+  it('does not save a fallback scope when the current publication cannot be loaded', async () => {
+    const onOpenChange = jest.fn()
+    jest.mocked(resourceLibraryApi.getPublication).mockRejectedValueOnce(new Error('Unavailable'))
+    render(<SkillShareScopeDialog skill={skill} groups={groups} open onOpenChange={onOpenChange} />)
+
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    const save = screen.getByTestId('skill-share-scope-save')
+    expect(save).toBeDisabled()
+    await userEvent.click(save)
+    expect(resourceLibraryApi.updatePublication).not.toHaveBeenCalled()
+  })
+
   it('does not reset edited groups when the close callback identity changes', async () => {
     const user = userEvent.setup()
     const { rerender } = render(

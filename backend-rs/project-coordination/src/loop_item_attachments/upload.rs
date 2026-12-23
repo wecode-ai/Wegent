@@ -15,7 +15,6 @@ use crate::{
     delivery_storage,
     loop_node_storage::LoopNodeSchema,
     loop_tasks::{
-        assignment_repository::LOOP_ITEMS_UNLABELED,
         http_error::HttpError,
         loop_repository::{LoopItemRepository, has_permission},
     },
@@ -235,31 +234,33 @@ pub async fn store_attachment(
     let write = mysql
         .with_transaction(async |tx| {
             let schema = LoopNodeSchema::load(tx).await?;
-            schema.insert(tx, fields).await
+            schema.insert(tx, fields).await?;
+            refresh(tx, &id).await
         })
         .await;
-    if let Err(error) = write {
-        let _ = delivery_storage::delete_object(http, &key).await;
-        return Err(HttpError::internal(error).into());
+    match write {
+        Ok(stored) => Ok(stored),
+        Err(error) => {
+            let _ = delivery_storage::delete_object(http, &key).await;
+            Err(HttpError::internal(error).into())
+        }
     }
-    refresh(mysql, &id).await
 }
 
 pub(super) async fn refresh(
-    mysql: &impl Mysql,
+    mut mysql: impl brz_mysql::MysqlExecutor,
     id: &str,
-) -> Result<AttachmentResponse, FastApiError> {
+) -> brz_mysql::MysqlResult<AttachmentResponse> {
     let stored: Stored = mysql
         .fetch_one(
             format!(
-                "SELECT {LOOP_ITEMS_UNLABELED} FROM loop_items \
+                "SELECT id, loop_item_id, display_name, content_type, size_bytes, sha256, created_by_user_id, created_at FROM loop_items \
              WHERE loop_items.id = {} AND loop_items.resource_type IN ('attachment')",
                 quote(id)
             ),
             (),
         )
-        .await
-        .map_err(HttpError::internal)?;
+        .await?;
     Ok(AttachmentResponse::build(
         stored.id,
         stored.loop_item_id,

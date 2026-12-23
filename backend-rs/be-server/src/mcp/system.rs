@@ -64,6 +64,37 @@ static SYSTEM_TOOLS: &[Tool] = &[Tool {
     generated_docstring: false,
 }];
 
+#[brz_http_server::get("/mcp/system", access = public)]
+async fn internal_system_sse_get(
+    #[header("accept")] accept: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+) -> Response {
+    system_sse_get(accept, protocol_version, origin).await
+}
+
+#[brz_http_server::post("/mcp/system", access = public)]
+async fn internal_system_sse_post(
+    #[inject(state)] state: &AppState,
+    #[header("accept")] accept: Option<&str>,
+    #[header("content-type")] content_type: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("authorization")] authorization: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+    body: &[u8],
+) -> Response {
+    system_sse_post(
+        state,
+        accept,
+        content_type,
+        protocol_version,
+        authorization,
+        origin,
+        body,
+    )
+    .await
+}
+
 /// `GET /api/mcp/system`: open the server-to-client SSE stream.
 #[brz_http_server::get("/api/mcp/system", access = public)]
 async fn system_sse_get(

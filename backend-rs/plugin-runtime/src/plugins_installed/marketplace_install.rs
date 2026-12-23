@@ -24,7 +24,7 @@ use crate::http_compat::FastApiError;
 use crate::plugins_marketplace::db::{
     InstalledKindRow, KIND_COLUMNS, PLUGIN_COLUMNS, PluginReleaseRow, PluginRow, RELEASE_COLUMNS,
 };
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 use super::auth;
 #[path = "local_mutation.rs"]
@@ -240,7 +240,7 @@ fn lookup_operation(
 }
 
 /// `plugin_local_sync._current_result`.
-async fn current_result<Q: MysqlQuery>(
+async fn current_result<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     slot: &LocalIntent,
@@ -290,7 +290,7 @@ enum LocalResolution {
 /// The idempotent read sequence of `mutate_local_plugin` before any new work:
 /// the operation lease revision read, the state CAS read, and, when the
 /// operation already exists, `_current_result`.
-async fn resolve_operation<Q: MysqlQuery>(
+async fn resolve_operation<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     op_name: &str,
@@ -368,7 +368,7 @@ async fn local_install(
         ));
     }
     let request_hash = request_hash(
-        "install",
+        params.confirmation.as_ref(),
         marketplace_id,
         params.release_id,
         params.restore_deleted,
@@ -385,8 +385,7 @@ async fn local_install(
     let mysql = state.mysql.clone();
     let redis = state.redis.clone();
     let resolvers = state.entity_resolvers.clone();
-    let restore_deleted = params.restore_deleted;
-    let release_id = params.release_id;
+    let mut abandoned = Vec::new();
     let source_device_id = params.source_device_id.clone();
     let op_name_for_tx = op_name.clone();
     let instance = instance.to_string();
@@ -413,19 +412,18 @@ async fn local_install(
                     LocalResolution::Replayed(plugin) => Ok(plugin),
                     LocalResolution::Fresh(state_doc) => {
                         fresh_install(
-                            &mut query,
+                            tx,
                             redis.as_ref(),
                             &resolvers,
                             user_id,
                             marketplace_id,
-                            release_id,
-                            restore_deleted,
+                            params,
+                            &mut abandoned,
                             &instance,
                             &operation,
                             intent_order,
                             &request_hash_for_tx,
                             &state_doc,
-                            source_device_id.as_deref(),
                         )
                         .await
                     }
@@ -453,6 +451,7 @@ async fn local_install(
         }
     };
 
+    wegent_storage::plugin_package::Storage::discard_staging(abandoned);
     super::marketplace_broadcast::schedule(state, user_id, &plugin, source_device_id)?;
     let mut response = HttpResponse::new(json!({"plugin": plugin, "sync": Value::Null}));
     response = response
@@ -470,37 +469,48 @@ async fn local_install(
 /// `mutate_local_plugin`'s new-operation path for `action="install"`.
 /// Fence stale intents before checking local sync or contacting the catalog.
 #[allow(clippy::too_many_arguments)]
-async fn fresh_install<Q, R>(
-    query: &mut Q,
+async fn fresh_install<R>(
+    tx: &mut brz_mysql::MysqlTransactionService,
     redis: Option<&R>,
     resolvers: &crate::permissions::EntityResolvers<R>,
     user_id: i64,
     marketplace_id: i64,
-    release_id: Option<i64>,
-    restore_deleted: bool,
+    params: &InstallParams,
+    abandoned: &mut Vec<String>,
     instance: &str,
     operation: &str,
     intent_order: i64,
     request_hash: &str,
     state_doc: &PluginSyncState,
-    source_device_id: Option<&str>,
 ) -> MysqlResult<Option<Value>>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
-    let _ = source_device_id;
-    let _ = restore_deleted;
-    guard_existing_intent(query, user_id, instance, marketplace_id, intent_order).await?;
+    guard_existing_intent(
+        &mut &mut *tx,
+        user_id,
+        instance,
+        marketplace_id,
+        intent_order,
+    )
+    .await?;
     if !super::local_sync::enabled() {
         return Err(coordination_error("LOCAL_SYNC_DISABLED"));
     }
-    super::catalog_reconcile::reconcile_installed_catalog_refs(
-        query, redis, resolvers, user_id, None,
+    if params.restore_deleted {
+        *abandoned = legacy::restore(tx, marketplace_id, user_id).await?;
+    }
+    let query = &mut &mut *tx;
+    let plugin = legacy::required_plugin(query, marketplace_id).await?;
+    super::catalog_reconcile::reconcile_for_install(
+        query,
+        redis,
+        resolvers,
+        user_id,
+        marketplace_id,
     )
     .await?;
-    let installed =
-        install_on(query, resolvers, user_id, marketplace_id, release_id, false).await?;
+    let installed = install_on(query, resolvers, user_id, plugin, params).await?;
     let mut document = state_doc.json.clone();
     let item = remember_install(
         &mut document,
@@ -565,7 +575,7 @@ fn remember_install(
 
 /// `_guard_existing_intent` for `action="install"`: resolve the owned
 /// installation for this catalog plugin and fence its intent order.
-async fn guard_existing_intent<Q: MysqlQuery>(
+async fn guard_existing_intent<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     instance: &str,
@@ -580,7 +590,7 @@ async fn guard_existing_intent<Q: MysqlQuery>(
 }
 
 /// `_guard_intent_order`.
-async fn guard_intent_order<Q: MysqlQuery>(
+async fn guard_intent_order<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     instance: &str,
@@ -616,7 +626,7 @@ async fn guard_intent_order<Q: MysqlQuery>(
 
 /// `plugin_marketplace_service._find_installed`: the owned installation for a
 /// catalog plugin id, preferring an active row.
-async fn find_installed<Q: MysqlQuery>(
+async fn find_installed<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     plugin_id: i64,
@@ -670,34 +680,23 @@ async fn install_on<Q, R>(
     query: &mut Q,
     resolvers: &crate::permissions::EntityResolvers<R>,
     user_id: i64,
-    plugin_id: i64,
-    release_id: Option<i64>,
-    _restore_deleted: bool,
+    mut plugin: PluginRow,
+    params: &InstallParams,
 ) -> MysqlResult<super::KindRow>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
+    Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
-    let table = plugin_row(query, plugin_id).await?;
-    let Some(mut plugin) = table else {
-        return Err(coordination_error("MARKETPLACE_PLUGIN_NOT_FOUND"));
-    };
+    let plugin_id = plugin.id;
     let name = super::auto_update::kind_name(&plugin.catalog_namespace, &plugin.slug);
     let existing = match find_installed(query, user_id, plugin_id).await? {
         Some(existing) => Some(existing),
         None => find_installed_by_name(query, user_id, &name).await?,
     };
     plugin = published_plugin(query, resolvers, user_id, &plugin).await?;
-    let release = installable_release(query, &plugin, release_id).await?;
-    let payload = if existing.as_ref().is_some_and(|row| row.is_active) {
-        installed_release_payload(
-            &existing.as_ref().expect("checked").json.0.to_value(),
-            &plugin,
-            &release,
-        )
-    } else {
-        installed_payload(&plugin, &release)
-    };
+    legacy::check_release(params, existing.as_ref(), &plugin, user_id)?;
+    let release = installable_release(query, &plugin, params.release_id).await?;
+    let payload = legacy::install_payload(params, existing.as_ref(), &plugin, &release)?;
     match existing {
         Some(row) => {
             let id = row.id;
@@ -733,13 +732,17 @@ where
 }
 
 /// `db.get(Plugin, id)`.
-async fn plugin_row<Q: MysqlQuery>(
+async fn plugin_row<Q: MysqlExecutor>(
     query: &mut Q,
     plugin_id: i64,
+    installing: bool,
 ) -> MysqlResult<Option<PluginRow>> {
+    // New installs fence grant changes before acquiring their installation lease.
+    // Upgrades already hold that lease and use the installation revision check.
+    let suffix = if installing { " FOR SHARE" } else { "" };
     query
         .fetch_optional(
-            PLUGIN_BY_ID_QUERY
+            format!("{PLUGIN_BY_ID_QUERY}{suffix}")
                 .replace("{cols}", PLUGIN_COLUMNS)
                 .replacen('?', &plugin_id.to_string(), 1),
             (),
@@ -748,7 +751,7 @@ async fn plugin_row<Q: MysqlQuery>(
 }
 
 /// `_find_installed_kind_by_name`.
-async fn find_installed_by_name<Q: MysqlQuery>(
+async fn find_installed_by_name<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     name: &str,
@@ -772,7 +775,7 @@ async fn published_plugin<Q, R>(
     plugin: &PluginRow,
 ) -> MysqlResult<PluginRow>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
+    Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
     if plugin.status != "published"
@@ -790,7 +793,7 @@ where
 }
 
 /// `_installable_release`.
-async fn installable_release<Q: MysqlQuery>(
+async fn installable_release<Q: MysqlExecutor>(
     query: &mut Q,
     plugin: &PluginRow,
     release_id: Option<i64>,
@@ -905,31 +908,21 @@ fn installed_payload(plugin: &PluginRow, release: &PluginReleaseRow) -> Value {
 mod legacy;
 use legacy::legacy_install;
 
-/// `hashlib.sha256(json.dumps({action,target,payload,intentOrder}, sort_keys=True,
-/// separators=(",", ":")).encode()).hexdigest()`.
-///
-/// `sort_keys` orders the top-level keys `action < intentOrder < payload <
-/// target` and the payload keys `releaseId < restoreDeleted`.
 fn request_hash(
-    action: &str,
+    confirmed: Option<&Value>,
     target: i64,
     release_id: Option<i64>,
     restore_deleted: bool,
     intent_order: i64,
 ) -> String {
-    let release = match release_id {
-        Some(id) => id.to_string(),
-        None => "null".to_string(),
-    };
-    let payload = if restore_deleted {
-        format!("{{\"releaseId\":{release},\"restoreDeleted\":true}}")
-    } else {
-        format!("{{\"releaseId\":{release}}}")
-    };
-    let encoded = format!(
-        "{{\"action\":\"{action}\",\"intentOrder\":{intent_order},\"payload\":{payload},\"target\":{target}}}"
-    );
-    format!("{:x}", Sha256::digest(encoded.as_bytes()))
+    let mut payload = json!({"releaseId":release_id});
+    if restore_deleted {
+        payload["restoreDeleted"] = json!(true);
+    }
+    if let Some(confirmed) = confirmed {
+        payload["confirmedRelease"] = confirmed.clone();
+    }
+    local_mutation::operation_hash("install", target, intent_order, Some(payload))
 }
 
 /// The source's `PluginWriteError`-derived codes keep their 503 mapping; the
@@ -950,20 +943,19 @@ fn map_local_error(error: MysqlError) -> FastApiError {
 }
 
 fn install_rejection(error: &MysqlError) -> Option<FastApiError> {
-    if let MysqlError::InvalidQuery { reason } = error
-        && matches!(
-            reason.as_str(),
-            "MARKETPLACE_PLUGIN_NOT_FOUND" | "INSTALLABLE_RELEASE_NOT_FOUND"
-        )
-    {
-        let detail = if reason == "MARKETPLACE_PLUGIN_NOT_FOUND" {
-            "Marketplace plugin not found"
-        } else {
-            "Installable release not found"
-        };
-        return Some(FastApiError::detail(StatusCode::NOT_FOUND, detail));
-    }
-    None
+    let MysqlError::InvalidQuery { reason } = error else {
+        return None;
+    };
+    Some(match reason.as_str() {
+        "PRIVATE_FIRST_INSTALL_CONFLICT" => crate::plugins_marketplace::private_install_conflict(),
+        "PLUGIN_RELEASE_CONFIRMATION_CHANGED" | "PLUGIN_RELEASE_CONFIRMATION_REQUIRED" => {
+            FastApiError::detail(StatusCode::CONFLICT, reason)
+        }
+        legacy::UPGRADE | legacy::LATEST => FastApiError::detail(StatusCode::BAD_REQUEST, reason),
+        "MARKETPLACE_PLUGIN_NOT_FOUND" => FastApiError::not_found("Marketplace plugin not found"),
+        "INSTALLABLE_RELEASE_NOT_FOUND" => FastApiError::not_found("Installable release not found"),
+        _ => return None,
+    })
 }
 
 fn map_install_error(error: MysqlError) -> FastApiError {

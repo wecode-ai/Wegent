@@ -22,7 +22,6 @@ from app.services.template_service import template_service
 router = APIRouter()
 
 
-@router.get("", response_model=TemplateListResponse)
 def list_templates(
     category: Optional[str] = Query(None, description="Filter by template category"),
     db: Session = Depends(get_db),
@@ -32,7 +31,6 @@ def list_templates(
     return template_service.list_templates(db, category=category)
 
 
-@router.get("/{template_id}", response_model=TemplateResponse)
 def get_template(
     template_id: int = Path(..., ge=1),
     db: Session = Depends(get_db),
@@ -42,7 +40,6 @@ def get_template(
     return template_service.get_template(db, template_id)
 
 
-@router.post("/{template_id}/instantiate", response_model=TemplateInstantiateResponse)
 def instantiate_template(
     template_id: int = Path(..., ge=1),
     db: Session = Depends(get_db),

@@ -20,7 +20,6 @@ class SkillIdentityVerifyRequest(BaseModel):
     user_name: str = Field(description="Claimed user name")
 
 
-@router.post("/verify")
 def verify_skill_identity(
     request: SkillIdentityVerifyRequest,
     _: security.AuthContext = Depends(security.get_auth_context),

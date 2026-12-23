@@ -11,7 +11,6 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.async_utils import run_in_threadpool_with_cleanup
 from app.core.security import (
     get_current_user_jwt_apikey_tasktoken,
@@ -62,7 +61,6 @@ resources_router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-@router.post("/{workspace_id}/transfer-ownership", response_model=WorkspaceResponse)
 def transfer_workspace_ownership(
     workspace_id: int,
     values: WorkspaceOwnershipTransfer,
@@ -90,11 +88,6 @@ def _response(
     )
 
 
-@standalone_route(
-    resources_router.get(
-        "", response_model=PersonalResourcesResponse, response_model_exclude_unset=True
-    )
-)
 async def list_personal_resources(
     project_id: str | None = Query(
         None, description="Restrict the resource picker to this project."
@@ -141,11 +134,6 @@ async def list_personal_resources(
     )
 
 
-@standalone_route(
-    router.post(
-        "", response_model=WorkspaceResponse, status_code=status.HTTP_201_CREATED
-    )
-)
 @trace_sync(span_name="workspaces.create", tracer_name="backend.workspaces")
 def create_workspace(
     values: WorkspaceCreate,
@@ -171,7 +159,6 @@ def create_workspace(
     return response
 
 
-@standalone_route(router.get("/{workspace_id}", response_model=WorkspaceResponse))
 def get_workspace(
     workspace_id: int,
     db: Session = Depends(get_db),
@@ -181,10 +168,6 @@ def get_workspace(
     return _response(db, workspace, current_user)
 
 
-@router.get(
-    "/{workspace_id}/navigation-context",
-    response_model=WorkspaceNavigationContextResponse,
-)
 def get_workspace_navigation_context(
     workspace_id: int,
     db: Session = Depends(get_db),
@@ -198,7 +181,6 @@ def get_workspace_navigation_context(
     return WorkspaceNavigationContextResponse.model_validate(workspace)
 
 
-@router.patch("/{workspace_id}", response_model=WorkspaceResponse)
 def update_workspace(
     workspace_id: int,
     values: WorkspaceUpdate,
@@ -209,7 +191,6 @@ def update_workspace(
     return _response(db, workspace, current_user)
 
 
-@router.delete("/{workspace_id}", status_code=status.HTTP_204_NO_CONTENT)
 def archive_workspace(
     workspace_id: int,
     version: int,
@@ -219,12 +200,6 @@ def archive_workspace(
     workspace_service.archive(db, workspace_id, current_user.id, version)
 
 
-@standalone_route(
-    router.get(
-        "/{workspace_id}/members",
-        response_model=WorkspaceMemberListResponse,
-    )
-)
 def list_workspace_members(
     workspace_id: int,
     db: Session = Depends(get_db),
@@ -240,13 +215,6 @@ def list_workspace_members(
     )
 
 
-@standalone_route(
-    router.post(
-        "/{workspace_id}/members",
-        response_model=WorkspaceMemberResponse,
-        status_code=status.HTTP_201_CREATED,
-    )
-)
 def add_workspace_member(
     workspace_id: int,
     values: WorkspaceMemberCreate,
@@ -258,10 +226,6 @@ def add_workspace_member(
     )
 
 
-@router.patch(
-    "/{workspace_id}/members/{member_user_id}",
-    response_model=WorkspaceMemberResponse,
-)
 def update_workspace_member(
     workspace_id: int,
     member_user_id: int,
@@ -280,10 +244,6 @@ def update_workspace_member(
     )
 
 
-@router.delete(
-    "/{workspace_id}/members/{member_user_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
 def remove_workspace_member(
     workspace_id: int,
     member_user_id: int,
@@ -293,12 +253,6 @@ def remove_workspace_member(
     workspace_service.remove_member(db, workspace_id, member_user_id, current_user.id)
 
 
-@standalone_route(
-    router.get(
-        "/{workspace_id}/agents",
-        response_model=WorkspaceAgentListResponse,
-    )
-)
 def list_workspace_agents(
     workspace_id: int,
     include_readiness: bool = Query(default=True),
@@ -315,13 +269,6 @@ def list_workspace_agents(
     )
 
 
-@standalone_route(
-    router.post(
-        "/{workspace_id}/agents",
-        response_model=WorkspaceAgentResponse,
-        status_code=status.HTTP_201_CREATED,
-    )
-)
 def add_workspace_agent(
     workspace_id: int,
     values: WorkspaceAgentCreate,
@@ -333,12 +280,6 @@ def add_workspace_agent(
     )
 
 
-@standalone_route(
-    router.delete(
-        "/{workspace_id}/agents/{team_id}",
-        status_code=status.HTTP_204_NO_CONTENT,
-    )
-)
 def remove_workspace_agent(
     workspace_id: int,
     team_id: int,
@@ -348,12 +289,6 @@ def remove_workspace_agent(
     workspace_service.remove_agent(db, workspace_id, team_id, current_user.id)
 
 
-@standalone_route(
-    router.get(
-        "/{workspace_id}/collaboration-groups",
-        response_model=CollaborationGroupListResponse,
-    )
-)
 def list_workspace_collaboration_groups(
     workspace_id: int,
     db: Session = Depends(get_db),
@@ -369,11 +304,6 @@ def list_workspace_collaboration_groups(
     )
 
 
-@router.post(
-    "/{workspace_id}/collaboration-groups",
-    response_model=CollaborationGroupResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def create_workspace_collaboration_group(
     workspace_id: int,
     values: CollaborationGroupCreate,
@@ -387,10 +317,6 @@ def create_workspace_collaboration_group(
     )
 
 
-@router.patch(
-    "/{workspace_id}/collaboration-groups/{group_id}",
-    response_model=CollaborationGroupResponse,
-)
 def update_workspace_collaboration_group(
     workspace_id: int,
     group_id: int,
@@ -405,10 +331,6 @@ def update_workspace_collaboration_group(
     )
 
 
-@router.delete(
-    "/{workspace_id}/collaboration-groups/{group_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
 def remove_workspace_collaboration_group(
     workspace_id: int,
     group_id: int,
@@ -420,12 +342,6 @@ def remove_workspace_collaboration_group(
     )
 
 
-@standalone_route(
-    router.get(
-        "/{workspace_id}/execution-environments",
-        response_model=WorkspaceExecutionEnvironmentListResponse,
-    )
-)
 async def list_workspace_execution_environments(
     workspace_id: int,
     db: Session = Depends(get_db),
@@ -441,11 +357,6 @@ async def list_workspace_execution_environments(
     )
 
 
-@router.post(
-    "/{workspace_id}/execution-environments",
-    response_model=WorkspaceExecutionEnvironmentResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 async def add_workspace_execution_environment(
     workspace_id: int,
     values: WorkspaceExecutionEnvironmentCreate,
@@ -459,10 +370,6 @@ async def add_workspace_execution_environment(
     )
 
 
-@router.delete(
-    "/{workspace_id}/execution-environments/{device_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
 def remove_workspace_execution_environment(
     workspace_id: int,
     device_id: int,
@@ -474,10 +381,6 @@ def remove_workspace_execution_environment(
     )
 
 
-@router.post(
-    "/{workspace_id}/execution-environment/initialize",
-    response_model=WorkspaceResponse,
-)
 async def initialize_workspace_execution_environment(
     workspace_id: int,
     values: ExecutionEnvironmentInitialize,
@@ -494,10 +397,6 @@ async def initialize_workspace_execution_environment(
     return _response(db, workspace, current_user)
 
 
-@router.get(
-    "/{workspace_id}/projects",
-    response_model=CloudProjectListResponse,
-)
 def list_workspace_projects(
     workspace_id: int,
     db: Session = Depends(get_db),
@@ -508,11 +407,6 @@ def list_workspace_projects(
     )
 
 
-@router.post(
-    "/{workspace_id}/projects",
-    response_model=CloudProjectResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def create_workspace_project(
     workspace_id: int,
     values: CloudProjectCreate,
@@ -527,7 +421,6 @@ def create_workspace_project(
     return _project_response(db, project, current_user)
 
 
-@standalone_route(resources_router.get("/execution-environments"))
 async def list_runner_catalog(
     project_id: str | None = None,
     device_id: str | None = None,
@@ -539,7 +432,6 @@ async def list_runner_catalog(
     return await environment_catalog(db, current_user.id, project_id, device_id)
 
 
-@router.post("/{workspace_id}/runners", status_code=201)
 def create_workspace_runner(
     workspace_id: int,
     values: WorkspaceRunnerCreate,
@@ -551,7 +443,6 @@ def create_workspace_runner(
     return register_runner(db, workspace_id, current_user.id, values.name)
 
 
-@router.delete("/{workspace_id}/runners/{environment_id}", status_code=204)
 async def revoke_workspace_runner(
     workspace_id: int,
     environment_id: int,

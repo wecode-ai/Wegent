@@ -95,10 +95,16 @@ async def _wait_for_sse_cancellation(
 ) -> str:
     """Wait for local or cross-worker cancellation independently of SSE."""
 
+    stopping = False
+
     async def poll_redis() -> str:
         while True:
             if await session_manager.is_cancelled(subtask_id):
                 return "redis"
+            # A Redis write completing inside asyncio.wait_for can consume
+            # cancellation. Never start another poll once cleanup has begun.
+            if stopping:
+                raise asyncio.CancelledError
             await asyncio.sleep(_SSE_CANCEL_POLL_INTERVAL_SECONDS)
 
     local_cancel_task = asyncio.create_task(cancel_event.wait())
@@ -112,6 +118,7 @@ async def _wait_for_sse_cancellation(
             return "local"
         return await redis_cancel_task
     finally:
+        stopping = True
         for task in (local_cancel_task, redis_cancel_task):
             if not task.done():
                 task.cancel()

@@ -32,7 +32,7 @@ pub(super) enum Claim {
 pub(super) struct Operation<'a> {
     caller: &'a Caller<'a>,
     owner: String,
-    key: String,
+    pub(super) key: String,
     payload: String,
 }
 
@@ -68,7 +68,10 @@ impl<'a> Operation<'a> {
             caller,
             owner,
             key,
-            payload: digest(json!([name, raw])),
+            payload: match (&caller.context.automation_source, name) {
+                (Some(source), COMMENT_NAME) => digest(json!([name, raw, source])),
+                _ => digest(json!([name, raw])),
+            },
         }
     }
 

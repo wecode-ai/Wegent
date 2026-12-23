@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_db
 from app.models.task import TaskResource
 from app.schemas.kind import ArchiveInfo
+from app.services.auth.internal_service_token import verify_internal_service_token
 from app.services.workspace_archive import archive_service
 from app.services.workspace_archive.archive_service import ArchiveOutcome
 from app.services.workspace_archive.storage import archive_storage_service
@@ -65,7 +66,6 @@ def _get_active_task(db: Session, task_id: int) -> TaskResource:
     return task
 
 
-@router.post("/{task_id}/archive", response_model=ManualArchiveResponse)
 async def archive_task_workspace(
     task_id: int,
     db: Session = Depends(get_db),
@@ -105,7 +105,6 @@ async def archive_task_workspace(
     return ManualArchiveResponse(task_id=task_id, archive=archive_info)
 
 
-# @router.post('/{task_id}/archive-sandbox')  # Public route handled by Rust.
 @reference_router.post(
     "/{task_id}/archive-sandbox", response_model=SandboxArchiveResponse
 )
@@ -144,7 +143,6 @@ async def archive_sandbox_workspace(
     return SandboxArchiveResponse(task_id=task_id, archive=archive_info)
 
 
-@router.get("/{task_id}/download-url", response_model=ArchiveDownloadUrlResponse)
 async def get_workspace_archive_download_url(
     task_id: int,
     storage_key: str | None = None,

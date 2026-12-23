@@ -23,8 +23,12 @@ const JOB: &str = "executor_cleanup";
 const CURSOR: &str = "executor_cleanup_cursor";
 pub(crate) const COMPLETION_CLEANUP: &str = "completion_executor_cleanup";
 
-pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
-    let completion_state = state.clone();
+// Keep completion retries separate from the migrated executor cleanup scan.
+pub(super) fn register_native(
+    registry: &mut BackgroundJobRegistry,
+    state: Arc<AppState>,
+) -> Result<()> {
+    let completion_state = state;
     registry.register(COMPLETION_CLEANUP, move |context, _| {
         let state = completion_state.clone();
         async move {
@@ -46,6 +50,10 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
         }
     })?;
     registry.interval(COMPLETION_CLEANUP, Duration::from_secs(60), true)?;
+    Ok(())
+}
+
+pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
     registry.register(JOB, move |context, _| {
         let state = state.clone();
         async move {

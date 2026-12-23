@@ -98,14 +98,13 @@ fn view(row: &MysqlRow) -> MysqlResult<Value> {
     )
 }
 
-async fn refresh(state: &AppState, id: &str) -> Result<Value, Error> {
+async fn refresh(mut mysql: impl brz_mysql::MysqlExecutor, id: &str) -> Result<Value, Error> {
     let cols = NOTIFICATION_COLUMNS
         .split(", ")
         .map(|c| c.split_once(" AS ").unwrap().0)
         .collect::<Vec<_>>()
         .join(", ");
-    let row: Option<MysqlRow> = state
-        .mysql
+    let row: Option<MysqlRow> = mysql
         .fetch_optional(
             format!(
                 "SELECT {cols} FROM wework_notifications WHERE wework_notifications.id = {}",
@@ -163,22 +162,40 @@ async fn mark_read(
     #[auth] user: TransactionSessionUser,
     notification_id: &str,
 ) -> Result<Value, Error> {
-    let previous=run(&state.mysql,async |tx|{
- let actor=session_user_in_transaction(tx,&user.user_name).await.map_err(session_auth_error)?;
- let id=q(notification_id);
- let row:Option<MysqlRow>=tx.fetch_optional(format!("SELECT {NOTIFICATION_COLUMNS} FROM wework_notifications WHERE wework_notifications.id = {id} AND wework_notifications.user_id = {} LIMIT 1",actor.id),()).await.map_err(|_|Error::internal())?;
- let row=row.ok_or_else(||Error::detail(StatusCode::NOT_FOUND,"Notification not found"))?;
- if row.get_at::<i8>(9).map_err(|_|Error::internal())?!=0{
- return Ok(Completion::Rollback(Some(view(&row).map_err(|_|Error::internal())?)))
- }
- let now=Utc::now();
- tx.execute(format!("UPDATE wework_notifications SET is_read=1, read_status_changed_at='{}' WHERE wework_notifications.id = {id} AND wework_notifications.is_read IS false",now.format("%Y-%m-%d %H:%M:%S%.6f")),()).await.map_err(|_|Error::internal())?;
- Ok(Completion::Commit(None))
- },Error::internal).await?;
-    match previous {
-        Some(v) => Ok(v),
-        None => refresh(state, notification_id).await,
-    }
+    run(
+        &state.mysql,
+        async |tx| {
+            let actor = session_user_in_transaction(tx, &user.user_name)
+                .await
+                .map_err(session_auth_error)?;
+            let id = q(notification_id);
+            let sql = format!(
+                "SELECT {NOTIFICATION_COLUMNS} FROM wework_notifications \
+                WHERE wework_notifications.id = {id} AND wework_notifications.user_id = {} LIMIT 1",
+                actor.id
+            );
+            let row: Option<MysqlRow> = tx
+                .fetch_optional(sql, ())
+                .await
+                .map_err(|_| Error::internal())?;
+            let row =
+                row.ok_or_else(|| Error::detail(StatusCode::NOT_FOUND, "Notification not found"))?;
+            if row.get_at::<i8>(9).map_err(|_| Error::internal())? != 0 {
+                return Ok(Completion::Rollback(
+                    view(&row).map_err(|_| Error::internal())?,
+                ));
+            }
+            let now = Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+            let sql = format!(
+                "UPDATE wework_notifications SET is_read=1, read_status_changed_at='{now}' \
+                WHERE wework_notifications.id = {id} AND wework_notifications.is_read IS false"
+            );
+            tx.execute(sql, ()).await.map_err(|_| Error::internal())?;
+            Ok(Completion::Commit(refresh(tx, notification_id).await?))
+        },
+        Error::internal,
+    )
+    .await
 }
 
 #[derive(serde::Deserialize)]
@@ -259,12 +276,36 @@ async fn create(
     #[auth] user: TransactionFlexibleUser,
     body: Value,
 ) -> Result<Response, Error> {
-    let notice = run(
+    let value = send(http, state, Sender::Http(user), body).await?;
+    Ok(Response::owned_bytes(
+        StatusCode::CREATED,
+        serde_json::to_vec(&value).map_err(|_| Error::internal())?,
+    )
+    .content_type("application/json"))
+}
+pub(crate) enum Sender<'a> {
+    Http(TransactionFlexibleUser),
+    Board(&'a crate::auth::UserRow),
+}
+pub(crate) async fn send(
+    http: brz_http::RequestHttp<'_>,
+    state: &AppState,
+    user: Sender<'_>,
+    body: Value,
+) -> Result<Value, Error> {
+    let (notice, stored) = run(
         &state.mysql,
         async move |tx| {
-            let actor = flexible_user_in_transaction(tx, user)
-                .await
-                .map_err(session_auth_error)?;
+            let session;
+            let actor = match user {
+                Sender::Board(row) => row,
+                Sender::Http(user) => {
+                    session = flexible_user_in_transaction(tx, user)
+                        .await
+                        .map_err(session_auth_error)?;
+                    &session
+                }
+            };
             let args = Create::parse(body)?;
             let recipient = args.recipient_user_id.unwrap_or(actor.id);
             let (payload, prefs) = if let Some(project) = args.project_id {
@@ -284,7 +325,7 @@ async fn create(
                     "Notifying another user requires a shared project",
                 ));
             } else {
-                (json!({}), actor.preferences)
+                (json!({}), actor.preferences.clone())
             };
             let created = Utc::now().naive_utc();
             let id = wegent_project_notifications::uuid();
@@ -306,29 +347,28 @@ async fn create(
                 created,
             };
             notice.flush(tx).await.map_err(|_| Error::internal())?;
-            Ok(Completion::Commit(notice))
+            let stored = if notice.pending.stored() {
+                Some(refresh(tx, notice.pending.id()).await?)
+            } else {
+                None
+            };
+            Ok(Completion::Commit((notice, stored)))
         },
         Error::internal,
     )
     .await?;
-    let id = notice.pending.id().to_owned();
-    let stored = notice.pending.stored();
-    let mut value = notice.pending.fields().clone();
-    value.as_object_mut().unwrap().remove("user_id");
-    value["created_at"] = json!(stamp(notice.created));
-    value["read_at"] = Value::Null;
-    if value["url"] == "" {
-        value["url"] = Value::Null
-    }
+    let value = stored.unwrap_or_else(|| {
+        let mut value = notice.pending.fields().clone();
+        value.as_object_mut().unwrap().remove("user_id");
+        value["created_at"] = json!(stamp(notice.created));
+        value["read_at"] = Value::Null;
+        if value["url"] == "" {
+            value["url"] = Value::Null
+        }
+        value
+    });
     deliver(state, vec![notice]);
-    if stored {
-        value = refresh(state, &id).await?
-    }
-    Ok(Response::owned_bytes(
-        StatusCode::CREATED,
-        serde_json::to_vec(&value).map_err(|_| Error::internal())?,
-    )
-    .content_type("application/json"))
+    Ok(value)
 }
 
 #[test]

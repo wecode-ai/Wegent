@@ -74,6 +74,19 @@ pub(crate) async fn retry(
         Err(RetryFailure::Internal) => return Err(internal_error()),
     };
     observation.accept();
+    let attempt_id =
+        super::chat_trigger::device_attempt_id(&prepared.turn.task_json, payload.subtask_id);
+    tracing::info!(
+        task_id = payload.task_id,
+        subtask_id = payload.subtask_id,
+        execution_attempt_id = %attempt_id,
+        current_stage = prepared.turn.task_json["spec"]["currentStage"].as_u64(),
+        original_bot_id = prepared.original_bot_id,
+        candidate_bot_id = prepared.turn.bot_ids.first().copied(),
+        has_model_override = prepared.turn.task_json["metadata"]["labels"]
+            ["forceOverrideBotModel"] == "true",
+        "chat:retry prepared"
+    );
     let triggered = async {
         if state.redis.is_some() {
             crate::chat_guidance::reopen_guidance(
@@ -82,21 +95,40 @@ pub(crate) async fn retry(
                 payload.subtask_id,
                 prepared.was_cancelled,
             )
-            .await?;
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(
+                    task_id = payload.task_id,
+                    subtask_id = payload.subtask_id,
+                    execution_attempt_id = %attempt_id,
+                    step = "reopen_guidance",
+                    status = error.status().as_u16(),
+                    "chat:retry step failed"
+                );
+            })?;
         }
-        super::chat_trigger::trigger_existing(state, &prepared.turn, user_id).await
+        super::chat_trigger::trigger_existing(state, &prepared.turn, user_id, &attempt_id).await
     }
     .await;
     match triggered {
-        Ok(()) => Ok(Reply::payload(json!({
-            "success": true,
-            "execution_attempt_id": super::chat_trigger::device_attempt_id(&prepared.turn.task_json, payload.subtask_id)
-        }))),
-        Err(error) => {
-            tracing::error!(
-                ?error,
+        Ok(()) => {
+            tracing::info!(
                 task_id = payload.task_id,
                 subtask_id = payload.subtask_id,
+                execution_attempt_id = %attempt_id,
+                "chat:retry execution trigger accepted"
+            );
+            Ok(Reply::payload(json!({
+                "success": true,
+                "execution_attempt_id": attempt_id
+            })))
+        }
+        Err(error) => {
+            tracing::error!(
+                task_id = payload.task_id,
+                subtask_id = payload.subtask_id,
+                execution_attempt_id = %attempt_id,
+                status = error.status().as_u16(),
                 "chat:retry trigger failed"
             );
             finalize_retry_failure(
@@ -177,6 +209,7 @@ enum RetryFailure {
 struct PreparedRetry {
     turn: ChatTurn,
     was_cancelled: bool,
+    original_bot_id: Option<i64>,
 }
 
 /// One failed assistant subtask (`fetch_retry_context`).
@@ -192,6 +225,8 @@ struct FailedSubtask {
     status: String,
     #[mysql(rename = "message_id")]
     message_id: i64,
+    #[mysql(rename = "bot_ids")]
+    bot_ids: Option<Json<Option<Vec<i64>>>>,
     #[mysql(rename = "executor_name")]
     executor_name: Option<String>,
     #[mysql(rename = "executor_namespace")]
@@ -281,7 +316,9 @@ async fn prepare_retry(
     if user.is_none() {
         return Err(RetryFailure::Ack(error_ack("User not found")));
     }
-    let bot_ids = team_bot_ids(state, &team).await?;
+    let stored_bot_ids = failed.bot_ids.and_then(|ids| ids.0).unwrap_or_default();
+    let original_bot_id = stored_bot_ids.first().copied();
+    let bot_ids = retry_bot_ids(state, &team, &task_json, stored_bot_ids).await?;
     let retry_result = failed
         .result
         .as_ref()
@@ -318,6 +355,7 @@ async fn prepare_retry(
         .map(str::to_string);
     Ok(PreparedRetry {
         was_cancelled: failed.status == "CANCELLED",
+        original_bot_id,
         turn: ChatTurn {
             device_bot: None,
             task_id: payload.task_id,
@@ -367,7 +405,7 @@ async fn fetch_failed_subtask(
     payload: &RetryPayload,
 ) -> Result<Option<FailedSubtask>, RetryFailure> {
     let statement = format!(
-        "SELECT id, task_id, team_id, parent_id, status, message_id, executor_name, \
+        "SELECT id, task_id, team_id, parent_id, status, message_id, bot_ids, executor_name, \
          executor_namespace, result, created_at FROM `{table}` WHERE id = ? AND task_id = ? \
          AND `role` = 'ASSISTANT' LIMIT 1"
     );
@@ -615,22 +653,72 @@ fn extract_model_override_info(task_json: &Value) -> (Option<String>, Option<Str
     (if force { model_id } else { None }, model_type)
 }
 
-/// The team's member bot ids (`get_bot_ids_from_team`).
-async fn team_bot_ids(
+/// Python validates a pipeline's current stage against the original subtask
+/// binding. Historical rows without that binding use the current stage Bot.
+async fn retry_bot_ids(
     state: &AppState,
     team: &crate::responses::create::resolution::KindRow,
+    task: &Value,
+    stored_bot_ids: Vec<i64>,
 ) -> Result<Vec<i64>, RetryFailure> {
+    use crate::responses::create::resolution::resolve_team_bots;
+
+    let team_json = &team.json.0;
+    let spec = &task["spec"];
+    let pipeline = team_json["spec"]["collaborationModel"] == "pipeline";
+    if pipeline {
+        let reference = &spec["teamRef"];
+        let owner = &reference["user_id"];
+        if reference["name"] != team.name
+            || reference["namespace"].as_str().unwrap_or("default") != team.namespace
+            || !owner.is_null()
+                && owner.as_i64().or_else(|| owner.as_str()?.parse().ok()) != Some(team.user_id)
+        {
+            return Err(RetryFailure::Ack(error_ack(
+                "Pipeline Team binding changed",
+            )));
+        }
+        if !stored_bot_ids.is_empty() {
+            return Ok(stored_bot_ids);
+        }
+    }
     let cache = crate::task_skills::kinds::KindCacheStore::new(
         &state.mysql,
         state.redis.as_ref(),
         state.erp.as_ref(),
         &state.entity_resolvers,
     );
-    let bots =
-        crate::responses::create::resolution::resolve_team_bots(&cache, team.user_id, &team.json.0)
+    if pipeline {
+        let stage = match &spec["currentStage"] {
+            Value::Null => Some(0),
+            index => index.as_u64().and_then(|value| usize::try_from(value).ok()),
+        };
+        let member = stage
+            .and_then(|index| team_json["spec"]["members"].get(index))
+            .ok_or_else(|| RetryFailure::Ack(error_ack("Pipeline stage is out of range")))?;
+        let reference = &member["botRef"];
+        let unavailable = || RetryFailure::Ack(error_ack("Pipeline stage Bot is unavailable"));
+        let name = reference["name"].as_str().ok_or_else(unavailable)?;
+        let namespace = reference["namespace"].as_str().unwrap_or("default");
+        let bot = cache
+            .get_by_name_and_namespace_row(team.user_id, "Bot", namespace, name)
             .await
-            .map_err(|_| RetryFailure::Internal)?;
-    Ok(bots.bot_ids)
+            .map_err(|error| {
+                tracing::warn!(
+                    team_id = team.id,
+                    mysql_code = error.database_code(),
+                    step = "resolve_legacy_pipeline_stage_bot",
+                    "chat:retry preparation failed"
+                );
+                RetryFailure::Internal
+            })?
+            .ok_or_else(unavailable)?;
+        return Ok(vec![bot.kinds_id]);
+    }
+    resolve_team_bots(&cache, team.user_id, team_json)
+        .await
+        .map(|bots| bots.bot_ids)
+        .map_err(|_| RetryFailure::Internal)
 }
 
 /// `datetime.now().isoformat()`.
@@ -646,7 +734,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn failed_subtask_retry_read_decodes_session_proof() {
+    async fn failed_subtask_retry_preserves_stage_bot_and_session_proof() {
         use crate::sql_test_support::mysql_rows::{MysqlRows, Value as SqlValue};
 
         let result = json!({
@@ -675,6 +763,7 @@ mod tests {
                 ("parent_id", SqlValue::I64(19)),
                 ("status", SqlValue::Text("FAILED".into())),
                 ("message_id", SqlValue::I64(2)),
+                ("bot_ids", SqlValue::Text("[23]".into())),
                 ("executor_name", SqlValue::Text("executor-1".into())),
                 ("executor_namespace", SqlValue::Text("default".into())),
                 ("result", SqlValue::Text(result.to_string())),
@@ -693,6 +782,47 @@ mod tests {
             .unwrap_or_else(|_| panic!("failed subtask must decode"))
             .expect("failed subtask");
         let result = failed.result.expect("persisted result").0.to_value();
+        let team = crate::responses::create::resolution::KindRow {
+            id: 5,
+            user_id: 0,
+            name: "pipeline".into(),
+            namespace: "default".into(),
+            kind: "Team".into(),
+            json: Json(json!({"spec": {
+                "collaborationModel": "pipeline",
+                "members": [
+                    {"botRef": {"name": "first"}},
+                    {"botRef": {"name": "second"}}
+                ]
+            }})),
+            is_active: 1,
+            created_at: None,
+            updated_at: None,
+        };
+        let stored = failed
+            .bot_ids
+            .and_then(|ids| ids.0)
+            .expect("persisted Bot IDs");
+        for (owner, valid) in [
+            (Value::Null, true),
+            (json!(0), true),
+            (json!("0"), true),
+            (json!("1"), false),
+            (json!("unknown"), false),
+        ] {
+            let task = json!({"spec": {"currentStage": 1, "teamRef": {
+                "name": "pipeline", "user_id": owner
+            }}});
+            let result = retry_bot_ids(&state, &team, &task, stored.clone()).await;
+            if valid {
+                assert_eq!(
+                    result.unwrap_or_else(|_| panic!("expected binding to match owner {owner}")),
+                    vec![23]
+                );
+            } else {
+                assert!(matches!(result, Err(RetryFailure::Ack(_))), "owner {owner}");
+            }
+        }
 
         assert_eq!(
             normalize_executor_session(result.get("executor_session")),

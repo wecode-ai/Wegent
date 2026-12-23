@@ -118,7 +118,9 @@ export function CloudWorkPage() {
   const cloudConnection = useOptionalCloudConnection()
   const deviceCheck = cloudWorkStatus.deviceInventory
   const loadingDevices =
-    cloudConnection.isConnected && (deviceCheck === 'idle' || deviceCheck === 'syncing')
+    cloudConnection.isConnected &&
+    cloudDevices.length === 0 &&
+    (deviceCheck === 'idle' || deviceCheck === 'syncing')
   const refreshCloudDevices = useCallback(async () => {
     try {
       await refreshDevices({ cloudOnly: true })
@@ -199,7 +201,7 @@ export function CloudWorkPage() {
         >
           <main
             data-testid="cloud-work-page"
-            className="min-w-0 flex-1 overflow-y-auto bg-background"
+            className="min-w-0 flex-1 overflow-y-auto bg-background [scrollbar-gutter:stable]"
           >
             <div className="mx-auto w-full max-w-5xl px-4 pb-12 pt-6 md:px-8 md:pt-8">
               <header className="flex flex-wrap items-center gap-2">
@@ -264,7 +266,11 @@ export function CloudWorkPage() {
                   </p>
                 )}
                 {loadingDevices && (
-                  <p role="status" className="text-sm text-text-secondary">
+                  <p
+                    role="status"
+                    data-testid="cloud-work-devices-loading"
+                    className="text-sm text-text-secondary"
+                  >
                     {t('workbench.cloud_work_devices_loading')}
                   </p>
                 )}
@@ -387,7 +393,11 @@ export function CloudWorkPage() {
                   </>
                 ) : projectsFailed || deviceCheck === 'unavailable' ? null : loadingProjects ||
                   loadingDevices ? (
-                  <p role="status" className="text-sm text-text-secondary">
+                  <p
+                    role="status"
+                    data-testid="cloud-work-projects-loading"
+                    className="text-sm text-text-secondary"
+                  >
                     {t('workbench.cloud_work_projects_loading')}
                   </p>
                 ) : (

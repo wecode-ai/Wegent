@@ -3018,12 +3018,53 @@ fn process_environment_merges_runtime_proxy_and_stable_mcp_auth() {
 
 #[test]
 fn base_process_environment_keeps_browser_auth_when_bridge_is_unavailable() {
+    let base = codex_base_process_environment();
     assert_eq!(
-        codex_base_process_environment()
-            .get("WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION")
+        base.get("WEGENT_CODEX_BROWSER_MCP_AUTHORIZATION")
             .map(String::as_str),
         Some("Bearer test-browser-mcp-instance-token")
     );
+    assert_eq!(
+        base.get("WEGENT_CODEX_COMPUTER_USE_MCP_AUTHORIZATION")
+            .map(String::as_str),
+        Some("Bearer test-computer-use-mcp-instance-token")
+    );
+}
+
+#[test]
+fn computer_use_mcp_config_uses_in_process_http_endpoint_with_task_header() {
+    let _guard = crate::test_env::lock();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvRestore::capture("WEGENT_EXECUTOR_HOME");
+    env::set_var("WEGENT_EXECUTOR_HOME", home.path());
+    let runtime_dir = home.path().join("runtime");
+    fs::create_dir_all(&runtime_dir).unwrap();
+    fs::write(
+        runtime_dir.join("computer-use-bridge.json"),
+        r#"{"address":"127.0.0.1:43129","token":"bridge-secret"}"#,
+    )
+    .unwrap();
+
+    let request = ExecutionRequest::default();
+    let (overrides, env) = computer_use_mcp_config_overrides(&request, "task-42");
+    assert_eq!(
+        env.get("WEGENT_CODEX_COMPUTER_USE_MCP_AUTHORIZATION")
+            .map(String::as_str),
+        Some("Bearer test-computer-use-mcp-instance-token")
+    );
+    assert!(overrides.contains(&"mcp_servers.wework_computer.enabled=true".to_owned()));
+    assert!(overrides.contains(&"mcp_servers.wework_computer.required=false".to_owned()));
+    assert!(overrides
+        .contains(&"mcp_servers.wework_computer.url=\"http://127.0.0.1:3/mcp\"".to_owned()));
+    assert!(overrides.contains(
+        &"mcp_servers.wework_computer.env_http_headers.Authorization=\"WEGENT_CODEX_COMPUTER_USE_MCP_AUTHORIZATION\"".to_owned()
+    ));
+    assert!(overrides.contains(
+        &"mcp_servers.wework_computer.http_headers.X-Wework-Computer-Task-Id=\"task-42\""
+            .to_owned()
+    ));
+    assert!(!overrides.iter().any(|entry| entry.contains(".command=")));
+    assert!(!overrides.iter().any(|entry| entry.contains(".args=")));
 }
 
 #[test]

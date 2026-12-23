@@ -11,7 +11,6 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.schemas.model_runtime import (
     StatelessResponseCreateRequest,
@@ -23,9 +22,6 @@ from app.services.model_runtime import stateless_runtime_service
 router = APIRouter()
 
 
-@standalone_route(
-    router.post("/responses", response_model=StatelessResponseCreateResult)
-)
 async def create_stateless_response(
     request: StatelessResponseCreateRequest,
     db: Session = Depends(get_db),

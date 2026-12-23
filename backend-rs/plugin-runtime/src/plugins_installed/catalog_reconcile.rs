@@ -29,7 +29,7 @@ use crate::plugins_marketplace::db::{
     GRANT_COLUMNS, InstalledKindRow, KIND_COLUMNS, PLUGIN_COLUMNS, PluginReleaseRow, PluginRow,
     RELEASE_COLUMNS, ResourceMemberRow,
 };
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 use super::auto_update::{
     apply_manifest_account_auth, can_access_plugin, load_access_context_on,
@@ -83,7 +83,7 @@ pub(super) const FAILED_DEVICE_ROWS_QUERY: &str = "SELECT plugin_device_installa
 /// never referenced between helper calls; `get_release` always queries, and
 /// `_latest_release` only reuses the caller's `release` local when both read
 /// the same id.
-async fn get_plugin<Q: MysqlQuery>(
+async fn get_plugin<Q: MysqlExecutor>(
     alive: &[Option<&PluginRow>],
     mysql: &mut Q,
     id: i64,
@@ -103,7 +103,7 @@ async fn get_plugin<Q: MysqlQuery>(
 
 /// `db.get(PluginRelease, id)`: never an identity-map hit between helper
 /// calls, because no strong reference to a release row survives them.
-async fn get_release<Q: MysqlQuery>(
+async fn get_release<Q: MysqlExecutor>(
     mysql: &mut Q,
     id: i64,
 ) -> MysqlResult<Option<PluginReleaseRow>> {
@@ -119,7 +119,7 @@ async fn get_release<Q: MysqlQuery>(
 /// an identity-map hit only when the caller's `release` local already holds
 /// that row (both reads use the same id inside one
 /// `_reconcile_installed_kind_catalog_ref` call).
-async fn get_release_or_alive<Q: MysqlQuery>(
+async fn get_release_or_alive<Q: MysqlExecutor>(
     alive_release: Option<&PluginReleaseRow>,
     mysql: &mut Q,
     id: i64,
@@ -186,7 +186,7 @@ pub(super) async fn plugin_can_access<Q, R>(
     user_id: i64,
 ) -> MysqlResult<bool>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
+    Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
     if plugin.visibility == "public" {
@@ -238,7 +238,7 @@ async fn published_plugin_by_key<Q, R>(
     marketplace: &str,
 ) -> MysqlResult<Option<PluginRow>>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
+    Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
     let normalized = plugin_key.trim();
@@ -289,7 +289,7 @@ async fn matching_published_plugin<Q, R>(
     request: &PluginMatch<'_>,
 ) -> MysqlResult<Option<PluginRow>>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
+    Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
     let alive = [matched_alive, caller_plugin];
@@ -326,7 +326,7 @@ where
 /// `caller_release` is the caller's live `release` local, which keeps the row
 /// in the identity map for the duration of one
 /// `_reconcile_installed_kind_catalog_ref` call.
-async fn latest_release<Q: MysqlQuery>(
+async fn latest_release<Q: MysqlExecutor>(
     caller_release: Option<&PluginReleaseRow>,
     mysql: &mut Q,
     plugin: &PluginRow,
@@ -341,7 +341,7 @@ async fn latest_release<Q: MysqlQuery>(
 /// `_installed_kind_catalog_score`: catalog-match scoring for the keeper
 /// choice. The call's own `plugin`/`release` locals die at return, so only the
 /// enclosing function's `matched` local can serve a plugin without a query.
-async fn installed_kind_catalog_score<Q: MysqlQuery>(
+async fn installed_kind_catalog_score<Q: MysqlExecutor>(
     matched_alive: Option<&PluginRow>,
     mysql: &mut Q,
     json: &Value,
@@ -391,7 +391,7 @@ async fn reconcile_installed_kind_catalog_ref<Q, R>(
     plugin_key: &str,
 ) -> MysqlResult<bool>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
+    Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
     let json = row.json.0.to_value();
@@ -492,7 +492,7 @@ where
 }
 
 /// Refresh the auth snapshot without changing the selected package or its device state.
-async fn repair_current_account_auth<Q: MysqlQuery>(
+async fn repair_current_account_auth<Q: MysqlExecutor>(
     mysql: &mut Q,
     row: &InstalledKindRow,
     mut document: Value,
@@ -534,7 +534,7 @@ pub(super) async fn reconcile_installed_catalog_refs<Q, R>(
     installed_ids: Option<&[i64]>,
 ) -> MysqlResult<CatalogChanges>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
+    Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
     let rows: Vec<InstalledKindRow> = match installed_ids {
@@ -569,7 +569,7 @@ pub(super) async fn reconcile_for_install<Q, R>(
     plugin_id: i64,
 ) -> MysqlResult<CatalogChanges>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
+    Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
     let sql = sql(LIST_INSTALLED_QUERY, KIND_COLUMNS).replacen('?', &user_id.to_string(), 1);
@@ -619,7 +619,7 @@ async fn repair_rows<Q, R>(
     rows: Vec<InstalledKindRow>,
 ) -> MysqlResult<CatalogChanges>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
+    Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
     if rows.is_empty() {

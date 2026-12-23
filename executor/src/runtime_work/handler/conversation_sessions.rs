@@ -566,6 +566,8 @@ impl RuntimeWorkRpcHandler {
                 true,
             )
         });
+        // All segments share this task's immutable presentation snapshot.
+        let presentations = OnceLock::new();
         for (thread, home, is_historical) in active.chain(segments) {
             if matches.len() == limit {
                 capped = true;
@@ -582,7 +584,7 @@ impl RuntimeWorkRpcHandler {
                 link
             };
             let result = self
-                .search_thread_transcript(&request, Some(native_link))
+                .search_thread_transcript(&request, Some(native_link), &presentations)
                 .await?;
             total += result["totalMatches"].as_u64().unwrap_or(0);
             capped |= result["isCapped"] == true;

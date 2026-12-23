@@ -8,6 +8,7 @@ import {
   getRuntimeConversationQueuedMessages,
   getRuntimeConversationQueuePaused,
   getRuntimeConversationSnapshot,
+  isLocalComposerAction,
   subscribeRuntimeConversation,
 } from './runtimeConversationCache'
 
@@ -51,7 +52,7 @@ export function useRuntimeConversationSnapshot(address: RuntimeTaskAddress | nul
       let cancel: (() => void) | undefined
       const unsubscribe = subscribeRuntimeConversation(address, (action, coalesced) => {
         // Atomic snapshots and local input are immediate. Only incremental stream events wait.
-        if (coalesced || !action || action.type === 'user_added') {
+        if (coalesced || !action || isLocalComposerAction(action)) {
           cancel?.()
           cancel = undefined
           listener()

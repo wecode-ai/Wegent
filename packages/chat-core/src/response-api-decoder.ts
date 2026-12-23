@@ -265,7 +265,7 @@ export function normalizeTokenUsageBreakdown(
     ) ?? 0;
   const totalTokens =
     optionalFiniteNumberField(value, "totalTokens", "total_tokens") ??
-    inputTokens + outputTokens + reasoningOutputTokens;
+    inputTokens + outputTokens;
 
   return {
     totalTokens,

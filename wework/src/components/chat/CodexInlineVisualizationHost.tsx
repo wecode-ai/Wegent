@@ -1,4 +1,12 @@
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import { useMarkdownWindowingScope } from '@wegent/collaboration/markdown'
 import {
   createAsyncResource,
   getIdleResourceSnapshot,
@@ -24,6 +32,32 @@ const MAX_FRAME_HEIGHT = 1200
 const DEFAULT_FRAME_HEIGHT = 480
 const RESIZE_MESSAGE_TYPE = 'wework-inline-visualization-resize'
 const THEME_MESSAGE_TYPE = 'wework-inline-visualization-theme'
+
+// Publish files that finish in separate IPC tasks together. Deferring measurement
+// instead would leave the virtualizer one frame behind the visible cards.
+const readyDocuments = new Set<() => void>()
+let documentFrame: number | undefined
+
+function waitForDocumentFrame(signal: AbortSignal) {
+  signal.throwIfAborted()
+  return new Promise<void>(resolve => {
+    const finish = () => {
+      signal.removeEventListener('abort', finish)
+      readyDocuments.delete(finish)
+      if (readyDocuments.size === 0 && documentFrame !== undefined) {
+        cancelAnimationFrame(documentFrame)
+        documentFrame = undefined
+      }
+      resolve()
+    }
+    signal.addEventListener('abort', finish, { once: true })
+    readyDocuments.add(finish)
+    documentFrame ??= requestAnimationFrame(() => {
+      documentFrame = undefined
+      readyDocuments.forEach(ready => ready())
+    })
+  })
+}
 
 // Codex visualization files are fragments that consume this host contract.
 const CODEX_VISUALIZATION_HOST_STYLES = `
@@ -109,6 +143,7 @@ export function CodexInlineVisualizationHost({
         async signal => {
           if (!sourcePath || !sourceUrl) throw new Error('A visualization source is required')
           const fragment = await readInlineVisualizationHtml(sourcePath)
+          await waitForDocumentFrame(signal)
           signal.throwIfAborted()
           return URL.createObjectURL(
             new Blob(
@@ -155,23 +190,32 @@ export function CodexInlineVisualizationHost({
       const source = frame?.contentWindow
       if (!frame || !source) return
       updateFrameTheme()
+      let resizeFrame: number | undefined
+      let pendingHeight: number
       const unsubscribe = subscribeFrameMessages(source, event => {
         if (isResizeMessage(event.data, resizeToken)) {
-          setFrameHeight(
-            Math.min(MAX_FRAME_HEIGHT, Math.max(MIN_FRAME_HEIGHT, Math.ceil(event.data.height)))
+          // Let React commit sibling card resizes together before measuring their row.
+          pendingHeight = Math.min(
+            MAX_FRAME_HEIGHT,
+            Math.max(MIN_FRAME_HEIGHT, Math.ceil(event.data.height))
           )
+          if (resizeFrame !== undefined) return
+          resizeFrame = requestAnimationFrame(() => {
+            resizeFrame = undefined
+            setFrameHeight(pendingHeight)
+          })
         } else {
           forwardVisualizationWheel(frame, event.data, resizeToken)
         }
       })
       return () => {
         unsubscribe()
+        if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
         frameRef.current = null
       }
     },
     [resizeToken, updateFrameTheme]
   )
-  if (!sourceUrl) return null
   const currentDocument =
     document.status === 'error'
       ? { status: 'error' as const }
@@ -179,9 +223,17 @@ export function CodexInlineVisualizationHost({
         ? { status: 'loaded' as const, url: document.data }
         : undefined
   const frameUrl = currentDocument?.status === 'loaded' ? currentDocument.url : 'about:blank'
+  const scope = useMarkdownWindowingScope()
+  const containerRef = useRef<HTMLDivElement>(null)
+  // Commit the row size before reader compensation can move the frame out of the virtual range.
+  useLayoutEffect(() => {
+    if (containerRef.current) scope?.onChunkLayout(containerRef.current)
+  }, [scope, currentDocument?.status, frameHeight, sourceUrl])
+  if (!sourceUrl) return null
 
   return (
     <div
+      ref={containerRef}
       data-scroll-anchor
       data-testid="codex-inline-visualization"
       data-visualization-mode={mode ?? 'inline'}

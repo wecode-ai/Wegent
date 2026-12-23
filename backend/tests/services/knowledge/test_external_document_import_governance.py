@@ -311,7 +311,7 @@ def test_manager_reimports_with_original_importers_source_authorization(
     node = _create_synced_node(test_db, test_user.id, "owner-source")
     monkeypatch.setattr(
         "app.services.dingtalk_doc_service.DingTalkDocService.is_configured",
-        lambda user: user.id == test_user.id,
+        lambda user, db, service_id="docs": user.id == test_user.id,
     )
     document = external_document_import_service.import_document(
         test_db, test_user, kb_id, "dingtalk", node.dingtalk_node_id

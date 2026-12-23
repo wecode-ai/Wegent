@@ -29,7 +29,6 @@ from app.api.plugin_submission_auth import (
     _ensure_submission_matches_task_token,
     _get_plugin_submission_auth,
 )
-from app.api.router import standalone_route
 from app.core import security
 from app.core.auth_utils import is_api_key, verify_api_key
 from app.core.config import settings
@@ -187,10 +186,6 @@ async def sync_installed_plugins_to_device(
     )
 
 
-@router.post(
-    "/installed/{installed_id}/sync-device",
-    response_model=PluginDeviceSyncResponse,
-)
 async def sync_installed_plugin_to_device(
     installed_id: int,
     device_id: str,
@@ -224,9 +219,6 @@ async def sync_installed_plugin_to_device(
     )
 
 
-@standalone_route(
-    router.post("/installed/report-device", response_model=PluginDeviceReportResponse)
-)
 def report_installed_plugins_on_device(
     payload: PluginDeviceReportRequest,
     device_id: str,
@@ -256,11 +248,6 @@ def report_installed_plugins_on_device(
     )
 
 
-@router.post(
-    "/upload",
-    response_model=InstalledPlugin,
-    status_code=status.HTTP_201_CREATED,
-)
 async def upload_plugin(
     file: UploadFile = File(...),
     enabled: bool = Form(True),
@@ -300,9 +287,6 @@ async def upload_plugin(
     return installed
 
 
-@standalone_route(
-    router.get("/marketplace/{plugin_id}", response_model=PluginMarketplaceItem)
-)
 def get_marketplace_plugin(
     plugin_id: int,
     device_id: str | None = None,
@@ -317,11 +301,6 @@ def get_marketplace_plugin(
     )
 
 
-@standalone_route(
-    router.get(
-        "/marketplace/{plugin_id}/releases", response_model=PluginReleaseListResponse
-    )
-)
 def list_marketplace_plugin_releases(
     plugin_id: int,
     db: Session = Depends(get_db),
@@ -332,12 +311,6 @@ def list_marketplace_plugin_releases(
     )
 
 
-@standalone_route(
-    router.get(
-        "/marketplace/{plugin_id}/access",
-        response_model=PluginAccessResponse,
-    )
-)
 def get_marketplace_plugin_access(
     plugin_id: int,
     db: Session = Depends(get_db),
@@ -350,12 +323,6 @@ def get_marketplace_plugin_access(
     )
 
 
-@standalone_route(
-    router.put(
-        "/marketplace/{plugin_id}/access",
-        response_model=PluginAccessResponse,
-    )
-)
 async def update_marketplace_plugin_access(
     plugin_id: int,
     request: PluginAccessUpdateRequest,
@@ -400,10 +367,6 @@ async def update_marketplace_plugin_access(
     return access
 
 
-@router.get(
-    "/marketplace/{plugin_id}/delete-impact",
-    response_model=PluginDeleteImpactResponse,
-)
 def get_marketplace_plugin_delete_impact(
     plugin_id: int,
     db: Session = Depends(get_db),
@@ -416,10 +379,6 @@ def get_marketplace_plugin_delete_impact(
     )
 
 
-@router.delete(
-    "/marketplace/{plugin_id}",
-    response_model=PluginDeleteResponse,
-)
 async def delete_marketplace_plugin(
     plugin_id: int,
     request: PluginDeleteRequest,
@@ -472,10 +431,6 @@ async def delete_marketplace_plugin(
     return PluginDeleteResponse(pendingDeviceCount=pending_device_count)
 
 
-@router.post(
-    "/marketplace/{plugin_id}/copy",
-    response_model=PluginCopyResponse,
-)
 def copy_marketplace_plugin(
     plugin_id: int,
     db: Session = Depends(get_db),
@@ -494,12 +449,6 @@ def copy_marketplace_plugin(
         ) from exc
 
 
-@standalone_route(
-    router.post(
-        "/marketplace/{marketplace_id}/install",
-        response_model=PluginMarketplaceInstallResponse,
-    )
-)
 async def install_marketplace_plugin(
     marketplace_id: int,
     background_tasks: BackgroundTasks,
@@ -596,10 +545,6 @@ async def install_marketplace_plugin(
     return PluginMarketplaceInstallResponse(plugin=enriched.items[0], sync=sync)
 
 
-@router.post(
-    "/builtin/{plugin_key}/ensure-installed",
-    response_model=PluginMarketplaceInstallResponse,
-)
 async def ensure_builtin_plugin_installed(
     plugin_key: str,
     request: BuiltinPluginInstallRequest,
@@ -682,7 +627,6 @@ async def _read_plugin_upload(file: UploadFile) -> bytes:
     return b"".join(chunks)
 
 
-@standalone_route(router.get("/installed/{installed_id}/download"))
 def download_installed_plugin(
     installed_id: int,
     expected_release_id: int | None = None,
@@ -725,9 +669,6 @@ def download_installed_plugin(
     )
 
 
-@standalone_route(
-    router.put("/installed/{installed_id}", response_model=InstalledPlugin)
-)
 async def update_installed_plugin(
     installed_id: int,
     request: InstalledPluginUpdateRequest,
@@ -799,9 +740,6 @@ async def update_installed_plugin(
     return enriched.items[0]
 
 
-@standalone_route(
-    router.delete("/installed/{installed_id}", status_code=status.HTTP_204_NO_CONTENT)
-)
 @trace_async(
     tracer_name="backend.plugins", span_name="plugins.uninstall_account_plugin"
 )
@@ -872,14 +810,6 @@ async def uninstall_installed_plugin(
         )
 
 
-@standalone_route(
-    router.post(
-        "/submissions/init",
-        response_model=PluginSubmissionInitResponse,
-        response_model_exclude_none=True,
-        status_code=status.HTTP_201_CREATED,
-    )
-)
 def init_plugin_submission(
     request: PluginSubmissionInitRequest,
     db: Session = Depends(get_db),
@@ -914,7 +844,6 @@ def init_plugin_submission(
         ) from exc
 
 
-@standalone_route(router.put("/submissions/{submission_id}/artifact", status_code=204))
 @trace_async("upload_plugin_submission_artifact", "marketplace.api")
 async def upload_plugin_submission_artifact(
     submission_id: int,
@@ -955,12 +884,6 @@ async def upload_plugin_submission_artifact(
     return Response(status_code=204)
 
 
-@standalone_route(
-    router.post(
-        "/submissions/{submission_id}/complete",
-        response_model=PluginSubmissionCompleteResponse,
-    )
-)
 def complete_plugin_submission(
     submission_id: int,
     db: Session = Depends(get_db),
@@ -989,10 +912,6 @@ def complete_plugin_submission(
     return PluginSubmissionCompleteResponse(submission=item, plugin=plugin)
 
 
-@router.post(
-    "/submissions/{submission_id}/cancel",
-    response_model=PluginSubmissionItem,
-)
 def cancel_plugin_submission(
     submission_id: int,
     db: Session = Depends(get_db),
@@ -1007,7 +926,6 @@ def cancel_plugin_submission(
     )
 
 
-@router.get("/submissions/{submission_id}", response_model=PluginSubmissionItem)
 def get_plugin_submission(
     submission_id: int,
     db: Session = Depends(get_db),

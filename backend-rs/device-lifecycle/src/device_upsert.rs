@@ -112,11 +112,8 @@ pub async fn match_cloud_device(
             .await
         })
         .await;
-    let (row_id, reactivated) = match outcome {
-        Ok(CloudMatch::Matched {
-            row_id,
-            reactivated,
-        }) => (row_id, reactivated),
+    let (row, reactivated) = match outcome {
+        Ok(CloudMatch::Matched { row, reactivated }) => (row, reactivated),
         Ok(CloudMatch::None) => return Ok(None),
         Ok(CloudMatch::Rejected(rejected)) => return Err(rejected),
         Err(error) => {
@@ -125,21 +122,11 @@ pub async fn match_cloud_device(
         }
     };
     // Runtime pins, transfer settings and presence do not change aliases.
-    // Publish a restoration after commit, even if the reload fails.
+    // Publish a restoration only after commit.
     if reactivated && let Some(redis) = redis {
         wegent_devices::device_identity_lock::invalidate_aliases(redis, user_id).await;
     }
-    // A missing row must not create a replacement for the committed identity.
-    let refresh_failed = || RuntimeInstanceMismatch("cloud device refresh failed".into());
-    mysql
-        .fetch_optional(DEVICE_BY_ID_QUERY, (row_id, user_id))
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, user_id, row_id, "cloud device post-commit reload failed");
-            refresh_failed()
-        })?
-        .map(Some)
-        .ok_or_else(refresh_failed)
+    Ok(Some(row))
 }
 
 /// Owner and managed-row locks span validation and the Runtime pin.
@@ -204,7 +191,9 @@ where
             .await?;
     }
     Ok(CloudMatch::Matched {
-        row_id: row.id,
+        row: transaction
+            .fetch_one(DEVICE_BY_ID_QUERY, (row.id, user_id))
+            .await?,
         reactivated,
     })
 }
@@ -308,7 +297,10 @@ fn managed_cloud_registration(
 
 /// One `_match_cloud_device_sync` outcome inside its single transaction.
 enum CloudMatch {
-    Matched { row_id: i64, reactivated: bool },
+    Matched {
+        row: DeviceKindRow,
+        reactivated: bool,
+    },
     None,
     Rejected(RuntimeInstanceMismatch),
 }

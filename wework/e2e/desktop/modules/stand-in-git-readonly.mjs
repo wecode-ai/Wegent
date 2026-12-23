@@ -177,7 +177,7 @@ child.on('exit', (code, signal) => {
             !result.includes('canonicalEventId'),
             'A denied write must not produce an outgoing receipt'
           )
-          events = [assistantMessage('只读验证完成；已取消外部写入。')]
+          events = [assistantMessage('【已处理】只读验证完成；已取消外部写入。')]
         } else if (requestContainsToolOutput(body, 'git-live-read')) {
           const result = JSON.parse(readMcpToolOutput(body, 'git-live-read'))
           assert.equal(result.data.full_name, live.repository)
@@ -403,6 +403,58 @@ child.on('exit', (code, signal) => {
         )
         await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
         await verifyReadOnlyWorkActivity(control, work.taskId, captureScreenshot)
+        const reportToggle = '[data-testid="stand-in-report-toggle"]'
+        const reportRow = `[data-testid="stand-in-report-row-${work.taskId}"]`
+        await control.command('clickWhenEnabled', reportToggle, { timeoutMs: 3000 })
+        await control.command('waitFor', reportRow, { visible: true, timeoutMs: 5000 })
+        const reportGeometry = async () => {
+          const selector = ['today', 'brief', 'duration-ring']
+            .map(id => `[data-testid="stand-in-report-${id}"]`)
+            .join(', ')
+          const metrics = JSON.parse(await control.command('getElementMetrics', selector))
+          assert.equal(metrics.length, 3, 'Date control, brief and duration ring are mounted')
+          return metrics.map(({ left, top, width, height }) => [left, top, width, height])
+        }
+        const initialGeometry = await reportGeometry()
+        for (const period of ['yesterday', 'week', 'today']) {
+          const tab = `[data-testid="stand-in-report-${period}"]`
+          await control.command('clickWhenEnabled', tab, { timeoutMs: 3000 })
+          await control.command('waitFor', `${tab}[aria-checked="true"]`, {
+            visible: true,
+            timeoutMs: 3000,
+          })
+          assert.deepEqual(
+            await reportGeometry(),
+            initialGeometry,
+            `Report controls and brief stay aligned when switching to ${period}`
+          )
+        }
+        const selectReportSource = async source => {
+          await control.command('clickWhenEnabled', '[data-testid="stand-in-report-source"]', {
+            timeoutMs: 3000,
+          })
+          await control.command(
+            'clickWhenEnabled',
+            `[data-testid="stand-in-report-source-${source}"]`,
+            {
+              timeoutMs: 3000,
+            }
+          )
+        }
+        await selectReportSource('collaboration')
+        await control.command('waitFor', reportRow, { visible: false, timeoutMs: 3000 })
+        await selectReportSource('github')
+        await control.command('waitFor', reportRow, { visible: true, timeoutMs: 3000 })
+        await control.command('clickWhenEnabled', reportRow, { timeoutMs: 3000 })
+        await control.command('waitFor', '[data-testid="stand-in-report-details"]', {
+          visible: true,
+          timeoutMs: 3000,
+        })
+        await control.command('clickWhenEnabled', reportToggle, { timeoutMs: 3000 })
+        await control.command('waitFor', '[data-testid="stand-in-report"]', {
+          visible: false,
+          timeoutMs: 3000,
+        })
         await openStandInActivity(control)
         await control.command(
           'clickWhenEnabled',

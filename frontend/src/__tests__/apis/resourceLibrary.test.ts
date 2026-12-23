@@ -204,15 +204,17 @@ describe('resourceLibraryApi', () => {
 
   it('loads installs for multiple groups with one request', async () => {
     mockedApiClient.get.mockResolvedValue({ items: [], total: 0 })
+    const { signal } = new AbortController()
 
-    await resourceLibraryApi.listGroupInstallsBatch(['engineering', 'product/platform'], {
-      resourceType: 'skill',
-      page: 1,
-      limit: 100,
-    })
+    await resourceLibraryApi.listGroupInstallsBatch(
+      ['engineering', 'product/platform'],
+      { resourceType: 'skill', page: 1, limit: 100 },
+      signal
+    )
 
     expect(mockedApiClient.get).toHaveBeenCalledWith(
-      '/resource-library/groups/installs?resource_type=skill&page=1&limit=100&group_names=engineering%2Cproduct%2Fplatform'
+      '/resource-library/groups/installs?resource_type=skill&page=1&limit=100&group_names=engineering%2Cproduct%2Fplatform',
+      { signal }
     )
   })
 })

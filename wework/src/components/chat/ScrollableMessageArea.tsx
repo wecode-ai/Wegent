@@ -1,5 +1,7 @@
 import type { McpAppConversationServices } from '@/api/mcpApps'
+import { useMarkdownServices } from '@wegent/collaboration/markdown'
 import {
+  BatchedAssistantMessageContext,
   ScrollableMessageArea as SharedScrollableMessageArea,
   type ScrollableMessageAreaProps,
 } from '@wegent/collaboration/conversation'
@@ -15,7 +17,7 @@ import type {
 import { DesktopToolServices } from './DesktopToolServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
-import { useConversationSnapshot, type LiveTranscript } from './useConversationSnapshot'
+import { usePresentedTranscript, type LiveTranscript } from './useConversationSnapshot'
 import { ConversationFindBar } from './ConversationFindBar'
 import { useConversationFind, type ConversationFindController } from './useConversationFind'
 import {
@@ -60,10 +62,29 @@ type SearchableMessageAreaProps = Omit<
 // Subscribe below the tool providers and search controls when only the transcript needs deltas.
 function TranscriptMessages({
   transcript,
+  selected,
   ...props
-}: ScrollableMessageAreaProps & { transcript?: LiveTranscript }) {
-  const snapshot = useConversationSnapshot(transcript)
-  return <SharedScrollableMessageArea {...props} {...snapshot} />
+}: ScrollableMessageAreaProps & {
+  transcript?: LiveTranscript
+  selected?: ReturnType<LiveTranscript['getSnapshot']> | null
+}) {
+  const markdown = useMarkdownServices()
+  const { snapshot, batched } = usePresentedTranscript(
+    transcript,
+    selected,
+    markdown.streamingTextFlushIntervalMs
+  )
+  // Find and block-only updates bypass the list buffer and still need Markdown batching.
+  const batchedId = batched ? (snapshot?.messages.at(-1)?.id ?? null) : null
+  return (
+    <BatchedAssistantMessageContext.Provider value={batchedId}>
+      <SharedScrollableMessageArea
+        {...props}
+        messages={snapshot?.messages ?? props.messages}
+        turns={snapshot?.turns ?? props.turns}
+      />
+    </BatchedAssistantMessageContext.Provider>
+  )
 }
 
 export function ScrollableMessageArea({
@@ -160,11 +181,10 @@ export function ScrollableMessageArea({
       trackAssistantMessageCopy={trackAssistantMessageCopy}
     >
       <TranscriptMessages
-        transcript={selected ? undefined : transcript}
+        transcript={transcript}
+        selected={selected}
         {...props}
         {...presentation}
-        messages={selected?.messages ?? props.messages}
-        turns={selected?.turns ?? props.turns}
         conversationKey={
           visibleSearchPage ? `${props.conversationKey ?? ''}:find` : props.conversationKey
         }
@@ -182,6 +202,7 @@ export function ScrollableMessageArea({
             : props.onLoadMoreBefore
         }
         timelineItem={visibleSearchPage ? undefined : props.timelineItem}
+        renderActivityResult={visibleSearchPage ? undefined : props.renderActivityResult}
         renderGapAfterMessage={visibleSearchPage ? undefined : props.renderGapAfterMessage}
         contentFooter={
           visibleSearchPage ? (

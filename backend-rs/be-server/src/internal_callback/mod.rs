@@ -15,6 +15,7 @@
 //! that subsystem; the wrapped emitter's `chat:done` and `task:status` frames
 //! are emitted from here, in the source's order.
 pub(crate) use wegent_channel_streaming::channel;
+mod batch;
 pub(crate) mod completion;
 mod device_dispatch;
 pub(crate) mod dingtalk_card;
@@ -44,6 +45,7 @@ use serde_json::{Map, Value, json};
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlTransaction;
 use emitter::StatusUpdatingEmitter;
 
 /// `CallbackRequest` (`app/api/endpoints/internal/callback.py`).
@@ -88,8 +90,23 @@ async fn handle_callback(
     #[inject(state)] state: &AppState,
     body: serde_json::Value,
 ) -> Result<CallbackResponse, FastApiError> {
-    let request = parse_request(&body)?;
+    let request = parse_request(&body).map_err(validation_error)?;
+    match apply_request(state, request).await? {
+        Outcome::Lifecycle => Ok(CallbackResponse::skipped()),
+        Outcome::Delivered | Outcome::Stale => Ok(CallbackResponse::ok()),
+    }
+}
 
+enum Outcome {
+    Delivered,
+    Lifecycle,
+    Stale,
+}
+
+async fn apply_request(
+    state: &AppState,
+    request: CallbackRequest,
+) -> Result<Outcome, FastApiError> {
     let parser = parser::shared();
     let Some(event) = parser
         .parse(
@@ -101,17 +118,14 @@ async fn handle_callback(
         )
         .map_err(|error| FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.0))?
     else {
-        return Ok(CallbackResponse::skipped());
+        return Ok(Outcome::Lifecycle);
     };
 
-    process_execution_event(
-        state,
-        event,
+    let executor = (
         request.executor_name.as_deref(),
         request.executor_namespace.as_deref(),
-    )
-    .await?;
-    Ok(CallbackResponse::ok())
+    );
+    process_event(state, event, executor, CallbackMode::Immediate).await
 }
 
 /// Apply one executor event through the shared persistence and notification path.
@@ -121,20 +135,33 @@ pub(crate) async fn process_execution_event(
     executor_name: Option<&str>,
     executor_namespace: Option<&str>,
 ) -> Result<(), FastApiError> {
-    process_event(state, event, (executor_name, executor_namespace), false).await
+    process_event(
+        state,
+        event,
+        (executor_name, executor_namespace),
+        CallbackMode::Immediate,
+    )
+    .await
+    .map(|_| ())
 }
 
 pub(crate) async fn process_background_shell_event(
     state: &AppState,
     event: event::ExecutionEvent,
+    embedded_chat: bool,
 ) -> Result<(), FastApiError> {
     process_event(
         state,
         event,
         (Some("inprocess-chat"), Some("standalone")),
-        true,
+        if embedded_chat {
+            CallbackMode::EmbeddedChat
+        } else {
+            CallbackMode::Deferred
+        },
     )
     .await
+    .map(|_| ())
 }
 
 /// Queue a locally generated failure so a worker can retry its terminal write.
@@ -142,7 +169,9 @@ pub(crate) async fn process_dispatch_failure(
     state: &AppState,
     event: event::ExecutionEvent,
 ) -> Result<(), FastApiError> {
-    process_event(state, event, (None, None), true).await
+    process_event(state, event, (None, None), CallbackMode::Deferred)
+        .await
+        .map(|_| ())
 }
 
 /// Record a device dispatch failure before consulting MySQL so recovery can
@@ -164,12 +193,19 @@ pub(crate) async fn process_device_dispatch_failure(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallbackMode {
+    Immediate,
+    Deferred,
+    EmbeddedChat,
+}
+
 async fn process_event(
     state: &AppState,
     mut event: event::ExecutionEvent,
     executor: (Option<&str>, Option<&str>),
-    defer_advance: bool,
-) -> Result<(), FastApiError> {
+    mode: CallbackMode,
+) -> Result<Outcome, FastApiError> {
     let terminal_status = completion::terminal_status(&event.event_type);
     let Some(redis) = state.redis.as_ref() else {
         if terminal_status.is_some() {
@@ -180,7 +216,7 @@ async fn process_event(
             );
             return Err(FastApiError::internal());
         }
-        return Ok(());
+        return Ok(Outcome::Delivered);
     };
 
     prepare_interactive_form_event(&state.interactive_form, &mut event).await;
@@ -204,23 +240,24 @@ async fn process_event(
             completion::Delivery::Callback,
             FastApiError::internal,
             Box::pin(deliver_terminal_callback(
-                state,
-                redis,
-                &mut event,
-                status,
-                executor,
-                defer_advance,
+                state, redis, &mut event, status, executor, mode,
             )),
         )
         .await
-        .map(|_| ());
+        .map(|published| {
+            if published {
+                Outcome::Delivered
+            } else {
+                Outcome::Stale
+            }
+        });
     }
 
     if let Err(error) = session::publish_callback_event(redis, event.subtask_id, &event).await {
         tracing::warn!(%error, "callback channel publish failed");
     }
     dingtalk_card::forward_execution_event(&state.mysql, redis, &event).await;
-    Ok(())
+    Ok(Outcome::Delivered)
 }
 
 async fn deliver_terminal_callback(
@@ -229,12 +266,16 @@ async fn deliver_terminal_callback(
     event: &mut event::ExecutionEvent,
     status: &str,
     executor: (Option<&str>, Option<&str>),
-    defer_advance: bool,
+    mode: CallbackMode,
 ) -> Result<bool, FastApiError> {
+    let defer_advance = mode != CallbackMode::Immediate;
     let pending_event = defer_advance.then(|| {
         let mut saved = event.to_value();
         saved["executor_name"] = json!(executor.0);
         saved["executor_namespace"] = json!(executor.1);
+        if mode == CallbackMode::EmbeddedChat {
+            saved[recovery::EMBEDDED_CHAT] = json!(true);
+        }
         saved
     });
     recovery::track(
@@ -279,6 +320,11 @@ async fn deliver_terminal_callback(
         replay_source,
     }) = completion
     else {
+        if mode == CallbackMode::EmbeddedChat {
+            return close_project_chat_stream(state, redis, event)
+                .await
+                .map(|published| published.unwrap_or(false));
+        }
         return Ok(false);
     };
     if let Some(source) = replay_source {
@@ -383,6 +429,47 @@ async fn deliver_terminal_callback(
     Ok(published)
 }
 
+/// A stopped embedded Chat can no longer write a terminal result once project
+/// deletion owns the task. Its subscribed stream still needs a terminal frame.
+pub(crate) async fn close_project_chat_stream(
+    state: &AppState,
+    redis: &brz_redis::RedisService,
+    event: &event::ExecutionEvent,
+) -> Result<Option<bool>, FastApiError> {
+    let task_id = event.task_id;
+    let (task_table, _) = completion::resolve_tables(Some(state), tables(state), task_id)
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    let task_state: Option<i64> = state
+        .mysql
+        .route(crate::task_routing::ByTaskId(task_id as u64))
+        .with_transaction(async |tx| {
+            tx.fetch_optional(
+                format!("SELECT is_active FROM {task_table} WHERE id=? AND kind='Task'"),
+                (task_id,),
+            )
+            .await
+        })
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    if !matches!(task_state, Some(0 | 4)) {
+        return Ok(None);
+    }
+
+    let mut cancelled =
+        event::ExecutionEvent::new(event::EventType::Cancelled, event.task_id, event.subtask_id);
+    cancelled.message_id = event.message_id;
+    let published = session::publish_terminal_callback(redis, &cancelled, None)
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    if let Err(error) =
+        recovery::retire(state.recovery_mode, redis, task_id, event.subtask_id).await
+    {
+        tracing::warn!(%error, task_id, "could not retire stopped Chat delivery");
+    }
+    Ok(Some(published))
+}
+
 pub(crate) async fn prepare_interactive_form_event(
     registry: &crate::InteractiveFormRegistry,
     event: &mut event::ExecutionEvent,
@@ -414,14 +501,14 @@ pub(crate) fn tables(state: &AppState) -> completion::Tables {
 }
 
 /// Validate the request like the source's `CallbackRequest` pydantic model.
-fn parse_request(body: &Value) -> Result<CallbackRequest, FastApiError> {
+fn parse_request(body: &Value) -> Result<CallbackRequest, Vec<Value>> {
     let Some(object) = body.as_object() else {
-        return Err(validation_error(vec![json!({
+        return Err(vec![json!({
             "type": "model_attributes_type",
             "loc": ["body"],
             "msg": "Input should be a valid dictionary or object to extract fields from",
             "input": body,
-        })]));
+        })]);
     };
 
     let mut errors: Vec<Value> = Vec::new();
@@ -432,17 +519,17 @@ fn parse_request(body: &Value) -> Result<CallbackRequest, FastApiError> {
     let executor_name = optional_string(object, "executor_name", &mut errors);
     let executor_namespace = optional_string(object, "executor_namespace", &mut errors);
     if !errors.is_empty() {
-        return Err(validation_error(errors));
+        return Err(errors);
     }
     let data = match object.get("data") {
         Some(Value::Object(_)) | None => object.get("data").cloned().unwrap_or_else(|| json!({})),
         Some(other) => {
-            return Err(validation_error(vec![json!({
+            return Err(vec![json!({
                 "type": "dict_type",
                 "loc": ["body", "data"],
                 "msg": "Input should be a valid dictionary",
                 "input": other,
-            })]));
+            })]);
         }
     };
 

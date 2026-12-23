@@ -482,7 +482,7 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
         .await;
     }
     if let Err(failure) =
-        session::cleanup_streaming_state(ctx.redis, subtask_id, Some(task_id)).await
+        session::cleanup_settled_streaming_state(ctx.redis, subtask_id, task_id).await
     {
         tracing::warn!(%failure, task_id, subtask_id, "callback streaming cleanup failed");
     }
@@ -691,8 +691,8 @@ pub use device_running::DeviceTurn;
 #[path = "persist_running.rs"]
 mod persist_running;
 pub use persist_running::{
-    commit_subtask_running, mark_subscription_running, mark_subtask_running,
-    running_transition_statements,
+    claim_embedded_chat_dispatch, commit_subtask_running, mark_subscription_running,
+    mark_subtask_running, running_transition_statements,
 };
 
 /// Update a video completion's task status and record an auto-advance receipt

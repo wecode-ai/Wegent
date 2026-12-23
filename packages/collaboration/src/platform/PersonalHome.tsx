@@ -7,8 +7,17 @@ import {
   Search,
   SquarePen,
 } from 'lucide-react'
-import { useId, useState, type ComponentProps, type ReactNode, type Ref, type UIEvent } from 'react'
+import {
+  useId,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+  type Ref,
+  type UIEvent,
+} from 'react'
 import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
+import { Tooltip } from '../controls/Tooltip'
 import { normalizeSelectValue } from '../controls/selectValue'
 import { CompositedSpinner } from '../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../markdown/Button'
@@ -19,6 +28,8 @@ import { PersonalIssueErrors } from './PersonalIssueErrors'
 import { PersonalIssueList } from './PersonalIssueList'
 import { usePersonalHomeGroups } from './personalHomeGroups'
 import { PersonalHomeGroupOverrides } from './personalHomeGroupLayout'
+import { isPersonalHomeProgrammaticScroll, setPersonalHomeScrollTop } from './personalHomeScroll'
+import toolbar from './PersonalHomeToolbar.module.css'
 import type { PersonalHomeIssueOrder } from './usePersonalHomeIssues'
 
 const homeScopes = ['assigned', 'participating'] as const
@@ -98,8 +109,23 @@ export function PersonalHome({
   const { assignedOnly, showCompleted, order, state, translate: t } = list
   const labels = navigationMessages[list.language.startsWith('zh') ? 'zh-CN' : 'en']
   const composerId = useId()
+  const region = useRef<HTMLElement>(null)
+  const listPanel = useRef<HTMLDivElement>(null)
+  const lastScrollTop = useRef(0)
   const openScope = assignedOnly ? 'assigned' : 'participating'
   const activeScopeKey = workbench && showCompleted ? 'completed' : openScope
+  const selectScope = (scope: (typeof workbenchScopes)[number]) => {
+    if (scope === activeScopeKey) return
+    const owner = region.current
+    const panel = listPanel.current
+    if (workbench && owner && panel && owner.scrollTop > 0) {
+      // Start the new list at its first item without revealing the title or composer.
+      const delta = panel.getBoundingClientRect().top - owner.getBoundingClientRect().top
+      if (delta < 0) setPersonalHomeScrollTop(owner, owner.scrollTop + delta)
+    }
+    setAssignedOnly(scope === 'assigned')
+    if (workbench) setShowCompleted(scope === 'completed')
+  }
   const [collapseState, setCollapseState] = useState<{
     defaultCollapsed: boolean
     overrides: PersonalHomeGroupOverrides
@@ -175,6 +201,9 @@ export function PersonalHome({
   const allGroupsCollapsed =
     groups.length > 0 &&
     (collapseState.defaultCollapsed ? visibleOverrides === 0 : visibleOverrides === groups.length)
+  const toggleGroupsLabel = t(
+    allGroupsCollapsed ? 'personalHome.expandAllGroups' : 'personalHome.collapseAllGroups'
+  )
   const toggleGroup = (key: string) =>
     setCollapseState(current => ({
       defaultCollapsed: current.defaultCollapsed,
@@ -186,24 +215,41 @@ export function PersonalHome({
       overrides: new PersonalHomeGroupOverrides(),
     })
   const handleScroll = (event: UIEvent<HTMLElement>) => {
-    if (!state.hasMore || !state.canAutoLoadMore) return
     const el = event.currentTarget
-    if (el.scrollHeight <= el.clientHeight) return
-    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 120) {
+    const top = el.scrollTop
+    const scrollingDown = top > lastScrollTop.current
+    lastScrollTop.current = top
+    if (workbench && (isPersonalHomeProgrammaticScroll(el) || !scrollingDown)) return
+    if (!state.hasMore || !state.canAutoLoadMore || el.scrollHeight <= el.clientHeight) return
+    if (el.scrollHeight - top - el.clientHeight <= 120) {
       void state.loadMore({ retryFailed: false })
     }
   }
 
+  const composer = (
+    <div
+      ref={composerRegion}
+      id={composerId}
+      hidden={workbench && !composerOpen}
+      className={workbench ? `w-full shrink-0 ${styles.body} ${toolbar.composer}` : 'mb-4'}
+      data-testid="personal-home-create"
+    >
+      {(!workbench || composerOpen !== undefined) && createIssue}
+    </div>
+  )
+
   return (
     <section
+      ref={region}
       tabIndex={-1}
       aria-busy={state.loading}
       data-testid="personal-home-items-region"
       onScroll={handleScroll}
-      className={`min-w-0 flex-1 flex-col ${scrollOnMobile ? 'overflow-auto [scrollbar-gutter:stable]' : 'lg:overflow-auto lg:[scrollbar-gutter:stable]'} ${hideOnMobile ? 'hidden md:flex' : 'flex'}`}
+      className={`min-w-0 flex-1 flex-col ${workbench ? toolbar.region : ''} ${scrollOnMobile ? 'overflow-auto [scrollbar-gutter:stable]' : 'lg:overflow-auto lg:[scrollbar-gutter:stable]'} ${hideOnMobile ? 'hidden md:flex' : 'flex'}`}
     >
       {workbench && (
         <CollaborationSectionHeader
+          className={toolbar.header}
           icon={Inbox}
           title={labels.myWork}
           actions={
@@ -214,11 +260,12 @@ export function PersonalHome({
                   variant="ghost"
                   size="sm"
                   data-testid="personal-home-search"
+                  aria-label={labels.findIssues}
                   onClick={onSearchIssues}
-                  className="gap-1.5 px-2 text-text-secondary"
+                  className={`${toolbar.search} gap-1.5 px-2 text-text-secondary`}
                 >
                   <Search aria-hidden="true" />
-                  {labels.findIssues}
+                  <span>{labels.findIssues}</span>
                 </ControlButton>
               )}
               {onToggleComposer && createIssue && (
@@ -236,7 +283,10 @@ export function PersonalHome({
                   }
                   aria-controls={composerId}
                   aria-expanded={Boolean(composerOpen)}
-                  onClick={onToggleComposer}
+                  onClick={() => {
+                    if (!composerOpen && region.current) setPersonalHomeScrollTop(region.current, 0)
+                    onToggleComposer()
+                  }}
                   className="text-text-secondary aria-expanded:bg-muted aria-expanded:text-text-primary"
                 >
                   <SquarePen aria-hidden="true" />
@@ -247,7 +297,11 @@ export function PersonalHome({
           }
         />
       )}
-      <div className={workbench ? `w-full ${styles.body}` : 'w-full max-w-6xl p-5'}>
+      {workbench && composer}
+      <div
+        ref={listPanel}
+        className={workbench ? `w-full ${styles.body} ${toolbar.list}` : 'w-full max-w-6xl p-5'}
+      >
         {!workbench && (
           <header className="mb-4 flex items-center justify-between gap-4">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-1">
@@ -259,27 +313,19 @@ export function PersonalHome({
             {headerAction}
           </header>
         )}
-        <div
-          ref={composerRegion}
-          id={composerId}
-          hidden={workbench && !composerOpen}
-          className="mb-4"
-          data-testid="personal-home-create"
-        >
-          {(!workbench || composerOpen !== undefined) && createIssue}
-        </div>
+        {!workbench && composer}
         <div
           hidden={firstUse}
           className={
             firstUse
               ? 'hidden'
-              : `flex flex-wrap items-center justify-between gap-2 ${workbench ? 'mb-4 border-b border-border' : 'mb-3'}`
+              : `flex flex-wrap items-center justify-between gap-2 ${workbench ? `${toolbar.filters} mb-4 border-b border-border` : 'mb-3'}`
           }
         >
           <div
             role="group"
             aria-label={t('personalHome.issueScope')}
-            className={`flex min-w-0 flex-wrap items-center ${workbench ? styles.scopes : 'gap-1'}`}
+            className={`flex min-w-0 flex-wrap items-center ${workbench ? `${styles.scopes} ${toolbar.scopes}` : 'gap-1'}`}
           >
             {(workbench ? workbenchScopes : homeScopes).map(scope => {
               const selected = activeScopeKey === scope
@@ -291,10 +337,7 @@ export function PersonalHome({
                   key={scope}
                   data-testid={`personal-home-scope-${scope}`}
                   aria-pressed={selected}
-                  onClick={() => {
-                    setAssignedOnly(scope === 'assigned')
-                    if (workbench) setShowCompleted(scope === 'completed')
-                  }}
+                  onClick={() => selectScope(scope)}
                   className={
                     workbench
                       ? '-mb-px inline-flex items-center gap-1.5 rounded-none border border-transparent text-text-secondary transition-colors hover:text-text-primary aria-pressed:border-b-2 aria-pressed:border-b-text-primary aria-pressed:font-[580] aria-pressed:text-text-primary'
@@ -302,7 +345,7 @@ export function PersonalHome({
                   }
                 >
                   <span>{workbench ? labels[scope] : t(`personalHome.${scope}`)}</span>
-                  {countBadge !== undefined ? (
+                  {countBadge !== undefined && (
                     <span
                       className={
                         workbench
@@ -312,18 +355,44 @@ export function PersonalHome({
                     >
                       {countBadge}
                     </span>
-                  ) : workbench && selected && scope !== 'completed' && state.loading ? (
-                    <span aria-hidden="true" className="size-5 rounded-md bg-muted" />
-                  ) : null}
+                  )}
                 </ControlButton>
               )
             })}
           </div>
+          {workbench && (
+            <div className={toolbar.compactScope}>
+              <SelectRoot<(typeof workbenchScopes)[number]>
+                value={activeScopeKey}
+                onValueChange={value => {
+                  if (value !== null) selectScope(value)
+                }}
+              >
+                <SelectTrigger
+                  appearance="plain"
+                  density="compact"
+                  aria-label={t('personalHome.issueScope')}
+                  data-testid="personal-home-scope-select"
+                  className="min-w-0 px-0 text-base font-medium"
+                >
+                  <span className="truncate">{labels[activeScopeKey]}</span>
+                </SelectTrigger>
+                <SelectContent>
+                  {workbenchScopes.map(scope => (
+                    <SelectItem key={scope} value={scope}>
+                      {labels[scope]}
+                      {scope !== 'completed' && counts[scope] && ` (${counts[scope]})`}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </SelectRoot>
+            </div>
+          )}
           <div
             className={
               workbench && !visibleCount && !state.hasMore && !state.loading && !state.error
                 ? 'hidden'
-                : 'flex min-w-0 max-w-full flex-wrap items-center gap-1'
+                : `${workbench ? toolbar.order : ''} flex min-w-0 max-w-full flex-wrap items-center gap-1`
             }
           >
             <CompositedSpinner
@@ -338,19 +407,21 @@ export function PersonalHome({
                 if (selectedValue !== null) return setOrder(selectedValue as PersonalHomeIssueOrder)
               }}
             >
-              <SelectTrigger
-                density="dense"
-                appearance="plain"
-                leadingIcon={
-                  <ArrowUpDown
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5 shrink-0 text-text-muted"
-                  />
-                }
-                aria-label={t('personalHome.sort')}
-                data-testid="personal-home-sort"
-                className="wework-native-select rounded-md px-2 text-xs text-text-secondary hover:bg-muted hover:text-text-primary"
-              />
+              <Tooltip label={t(`personalHome.sort_${order}`)} disabled={!workbench}>
+                <SelectTrigger
+                  density="dense"
+                  appearance="plain"
+                  leadingIcon={
+                    <ArrowUpDown
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 shrink-0 text-text-muted"
+                    />
+                  }
+                  aria-label={t('personalHome.sort')}
+                  data-testid="personal-home-sort"
+                  className={`${toolbar.sort} wework-native-select rounded-md px-2 text-xs text-text-secondary hover:bg-muted hover:text-text-primary`}
+                />
+              </Tooltip>
               <SelectContent align="end" className="min-w-36 p-1">
                 {(['attention', 'assignment', 'activity', 'priority'] as const).map(value => (
                   <SelectItem
@@ -392,6 +463,7 @@ export function PersonalHome({
                 variant="unstyled"
                 type="button"
                 data-testid="personal-home-toggle-all-groups"
+                aria-label={toggleGroupsLabel}
                 aria-pressed={allGroupsCollapsed}
                 aria-hidden={!hasMultipleGroups || undefined}
                 disabled={!hasMultipleGroups}
@@ -410,13 +482,7 @@ export function PersonalHome({
                     className="h-3.5 w-3.5 shrink-0 text-text-muted"
                   />
                 )}
-                <span>
-                  {t(
-                    allGroupsCollapsed
-                      ? 'personalHome.expandAllGroups'
-                      : 'personalHome.collapseAllGroups'
-                  )}
-                </span>
+                <span>{toggleGroupsLabel}</span>
               </ControlButton>
             ) : null}
           </div>

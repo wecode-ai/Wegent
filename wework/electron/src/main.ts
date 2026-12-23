@@ -71,7 +71,7 @@ import { rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { release } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
   captureWebContentsDataUrl,
@@ -149,6 +149,8 @@ import { DesktopRuntime } from './runtime/desktop-runtime.js'
 import { detectCoreDshStartupPluginFailure } from './host/core-dsh-startup-failure.js'
 import { startStartupMaintenance } from './host/startup-tasks.js'
 import { prepareDevelopmentHistory } from './runtime/development-history-migration.js'
+import { captureFeedbackScreenshot } from './host/feedback-screenshot.js'
+import { acceptsBundle, FeedbackChannel } from './host/feedback-channel.js'
 import { FeedbackBundleManager } from './host/feedback-bundle-manager.js'
 import {
   createStartupReadyHandler,
@@ -1136,7 +1138,19 @@ function installDshWindowLabelHeaders(): void {
     })
   })
   session.defaultSession.on('will-download', (_event, item, webContents) => {
-    desktopDownloadPolicy.apply(item, webContents)
+    const decision = desktopDownloadPolicy.apply(item, webContents)
+    const windowLabel = dshWindowLabels.get(webContents.id) ?? 'main'
+    item.once('done', (_doneEvent, state) => {
+      if (state !== 'completed') return
+      const savePath = item.getSavePath() || (decision.mode === 'save-path' ? decision.path : '')
+      if (!savePath) return
+      desktopHostEvents.publish('desktopDownload.completed', {
+        savePath,
+        filename: basename(savePath),
+        windowLabel,
+        completedAtMs: Date.now(),
+      })
+    })
   })
   void desktopDownloadPolicy.prepare()
 }
@@ -2829,7 +2843,8 @@ async function configureDesktopRuntime(): Promise<void> {
     cacheDirectory: join(app.getPath('userData'), 'cache'),
     downloadsDirectory,
     logDirectories: runtimeLogDirectories,
-    feedbackUrl: environment.VITE_WEWORK_FEEDBACK_URL,
+    captureScreenshot: () => captureFeedbackScreenshot(mainWindow),
+    channel: new FeedbackChannel(environment.VITE_WEWORK_FEEDBACK_URL),
   })
   const secureStorage = new SecureValueStore(app.getPath('userData'))
   const modelDataDirectory = realModelProfile || app.getPath('userData')
@@ -2937,22 +2952,31 @@ async function configureDesktopRuntime(): Promise<void> {
   desktopControlBridge = new WeworkDesktopControlBridge({
     instanceId,
     diagnostics: async input => {
-      if (input.action === 'feedback-destination') return feedback.destination()
+      if (input.action === 'feedback-destination') return feedback.channel.destination()
+      if (input.action === 'feedback-receipt') {
+        const { projectId, destinationId, reportId } = input as Record<string, string>
+        return feedback.channel.lookup({ projectId, destinationId }, reportId)
+      }
       if (input.action === 'submit-feedback-report') {
         const window = mainWindow
         if (!window || window.isDestroyed()) throw new Error('The Wework window is unavailable')
-        const { projectId, reportId, title, description } = input as Record<string, string>
+        const { projectId, destinationId, reportId, title, description } = input as Record<
+          string,
+          string
+        >
+        const target = { projectId, destinationId }
+        const host = feedback.channel.confirmationHost(target)
         const copy = await readNativeDialogCopy(nativeDialogLanguage)
         const { response } = await dialog.showMessageBox(window, {
           type: 'question',
           message: copy.feedback_submit_native_confirmation,
-          detail: `${feedback.feedbackHost} · ${projectId}\n\n${copy.feedback_submit_native_bundle_notice}\n\n${title}\n\n${description}`,
+          detail: `${host} · ${projectId}\n\n${acceptsBundle(target) ? copy.feedback_submit_native_bundle_notice : copy.feedback_submit_native_text_notice}\n\n${title}\n\n${description}`,
           buttons: [copy.cancel, copy.feedback_submit],
           defaultId: 0,
           cancelId: 0,
         })
         if (response !== 1) return { state: 'cancelled' }
-        return feedback.submitReport(projectId, reportId, title, description)
+        return feedback.submitReport(target, reportId, title, description)
       }
       if (input.action === 'inspect-conversation') {
         if (!desktopRuntime) throw new Error('The local Executor is unavailable')
@@ -3114,6 +3138,14 @@ async function configureDesktopRuntime(): Promise<void> {
     dataDirectory: app.getPath('userData'),
     logDirectory: app.getPath('logs'),
     onStartupStep: logStartupStep,
+    onDeferredExecutorReady: () => {
+      if (isShuttingDown()) return
+      notifyRuntimeChanged()
+      startStartupMaintenance('component startup confirmation', () =>
+        componentUpdates?.confirmStartup()
+      )
+      startupTelemetrySuccess.markRuntimeReady()
+    },
     readWorkbenchMode: async () =>
       normalizeWorkbenchMode((await requiredPreferences().read()).workbenchMode),
     createWorkbenchHostPipe: tabId => {
@@ -3630,7 +3662,9 @@ function startDesktopRuntime(): Promise<void> {
       pluginDevelopmentChildRuntime?.writeState('ready')
     )
     logStartupStep('desktop-runtime-start', 'completed')
-    startupTelemetrySuccess.markRuntimeReady()
+    if (!releaseActivationPending || !desktopRuntime?.state().executorUnavailable) {
+      startupTelemetrySuccess.markRuntimeReady()
+    }
   })()
     .catch(async error => {
       const failurePublished = startupTelemetry.fail('desktop_runtime')

@@ -83,6 +83,15 @@ fn mutation_hash(target: i64, order: i64, update: Option<Value>) -> String {
     } else {
         "uninstall"
     };
+    operation_hash(action, target, order, update)
+}
+
+pub(super) fn operation_hash(
+    action: &str,
+    target: i64,
+    order: i64,
+    update: Option<Value>,
+) -> String {
     let mut value = json!({"action":action,"intentOrder":order,"payload":update,"target":target});
     value.sort_all_objects();
     // Python json.dumps uses compact separators and ensure_ascii=True.
@@ -211,7 +220,7 @@ pub(super) struct LocalIntentRequest<'a> {
 }
 
 impl LocalIntentRequest<'_> {
-    pub(super) async fn lookup<Q: MysqlQuery>(
+    pub(super) async fn lookup<Q: MysqlExecutor>(
         &self,
         query: &mut Q,
         lease: Option<&dyn wegent_plugin_store::LeaseCheck>,

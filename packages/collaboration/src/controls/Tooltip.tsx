@@ -431,10 +431,13 @@ function ensureDelegatedTooltipListeners(): void {
     event => {
       if (event.key === 'Escape' && activeTrigger) {
         keyboardFocusPending = false
-        const stillValid =
-          activeTrigger.isConnected && activeTrigger.hasAttribute('data-tooltip-trigger')
+        // A hover hint must not take Escape from a separately focused control.
+        const ownsEscape =
+          activeTrigger.isConnected &&
+          activeTrigger.hasAttribute('data-tooltip-trigger') &&
+          event.composedPath().includes(activeTrigger)
         closeActiveTooltip(false)
-        if (stillValid) {
+        if (ownsEscape) {
           event.preventDefault()
           event.stopPropagation()
         }

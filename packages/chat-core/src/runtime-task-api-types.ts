@@ -178,6 +178,8 @@ export interface RuntimeWorkListResponse {
 export interface RuntimeSendRequest {
   action?: 'pipeline:confirm'
   expectedStage?: [string, number]
+  /** Continue only the still-unresolved stand-in execution shown to the owner. */
+  expectedStandInRun?: number
   address: RuntimeTaskAddress
   message: string
   clientUserMessageId?: string

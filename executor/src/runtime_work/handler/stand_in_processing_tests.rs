@@ -842,13 +842,18 @@ fn feedback_attention_reports_partial_read_failures_and_recovers() {
     assert_eq!(partial["dingTalkDeletedCount"], 0);
     write_metadata(&follow, Some(follow.to_string()));
 
-    let events = rusqlite::Connection::open(
-        handler
-            .store
-            .index_path()
-            .with_file_name("conversation-event-subscriptions.sqlite"),
-    )
-    .unwrap();
+    let event_path = handler
+        .store
+        .index_path()
+        .with_file_name("conversation-event-subscriptions.sqlite");
+    assert!(
+        !event_path.try_exists().unwrap(),
+        "idle reads created a store"
+    );
+    let events = rusqlite::Connection::open(event_path).unwrap();
+    // Initialize a valid store before simulating an unsupported schema version.
+    handler.prepare_connection_event_store();
+    assert_eq!(attention(), healthy);
     events.pragma_update(None, "user_version", 2).unwrap();
     let partial = attention();
     assert_eq!(partial["errors"]["dingTalk"], "control_storage_failed");

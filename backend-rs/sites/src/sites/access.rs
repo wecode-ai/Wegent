@@ -3,6 +3,9 @@
 
 //! Project access policies and owner-managed collaborators.
 
+mod update;
+
+use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
 use brz_http_server::{HttpResponse, StatusCode};
@@ -14,7 +17,7 @@ use super::environment::quote;
 use super::upstream::{SitesClient, SitesError, WriteHeaders};
 use crate::{auth::SessionUser, http_compat::FastApiError};
 
-const ACCESS: &str = "http://sites/api/v1/projects/access";
+pub(super) const ACCESS: &str = "http://sites/api/v1/projects/access";
 const COLLABORATORS: &str = "http://sites/api/v1/projects/collaborators";
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -40,6 +43,12 @@ struct AccessPolicy {
     target: Target,
     audience: Audience,
     subjects: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    department_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    department_names: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    department_sharing: Option<bool>,
     revision_number: NonZeroU64,
     created_by: String,
     #[serde(deserialize_with = "date")]
@@ -216,7 +225,11 @@ mod tests {
                 assert_ne!(n, 0);
                 size += n;
             }
-            let body = policy().to_string();
+            let mut snapshot = policy();
+            snapshot["department_ids"] = json!(["7"]);
+            snapshot["department_names"] = json!({"7": "Engineering"});
+            snapshot["department_sharing"] = json!(true);
+            let body = snapshot.to_string();
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -227,17 +240,30 @@ mod tests {
                 .to_ascii_lowercase();
             assert!(head.starts_with("get /api/v1/projects/a%2fb/access?target=inner http/1.1"));
             assert!(head.contains("\r\nx-wegent-username: reader\r\n"));
+            assert!(head.contains("\r\nx-site-access-policy-version: 2\r\n"));
         };
         let ((), response) = tokio::join!(serve, fetch_policy(&client, "a/b", "reader"));
         let mut expected = policy();
+        expected["department_ids"] = json!(["7"]);
+        expected["department_names"] = json!({"7": "Engineering"});
+        expected["department_sharing"] = json!(true);
         expected["created_at"] = json!("2025-02-03T04:05:06.100000Z");
         assert_eq!(serde_json::to_value(response.unwrap()).unwrap(), expected);
+    }
+
+    #[test]
+    fn legacy_policy_omits_unavailable_department_fields() {
+        let mut expected = policy();
+        expected["created_at"] = json!("2025-02-03T04:05:06.100000Z");
+        let parsed = validated::<AccessPolicy>(Ok(Some(policy()))).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), expected);
     }
 
     #[test]
     fn policy_rejects_unknown_fields_invalid_targets_and_invalid_revisions() {
         for (field, value) in [
             ("extra", json!(true)),
+            ("department_ids", json!([7])),
             ("revision_number", json!(0)),
             ("target", json!("outer")),
             ("audience", json!("other")),

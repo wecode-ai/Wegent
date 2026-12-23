@@ -85,7 +85,9 @@ pub async fn read_object(
     match minio_client::get_object(client, config, key).await {
         Ok(bytes) => Ok(bytes),
         Err(minio_client::StorageError::NotFound) => Err(ArchiveReadError::NotFound),
-        Err(minio_client::StorageError::Unavailable) => Err(ArchiveReadError::Unavailable),
+        Err(minio_client::StorageError::Unavailable | minio_client::StorageError::TooLarge) => {
+            Err(ArchiveReadError::Unavailable)
+        }
     }
 }
 
@@ -101,7 +103,9 @@ pub async fn object_exists(
     match minio_client::stat_object(client, config, key).await {
         Ok(()) => Ok(true),
         Err(minio_client::StorageError::NotFound) => Ok(false),
-        Err(minio_client::StorageError::Unavailable) => Err(ArchiveReadError::Unavailable),
+        Err(minio_client::StorageError::Unavailable | minio_client::StorageError::TooLarge) => {
+            Err(ArchiveReadError::Unavailable)
+        }
     }
 }
 

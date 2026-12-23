@@ -32,7 +32,15 @@ export interface RuntimeMessagePresentationReference {
   href: string;
 }
 
+export interface RuntimeQuestionReply {
+  questionItemId: string
+  questionId: string
+  interactionScope?: string
+  answer: string
+}
+
 export interface NormalizedRuntimeMessage {
+  questionReplies?: RuntimeQuestionReply[]
   id: string;
   clientUserMessageId?: string | null;
   client_user_message_id?: string | null;
@@ -377,6 +385,7 @@ export interface RequestUserInputResponseAnswer {
 }
 
 export interface RequestUserInputResponse {
+  questionTargets?: Record<string, Omit<RuntimeQuestionReply, 'answer'>>
   delivery?: "async";
   requestId?: number | string;
   request_id?: number | string;

@@ -409,9 +409,9 @@ dependencies = [
 
 [[package]]
 name = "brz-http-gateway"
-version = "0.2.27"
+version = "0.2.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a2042d5efe44287a82c64a1c8d863203e7412ee98930c7e46778966c86837fa"
+checksum = "30df1eefe4afb899ad9f7aec59838c7a810ebf9165398eec1a442cada0fb6b27"
 dependencies = [
  "brz-http-cors",
  "brz-http-router",
@@ -441,9 +441,9 @@ dependencies = [
 
 [[package]]
 name = "brz-http-server"
-version = "0.0.41"
+version = "0.0.42"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f8411f009e59a77dae5b9c99ce0044ed279ea4b965c62dbfea3efcb3b57e3d5"
+checksum = "ecdde30f70d39206847c1a33afd72d80c33aad0ff23d30235a3db6d776d4ed7e"
 dependencies = [
  "brz-ctx",
  "brz-ds",
@@ -476,9 +476,9 @@ dependencies = [
 
 [[package]]
 name = "brz-http-server-macros"
-version = "0.0.41"
+version = "0.0.42"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cec45de2984750ca9826a8814c391b64ed201fb1aa40a1df7795cfa0c24726f7"
+checksum = "58969d457d51609ab6aabdbe87091bff71036d3a27a835fa8e0ee2d45435a4d4"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -549,9 +549,9 @@ dependencies = [
 
 [[package]]
 name = "brz-mysql"
-version = "0.0.37"
+version = "0.0.38"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b222e50ad4a23e6f3d0a2034fda0cba533d74c8200305642e6d3c85f6c063fb0"
+checksum = "2505948f94bc41f40a1611b302bfb398c7d174fdebeb07b20751144a2b38c85f"
 dependencies = [
  "async-stream",
  "brz-ctx",
@@ -572,9 +572,9 @@ dependencies = [
 
 [[package]]
 name = "brz-mysql-derive"
-version = "0.0.37"
+version = "0.0.38"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b720c1d0733ee86ac4500e4f0f1b13cec4e96213e4e0f4037747a8bb0b30710"
+checksum = "902f63123f843efebac97838efbdcdbe641b1e3e4195d1e5e622d2381b3ad9c3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -671,9 +671,9 @@ dependencies = [
 
 [[package]]
 name = "brz-socket-io"
-version = "0.0.13"
+version = "0.0.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2be8bc88c4009e0d5c0e7b73d603ed063dd2de0bbbacf10a009c7b664a33efb2"
+checksum = "ab1060fc92f59b296b43d3aaaa4d29b074aca97e7697629d84b1e734a96a49b4"
 dependencies = [
  "brz-engineioxide",
  "brz-http-server",
@@ -690,9 +690,9 @@ dependencies = [
 
 [[package]]
 name = "brz-socket-io-macros"
-version = "0.0.13"
+version = "0.0.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe36fef155985f6da5ab219f5195e641133b6ffdcc1b45c2b69c60049f818057"
+checksum = "ad00cafcc05ddefdc3cde4cc1d7e7933b8be567a2344a66aba3cd8cb364dda3a"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -4945,6 +4945,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "image",
+ "jsonschema",
  "jsonwebtoken",
  "lettre",
  "pep440_rs",
@@ -4958,6 +4959,7 @@ dependencies = [
  "tokio-util",
  "toml 0.8.23",
  "tracing",
+ "unicase",
  "url",
  "wegent-access",
  "wegent-admin-api",
@@ -6471,6 +6473,7 @@ dependencies = [
  "wegent-backend-config",
  "wegent-http-compat",
  "wegent-identity",
+ "wegent-python-compat",
 ]
 
 [[package]]

@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.services.adapters.public_skill import sanitize_skill_source
 from app.services.git_skill.models import (
     GitBatchUpdateResult,
     GitImportResult,
@@ -27,6 +28,7 @@ from app.services.git_skill.utils import (
     extract_zip_safely,
     find_repo_root,
     get_auth_for_repo,
+    get_saved_git_location,
     package_skill_directory,
     parse_repo_url,
     scan_skills_in_directory,
@@ -331,21 +333,20 @@ class GitSkillService:
 
         # Check if skill has git source
         source = skill_kind.json.get("spec", {}).get("source")
-        if not source or source.get("type") != "git":
+        if not isinstance(source, dict) or source.get("type") != "git":
             raise HTTPException(
                 status_code=400,
                 detail="Skill was not imported from Git repository",
             )
 
-        repo_url = source.get("repo_url")
-        skill_path = source.get("skill_path")
-
-        if not repo_url or not skill_path:
+        location = get_saved_git_location(source)
+        if location is None:
             raise HTTPException(
                 status_code=400,
                 detail="Skill source information is incomplete",
             )
 
+        repo_url, skill_path = location
         return self._update_skill_from_repository_source(
             skill_id=skill_id,
             skill_owner_user_id=user_id,
@@ -380,6 +381,11 @@ class GitSkillService:
         )
         if not skill_kind:
             raise HTTPException(status_code=404, detail="Skill not found")
+
+        source = skill_kind.json.get("spec", {}).get("source")
+        saved_location = get_saved_git_location(source)
+        if saved_location and repo_url == sanitize_skill_source(source).get("repo_url"):
+            repo_url = saved_location[0]
 
         return self._update_skill_from_repository_source(
             skill_id=skill_id,
@@ -440,7 +446,7 @@ class GitSkillService:
             "id": int(updated_skill.metadata.labels.get("id", 0)),
             "name": updated_skill.metadata.name,
             "version": updated_skill.spec.version,
-            "source": source_info,
+            "source": sanitize_skill_source(source_info),
         }
 
     def batch_update_skills_from_git(
@@ -534,7 +540,7 @@ class GitSkillService:
 
             # Check if skill has git source
             source = skill_kind.json.get("spec", {}).get("source")
-            if not source or source.get("type") != "git":
+            if not isinstance(source, dict) or source.get("type") != "git":
                 result.skipped.append(
                     {
                         "id": skill_id,
@@ -544,10 +550,8 @@ class GitSkillService:
                 )
                 continue
 
-            repo_url = source.get("repo_url")
-            skill_path = source.get("skill_path")
-
-            if not repo_url or not skill_path:
+            location = get_saved_git_location(source)
+            if location is None:
                 result.skipped.append(
                     {
                         "id": skill_id,
@@ -557,6 +561,7 @@ class GitSkillService:
                 )
                 continue
 
+            repo_url, skill_path = location
             # Group by repo_url
             if repo_url not in repo_skills_map:
                 repo_skills_map[repo_url] = []
@@ -716,7 +721,7 @@ class GitSkillService:
                     "id": int(updated_skill.metadata.labels.get("id", 0)),
                     "name": updated_skill.metadata.name,
                     "version": updated_skill.spec.version,
-                    "source": source_info,
+                    "source": sanitize_skill_source(source_info),
                 }
             )
 

@@ -337,7 +337,7 @@ const Message = memo(
           >
             <Text variant="bodyLarge">{message.content}</Text>
           </Pressable>
-          <MessageAttachments messageId={message.id} attachments={message.attachments} />
+          <MessageAttachments fromUser messageId={message.id} attachments={message.attachments} />
         </View>
       )
     }
@@ -393,17 +393,19 @@ const Message = memo(
 )
 
 function MessageAttachments({
+  fromUser,
   messageId,
   attachments,
 }: {
   messageId: string
+  fromUser?: boolean
   attachments?: Attachment[]
 }) {
   const preview = useMobileFilePreview()
   const theme = useTheme()
   if (!attachments?.length) return null
   return (
-    <View style={{ gap: 8, paddingTop: 8 }}>
+    <View style={[styles.attachments, fromUser && styles.userAttachments]}>
       {attachments.map(attachment => (
         <Pressable
           accessibilityRole="button"
@@ -411,7 +413,7 @@ function MessageAttachments({
           disabled={!preview}
           key={`${attachment.id}:${attachment.filename}`}
           onPress={() => preview?.openAttachment(attachment)}
-          style={[styles.fileChangesPill, { backgroundColor: theme.colors.surfaceVariant }]}
+          style={[styles.attachment, { backgroundColor: theme.colors.surfaceVariant }]}
           testID={`message-attachment-${messageId}-${attachment.id}`}
         >
           <Ionicons
@@ -419,7 +421,12 @@ function MessageAttachments({
             name={attachment.mime_type.startsWith('image/') ? 'image-outline' : 'document-outline'}
             size={20}
           />
-          <Text numberOfLines={2} style={{ flexShrink: 1 }}>
+          <Text
+            numberOfLines={1}
+            ellipsizeMode="middle"
+            variant="bodyMedium"
+            style={{ flexShrink: 1 }}
+          >
             {attachment.filename}
           </Text>
         </Pressable>
@@ -543,6 +550,18 @@ const styles = StyleSheet.create({
   },
   muted: { opacity: 0.52, textAlign: 'center' },
   userRow: { alignItems: 'flex-end' },
+  attachments: { gap: 6, paddingTop: 8, maxWidth: '100%', alignItems: 'flex-start' },
+  userAttachments: { maxWidth: '76%', alignItems: 'flex-end' },
+  attachment: {
+    maxWidth: '100%',
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 14,
+  },
   userBubble: {
     maxWidth: '76%',
     paddingHorizontal: 16,

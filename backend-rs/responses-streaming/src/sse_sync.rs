@@ -47,7 +47,7 @@ pub use crate::sse_protocol::Collected;
 use crate::sse_protocol::{
     Failure, RESPONSES_PATH, STREAM_TIMEOUT, SseFrames, TERMINAL_EVENT_TYPES,
 };
-use crate::transport::{drain_terminal_stream, stream_request, stream_transport_failure};
+use crate::transport::{drain_terminal_stream, stream_request_builder, stream_transport_failure};
 
 /// Side effects that require the gateway's execution completion and notifications.
 #[allow(async_fn_in_trait)]
@@ -316,10 +316,12 @@ async fn open_and_consume<R: Redis + Clone, L: LocalEmit, H: ExecutionLifecycle>
         .read_timeout(STREAM_TIMEOUT)
         .build()
         .map_err(|_| Failure::network("Connection error.".to_string()))?;
-    let http_request = stream_request(&client, &url, &body, request_id)
+    // The request may contain private document text and model credentials.
+    // Keep the normal client metrics without recording the slow body excerpt.
+    let http_request = stream_request_builder(&client, &url, &body, request_id)
         .map_err(|_| Failure::network("Connection error.".to_string()))?;
-    let mut response = client
-        .execute(http_request)
+    let mut response = http_request
+        .send_without_slow_log()
         .await
         .map_err(|_| Failure::network("Connection error.".to_string()))?;
 

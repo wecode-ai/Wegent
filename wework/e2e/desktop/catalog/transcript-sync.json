@@ -18,6 +18,15 @@
   "order": 152000,
   "scenario": "./scenarios/transcript-sync.scenario.mjs",
   "scenarioOnly": true,
+  "paths": [
+    "wework/e2e/desktop/modules/feedback-recovery.mjs",
+    "wework/e2e/desktop/fixtures/feedback-board.py",
+    "wework/electron/src/host/feedback-channel.ts",
+    "wework/electron/src/host/feedback-bundle-manager.ts",
+    "wework/dsh/ui-feedback/src/TaskFeedbackDialog.tsx",
+    "backend/app/api/endpoints/feedback.py",
+    "backend/app/services/feedback_service.py"
+  ],
   "ci": {
     "core": {
       "order": 106000,

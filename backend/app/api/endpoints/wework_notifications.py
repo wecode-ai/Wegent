@@ -6,7 +6,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import get_current_user, get_current_user_jwt_apikey_tasktoken
 from app.models.user import User
 from app.models.wework_notification import WeworkNotification
@@ -24,7 +23,6 @@ from app.services.wework_notifications import send_wework_notification
 router = APIRouter()
 
 
-@standalone_route(router.post("", response_model=NotificationView, status_code=201))
 def send_notification(
     values: NotificationCreate,
     db: Session = Depends(get_db),
@@ -33,7 +31,6 @@ def send_notification(
     return send_wework_notification(db, user_id=user.id, values=values)
 
 
-@standalone_route(router.put("/preferences", response_model=NotificationPreferences))
 def write_notification_preferences(
     values: NotificationPreferencesUpdate,
     db: Session = Depends(get_db),
@@ -45,7 +42,6 @@ def write_notification_preferences(
         raise HTTPException(422, str(error)) from error
 
 
-@standalone_route(router.post("/read-all", status_code=204))
 def read_all_notifications(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -62,9 +58,6 @@ def read_all_notifications(
     db.commit()
 
 
-@standalone_route(
-    router.post("/{notification_id}/read", response_model=NotificationView)
-)
 def read_notification(
     notification_id: str,
     db: Session = Depends(get_db),

@@ -35,9 +35,8 @@ fn task_document(
         "spec":{"title":title,"prompt":message,"teamRef":team_ref,"workspaceRef":{"name":name,"namespace":"default"},"device_id":device,"execution":{"workspace":workspace}}})
 }
 
-// Only a project coordinator materializes routing on the executor. Its lead Bot
-// can be bound to a runner model without a legacy Model reference.
-fn coordinator_model(spec: &Value) -> Result<Option<ModelSelection>, FastApiError> {
+// Project agents store their binding in model_policy without a legacy modelRef.
+fn fixed_cloud_model(spec: &Value) -> Result<Option<ModelSelection>, FastApiError> {
     let policy = &spec["model_policy"];
     if policy["mode"] != "fixed" {
         return Ok(None);
@@ -78,13 +77,14 @@ fn coordinator_model(spec: &Value) -> Result<Option<ModelSelection>, FastApiErro
     }))
 }
 
-async fn coordinator_config(
+async fn fixed_lead_config(
     state: &AppState,
     user: &crate::auth::UserRow,
     spec: &Value,
+    cloud: Option<&ModelSelection>,
 ) -> Result<Option<serde_json::Map<String, Value>>, FastApiError> {
-    if let Some(model) = coordinator_model(spec)? {
-        let config = super::super::base_cloud_model_config(state, user, &model).await?;
+    if let Some(model) = cloud {
+        let config = super::super::base_cloud_model_config(state, user, model).await?;
         let Value::Object(config) = config else {
             return Err(FastApiError::internal());
         };
@@ -260,11 +260,8 @@ pub(super) async fn build(
         origin.get("type").and_then(Value::as_str) == Some("project_coordinator")
     });
     let spec = &bot.json.0["spec"];
-    let lead_model = if coordinator {
-        coordinator_config(state, &user, spec).await?
-    } else {
-        None
-    };
+    let fixed = fixed_cloud_model(spec)?;
+    let lead_model = fixed_lead_config(state, &user, spec, fixed.as_ref()).await?;
     let request = build_background_execution_request(
         state,
         &BuildExecutionRequestInput {
@@ -305,6 +302,7 @@ pub(super) async fn build(
     )
     .await?;
     let mut payload = wegent_protocol::dispatch::device_execution_payload(&request, device);
+    // Only the coordinator also delegates routing decisions to the executor.
     if coordinator {
         let lead = payload["bot"]
             .as_array_mut()
@@ -313,7 +311,16 @@ pub(super) async fn build(
         wegent_project_coordination::cloud_projects::inherit_runner_policies(lead, spec);
     }
     if let Some(model) = model {
-        payload["model_config"] = super::super::cloud_model_config(state, owner, &model).await?;
+        if fixed
+            .as_ref()
+            .is_some_and(|bound| bound.same_cloud_resource(&model))
+        {
+            // Compilation already authorized this resource and attached user runtime settings.
+            model.apply_cloud_options(&mut payload["model_config"]);
+        } else {
+            payload["model_config"] =
+                super::super::cloud_model_config(state, owner, &model).await?;
+        }
     }
     if let Some(id) = intent.task_id.as_deref().filter(|v| !v.is_empty()) {
         payload["task_id"] = json!(id);
@@ -324,18 +331,30 @@ pub(super) async fn build(
 }
 
 #[test]
-fn coordinator_uses_the_fixed_runner_identity_without_a_legacy_model() {
+fn team_uses_the_fixed_runner_identity_without_a_legacy_model() {
     let mut spec = json!({"model_policy":{"mode":"fixed","model":{
         "runtime":"codex","source":"cloud","provider":"cloud","model_id":"public-model",
         "cloud_model":{"type":"public","name":"public-model","namespace":"default","resource_user_id":"0"}
     }}});
     assert!(resolution::resolve_model_name(&spec, false, None).is_none());
-    let model = coordinator_model(&spec).unwrap().unwrap();
+    let model = fixed_cloud_model(&spec).unwrap().unwrap();
     assert_eq!(model.model_name, "public-model");
     assert_eq!(model.model_type, "public");
     assert_eq!(model.options["weworkCloudModelResourceUserId"], 0);
+    assert_eq!(model.options["weworkCloudModelNamespace"], "default");
+    let mut selected = model.clone();
+    selected.options.insert("temperature".into(), json!(0.5));
+    assert!(model.same_cloud_resource(&selected));
+    for key in [
+        "weworkCloudModelNamespace",
+        "weworkCloudModelResourceUserId",
+    ] {
+        let mut other = selected.clone();
+        other.options.insert(key.into(), json!("other"));
+        assert!(!model.same_cloud_resource(&other));
+    }
     spec["model_policy"]["model"]["cloud_model"]["resource_user_id"] = Value::Null;
-    assert!(coordinator_model(&spec).is_err());
+    assert!(fixed_cloud_model(&spec).is_err());
 }
 
 #[test]

@@ -11,6 +11,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import uuid
@@ -239,6 +240,8 @@ class HostingFixture(unittest.TestCase):
         cls.url = f"http://127.0.0.1:{rust_port}"
         empty_env = REPORT / "empty.env"
         empty_env.write_text("")
+        ipc_dir = tempfile.TemporaryDirectory(prefix="hosting-ipc-")
+        cls.addClassCleanup(ipc_dir.cleanup)
         environment = dict(
             os.environ,
             E2E_MEDIA_BUCKET=cls.bucket,
@@ -251,6 +254,7 @@ class HostingFixture(unittest.TestCase):
             ATTACHMENT_S3_SECRET_KEY=cls.secret_key,
             ATTACHMENT_S3_REGION="us-east-1",
             WEGENT_BACKEND_RS_ENV_FILE=str(empty_env),
+            WEGENT_IPC_SOCKET=str(Path(ipc_dir.name) / "backend.sock"),
             WEGENT_RS_LISTEN_HOST="127.0.0.1",
             WEGENT_RS_LISTEN_PORT=str(rust_port),
             WEGENT_PYTHON_UPSTREAM_URL=f"http://127.0.0.1:{python_port}",

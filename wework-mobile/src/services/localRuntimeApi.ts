@@ -16,15 +16,14 @@ import {
   createRuntimeTurnSeed,
 } from '../../../packages/chat-core/src/local-runtime-execution'
 import {
-  applyRuntimeModelOptionValues,
   isCloudModelType,
-  resolveLocalRuntimeModelConfig,
   runtimeReasoningConfig,
 } from '../../../packages/chat-core/src/local-runtime-model'
 import { requestUserInputResponseText } from '../../../packages/chat-core/src/runtime-user-input'
 import { runtimePermissionMode } from '../../../packages/chat-core/src/runtime-permission'
 import { localRuntimeFileReference } from '@/domain/localRuntimeFiles'
 import type { RuntimeSessionConfig } from './backendConfig'
+import { runtimeModelConfig } from './runtimeModelConfig'
 import type { LocalRuntime } from './localRuntime'
 import type { PhoneLocalModelStore } from './phoneLocalModels'
 
@@ -202,22 +201,9 @@ export class LocalRuntimeApi {
       throw new Error(
         '手机执行环境不支持 Linux 只读或工作区沙盒。请明确选择“完整访问”后重试；访问范围仍受 App 沙盒限制。'
       )
-    const gateway = context
-      ? {
-          baseUrl: `${context.config.apiBaseUrl.replace(/\/+$/, '')}/runtime-work/llm-responses-proxy`,
-          backendUrl: context.config.backendUrl,
-          apiKey: context.token,
-        }
-      : undefined
-    const modelConfig = applyRuntimeModelOptionValues(
-      resolveLocalRuntimeModelConfig({
-        runtime: 'codex',
-        modelName: input.selection.modelName,
-        modelType: input.selection.modelType,
-        modelOptions: input.selection.options,
-        cloudModelGateway: gateway,
-      }),
-      input.selection.options
+    const { modelConfig, gateway } = runtimeModelConfig(
+      input.selection,
+      context ? { ...context.config, token: context.token } : null
     )
     const attachments = (input.attachmentIds ?? []).map(id => {
       const attachment = this.attachments.get(id)

@@ -104,6 +104,18 @@ async def test_project_group_token_only_reads_task_bound_knowledge(
     test_db.add(task)
     test_db.flush()
     token = create_task_token(task.id, 1, test_user.id, test_user.user_name)
+
+    def task_snapshot(task_id, scope, *, user_id=None):
+        assert task_id == task.id
+        assert (scope, user_id) in {("owned", test_user.id), ("regular", None)}
+        return task.json
+
+    def task_defaults(task_id, user_id):
+        assert (task_id, user_id) == (task.id, test_user.id)
+        return [ref["id"] for ref in task.json["spec"]["knowledgeBaseRefs"]]
+
+    monkeypatch.setattr("app.ipc.tasks.snapshot", task_snapshot)
+    monkeypatch.setattr("app.ipc.tasks.default_ids", task_defaults)
     signed = verify_task_token(token)
     auth = authenticate_mcp_token(token)
     monkeypatch.setattr("app.db.session.SessionLocal", lambda: nullcontext(test_db))
@@ -1678,3 +1690,13 @@ def test_migrated_mcp_methods_leave_other_python_routes_registered(
     assert any(
         route.path == "/health" and "GET" in route.methods for route in app.routes
     )
+
+
+def test_all_mounted_mcp_managers_start(monkeypatch):
+    monkeypatch.setattr(settings, "LEGACY_API_ONLY", False)
+    monkeypatch.setattr(settings, "EXTERNAL_KNOWLEDGE_MCP_ENABLED", False)
+    from app.mcp_server.server import MCP_APP_SPECS
+
+    assert [server for _, server in get_mcp_lifespan_servers()] == [
+        spec.server for spec in MCP_APP_SPECS
+    ]

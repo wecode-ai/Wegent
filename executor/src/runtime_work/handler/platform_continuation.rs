@@ -41,6 +41,30 @@ impl Continuation {
         Ok(link.thread_id.as_deref() == Some(self.thread_id.as_str())
             && link.runtime == self.runtime()?)
     }
+
+    fn history_prefix(&self, link: &RuntimeTaskLink) -> usize {
+        let Some(first) = link.runtime_handle["messages"]
+            .as_array()
+            .and_then(|rows| rows.first())
+        else {
+            return self.messages.len();
+        };
+        // A control turn can arrive before a cold Codex session is opened.
+        // Restore only rows preceding its stable platform ID. The live tail
+        // owns in-flight replies, blocks and delivery state.
+        if link.runtime != "codex"
+            || first["source"]["source"] != "wework_control"
+            || !first["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("platform-user-"))
+        {
+            return 0;
+        }
+        self.messages
+            .iter()
+            .position(|row| row["role"] == "user" && row["id"] == first["id"])
+            .unwrap_or(0)
+    }
 }
 
 pub(super) fn continuation_id(origin: &str, owner: i64, device: &str, task: &str) -> String {
@@ -113,6 +137,7 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
         binding: &ExecutionBackend,
         payload: &Value,
+        from_control: bool,
     ) -> Result<Value, AppIpcError> {
         let connection = self
             .backend_connection_snapshot()?
@@ -150,6 +175,9 @@ impl RuntimeWorkRpcHandler {
         }
         let mut submission = json!({"taskId":task, "teamId":context.team_id, "deviceId":binding.device, "message":message,
             "modelId":context.model_id, "modelType":context.model_type, "modelOptions":context.model_options});
+        if from_control {
+            submission["echoUserMessage"] = json!(true);
+        }
         for field in [
             "attachmentIds",
             "contexts",
@@ -162,27 +190,65 @@ impl RuntimeWorkRpcHandler {
                 submission[field] = value.clone();
             }
         }
-        let result: Value = client
+        let response = client
             .post(api("/api/device-chat/tasks")?)
             .bearer_auth(&connection.auth_token)
             .json(&submission)
             .timeout(Duration::from_secs(30))
             .send()
             .await
-            .map_err(|_| unavailable())?
-            .error_for_status()
-            .map_err(|_| {
-                AppIpcError::new("platform_rejected", "The platform rejected this message")
-            })?
-            .json()
-            .await
             .map_err(|_| unavailable())?;
+        // Only explicit pre-dispatch rejections are safe to retry with a new key.
+        if response.error_for_status_ref().is_err() {
+            if from_control && response.status() == reqwest::StatusCode::BAD_REQUEST {
+                let body = response.json::<Value>().await.map_err(|_| unavailable())?;
+                let reason = match body["detail"].as_str() {
+                    Some("Task is still running") => Some("runtime task is already running"),
+                    Some("Group handoff requires an @team mention") => {
+                        Some("Mention the agent by name with @ to hand off to this group")
+                    }
+                    _ => None,
+                };
+                if let Some(reason) = reason {
+                    return Ok(json!({"success":false,"accepted":false,
+                        "code":"bad_request","error":reason}));
+                }
+            }
+            return Err(AppIpcError::new(
+                "platform_rejected",
+                "The platform rejected this message",
+            ));
+        }
+        let result: Value = response.json().await.map_err(|_| unavailable())?;
         if result["taskId"] != task {
             return Err(denied());
         }
-        Ok(
-            json!({"success":true, "accepted":true,"taskId":link.local_task_id, "runtimeHandle":runtime_handle_json(link),"turnId":result["assistantSubtaskId"].to_string()}),
-        )
+        if from_control {
+            if result["aiTriggered"] == false {
+                return Err(AppIpcError::new(
+                    "message_saved_without_reply",
+                    "The platform saved the message without starting an AI reply. Do not resend.",
+                ));
+            }
+            if result["aiTriggered"] != true
+                || result["assistantSubtaskId"]
+                    .as_i64()
+                    .is_none_or(|id| id <= 0)
+            {
+                return Err(AppIpcError::new(
+                    "unconfirmed_reply",
+                    "The platform did not confirm an AI turn. Check the conversation before retrying.",
+                ));
+            }
+        }
+        let mut receipt = json!({"success":true, "accepted":true, "taskId":link.local_task_id,
+            "turnId":result["assistantSubtaskId"].to_string()});
+        // Only the originating composer needs the handle. A control receipt is
+        // persisted and returned to the calling conversation.
+        if !from_control {
+            receipt["runtimeHandle"] = runtime_handle_json(link);
+        }
+        Ok(receipt)
     }
 
     pub(super) async fn open_platform_task(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -230,19 +296,31 @@ impl RuntimeWorkRpcHandler {
             {
                 return Err(denied());
             }
-            if !context.messages.is_empty()
-                && existing.runtime_handle["messages"]
-                    .as_array()
-                    .is_none_or(Vec::is_empty)
-            {
-                self.store.update_task_without_snapshot(&local_id, |link| {
-                    if link.runtime_handle["messages"]
-                        .as_array()
-                        .is_none_or(Vec::is_empty)
-                    {
-                        set_runtime_handle_messages(&mut link.runtime_handle, context.messages);
-                    }
-                });
+            let prefix = context.history_prefix(&existing);
+            if prefix > 0 {
+                let mut messages = context.messages;
+                messages.truncate(prefix);
+                let mut applied = false;
+                self.store
+                    .update_task_without_snapshot(&local_id, |link| {
+                        if link.runtime != existing.runtime
+                            || link.thread_id != existing.thread_id
+                            || link.execution_backend != existing.execution_backend
+                            || link.runtime_handle["messages"].get(0)
+                                != existing.runtime_handle["messages"].get(0)
+                        {
+                            return;
+                        }
+                        if let Some(tail) = link.runtime_handle["messages"].as_array_mut() {
+                            messages.append(tail);
+                        }
+                        set_runtime_handle_messages(&mut link.runtime_handle, messages);
+                        applied = true;
+                    })
+                    .ok_or_else(denied)?;
+                if !applied {
+                    return Err(denied());
+                }
             }
             return Ok(json!({"taskId":local_id}));
         }
@@ -278,9 +356,10 @@ mod tests {
     }
 
     async fn verify_platform_continuation() {
+        use crate::workbench_control::{conversation_id, ControlContext, ControlService};
         use axum::{
             extract::State,
-            http::HeaderMap,
+            http::{HeaderMap, StatusCode},
             routing::{get, post},
             Json, Router,
         };
@@ -300,11 +379,28 @@ mod tests {
             )
             .route(
                 "/api/device-chat/tasks",
-                post(|Json(body): Json<Value>| async move {
+                post(|State(evidence): State<Arc<Mutex<Value>>>, Json(body): Json<Value>| async move {
                     assert_eq!(body["teamId"], 6);
                     assert_eq!(body["taskId"], 42);
+                    if body["message"] == "side summary" {
+                        assert_eq!(body["echoUserMessage"], true);
+                        if let Some(status) = evidence.lock().unwrap()["failure"].as_u64() {
+                            return (StatusCode::from_u16(status as u16).unwrap(), Json(json!({"detail":"Task is still running"})));
+                        }
+                        return (StatusCode::OK, Json(json!({"taskId":42,"aiTriggered":true,"assistantSubtaskId":10})));
+                    }
+                    if body["message"] == "group summary" {
+                        assert_eq!(body["echoUserMessage"], true);
+                        let mut state = evidence.lock().unwrap();
+                        let Some(saved) = state["saved"].as_u64() else {
+                            return (StatusCode::BAD_REQUEST, Json(json!({"detail":"Group handoff requires an @team mention"})));
+                        };
+                        state["saved"] = json!(saved + 1);
+                        return (StatusCode::OK, Json(json!({"taskId":42,"aiTriggered":false,"assistantSubtaskId":null})));
+                    }
                     assert_eq!(body["message"], "follow-up");
-                    Json(json!({"taskId":42,"assistantSubtaskId":9}))
+                    assert!(body.get("echoUserMessage").is_none());
+                    (StatusCode::OK, Json(json!({"taskId":42,"assistantSubtaskId":9})))
                 }),
             )
             .with_state(evidence.clone());
@@ -331,13 +427,95 @@ mod tests {
             local
         );
         let message = json!({"taskId":local,"message":"follow-up","teamId":99});
+        let manual = handler
+            .send_message_from_owner(message.clone(), true)
+            .await
+            .unwrap();
+        assert_eq!(manual["turnId"], "9");
         assert_eq!(
-            handler
-                .send_message_from_owner(message.clone(), true)
-                .await
-                .unwrap()["turnId"],
-            "9"
+            manual["runtimeHandle"]["messages"][0]["content"],
+            "original"
         );
+        handler.store.upsert_task(RuntimeTaskLink::new_pending(
+            "side".into(),
+            restored.workspace_path.clone(),
+            "Side chat".into(),
+        ));
+        let mut request = ExecutionRequest::default();
+        crate::runtime_work::api_context::inject_current_session(&mut request, "here", "side");
+        let caller = ControlContext::from_request(&request).unwrap();
+        let mut args = json!({"conversation_id":conversation_id("here", local),
+            "message":"side summary", "request_key":"handoff"});
+        evidence.lock().unwrap()["failure"] = json!(400);
+        let rejected = handler
+            .call(&caller, "continue_conversation", args.clone())
+            .await
+            .unwrap();
+        assert_eq!(rejected["operation"]["delivery_status"], "rejected");
+        evidence.lock().unwrap()["failure"] = Value::Null;
+        let replay = handler
+            .call(&caller, "continue_conversation", args.clone())
+            .await
+            .unwrap();
+        assert_eq!(replay["duplicate"], true);
+        assert_eq!(replay["operation"], rejected["operation"]);
+        args["request_key"] = json!("handoff-after-rejection");
+        let result = handler
+            .call(&caller, "continue_conversation", args.clone())
+            .await
+            .unwrap();
+        let receipt = json!({"success":true, "accepted":true, "taskId":local, "turnId":"10"});
+        assert_eq!(result["operation"]["result"], receipt);
+        let duplicate = handler
+            .call(&caller, "continue_conversation", args)
+            .await
+            .unwrap();
+        assert_eq!(duplicate["duplicate"], true);
+        assert_eq!(duplicate["operation"]["result"], receipt);
+        evidence.lock().unwrap()["failure"] = json!(502);
+        let uncertain = json!({"conversation_id":conversation_id("here", local),
+            "message":"side summary", "request_key":"unconfirmed"});
+        let pending = handler
+            .call(&caller, "continue_conversation", uncertain.clone())
+            .await
+            .unwrap();
+        assert_eq!(pending["operation"]["delivery_status"], "needs_attention");
+        evidence.lock().unwrap()["failure"] = Value::Null;
+        let checked = handler
+            .call(&caller, "continue_conversation", uncertain)
+            .await
+            .unwrap();
+        assert_eq!(checked["duplicate"], true);
+        assert_eq!(checked["operation"], pending["operation"]);
+        let mut group = json!({"conversation_id":conversation_id("here", local),
+            "message":"group summary", "request_key":"no-mention"});
+        let rejected = handler
+            .call(&caller, "continue_conversation", group.clone())
+            .await
+            .unwrap();
+        assert_eq!(rejected["operation"]["delivery_status"], "rejected");
+        assert!(rejected["operation"]["result"]["error"]
+            .as_str()
+            .unwrap()
+            .contains('@'));
+        evidence.lock().unwrap()["saved"] = json!(0);
+        group["request_key"] = json!("legacy-group");
+        let saved = handler
+            .call(&caller, "continue_conversation", group.clone())
+            .await
+            .unwrap();
+        assert_eq!(saved["operation"]["delivery_status"], "needs_attention");
+        assert_eq!(
+            saved["operation"]["error"]["code"],
+            "message_saved_without_reply"
+        );
+        let replay = handler
+            .call(&caller, "continue_conversation", group)
+            .await
+            .unwrap();
+        assert_eq!(replay["duplicate"], true);
+        assert_eq!(replay["operation"], saved["operation"]);
+        assert_eq!(evidence.lock().unwrap()["saved"], 1);
         for (field, replacement, previous) in [
             ("thread_id", "different", "native"),
             ("shell_type", "Codex", "ClaudeCode"),

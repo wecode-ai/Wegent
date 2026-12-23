@@ -4,10 +4,12 @@ import { afterEach, expect, test, vi } from 'vitest'
 import type { RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/api'
 import {
   applyRuntimeConversationAction,
+  cacheRuntimeConversationQueuedMessages,
   clearRuntimeConversationCacheForTests,
   evictRuntimeConversation,
   getRuntimeConversationLoadedRanges,
   getRuntimeConversationTurns,
+  subscribeRuntimeConversation,
   syncRuntimeConversationDeviceAliases,
 } from './runtimeConversationCache'
 import {
@@ -166,6 +168,65 @@ test('matches superseded Claude turns against this window on ordinary pagination
   expect(getRuntimeConversationTurns(claude).map(turn => turn.id)).toEqual(['older'])
   applyRuntimeConversationAction(claude, { type: 'assistant_started', subtaskId: 'turn' })
   expect(getRuntimeConversationTurns(claude).map(turn => turn.id)).toEqual(['older'])
+})
+
+test('a retired turn cannot consume the next input or force a history scan for each summary', async () => {
+  const history = [1, 2, 3].map(position => ({
+    id: 'old-' + position,
+    status: 'done' as const,
+    position,
+    items: [],
+  }))
+  await synchronizeRuntimeConversation(
+    async () => ({ ...response(''), turns: history, supersededTurnIds: ['retired'] }),
+    address
+  )
+  const previous = getRuntimeConversationTurns(address)
+  const middle = previous[1]
+  const read = vi.fn(() => middle)
+  Object.defineProperty(previous, 1, { get: read })
+  const input = {
+    id: 'typed',
+    role: 'user' as const,
+    content: 'Manual',
+    status: 'done' as const,
+    createdAt: '',
+  }
+  applyRuntimeConversationAction(address, { type: 'user_added', message: input })
+  applyRuntimeConversationAction(address, {
+    type: 'assistant_error',
+    subtaskId: 'retired',
+    error: 'Late',
+  })
+  applyRuntimeConversationAction(address, {
+    type: 'assistant_started',
+    subtaskId: 'manual',
+    clientUserMessageId: input.id,
+  })
+  cacheRuntimeConversationQueuedMessages(address, [
+    { id: 'next', content: 'Next', createdAt: '', status: 'sending', deliveryMode: 'message' },
+  ])
+  for (const id of ['one', 'two']) {
+    const message = { ...input, id, content: 'Summary ' + id }
+    applyRuntimeConversationAction(address, { type: 'user_added', subtaskId: 'retired', message })
+    applyRuntimeConversationAction(address, { type: 'user_added', subtaskId: id, message })
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_started',
+      subtaskId: id,
+      clientUserMessageId: id,
+    })
+    const listener = vi.fn()
+    const unsubscribe = subscribeRuntimeConversation(address, listener)
+    applyRuntimeConversationAction(address, { type: 'user_added', subtaskId: id, message })
+    unsubscribe()
+    expect(listener).not.toHaveBeenCalled()
+  }
+  expect(read).not.toHaveBeenCalled()
+  expect(
+    getRuntimeConversationTurns(address)
+      .slice(-3)
+      .map(turn => turn.items[0]?.id)
+  ).toEqual(['typed', 'one', 'two'])
 })
 
 test('reads the committed edit after an older transcript refresh has started', async () => {

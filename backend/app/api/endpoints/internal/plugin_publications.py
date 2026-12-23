@@ -26,7 +26,6 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.config import settings
 from app.schemas.plugin_publication import (
     PluginGitLabWebhookResponse,
@@ -51,7 +50,6 @@ router = APIRouter(prefix="/plugins", tags=["plugin-publications-internal"])
 UPLOAD_CHUNK_SIZE_BYTES = 1024 * 1024
 
 
-@standalone_route(router.post("/releases", response_model=PluginReleasePublishResponse))
 async def publish_plugin_release(
     metadata: Annotated[str, Form(...)],
     package: Annotated[UploadFile, File(...)],
@@ -94,9 +92,6 @@ async def publish_plugin_release(
     )
 
 
-@standalone_route(
-    router.post("/gitlab/events", response_model=PluginGitLabWebhookResponse)
-)
 async def synchronize_gitlab_event(
     request: Request,
     gitlab_token: Annotated[str, Header(alias="X-Gitlab-Token")],

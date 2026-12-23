@@ -64,7 +64,10 @@ impl InitialSession {
 
     pub(crate) fn writes(&self) -> SessionWrites<'_> {
         SessionWrites {
+            reserved: None,
             pending_name: &self.pending,
+            task_name: None,
+            labels: &[],
             workspace_created: &self.workspace_created,
             workspace_updated: &self.workspace_updated,
             renamed: &self.renamed,

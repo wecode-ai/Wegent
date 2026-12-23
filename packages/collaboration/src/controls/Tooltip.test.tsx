@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Button } from '../markdown/Button'
+import { DialogSurface } from './DialogSurface'
 import { Tooltip, shouldOpenConditionalTooltip } from './Tooltip'
 
 let root: Root | null = null
@@ -33,6 +34,50 @@ afterEach(() => {
 })
 
 describe('Tooltip and Button conditional tooltip rules', () => {
+  it('lets Escape reach the focused dialog field when another control is hovered', async () => {
+    vi.useFakeTimers()
+    const close = vi.fn()
+    const host = render(
+      <DialogSurface onClose={close} render={<div />}>
+        <input aria-label="Project name" />
+        <Tooltip label="/home/project/workspace" onlyWhenTruncated="not-full">
+          <button>workspace</button>
+        </Tooltip>
+      </DialogSurface>
+    )
+    await act(async () => vi.runAllTicks())
+    const trigger = host.querySelector('button')!
+    const input = host.querySelector('input')!
+    const escape = async (target: HTMLElement) => {
+      await act(async () => {
+        target.focus()
+        trigger.dispatchEvent(
+          new PointerEvent('pointerover', {
+            bubbles: true,
+            pointerType: 'mouse',
+          })
+        )
+        await vi.advanceTimersByTimeAsync(750)
+      })
+      expect(document.activeElement).toBe(target)
+      expect(document.querySelector('[role="tooltip"]')).not.toBeNull()
+      act(() => {
+        target.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          })
+        )
+      })
+      expect(document.querySelector('[role="tooltip"]')).toBeNull()
+    }
+    await escape(trigger)
+    expect(close).not.toHaveBeenCalled()
+    await escape(input)
+    expect(close).toHaveBeenCalledOnce()
+  })
+
   it('suppresses native title on Button and shows rounded Tooltip for icon-only buttons', async () => {
     vi.useFakeTimers()
     const host = render(

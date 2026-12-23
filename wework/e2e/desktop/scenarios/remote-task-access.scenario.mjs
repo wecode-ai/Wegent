@@ -23,6 +23,7 @@ import {
 } from '../modules/response-protocol.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { createMobileRuntimeQuestions } from '../modules/mobile-runtime-questions.mjs'
+import { verifyRemoteAntigravityModelSync } from '../modules/remote-model-sync.mjs'
 
 const TOGGLE = '[data-testid="remote-task-access-toggle"]'
 const LOCAL_PROMPT = 'WEWORK_LOCAL_TASK_REMOTE_ACCESS'
@@ -103,7 +104,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       const route = original.execution_target_id
       assert.ok(route)
       assert.equal(original.runtime_features?.remoteTaskAccess?.enabled, false)
-      await cloud.startDuplicateAppDeviceIdentity()
+      await cloud.startDuplicateAppDeviceIdentity({ configureCodex: false })
       const peer = (await cloud.devices()).find(
         device => device.device_type === 'app' && device.id !== original.id
       )
@@ -168,6 +169,16 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
           params,
           device_id: device,
         })
+      const predictionId = `reply-prediction-${randomUUID()}`
+      const predict = () =>
+        rpc('runtime.text.predict_reply', {
+          ...address,
+          requestId: predictionId,
+          latestTurnId: 'not-the-latest-turn',
+        })
+      const cancelPrediction = () =>
+        rpc('runtime.text.cancel', { deviceId: route, taskId: predictionId })
+      assert.equal((await predict()).error?.code, 'remote_control_disabled')
       const catalogParams = { catalogSource: 'device', checkAccounts: false }
       const catalogDenied = await rpc('runtime.connections.catalog', catalogParams)
       assert.equal(catalogDenied.error?.code, 'remote_control_disabled')
@@ -200,6 +211,14 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         workbenchReadyTimeoutMs
       )
 
+      const stalePrediction = await predict()
+      assert.equal(stalePrediction.ok, true, JSON.stringify(stalePrediction.error))
+      assert.equal(decode(stalePrediction.result).suggestion, null)
+      const cancellation = await cancelPrediction()
+      assert.equal(cancellation.ok, true, JSON.stringify(cancellation.error))
+      assert.equal(decode(cancellation.result).cancelled, false)
+      const generate = await rpc('runtime.text.generate')
+      assert.equal(generate.error?.code, 'remote_control_disabled')
       const catalog = await rpc('runtime.connections.catalog', catalogParams)
       assert.equal(catalog.ok, true, JSON.stringify(catalog.error))
       assert.ok(Array.isArray(decode(catalog.result).items))
@@ -430,8 +449,19 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         timeoutMs: workbenchReadyTimeoutMs,
       })
 
+      await verifyRemoteAntigravityModelSync({
+        cloud,
+        control,
+        rpc,
+        events,
+        peer,
+        peerContender: cloud.duplicateAppContender,
+        uiTimeoutMs,
+        workbenchReadyTimeoutMs,
+      })
+
       // Remount settings to prove consent persistence before revoking it locally.
-      await control.command('navigate', 'body', { value: '/' })
+      // verifyRemoteAntigravityModelSync already leaves Machine A on '/'.
       await control.command('navigate', 'body', { value: '/settings/connections' })
       await control.command('waitFor', TOGGLE)
       await until(
@@ -449,6 +479,8 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         'Local revocation did not reach the device inventory',
         workbenchReadyTimeoutMs
       )
+      assert.equal((await predict()).error?.code, 'remote_control_disabled')
+      assert.equal((await cancelPrediction()).error?.code, 'remote_control_disabled')
       const catalogRevoked = await rpc('runtime.connections.catalog', catalogParams)
       assert.equal(catalogRevoked.error?.code, 'remote_control_disabled')
       const emailRevoked = await rpc('runtime.connections.email.accounts', { action: 'list' })

@@ -8,8 +8,8 @@ use super::super::{
     service::{MarketplaceItemInput, marketplace_item, select_installed},
 };
 use super::{
-    FastApiError, SUBMISSION_COLUMNS, StatusCode, Submission, db_error, invalid, notify, owned,
-    release, storage_error, validate,
+    FastApiError, StatusCode, Submission, db_error, invalid, notify, owned, release, storage_error,
+    validate,
 };
 use crate::plugin_release_publish::{UploadInfo as Package, analyze_package, scan_report};
 use crate::{
@@ -78,14 +78,16 @@ async fn complete_plugin_submission(
     ).await?;
     let mut created = None;
     let mut scanning = None;
+    let mut abandoned = Vec::new();
     let result = transaction_outcome::run(
         &state.mysql,
         async |tx| {
             let sql = format!("SELECT {PLUGIN_COLUMNS} \nFROM plugins \nWHERE plugins.id = {plugin_id} \n LIMIT 1 FOR UPDATE");
-            let plugin: PluginRow = tx.fetch_optional(sql, ()).await.map_err(db_error)?.ok_or_else(missing)?;
+            let mut plugin: PluginRow = tx.fetch_optional(sql, ()).await.map_err(db_error)?.ok_or_else(missing)?;
             let row = owned(tx, submission_id, uid).await?;
             if row.status == "approved" {
-                return Ok(Completion::Rollback(None));
+                // The committing request owns delivery of publication events.
+                return Ok(Completion::Rollback((None,row,false,false)));
             }
             if row.status != "scanning" {
                 return Err(conflict("Submission is not scanning"));
@@ -95,6 +97,18 @@ async fn complete_plugin_submission(
                 return Err(missing());
             }
             scanning = Some(current.id);
+            let staging = current.scan_report_json.0.to_value();
+            let private = staging["privateFirstInstall"] == true;
+            if private {
+                if staging.get("pendingAccess").is_some() {
+                    return Err(super::private_install::conflict());
+                }
+                super::private_install::check_identity(&plugin)?;
+                abandoned = super::private_install::check_access(tx, plugin.id, uid).await?;
+                if plugin.status == "deleted" {
+                    plugin.latest_release_id = 0;
+                }
+            }
             let storage = Storage::new().map_err(storage_error)?;
             let bytes = storage.get(&current.storage_key).await.map_err(storage_error)?;
             validate(&bytes, current.size_bytes, &current.sha256)?;
@@ -107,15 +121,26 @@ async fn complete_plugin_submission(
             if key != current.storage_key && storage.put(&key, &bytes).await.map_err(storage_error)? {
                 created = Some(key.clone());
             }
-            let report = report(&package, &row, &current.scan_report_json.0.to_value(), &security);
+            let report = report(&package, &row, &staging, &security);
+            if let Some(pending) = report.get("pendingAccess") {
+                super::grants::apply(tx, plugin.id, uid, pending).await?;
+            } else if private && plugin.allow_copy {
+                tx.execute("UPDATE plugins SET allow_copy=false WHERE id=?", (plugin.id,)).await.map_err(db_error)?;
+            }
             publish(tx, &plugin, &current, &row, &package, &key, report).await?;
-            Ok(Completion::Commit((key != current.storage_key).then_some(current.storage_key)))
+            let approved = owned(tx, submission_id, uid).await?;
+            Ok(Completion::Commit(((key != current.storage_key).then_some(current.storage_key),approved,true,private)))
         },
         FastApiError::unhandled,
     ).await;
-    match result {
-        Ok(Some(key)) => delete(&key).await,
-        Ok(None) => {}
+    let (row, published, private) = match result {
+        Ok((cleanup, row, published, private)) => {
+            Storage::discard_staging(abandoned);
+            if let Some(key) = cleanup {
+                delete(&key).await;
+            }
+            (row, published, private)
+        }
         Err(err) => {
             if let Some(key) = created {
                 delete(&key).await;
@@ -125,13 +150,13 @@ async fn complete_plugin_submission(
             }
             return Err(err);
         }
-    }
-    let row:Submission=state.mysql.fetch_optional(format!("SELECT {SUBMISSION_COLUMNS} \nFROM plugin_submissions \nWHERE plugin_submissions.id = {submission_id}"),()).await.map_err(db_error)?.ok_or_else(missing)?;
-    let plugin = match notify::notify(state, row.release_id).await {
+    };
+    let plugin = match notify::published_release(state, row.release_id, published && !private).await
+    {
         Some((plugin, release))
             if plugin.status == "published" && plugin.latest_release_id == release.id =>
         {
-            Some(render(state, &plugin, &release, uid).await?)
+            Some(render(state, &plugin, &release, uid, private).await?)
         }
         _ => super::super::detail::get_plugin(
             &state.mysql,
@@ -161,7 +186,7 @@ async fn complete_plugin_submission(
     }))
 }
 
-async fn delete(key: &str) {
+pub(super) async fn delete(key: &str) {
     if let Ok(store) = Storage::new() {
         let _ = store.delete(key).await;
     }
@@ -172,15 +197,20 @@ async fn render(
     plugin: &PluginRow,
     release: &PluginReleaseRow,
     uid: i64,
+    first_install: bool,
 ) -> Result<MarketplaceItem, FastApiError> {
     let owner = UserRepository::find_user_by_id(&state.mysql, uid)
         .await
         .map_err(db_error)?
         .map(|u| u.user_name)
         .unwrap_or_default();
-    let rows = UserRepository::list_installed_kinds(&state.mysql, uid)
-        .await
-        .map_err(db_error)?;
+    let rows = if first_install {
+        Vec::new()
+    } else {
+        UserRepository::list_installed_kinds(&state.mysql, uid)
+            .await
+            .map_err(db_error)?
+    };
     let installed = select_installed(&rows);
     let grants = UserRepository::list_plugin_grants_for_plugin(&state.mysql, plugin.id)
         .await

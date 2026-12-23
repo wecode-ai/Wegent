@@ -28,6 +28,60 @@ const previous: RuntimeConversationTurn[] = [
 
 afterEach(clearRuntimeConversationCacheForTests)
 
+test('a replay after transcript completion preserves the pending stream settlement', () => {
+  let receive!: (event: LocalExecutorEvent) => void
+  const stream = createRuntimeChatStream({
+    subscribe: async handler => {
+      receive = handler
+      return () => {}
+    },
+    request: vi.fn(),
+  })
+  const onAssistantSettled = vi.fn()
+  const unregister = registerRuntimeConversationStream(
+    stream,
+    { onMessageAction: applyRuntimeConversationAction, onAssistantSettled },
+    true
+  )
+  const identity = { ...address, subtaskId: 'turn', runtime: 'codex' }
+  const start = {
+    event: 'response.created',
+    payload: {
+      ...identity,
+      clientUserMessageId: 'user',
+      runtimeGeneratedUserMessage: {
+        id: 'user',
+        message: 'Summary',
+        createdAt: 1000,
+        source: { source: 'wework_control' },
+      },
+      data: { response: { status: 'in_progress' } },
+    },
+  }
+  try {
+    receive(start)
+    const token = beginRuntimeConversationHydration(address)
+    completeRuntimeConversationHydration(address, token, [
+      {
+        id: 'turn',
+        status: 'done',
+        items: [{ id: 'answer', type: 'assistant_text', content: 'Answer' }],
+      },
+    ])
+    const completed = getRuntimeConversationTurns(address)
+    expect(completed[0].status).toBe('done')
+    receive(start)
+    expect(getRuntimeConversationTurns(address)).toBe(completed)
+    receive({
+      event: 'response.completed',
+      payload: { ...identity, data: { response: { turnId: 'turn', status: 'completed' } } },
+    })
+    expect(onAssistantSettled).toHaveBeenCalledExactlyOnceWith(address, 'turn', 'succeeded')
+  } finally {
+    unregister()
+  }
+})
+
 test('keeps already observed turns before the live overlay of an older page', () => {
   const active = { id: 'native-turn', status: 'streaming' as const, items: [] }
   const merged = mergeRuntimeConversationTurns(

@@ -12,7 +12,6 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.kind import Kind
 from app.models.subscription import BackgroundExecution
@@ -26,9 +25,6 @@ from app.schemas.subscription import BackgroundExecutionStatus
 router = APIRouter()
 
 
-@standalone_route(
-    router.get("/subscription-monitor/stats", response_model=SubscriptionMonitorStats)
-)
 async def get_subscription_monitor_stats(
     hours: int = Query(default=24, ge=1, le=168, description="Time window in hours"),
     db: Session = Depends(get_db),
@@ -122,12 +118,6 @@ async def get_subscription_monitor_stats(
     )
 
 
-@standalone_route(
-    router.get(
-        "/subscription-monitor/errors",
-        response_model=SubscriptionMonitorErrorListResponse,
-    )
-)
 async def get_subscription_monitor_errors(
     page: int = Query(default=1, ge=1, description="Page number"),
     limit: int = Query(default=20, ge=1, le=100, description="Items per page"),

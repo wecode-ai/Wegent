@@ -16,6 +16,7 @@ import { MarkdownServicesProvider, browserMarkdownServices } from '../markdown/M
 import { ToolInteractionServicesProvider } from './ToolInteractionServices'
 import { AssistantMessage } from './AssistantMessage'
 import { MessageList } from './MessageList'
+import { MainComposerActionContext } from './mainComposerAction'
 
 let container: HTMLDivElement
 let root: Root
@@ -170,7 +171,7 @@ it('preserves the native history origin through transcript projection while hidi
     role: 'user',
     status: 'done',
     content,
-    source: { source: 'stand_in_activity', taskId: 'internal-task-42' },
+    source: { source: 'stand_in_activity', taskId: 'internal-task-42', handoffAt: 123 },
     createdAt: '2026-11-05T09:00:00Z',
   }
   const projected = runtimeMessageToWorkbenchMessage(nativeSnapshot)
@@ -210,6 +211,32 @@ it('preserves the native history origin through transcript projection while hidi
   expect(container.querySelectorAll('[data-testid="message-hover-region"]')).toHaveLength(1)
   expect(container.querySelector('[data-testid="user-message-content"]')).toBeNull()
   expect(projected.content).toBe(nativeSnapshot.content)
+
+  // Only the final response of a host-only turn can act on its recorded work.
+  const list = (messages: WorkbenchMessage[]) => (
+    <MarkdownServicesProvider value={browserMarkdownServices}>
+      <ToolInteractionServicesProvider value={{}}>
+        <MessageList
+          userMessageServices={{ images }}
+          messages={messages}
+          renderActivityResult={(result, activity, original) => (
+            <section data-run={activity.source?.handoffAt} data-result={result.id}>
+              {original}
+            </section>
+          )}
+        />
+      </ToolInteractionServicesProvider>
+    </MarkdownServicesProvider>
+  )
+  const earlier = { ...historyResult, id: 'earlier', content: 'Checking' }
+  render(list([historyUser, earlier, historyResult]))
+  expect(container.querySelectorAll('[data-run]')).toHaveLength(1)
+  expect(container.querySelector('[data-run="123"]')?.getAttribute('data-result')).toBe(
+    historyResult.id
+  )
+  expect(container.textContent).not.toContain('internal-task-42')
+  render(list([historyUser, { ...message(), turnId: historyUser.turnId }, historyResult]))
+  expect(container.querySelector('[data-run]')).toBeNull()
 })
 
 it.each(['zh-CN', 'en'])(
@@ -293,7 +320,7 @@ it('opens the correction editor and enables submission for attachment-only guida
   expect(onSubmitEdit).toHaveBeenCalledExactlyOnceWith('')
 })
 
-it('attributes successful Markdown copies only to assistant output', async () => {
+function stubCodeBlockResizeObserver() {
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -302,6 +329,10 @@ it('attributes successful Markdown copies only to assistant output', async () =>
       disconnect() {}
     }
   )
+}
+
+it('attributes successful Markdown copies only to assistant output', async () => {
+  stubCodeBlockResizeObserver()
   const content = [
     '```ts',
     'const x = 1',
@@ -340,6 +371,36 @@ it('attributes successful Markdown copies only to assistant output', async () =>
     ['copy', 'code_block'],
     ['copy', 'table'],
   ])
+})
+
+it('forwards selected code to the main draft with its original indentation', () => {
+  stubCodeBlockResizeObserver()
+  const append = vi.fn()
+  const code = '    if ok:\n      run()'
+  const content = ['```text', code, '```'].join('\n')
+  render(
+    <MainComposerActionContext.Provider value={{ label: 'Add to draft', append }}>
+      <MessageList userMessageServices={{ images }} messages={[{ ...message(), content }]} />
+    </MainComposerActionContext.Provider>
+  )
+  const selection = document.getSelection()!
+  const range = document.createRange()
+  range.selectNodeContents(container.querySelector('pre code')!)
+  range.getBoundingClientRect = () => new DOMRect(100, 100, 50, 20)
+  selection.removeAllRanges()
+  selection.addRange(range)
+  try {
+    act(() => document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift' })))
+    const button = document.querySelector<HTMLButtonElement>(
+      '[data-testid="add-selection-to-conversation-button"]'
+    )
+    expect(selection.toString()).toBe(code)
+    expect(button).not.toBeNull()
+    act(() => button!.click())
+    expect(append).toHaveBeenCalledWith(code)
+  } finally {
+    selection.removeAllRanges()
+  }
 })
 
 it('reopens the original message editor after a failed Claude edit without sending', () => {

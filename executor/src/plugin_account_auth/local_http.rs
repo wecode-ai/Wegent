@@ -20,6 +20,9 @@ use std::{
 };
 use tokio::{sync::watch, time::Instant};
 
+mod restore;
+use crate::local::plugin_import::PluginAccountScope;
+
 const CONTENTION_HEADER: &str = "x-wegent-plugin-auth-contention";
 const RESULT_HEADER: &str = "x-wegent-plugin-auth-result";
 const BUSY_DETAIL: &str = "plugin_auth_exchange_failed";
@@ -106,6 +109,7 @@ impl Session {
 
 #[derive(Default)]
 struct State {
+    restoring: Option<PluginAccountScope>,
     session: Option<Session>,
     socket: Option<SocketIoTransport>,
     remote: bool,
@@ -206,12 +210,16 @@ impl LocalAuthContext {
         } else {
             None
         };
+        let was_available = state
+            .session
+            .as_ref()
+            .is_some_and(|session| self.bound(session));
         let same_owner = state
             .session
             .as_ref()
             .zip(session.as_ref())
             .is_some_and(|(previous, next)| previous.same_owner(next));
-        if !same_owner {
+        if !same_owner && !self.completes_restore(&mut state, session.as_ref()) {
             state.change_owner();
         }
         if !state.remote && state.session.is_some() != session.is_some() {
@@ -222,7 +230,13 @@ impl LocalAuthContext {
         state.session = session;
         self.session_changes.send_replace(());
         if let Some(logins) = state.pending_logins.upgrade() {
-            logins.wake();
+            logins.wake(
+                !was_available
+                    && state
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| self.bound(session)),
+            );
         }
         Ok(json!({"enabled":state.session.is_some()}))
     }
@@ -236,16 +250,6 @@ impl LocalAuthContext {
             state.socket = socket;
             state.remote = remote;
             state.socket_generation += 1;
-        }
-    }
-    pub(crate) fn clear(&self) {
-        if let Ok(mut state) = self.state.lock() {
-            state.session = None;
-            state.socket = None;
-            state.generation += 1;
-            state.socket_generation += 1;
-            state.change_owner();
-            self.session_changes.send_replace(());
         }
     }
     fn bound(&self, session: &Session) -> bool {
@@ -855,7 +859,11 @@ impl PluginAuthTransport for LocalAuthContext {
             return None;
         }
         let connection = self.connection.lock().ok()?;
-        let connection = connection.as_ref()?;
+        let Some(connection) = connection.as_ref() else {
+            // The cached identity partitions local work only. Neither available() nor
+            // exchange() can use it as proof of a cloud session.
+            return state.restoring.as_ref().map(|scope| json!(scope));
+        };
         let native_user = state
             .session
             .as_ref()

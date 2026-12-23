@@ -15,7 +15,6 @@ from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.core.cache import cache_manager
 from app.models.kind import Kind
@@ -361,7 +360,6 @@ def _matches_version_filter(
     return parsed_executor_version <= target_version
 
 
-@standalone_route(router.get("/devices", response_model=AdminDeviceListResponse))
 async def get_all_devices(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(20, ge=1, le=100, description="Items per page"),
@@ -483,7 +481,6 @@ async def get_all_devices(
     return AdminDeviceListResponse(items=items, total=total)
 
 
-@standalone_route(router.get("/stats", response_model=AdminDeviceStats))
 async def get_device_stats(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_admin_user),
@@ -676,10 +673,6 @@ def _get_upgrade_params(force_stop_tasks: bool) -> Dict[str, Any]:
     }
 
 
-@router.post(
-    "/devices/{device_id}/upgrade",
-    response_model=AdminDeviceActionResponse,
-)
 async def upgrade_device(
     device_id: str = Path(..., description="Device unique identifier"),
     request: AdminDeviceUpgradeRequest = ...,
@@ -760,11 +753,6 @@ async def upgrade_device(
         )
 
 
-@router.post(
-    "/devices/local/upgrade-all",
-    response_model=AdminDeviceBatchStartResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-)
 async def upgrade_all_local_devices(
     request: AdminDeviceBatchUpgradeRequest = AdminDeviceBatchUpgradeRequest(),
     db: Session = Depends(get_db),
@@ -790,10 +778,6 @@ async def upgrade_all_local_devices(
     return AdminDeviceBatchStartResponse(**batch.to_start_dict())
 
 
-@router.post(
-    "/devices/{device_id}/restart",
-    response_model=AdminDeviceActionResponse,
-)
 async def restart_device(
     device_id: str = Path(..., description="Device unique identifier"),
     request: AdminDeviceRestartRequest = ...,
@@ -854,11 +838,6 @@ async def restart_device(
     )
 
 
-@router.post(
-    "/devices/cloud/restart-all",
-    response_model=AdminDeviceBatchStartResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-)
 async def restart_all_cloud_devices(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_admin_user),
@@ -882,10 +861,6 @@ async def restart_all_cloud_devices(
     return AdminDeviceBatchStartResponse(**batch.to_start_dict())
 
 
-@router.get(
-    "/batches/{batch_id}",
-    response_model=AdminDeviceBatchStatusResponse,
-)
 async def get_device_batch_status(
     batch_id: str = Path(..., description="Admin device batch action ID"),
     current_user: User = Depends(security.get_admin_user),
@@ -903,10 +878,6 @@ async def get_device_batch_status(
     )
 
 
-@router.post(
-    "/devices/{device_id}/migrate",
-    response_model=AdminDeviceActionResponse,
-)
 async def migrate_device(
     device_id: str = Path(..., description="Device unique identifier"),
     request: AdminDeviceMigrateRequest = ...,

@@ -310,7 +310,22 @@ where
 
 enum ListingContext<'a> {
     KnownCount(i64),
-    CurrentUser { current_user_name: &'a str },
+    CurrentUser {
+        current_user_name: &'a str,
+    },
+    GroupSkill {
+        publisher_name: Option<&'a str>,
+        install_count: i64,
+        is_installed: bool,
+    },
+}
+
+fn listing_publisher_id(source: &Source<'_>, capability: &Capability) -> i64 {
+    capability
+        .published_by
+        .as_ref()
+        .and_then(publisher_id)
+        .unwrap_or(source.user_id)
 }
 
 async fn project_listing<M: Mysql>(
@@ -327,11 +342,7 @@ async fn project_listing<M: Mysql>(
         .publish_status
         .as_ref()
         .map_or_else(|| "published".to_owned(), JsonScalar::text);
-    let publisher_user_id = capability
-        .published_by
-        .as_ref()
-        .and_then(publisher_id)
-        .unwrap_or(source.user_id);
+    let publisher_user_id = listing_publisher_id(source, &capability);
     let publisher_user_name = match context {
         _ if publisher_user_id <= 0 => None,
         ListingContext::KnownCount(_) => fetch_user_name(mysql, publisher_user_id)
@@ -343,6 +354,7 @@ async fn project_listing<M: Mysql>(
         ListingContext::CurrentUser { .. } => {
             group_installs::publisher_name(mysql, publisher_user_id).await?
         }
+        ListingContext::GroupSkill { publisher_name, .. } => publisher_name.map(str::to_owned),
     };
     let system = source.user_id == 0;
     let display_name = if system {
@@ -392,6 +404,11 @@ async fn project_listing<M: Mysql>(
             detail::fetch_install_count(mysql, source.id).await?,
             Some(is_personally_installed(mysql, erp, source, user_id).await?),
         ),
+        ListingContext::GroupSkill {
+            install_count,
+            is_installed,
+            ..
+        } => (install_count, Some(is_installed)),
     };
     let target_groups = if source.kind == "Team" {
         agent_group_names(mysql, source).await?

@@ -2,7 +2,7 @@ import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskRemin
 import { useMemo, useRef, useState } from 'react'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { standInState } from '@/features/notifications/standInNotifications'
-import { mergeStandInWorkItems, standInWorkRole } from '@/features/todo/standInWork'
+import { indexStandInWorkItems, standInWorkRole } from '@/features/todo/standInWork'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
@@ -39,7 +39,7 @@ export function useExperienceTeamState(
     })
   const refreshFailure = refreshState.failure
   const ownerId = source.ownerId ?? source.userId
-  const work = mergeStandInWorkItems(
+  const index = indexStandInWorkItems(
     runtimeTaskReminders.items.filter(item => {
       const origin = item.task.runtimeHandle?.origin as Record<string, unknown> | undefined
       return standInWorkRole(item) !== null && origin?.userId === ownerId
@@ -47,7 +47,10 @@ export function useExperienceTeamState(
     source.inbox.items,
     source.deviceId,
     projects.map(row => row.project)
-  ).sort((a, b) => standInState(b).updatedAt.localeCompare(standInState(a).updatedAt))
+  )
+  const work = [...index.values()].sort((a, b) =>
+    standInState(b).updatedAt.localeCompare(standInState(a).updatedAt)
+  )
   const summary = selectAssistantSummary({
     viewer: [source.userId, ownerId],
     settings: source.settings,

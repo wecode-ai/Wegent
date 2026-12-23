@@ -228,7 +228,8 @@ docker exec \
   sh -lc 'printf "%s\n" "$SENTINEL_CONTENT" > "$WORKSPACE_DIR/$SENTINEL_FILE" && ls -l "$WORKSPACE_DIR/$SENTINEL_FILE" && cat "$WORKSPACE_DIR/$SENTINEL_FILE"'
 
 echo "==> Triggering backend archive endpoint"
-archive_response="$(curl -sS -X POST "http://localhost:8000/api/internal/workspace-archives/${TASK_ID}/archive")"
+archive_response="$(printf 'Authorization: Bearer %s\n' "${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}" |
+  curl -fsS -H @- -X POST "http://localhost:8000/api/internal/workspace-archives/${TASK_ID}/archive")"
 echo "${archive_response}"
 
 echo "==> Reloading task state to capture archive metadata"
