@@ -151,6 +151,36 @@ function assertExecutionOptionResult(body, kind, expected) {
   )
 }
 
+async function verifyGoalContinuation({ request, rpc, until, address }) {
+  const { taskId } = address
+  await until(
+    () => rpc('runtime.tasks.get', { taskId }),
+    result => result.task?.status === 'done',
+    10_000,
+    'The remote conversation must be idle before starting its Goal'
+  )
+  const objective = 'REMOTE_CONTROL_AUTH_CONTINUATION_GOAL'
+  const sent = await request('/runtime-work/send', {
+    address,
+    message: objective,
+    clientUserMessageId: crypto.randomUUID(),
+    modelSelection,
+    initialGoal: { objective, status: 'active', tokenBudget: null },
+  })
+  assert.equal(sent.accepted, true, 'The remote Goal continuation must be accepted')
+  try {
+    await until(
+      () => rpc('runtime.tasks.goal.get', { taskId }),
+      result => result.goal?.objective === objective && result.goal.status === 'active',
+      10_000,
+      'The remote executor did not activate the Goal sent with the message'
+    )
+  } finally {
+    const completed = await rpc('runtime.tasks.goal.set', { taskId, status: 'complete' })
+    assert.equal(completed.goal?.status, 'complete', 'The probe must release the remote Goal')
+  }
+}
+
 export function createRemoteControlAuthProbe() {
   const progress = new EventEmitter()
   const optionsProgress = new EventEmitter()
@@ -300,6 +330,7 @@ export function createRemoteControlAuthProbe() {
         timeoutMs,
         'The cloud assistant did not finish listing remote execution options'
       )
+      await verifyGoalContinuation({ request, rpc, until, address })
     },
   }
 }

@@ -48,6 +48,38 @@ describe('creating a conversation on the only computer', () => {
     await act(() => state.startNewConversation())
   }
 
+  it('queues and guides without ending or fabricating messages in the active turn', async () => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    await mount()
+    mocks.transcript.mockResolvedValue({ taskId: 'task', running: true, messages: [] })
+    await act(() => state.openConversation(state.conversations[0]!))
+    const actions = state.followUp!
+    expect(actions.canGuide).toBe(true)
+    mocks.sendMessage.mockResolvedValueOnce({ accepted: true, status: 'queued', queuePosition: 2 })
+    await expect(actions.submit('queue', 'later', [42])).resolves.toContain('第2位')
+    expect(mocks.sendMessage).toHaveBeenCalledWith(
+      state.currentAddress,
+      'later',
+      expect.any(String),
+      expect.anything(),
+      { attachmentIds: [42], queueIfBusy: true }
+    )
+    mocks.guideTask.mockResolvedValueOnce({ success: false })
+    await expect(actions.submit('guide', 'now', [])).rejects.toThrow('引导未被执行器接受')
+    await expect(actions.submit('guide', 'now', [43])).resolves.toBe('已发送引导')
+    expect(mocks.guideTask).toHaveBeenLastCalledWith(
+      state.currentAddress,
+      'now',
+      expect.any(String),
+      [43]
+    )
+    expect(state.running).toBe(true)
+    expect(state.messages).toEqual([])
+    await act(() => state.startNewConversation())
+    await expect(actions.submit('queue', 'stale', [])).rejects.toThrow('会话已切换')
+    expect(mocks.sendMessage).toHaveBeenCalledOnce()
+  })
+
   it('offers only the current completed assistant turn and retires it when sending', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
@@ -108,7 +140,7 @@ describe('creating a conversation on the only computer', () => {
         expect(mocks.create.mock.calls[0]![0]).not.toHaveProperty('attachments')
       } else {
         expect(mocks.sendMessage.mock.calls[0]).toHaveLength(5)
-        expect(mocks.sendMessage.mock.calls[0]![4]).toEqual([42])
+        expect(mocks.sendMessage.mock.calls[0]![4]).toEqual({ attachmentIds: [42] })
       }
       mocks.transcript.mockResolvedValue({
         taskId: currentAddress.taskId,
@@ -353,7 +385,7 @@ describe('creating a conversation on the only computer', () => {
             modelType: 'runtime',
             options: expect.objectContaining(identity),
           }),
-          undefined
+          {}
         )
       }
     }
@@ -1016,15 +1048,35 @@ describe('creating a conversation on the only computer', () => {
     expect(state.error).toBeNull()
   })
 
+  it('submits the goal with the existing conversation message once', async () => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    await mount()
+    await act(() => state.openConversation(state.conversations[0]!))
+    await act(async () => {
+      expect(await state.send(' 继续 ', { pursueGoal: true, attachmentIds: [42] })).toBe(true)
+    })
+    expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      state.currentAddress,
+      '继续',
+      'user-message-id',
+      expect.anything(),
+      {
+        attachmentIds: [42],
+        initialGoal: { objective: '继续', status: 'active', tokenBudget: null },
+      }
+    )
+    expect(state.error).toBeNull()
+    expect(state.messages.at(-1)).toMatchObject({ content: '继续', pendingDelivery: false })
+  })
+
   it('preserves a background execution when a later goal send is rejected', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
     await act(() => state.openConversation(state.conversations[0]!))
     const address = state.currentAddress!
     const key = JSON.stringify([address.deviceId, address.taskId])
-    const goal = deferred<{ accepted: boolean }>()
-    mocks.setGoal.mockReturnValue(goal.promise)
-    mocks.sendMessage.mockRejectedValue(new Error('send failed'))
+    const goal = deferred<{ accepted: boolean; error: string }>()
+    mocks.sendMessage.mockReturnValue(goal.promise)
     let send!: Promise<boolean>
     await act(() => {
       send = state.send('继续', { pursueGoal: true })
@@ -1032,10 +1084,12 @@ describe('creating a conversation on the only computer', () => {
     const [lifecycleListener] = mocks.lifecycleSubscribe.mock.calls.at(-1)!
     await act(() => lifecycleListener(address, { name: 'runtime.task.status', payload: {} }))
     await act(async () => {
-      goal.resolve({ accepted: true })
+      goal.resolve({ accepted: false, error: 'runtime task is already running' })
       expect(await send).toBe(false)
     })
 
+    expect(state.error).toBe('runtime task is already running')
+    expect(mocks.sendMessage).toHaveBeenCalledOnce()
     expect(state.taskRunningByKey.get(key)).toBe(true)
     expect(takeMobileTaskOutcome(address)).toBeNull()
   })

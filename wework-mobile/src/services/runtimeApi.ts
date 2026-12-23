@@ -76,6 +76,7 @@ import type {
   RuntimeAttachment,
   RuntimeInstalledPlugin,
   RuntimeUploadAsset,
+  RuntimeSendOptions,
   RuntimeSendResponse,
   RuntimeTaskCancelResponse,
   RuntimeTaskAddress,
@@ -582,16 +583,11 @@ export class RuntimeApi {
     message: string,
     clientUserMessageId: string,
     modelSelection: ModelSelectionConfig,
-    attachmentIds: number[] = []
+    options: RuntimeSendOptions = {}
   ): Promise<RuntimeSendResponse> {
     if (this.local?.runtime.ownsDevice(address.deviceId))
-      return this.local.sendMessage(
-        address,
-        message,
-        clientUserMessageId,
-        modelSelection,
-        attachmentIds
-      )
+      return this.local.sendMessage(address, message, clientUserMessageId, modelSelection, options)
+    const { attachmentIds = [], queueIfBusy, initialGoal } = options
     if (attachmentIds.some(id => id <= 0))
       throw new Error('本机附件不能发送到其他设备，请重新添加附件')
     return this.request('/runtime-work/send', {
@@ -601,6 +597,8 @@ export class RuntimeApi {
         message,
         clientUserMessageId,
         modelSelection,
+        ...(queueIfBusy ? { queueIfBusy } : {}),
+        ...(initialGoal ? { initialGoal } : {}),
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
       }),
     })
@@ -634,17 +632,28 @@ export class RuntimeApi {
   guideTask(
     address: RuntimeTaskAddress,
     message: string,
-    clientGuidanceId: string
+    clientGuidanceId: string,
+    attachmentIds: number[] = []
   ): Promise<RuntimeGuidanceResponse> {
     if (this.local?.runtime.ownsDevice(address.deviceId))
       return this.local.runtime.request('runtime.tasks.guidance', {
         address,
         message,
         clientGuidanceId,
+        ...(attachmentIds.length
+          ? { attachments: this.local.resolveAttachments(attachmentIds) }
+          : {}),
       })
+    if (attachmentIds.some(id => id <= 0))
+      throw new Error('本机附件不能发送到其他设备，请重新添加附件')
     return this.request('/runtime-work/guidance', {
       method: 'POST',
-      body: JSON.stringify({ address, message, clientGuidanceId }),
+      body: JSON.stringify({
+        address,
+        message,
+        clientGuidanceId,
+        ...(attachmentIds.length ? { attachmentIds } : {}),
+      }),
     })
   }
 
@@ -759,24 +768,6 @@ export class RuntimeApi {
     const mime = types[path.split('.').at(-1)?.toLowerCase() ?? '']
     if (!mime) throw new Error('插件图标格式不受支持')
     return `data:${mime};base64,${base64.encode(content)}`
-  }
-
-  setGoal(address: RuntimeTaskAddress, objective: string): Promise<{ accepted: boolean }> {
-    if (this.local?.runtime.ownsDevice(address.deviceId))
-      return this.local.runtime.requestUserWork(
-        address.taskId,
-        objective,
-        'runtime.tasks.goal.set',
-        {
-          address,
-          objective,
-          status: 'active',
-        }
-      )
-    return this.request('/runtime-work/goal/set', {
-      method: 'POST',
-      body: JSON.stringify({ address, objective, status: 'active' }),
-    })
   }
 
   openWorkspace(input: {

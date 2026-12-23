@@ -37,9 +37,11 @@ export class RuntimeSessionCache {
       models: cloud.models,
       allDevicesSelected: this.cloud ? cloud.allDevicesSelected : false,
       selectedDeviceId:
-        local.selectedDeviceId && ids.has(local.selectedDeviceId)
-          ? local.selectedDeviceId
-          : cloud.selectedDeviceId,
+        cloud.selectedDeviceId && !isPhoneLocalDeviceId(cloud.selectedDeviceId)
+          ? cloud.selectedDeviceId
+          : local.selectedDeviceId && this.owns(local.selectedDeviceId)
+            ? local.selectedDeviceId
+            : null,
       workByDevice: Object.fromEntries(
         [
           ...Object.entries(local.workByDevice).filter(([id]) => this.owns(id)),

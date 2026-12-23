@@ -74,6 +74,7 @@ interface ConversationListScreenProps {
   userLabel?: string
   failures: RuntimeFailureAction[]
   onRetryFailure: (failure: RuntimeFailureAction) => Promise<void>
+  devicePinScope: string
   showDeviceFilters?: boolean
   conversations: ConversationItem[]
   devices: DeviceInfo[]
@@ -534,6 +535,8 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
           ListHeaderComponent={
             props.showDeviceFilters === false ? null : (
               <ConversationDeviceStrip
+                key={props.devicePinScope}
+                pinScope={props.devicePinScope}
                 active={focused}
                 allDevicesSelected={props.allDevicesSelected}
                 devices={displayedDevices}

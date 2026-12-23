@@ -1,3 +1,15 @@
+const storedPins = vi.hoisted(() => new Map<string, string>())
+vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'sha256' },
+  digestStringAsync: async (_: string, scope: string) => scope,
+}))
+vi.mock('expo-secure-store', () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'local',
+  getItemAsync: async (key: string) => storedPins.get(key) ?? null,
+  setItemAsync: async (key: string, value: string) => {
+    storedPins.set(key, value)
+  },
+}))
 vi.mock('./ConversationMenu', () => ({
   ConversationMenu: (props: {
     renderRow?: (input: object) => React.ReactNode
@@ -141,6 +153,7 @@ describe('new conversation controls', () => {
   afterEach(async () => {
     if (renderer) await act(() => renderer.unmount())
     setDiagnosticRecording(false)
+    storedPins.clear()
     environment.platform = 'ios'
     environment.keyboardVisible = false
     vi.clearAllMocks()
@@ -163,6 +176,7 @@ describe('new conversation controls', () => {
       <ConversationListScreen
         failures={[]}
         onRetryFailure={vi.fn()}
+        devicePinScope="user-a"
         devices={devices}
         conversations={conversations}
         workspaces={workspaces}
@@ -337,6 +351,50 @@ describe('new conversation controls', () => {
     expect(renderer.root.findByType('TextInput' as never).props.testID).toBe('conversation-search')
   })
 
+  it('pins multiple devices in order without changing selection, restores them and isolates accounts', async () => {
+    const devices = [computer, { ...computer, device_id: 'b' }, { ...computer, device_id: 'c' }]
+    const { pressable, onSelectDevice, rerender } = await render(devices)
+    const order = () =>
+      renderer.root
+        .findAllByType('Pressable' as never)
+        .map(row => row.props.testID)
+        .filter(id => id?.startsWith('device-option-'))
+    const pin = (id: string) =>
+      act(async () => {
+        await pressable('device-pin-' + id).props.onPress()
+      })
+    await act(async () => {
+      pressable('device-pin-c').props.onPress()
+      pressable('device-pin-b').props.onPress()
+    })
+    const initial = [
+      'device-option-all',
+      'device-option-app-record-11',
+      'device-option-b',
+      'device-option-c',
+    ]
+    const pinned = [
+      'device-option-all',
+      'device-option-c',
+      'device-option-b',
+      'device-option-app-record-11',
+    ]
+    expect(order()).toEqual(pinned)
+    expect(onSelectDevice).not.toHaveBeenCalled()
+    expect(pressable('device-option-app-record-11').props.accessibilityState.selected).toBe(true)
+    await rerender({ devicePinScope: 'user-b' })
+    expect(order()).toEqual(initial)
+    await rerender()
+    expect(order()).toEqual(pinned)
+    await pin('c')
+    expect(order()).toEqual([
+      'device-option-all',
+      'device-option-b',
+      'device-option-app-record-11',
+      'device-option-c',
+    ])
+  })
+
   it('reveals the restored device and leaves deliberate horizontal browsing alone', async () => {
     const localDevice = { ...computer, id: 12, device_id: 'app-record-12', name: 'local-device' }
     const { pressable, rerender } = await render([computer, localDevice], [], [], {
@@ -348,8 +406,12 @@ describe('new conversation controls', () => {
     await act(() => {
       strip().props.onLayout(layout(0, 320))
       pressable('device-option-all').props.onLayout(layout(16, 60))
-      pressable('device-option-app-record-11').props.onLayout(layout(84, 260))
-      pressable('device-option-app-record-12').props.onLayout(layout(352, 144))
+      renderer.root
+        .findByProps({ testID: 'device-pill-app-record-11' })
+        .props.onLayout(layout(84, 260))
+      renderer.root
+        .findByProps({ testID: 'device-pill-app-record-12' })
+        .props.onLayout(layout(352, 144))
     })
     expect(environment.scrollDeviceStrip).not.toHaveBeenCalled()
     await act(() => strip().props.onContentSizeChange(520, 60))

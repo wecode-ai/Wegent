@@ -274,6 +274,99 @@ describe('native phone device inventory publication', () => {
     )
   })
 
+  it('restores the last remote device when login follows automatic phone selection', async () => {
+    fixture.publish('running')
+    mocks.readLocalCache.mockResolvedValue({
+      ...emptyCache,
+      devices: [fixture.runtime.device()!],
+      selectedDeviceId: phoneId,
+    })
+    mocks.readCache.mockResolvedValue({
+      ...emptyCache,
+      devices: [cloud],
+      selectedDeviceId: cloud.device_id,
+    })
+    await mount(null)
+    expect(state.selectedDeviceId).toBe(phoneId)
+    await act(async () => renderer!.update(<Harness session={config} />))
+    expect(state.selectedDeviceId).toBe(cloud.device_id)
+    expect(state.work).toEqual(cloudWork)
+  })
+
+  it.each([false, true])(
+    'preserves cached selection while the socket connects unless overridden (%s)',
+    async override => {
+      fixture.publish('running')
+      mocks.cloudConnection = { connected: false, error: null }
+      mocks.readCache.mockResolvedValue({
+        ...emptyCache,
+        devices: [cloud],
+        selectedDeviceId: cloud.device_id,
+      })
+      await mount()
+      expect(state.selectedDeviceId).toBe(phoneId)
+      expect(mocks.writeCache.mock.lastCall?.[0].selectedDeviceId).toBe(cloud.device_id)
+      if (override) await act(() => state.selectDevice(phoneId))
+      await act(() => {
+        mocks.cloudConnection = { connected: true, error: null }
+        mocks.cloudListeners.forEach(listener => listener())
+      })
+      expect(state.selectedDeviceId).toBe(override ? phoneId : cloud.device_id)
+      expect(mocks.listWork.mock.calls.filter(([id]) => id === cloud.device_id)).toHaveLength(
+        override ? 0 : 1
+      )
+    }
+  )
+
+  it('does not reload a manually selected device when an earlier discovery finishes', async () => {
+    fixture.publish('running')
+    await mount()
+    const response = deferred<Response>()
+    mocks.devices.mockReturnValueOnce(response.promise)
+    let request!: Promise<string | null>
+    await act(() => {
+      request = state.refreshDevices()
+    })
+    await act(() => state.selectDevice(cloud.device_id))
+    await act(async () => {
+      response.resolve(new Response(JSON.stringify({ items: [cloud] })))
+      await request
+    })
+    expect(state.selectedDeviceId).toBe(cloud.device_id)
+    expect(mocks.listWork.mock.calls.filter(([id]) => id === cloud.device_id)).toHaveLength(1)
+  })
+
+  it('loads the restored remote list once when device refresh brings it online', async () => {
+    fixture.publish('running')
+    const offline = { ...cloud, status: 'offline' as const }
+    mocks.readCache.mockResolvedValue({
+      ...emptyCache,
+      devices: [offline],
+      selectedDeviceId: cloud.device_id,
+    })
+    mocks.devices.mockResolvedValueOnce(new Response(JSON.stringify({ items: [offline] })))
+    await mount()
+    expect(state.selectedDeviceId).toBe(phoneId)
+    await act(async () => {
+      await state.refreshDevices()
+    })
+    expect(state.selectedDeviceId).toBe(cloud.device_id)
+    expect(state.work).toEqual(cloudWork)
+    expect(mocks.listWork.mock.calls.filter(([id]) => id === cloud.device_id)).toHaveLength(1)
+  })
+
+  it('restores a phone that becomes ready after cloud discovery', async () => {
+    mocks.readLocalCache.mockResolvedValue({
+      ...emptyCache,
+      devices: [fixture.runtime.device()!],
+      selectedDeviceId: phoneId,
+    })
+    await mount()
+    expect(state.selectedDeviceId).toBe(cloud.device_id)
+    await publish('running')
+    expect(state.selectedDeviceId).toBe(phoneId)
+  })
+
   it('does not overwrite stored cloud preferences before the first cache read finishes', async () => {
     const gate = deferred<void>()
     let stored: RuntimeCacheSnapshot = {
