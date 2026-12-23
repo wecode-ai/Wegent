@@ -12,6 +12,7 @@
 //! the shared transport framing and the per-server JSON-RPC behavior.
 
 pub(crate) mod cards;
+mod discovery;
 pub(crate) mod image;
 pub mod interactive_form_question;
 mod media_understanding;
