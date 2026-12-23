@@ -3260,7 +3260,7 @@
     "plugins_local_auth_poll_failed": "Sign-in status could not be checked. Check your connection and reopen the sign-in window.",
     "plugins_local_auth_health_failed": "Could not confirm the plugin login status. Check the connection and try again; this does not mean you need to sign in again.",
     "plugins_managed_connect": "Connect to cloud",
-    "plugins_managed_disconnect": "Disconnect cloud",
+    "plugins_local_auth_pending": "Login status pending",
     "plugins_auth_local_only": "Available locally; cloud authorization is not connected",
     "plugins_auth_refresh_required": "Cloud authorization will refresh when used",
     "plugins_auth_refreshing": "Refreshing cloud authorization",

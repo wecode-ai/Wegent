@@ -3251,7 +3251,7 @@
     "plugins_local_auth_poll_failed": "无法确认登录状态，请检查连接后重新打开登录窗口。",
     "plugins_local_auth_health_failed": "无法确认插件登录状态，请检查连接后重试；这不代表需要重新登录。",
     "plugins_managed_connect": "连接云端",
-    "plugins_managed_disconnect": "断开云端连接",
+    "plugins_local_auth_pending": "登录状态待确认",
     "plugins_auth_local_only": "本机可用，云端尚未授权",
     "plugins_auth_refresh_required": "云端授权待刷新，使用时自动完成",
     "plugins_auth_refreshing": "正在刷新云端授权",

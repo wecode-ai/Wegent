@@ -211,7 +211,12 @@ test('refreshes an offline relay on demand and reuses the recovered route', asyn
   vi.stubGlobal('fetch', devices)
   remoteRequest.mockResolvedValue({ accepted: true })
   const { runtimeWorkApi, cloudBackgroundApi } = createServices()
-  await cloudBackgroundApi!.listDevices!()
+  const { signal } = new AbortController()
+  await cloudBackgroundApi!.listDevices!({ signal, deletedDeviceIds: ['old-host'] })
+  await expect(cloudBackgroundApi!.listRuntimeWork!({ signal })).resolves.toMatchObject({
+    projects: [],
+  })
+  expect(devices).toHaveBeenCalledTimes(1)
 
   const address = { ...task, deviceId: remote.device_id }
   for (const message of ['resume', 'continue']) {

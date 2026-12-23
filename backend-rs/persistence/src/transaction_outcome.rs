@@ -215,9 +215,23 @@ where
     T: Send,
     F: for<'a> AsyncFnOnce(&'a mut M::Transaction) -> MysqlResult<T> + Send + Copy,
 {
+    run_mysql_with_deadlock_retry_options(mysql, MysqlTransactionOptions::default(), operation)
+        .await
+}
+
+pub async fn run_mysql_with_deadlock_retry_options<M, T, F>(
+    mysql: &M,
+    options: MysqlTransactionOptions,
+    operation: F,
+) -> MysqlResult<T>
+where
+    M: Mysql,
+    T: Send,
+    F: for<'a> AsyncFnOnce(&'a mut M::Transaction) -> MysqlResult<T> + Send + Copy,
+{
     const MAX_ATTEMPTS: usize = 3;
     for attempt in 0..MAX_ATTEMPTS {
-        match mysql.with_transaction(operation).await {
+        match mysql.with_transaction_options(options, operation).await {
             Ok(value) => return Ok(value),
             Err(error) if error.database_code() == Some(1213) => {
                 if attempt + 1 == MAX_ATTEMPTS {
