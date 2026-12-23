@@ -231,20 +231,24 @@ fn secret(value: &Value, key: &str) -> Result<String> {
     let Some(raw) = value[key].as_str().filter(|v| !v.is_empty()) else {
         return Ok(String::new());
     };
-    // Stored subscription webhook signing keys carry the source's ENC: marker.
-    // A plaintext key may itself start with ENC: (custom webhooks persist it
-    // as-is), so only adopt a decrypted value when decryption actually produced
-    // a different plaintext; otherwise keep the stored value.
-    let Some(encrypted) = raw.strip_prefix("ENC:") else {
-        return Ok(raw.to_owned());
+    // Subscription webhook signing keys carry the source's ENC: marker; IM
+    // channel credentials are stored encrypted without it. Decrypt both, but
+    // keep the stored value when an ENC-marked value is not a readable
+    // ciphertext (a plaintext key may itself start with ENC:).
+    let decrypted = match raw.strip_prefix("ENC:") {
+        Some(encrypted) => {
+            let decrypted = wegent_identity::sensitive_data::decrypt_sensitive_data(encrypted)
+                .map_err(|_| anyhow::anyhow!("Notification credential decryption failed"))?;
+            if decrypted == encrypted {
+                raw.to_owned()
+            } else {
+                decrypted
+            }
+        }
+        None => wegent_identity::sensitive_data::decrypt_sensitive_data(raw)
+            .map_err(|_| anyhow::anyhow!("Notification credential decryption failed"))?,
     };
-    let decrypted = wegent_identity::sensitive_data::decrypt_sensitive_data(encrypted)
-        .map_err(|_| anyhow::anyhow!("Notification credential decryption failed"))?;
-    if decrypted == encrypted {
-        Ok(raw.to_owned())
-    } else {
-        Ok(decrypted)
-    }
+    Ok(decrypted)
 }
 async fn post(
     http: &brz_http::Client,
@@ -590,6 +594,15 @@ mod tests {
             let stored = json!({"url":"u","secret":value});
             assert_eq!(secret(&stored, "secret").unwrap(), value);
         }
+    }
+    #[test]
+    fn credential_decrypts_unprefixed_ciphertext() {
+        wegent_identity::sensitive_data::use_test_key();
+        let plain = "SECunprefixed-credential";
+        let encrypted = wegent_identity::sensitive_data::encrypt_sensitive_data(plain).unwrap();
+        assert!(!encrypted.starts_with("ENC:"));
+        let stored = json!({"url":"u","secret":encrypted});
+        assert_eq!(secret(&stored, "secret").unwrap(), plain);
     }
     #[test]
     fn signatures_use_provider_specific_key_and_message_order() {
