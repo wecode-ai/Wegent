@@ -25,7 +25,13 @@ import {
   collectRuntimeTaskReminderItems,
   EMPTY_RUNTIME_TASK_REMINDERS,
 } from '@/features/workbench/runtimeTaskReminders'
-import { RuntimeTaskRemindersContext } from '@/features/workbench/workbenchContexts'
+import { runtimeItem } from '@/features/notifications/standInNotifications.fixtures'
+import {
+  RuntimeTaskRemindersContext,
+  WorkbenchPaneContext,
+} from '@/features/workbench/workbenchContexts'
+import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
+import { StandInHandoff, StandInHandoffSession } from './StandInHandoff'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { DeviceInfo } from '@/types/api'
 import type { CollaborationProject } from '@wegent/collaboration'
@@ -724,6 +730,52 @@ describe('StandInPopover integration', () => {
       'true'
     )
   })
+})
+
+it('keeps the edited handoff if the original task cancels before admission', async () => {
+  const user = userEvent.setup()
+  const item = {
+    ...runtimeItem,
+    task: {
+      ...runtimeItem.task,
+      running: false,
+      status: 'done',
+      runtimeHandle: {
+        ...runtimeItem.task.runtimeHandle,
+        standInLastRun: [100, 123, 0, 'needs_owner'],
+      },
+    },
+  }
+  // A cancelled send returns true when the caller still owns its pane.
+  const sendRuntimePaneMessage = vi.fn(async () => true)
+  const pane = { sendRuntimePaneMessage } as unknown as WorkbenchPaneContextValue
+  renderConnected(
+    <WorkbenchPaneContext.Provider value={pane}>
+      <StandInHandoffSession>
+        <StandInHandoff
+          item={item}
+          expected={123}
+          content="【建议操作】复核 CI | 仅核对本次 CI。"
+        />
+      </StandInHandoffSession>
+    </WorkbenchPaneContext.Provider>
+  )
+  await user.click(screen.getByRole('button', { name: '复核 CI' }))
+  const draft = screen.getByTestId('stand-in-handoff-draft')
+  await user.type(draft, '不要合并。')
+  expect(sendRuntimePaneMessage).not.toHaveBeenCalled()
+  await user.click(screen.getByTestId('stand-in-handoff-submit'))
+  expect(sendRuntimePaneMessage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      address: expect.objectContaining(item.address),
+      message: '仅核对本次 CI。不要合并。',
+      expectedStandInRun: 123,
+    }),
+    expect.anything()
+  )
+  expect(await screen.findByRole('alert')).toHaveTextContent('未能确认提交结果')
+  expect(draft).toHaveValue('仅核对本次 CI。不要合并。')
+  expect(screen.getByTestId('stand-in-handoff-submit')).toBeEnabled()
 })
 
 it('keeps chat mounted and reads earlier runs only for the requested report period', async () => {
