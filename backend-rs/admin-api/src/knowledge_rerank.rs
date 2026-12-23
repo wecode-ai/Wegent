@@ -62,7 +62,7 @@ struct StoredPolicy {
     approved_models: Vec<ApprovedRecord>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct ModelRefView {
     id: i64,
     name: String,
@@ -643,6 +643,34 @@ async fn update_knowledge_rerank_policy(
     admin_policy_response(&state.mysql).await
 }
 
+fn build_team_options_response(
+    policy: &StoredPolicy,
+    models: Vec<ModelRefView>,
+) -> TeamOptionsResponse {
+    let default_model = policy.default_model.as_ref().and_then(|default| {
+        let record = policy.approved_models.iter().find(|record| {
+            record.id == default.id
+                && record.name == default.name
+                && record.namespace == default.namespace
+        })?;
+        models
+            .iter()
+            .find(|model| {
+                model.id == record.id
+                    && model.name == record.name
+                    && model.namespace == record.namespace
+            })
+            .cloned()
+    });
+    let default_model_valid = default_model.is_some();
+    TeamOptionsResponse {
+        system_enabled: policy.enabled,
+        default_model,
+        default_model_valid,
+        models,
+    }
+}
+
 async fn team_options<M: Mysql>(
     mysql: &M,
     user_name: &str,
@@ -659,7 +687,6 @@ async fn team_options<M: Mysql>(
         .map(|kind| (kind.id, kind))
         .collect();
     let mut models = Vec::new();
-    let mut valid_ids = BTreeSet::new();
     for record in &policy.approved_models {
         let kind = by_id.get(&record.id).copied();
         let (valid, _reason) = approval_status(kind, record);
@@ -668,36 +695,10 @@ async fn team_options<M: Mysql>(
             && is_public_visible(&kind.json.0)
             && is_public_allowed_for_user(&kind.json.0, user_name)
         {
-            valid_ids.insert(record.id);
             models.push(model_ref_view(kind));
         }
     }
-    let mut default_view = None;
-    let mut default_valid = false;
-    if let Some(default) = &policy.default_model {
-        let kind = by_id.get(&default.id).copied();
-        if let Some(kind) = kind {
-            default_view = Some(model_ref_view(kind));
-        } else if policy.approved_models.iter().any(|record| {
-            record.id == default.id
-                && record.name == default.name
-                && record.namespace == default.namespace
-        }) {
-            default_view = Some(ref_view(default, None));
-        }
-        default_valid = policy.approved_models.iter().any(|record| {
-            record.id == default.id
-                && record.name == default.name
-                && record.namespace == default.namespace
-                && valid_ids.contains(&record.id)
-        });
-    }
-    Ok(TeamOptionsResponse {
-        system_enabled: policy.enabled,
-        default_model: default_view,
-        default_model_valid: default_valid,
-        models,
-    })
+    Ok(build_team_options_response(&policy, models))
 }
 
 /// GET /api/knowledge-bases/rerank-options

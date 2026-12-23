@@ -35,8 +35,8 @@ Persistence reuses upstream `subtask_contexts`, per-library latest-result overwr
 Common commands:
 
 ```bash
-cd backend && uv run pytest -q tests/services/rag/test_knowledge_rerank_*.py
-cd knowledge_runtime && uv run pytest -q tests/test_query_executor.py
+(cd backend && uv run pytest -q tests/services/rag/test_knowledge_rerank_*.py)
+(cd knowledge_runtime && uv run pytest -q tests/test_query_executor.py)
 pnpm --dir frontend exec jest src/__tests__/features/admin/KnowledgeRerankSection.test.tsx src/__tests__/features/settings/components/KnowledgeRerankSection.test.tsx src/__tests__/features/settings/components/SimpleTeamEditDialog.test.tsx --runInBand
 ```
 

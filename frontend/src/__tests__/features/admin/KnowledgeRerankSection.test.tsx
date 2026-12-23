@@ -26,6 +26,16 @@ jest.mock('@/hooks/useTranslation', () => ({
 
 const mockedAdminApis = adminApis as jest.Mocked<typeof adminApis>
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise
+    reject = rejectPromise
+  })
+  return { promise, resolve, reject }
+}
+
 const policyResponse: KnowledgeRerankPolicyResponse = {
   version: 2,
   enabled: false,
@@ -96,9 +106,15 @@ describe('KnowledgeRerankSection', () => {
     fireEvent.click(screen.getByTestId('knowledge-rerank-retry'))
     await screen.findByTestId('knowledge-rerank-enabled')
 
-    expect(screen.getByTestId('knowledge-rerank-model-12')).toBeDisabled()
+    const modelA = screen.getByRole('checkbox', {
+      name: 'Rerank A (default/rerank-a)',
+    })
+    const modelB = screen.getByRole('checkbox', {
+      name: 'Rerank B (default/rerank-b)',
+    })
+    expect(modelB).toBeDisabled()
     fireEvent.click(screen.getByTestId('knowledge-rerank-enabled'))
-    fireEvent.click(screen.getByTestId('knowledge-rerank-model-11'))
+    fireEvent.click(modelA)
     fireEvent.change(screen.getByTestId('knowledge-rerank-default-model'), {
       target: { value: '11:default:rerank-a' },
     })
@@ -114,9 +130,61 @@ describe('KnowledgeRerankSection', () => {
     })
   })
 
+  it('disables policy controls while saving and restores them after success', async () => {
+    const update = deferred<KnowledgeRerankPolicyResponse>()
+    mockedAdminApis.updateKnowledgeRerankPolicy.mockReturnValueOnce(update.promise)
+
+    render(<KnowledgeRerankSection />)
+    fireEvent.click(screen.getByTestId('knowledge-rerank-toggle'))
+    await screen.findByTestId('knowledge-rerank-enabled')
+
+    const enabledSwitch = screen.getByTestId('knowledge-rerank-enabled')
+    const defaultSelect = screen.getByTestId('knowledge-rerank-default-model')
+    const modelA = screen.getByRole('checkbox', {
+      name: 'Rerank A (default/rerank-a)',
+    })
+    const modelB = screen.getByRole('checkbox', {
+      name: 'Rerank B (default/rerank-b)',
+    })
+    fireEvent.click(modelA)
+    fireEvent.change(defaultSelect, {
+      target: { value: '11:default:rerank-a' },
+    })
+    fireEvent.click(screen.getByTestId('save-knowledge-rerank-policy'))
+    await waitFor(() =>
+      expect(mockedAdminApis.updateKnowledgeRerankPolicy).toHaveBeenCalledTimes(1)
+    )
+
+    expect(enabledSwitch).toBeDisabled()
+    expect(defaultSelect).toBeDisabled()
+    expect(modelA).toBeDisabled()
+    expect(modelB).toBeDisabled()
+
+    update.resolve({
+      ...policyResponse,
+      version: 3,
+      enabled: false,
+      approved_models: [
+        {
+          id: 11,
+          name: 'rerank-a',
+          namespace: 'default',
+          display_name: 'Rerank A',
+          valid: true,
+        },
+      ],
+    })
+    await waitFor(() => expect(enabledSwitch).not.toBeDisabled())
+    expect(defaultSelect).not.toBeDisabled()
+    expect(modelA).not.toBeDisabled()
+    expect(modelA).toBeChecked()
+    expect(modelB).toBeDisabled()
+  })
+
   it('keeps selections after a save failure so the user can retry', async () => {
+    const update = deferred<KnowledgeRerankPolicyResponse>()
     mockedAdminApis.updateKnowledgeRerankPolicy
-      .mockRejectedValueOnce(new Error('conflict'))
+      .mockReturnValueOnce(update.promise)
       .mockResolvedValueOnce({
         ...policyResponse,
         version: 3,
@@ -135,12 +203,27 @@ describe('KnowledgeRerankSection', () => {
     render(<KnowledgeRerankSection />)
     fireEvent.click(screen.getByTestId('knowledge-rerank-toggle'))
     await screen.findByTestId('knowledge-rerank-enabled')
-    fireEvent.click(screen.getByTestId('knowledge-rerank-model-11'))
+
+    const enabledSwitch = screen.getByTestId('knowledge-rerank-enabled')
+    const defaultSelect = screen.getByTestId('knowledge-rerank-default-model')
+    const modelA = screen.getByRole('checkbox', {
+      name: 'Rerank A (default/rerank-a)',
+    })
+    fireEvent.click(modelA)
     fireEvent.click(screen.getByTestId('save-knowledge-rerank-policy'))
     await waitFor(() =>
       expect(mockedAdminApis.updateKnowledgeRerankPolicy).toHaveBeenCalledTimes(1)
     )
-    expect(screen.getByTestId('knowledge-rerank-model-11')).toBeChecked()
+
+    expect(enabledSwitch).toBeDisabled()
+    expect(defaultSelect).toBeDisabled()
+    expect(modelA).toBeDisabled()
+
+    update.reject(new Error('conflict'))
+    await waitFor(() => expect(modelA).not.toBeDisabled())
+    expect(enabledSwitch).not.toBeDisabled()
+    expect(defaultSelect).not.toBeDisabled()
+    expect(modelA).toBeChecked()
     fireEvent.click(screen.getByTestId('save-knowledge-rerank-policy'))
     await waitFor(() =>
       expect(mockedAdminApis.updateKnowledgeRerankPolicy).toHaveBeenCalledTimes(2)

@@ -238,6 +238,7 @@ export function KnowledgeRerankSection() {
                   id="knowledge-rerank-enabled"
                   data-testid="knowledge-rerank-enabled"
                   checked={enabled}
+                  disabled={saving}
                   onCheckedChange={setEnabled}
                   aria-label={t('system_config.knowledge_rerank_enabled')}
                 />
@@ -261,6 +262,7 @@ export function KnowledgeRerankSection() {
                   data-testid="knowledge-rerank-default-model"
                   className="min-h-11 w-full rounded-md border border-border bg-background px-2 text-sm"
                   value={defaultKey ?? ''}
+                  disabled={saving}
                   onChange={event => setDefaultKey(event.target.value || null)}
                 >
                   <option value="">
@@ -303,8 +305,9 @@ export function KnowledgeRerankSection() {
                         >
                           <Checkbox
                             data-testid={`knowledge-rerank-model-${row.id}`}
+                            aria-label={modelLabel(row)}
                             checked={checked}
-                            disabled={!row.usable && !checked}
+                            disabled={saving || (!row.usable && !checked)}
                             onCheckedChange={value => toggleApproval(row, value === true)}
                           />
                           <div className="min-w-0 flex-1 space-y-1">

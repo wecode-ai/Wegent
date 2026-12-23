@@ -82,6 +82,138 @@ fn approved_models_use_batch_query_and_report_untrusted_targets() {
 }
 
 #[test]
+fn team_options_default_only_uses_filtered_visible_models() {
+    let policy = StoredPolicy {
+        enabled: true,
+        default_model: Some(ModelRef {
+            id: 7,
+            name: "rerank-private".into(),
+            namespace: "private-rerank".into(),
+        }),
+        approved_models: vec![ApprovedRecord {
+            id: 7,
+            name: "rerank-private".into(),
+            namespace: "private-rerank".into(),
+            fingerprint: "fingerprint".into(),
+            approved_at: "2026-01-01T00:00:00Z".into(),
+            approved_by: None,
+        }],
+    };
+    let other = ModelRefView {
+        id: 8,
+        name: "rerank-visible".into(),
+        namespace: "default".into(),
+        display_name: Some("Rerank Visible".into()),
+    };
+    let default = ModelRefView {
+        id: 7,
+        name: "rerank-private".into(),
+        namespace: "private-rerank".into(),
+        display_name: Some("Rerank Private".into()),
+    };
+    let hidden = build_team_options_response(&policy, vec![other.clone()]);
+    assert!(hidden.default_model.is_none());
+    assert!(!hidden.default_model_valid);
+    assert_eq!(
+        wegent_backend_test_support::serialized(hidden).expect("serializes"),
+        json!({
+            "system_enabled": true,
+            "default_model": null,
+            "default_model_valid": false,
+            "models": [{
+                "id": 8,
+                "name": "rerank-visible",
+                "namespace": "default",
+                "display_name": "Rerank Visible"
+            }]
+        })
+    );
+
+    let visible = build_team_options_response(&policy, vec![default, other]);
+    assert_eq!(visible.default_model.as_ref().map(|model| model.id), Some(7));
+    assert!(visible.default_model_valid);
+    assert_eq!(visible.models.len(), 2);
+}
+
+#[tokio::test]
+async fn team_options_hide_allowlist_excluded_default_from_response_json() {
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Value::*};
+
+    let model = KindRow {
+        id: 7,
+        user_id: 0,
+        kind: "Model".into(),
+        name: "rerank-private".into(),
+        namespace: "private-rerank".into(),
+        json: Json(json!({
+            "metadata": {"displayName": "Rerank Private"},
+            "spec": {
+                "modelType": "rerank",
+                "allowedUsersEnabled": true,
+                "allowedUsers": ["alice"],
+                "modelConfig": {
+                    "env": {
+                        "model_id": "m",
+                        "base_url": "http://rerank.local/v1"
+                    }
+                }
+            }
+        })),
+        is_active: 1,
+        updated_at: None,
+    };
+    let stored = json!({
+        "enabled": true,
+        "default_model": {
+            "id": 7,
+            "name": "rerank-private",
+            "namespace": "private-rerank"
+        },
+        "approved_models": [{
+            "id": 7,
+            "name": "rerank-private",
+            "namespace": "private-rerank",
+            "fingerprint": model_fingerprint(&model),
+            "approved_at": "2026-01-01T00:00:00Z"
+        }]
+    });
+    let config_columns = vec![
+        ("system_configs_id", I64(1)),
+        ("system_configs_config_key", Text("knowledge_rerank_policy".into())),
+        ("system_configs_config_value", Text(stored.to_string())),
+        ("system_configs_version", I64(1)),
+    ];
+    let kind_columns = vec![
+        ("kinds_id", I64(7)),
+        ("kinds_user_id", I64(0)),
+        ("kinds_kind", Text("Model".into())),
+        ("kinds_name", Text("rerank-private".into())),
+        ("kinds_namespace", Text("private-rerank".into())),
+        ("kinds_json", Text(model.json.0.to_string())),
+        ("kinds_is_active", I8(1)),
+        ("kinds_updated_at", Null),
+    ];
+    let db = MysqlRows::start_results(move |sql| {
+        if sql.contains("FROM system_configs") {
+            (config_columns.clone(), vec![config_columns.clone()])
+        } else {
+            (kind_columns.clone(), vec![kind_columns.clone()])
+        }
+    })
+    .await;
+    let response = team_options(&db.mysql, "bob").await.expect("team options");
+    assert_eq!(
+        wegent_backend_test_support::serialized(response).expect("serializes"),
+        json!({
+            "system_enabled": true,
+            "default_model": null,
+            "default_model_valid": false,
+            "models": []
+        })
+    );
+}
+
+#[test]
 fn response_field_order_matches_python_models() {
     let response = PolicyResponse {
         version: 0,

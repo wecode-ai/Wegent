@@ -107,7 +107,7 @@ def test_policy_save_rejects_oversized_config_without_writing(
 def test_team_rerank_options_filter_public_model_user_allowlist(
     test_db: Session,
 ) -> None:
-    model = _model_kind(test_db)
+    model = _model_kind(test_db, "rerank-private", namespace="private-rerank")
     model.json = {
         **model.json,
         "spec": {
@@ -117,7 +117,8 @@ def test_team_rerank_options_filter_public_model_user_allowlist(
         },
     }
     test_db.commit()
-    rerank_policy.save_system_policy(test_db, _update([model]), updated_by=1)
+    other = _model_kind(test_db, "rerank-visible")
+    rerank_policy.save_system_policy(test_db, _update([model, other]), updated_by=1)
     alice = User(
         user_name="alice",
         password_hash="unused",
@@ -134,12 +135,54 @@ def test_team_rerank_options_filter_public_model_user_allowlist(
     test_db.commit()
     test_db.refresh(alice)
     test_db.refresh(bob)
-    assert [
-        item.id for item in rerank_policy.get_team_rerank_options(test_db, alice).models
-    ] == [model.id]
+    alice_options = rerank_policy.get_team_rerank_options(test_db, alice)
+    assert [item.id for item in alice_options.models] == [model.id, other.id]
+    assert alice_options.default_model is not None
+    assert alice_options.default_model.model_dump() == {
+        "id": model.id,
+        "name": model.name,
+        "namespace": model.namespace,
+        "display_name": "Rerank rerank-private",
+    }
+    assert alice_options.default_model_valid is True
+
     bob_options = rerank_policy.get_team_rerank_options(test_db, bob)
-    assert bob_options.models == []
+    assert bob_options.default_model is None
     assert bob_options.default_model_valid is False
+    assert [item.id for item in bob_options.models] == [other.id]
+    assert bob_options.model_dump(mode="json") == {
+        "system_enabled": True,
+        "default_model": None,
+        "default_model_valid": False,
+        "models": [
+            {
+                "id": other.id,
+                "name": other.name,
+                "namespace": other.namespace,
+                "display_name": "Rerank rerank-visible",
+            }
+        ],
+    }
+    hidden_values = (
+        f'"id":{model.id},',
+        model.name,
+        model.namespace,
+        "Rerank rerank-private",
+    )
+    for value in hidden_values:
+        assert value not in bob_options.model_dump_json()
+
+    model.json = {
+        **model.json,
+        "spec": {**model.json["spec"], "isVisible": False},
+    }
+    test_db.commit()
+    hidden_options = rerank_policy.get_team_rerank_options(test_db, alice)
+    assert hidden_options.default_model is None
+    assert hidden_options.default_model_valid is False
+    assert [item.id for item in hidden_options.models] == [other.id]
+    for value in hidden_values:
+        assert value not in hidden_options.model_dump_json()
 
 
 def test_read_verification_sql_cost_is_constant_for_one_three_eight_libraries(

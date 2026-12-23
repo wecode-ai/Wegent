@@ -35,8 +35,8 @@ Backend 通过版本化端点 `POST /internal/rag/candidates` 请求候选，协
 常用命令：
 
 ```bash
-cd backend && uv run pytest -q tests/services/rag/test_knowledge_rerank_*.py
-cd knowledge_runtime && uv run pytest -q tests/test_query_executor.py
+(cd backend && uv run pytest -q tests/services/rag/test_knowledge_rerank_*.py)
+(cd knowledge_runtime && uv run pytest -q tests/test_query_executor.py)
 pnpm --dir frontend exec jest src/__tests__/features/admin/KnowledgeRerankSection.test.tsx src/__tests__/features/settings/components/KnowledgeRerankSection.test.tsx src/__tests__/features/settings/components/SimpleTeamEditDialog.test.tsx --runInBand
 ```
 

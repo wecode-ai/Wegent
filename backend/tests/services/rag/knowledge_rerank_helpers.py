@@ -57,6 +57,7 @@ def _model_kind(
     db: Session,
     name: str = "rerank-a",
     *,
+    namespace: str = "default",
     base_url: str = "http://rerank.local/v1",
     model_id: str = "rerank-v1",
     top_n: int = 100,
@@ -65,13 +66,13 @@ def _model_kind(
         user_id=0,
         kind="Model",
         name=name,
-        namespace="default",
+        namespace=namespace,
         json={
             "apiVersion": "agent.wecode.io/v1",
             "kind": "Model",
             "metadata": {
                 "name": name,
-                "namespace": "default",
+                "namespace": namespace,
                 "displayName": f"Rerank {name}",
             },
             "spec": {

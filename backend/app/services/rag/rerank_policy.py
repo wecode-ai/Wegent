@@ -702,7 +702,7 @@ def get_team_rerank_options(db: Session, user: User) -> TeamRerankOptionsRespons
     public_kinds = _public_rerank_kinds(db)
     by_id = {kind.id: kind for kind in public_kinds}
     models: list[RerankModelRefView] = []
-    valid_ids: set[int] = set()
+    models_by_id: dict[int, RerankModelRefView] = {}
     for record in policy.approved_models:
         kind = by_id.get(record.id)
         valid, _reason = _approval_status(kind, record)
@@ -712,8 +712,9 @@ def get_team_rerank_options(db: Session, user: User) -> TeamRerankOptionsRespons
             and is_public_model_visible(kind.json)
             and is_public_model_allowed_for_user(kind.json, user.user_name)
         ):
-            valid_ids.add(record.id)
-            models.append(_model_ref_view(kind))
+            view = _model_ref_view(kind)
+            models_by_id[record.id] = view
+            models.append(view)
     default_view: Optional[RerankModelRefView] = None
     default_valid = False
     if policy.default_model is not None:
@@ -727,12 +728,9 @@ def get_team_rerank_options(db: Session, user: User) -> TeamRerankOptionsRespons
             ),
             None,
         )
-        kind = by_id.get(policy.default_model.id)
-        if kind is not None:
-            default_view = _model_ref_view(kind)
-        elif record is not None:
-            default_view = _ref_view(record, None)
-        default_valid = bool(record and record.id in valid_ids)
+        if record is not None:
+            default_view = models_by_id.get(record.id)
+            default_valid = default_view is not None
     return TeamRerankOptionsResponse(
         system_enabled=policy.enabled,
         default_model=default_view,
