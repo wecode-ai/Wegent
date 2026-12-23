@@ -206,6 +206,7 @@ async fn claim(
             let (refs, cleanup_chat_sandbox) = match project_runtime_refs(
                 standalone,
                 runtime.pending,
+                runtime.has_unfinished_chat,
                 inprocess_stage_has_finished(
                     target.is_finished(),
                     task.payload["status"]["status"].as_str(),
@@ -315,14 +316,16 @@ fn project_cleanup_targets(refs: RuntimeRefs) -> (Vec<(String, String)>, Vec<Str
 fn project_runtime_refs(
     standalone: bool,
     mut refs: RuntimeRefs,
+    has_unfinished_chat: bool,
     finished: bool,
 ) -> Result<(RuntimeRefs, bool), Outcome> {
     if standalone {
         let original_count = refs.len();
         refs.retain(|(_, name)| !INPROCESS_CHAT_EXECUTORS.contains(&name.as_str()));
         // A mixed history may have a task sandbox and a distinct executor.
-        let cleanup_chat_sandbox = refs.len() < original_count
-            && refs.iter().any(|(_, name)| !name.starts_with("device-"));
+        let has_chat = has_unfinished_chat || refs.len() < original_count;
+        let cleanup_chat_sandbox =
+            has_chat && refs.iter().any(|(_, name)| !name.starts_with("device-"));
         return Ok((refs, cleanup_chat_sandbox));
     }
     filter_inprocess_chat(refs, finished)
@@ -730,10 +733,8 @@ mod tests {
         let manager = ExecutorManager::new(format!("http://{address}")).unwrap();
         let (refs, cleanup_chat_sandbox) = project_runtime_refs(
             true,
-            vec![
-                (Some("standalone".into()), "inprocess-chat".into()),
-                (Some("worker".into()), "job-42".into()),
-            ],
+            vec![(Some("worker".into()), "job-42".into())],
+            true,
             false,
         )
         .unwrap();
@@ -893,19 +894,19 @@ mod tests {
             (Some("executor".into()), "real-pod".into()),
         ];
         let (remaining, cleanup_chat_sandbox) =
-            project_runtime_refs(true, refs.clone(), false).unwrap();
+            project_runtime_refs(true, refs.clone(), false, false).unwrap();
         assert_eq!(
             remaining,
             vec![(Some("executor".into()), "real-pod".into())]
         );
         assert!(cleanup_chat_sandbox);
         assert_eq!(
-            project_runtime_refs(true, refs[..2].to_vec(), false).unwrap(),
+            project_runtime_refs(true, refs[..2].to_vec(), true, false).unwrap(),
             (vec![], false)
         );
         let device = (None, "device-route".into());
         assert_eq!(
-            project_runtime_refs(true, vec![refs[0].clone(), device.clone()], false).unwrap(),
+            project_runtime_refs(true, vec![refs[0].clone(), device.clone()], true, false).unwrap(),
             (vec![device], false)
         );
         assert_eq!(
