@@ -65,7 +65,7 @@ class LocalChatStopRequest(BaseModel):
     timeout: float = Field(gt=0, le=5)
 
 
-@router.post("/tasks/{task_id}/stop-local-chat", status_code=204)
+# @router.post("/tasks/{task_id}/stop-local-chat", status_code=204)
 def stop_local_chat(task_id: int, body: LocalChatStopRequest) -> Response:
     """Acknowledge exit of the Chat run owned by this standalone process."""
     if not settings.STANDALONE_MODE:
