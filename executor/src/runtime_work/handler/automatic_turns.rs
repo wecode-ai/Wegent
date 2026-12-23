@@ -1,4 +1,5 @@
 //! Automatic input stays in the native durable queue until human participation ends.
+use super::stand_in_task_permissions::ConnectionGrant;
 use super::*;
 
 pub(super) fn is_automatic_input(request: &ExecutionRequest) -> bool {
@@ -123,6 +124,31 @@ impl RuntimeWorkRpcHandler {
         self.park_automatic_turn(turn, Some(execution)).await
     }
 
+    // Never carry a cloud grant through a queue wait. A second collision
+    // falls back to read-only instead of retrying indefinitely.
+    pub(super) async fn lock_automatic_source<'a>(
+        &self,
+        turn: &SpawnTurnRequest,
+        gate: &'a tokio::sync::Mutex<()>,
+        grant: Option<ConnectionGrant>,
+    ) -> (tokio::sync::MutexGuard<'a, ()>, Option<ConnectionGrant>) {
+        if !matches!(grant, Some(ConnectionGrant::Account { .. })) {
+            return (gate.lock().await, grant);
+        }
+        if let Ok(guard) = gate.try_lock() {
+            return (guard, grant);
+        }
+        drop(grant);
+        drop(gate.lock().await);
+        // The lookup must run outside the per-user processing gate.
+        let fresh = self.connection_grant(turn).await;
+        if let Ok(guard) = gate.try_lock() {
+            return (guard, fresh);
+        }
+        drop(fresh);
+        (gate.lock().await, None)
+    }
+
     pub(super) async fn start_automatic_turn(
         &self,
         mut turn: SpawnTurnRequest,
@@ -131,7 +157,7 @@ impl RuntimeWorkRpcHandler {
         let connection = self.connection_grant(&turn).await;
         let user = turn.request.extra.get("user_id").and_then(Value::as_i64);
         let gate = self.task_send_gate(&format!("stand-in-processing:{}", user.unwrap_or(-1)));
-        let guard = gate.lock().await;
+        let (guard, connection) = self.lock_automatic_source(&turn, &gate, connection).await;
         if let Err(error) = self.validate_automatic_turn(&turn).await {
             let _ =
                 self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {

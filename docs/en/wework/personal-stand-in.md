@@ -377,11 +377,11 @@ Screenshots in a connected conversation are downloaded through its read-only sou
 
 Select a receive scope for the external connector and expand **Processing**. **Confirm each send** defaults to on for new scopes. To turn it off, check the scope in the dialog, confirm the change and save the assistant settings. Cancel keeps confirmation on. To restore confirmation, turn it back on and save.
 
-This setting covers routine replies under the assistant’s instructions in that scope, independently of when processing starts. It grants no write access to read-only connections and leaves tool approvals intact. Built-in GitHub and GitLab connections still require confirmation for each write.
+This controls reply confirmation independently of when processing starts. Codex selects one reviewer per turn. When enabled, you also review other calls requiring approval during that turn. When disabled, the runtime review setting applies and may route calls to AI. Disabling confirmation does not pre-approve shell commands or grant workspace write access. Built-in GitHub and GitLab connections still require confirmation for each write.
 
 Codex tasks triggered by custom connections use the assistant’s saved task permissions and tool review settings under **Runtime environment**. This also applies to existing subscriptions without resaving them. If the assistant has full access, external events can trigger tasks with full access. Review the assistant’s permissions and receive scopes before enabling a subscription.
 
-Each turn checks the current permissions. If they are missing or cannot be verified, the workspace is read-only and tools requiring approval go to the owner. Codex selects one reviewer per turn, so confirming each send may also route other approval requests to you. Turning off send confirmation does not automatically approve shell commands.
+Each turn checks current permissions. Missing permissions, failed account lookups or a lookup exceeding two seconds cause read-only access and manual review, even for assistants with full access. Automatic turns that queue behind other work refresh the cloud grant after waiting. If the gate is busy again, the turn falls back to read-only.
 
 Open **My assistants → Assistant details → Manage assistant → Connections → source details → Processing**. A DingTalk scope with one policy shows its settings directly. For sources with a collapsed policy summary, select **Configure** to reveal the settings or **Collapse** to hide them. Save the stand-in settings to apply changes:
 

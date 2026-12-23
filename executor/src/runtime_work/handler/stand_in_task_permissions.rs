@@ -34,13 +34,22 @@ impl RuntimeWorkRpcHandler {
             return Some(ConnectionGrant::Local);
         }
         let connection = self.require_runtime_connection().ok()?;
-        let permissions = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            self.account_role_permissions_for_user(&connection, user, &role),
-        )
-        .await
-        .ok()?
-        .ok()??;
+        let (connection, permissions) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                // Owner verification can populate the connection's account metadata.
+                // Keep that exact snapshot for the launch-time identity check.
+                let verified = self
+                    .verify_role_grant_connection(&connection, user)
+                    .await
+                    .ok()?;
+                let permissions = self
+                    .verified_account_role_permissions_on(&verified, &role)
+                    .await
+                    .ok()??;
+                Some((verified, permissions))
+            })
+            .await
+            .ok()??;
         Some(ConnectionGrant::Account {
             user,
             role,

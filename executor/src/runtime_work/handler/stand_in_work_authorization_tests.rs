@@ -240,7 +240,7 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
     let mode = Arc::new(std::sync::Mutex::new("workspace-write"));
     let saved_mode = mode.clone();
     let app = axum::Router::new().route(
-        "/api/users/me", axum::routing::get(|| async { axum::Json(json!({"id":7})) }),
+        "/api/users/me", axum::routing::get(|| async { axum::Json(json!({"id":7,"user_name":"verified-owner"})) }),
     ).route(
         "/api/v1/personal-assistant",
         axum::routing::get(move || {
@@ -254,11 +254,17 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
     let connection = ConnectionConfig {
         backend_url,
         auth_token: "test-token".into(),
-        authenticated_user_id: Some(7),
+
         ..Default::default()
     };
     *handler.backend_connection.lock().unwrap() = Some(connection.clone());
     let grant = handler.connection_grant(&turn).await.unwrap();
+    let connection = handler.backend_connection_snapshot().unwrap().unwrap();
+    assert_eq!(connection.authenticated_user_id, Some(7));
+    assert_eq!(
+        connection.authenticated_user_name.as_deref(),
+        Some("verified-owner")
+    );
     for ask in [true, false] {
         settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(ask);
         settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
@@ -294,6 +300,39 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
             expected
         );
     }
+    *mode.lock().unwrap() = "full-access";
+    let before_wait = handler.connection_grant(&turn).await.unwrap();
+    handler.apply_connection_grant(&mut turn, Some(&before_wait));
+    assert_eq!(
+        turn.request
+            .stand_in_task_permissions
+            .unwrap()
+            .permission_mode,
+        StandInPermissionMode::FullAccess
+    );
+    let gate = tokio::sync::Mutex::new(());
+    let held = gate.lock().await;
+    let after_wait = {
+        let pending = handler.lock_automatic_source(&turn, &gate, Some(before_wait));
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("launch must wait for the gate"),
+            _ = tokio::task::yield_now() => {}
+        }
+        *mode.lock().unwrap() = "read-only";
+        drop(held);
+        let (_guard, refreshed) = pending.await;
+        refreshed.unwrap()
+    };
+    handler.apply_connection_grant(&mut turn, Some(&after_wait));
+    assert_eq!(
+        turn.request
+            .stand_in_task_permissions
+            .unwrap()
+            .permission_mode,
+        StandInPermissionMode::ReadOnly
+    );
     settings["roles"][0]["connections"] = json!([]);
     store.save_personal_stand_in(7, "mac", settings).unwrap();
     assert!(handler

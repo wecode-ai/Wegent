@@ -7607,8 +7607,8 @@
       "continuous": "Replies continuously allowed in this scope",
       "allow_title": "Turn off confirmation before sending?",
       "allow_description": "After saving, the assistant can reply directly within “{{name}}” under its current instructions, and will ask when facts or commitments are uncertain. You can turn this back on anytime.",
-      "custom_runtime": "Tasks use the assistant’s runtime permissions, including full access if configured. This switch controls reply confirmation only.",
-      "allow_description_custom": "After saving, the assistant can reply to events within “{{name}}” under its current instructions. This grants no new write access. Tool approvals still apply. You can turn confirmation back on anytime.",
+      "custom_runtime": "Tasks use the assistant’s runtime permissions, including full access. When on, you review tool calls requiring approval for the turn. When off, runtime review settings apply. Shell commands are not pre-approved. Failed account lookups or timeouts after 2 seconds mean read-only access and manual review.",
+      "allow_description_custom": "After saving, the assistant may reply directly within “{{name}}”. Tool approvals still apply and may go to AI if configured. This grants no workspace write access and does not pre-approve shell commands.",
       "allow_description_email": "After saving, the assistant can reply directly to original senders within “{{name}}” under its current instructions; new recipients and uncertain facts still require confirmation. You can turn this back on anytime.",
       "allow": "Turn off confirmation",
       "confirm_once": "Run with confirmation this time"
