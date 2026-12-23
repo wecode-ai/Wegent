@@ -1067,7 +1067,7 @@ jobs:
       - name: Start backend server
         id: platform_backend
         env:
-          PYTHONPATH: ${{ matrix.shardIndex == 4 && format('{0}/backend/tests/e2e/event_probe:..:.:tests/e2e', github.workspace) || '..:.:tests/e2e' }}
+          PYTHONPATH: ${{ matrix.shardIndex == 4 && format('{0}/backend/tests/e2e/event_probe:..:.:../backend-rs/tests/e2e', github.workspace) || '..:.:../backend-rs/tests/e2e' }}
           WEGENT_E2E_EVENT_PROBE_DIR: ${{ matrix.shardIndex == 4 && format('{0}/.ci-artifacts/knowledge-event-probe', github.workspace) || '' }}
           EXTERNAL_KNOWLEDGE_MCP_ENABLED: "true"
           EXTERNAL_KNOWLEDGE_MCP_TRUSTED_CLIENT_IP_HEADER: "X-Full-Forwarded-For"
