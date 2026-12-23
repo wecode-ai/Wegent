@@ -668,10 +668,11 @@ async fn retry_bot_ids(
     let pipeline = team_json["spec"]["collaborationModel"] == "pipeline";
     if pipeline {
         let reference = &spec["teamRef"];
+        let owner = &reference["user_id"];
         if reference["name"] != team.name
             || reference["namespace"].as_str().unwrap_or("default") != team.namespace
-            || !reference["user_id"].is_null()
-                && reference["user_id"].as_i64() != Some(team.user_id)
+            || !owner.is_null()
+                && owner.as_i64().or_else(|| owner.as_str()?.parse().ok()) != Some(team.user_id)
         {
             return Err(RetryFailure::Ack(error_ack(
                 "Pipeline Team binding changed",
@@ -798,19 +799,30 @@ mod tests {
             created_at: None,
             updated_at: None,
         };
-        let task = json!({"spec": {"currentStage": 1, "teamRef": {"name": "pipeline"}}});
-        let bots = retry_bot_ids(
-            &state,
-            &team,
-            &task,
-            failed
-                .bot_ids
-                .and_then(|ids| ids.0)
-                .expect("persisted Bot IDs"),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("the original stage Bot must be retained"));
-        assert_eq!(bots, vec![23]);
+        let stored = failed
+            .bot_ids
+            .and_then(|ids| ids.0)
+            .expect("persisted Bot IDs");
+        for (owner, valid) in [
+            (Value::Null, true),
+            (json!(0), true),
+            (json!("0"), true),
+            (json!("1"), false),
+            (json!("unknown"), false),
+        ] {
+            let task = json!({"spec": {"currentStage": 1, "teamRef": {
+                "name": "pipeline", "user_id": owner
+            }}});
+            let result = retry_bot_ids(&state, &team, &task, stored.clone()).await;
+            if valid {
+                assert_eq!(
+                    result.unwrap_or_else(|_| panic!("expected binding to match owner {owner}")),
+                    vec![23]
+                );
+            } else {
+                assert!(matches!(result, Err(RetryFailure::Ack(_))), "owner {owner}");
+            }
+        }
 
         assert_eq!(
             normalize_executor_session(result.get("executor_session")),
