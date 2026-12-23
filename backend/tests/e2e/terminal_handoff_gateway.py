@@ -40,6 +40,7 @@ from tests.e2e.terminal_handoff_frames import (
     assert_recovered_terminal_frames,
     publish_callback_probe,
 )
+from tests.e2e.terminal_pipeline_retry import assert_pipeline_retry
 from tests.e2e.terminal_response_attachments import assert_response_attachments
 
 T = TypeVar("T")
@@ -609,6 +610,11 @@ class TerminalHandoffGateway(unittest.TestCase):
             return responses
         finally:
             await client.disconnect()
+
+    def test_rust_pipeline_retry_overrides_model_and_preserves_second_stage(
+        self,
+    ) -> None:
+        assert_pipeline_retry(self)
 
     def test_rust_appends_a_chat_turn_to_an_owned_subscription_task(self) -> None:
         team_id, _ = self._create_team(pipeline=False)
