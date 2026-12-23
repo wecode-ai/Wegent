@@ -128,7 +128,7 @@ struct Lease {
     token: String,
     original: i8,
     refs: Vec<(Option<String>, String)>,
-    had_completed_chat: bool,
+    cleanup_chat_sandbox: bool,
     target: device::Target,
 }
 
@@ -203,7 +203,7 @@ async fn claim(
                 skipped = Outcome::Queued;
                 return Err(MysqlError::RowNotFound);
             }
-            let (refs, had_completed_chat) = match project_runtime_refs(
+            let (refs, cleanup_chat_sandbox) = match project_runtime_refs(
                 standalone,
                 runtime.pending,
                 inprocess_stage_has_finished(
@@ -219,11 +219,12 @@ async fn claim(
                     return Err(MysqlError::RowNotFound);
                 }
             };
+            let hosted_completed_chat = !standalone && cleanup_chat_sandbox;
             let has_running_external =
-                had_completed_chat && runtime.runtime == ProjectDeletionRuntime::RunningExternal;
+                hosted_completed_chat && runtime.runtime == ProjectDeletionRuntime::RunningExternal;
             if has_running_external {
                 target.use_running_device_refs(runtime.running_devices);
-            } else if had_completed_chat {
+            } else if hosted_completed_chat {
                 // A verified confirmation boundary has no live stage, even
                 // if a prior stage left its device route in the task payload.
                 target.mark_run_finished();
@@ -244,7 +245,7 @@ async fn claim(
                 token,
                 original,
                 refs,
-                had_completed_chat,
+                cleanup_chat_sandbox,
                 target,
             })
         })
@@ -267,7 +268,7 @@ async fn cleanup(
     standalone: Option<&dyn crate::ProjectDeletionEffects>,
 ) -> Outcome {
     let (executors, devices) = project_cleanup_targets(std::mem::take(&mut lease.refs));
-    let had_completed_chat = lease.had_completed_chat;
+    let cleanup_chat_sandbox = lease.cleanup_chat_sandbox;
     if !devices.is_empty() || lease.target.has_live_device() {
         match tokio::time::timeout(
             Duration::from_secs(5),
@@ -290,11 +291,11 @@ async fn cleanup(
             return outcome;
         }
     }
-    if !devices.is_empty() && executors.is_empty() && !had_completed_chat {
+    if !devices.is_empty() && executors.is_empty() && !cleanup_chat_sandbox {
         return Outcome::Deleted;
     }
 
-    cleanup_runtime(&state.executor_manager, id, executors, had_completed_chat).await
+    cleanup_runtime(&state.executor_manager, id, executors, cleanup_chat_sandbox).await
 }
 
 type RuntimeRefs = Vec<(Option<String>, String)>;
@@ -317,8 +318,12 @@ fn project_runtime_refs(
     finished: bool,
 ) -> Result<(RuntimeRefs, bool), Outcome> {
     if standalone {
+        let original_count = refs.len();
         refs.retain(|(_, name)| !INPROCESS_CHAT_EXECUTORS.contains(&name.as_str()));
-        return Ok((refs, false));
+        // A mixed history may have a task sandbox and a distinct executor.
+        let cleanup_chat_sandbox = refs.len() < original_count
+            && refs.iter().any(|(_, name)| !name.starts_with("device-"));
+        return Ok((refs, cleanup_chat_sandbox));
     }
     filter_inprocess_chat(refs, finished)
 }
@@ -354,9 +359,9 @@ async fn cleanup_runtime(
     manager: &ExecutorManager,
     id: i64,
     executors: Vec<(String, String)>,
-    had_completed_chat: bool,
+    cleanup_chat_sandbox: bool,
 ) -> Outcome {
-    if had_completed_chat {
+    if cleanup_chat_sandbox {
         // The Chat marker is not a Pod. A task-scoped sandbox record can
         // describe a different stage from a recorded named executor.
         let outcome = cleanup_named_executors(manager, executors).await;
@@ -723,17 +728,18 @@ mod tests {
             );
         });
         let manager = ExecutorManager::new(format!("http://{address}")).unwrap();
-        let (refs, had_completed_chat) = filter_inprocess_chat(
+        let (refs, cleanup_chat_sandbox) = project_runtime_refs(
+            true,
             vec![
                 (Some("standalone".into()), "inprocess-chat".into()),
                 (Some("worker".into()), "job-42".into()),
             ],
-            true,
+            false,
         )
         .unwrap();
         let (executors, _) = project_cleanup_targets(refs);
         let outcome = tokio::time::timeout(Duration::from_secs(3), async {
-            let outcome = cleanup_runtime(&manager, 42, executors, had_completed_chat).await;
+            let outcome = cleanup_runtime(&manager, 42, executors, cleanup_chat_sandbox).await;
             server.await.unwrap();
             outcome
         })
@@ -886,12 +892,22 @@ mod tests {
             (Some("standalone".into()), "inprocess-chat".into()),
             (Some("executor".into()), "real-pod".into()),
         ];
-        let (remaining, completed_chat) = project_runtime_refs(true, refs, false).unwrap();
+        let (remaining, cleanup_chat_sandbox) =
+            project_runtime_refs(true, refs.clone(), false).unwrap();
         assert_eq!(
             remaining,
             vec![(Some("executor".into()), "real-pod".into())]
         );
-        assert!(!completed_chat);
+        assert!(cleanup_chat_sandbox);
+        assert_eq!(
+            project_runtime_refs(true, refs[..2].to_vec(), false).unwrap(),
+            (vec![], false)
+        );
+        let device = (None, "device-route".into());
+        assert_eq!(
+            project_runtime_refs(true, vec![refs[0].clone(), device.clone()], false).unwrap(),
+            (vec![device], false)
+        );
         assert_eq!(
             local_chat_cleanup_outcome(Ok(true), true),
             Some(Outcome::Deleted)
