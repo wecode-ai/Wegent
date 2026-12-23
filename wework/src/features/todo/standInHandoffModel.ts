@@ -15,9 +15,14 @@ export function handoffPreview(content: string) {
     .trim()
 }
 
-// Model text can supply editable drafts, never routing, permission or the pending state.
-export function handoffSuggestions(content: string) {
-  const text = content.slice(0, 4096)
+export const handoffTextLimit = 4096
+
+// A clipped instruction can lose a restriction. Only offer complete lines,
+// and never infer a unique PR link from a partial response.
+export function handoffSuggestions(content: string, truncated = false) {
+  const partial = truncated || content.length > handoffTextLimit
+  const prefix = content.slice(0, handoffTextLimit)
+  const text = partial ? prefix.slice(0, prefix.lastIndexOf('\n') + 1) : prefix
   const choices = new Map<string, string>()
   for (const line of text.split(/\r?\n/, 32)) {
     const match = /^(?:【建议操作】|\[Suggested action\])\s*([^|｜]+)[|｜](.+)$/u.exec(line)
@@ -29,7 +34,8 @@ export function handoffSuggestions(content: string) {
     if (choices.size === 3) break
   }
   let change: ReturnType<typeof parseChangeRequestUrl> = null
-  for (const [, url] of text.matchAll(/\]\((https:\/\/[^\s)]+)\)/gu)) {
+  const links = partial ? '' : text
+  for (const [, url] of links.matchAll(/\]\((https:\/\/[^\s)]+)\)/gu)) {
     const target = parseChangeRequestUrl(url)
     if (!target) continue
     if (change && change.key !== target.key) {

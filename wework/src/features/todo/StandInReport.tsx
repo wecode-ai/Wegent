@@ -44,7 +44,7 @@ import {
 } from './standInReportModel'
 
 import { StandInHandoff } from './StandInHandoff'
-import { handoffPreview, handoffState } from './standInHandoffModel'
+import { handoffPreview, handoffState, handoffTextLimit } from './standInHandoffModel'
 import { useStandInRunHistory } from './useStandInRunHistory'
 
 type Props = {
@@ -279,7 +279,13 @@ function ResultPreview({
             const at = new Date(message.createdAt).getTime()
             return at >= start && at <= end
           })
-        return reply?.content.trim().slice(0, 4096) ?? ''
+        const content = reply?.content ?? ''
+        return {
+          text: content.slice(0, handoffTextLimit),
+          truncated: Boolean(
+            reply?.contentTruncated || reply?.content_truncated || content.length > handoffTextLimit
+          ),
+        }
       }),
     [api, deviceId, taskId, start, end]
   )
@@ -303,8 +309,9 @@ function ResultPreview({
         <p className="line-clamp-4 whitespace-pre-wrap break-words" role="status">
           {snapshot.data == null
             ? t('standIn.loading')
-            : (handoff ? handoffPreview(snapshot.data) : snapshot.data.slice(0, 480)) ||
-              t('standIn.report.notReady')}
+            : (handoff
+                ? handoffPreview(snapshot.data.text)
+                : snapshot.data.text.trim().slice(0, 480)) || t('standIn.report.notReady')}
         </p>
       )}
       {handoff && (
@@ -312,7 +319,8 @@ function ResultPreview({
           key={end}
           item={row.item}
           expected={end}
-          content={snapshot.data ?? ''}
+          content={snapshot.data?.text ?? ''}
+          truncated={snapshot.data?.truncated}
           onOpenTask={handoff.onOpenTask}
         />
       )}

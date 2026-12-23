@@ -145,6 +145,13 @@ test('automatic runs count the business outcome separately from successful execu
 })
 
 test('only bounded standalone drafts are offered and a credential-bearing PR URL cannot become a shortcut', () => {
+  const proposal = '【建议操作】核对提交 | 核对最新提交'
+  const cut = '【建议操作】批准 | 仅批准 CI'
+  const prefix = 'x'.repeat(4096 - proposal.length - cut.length - 2) + '\n' + proposal + '\n' + cut
+  const complete = [{ label: '核对提交', draft: '核对最新提交' }]
+  expect(handoffSuggestions(prefix + '，不合并 PR。').choices).toEqual(complete)
+  expect(handoffSuggestions(prefix, true).choices).toEqual(complete)
+  expect(handoffSuggestions(cut, true).choices).toEqual([])
   const links = '[Issue](https://example.org/issue/7) [PR](https://github.com/a/b/pull/5478)'
   expect(handoffSuggestions(links).change?.number).toBe('5478')
   expect(handoffSuggestions(links + ' [PR](https://github.com/a/b/pull/2)').change).toBeNull()

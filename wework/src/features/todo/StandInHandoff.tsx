@@ -25,6 +25,7 @@ export function StandInHandoffSession({ children }: { children: ReactNode }) {
 type Props = {
   item: RuntimeTaskReminderItem
   content: string
+  truncated?: boolean
   original?: ReactNode
   expected: number
   readOnly?: boolean
@@ -77,6 +78,7 @@ export function StandInActivityResult({
       item={item}
       expected={expected}
       content={message.content}
+      truncated={message.contentTruncated}
       original={original}
       onOpenTask={onOpenTask}
       readOnly={readOnly}
@@ -86,7 +88,15 @@ export function StandInActivityResult({
 
 const hit = 'min-h-11 md:min-h-8'
 
-export function StandInHandoff({ item, expected, content, original, onOpenTask, readOnly }: Props) {
+export function StandInHandoff({
+  item,
+  expected,
+  content,
+  truncated,
+  original,
+  onOpenTask,
+  readOnly,
+}: Props) {
   const { t } = useTranslation('common')
   const pane = useContext(WorkbenchPaneContext)
   const {
@@ -98,7 +108,10 @@ export function StandInHandoff({ item, expected, content, original, onOpenTask, 
   } = useHandoffEdit(item.key, expected)
   const [openError, setOpenError] = useState(false)
   const { status, pending, current } = handoffState(item, expected)
-  const { choices, change } = useMemo(() => handoffSuggestions(content), [content])
+  const { choices, change } = useMemo(
+    () => handoffSuggestions(content, truncated),
+    [content, truncated]
+  )
   const issue = standInIssueLink(item)
   const publicIssue =
     (item.task.runtimeHandle?.origin as { type?: string })?.type === 'issue_dispatch'
