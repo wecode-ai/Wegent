@@ -451,6 +451,64 @@ test('one Antigravity row switches billing directly and remembers the configured
   expect(app.use_for_new_chats).toBe(false)
 })
 
+test.each(['superseded', 'committed last', 'unavailable', 'rejected'])(
+  'billing follows the executor after another window invalidates a pending save (%s)',
+  async outcome => {
+    const sub = {
+      id: 'antigravity',
+      kind: 'antigravity',
+      runtime: 'acp' as const,
+      label: 'Antigravity',
+      available: true,
+    }
+    const id = 'antigravity_app'
+    const app = { ...sub, id, kind: id, use_for_new_chats: false }
+    const inventory = () => ({ device_id: 'local', provider_instances: [sub, { ...app }] })
+    let release!: () => void
+    const receipt = new Promise<void>(resolve => {
+      release = resolve
+    })
+    vi.mocked(requestLocalExecutor).mockImplementation(async (method, params) => {
+      if (method === 'runtime.runner.acp_provider.list') return inventory()
+      if (method !== 'runtime.runner.acp_provider.save' || params?.useForNewChats !== true)
+        throw new Error('Unexpected billing operation')
+      app.use_for_new_chats = outcome === 'superseded'
+      await receipt
+      if (outcome === 'rejected') throw new Error('Write conflict')
+      if (outcome === 'unavailable') return { error: 'app_key_unavailable' }
+      if (outcome === 'committed last') app.use_for_new_chats = true
+      return { use_for_new_chats: true }
+    })
+    const read: StandInExecutorApi['catalog'] = async (_, options) =>
+      options?.billingOnly
+        ? { models: [], antigravity_app_key: app.use_for_new_chats }
+        : { models: [], ...inventory() }
+    const { result } = renderHook(() => useConversationToolCatalog('local', read, true))
+    render(<ConversationProvidersSettings />)
+    fireEvent.click(await screen.findByTestId('antigravity-billing-app'))
+    try {
+      expect(screen.getByTestId('antigravity-billing-app')).toHaveAttribute('aria-disabled', 'true')
+      expect(app.use_for_new_chats).toBe(outcome === 'superseded')
+      app.use_for_new_chats = false
+      await act(async () => {
+        conversationProviderEvents.dispatchEvent(
+          new CustomEvent('change', { detail: { deviceId: 'local', billingOnly: true } })
+        )
+      })
+      expect(result.current.useAppKey).toBe(false)
+    } finally {
+      await act(async () => release())
+    }
+    const enabled = outcome === 'committed last'
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByTestId('conversation-provider-form')).toBeNull()
+    const selected = screen.getByTestId('antigravity-billing-' + (enabled ? 'app' : 'subscription'))
+    expect(selected).not.toHaveAttribute('aria-disabled', 'true')
+    expect(selected).toHaveAttribute('data-checked')
+    expect(result.current.useAppKey).toBe(enabled)
+  }
+)
+
 test('invalid billing keeps the App Key editable and restores subscription after confirmed removal', async () => {
   const id = 'antigravity_app'
   const sub = { id: 'antigravity', kind: 'antigravity', label: 'Antigravity', available: true }

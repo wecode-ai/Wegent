@@ -186,9 +186,16 @@ export function ConversationProvidersSettings() {
     setSaving(true)
     setFailure(null)
     try {
-      const error = await providerManager.setAntigravityBilling(mode === 'app')
+      const error = await providerManager
+        .setAntigravityBilling(mode === 'app')
+        .catch(() => 'save' as const)
+      // An invalidation can arrive on either side of the commit, before its receipt.
+      if (catalog.getSnapshot() !== snapshot) {
+        refreshCatalog()
+        return
+      }
       if (error) {
-        beginEdit(toDraft(app))
+        if (error !== 'save') beginEdit(toDraft(app))
         setFailure(error)
         if (error === 'app_key_unavailable') refreshCatalog()
         return
