@@ -166,7 +166,9 @@ pub(crate) async fn resolve_route(
     user_id: i64,
     submitted_device_id: &str,
 ) -> Result<Route, CallFailure> {
-    resolve_route_with_control(app, user_id, submitted_device_id, false).await
+    resolve_route_with_control(app, user_id, submitted_device_id, false)
+        .await
+        .map_err(|error| *error)
 }
 
 async fn resolve_route_with_control(
@@ -174,7 +176,7 @@ async fn resolve_route_with_control(
     user_id: i64,
     submitted_device_id: &str,
     subscription_control: bool,
-) -> Result<Route, CallFailure> {
+) -> Result<Route, Box<CallFailure>> {
     let device = resolve_session_device(app.mysql, user_id, submitted_device_id)
         .await
         .map_err(|error| {
@@ -194,17 +196,15 @@ async fn resolve_route_with_control(
         None => None,
     };
     let Some(identity) = identity else {
-        return Err(CallFailure::Rpc(rpc_route_error(
+        return Err(Box::new(CallFailure::Rpc(rpc_route_error(
             "device_not_found",
             "Device not found, access denied, or ambiguous historical identity; \
              select a specific device",
             false,
             submitted_device_id,
-        )));
+        ))));
     };
-    online_route(app, user_id, identity)
-        .await
-        .map_err(|error| *error)
+    online_route(app, user_id, identity).await
 }
 
 pub(crate) async fn online_route(
@@ -331,8 +331,9 @@ pub(super) async fn call_with_device_read(
     let normalized_timeout = normalize_timeout(timeout_seconds);
     let subscription_control =
         wegent_devices::device_command::ObservationCommand::is_subscription_method(method);
-    let route =
-        resolve_route_with_control(app, user_id, submitted_device_id, subscription_control).await?;
+    let route = resolve_route_with_control(app, user_id, submitted_device_id, subscription_control)
+        .await
+        .map_err(|error| *error)?;
     if method == "runtime.tasks.permissions.set" && payload["userId"].as_i64() != Some(user_id) {
         return Err(CallFailure::Rpc(rpc_error(
             "permission_denied",
