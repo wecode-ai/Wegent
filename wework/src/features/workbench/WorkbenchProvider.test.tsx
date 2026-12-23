@@ -1106,7 +1106,11 @@ function RuntimeTaskPinProbe() {
   )
 }
 
-function RuntimeTaskForkProbe({ onForkSettled }: { onForkSettled: (created: boolean) => void }) {
+function RuntimeTaskForkProbe({
+  onForkSettled,
+}: {
+  onForkSettled: (created: boolean, code?: string) => void
+}) {
   const workbench = useWorkbench()
 
   return (
@@ -1157,7 +1161,11 @@ function RuntimeTaskForkProbe({ onForkSettled }: { onForkSettled: (created: bool
             })
             .then(
               () => onForkSettled(true),
-              () => onForkSettled(false)
+              error => {
+                const code =
+                  error && typeof error === 'object' && 'code' in error ? error.code : undefined
+                onForkSettled(false, typeof code === 'string' ? code : undefined)
+              }
             )
         }
       >
@@ -3542,6 +3550,34 @@ describe('WorkbenchProvider runtime tasks', () => {
       expect(runtimeWorkApi.forkRuntimeTask).toHaveBeenCalledTimes(1)
     }
   )
+
+  test('preserves the executor error code when a fork response is rejected', async () => {
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      forkRuntimeTask: vi.fn().mockResolvedValue({
+        success: false,
+        accepted: false,
+        code: 'runtime_rpc_response_too_large',
+        error: 'Response exceeded the transport payload limit',
+      }),
+    })
+    const services = createWorkbenchServices({
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    })
+
+    const onForkSettled = vi.fn()
+    renderWorkbench(<RuntimeTaskForkProbe onForkSettled={onForkSettled} />, services)
+
+    await userEvent.click(await screen.findByTestId('open-fork-source'))
+    await waitFor(() =>
+      expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent('runtime-a')
+    )
+    await userEvent.click(screen.getByTestId('fork-current-runtime-task-action'))
+
+    await waitFor(() =>
+      expect(onForkSettled).toHaveBeenCalledWith(false, 'runtime_rpc_response_too_large')
+    )
+    expect(runtimeWorkApi.forkRuntimeTask).toHaveBeenCalledTimes(1)
+  })
 
   test('keeps a project task globally pinned while executor refresh is stale', async () => {
     const pinRequest = deferred<void>()
