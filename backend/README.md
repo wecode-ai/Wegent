@@ -3,6 +3,13 @@ SPDX-FileCopyrightText: 2025 Weibo, Inc.
 
 SPDX-License-Identifier: Apache-2.0
 -->
+
+# Python Backend
+
+Python serves knowledge base APIs and the existing health probes.
+Develop all other APIs in [backend-rs](../backend-rs/AGENTS.md).
+See [API ownership](AGENTS.md) before changing an existing endpoint.
+
 ### Quick Start (Recommended)
 
 Use the one-click startup script with uv for automatic setup:

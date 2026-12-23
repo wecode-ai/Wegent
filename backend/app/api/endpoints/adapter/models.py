@@ -10,7 +10,6 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.models.kind import Kind
 from app.models.user import User
@@ -31,7 +30,6 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-@router.get("", response_model=ModelListResponse)
 def list_models(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(10, ge=1, le=100, description="Items per page"),
@@ -50,7 +48,6 @@ def list_models(
     return {"total": total, "items": items}
 
 
-@router.get("/names")
 def list_model_names(
     shell_type: str = Query(..., description="Shell type (Agno, ClaudeCode)"),
     db: Session = Depends(get_db),
@@ -72,7 +69,6 @@ def list_model_names(
     return {"data": data}
 
 
-@standalone_route(router.get("/unified/{model_name}"))
 def get_unified_model(
     model_name: str,
     model_type: Optional[str] = Query(
@@ -127,7 +123,6 @@ def get_unified_model(
     return result
 
 
-@router.post("", response_model=ModelInDB, status_code=status.HTTP_201_CREATED)
 def create_model(
     model_create: ModelCreate,
     group_name: Optional[str] = Query(None, description="Group name (namespace)"),
@@ -146,7 +141,6 @@ def create_model(
     )
 
 
-@router.post("/batch", status_code=status.HTTP_201_CREATED)
 def bulk_create_models(
     items: List[ModelBulkCreateItem],
     current_user: User = Depends(security.get_admin_user),
@@ -211,7 +205,6 @@ def bulk_create_models(
     }
 
 
-@router.get("/compatible")
 def get_compatible_models(
     shell_type: str = Query(..., description="Shell type (Agno, Codex, or ClaudeCode)"),
     current_user: User = Depends(security.get_current_user),
@@ -292,7 +285,6 @@ def get_compatible_models(
     return {"models": compatible_models}
 
 
-@router.get("/{model_id}", response_model=ModelDetail)
 def get_model(
     model_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -306,7 +298,6 @@ def get_model(
     )
 
 
-@router.put("/{model_id}", response_model=ModelInDB)
 def update_model(
     model_id: int,
     model_update: ModelUpdate,
@@ -321,7 +312,6 @@ def update_model(
     )
 
 
-@router.delete("/{model_id}")
 def delete_model(
     model_id: int,
     current_user: User = Depends(security.get_admin_user),
@@ -336,7 +326,6 @@ def delete_model(
     return {"message": "Model deleted successfully"}
 
 
-@router.post("/test-connection")
 async def test_model_connection(
     test_data: dict,
     current_user: User = Depends(security.get_current_user),
@@ -404,7 +393,6 @@ async def test_model_connection(
         return {"success": False, "message": f"Connection failed: {str(e)}"}
 
 
-@standalone_route(router.post("/fetch-available-models"))
 def fetch_available_models(
     fetch_data: dict,
     current_user: User = Depends(security.get_current_user),

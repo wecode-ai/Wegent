@@ -114,6 +114,28 @@ it('keeps streamed list rows mounted when inline Markdown arrives', async () => 
   expect(container.querySelector('li')?.getAttribute('data-source-line')).toBe('1')
 })
 
+it('keeps a streamed list in its Markdown context across appends and rewrites', async () => {
+  const render = (content: string) =>
+    act(async () => root.render(<AssistantMarkdown content={content} isStreaming />))
+
+  const list = '- First\n\n- Second'
+  await render(`~~~text\nExample\n\n${list}`)
+  expect(container.querySelector('li')).toBeNull()
+  expect(container.textContent).toContain('- Second')
+
+  const reply = `**Summary**\n\n${list}`
+  await render(reply)
+  const first = container.querySelector('li')
+  expect(first?.textContent).toContain('First')
+  await render(`${reply}\n\n- Third`)
+  expect(container.querySelector('strong')?.textContent).toBe('Summary')
+  expect(container.querySelectorAll('ul')).toHaveLength(1)
+  expect(container.querySelectorAll('li')).toHaveLength(3)
+  await render(`${reply}\n\n- Third\n\nDone.`)
+  expect(container.querySelector('li')).toBe(first)
+  expect(container.querySelector('ul + p')?.textContent).toBe('Done.')
+})
+
 it('filters link protocols when a streamed plain list gains links', async () => {
   const render = (content: string) =>
     act(async () => root.render(<AssistantMarkdown content={content} isStreaming />))

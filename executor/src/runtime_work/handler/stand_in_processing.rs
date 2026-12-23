@@ -367,6 +367,13 @@ impl RuntimeWorkRpcHandler {
         };
         let mut events = Vec::new();
         for mut event in pending {
+            if self.superseded_outcome_followup(user, &event) {
+                event["status"] = json!("handled");
+                store
+                    .save_stand_in_event(user, &event)
+                    .map_err(settings_error)?;
+                continue;
+            }
             if event["kind"] == "connection"
                 && !inquiries.is_empty()
                 && source_provider(&event["source"])
@@ -712,6 +719,14 @@ impl RuntimeWorkRpcHandler {
             })
             .collect::<Result<_, _>>()?;
         let kind = required(action, "kind")?;
+        if selected.len() == 1 && self.superseded_outcome_followup(user, &selected[0]) {
+            let mut event = selected.into_iter().next().unwrap();
+            event["status"] = json!("handled");
+            store
+                .save_stand_in_event(user, &event)
+                .map_err(settings_error)?;
+            return Ok(Some(json!({"success":true,"superseded":true})));
+        }
         let mut result = json!({"success":true});
         match kind {
             "suggest_action" => {

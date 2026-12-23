@@ -2,9 +2,11 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { Skill, SkillList } from '@/types/api'
+import type { Skill, SkillList, SkillSource } from '@/types/api'
 import { getToken } from './user'
 import { getApiBaseUrl } from '@/lib/runtime-config'
+
+export type { SkillSource } from '@/types/api'
 
 // Use dynamic API base URL from runtime config
 const getApiUrl = () => getApiBaseUrl()
@@ -80,11 +82,11 @@ export async function fetchSkillByName(
 /**
  * Get skill by ID
  */
-export async function getSkill(skillId: number): Promise<Skill> {
+export async function getSkill(skillId: number, options?: { forEdit: boolean }): Promise<Skill> {
   const token = getToken()
   if (!token) throw new Error('No authentication token')
 
-  const url = `${getApiUrl()}/v1/kinds/skills/${skillId}`
+  const url = `${getApiUrl()}/v1/kinds/skills/${skillId}${options?.forEdit ? '?for_edit=true' : ''}`
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
   })
@@ -291,16 +293,6 @@ export function formatFileSize(bytes?: number): string {
 // Unified Skills API (User + Public)
 // ============================================================================
 
-/**
- * Skill source information for git-imported skills
- */
-export interface SkillSource {
-  type: 'upload' | 'git'
-  repo_url?: string
-  skill_path?: string
-  imported_at?: string
-}
-
 export interface SkillAvailability {
   inMyDefault: boolean
   agentBuiltin?: boolean
@@ -404,6 +396,7 @@ export async function fetchUnifiedSkillsList(params?: {
     } while (page.length === 100)
     return skills.map(skill => ({
       ...skill.spec,
+      source: skill.spec.source ?? undefined,
       id: Number(skill.metadata.labels?.id),
       user_id: Number(skill.metadata.labels?.user_id),
       name: skill.metadata.name,
@@ -463,11 +456,11 @@ export async function fetchPublicSkillsList(params?: {
   return data.map(normalizeSkillAvailability)
 }
 
-export async function fetchMyDefaultSkillBindings(): Promise<SkillBinding[]> {
+export async function fetchMyDefaultSkillBindings(skillId?: number): Promise<SkillBinding[]> {
   const token = getToken()
   if (!token) throw new Error('No authentication token')
 
-  const url = `${getApiUrl()}/v1/kinds/skills/bindings/me`
+  const url = `${getApiUrl()}/v1/kinds/skills/bindings/me${skillId === undefined ? '' : `?skill_id=${skillId}`}`
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
   })

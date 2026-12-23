@@ -31,7 +31,7 @@ use super::project_chat_events::{AgentFailureRequest, AgentStartRequest};
 
 #[path = "project_chat_authorship.rs"]
 mod authorship;
-pub(crate) use authorship::{message_view_with_actor, shared_message_payload};
+pub(crate) use authorship::{message_view_with_actor, message_views, shared_message_payload};
 
 /// `subscribe`'s message query (`after_sequence` order, limit, task filter).
 pub(crate) async fn load_messages(

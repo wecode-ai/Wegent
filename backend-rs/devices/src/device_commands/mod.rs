@@ -97,8 +97,9 @@ const REMOTE_READ_ONLY_COMMAND_KEYS: [&str; 26] = [
 ];
 
 /// `command_service.REMOTE_MUTATING_COMMAND_KEYS`.
-const REMOTE_MUTATING_COMMAND_KEYS: [&str; 10] = [
+const REMOTE_MUTATING_COMMAND_KEYS: [&str; 11] = [
     "mkdir_p",
+    "git_clone",
     "git_checkout",
     "git_checkout_new",
     "git_add_all",
@@ -491,6 +492,19 @@ fn python_repr_string(text: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn cloud_and_remote_allow_native_clone_without_opening_other_local_commands() {
+        for device in ["cloud", "remote"] {
+            assert!(remote_command_allowed("git_clone", device));
+            assert!(!remote_command_allowed("git_config", device));
+        }
+        assert!(!is_internal_command_key("git_clone"));
+        let definition = resolve_local_device_command("git_clone").unwrap().unwrap();
+        let mut payload = Map::new();
+        add_executor_command_key(&mut payload, "git_clone", definition.native_git);
+        assert_eq!(payload["command_key"], "git_clone");
+    }
 
     #[test]
     fn native_git_dispatch_preserves_explicit_command_overrides() {

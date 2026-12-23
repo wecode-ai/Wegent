@@ -145,6 +145,8 @@ fn template_grants_query(
             .map(|entry| Str(format!("{}//%", escape_like_pattern(&entry.group_name)))),
     );
     args.extend_from_within(..);
+    // In both grant queries CONCAT on a numeric ID lets the indexed column
+    // determine collation. Keep the binary check for exact ID spelling.
     // FirstMatch prevents materializing every unrelated template grant per batch.
     let (index, target) = if let Some(id) = template_id {
         args.push(Int(id));
@@ -157,8 +159,8 @@ fn template_grants_query(
          FROM namespace n WHERE n.is_active=true AND ({}) AND ({})
          AND EXISTS (SELECT /*+ SEMIJOIN(FIRSTMATCH) INDEX(m {index}) */ 1 FROM resource_members m
              WHERE m.entity_type='namespace' AND m.resource_type='Template'
-               AND m.entity_id=CAST(n.id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci
-               AND BINARY m.entity_id=BINARY CAST(n.id AS CHAR)
+               AND m.entity_id=CONCAT(n.id)
+               AND BINARY m.entity_id=BINARY CONCAT(n.id)
                AND m.status='approved' {target})",
         scope("n.name"),
         scope("BINARY n.name")
@@ -228,7 +230,7 @@ async fn can_read(state: &AppState, row: &Row, user_id: i64) -> Result<bool, Fas
         .fetch_all(
             "SELECT n.name FROM resource_members m
          STRAIGHT_JOIN namespace n ON n.id=CAST(m.entity_id AS UNSIGNED)
-           AND BINARY m.entity_id=BINARY CAST(n.id AS CHAR) AND n.is_active=true
+           AND BINARY m.entity_id=BINARY CONCAT(n.id) AND n.is_active=true
          WHERE m.resource_type='Template' AND m.resource_id=?
            AND m.entity_type='namespace' AND m.status='approved' LIMIT ?",
             (row.id, GROUP_BATCH as i64 + 1),
@@ -278,10 +280,10 @@ async fn list_templates(
             WHERE entity_type='user' AND entity_id=? AND status='approved' AND resource_type='Template'
             UNION ALL
             SELECT m.resource_id,1 FROM JSON_TABLE(?, '$[*]' COLUMNS(
-                entity_id VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$'
+                id BIGINT PATH '$'
             )) n STRAIGHT_JOIN resource_members m
-              ON m.entity_type='namespace' AND m.entity_id=n.entity_id
-             AND BINARY m.entity_id=BINARY n.entity_id AND m.status='approved' AND m.resource_type='Template'
+              ON m.entity_type='namespace' AND m.entity_id=CONCAT(n.id)
+             AND BINARY m.entity_id=BINARY CONCAT(n.id) AND m.status='approved' AND m.resource_type='Template'
         )
         SELECT k.id,k.user_id,k.name,k.namespace,k.json,v.granted
         FROM (SELECT id,MAX(granted) AS granted FROM candidates GROUP BY id) v

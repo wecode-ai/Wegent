@@ -805,9 +805,8 @@
 }
 
 .desktop-issue-discussion-filters .desktop-issue-discussion-segments {
-  width: auto;
-  border: 0;
-  flex: 0 0 auto;
+  width: fit-content;
+  max-width: 100%;
 }
 
 .desktop-issue-unread-divider {
@@ -825,14 +824,6 @@
   background: currentColor;
   opacity: 0.35;
   content: '';
-}
-
-@media (min-width: 768px) {
-  .desktop-issue-discussion-segments > button {
-    min-width: 0;
-    min-height: 22px;
-    font-size: var(--text-xs);
-  }
 }
 
 .desktop-issue-readonly {
@@ -1322,10 +1313,6 @@
   line-height: 1.8;
 }
 
-.desktop-issue-discussion-segments button {
-  white-space: nowrap;
-}
-
 .desktop-issue-detail .task-detail-workspace-panel .task-detail-thread.is-timeline::before {
   content: none;
 }
@@ -1528,16 +1515,6 @@
 
 .issue-history-date-short {
   display: none;
-}
-
-.desktop-issue-discussion-segments > button {
-  min-width: max-content;
-  flex: 0 0 auto;
-}
-
-.desktop-issue-discussion-segments > button > span {
-  overflow: visible;
-  text-overflow: clip;
 }
 
 .desktop-issue-detail .task-detail-primary-metadata:empty {

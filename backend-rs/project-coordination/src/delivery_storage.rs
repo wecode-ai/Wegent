@@ -46,6 +46,8 @@ pub(crate) async fn bucket_init_checkpoint<S: ToString>(_stream: impl FnOnce() -
 pub enum DeliveryReadError {
     /// `DeliveryObjectNotFoundError` (the `NoSuchKey` branch).
     NotFound,
+    /// The object exceeded the caller's byte budget while streaming.
+    TooLarge,
     /// `DeliveryStorageUnavailableError` or an unconfigured store.
     Unavailable,
 }
@@ -103,17 +105,28 @@ pub async fn read_object(
     client: &impl minio_client::MinioHttp,
     key: &str,
 ) -> Result<Vec<u8>, DeliveryReadError> {
+    read_object_limited(client, key, usize::MAX).await
+}
+
+/// Bound reads at the HTTP stream, including retries and chunked responses.
+pub async fn read_object_limited(
+    client: &impl minio_client::MinioHttp,
+    key: &str,
+    limit: usize,
+) -> Result<Vec<u8>, DeliveryReadError> {
     let config = ready_config(client).await?;
-    match minio_client::get_object(client, &config, key).await {
+    match minio_client::get_object_limited(client, &config, key, limit).await {
         Ok(bytes) => Ok(bytes),
         // `except S3Error as exc: if exc.code != "NoSuchKey": raise` — the
         // source retries the read once before `DeliveryObjectNotFoundError`.
         Err(minio_client::StorageError::NotFound) => {
-            match minio_client::get_object(client, &config, key).await {
+            match minio_client::get_object_limited(client, &config, key, limit).await {
                 Ok(bytes) => Ok(bytes),
+                Err(minio_client::StorageError::TooLarge) => Err(DeliveryReadError::TooLarge),
                 Err(_) => Err(DeliveryReadError::NotFound),
             }
         }
+        Err(minio_client::StorageError::TooLarge) => Err(DeliveryReadError::TooLarge),
         Err(minio_client::StorageError::Unavailable) => Err(DeliveryReadError::Unavailable),
     }
 }

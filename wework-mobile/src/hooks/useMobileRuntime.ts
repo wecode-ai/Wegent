@@ -1,10 +1,11 @@
 import { useProjectActions } from './useProjectActions'
 import { worktreeWorkspaceDeviceId } from '../../../packages/chat-core/src/worktree-availability'
-import { recordMobileDiagnostic, recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
+import { recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
 import * as Crypto from 'expo-crypto'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { composerApps } from '@/domain/composerApps'
+import { useComposerResources } from './useComposerResources'
+import { predictionTurn } from '@/domain/replyPrediction'
 import { withPhoneLocalDevice } from '@/domain/withPhoneLocalDevice'
 import {
   mobileCreatableDevices,
@@ -13,6 +14,7 @@ import {
 } from '@/domain/deviceOrdering'
 import { resolveMobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import {
+  projectedRuntimeTaskRunning,
   RuntimeTaskLifecycleProjection,
   runtimeTaskKey,
   type RuntimeSendTransition,
@@ -21,7 +23,9 @@ import { createConversationWorkspace } from '@/domain/runtimeConversationWorkspa
 import {
   allWorkspaces,
   flattenConversations,
+  indexConversations,
   mergeRuntimeWorkForDevices,
+  projectConversationStatus,
   runtimeWorkForDevices,
 } from '@/domain/work'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
@@ -33,7 +37,7 @@ import { useMobileTranscript } from './useMobileTranscript'
 import { useMobileModels } from './useMobileModels'
 import { useRuntimeLifecycleEvents } from './useRuntimeLifecycleEvents'
 import { useRuntimeDeviceRefresh } from './useRuntimeDeviceRefresh'
-import { useRuntimeWorkLists } from './useRuntimeWorkLists'
+import { useListDiagnostics, useRuntimeWorkLists } from './useRuntimeWorkLists'
 import { useRuntimeCloudConnection } from './useRuntimeCloudConnection'
 import { useRuntimeCacheHydration } from './useRuntimeCacheHydration'
 import { useRuntimeFailures } from './useRuntimeFailures'
@@ -57,7 +61,6 @@ import type {
   RuntimeTaskAddress,
   RuntimeWorkListResponse,
   UnifiedModel,
-  RuntimeUploadAsset,
   RuntimeTranscriptResponse,
 } from '@/types/runtime'
 
@@ -70,7 +73,7 @@ export function useMobileRuntime(
   localOptions?: MobileLocalRuntimeOptions
 ): MobileRuntimeState {
   const deviceInventoryRef = useRef<DeviceInfo[]>([])
-  const { api, stream, cache, local, cloudConnection } = useMobileRuntimeSession(
+  const { api, stream, cache, local, cloudConnection, predictions } = useMobileRuntimeSession(
     config,
     userId,
     localOptions,
@@ -99,16 +102,17 @@ export function useMobileRuntime(
   const [allDevicesSelected, setAllDevicesSelected] = useState(false)
   const [cloudModels, setCloudModels] = useState<UnifiedModel[]>([])
   const { permissionMode, selectPermissionMode } = useRuntimePermissionPreference()
+  const { tasks, items } = useMemo(() => indexConversations(work), [work])
+  const conversations = useMemo(
+    () => projectConversationStatus(items, taskRunningByKey),
+    [items, taskRunningByKey]
+  )
+  const currentTask = currentAddress ? tasks.get(runtimeTaskKey(currentAddress)) : undefined
   const deviceModels = useMobileModels({
     api,
     devices,
     address: currentAddress,
-    task: currentAddress
-      ? allWorkspaces(work)
-          .filter(workspace => workspace.deviceId === currentAddress.deviceId)
-          .flatMap(workspace => workspace.tasks)
-          .find(task => task.taskId === currentAddress.taskId)
-      : null,
+    task: currentTask,
     selectedDeviceId,
     cloudModels: cloudConnection.connected ? cloudModels : [],
     backendIdentity,
@@ -159,7 +163,7 @@ export function useMobileRuntime(
   )
 
   const currentTaskRunning = currentAddress
-    ? runtimeTaskRunning(currentAddress, work, taskRunningByKey)
+    ? projectedRuntimeTaskRunning(currentTask, taskRunningByKey.get(runtimeTaskKey(currentAddress)))
     : false
   const currentTaskStopping = currentAddress
     ? stoppingTaskKey === runtimeTaskKey(currentAddress)
@@ -834,43 +838,15 @@ export function useMobileRuntime(
     }
   }, [api, clearStoppingTask, reloadWork, taskRunningByKey, work])
 
-  const uploadAttachment = useCallback(
-    async (asset: RuntimeUploadAsset) => {
-      try {
-        setError(null)
-        return await api.uploadAttachment(
-          asset,
-          currentAddressRef.current?.deviceId ??
-            worktreeWorkspaceDeviceId(selectedWorkspace) ??
-            selectedDeviceId ??
-            undefined
-        )
-      } catch (cause) {
-        setError(messageFrom(cause))
-        throw cause
-      }
-    },
-    [api, selectedDeviceId, selectedWorkspace]
+  const resources = useComposerResources(
+    api,
+    local,
+    currentAddressRef,
+    devicesRef,
+    selectedWorkspace,
+    selectedDeviceId,
+    setError
   )
-
-  const loadComposerApps = useCallback(async () => {
-    const deviceId =
-      currentAddressRef.current?.deviceId ??
-      worktreeWorkspaceDeviceId(selectedWorkspace) ??
-      selectedDeviceId ??
-      selectedOnlineDeviceId(devicesRef.current, null)
-    if (!deviceId) throw new Error('请先选择在线 Executor')
-    if (local?.ownsDevice(deviceId))
-      return api.listLocalComposerApps(
-        currentAddressRef.current ?? {
-          deviceId,
-          scope: 'workspace',
-          workspacePath: selectedWorkspace?.workspacePath ?? null,
-        }
-      )
-    const installedPlugins = await api.listInstalledPlugins(deviceId)
-    return composerApps(installedPlugins)
-  }, [api, local, selectedDeviceId, selectedWorkspace])
 
   const projectActions = useProjectActions({
     api,
@@ -899,43 +875,46 @@ export function useMobileRuntime(
     setError,
   })
 
-  const conversations = useMemo(
-    () => flattenConversations(work, taskRunningByKey),
-    [work, taskRunningByKey]
+  const visibleDevices = useMemo(
+    () =>
+      cloudConnection.connected
+        ? devices
+        : devices.filter(device => local?.ownsDevice(device.device_id)),
+    [devices, cloudConnection.connected, local, local?.status.deviceId, local?.status.accountScope]
   )
-  const visibleDevices = devices.filter(
-    device => cloudConnection.connected || local?.ownsDevice(device.device_id)
+  const { device } = deviceModels
+  const available =
+    device &&
+    device.status !== 'offline' &&
+    (cloudConnection.connected || local?.ownsDevice(device.device_id))
+  const turn =
+    available &&
+    !currentTaskRunning &&
+    !sending &&
+    !currentTaskStopping &&
+    !currentTask?.interactionStatus
+      ? predictionTurn(currentAddress, messages.at(-1))
+      : null
+  const replyPrediction = useMemo(
+    () => (turn && currentAddress ? predictions(currentAddress, turn) : null),
+    [turn, currentAddress, predictions]
   )
   const listDevices = visibleDevices.filter(device => device.status !== 'offline')
   const listSnapshotReady = allDevicesSelected
     ? listDevices.length > 0 &&
       listDevices.every(device => Boolean(workByDeviceRef.current[device.device_id]))
     : Boolean(selectedDeviceId && workByDeviceRef.current[selectedDeviceId])
-  useEffect(() => {
-    recordMobileDiagnostic('[MobileStartup] List prerequisites', () => ({
-      cacheReady: hydratedCache === cache,
-      phoneState: local?.status.state ?? 'unavailable',
-      cloudConnected: cloudConnection.connected,
-      hasSelection: Boolean(selectedDeviceId) || allDevicesSelected,
-      snapshotReady: listSnapshotReady,
-      loading,
-      devices: visibleDevices.length,
-      conversations: conversations.length,
-      failures: failures.length,
-    }))
-  }, [
-    hydratedCache,
-    cache,
-    local?.status.state,
-    cloudConnection.connected,
-    selectedDeviceId,
-    allDevicesSelected,
-    listSnapshotReady,
+  useListDiagnostics({
+    cacheReady: hydratedCache === cache,
+    phoneState: local?.status.state ?? 'unavailable',
+    cloudConnected: cloudConnection.connected,
+    hasSelection: Boolean(selectedDeviceId) || allDevicesSelected,
+    snapshotReady: listSnapshotReady,
     loading,
-    visibleDevices.length,
-    conversations.length,
-    failures.length,
-  ])
+    devices: visibleDevices.length,
+    conversations: conversations.length,
+    failures: failures.length,
+  })
   const conversationActions = useConversationActions({
     api,
     work,
@@ -1008,8 +987,8 @@ export function useMobileRuntime(
     stop,
     respondToUserInput: userInput.respondToUserInput,
     skipUserInput: userInput.skipUserInput,
-    uploadAttachment,
-    loadComposerApps,
+    ...resources,
+    replyPrediction,
     createProject,
     ...projectActions,
     refreshWork: reloadWork,

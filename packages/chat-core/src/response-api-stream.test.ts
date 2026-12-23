@@ -159,6 +159,48 @@ describe("positioned process text", () => {
 });
 
 describe("token usage identity", () => {
+  it("does not add reasoning details to provider output tokens", () => {
+    const onChatChunk = vi.fn();
+    emitResponseApiEvent(
+      { onChatChunk },
+      "thread/tokenUsage/updated",
+      {
+        taskId: "task-1",
+        deviceId: "device-1",
+        data: {
+          turnId: "turn-1",
+          tokenUsage: {
+            total: {
+              inputTokens: 100,
+              cachedInputTokens: 80,
+              outputTokens: 20,
+              reasoningOutputTokens: 10,
+            },
+            last: {
+              inputTokens: 100,
+              cachedInputTokens: 80,
+              outputTokens: 20,
+              reasoningOutputTokens: 10,
+            },
+            modelContextWindow: 100_000,
+          },
+        },
+      },
+      createResponseApiStreamState(),
+    );
+
+    expect(onChatChunk).toHaveBeenCalledWith(
+      expect.objectContaining({
+        result: expect.objectContaining({
+          contextUsage: expect.objectContaining({
+            total: expect.objectContaining({ totalTokens: 120 }),
+            last: expect.objectContaining({ totalTokens: 120 }),
+          }),
+        }),
+      }),
+    );
+  });
+
   it("forwards a native turn id with a usage-only chunk", () => {
     const onChatChunk = vi.fn();
     emitResponseApiEvent(

@@ -1,7 +1,7 @@
 //! Resolve one effective project roster from three bounded database reads.
 
 mod add;
-pub use add::invite_member;
+pub use add::{edit_member, invite_member};
 
 use std::collections::{HashMap, HashSet};
 

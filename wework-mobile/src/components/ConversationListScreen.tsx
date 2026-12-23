@@ -9,7 +9,7 @@ import type { GlassColorScheme } from 'expo-glass-effect'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   BackHandler,
-  FlatList,
+  VirtualizedList,
   Keyboard,
   Platform,
   Pressable,
@@ -22,7 +22,15 @@ import { KeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-co
 import { ActivityIndicator, Portal, Text, useTheme, type MD3Theme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
-import { buildConversationList, type ConversationProjectGroup } from '@/domain/conversationList'
+import { buildConversationList, workspaceKey } from '@/domain/conversationList'
+import {
+  buildProjectRows,
+  projectRowAt,
+  toggleProjectRow,
+  type ConversationRow,
+  type ProjectRows,
+} from '@/domain/conversationRows'
+import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 import {
   DRAWER_DOCK_HEIGHT,
   DRAWER_DOCK_HORIZONTAL_INSET,
@@ -95,27 +103,70 @@ interface ConversationListScreenProps {
   conversationActions?: (item: ConversationItem) => ConversationMenuActions
 }
 
+const sections = [
+  { section: 'pinned', title: '置顶' },
+  { section: 'projects', title: '项目' },
+  { section: 'tasks', title: '任务' },
+] as const
+type DrawerSection = (typeof sections)[number]['section']
 type DrawerItem =
-  | {
-      key: 'pinned-title' | 'projects-title' | 'tasks-title'
-      type: 'section'
-      section: DrawerSection
-      title: '置顶' | '项目' | '任务'
-      expanded: boolean
-    }
-  | {
-      key: string
-      type: 'project'
-      name: string
-      detail: string | null
-      workspace: RuntimeDeviceWorkspace | undefined
-      expanded: boolean
-      projectWork?: RuntimeProjectWork
-    }
-  | { key: string; type: 'conversation'; conversation: ConversationItem }
-  | { key: 'empty'; type: 'empty' }
+  | ConversationRow
+  | { type: 'section'; section: DrawerSection; title: string; expanded: boolean }
+  | { type: 'empty' }
 
-type DrawerSection = 'pinned' | 'projects' | 'tasks'
+function drawerData(rows: ProjectRows, collapsed: ReadonlySet<DrawerSection>) {
+  const { groups } = rows
+  const counts = {
+    pinned: groups.pinned.length + (rows.pinned?.count ?? 0),
+    projects: rows.projects?.count ?? 0,
+    tasks: groups.standalone.length,
+  }
+  const empty = !counts.pinned && !counts.projects && !counts.tasks
+  const count = sections.reduce(
+    (total, { section }) => total + 1 + (collapsed.has(section) ? 0 : counts[section]),
+    Number(empty)
+  )
+  return { rows, collapsed, counts, count }
+}
+
+function drawerItemAt(
+  { rows, collapsed, counts }: ReturnType<typeof drawerData>,
+  index: number
+): DrawerItem {
+  const { groups } = rows
+  for (const { section, title } of sections) {
+    const expanded = !collapsed.has(section)
+    if (index === 0) return { type: 'section', section, title, expanded }
+    index--
+    if (!expanded) continue
+    if (index >= counts[section]) {
+      index -= counts[section]
+      continue
+    }
+    if (section === 'tasks')
+      return { type: 'conversation', conversation: groups.standalone[index]! }
+    if (section === 'pinned') {
+      if (index < groups.pinned.length)
+        return { type: 'conversation', conversation: groups.pinned[index]! }
+      index -= groups.pinned.length
+    }
+    return projectRowAt(rows[section]!, index)
+  }
+  return { type: 'empty' }
+}
+
+function drawerKey(item: DrawerItem) {
+  switch (item.type) {
+    case 'conversation':
+      return runtimeTaskKey(item.conversation.address)
+    case 'project':
+      return 'project:' + item.group.key
+    case 'section':
+      return item.section + '-title'
+    case 'empty':
+      return 'empty'
+  }
+}
 
 const SEARCH_LINE_HEIGHT = 22
 const searchVerticalInset = (44 - SEARCH_LINE_HEIGHT) / 2
@@ -155,40 +206,71 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
   const [collapsedSections, setCollapsedSections] = useState<Set<DrawerSection>>(
     () => new Set(['pinned'])
   )
-  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set())
-  const onlineDeviceIds = useMemo(
-    () =>
-      new Set(
-        props.devices.filter(device => device.status !== 'offline').map(device => device.device_id)
-      ),
+  const onlineDevices = useMemo(
+    () => props.devices.filter(device => device.status !== 'offline'),
     [props.devices]
   )
-  const onlineDevices = props.devices.filter(device => onlineDeviceIds.has(device.device_id))
-  const displayedDevices = showAllDevices ? onlineDevicesFirst(props.devices) : onlineDevices
-  const creatableDeviceIds = new Set(
-    mobileCreatableDevices(props.devices).map(device => device.device_id)
+  const onlineDeviceIds = useMemo(
+    () => new Set(onlineDevices.map(device => device.device_id)),
+    [onlineDevices]
   )
-  const canCreate = [...creatableDeviceIds].some(
-    deviceId => props.allDevicesSelected || deviceId === props.selectedDeviceId
+  const displayedDevices = useMemo(
+    () => (showAllDevices ? onlineDevicesFirst(props.devices) : onlineDevices),
+    [showAllDevices, props.devices, onlineDevices]
   )
-  const canCreateProject = mobileProjectCreatableDevices(props.devices).some(
-    device => props.allDevicesSelected || device.device_id === props.selectedDeviceId
+  const creatableDeviceIds = useMemo(
+    () => new Set(mobileCreatableDevices(props.devices).map(device => device.device_id)),
+    [props.devices]
+  )
+  const canCreate = props.allDevicesSelected
+    ? creatableDeviceIds.size > 0
+    : Boolean(props.selectedDeviceId && creatableDeviceIds.has(props.selectedDeviceId))
+  const canCreateProject = useMemo(
+    () =>
+      mobileProjectCreatableDevices(props.devices).some(
+        device => props.allDevicesSelected || device.device_id === props.selectedDeviceId
+      ),
+    [props.devices, props.allDevicesSelected, props.selectedDeviceId]
   )
   const selectedDeviceId = props.allDevicesSelected
     ? null
-    : (onlineDevices.find(device => device.device_id === props.selectedDeviceId)?.device_id ??
-      onlineDevices[0]?.device_id ??
-      null)
+    : props.selectedDeviceId && onlineDeviceIds.has(props.selectedDeviceId)
+      ? props.selectedDeviceId
+      : (onlineDevices[0]?.device_id ?? null)
   const query = props.search.trim().toLocaleLowerCase()
-
-  const filteredConversations = props.conversations.filter(item => {
-    if (!onlineDeviceIds.has(item.address.deviceId)) return false
-    if (selectedDeviceId && item.address.deviceId !== selectedDeviceId) return false
-    if (!query) return true
-    return `${item.title} ${item.projectName ?? ''} ${item.deviceName}`
-      .toLocaleLowerCase()
-      .includes(query)
-  })
+  const { groups, conversationCount } = useMemo(() => {
+    const matches = new Set<string>()
+    const conversations = props.conversations.filter(item => {
+      if (!onlineDeviceIds.has(item.address.deviceId)) return false
+      if (selectedDeviceId && item.address.deviceId !== selectedDeviceId) return false
+      if (!query) return true
+      if (
+        ![item.title, item.projectName ?? '', item.deviceName]
+          .join(' ')
+          .toLocaleLowerCase()
+          .includes(query)
+      )
+        return false
+      matches.add(workspaceKey(item.address.deviceId, item.sourceWorkspacePath))
+      return true
+    })
+    const workspaces = props.workspaces.filter(
+      ({ projectName, workspace }) =>
+        workspace.available &&
+        onlineDeviceIds.has(workspace.deviceId) &&
+        (!selectedDeviceId || workspace.deviceId === selectedDeviceId) &&
+        (!query ||
+          [projectName, workspace.label ?? '', workspace.deviceName]
+            .join(' ')
+            .toLocaleLowerCase()
+            .includes(query) ||
+          matches.has(workspaceKey(workspace.deviceId, workspace.workspacePath)))
+    )
+    return {
+      groups: buildConversationList(conversations, workspaces),
+      conversationCount: conversations.length,
+    }
+  }, [props.conversations, props.workspaces, onlineDeviceIds, selectedDeviceId, query])
   useEffect(() => {
     if (!recording || !focused) return
     const diagnostic = beginMobileDiagnostic(
@@ -202,7 +284,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     const counts = {
       loading: Number(props.loading),
       snapshotReady: Number(Boolean(props.snapshotReady)),
-      conversations: filteredConversations.length,
+      conversations: conversationCount,
       failures: props.failures.length,
       devices: onlineDevices.length,
     }
@@ -222,110 +304,13 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     props.loading,
     props.snapshotReady,
     props.selectedDeviceId,
-    filteredConversations.length,
+    conversationCount,
     props.failures.length,
     onlineDevices.length,
   ])
-  const visibleWorkspaces = props.workspaces.filter(
-    ({ projectName, workspace }) =>
-      workspace.available &&
-      onlineDeviceIds.has(workspace.deviceId) &&
-      (!selectedDeviceId || workspace.deviceId === selectedDeviceId) &&
-      (!query ||
-        `${projectName} ${workspace.label ?? ''} ${workspace.deviceName}`
-          .toLocaleLowerCase()
-          .includes(query) ||
-        filteredConversations.some(
-          item =>
-            item.address.deviceId === workspace.deviceId &&
-            item.sourceWorkspacePath === workspace.workspacePath
-        ))
-  )
-
-  const drawerItems = useMemo<DrawerItem[]>(() => {
-    const projectsExpanded = !collapsedSections.has('projects')
-    const tasksExpanded = !collapsedSections.has('tasks')
-    const items: DrawerItem[] = [
-      {
-        key: 'projects-title',
-        type: 'section',
-        section: 'projects',
-        title: '项目',
-        expanded: projectsExpanded,
-      },
-    ]
-    const groups = buildConversationList(filteredConversations, visibleWorkspaces)
-    const pinnedExpanded = !collapsedSections.has('pinned')
-    items.unshift({
-      key: 'pinned-title',
-      type: 'section',
-      section: 'pinned',
-      title: '置顶',
-      expanded: pinnedExpanded,
-    })
-    if (pinnedExpanded) {
-      items.splice(
-        1,
-        0,
-        ...groups.pinned.map(conversation => ({
-          key: `pinned:${conversation.address.deviceId}:${conversation.address.taskId}`,
-          type: 'conversation' as const,
-          conversation,
-        }))
-      )
-    }
-    const appendProject = (group: ConversationProjectGroup, target: DrawerItem[]) => {
-      const expanded = !collapsedProjects.has(group.key)
-      target.push({
-        key: group.key,
-        type: 'project',
-        name: group.name,
-        detail: group.detail,
-        workspace: group.workspace,
-        projectWork: group.projectWork,
-        expanded,
-      })
-      if (expanded)
-        for (const conversation of group.conversations)
-          target.push({
-            key: `conversation:${conversation.address.deviceId}:${conversation.address.taskId}`,
-            type: 'conversation',
-            conversation,
-          })
-    }
-    if (pinnedExpanded) {
-      const pinnedProjects: DrawerItem[] = []
-      for (const group of groups.pinnedProjects) appendProject(group, pinnedProjects)
-      items.splice(1 + groups.pinned.length, 0, ...pinnedProjects)
-    }
-    if (projectsExpanded) for (const group of groups.projects) appendProject(group, items)
-
-    items.push({
-      key: 'tasks-title',
-      type: 'section',
-      section: 'tasks',
-      title: '任务',
-      expanded: tasksExpanded,
-    })
-    if (tasksExpanded) {
-      for (const conversation of groups.standalone) {
-        items.push({
-          key: `conversation:${conversation.address.deviceId}:${conversation.address.taskId}`,
-          type: 'conversation',
-          conversation,
-        })
-      }
-    }
-    if (
-      groups.projects.length === 0 &&
-      groups.standalone.length === 0 &&
-      groups.pinned.length === 0
-    ) {
-      items.push({ key: 'empty', type: 'empty' })
-    }
-
-    return items
-  }, [collapsedProjects, collapsedSections, filteredConversations, visibleWorkspaces])
+  const [rows, setRows] = useState(() => buildProjectRows(groups))
+  if (rows.groups !== groups) setRows(buildProjectRows(groups, rows))
+  const drawerItems = useMemo(() => drawerData(rows, collapsedSections), [rows, collapsedSections])
 
   const toggleSection = (section: DrawerSection) => {
     setCollapsedSections(current => {
@@ -336,14 +321,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     })
   }
 
-  const toggleProject = (projectName: string) => {
-    setCollapsedProjects(current => {
-      const next = new Set(current)
-      if (next.has(projectName)) next.delete(projectName)
-      else next.add(projectName)
-      return next
-    })
-  }
+  const toggleProject = (key: string) => setRows(current => toggleProjectRow(current, key))
 
   useEffect(() => {
     if (!focused) {
@@ -531,7 +509,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
       ) : null}
 
       <WorkbenchTabContent>
-        <FlatList
+        <VirtualizedList<DrawerItem>
           contentContainerStyle={[
             styles.list,
             props.bottomDockOffset
@@ -549,7 +527,10 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                   })
               : undefined
           }
-          data={props.loading ? [] : drawerItems}
+          data={drawerItems}
+          getItemCount={data => (props.loading ? 0 : data.count)}
+          getItem={drawerItemAt}
+          windowSize={5}
           ListHeaderComponent={
             props.showDeviceFilters === false ? null : (
               <ConversationDeviceStrip
@@ -563,7 +544,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
             )
           }
           ListEmptyComponent={props.loading ? <ActivityIndicator style={styles.loader} /> : null}
-          keyExtractor={item => item.key}
+          keyExtractor={drawerKey}
           keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           keyboardShouldPersistTaps="handled"
           refreshControl={
@@ -600,16 +581,17 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
               )
             }
             if (item.type === 'project') {
+              const { group } = item
               const canCreateWorkspace = Boolean(
-                item.workspace && creatableDeviceIds.has(item.workspace.deviceId)
+                group.workspace && creatableDeviceIds.has(group.workspace.deviceId)
               )
               return (
                 <View style={styles.projectRow}>
                   <Pressable
                     accessibilityRole="button"
-                    onPress={() => toggleProject(item.key)}
+                    onPress={() => toggleProject(group.key)}
                     style={({ pressed }) => [styles.projectMain, pressed && styles.rowPressed]}
-                    testID={`project-${item.name}`}
+                    testID={`project-${group.name}`}
                   >
                     <Ionicons
                       color={theme.colors.onBackground}
@@ -618,33 +600,37 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                     />
                     <View style={styles.projectLabel}>
                       <Text numberOfLines={1} style={styles.projectName} variant="titleMedium">
-                        {item.name}
+                        {group.name}
                       </Text>
-                      {item.projectWork?.project.pinned ? (
+                      {group.projectWork?.project.pinned ? (
                         <Ionicons
                           name="pin-outline"
                           size={16}
                           color={theme.colors.onSurfaceVariant}
                         />
                       ) : null}
-                      {item.detail ? (
+                      {group.detail ? (
                         <Text numberOfLines={1} style={styles.projectDetail}>
-                          {item.detail}
+                          {group.detail}
                         </Text>
                       ) : null}
                     </View>
                   </Pressable>
-                  {item.projectWork && props.projectActions ? (
-                    <ProjectMenu project={item.projectWork} actions={props.projectActions} />
+                  {group.projectWork && props.projectActions ? (
+                    <ProjectMenu
+                      hasTasks={group.hasTasks}
+                      project={group.projectWork}
+                      actions={props.projectActions}
+                    />
                   ) : null}
                   <Pressable
-                    accessibilityLabel={`在 ${item.name} 中新建聊天`}
+                    accessibilityLabel={`在 ${group.name} 中新建聊天`}
                     accessibilityRole="button"
                     accessibilityState={{ disabled: !canCreateWorkspace }}
                     disabled={!canCreateWorkspace}
-                    onPress={() => props.onNewConversation(item.workspace)}
+                    onPress={() => props.onNewConversation(group.workspace)}
                     style={styles.projectComposeGlass}
-                    testID={`workspace-new-${item.workspace?.deviceId ?? 'none'}-${item.workspace?.workspacePath ?? item.name}`}
+                    testID={`workspace-new-${group.workspace?.deviceId ?? 'none'}-${group.workspace?.workspacePath ?? group.name}`}
                   >
                     <Ionicons
                       color={
@@ -659,10 +645,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
             }
             if (item.type === 'conversation') {
               const conversation = item.conversation
-              const key = JSON.stringify([
-                conversation.address.deviceId,
-                conversation.address.taskId,
-              ])
+              const key = runtimeTaskKey(conversation.address)
               return (
                 <ConversationListRow
                   conversation={conversation}
@@ -670,14 +653,10 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                     props.currentAddress?.deviceId === conversation.address.deviceId &&
                     props.currentAddress.taskId === conversation.address.taskId
                   }
-                  actions={props.conversationActions?.(conversation)}
+                  conversationActions={props.conversationActions}
                   open={openSwipeKey === key}
-                  onOpen={() => setOpenSwipeKey(key)}
-                  onClose={() => setOpenSwipeKey(current => (current === key ? null : current))}
-                  onSwipeStart={() => {
-                    Keyboard.dismiss()
-                    setOpenSwipeKey(current => (current === key ? current : null))
-                  }}
+                  swipeKey={key}
+                  setOpenSwipeKey={setOpenSwipeKey}
                   onSelect={props.onSelectConversation}
                 />
               )

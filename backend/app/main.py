@@ -940,11 +940,11 @@ def create_app():
         app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
         logger.info("Rate limiting enabled for API endpoints")
 
+    # Rust streams image generation directly from this token-protected
+    # private upstream, outside the public API and Legacy forwarding path.
     from app.services.execution.package_runtime import mount_package_runtime
 
     mount_package_runtime(app)
-
-    # Include API routes
     app.include_router(oauth_metadata_router)
     app.include_router(api_router, prefix=settings.API_PREFIX)
     if not settings.API_PREFIX:
@@ -956,7 +956,13 @@ def create_app():
     if settings.LEGACY_BACKEND_URL:
         from app.core.legacy_backend import install_legacy_backend
 
-        install_legacy_backend(app, settings.LEGACY_BACKEND_URL, settings.API_PREFIX)
+        install_legacy_backend(
+            app,
+            settings.LEGACY_BACKEND_URL,
+            settings.API_PREFIX,
+            # A local /{knowledge_base_id} would otherwise capture this slug.
+            prefer_paths={"/knowledge-bases/organization-namespace"},
+        )
 
     # Mount MCP Server endpoints
     # These provide system-level tools (silent_exit) and knowledge base tools

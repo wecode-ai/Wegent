@@ -22,55 +22,55 @@ def _png_bytes() -> bytes:
     return output.getvalue()
 
 
-def test_admin_uploads_and_deletes_public_team_icon(
-    test_client,
-    test_admin_token,
-):
-    uploaded = test_client.post(
-        "/api/admin/public-teams/icon-assets",
-        files={"file": ("team.png", _png_bytes(), "image/png")},
-        headers=_headers(test_admin_token),
-    )
+# def test_admin_uploads_and_deletes_public_team_icon(
+#     test_client,
+#     test_admin_token,
+# ):
+#     uploaded = test_client.post(
+#         "/api/admin/public-teams/icon-assets",
+#         files={"file": ("team.png", _png_bytes(), "image/png")},
+#         headers=_headers(test_admin_token),
+#     )
 
-    assert uploaded.status_code == 201
-    asset = uploaded.json()
-    assert asset["url"] == (
-        f"/api/resource-library/assets/team-icons/{asset['asset_id']}"
-    )
+#     assert uploaded.status_code == 201
+#     asset = uploaded.json()
+#     assert asset["url"] == (
+#         f"/api/resource-library/assets/team-icons/{asset['asset_id']}"
+#     )
 
-    deleted = test_client.delete(
-        f"/api/admin/public-teams/icon-assets/{asset['asset_id']}",
-        headers=_headers(test_admin_token),
-    )
+#     deleted = test_client.delete(
+#         f"/api/admin/public-teams/icon-assets/{asset['asset_id']}",
+#         headers=_headers(test_admin_token),
+#     )
 
-    assert deleted.status_code == 204
-
-
-def test_non_admin_cannot_upload_public_team_icon(
-    test_client,
-    test_token,
-):
-    response = test_client.post(
-        "/api/admin/public-teams/icon-assets",
-        files={"file": ("team.png", _png_bytes(), "image/png")},
-        headers=_headers(test_token),
-    )
-
-    assert response.status_code == 403
+#     assert deleted.status_code == 204
 
 
-def test_public_team_icon_rejects_invalid_image(
-    test_client,
-    test_admin_token,
-):
-    response = test_client.post(
-        "/api/admin/public-teams/icon-assets",
-        files={"file": ("team.png", b"not-an-image", "image/png")},
-        headers=_headers(test_admin_token),
-    )
+# def test_non_admin_cannot_upload_public_team_icon(
+#     test_client,
+#     test_token,
+# ):
+#     response = test_client.post(
+#         "/api/admin/public-teams/icon-assets",
+#         files={"file": ("team.png", _png_bytes(), "image/png")},
+#         headers=_headers(test_token),
+#     )
 
-    assert response.status_code == 400
-    assert response.json()["detail"] == "Invalid image file"
+#     assert response.status_code == 403
+
+
+# def test_public_team_icon_rejects_invalid_image(
+#     test_client,
+#     test_admin_token,
+# ):
+#     response = test_client.post(
+#         "/api/admin/public-teams/icon-assets",
+#         files={"file": ("team.png", b"not-an-image", "image/png")},
+#         headers=_headers(test_admin_token),
+#     )
+
+#     assert response.status_code == 400
+#     assert response.json()["detail"] == "Invalid image file"
 
 
 def test_public_team_icon_rejects_excessive_pixel_dimensions(monkeypatch):

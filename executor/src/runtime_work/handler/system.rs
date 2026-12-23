@@ -120,7 +120,7 @@ impl RuntimeWorkRpcHandler {
                     .lock()
                     .expect("runtime turn scheduler lock should not be poisoned")
                     .queued_turns
-                    .snapshot();
+                    .snapshot_with_seq();
                 if let Err(error) = self
                     .persist_turn_queue(remaining_queued_turns, None, &[])
                     .await

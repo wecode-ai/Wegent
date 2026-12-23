@@ -20,6 +20,9 @@ from app.models.knowledge import (
 )
 from app.models.user import User
 from app.schemas.knowledge import DocumentProcessingStage
+from app.services.knowledge.external_refresh_snapshot import (
+    stage_external_refresh_attachment,
+)
 from app.services.knowledge.index_state_machine import (
     begin_external_import_attempt,
     mark_document_index_failed,
@@ -855,6 +858,93 @@ def _create_synced_refresh_document(
     return document
 
 
+def _start_refreshed_index(test_db: Session, document: KnowledgeDocument) -> int:
+    prepared = prepare_external_refresh_enqueue(test_db, document.id)
+    assert prepared.should_enqueue and prepared.generation is not None
+    attempt = begin_external_import_attempt(
+        test_db,
+        document.id,
+        prepared.generation,
+    )
+    assert attempt.should_execute and attempt.generation is not None
+    test_db.refresh(document)
+    source_config = dict(document.source_config)
+    external = dict(source_config["external"])
+    sync = dict(external["sync"])
+    sync["content_version"] = "v2"
+    external["sync"] = sync
+    source_config["external"] = external
+    assert stage_external_refresh_attachment(
+        source_config, generation=attempt.generation, attachment_id=222
+    )
+    document.source_config = source_config
+    document.attachment_id = 222
+    document.file_size = 200
+    test_db.commit()
+
+    queued = prepare_document_index_enqueue(
+        test_db,
+        document.id,
+        replace_active=True,
+        expected_generation=attempt.generation,
+    )
+    assert queued.should_enqueue
+    assert queued.generation == attempt.generation + 1
+    test_db.refresh(document)
+    snapshot = document.source_config["_pending_external_refresh"]
+    assert snapshot["generation"] == document.index_generation == queued.generation
+    assert snapshot["staged_attachment_id"] == 222
+    assert mark_document_index_started(
+        test_db, document.id, queued.generation
+    ).should_execute
+    return queued.generation
+
+
+@pytest.mark.integration
+def test_stale_import_cannot_replace_or_finalize_refreshed_index(
+    test_db: Session, test_user: User
+) -> None:
+    document = _create_synced_refresh_document(
+        test_db, test_user, index_status=DocumentIndexStatus.SUCCESS
+    )
+    generation = _start_refreshed_index(test_db, document)
+    snapshot = dict(document.source_config["_pending_external_refresh"])
+    stale = generation - 1
+
+    decision = prepare_document_index_enqueue(
+        test_db, document.id, replace_active=True, expected_generation=stale
+    )
+
+    assert decision.should_enqueue is False
+    assert decision.reason == "stale_generation"
+    assert not mark_document_index_succeeded(test_db, document.id, stale)
+    assert not mark_document_index_failed(test_db, document.id, stale)
+    test_db.refresh(document)
+    assert document.index_generation == generation
+    assert document.index_status == DocumentIndexStatus.INDEXING
+    assert document.attachment_id == 222
+    assert document.source_config["_pending_external_refresh"] == snapshot
+
+
+@pytest.mark.integration
+def test_unrelated_reindex_does_not_claim_refresh_snapshot(
+    test_db: Session, test_user: User
+) -> None:
+    document = _create_synced_refresh_document(
+        test_db, test_user, index_status=DocumentIndexStatus.SUCCESS
+    )
+    generation = _start_refreshed_index(test_db, document)
+
+    queued = prepare_document_index_enqueue(test_db, document.id, replace_active=True)
+
+    assert queued.should_enqueue
+    assert queued.generation == generation + 1
+    test_db.refresh(document)
+    assert (
+        document.source_config["_pending_external_refresh"]["generation"] == generation
+    )
+
+
 def test_failed_external_refresh_restores_previous_body_and_failed_state(
     test_db: Session,
     test_user: User,
@@ -871,35 +961,17 @@ def test_failed_external_refresh_restores_previous_body_and_failed_state(
         cleanup,
     )
 
-    prepared = prepare_external_refresh_enqueue(test_db, document.id)
-    attempt = begin_external_import_attempt(
-        test_db,
-        document.id,
-        prepared.generation,
-    )
-    test_db.refresh(document)
-    source_config = dict(document.source_config)
-    external = dict(source_config["external"])
-    sync = dict(external["sync"])
-    sync["content_version"] = "v2"
-    external["sync"] = sync
-    source_config["external"] = external
-    document.source_config = source_config
-    document.attachment_id = 222
-    document.file_size = 200
-    document.index_status = DocumentIndexStatus.INDEXING
-    test_db.commit()
-
+    generation = _start_refreshed_index(test_db, document)
     finalized = mark_document_index_failed(
         test_db,
         document.id,
-        attempt.generation,
+        generation,
         error=build_processing_error(
             stage=DocumentProcessingStage.INDEXING,
             code="indexing_failed",
             message="New body indexing failed",
             retryable=True,
-            generation=attempt.generation,
+            generation=generation,
         ),
     )
 
@@ -910,6 +982,7 @@ def test_failed_external_refresh_restores_previous_body_and_failed_state(
     assert document.index_status == DocumentIndexStatus.FAILED
     assert document.processing_error_payload["code"] == "previous_index_failure"
     assert document.external_source_config["sync"]["content_version"] == "v1"
+    assert document.external_source_config["sync"]["indexed_version"] == "v1"
     assert document.external_source_config["status"] == "sync_error"
     assert "_pending_external_refresh" not in document.source_config
     cleanup.assert_called_once_with(
@@ -938,33 +1011,18 @@ def test_successful_external_refresh_reaps_previous_body_after_finalization(
         cleanup,
     )
 
-    prepared = prepare_external_refresh_enqueue(test_db, document.id)
-    attempt = begin_external_import_attempt(
-        test_db,
-        document.id,
-        prepared.generation,
-    )
-    test_db.refresh(document)
-    source_config = dict(document.source_config)
-    external = dict(source_config["external"])
-    sync = dict(external["sync"])
-    sync["content_version"] = "v2"
-    external["sync"] = sync
-    source_config["external"] = external
-    document.source_config = source_config
-    document.attachment_id = 222
-    document.index_status = DocumentIndexStatus.INDEXING
-    test_db.commit()
-
+    generation = _start_refreshed_index(test_db, document)
     finalized = mark_document_index_succeeded(
         test_db,
         document.id,
-        attempt.generation,
+        generation,
     )
 
     test_db.refresh(document)
     assert finalized is True
     assert document.attachment_id == 222
+    assert document.file_size == 200
+    assert document.external_source_config["sync"]["content_version"] == "v2"
     assert document.index_status == DocumentIndexStatus.SUCCESS
     assert document.external_source_config["sync"]["indexed_version"] == "v2"
     assert "_pending_external_refresh" not in document.source_config
@@ -991,12 +1049,7 @@ def test_runtime_replacement_failure_keeps_new_body_after_deletion_started(
         "app.services.knowledge.attachment_cleanup.delete_attachment_best_effort",
         cleanup,
     )
-    prepared = prepare_external_refresh_enqueue(test_db, document.id)
-    attempt = begin_external_import_attempt(test_db, document.id, prepared.generation)
-    document.attachment_id = 222
-    document.index_status = DocumentIndexStatus.INDEXING
-    test_db.commit()
-    generation = attempt.generation
+    generation = _start_refreshed_index(test_db, document)
 
     index_callback(
         document.id, RemoteIndexUpdate(event="replace", generation=generation), test_db

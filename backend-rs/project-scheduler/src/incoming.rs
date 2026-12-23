@@ -18,6 +18,32 @@ use wegent_project_polling::sources;
 
 pub(super) mod native;
 
+// Some schemas expose the unique, nonempty queue key through a generated
+// column. Only use it for lookups. Writes always target the base column.
+const GENERATED_PREFIX: &str = "SELECT 1 FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items'
+    AND COLUMN_NAME='unique_storage_prefix' AND GENERATION_EXPRESSION<>'' LIMIT 1";
+
+pub(super) async fn prefix_lookup(state: &Scheduler<'_>) -> MysqlResult<&'static str> {
+    let cache = state.host.generated_queue_prefix();
+    let generated = match cache.and_then(|cell| cell.get()) {
+        Some(&value) => value,
+        None => {
+            let row: Option<(i64,)> = state.mysql.fetch_optional(GENERATED_PREFIX, ()).await?;
+            let value = row.is_some();
+            if let Some(cell) = cache {
+                let _ = cell.set(value);
+            }
+            value
+        }
+    };
+    Ok(if generated {
+        "unique_storage_prefix"
+    } else {
+        "storage_prefix"
+    })
+}
+
 const MAX_ATTEMPTS: i64 = 5;
 
 pub(super) const PROCESSING_LEASE_SECONDS: i64 = 300;
@@ -88,23 +114,36 @@ impl ContinuationQueue {
 
     pub async fn wake_next(&self, state: &Scheduler<'_>) -> Result<()> {
         let prefix = self.prefix();
-        let next = state.mysql.with_transaction_options(store::automation_write_options(), async |tx| {
-            let next: Option<(String,)> = tx.fetch_optional(
-                "SELECT id FROM loop_items FORCE INDEX (PRIMARY)
-                 WHERE id=(SELECT id FROM loop_items FORCE INDEX (storage_prefix)
-                           WHERE storage_prefix>? AND storage_prefix<? ORDER BY storage_prefix LIMIT 1)
+        let key = prefix_lookup(state).await?;
+        let next = state
+            .mysql
+            .with_transaction_options(store::automation_write_options(), async |tx| {
+                let next: Option<(String,)> = tx
+                    .fetch_optional(
+                        format!(
+                            "SELECT id FROM loop_items FORCE INDEX (PRIMARY)
+                 WHERE id=(SELECT id FROM loop_items
+                           WHERE {key}>? AND {key}<? ORDER BY {key} LIMIT 1)
                  AND storage_prefix>? AND storage_prefix<? AND resource_type='incoming_event'
-                 AND status='processing' FOR UPDATE",
-                (prefix.as_str(), format!("{prefix}z"), prefix.as_str(), format!("{prefix}z")),
-            ).await?;
-            let Some((id,)) = next else { return Ok(None) };
-            tx.execute(
+                 AND status='processing' FOR UPDATE"
+                        ),
+                        (
+                            prefix.as_str(),
+                            format!("{prefix}z"),
+                            prefix.as_str(),
+                            format!("{prefix}z"),
+                        ),
+                    )
+                    .await?;
+                let Some((id,)) = next else { return Ok(None) };
+                tx.execute(
                 "UPDATE loop_items SET status='queued',path='',due_at=?,storage_prefix=CONCAT(?,id),
                  version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",
                 (UNSET, native::READY_RECEIPT, id.as_str()),
             ).await?;
-            Ok(Some(id))
-        }).await?;
+                Ok(Some(id))
+            })
+            .await?;
         if let Some(id) = next {
             state.host.wake_continuation(id);
         }
@@ -134,7 +173,7 @@ async fn release_interrupted(tx: &mut impl MysqlTransaction, event: &mut Node) -
         active["key"].as_str(),
     ) {
         tx.execute(
-            "UPDATE loop_items SET storage_prefix=NULL
+            "UPDATE loop_items SET storage_prefix=DEFAULT
              WHERE id=? AND version=? AND storage_prefix=? AND resource_type='automation_run'
              AND status='running' AND metadata->>'$.continuation.receipt_id'=?
              AND metadata->'$.continuation.version'=?",
@@ -166,7 +205,7 @@ async fn claim(
                 reject_retry(tx, &event, retry).await?;
             }
             tx.execute(
-                "UPDATE loop_items SET status='failed', due_at=?, storage_prefix=NULL,
+                "UPDATE loop_items SET status='failed', due_at=?, storage_prefix=DEFAULT,
                  metadata=JSON_REMOVE(metadata,'$.continuation_active') WHERE id=?",
                 (UNSET, event.id.as_str()),
             )
@@ -342,7 +381,7 @@ pub async fn process_claimed(state: &Scheduler<'_>, claimed: ClaimedEvent) -> Re
                 let status = if retry.is_some() && reserved { "retrying" } else { "failed" };
                 tx.execute(
                     "UPDATE loop_items SET status=?, description=?, due_at=?, metadata=?, \
-                     storage_prefix=IF(storage_prefix IS NULL,NULL,?), version=version+1, updated_at=UTC_TIMESTAMP(6) WHERE id=?",
+                     storage_prefix=IF(NULLIF(storage_prefix,'') IS NULL,storage_prefix,COALESCE(?,DEFAULT(storage_prefix))), version=version+1, updated_at=UTC_TIMESTAMP(6) WHERE id=?",
                     (status,error.as_str(),due_at,Json(metadata),key.as_deref(),id),
                 ).await?;
                 Ok(true)
@@ -649,7 +688,7 @@ async fn finish(
     let clear_path = event.source == "github"
         && event.metadata.0["collection_mode"] == "webhook"
         && status != "unresolved";
-    let sql = "UPDATE loop_items SET status=?, description=?, metadata=?, due_at=?, storage_prefix=NULL, \
+    let sql = "UPDATE loop_items SET status=?, description=?, metadata=?, due_at=?, storage_prefix=DEFAULT, \
         path=IF(?,'',path),version=version+1,updated_at=UTC_TIMESTAMP(6) \
         WHERE id=? AND resource_type='incoming_event' AND status=? AND version=?";
     let args = (
