@@ -6,10 +6,11 @@
 import sys
 import uuid
 
+from tests.utils.collaboration import authorize_project
+
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.delivery import CloudProject
-from tests.utils.collaboration import authorize_project
 
 
 def seed(owner_id: int) -> None:

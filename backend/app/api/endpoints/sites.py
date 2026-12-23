@@ -98,85 +98,11 @@ async def list_sites(
         _raise_sites_error(error)
 
 
-async def get_site_analytics(
-    siteid: str,
-    request: Request,
-    response: Response,
-    start_date: str = Query(...),
-    end_date: str = Query(...),
-    current_user: User = Depends(security.get_current_user),
-) -> SiteAnalyticsResponse:
-    """Return daily visits for a site accessible to the authenticated user."""
-    response.headers["Cache-Control"] = "no-store"
-    if any(
-        key not in {"start_date", "end_date"} for key in request.query_params
-    ) or any(
-        len(request.query_params.getlist(key)) != 1
-        for key in ("start_date", "end_date")
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "code": "VALIDATION_ERROR",
-                "message": "Only start_date and end_date are accepted",
-            },
-        )
-    try:
-        query = SiteAnalyticsQuery(start_date=start_date, end_date=end_date)
-    except ValidationError as error:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "code": "VALIDATION_ERROR",
-                "message": "请选择有效日期，最多查询 31 天且不能选择未来日期",
-            },
-        ) from error
-    try:
-        return await sites_service.get_analytics(
-            siteid, query, username=current_user.user_name
-        )
-    except (
-        SitesNotAvailableError,
-        SitesUpstreamUnavailableError,
-        SitesUpstreamResponseError,
-    ) as error:
-        _raise_sites_error(error)
-
-
-async def list_site_collaborators(
-    siteid: str,
-    current_user: User = Depends(security.get_current_user),
-) -> SiteCollaboratorListResponse:
-    """List collaborators for a Project owned by the authenticated user."""
-    try:
-        return await sites_service.list_collaborators(
-            siteid, username=current_user.user_name
-        )
-    except (
-        SitesNotAvailableError,
-        SitesUpstreamUnavailableError,
-        SitesUpstreamResponseError,
-    ) as error:
-        _raise_sites_error(error)
-
-
-async def get_site_access_policy(
-    siteid: str,
-    current_user: User = Depends(security.get_current_user),
-) -> SiteAccessPolicy:
-    """Return the latest inner access policy for an accessible Project."""
-    try:
-        return await sites_service.get_access_policy(
-            siteid, username=current_user.user_name
-        )
-    except (
-        SitesNotAvailableError,
-        SitesUpstreamUnavailableError,
-        SitesUpstreamResponseError,
-    ) as error:
-        _raise_sites_error(error)
-
-
+@router.put(
+    "/{siteid}/access",
+    response_model=SiteAccessPolicy,
+    response_model_exclude_none=True,
+)
 async def update_site_access_policy(
     siteid: str,
     payload: SiteAccessPolicyUpdateRequest,
@@ -196,82 +122,11 @@ async def update_site_access_policy(
             username=current_user.user_name,
             audience=payload.audience,
             subjects=payload.subjects,
+            department_ids=payload.department_ids,
+            expected_revision_number=payload.expected_revision_number,
             idempotency_key=idempotency_key,
             request_id=request.state.request_id,
         )
-    except (
-        SitesNotAvailableError,
-        SitesUpstreamUnavailableError,
-        SitesUpstreamResponseError,
-    ) as error:
-        _raise_sites_error(error)
-
-
-async def add_site_collaborator(
-    siteid: str,
-    payload: SiteCollaboratorAddRequest,
-    request: Request,
-    idempotency_key: str = Header(
-        ...,
-        alias="Idempotency-Key",
-        min_length=8,
-        max_length=128,
-    ),
-    current_user: User = Depends(security.get_current_user),
-) -> SiteCollaborator:
-    """Add a collaborator to a Project owned by the authenticated user."""
-    try:
-        return await sites_service.add_collaborator(
-            siteid,
-            username=current_user.user_name,
-            subject=payload.subject.strip(),
-            idempotency_key=idempotency_key,
-            request_id=request.state.request_id,
-        )
-    except (
-        SitesNotAvailableError,
-        SitesUpstreamUnavailableError,
-        SitesUpstreamResponseError,
-    ) as error:
-        _raise_sites_error(error)
-
-
-async def remove_site_collaborator(
-    siteid: str,
-    subject: str,
-    request: Request,
-    current_user: User = Depends(security.get_current_user),
-) -> Response:
-    """Remove a collaborator without revoking already issued credentials."""
-    try:
-        await sites_service.remove_collaborator(
-            siteid,
-            subject,
-            username=current_user.user_name,
-            request_id=request.state.request_id,
-        )
-        return Response(status_code=status.HTTP_204_NO_CONTENT)
-    except (
-        SitesNotAvailableError,
-        SitesUpstreamUnavailableError,
-        SitesUpstreamResponseError,
-    ) as error:
-        _raise_sites_error(error)
-
-
-async def publish_site(
-    siteid: str,
-    current_user: User = Depends(security.get_current_user),
-) -> SiteResponse:
-    """Publish an accessible site by switching its project network to outer."""
-    try:
-        return await sites_service.update_site_network(
-            siteid,
-            username=current_user.user_name,
-            network="outer",
-        )
-    except HTTPException:
-        raise
     except (
         SitesNotAvailableError,
         SitesUpstreamUnavailableError,
@@ -291,35 +146,6 @@ async def update_site_network(
             siteid,
             username=current_user.user_name,
             network=request.network,
-        )
-    except (
-        SitesNotAvailableError,
-        SitesUpstreamUnavailableError,
-        SitesUpstreamResponseError,
-    ) as error:
-        _raise_sites_error(error)
-
-
-async def update_site(
-    siteid: str,
-    request: SiteUpdateRequest,
-    current_user: User = Depends(security.get_current_user),
-) -> SiteResponse:
-    """Update an accessible site name."""
-    sitename = (request.sitename or request.name or "").strip()
-    if not sitename:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail={
-                "code": "validation_error",
-                "message": "Site name is required",
-            },
-        )
-    try:
-        return await sites_service.update_site_name(
-            siteid,
-            username=current_user.user_name,
-            sitename=sitename,
         )
     except (
         SitesNotAvailableError,

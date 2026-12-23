@@ -5,7 +5,10 @@
 import { describe, expect, test, vi } from 'vitest'
 import type { RequestUserInputPayload, RequestUserInputResponse } from './runtime'
 import type { WorkbenchMessage } from './workbench-message-reducer'
+import { appendHistory, prependHistory, replaceHistoryRow } from './runtime-history-pages'
+import { runtimeMessageToWorkbenchMessage } from './runtime-transcript'
 import {
+  asyncQuestionReplies,
   findRequestUserInputPayload,
   applyRequestUserInputResponseToBlock,
   isAsyncRequestUserInputPayload,
@@ -60,6 +63,13 @@ function userMessage(content: string): WorkbenchMessage {
     content,
     status: 'done',
     createdAt: '2026-09-29T03:05:00.000Z',
+  }
+}
+
+function linkedReply(answer: string, questionItemId = 'call-question'): WorkbenchMessage {
+  return {
+    ...userMessage(answer),
+    questionReplies: [{ questionItemId, questionId: 'question_1', answer }],
   }
 }
 
@@ -125,17 +135,26 @@ describe('runtime input identity', () => {
   test('does not match scoped forms using an unscoped or unidentified response', () => {
     const current = form('current-turn')
 
-    expect(applyRequestUserInputResponseToBlock(current, { requestId: 0, answers: {} })).toBe(
-      current
-    )
+    expect(
+      applyRequestUserInputResponseToBlock(current, {
+        requestId: 0,
+        answers: {},
+      })
+    ).toBe(current)
     expect(applyRequestUserInputResponseToBlock(current, { answers: {} })).toBe(current)
     expect(requestUserInputPayloadKey({ requestId: 0 })).toBe('request:0')
   })
 
   test('scopes item identifiers when a request ID is absent', () => {
-    const payload = { itemId: 'mcp_server_elicitation', interactionScope: 'previous-turn' }
+    const payload = {
+      itemId: 'mcp_server_elicitation',
+      interactionScope: 'previous-turn',
+    }
     expect(requestUserInputPayloadKey(payload)).not.toBe(
-      requestUserInputPayloadKey({ ...payload, interactionScope: 'current-turn' })
+      requestUserInputPayloadKey({
+        ...payload,
+        interactionScope: 'current-turn',
+      })
     )
   })
 
@@ -156,7 +175,10 @@ describe('runtime input identity', () => {
 
     expect(isPendingRequestUserInputBlock(current)).toBe(false)
     expect(applyRequestUserInputResponseToBlock(current, answer('current-turn'))).toMatchObject({
-      renderPayload: { interactionStatus: 'answered', response: answer('current-turn') },
+      renderPayload: {
+        interactionStatus: 'answered',
+        response: answer('current-turn'),
+      },
     })
   })
 
@@ -193,7 +215,7 @@ describe('async request user input', () => {
   test.each(['pending', 'streaming', 'failed'] as const)(
     'does not settle a question from an undelivered %s message',
     status => {
-      const messages = [assistantMessage(ASYNC_PAYLOAD), { ...userMessage('Reading'), status }]
+      const messages = [assistantMessage(ASYNC_PAYLOAD), { ...linkedReply('Reading'), status }]
       expect(resolveAsyncRequestUserInputAnswers(messages)).toBe(messages)
       expect(resolveAsyncRequestUserInputReplies(messages).size).toBe(0)
       const delivered = [messages[0], { ...messages[1], status: 'done' as const }]
@@ -207,8 +229,8 @@ describe('async request user input', () => {
     expect(isAsyncRequestUserInputPayload(null)).toBe(false)
   })
 
-  test('derives the answer from the reply the user typed in the composer', () => {
-    const messages = [assistantMessage(ASYNC_PAYLOAD), userMessage('Reading')]
+  test('restores a submitted answer by its question ID', () => {
+    const messages = [assistantMessage(ASYNC_PAYLOAD), linkedReply('Reading')]
 
     const resolved = resolveAsyncRequestUserInputAnswers(messages)
     const block = resolved[0].blocks?.[0]
@@ -216,8 +238,59 @@ describe('async request user input', () => {
     expect(resolved).not.toBe(messages)
     expect(block?.status).toBe('done')
     expect(block && 'renderPayload' in block && block.renderPayload).toMatchObject({
-      response: { itemId: 'call-question', answers: { question_1: { answers: ['Reading'] } } },
+      response: {
+        itemId: 'call-question',
+        answers: { question_1: { answers: ['Reading'] } },
+      },
     })
+  })
+
+  test('keeps plain messages independent after reload and matches only the next answered item', () => {
+    const first = assistantMessage(ASYNC_PAYLOAD)
+    const ordinary = runtimeMessageToWorkbenchMessage({
+      id: 'ordinary',
+      role: 'user',
+      content: 'Reading',
+      status: 'done',
+    })
+    const plain = [first, ordinary]
+    expect(resolveAsyncRequestUserInputReplies(plain).size).toBe(0)
+    expect(resolveAsyncRequestUserInputAnswers(plain)).toBe(plain)
+    const next = assistantMessage({ ...ASYNC_PAYLOAD, itemId: 'next' })
+    next.id = 'assistant-2'
+    const restored = runtimeMessageToWorkbenchMessage({
+      id: 'reply',
+      role: 'user',
+      content: 'Reading',
+      status: 'done',
+      questionReplies: asyncQuestionReplies({
+        delivery: 'async',
+        itemId: 'next',
+        answers: { question_1: { answers: ['Reading'] } },
+      }),
+    })
+    const messages = [first, next, restored]
+    expect(resolveAsyncRequestUserInputReplies(messages).get('reply')).toEqual([
+      { question: 'Which state jitters?', answer: 'Reading' },
+    ])
+    const resolved = resolveAsyncRequestUserInputAnswers(messages)
+    expect(resolved[0]).toBe(first)
+    expect(resolved[1].blocks?.[0].status).toBe('done')
+  })
+
+  test('projects a restored question across immutable pages and a replaced live tail', () => {
+    const first = assistantMessage(ASYNC_PAYLOAD)
+    let history = [userMessage('start')]
+    for (let i = 0; i < 80; i++)
+      history = appendHistory(history, [{ ...userMessage('text'), id: String(i) }])
+    expect(resolveAsyncRequestUserInputReplies(history).size).toBe(0)
+    const answered = replaceHistoryRow(history, history.length - 1, linkedReply('Reading'))
+    const loaded = prependHistory([first], answered, 1)
+    expect(resolveAsyncRequestUserInputReplies(loaded).get('user-1')).toEqual([
+      { question: 'Which state jitters?', answer: 'Reading' },
+    ])
+    expect(resolveAsyncRequestUserInputAnswers(loaded)[0].blocks?.[0].status).toBe('done')
+    expect(resolveAsyncRequestUserInputReplies(history).size).toBe(0)
   })
 
   test('leaves an unanswered async question open', () => {
@@ -232,9 +305,12 @@ describe('async request user input', () => {
   test('keeps a question that already carries its own answer', () => {
     const answered: RequestUserInputPayload = {
       ...ASYNC_PAYLOAD,
-      response: { itemId: 'call-question', answers: { question_1: { answers: ['Following'] } } },
+      response: {
+        itemId: 'call-question',
+        answers: { question_1: { answers: ['Following'] } },
+      },
     }
-    const messages = [assistantMessage(answered), userMessage('Reading')]
+    const messages = [assistantMessage(answered), linkedReply('Reading')]
 
     const resolved = resolveAsyncRequestUserInputAnswers(messages)
 
@@ -245,8 +321,11 @@ describe('async request user input', () => {
   })
 
   test('does not resolve blocking questions from later user messages', () => {
-    const blocking: RequestUserInputPayload = { kind: 'request_user_input', requestId: 42 }
-    const messages = [assistantMessage(blocking), userMessage('Reading')]
+    const blocking: RequestUserInputPayload = {
+      kind: 'request_user_input',
+      requestId: 42,
+    }
+    const messages = [assistantMessage(blocking), linkedReply('Reading')]
 
     const resolved = resolveAsyncRequestUserInputAnswers(messages)
 
@@ -263,7 +342,7 @@ describe('async request user input', () => {
 
   describe('replies attributed to the questions they answered', () => {
     test('shows the question above a single answer', () => {
-      const messages = [assistantMessage(ASYNC_PAYLOAD), userMessage('Reading')]
+      const messages = [assistantMessage(ASYNC_PAYLOAD), linkedReply('Reading')]
 
       const replies = resolveAsyncRequestUserInputReplies(messages)
 
@@ -272,7 +351,7 @@ describe('async request user input', () => {
       ])
     })
 
-    test('pairs each line of a multi-question reply with its question', () => {
+    test('pairs multiline answers by question ID, independent of submission order', () => {
       const payload: RequestUserInputPayload = {
         ...ASYNC_PAYLOAD,
         questions: [
@@ -281,12 +360,26 @@ describe('async request user input', () => {
           { id: 'q3', question: '猫还是狗?' },
         ],
       }
-      const messages = [assistantMessage(payload), userMessage('晴天\n早上\n猫')]
+      const messages = [
+        assistantMessage(payload),
+        {
+          ...userMessage('猫\n早上\n晴天\n多云'),
+          questionReplies: asyncQuestionReplies({
+            delivery: 'async',
+            itemId: 'call-question',
+            answers: {
+              q3: { answers: ['猫'] },
+              q2: { answers: ['早上'] },
+              q1: { answers: ['晴天\n多云'] },
+            },
+          }),
+        },
+      ]
 
       const replies = resolveAsyncRequestUserInputReplies(messages)
 
       expect(replies.get('user-1')).toEqual([
-        { question: '晴天还是雨天?', answer: '晴天' },
+        { question: '晴天还是雨天?', answer: '晴天\n多云' },
         { question: '早上还是晚上?', answer: '早上' },
         { question: '猫还是狗?', answer: '猫' },
       ])
@@ -303,24 +396,19 @@ describe('async request user input', () => {
       const messages = [assistantMessage(payload), userMessage('晴天')]
 
       expect(resolveAsyncRequestUserInputReplies(messages).size).toBe(0)
-      const block = resolveAsyncRequestUserInputAnswers(messages)[0].blocks?.[0]
-      expect(block?.status).toBe('done')
-      expect(block && 'renderPayload' in block && block.renderPayload).toMatchObject({
-        response: { answers: { q1: { answers: [] }, q2: { answers: [] } } },
-      })
+      expect(resolveAsyncRequestUserInputAnswers(messages)).toBe(messages)
     })
 
     test('ignores unanswered and blocking questions', () => {
-      const blocking: RequestUserInputPayload = { kind: 'request_user_input', requestId: 42 }
+      const blocking: RequestUserInputPayload = {
+        kind: 'request_user_input',
+        requestId: 42,
+      }
 
+      expect(resolveAsyncRequestUserInputReplies([assistantMessage(ASYNC_PAYLOAD)]).size).toBe(0)
       expect(
-        resolveAsyncRequestUserInputReplies([assistantMessage(ASYNC_PAYLOAD)]).size
-      ).toBe(0)
-      expect(
-        resolveAsyncRequestUserInputReplies([
-          assistantMessage(blocking),
-          userMessage('Reading'),
-        ]).size
+        resolveAsyncRequestUserInputReplies([assistantMessage(blocking), linkedReply('Reading')])
+          .size
       ).toBe(0)
     })
   })
@@ -334,7 +422,24 @@ test('attributes a combined reply across consecutive async calls, including repe
     questions: [{ id: 'question_1', question: 'Second question?' }],
   })
   second.id = 'assistant-2'
-  const messages = [first, second, userMessage('Reading\nSecond answer')]
+  const messages = [
+    first,
+    second,
+    {
+      ...userMessage('Reading\nSecond answer'),
+      questionReplies: asyncQuestionReplies({
+        delivery: 'async',
+        itemId: 'call-question',
+        questionTargets: {
+          other: { questionItemId: 'second', questionId: 'question_1' },
+        },
+        answers: {
+          question_1: { answers: ['Reading'] },
+          other: { answers: ['Second answer'] },
+        },
+      }),
+    },
+  ]
   expect(resolveAsyncRequestUserInputReplies(messages).get('user-1')).toEqual([
     { question: 'Which state jitters?', answer: 'Reading' },
     { question: 'Second question?', answer: 'Second answer' },
@@ -364,7 +469,7 @@ describe('async reply ownership', () => {
   test('settles a question from same-turn guidance sent after it', () => {
     const question = { ...assistantMessage(ASYNC_PAYLOAD), turnId: 'turn-1' }
     const guidance = {
-      ...userMessage('Use the compatibility-safe path'),
+      ...linkedReply('Use the compatibility-safe path'),
       turnId: 'turn-1',
       runtimeGuidance: true,
     }
@@ -376,7 +481,9 @@ describe('async reply ownership', () => {
     expect(block?.status).toBe('done')
     expect(block && 'renderPayload' in block && block.renderPayload).toMatchObject({
       response: {
-        answers: { question_1: { answers: ['Use the compatibility-safe path'] } },
+        answers: {
+          question_1: { answers: ['Use the compatibility-safe path'] },
+        },
       },
     })
   })
@@ -384,7 +491,7 @@ describe('async reply ownership', () => {
   test('previews pending guidance without taking ownership from a delivered answer', () => {
     const question = assistantMessage(ASYNC_PAYLOAD)
     const pending = {
-      ...userMessage('Preview'),
+      ...linkedReply('Preview'),
       id: 'pending',
       status: 'pending' as const,
       runtimeGuidance: true,
@@ -393,7 +500,7 @@ describe('async reply ownership', () => {
     expect(resolveAsyncRequestUserInputReplies(messages).has(pending.id)).toBe(true)
     expect(resolveAsyncRequestUserInputAnswers(messages)).toBe(messages)
 
-    const delivered = userMessage('Reading')
+    const delivered = linkedReply('Reading')
     expect([...resolveAsyncRequestUserInputReplies([...messages, delivered]).keys()]).toEqual([
       delivered.id,
     ])
@@ -401,7 +508,7 @@ describe('async reply ownership', () => {
 
   test('settles a question from a later turn', () => {
     const question = { ...assistantMessage(ASYNC_PAYLOAD), turnId: 'turn-1' }
-    const answer = { ...userMessage('Reading'), turnId: 'turn-2' }
+    const answer = { ...linkedReply('Reading'), turnId: 'turn-2' }
 
     const resolved = resolveAsyncRequestUserInputAnswers([question, answer])
     const block = resolved[0].blocks?.[0]
@@ -420,7 +527,7 @@ describe('async reply ownership', () => {
       blocks: base.blocks?.map(block => ({ ...block, createdAt: 1_151 })),
     }
     const reply = {
-      ...userMessage('Reading'),
+      ...linkedReply('Reading'),
       turnId: 'turn-2',
       createdAt: new Date(1_000).toISOString(),
     }
@@ -442,7 +549,7 @@ describe('async reply ownership', () => {
   })
 })
 
-test('uses block timing when an out-of-order question follows its reply', () => {
+test('matches the original scope even when a later question reuses the item ID', () => {
   const base = assistantMessage(ASYNC_PAYLOAD)
   const first = {
     ...base,
@@ -454,9 +561,14 @@ test('uses block timing when an out-of-order question follows its reply', () => 
     ...base,
     id: 'assistant-second',
     turnId: 'turn-1',
-    blocks: base.blocks?.map(block => ({ ...block, id: 'second-block', createdAt: 3_000 })),
+    blocks: assistantMessage({ ...ASYNC_PAYLOAD, interactionScope: 'other' }).blocks,
   }
-  const reply = { ...userMessage('Reading'), createdAt: '1970-01-01T00:00:02.000Z', turnId: 'turn-1', runtimeGuidance: true }
+  const reply = {
+    ...linkedReply('Reading'),
+    createdAt: '1970-01-01T00:00:02.000Z',
+    turnId: 'turn-1',
+    runtimeGuidance: true,
+  }
   const messages = [first, second, reply]
 
   const resolved = resolveAsyncRequestUserInputAnswers(messages)
@@ -480,7 +592,10 @@ test('attributes a combined reply across turns with block timing', () => {
   const first = {
     ...assistantMessage(firstPayload),
     turnId: 'turn-1',
-    blocks: assistantMessage(firstPayload).blocks?.map(block => ({ ...block, createdAt: 1_000 })),
+    blocks: assistantMessage(firstPayload).blocks?.map(block => ({
+      ...block,
+      createdAt: 1_000,
+    })),
   }
   const second = {
     ...assistantMessage(secondPayload),
@@ -494,6 +609,19 @@ test('attributes a combined reply across turns with block timing', () => {
   }
   const reply = {
     ...userMessage('STAFF\nPDF\nTomorrow'),
+    questionReplies: asyncQuestionReplies({
+      delivery: 'async',
+      itemId: 'call-question',
+      questionTargets: {
+        q2: { questionItemId: 'second', questionId: 'q2' },
+        q3: { questionItemId: 'second', questionId: 'q3' },
+      },
+      answers: {
+        q1: { answers: ['STAFF'] },
+        q2: { answers: ['PDF'] },
+        q3: { answers: ['Tomorrow'] },
+      },
+    }),
     createdAt: '1970-01-01T00:00:03.000Z',
     turnId: 'turn-3',
   }
@@ -541,13 +669,13 @@ describe('async reply client identity', () => {
     expect(resolveAsyncRequestUserInputAnswers(messages)).toBe(messages)
   })
 
-  test('still settles from an ordinary reply without turn identity', () => {
+  test('settles a linked reply without turn identity', () => {
     const question = {
       ...assistantMessage(ASYNC_PAYLOAD),
       turnId: 'turn-1',
       runtimeClientUserMessageId: 'queued-prompt',
     }
-    const reply = userMessage('Reading')
+    const reply = linkedReply('Reading')
     const resolved = resolveAsyncRequestUserInputAnswers([question, reply])
     const block = resolved[0].blocks?.[0]
 
@@ -557,7 +685,12 @@ describe('async reply client identity', () => {
     })
   })
 
-  test.each(['connection_work', 'connection_event', 'stand_in_activity', 'wework_control'] as const)(
+  test.each([
+    'connection_work',
+    'connection_event',
+    'stand_in_activity',
+    'wework_control',
+  ] as const)(
     'does not treat automated %s messages as human replies to async questions',
     source => {
       const question = {
@@ -565,7 +698,7 @@ describe('async reply client identity', () => {
         turnId: 'turn-1',
       }
       const automatedFollowUp = {
-        ...userMessage('Unrelated incoming source event'),
+        ...linkedReply('Unrelated incoming source event'),
         id: `auto-${source}`,
         turnId: 'turn-1',
         runtimeGuidance: true,
@@ -576,12 +709,18 @@ describe('async reply client identity', () => {
       expect(resolveAsyncRequestUserInputAnswers(messages)).toBe(messages)
       expect(resolveAsyncRequestUserInputReplies(messages).size).toBe(0)
 
-      const humanReply = { ...userMessage('Proceed with option A'), id: 'human-reply', turnId: 'turn-2' }
+      const humanReply = {
+        ...linkedReply('Proceed with option A'),
+        id: 'human-reply',
+        turnId: 'turn-2',
+      }
       const resolved = resolveAsyncRequestUserInputAnswers([...messages, humanReply])
       const block = resolved[0].blocks?.[0]
       expect(block?.status).toBe('done')
       expect(block && 'renderPayload' in block && block.renderPayload).toMatchObject({
-        response: { answers: { question_1: { answers: ['Proceed with option A'] } } },
+        response: {
+          answers: { question_1: { answers: ['Proceed with option A'] } },
+        },
       })
     }
   )

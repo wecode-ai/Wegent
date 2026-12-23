@@ -111,6 +111,26 @@ wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/e2e/desktop/support/cloud-restart-backend.py"
 
+assert_desktop_case "cloud sidebar project flow selects cloud-project-creation coverage" \
+  'wework_desktop_e2e=true
+wework_desktop_core_e2e=false
+wework_desktop_core_e2e_matrix={"include":[]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"cloud-project-creation"}]}
+wework_desktop_other_e2e=false
+wework_desktop_other_e2e_matrix={"include":[]}' \
+  "wework/e2e/desktop/modules/cloud-sidebar-project-flow.mjs"
+
+assert_desktop_case "CloudWorkPage selects onboarding, device lifecycle, and cloud-project-creation coverage" \
+  'wework_desktop_e2e=true
+wework_desktop_core_e2e=true
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-6","name":"Core / shard 6","segments":"remote-device-onboarding"}]}
+wework_desktop_cloud_e2e=true
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-1","name":"Cloud / shard 1","segments":"cloud-project-creation"},{"id":"cloud-3","name":"Cloud / shard 3","segments":"cloud-device-lifecycle"}]}
+wework_desktop_other_e2e=false
+wework_desktop_other_e2e_matrix={"include":[]}' \
+  "wework/dsh/ui-cloud-work/src/CloudWorkPage.tsx"
+
 assert_desktop_case "Control restart scene runs independently in the Cloud matrix" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=false

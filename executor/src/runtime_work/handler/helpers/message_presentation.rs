@@ -71,6 +71,9 @@ fn user_message_presentation(payload: &Value) -> Option<Value> {
         "references": references,
         "source": source,
     });
+    if let Some(rows) = payload.get("questionReplies").filter(|v| v.is_array()) {
+        presentation["questionReplies"] = rows.clone();
+    }
     if bool_field(payload, "restoreUserMessageContent") == Some(true) {
         presentation["restoreContent"] = json!(true);
     }
@@ -117,6 +120,9 @@ fn apply_guidance_correction_presentation(runtime_handle: &mut Value, payload: &
     }) else {
         return;
     };
+    if let Some(object) = presentation.as_object_mut() {
+        object.remove("questionReplies");
+    }
     presentation["content"] = json!(content);
     presentation["attachments"] = json!(attachments);
     presentation["restoreContent"] = json!(true);
@@ -332,6 +338,9 @@ fn attach_user_message_presentations_for_page(
             .map(|references| presentation_reference_ranges(references, &content))
             .unwrap_or_default();
         if let Some(message) = message.as_object_mut() {
+            if let Some(rows) = presentation.get("questionReplies") {
+                message.insert("questionReplies".to_owned(), rows.clone());
+            }
             if bool_field(&presentation, "runtimeGuidance") == Some(true) {
                 message.insert("runtimeGuidance".to_owned(), json!(true));
             }

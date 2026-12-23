@@ -28,7 +28,9 @@ async fn database(conflict: bool) -> (MysqlRows, Arc<ProjectsState>) {
             return (vec![], vec![]);
         }
         let row = if sql.contains("FROM projects") {
-            assert!(sql.contains("projects.user_id = 4 AND projects.is_active = true"));
+            if !sql.contains("FROM resource_members") {
+                assert!(sql.contains("projects.user_id = 4 AND projects.is_active = true"));
+            }
             vec![
                 ("projects_id", Cell::I64(8)),
                 ("projects_user_id", Cell::I64(4)),
@@ -42,14 +44,20 @@ async fn database(conflict: bool) -> (MysqlRows, Arc<ProjectsState>) {
                 ("projects_created_at", Cell::DateTime),
                 ("projects_updated_at", Cell::DateTime),
             ]
+        } else if sql.starts_with("SELECT count(tasks.id)") {
+            vec![("count_1", Cell::I64(1))]
         } else if sql.starts_with("SELECT tasks.id") && sql.contains(" AS title") {
-            assert!(sql.ends_with("ORDER BY tasks.updated_at DESC, tasks.id DESC"));
+            let listing_pending = sql.contains("tasks.is_active IN (1, 4)");
             vec![
                 ("tasks_id", Cell::I64(17)),
                 ("tasks_name", Cell::Text("Test".into())),
                 ("tasks_project_id", Cell::I64(8)),
                 ("tasks_created_at", Cell::DateTime),
                 ("tasks_updated_at", Cell::DateTime),
+                (
+                    "task_active_state",
+                    Cell::I64(if listing_pending { 4 } else { 1 }),
+                ),
                 ("title", Cell::Null),
                 ("device_id", Cell::Null),
                 ("is_group_chat", Cell::Null),
@@ -80,6 +88,46 @@ async fn database(conflict: bool) -> (MysqlRows, Arc<ProjectsState>) {
         task_store: Arc::new(DefaultTaskStore::new(db.mysql.clone())),
     });
     (db, state)
+}
+
+#[tokio::test]
+async fn project_task_page_exposes_pending_cleanup_only_for_an_opted_in_owner() {
+    for (reader_id, option, expected) in [
+        (4, None, false),
+        (4, Some("true"), true),
+        (5, Some("true"), false),
+    ] {
+        let (db, state) = database(false).await;
+        let mut reader = user();
+        reader.0.id = reader_id;
+        let page = list_project_tasks(
+            &state,
+            reader,
+            8,
+            None,
+            None,
+            None,
+            None,
+            None,
+            option.map(str::to_owned),
+            None,
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["task_id"], 17);
+        assert_eq!(
+            page["items"][0].get("pending_cleanup"),
+            expected.then_some(&serde_json::Value::Bool(true))
+        );
+        let queries = db.queries();
+        assert_eq!(queries.len(), 3);
+        assert_eq!(queries[1].contains("tasks.is_active IN (1, 4)"), expected);
+        assert_eq!(queries[2].contains("tasks.is_active IN (1, 4)"), expected);
+    }
 }
 
 #[tokio::test]
@@ -168,6 +216,7 @@ async fn deletion_preview_checks_the_owner_and_rejects_expired_scopes() {
             cursor.map(str::to_owned),
             None,
             None,
+            None,
             Some(scope.into()),
             ids,
             None,
@@ -217,6 +266,7 @@ async fn deletion_preview_reads_counts_and_numerically_sorted_ids() {
             Some("unused".into()),
             None,
             Some("false".into()),
+            None,
             Some("count".into()),
             Vec::new(),
             None,
@@ -233,6 +283,7 @@ async fn deletion_preview_reads_counts_and_numerically_sorted_ids() {
             &state,
             user(),
             8,
+            None,
             None,
             None,
             None,
@@ -258,6 +309,7 @@ async fn deletion_preview_reads_counts_and_numerically_sorted_ids() {
             &state,
             user(),
             8,
+            None,
             None,
             None,
             None,

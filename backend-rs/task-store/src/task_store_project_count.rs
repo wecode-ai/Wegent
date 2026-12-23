@@ -57,6 +57,7 @@ pub trait TaskStoreProjectCount: Send + Sync {
         owner_user_id: Option<i64>,
         client_origin: Option<&str>,
         title: Option<&str>,
+        include_pending_cleanup: bool,
     ) -> MysqlResult<i64>;
 
     /// `task_store.count_active_tasks_by_project`: the active-task count of
@@ -169,9 +170,17 @@ pub async fn count_active_project_tasks_read<M: Mysql>(
     owner_user_id: Option<i64>,
     client_origin: Option<&str>,
     title: Option<&str>,
+    include_pending_cleanup: bool,
 ) -> MysqlResult<i64> {
-    count_active_project_task_summaries_read(mysql, project_id, owner_user_id, client_origin, title)
-        .await
+    count_active_project_task_summaries_read(
+        mysql,
+        project_id,
+        owner_user_id,
+        client_origin,
+        title,
+        include_pending_cleanup,
+    )
+    .await
 }
 
 #[async_trait]
@@ -182,6 +191,7 @@ impl<M: Mysql> TaskStoreProjectCount for crate::task_store_default::DefaultTaskS
         owner_user_id: Option<i64>,
         client_origin: Option<&str>,
         title: Option<&str>,
+        include_pending_cleanup: bool,
     ) -> MysqlResult<i64> {
         count_active_project_tasks_read(
             &self.mysql,
@@ -189,6 +199,7 @@ impl<M: Mysql> TaskStoreProjectCount for crate::task_store_default::DefaultTaskS
             owner_user_id,
             client_origin,
             title,
+            include_pending_cleanup,
         )
         .await
     }

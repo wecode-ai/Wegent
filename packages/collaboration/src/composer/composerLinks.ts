@@ -4,7 +4,7 @@ import {
   matchHttpUrls,
   type RecognizedLink,
 } from "../markdown/link-preview";
-import { COMPOSER_LINK_LABEL_CLASS } from "../markdown/linkPresentation";
+import { createComposerChipLabel } from './composerChipLabel'
 import { unescapeMarkdownReference } from "./composerReference";
 
 export interface ComposerLinkPayload {
@@ -293,7 +293,6 @@ export function createComposerLinkElement(
   element.setAttribute("data-composer-link-provider", payload.provider);
   element.setAttribute("data-composer-link-label", payload.label);
   element.setAttribute("contenteditable", "false");
-  element.setAttribute("aria-label", payload.label);
   element.setAttribute("spellcheck", "false");
   element.setAttribute("tabindex", "0");
 
@@ -307,10 +306,6 @@ export function createComposerLinkElement(
   icon.loading = "lazy";
   iconSlot.append(icon);
 
-  const label = document.createElement("span");
-  label.className = COMPOSER_LINK_LABEL_CLASS;
-  label.textContent = payload.label;
-
-  element.append(iconSlot, label);
+  element.append(iconSlot, createComposerChipLabel(element, payload.label))
   return element;
 }

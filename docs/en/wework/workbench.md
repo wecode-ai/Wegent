@@ -175,6 +175,8 @@ Open **top tab bar → + → Needs your input**, or choose **Needs your input** 
 
 The Needs your input tab shows the number of pending entries. The count continues to update while you work in Tasks or Collaboration.
 
+For task questions that support quick replies, choosing an option sends it immediately. When available, select **Add a note** to write and send your own answer. Select **Context** below the question to read the original conversation. Wide windows show the question and conversation side by side. Narrow windows prioritize the conversation. Select **Back to question** to continue editing an unsent reply.
+
 In a wide window, drag the right edge of the pending list or use the arrow keys after focusing the divider to resize it. Drag the divider to the left to hide the list and select **Expand sidebar** in the content area to restore it. In narrow windows, **Back to list** switches between the list and details.
 
 List entries and detail headers show a timestamp: the request time for pending questions and the recorded handling time for handled entries. Today's entries show hours and minutes; other dates show month and day, including the year for a different year. Hover over the timestamp for the complete date and time in your local timezone. Missing or invalid timestamps are omitted.
@@ -199,7 +201,7 @@ After discussing, select the text you want to use and choose **Fill answer** fro
 
 Async business-question replies use the destination task's model configuration and are not blocked by a model catalog still loading in the current view. Model resolution, device connectivity, and native runtime validation still apply. A question becomes handled only after its answer is accepted.
 
-Answering or cancelling a question in its original task or project view automatically synchronizes and archives it. Handled history retains the source groups. Both handled and dismissed records are stored locally for the current account and survive restarts. Already loaded task conversation questions remain available offline and synchronize when the device reconnects. Project handoff questions come from the project inbox. Discovery of questions on a healthy local executor does not depend on its cloud device status.
+Answering or cancelling a question in its original task or project view automatically synchronizes and archives it. The **Handled** tab groups records by source. Each row shows the question or item first, then **Handled** or **Dismissed** and the source name. Select a record to see the full question, handling time, and original conversation or project. Both handled and dismissed records are stored locally for the current account and survive restarts. Already loaded task conversation questions remain available offline and synchronize when the device reconnects. Project handoff questions come from the project inbox. Discovery of questions on a healthy local executor does not depend on its cloud device status.
 
 If a system-notification reply fails while the original question is handled in the task view, **Unsent replies** appears above the left list. Its text and question metadata must be durably saved for this account before the native reply queue releases its copy; failed writes leave the original reply queued. Recovery remains available across restarts and after the latest 100 handled-history entries evict an older question. Select and copy the text to continue in the original conversation; it is never automatically resent and does not reopen the question. Use **Discard this draft** when it is no longer needed. An explicitly accepted answer in the task conversation can also settle a cached native question when task discovery or history reads fail, without granting the cache reply permission. Issue handoff questions remain owned by their authoritative inbox.
 
@@ -247,7 +249,11 @@ Turning off **Task updates → IM** stops proactive desktop-task notifications. 
 
 Synchronous answers release the original waiting request. Asynchronous answers steer the original running task or continue its idle conversation, preserving its model and execution configuration. Questions already answered on the desktop, cancelled, or expired cannot be submitted again. Business answers in IM do not replace execution approvals, MCP confirmations, or account authorization.
 
+<a id="task-split-panes"></a>
+
 ## Split tasks by dragging
+
+In the task title bar, select **Split pane actions** and choose left, right, up, or down. When multiple panes are open, you can close the current pane at the bottom of the same menu.
 
 Drag a task from the sidebar to the top, bottom, left, or right target in the workbench to create a split in that direction. Dropping on the center target replaces the task in the current area. Once the pointer enters the workbench, sidebar sorting and automatic scrolling stop so they cannot take over the split operation. Move the pointer back into the sidebar to resume task reordering.
 
@@ -297,7 +303,9 @@ After an assistant or another app changes a file, click **Refresh preview** in t
 | Copy contents                  | Copies supported text; unavailable for binary or unreadable remote content                            |
 | Reveal location                | Locate the local file or directory in the system file manager                                         |
 
-The titlebar's **Open workspace location** and neighboring IDE dropdown open the working directory and select an available IDE, with a remembered preference. This differs from the device-oriented IDE entry under bottom-panel +; verify device and directory first.
+In a local workspace, select the app icon in the task title bar to open the current directory with the preferred app. Select **Open** or the arrow to switch apps. A checkmark identifies the current choice. Wework remembers your choice for this directory after the app opens successfully. Narrow panes show only the app icon and arrow. **Manage open-with apps** stays at the bottom as you scroll through the apps.
+
+In a remote workspace that supports file browsing, select **Open** to open the directory in the Files panel. The menu indicates when the project IDE is unavailable on the device.
 
 ### Choose apps and order
 

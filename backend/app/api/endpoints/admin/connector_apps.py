@@ -41,16 +41,6 @@ def create_connector_app(
     return connector_app_service.admin_response(db, app)
 
 
-def get_connector_app(
-    app_id: int,
-    db: Session = Depends(get_db),
-    _: User = Depends(get_admin_user),
-) -> ConnectorAppAdminResponse:
-    return connector_app_service.admin_response(
-        db, connector_app_service.get_app(db, app_id)
-    )
-
-
 async def discover_connector_tools(
     app_id: int,
     db: Session = Depends(get_db),

@@ -426,20 +426,6 @@ impl RuntimeWorkRpcHandler {
             }),
         );
         self.upsert_local_task(link);
-        let (transcript, setup_error) =
-            match self.transcript(json!({ "taskId": local_task_id })).await {
-                Ok(transcript) => (Some(transcript), None),
-                Err(error) => {
-                    log_executor_event(
-                        "runtime task fork transcript failed",
-                        &[
-                            ("target_task_id", local_task_id.clone()),
-                            ("error", error.message.clone()),
-                        ],
-                    );
-                    (None, Some(error.message))
-                }
-            };
         log_executor_event(
             "runtime task fork completed",
             &[
@@ -461,8 +447,6 @@ impl RuntimeWorkRpcHandler {
                 "workspacePath": source.workspace_path,
             },
             "runtime": "codex",
-            "transcript": transcript,
-            "setupError": setup_error,
         }))
     }
 
@@ -1755,7 +1739,8 @@ impl RuntimeWorkRpcHandler {
         let _binding = self
             .stage_submitted_send(&mut payload, submitted, &local_task_id)
             .await?;
-        if context.stand_in_admission.is_none()
+        if payload["expectedStandInRun"].is_null()
+            && context.stand_in_admission.is_none()
             && !saved_interface
             && !context.from_event
             && prepared.is_none()
@@ -2109,6 +2094,22 @@ impl RuntimeWorkRpcHandler {
             Some(OwnerMessage::Direct | OwnerMessage::IssueWakeup)
         ) && !reply_input;
         let ordinary_input = question_response.is_none();
+        let handoff = !payload["expectedStandInRun"].is_null();
+        if handoff
+            && (!matches!(owner_message, Some(OwnerMessage::Direct))
+                || activity
+                || from_event
+                || !ordinary_input
+                || start_new_session
+                || !payload["clientUserMessageId"]
+                    .as_str()
+                    .is_some_and(|id| !id.trim().is_empty())
+                || !existing_link.as_ref().is_some_and(|link| {
+                    super::stand_in_outcome::accepts_handoff(link, &payload["expectedStandInRun"])
+                }))
+        {
+            return Err(super::stand_in_outcome::stale_handoff());
+        }
         if let Some(response) = question_response {
             if async_answer {
                 self.apply_prepared_async_question_reply(
@@ -2161,8 +2162,10 @@ impl RuntimeWorkRpcHandler {
         let queue_if_busy = bool_field(&payload, "queueIfBusy")
             .or_else(|| bool_field(&payload, "queue_if_busy"))
             .unwrap_or(false);
-        let was_busy = self.is_busy_local_task(&local_task_id)
-            || self.native_task_holds_capacity(&local_task_id);
+        let was_busy = self.is_busy_local_task(&local_task_id);
+        if handoff && was_busy {
+            return Err(super::stand_in_outcome::stale_handoff());
+        }
         // Native completion can precede isolated app-server/process cleanup.
         // Admit one continuation through the existing serial scheduler while
         // retaining the old execution's resources until cleanup finishes.
@@ -2173,16 +2176,17 @@ impl RuntimeWorkRpcHandler {
             })
         }) && self.is_active_local_task(&local_task_id)
             && !self.is_queued_local_task(&local_task_id);
-        let replacing_quota_wait = self
-            .turn_scheduler
-            .lock()
-            .expect("turn scheduler poisoned")
-            .queued_turns
-            .iter()
-            .any(|turn| {
-                turn.local_task_id == local_task_id
-                    && turn.request.extra.contains_key(quota_recovery::MARKER)
-            });
+        let replacing_quota_wait = was_busy
+            && self
+                .turn_scheduler
+                .lock()
+                .expect("turn scheduler poisoned")
+                .queued_turns
+                .iter()
+                .any(|turn| {
+                    turn.local_task_id == local_task_id
+                        && turn.request.extra.contains_key(quota_recovery::MARKER)
+                });
         let steer_stand_in = ordinary_input
             && !activity
             && payload["executionRequest"]["dingtalkInquiryFeedback"].is_null()
@@ -2333,6 +2337,21 @@ impl RuntimeWorkRpcHandler {
             mark_runtime_model_switch(&mut request, link, &payload);
             restore_cloud_project_id(&mut request, &link.runtime_handle);
             restore_origin(&mut request, &link.runtime_handle);
+            request.extra.remove("standInHandoff");
+            if handoff {
+                if let Some(report) = link
+                    .runtime_handle
+                    .pointer("/executionRequest/standInReportTo")
+                {
+                    request
+                        .extra
+                        .insert("standInReportTo".into(), report.clone());
+                }
+                request.extra.insert(
+                    "standInHandoff".into(),
+                    payload["clientUserMessageId"].clone(),
+                );
+            }
             if let Some(attempt) = role_retry_attempt {
                 let delegation = request
                     .extra
@@ -3670,6 +3689,7 @@ impl RuntimeWorkRpcHandler {
                         &guidance_id,
                         &message,
                         attachments,
+                        payload.get("questionReplies"),
                     );
                 }
                 if !preserve_interaction && event_operation.is_none() && issue_comment.is_none() {
@@ -3773,8 +3793,9 @@ impl RuntimeWorkRpcHandler {
         guidance_id: &str,
         message: &str,
         attachments: &[Value],
+        question_replies: Option<&Value>,
     ) {
-        let payload = json!({"clientUserMessageId": guidance_id, "message": message, "attachments": attachments});
+        let payload = json!({"questionReplies": question_replies, "clientUserMessageId": guidance_id, "message": message, "attachments": attachments});
         if let Some(mut presentation) = user_message_presentation(&payload) {
             presentation["turnId"] = json!(turn_id);
             presentation["ensureVisible"] = json!(false);

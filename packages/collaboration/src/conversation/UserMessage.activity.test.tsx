@@ -171,7 +171,7 @@ it('preserves the native history origin through transcript projection while hidi
     role: 'user',
     status: 'done',
     content,
-    source: { source: 'stand_in_activity', taskId: 'internal-task-42' },
+    source: { source: 'stand_in_activity', taskId: 'internal-task-42', handoffAt: 123 },
     createdAt: '2026-11-05T09:00:00Z',
   }
   const projected = runtimeMessageToWorkbenchMessage(nativeSnapshot)
@@ -211,6 +211,32 @@ it('preserves the native history origin through transcript projection while hidi
   expect(container.querySelectorAll('[data-testid="message-hover-region"]')).toHaveLength(1)
   expect(container.querySelector('[data-testid="user-message-content"]')).toBeNull()
   expect(projected.content).toBe(nativeSnapshot.content)
+
+  // Only the final response of a host-only turn can act on its recorded work.
+  const list = (messages: WorkbenchMessage[]) => (
+    <MarkdownServicesProvider value={browserMarkdownServices}>
+      <ToolInteractionServicesProvider value={{}}>
+        <MessageList
+          userMessageServices={{ images }}
+          messages={messages}
+          renderActivityResult={(result, activity, original) => (
+            <section data-run={activity.source?.handoffAt} data-result={result.id}>
+              {original}
+            </section>
+          )}
+        />
+      </ToolInteractionServicesProvider>
+    </MarkdownServicesProvider>
+  )
+  const earlier = { ...historyResult, id: 'earlier', content: 'Checking' }
+  render(list([historyUser, earlier, historyResult]))
+  expect(container.querySelectorAll('[data-run]')).toHaveLength(1)
+  expect(container.querySelector('[data-run="123"]')?.getAttribute('data-result')).toBe(
+    historyResult.id
+  )
+  expect(container.textContent).not.toContain('internal-task-42')
+  render(list([historyUser, { ...message(), turnId: historyUser.turnId }, historyResult]))
+  expect(container.querySelector('[data-run]')).toBeNull()
 })
 
 it.each(['zh-CN', 'en'])(

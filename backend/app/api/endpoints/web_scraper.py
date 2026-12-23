@@ -68,59 +68,6 @@ class WebDocumentRefreshResponse(BaseModel):
     error_message: Optional[str] = Field(None, description="Error message if failed")
 
 
-async def scrape_web_page(
-    request: WebScrapeRequest,
-    current_user: User = Depends(get_current_user),
-) -> WebScrapeResponse:
-    """Scrape a web page and convert to Markdown.
-
-    Args:
-        request: Web scrape request with URL
-        current_user: Current authenticated user
-
-    Returns:
-        WebScrapeResponse with scraped content
-
-    Raises:
-        HTTPException: If scraping fails
-    """
-    logger.info(f"User {current_user.id} scraping URL: {request.url}")
-
-    service = get_web_scraper_service()
-    result = await service.scrape_url(request.url)
-
-    if not result.success:
-        logger.warning(
-            f"Scrape failed for {request.url}: {result.error_code} - {result.error_message}"
-        )
-        # Return the error response with success=False
-        return WebScrapeResponse(
-            title=result.title,
-            content=result.content,
-            url=result.url,
-            scraped_at=result.scraped_at.isoformat(),
-            content_length=result.content_length,
-            description=result.description,
-            success=False,
-            error_code=result.error_code,
-            error_message=result.error_message,
-        )
-
-    logger.info(
-        f"Successfully scraped {request.url}: {result.content_length} chars, title={result.title}"
-    )
-
-    return WebScrapeResponse(
-        title=result.title,
-        content=result.content,
-        url=result.url,
-        scraped_at=result.scraped_at.isoformat(),
-        content_length=result.content_length,
-        description=result.description,
-        success=True,
-    )
-
-
 @router.post("/create-document", response_model=WebDocumentCreateResponse)
 async def create_web_document(
     request: WebDocumentCreateRequest,

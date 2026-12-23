@@ -128,32 +128,6 @@ def get_subtask(
     return subtask
 
 
-async def get_turn_file_changes_diff(
-    subtask_id: int,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-) -> TurnFileChangesDiffResponse:
-    """Load one assistant turn's validated diff from its execution device."""
-    return await turn_file_changes_service.get_diff(
-        db=db,
-        user_id=current_user.id,
-        subtask_id=subtask_id,
-    )
-
-
-async def revert_turn_file_changes(
-    subtask_id: int,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-) -> TurnFileChangesRevertResponse:
-    """Reverse one assistant turn without overwriting later workspace changes."""
-    return await turn_file_changes_service.revert(
-        db=db,
-        user_id=current_user.id,
-        subtask_id=subtask_id,
-    )
-
-
 def update_subtask(
     subtask_id: int,
     subtask_update: SubtaskUpdate,
@@ -209,91 +183,6 @@ def edit_user_message(
         message_id=message_id,
         deleted_count=deleted_count,
         new_content=request.new_content,
-    )
-
-
-async def poll_new_messages(
-    task_id: int,
-    last_subtask_id: Optional[int] = Query(
-        None, description="Last subtask ID received"
-    ),
-    since: Optional[str] = Query(None, description="ISO timestamp to filter messages"),
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Poll for new messages in a group chat task.
-    Returns new messages since the given subtask ID or timestamp.
-    """
-    # Get new messages
-    messages = subtask_service.get_new_messages_since(
-        db=db,
-        task_id=task_id,
-        user_id=current_user.id,
-        last_subtask_id=last_subtask_id,
-        since=since,
-    )
-
-    # Check if there's an active stream
-    streaming_status = await session_manager.get_task_streaming_status(task_id)
-    has_streaming = streaming_status is not None
-    streaming_subtask_id = (
-        streaming_status.get("subtask_id") if streaming_status else None
-    )
-
-    return PollMessagesResponse(
-        messages=messages,
-        has_streaming=has_streaming,
-        streaming_subtask_id=streaming_subtask_id,
-    )
-
-
-async def get_streaming_status(
-    task_id: int,
-    current_user: User = Depends(security.get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Get current streaming status for a task.
-    Returns information about any active stream.
-    """
-    from app.services.task_member_service import task_member_service
-
-    # Check if user is authorized to access this task
-    is_member = task_member_service.is_member(db, task_id, current_user.id)
-    if not is_member:
-        from fastapi import HTTPException
-
-        raise HTTPException(status_code=403, detail="Not authorized")
-
-    # Get streaming status from Redis
-    streaming_status = await session_manager.get_task_streaming_status(task_id)
-
-    if not streaming_status:
-        return StreamingStatus(is_streaming=False)
-
-    # Get current streaming content
-    subtask_id = streaming_status.get("subtask_id")
-    current_content = None
-    if subtask_id:
-        current_content = await session_manager.get_streaming_content(subtask_id)
-
-    return StreamingStatus(
-        is_streaming=True,
-        subtask_id=subtask_id,
-        started_by_user_id=streaming_status.get("user_id"),
-        started_by_username=streaming_status.get("username"),
-        current_content=current_content,
-        started_at=(
-            datetime.fromisoformat(streaming_status.get("started_at"))
-            if streaming_status.get("started_at")
-            else None
-        ),
-        last_activity_at=(
-            datetime.fromisoformat(streaming_status.get("last_activity_at"))
-            if streaming_status.get("last_activity_at")
-            else None
-        ),
     )
 
 

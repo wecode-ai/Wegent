@@ -202,6 +202,7 @@ export function ScrollableMessageArea({
             : props.onLoadMoreBefore
         }
         timelineItem={visibleSearchPage ? undefined : props.timelineItem}
+        renderActivityResult={visibleSearchPage ? undefined : props.renderActivityResult}
         renderGapAfterMessage={visibleSearchPage ? undefined : props.renderGapAfterMessage}
         contentFooter={
           visibleSearchPage ? (

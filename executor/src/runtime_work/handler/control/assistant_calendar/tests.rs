@@ -675,6 +675,11 @@ async fn review_target_is_fixed_rechecked_and_never_required_for_pause() {
         &mut handler,
         root.path(),
     );
+    fs::write(
+        root.path().join("account_read.json"),
+        json!({"account":{"type":"chatgpt"}}).to_string(),
+    )
+    .unwrap();
     let store = handler
         .issue_store_pool
         .open(&handler.task_store_path)

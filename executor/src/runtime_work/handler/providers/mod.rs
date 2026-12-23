@@ -218,6 +218,7 @@ pub(super) fn bind_scheduled_model(
     claude_turns::bind_scheduled_cloud_selection(payload, &gateway, &connection.auth_token)
 }
 
+#[cfg(test)]
 pub(super) use super::codex_accounts::native_codex_default_is_usable;
 
 #[path = "acp/pipeline.rs"]

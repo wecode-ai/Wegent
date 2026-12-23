@@ -73,6 +73,7 @@ def search_groups_endpoint(
         False,
         description="Include organization-level namespaces accessible to the user",
     ),
+    include_member_counts: bool = Query(True),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -93,6 +94,7 @@ def search_groups_endpoint(
         user_id=current_user.id,
         user_role=current_user.role,
         include_organization=include_organization,
+        include_member_counts=include_member_counts,
     )
     return GroupListResponse(total=total, items=groups)
 
@@ -630,52 +632,6 @@ def add_member_endpoint(
         )
 
 
-def add_member_by_username_endpoint(
-    group_name: str = Path(
-        ..., description="Group name (may contain slashes for subgroups)"
-    ),
-    username: str = Query(..., description="Username of the user to add"),
-    role: GroupRole = Query(GroupRole.Reporter, description="Role to assign"),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Add a member to the group by username.
-    Only Maintainers and Owners can add members.
-    Returns a result object with success status and message.
-    """
-    # Find user by username
-    user = (
-        db.query(User)
-        .filter(User.user_name == username, User.is_active == True)
-        .first()
-    )
-
-    if not user:
-        return AddMemberResult(
-            success=False, message=f"User '{username}' not found", data=None
-        )
-
-    try:
-        member = group_service.add_member(
-            db=db,
-            group_name=group_name,
-            user_id=user.id,
-            role=role,
-            invited_by_user_id=current_user.id,
-            inviter_role=current_user.role,
-        )
-        return AddMemberResult(
-            success=True, message="Member added successfully", data=member
-        )
-    except HTTPException as e:
-        return AddMemberResult(success=False, message=e.detail, data=None)
-    except Exception as e:
-        return AddMemberResult(
-            success=False, message=f"Failed to add member: {str(e)}", data=None
-        )
-
-
 @trace_sync("update_group_member_role", "groups.api")
 def update_member_role_endpoint(
     group_name: str = Path(
@@ -734,94 +690,6 @@ def update_member_roles_batch_endpoint(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to update member roles: {str(e)}",
-        )
-
-
-def remove_member_endpoint(
-    group_name: str = Path(
-        ..., description="Group name (may contain slashes for subgroups)"
-    ),
-    user_id: int = Path(..., description="User ID"),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Remove a member from the group.
-    Owner can remove anyone, Maintainers can remove Developers and Reporters.
-    Member's resources are transferred to the group owner.
-    """
-    try:
-        group_service.remove_member(
-            db=db,
-            group_name=group_name,
-            user_id=user_id,
-            removed_by_user_id=current_user.id,
-            remover_user_role=current_user.role,
-        )
-        return None
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to remove member: {str(e)}",
-        )
-
-
-def invite_all_users_endpoint(
-    group_name: str = Path(
-        ..., description="Group name (may contain slashes for subgroups)"
-    ),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Invite all system users to the group as Reporters.
-    Only Maintainers and Owners can invite users.
-    """
-    try:
-        return group_service.invite_all_users(
-            db=db,
-            group_name=group_name,
-            invited_by_user_id=current_user.id,
-            inviter_role=current_user.role,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to invite users: {str(e)}",
-        )
-
-
-def leave_group_endpoint(
-    group_name: str = Path(
-        ..., description="Group name (may contain slashes for subgroups)"
-    ),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    Current user leaves the group.
-    User's resources are transferred to the group owner.
-    Cannot leave if you are the last owner.
-    """
-    try:
-        group_service.remove_member(
-            db=db,
-            group_name=group_name,
-            user_id=current_user.id,
-            removed_by_user_id=current_user.id,  # Self-removal
-            remover_user_role=current_user.role,
-        )
-        return None
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to leave group: {str(e)}",
         )
 
 

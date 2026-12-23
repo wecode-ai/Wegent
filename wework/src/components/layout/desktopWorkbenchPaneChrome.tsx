@@ -13,7 +13,7 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Archive, ArrowLeftRight, X } from 'lucide-react'
 import { BackgroundTerminalsSummary } from './BackgroundTerminalsSummary'
 import { ConversationHeaderTitle } from './ConversationHeaderTitle'
-import { DESKTOP_TOP_BAR_BUTTON_CLASS } from './DesktopTopBar'
+import { PANE_HEADER_BUTTON_CLASS } from './paneHeaderStyles'
 import { DesktopWindowControls } from './DesktopWindowControls'
 import {
   MACOS_COLLAPSED_SIDEBAR_CONTROL_ALIGNMENT_CLASS,
@@ -59,6 +59,8 @@ export function createDesktopWorkbenchPaneChrome(
     supervisorFeatureAvailable,
     runTaskSupervisorNow,
     workspaceTarget,
+    canBrowseFiles,
+    selectFilesView,
     environmentInfo,
     conversationSummaryIsGitRepository,
     refreshEnvironmentInfo,
@@ -84,7 +86,6 @@ export function createDesktopWorkbenchPaneChrome(
     rightPanelShellWidth,
     rightPanelInnerWidth,
     rightTitlebarActionsWidth,
-    rightPanelTabBarWidth,
     rightPanelPresent,
     rightPanelSlideOpen,
     rightPanelMotionActive,
@@ -165,6 +166,7 @@ export function createDesktopWorkbenchPaneChrome(
       devices={devices}
       workspaceTarget={workspaceTarget}
       workspaceSessionApi={workspaceSessionApi}
+      onBrowseFiles={canBrowseFiles ? selectFilesView : undefined}
     />
   )
   const panelChromeActions = (
@@ -197,7 +199,7 @@ export function createDesktopWorkbenchPaneChrome(
         taskId: currentRuntimeTask.taskId,
         workspacePath: currentRuntimeConversationSource?.workspacePath,
       }}
-      buttonClassName={DESKTOP_TOP_BAR_BUTTON_CLASS}
+      buttonClassName={PANE_HEADER_BUTTON_CLASS}
       location="conversation.toolbar"
     />
   ) : null
@@ -265,7 +267,7 @@ export function createDesktopWorkbenchPaneChrome(
         variant="unstyled"
         type="button"
         data-testid="fork-runtime-task-button"
-        className={DESKTOP_TOP_BAR_BUTTON_CLASS}
+        className={PANE_HEADER_BUTTON_CLASS}
         aria-label={t('workbench.task_fork_button')}
         onClick={() => setForkDialogOpen(true)}
       >
@@ -285,7 +287,7 @@ export function createDesktopWorkbenchPaneChrome(
               ? 'central-harness-archive-button'
               : 'central-harness-close-button'
           }
-          className={DESKTOP_TOP_BAR_BUTTON_CLASS}
+          className={PANE_HEADER_BUTTON_CLASS}
           aria-label={t('workbench.archive_harness', '归档编码会话')}
           onClick={() => {
             void onLocalHarnessSessionClose(activeLocalHarnessSession.sessionId)
@@ -300,7 +302,7 @@ export function createDesktopWorkbenchPaneChrome(
           variant="unstyled"
           type="button"
           data-testid="central-harness-close-button"
-          className={DESKTOP_TOP_BAR_BUTTON_CLASS}
+          className={PANE_HEADER_BUTTON_CLASS}
           aria-label={t('workbench.close_harness', '关闭编码工具')}
           onClick={() => {
             void onLocalHarnessSessionClose(activeLocalHarnessSession.sessionId)
@@ -406,7 +408,7 @@ export function createDesktopWorkbenchPaneChrome(
             width: rightPanelTargetPx
               ? `max(${rightTitlebarActionsWidth}, var(--right-panel-w))`
               : rightPanelPresent
-                ? `calc(${rightPanelTabBarWidth} + ${rightTitlebarActionsWidth})`
+                ? rightPanelShellWidth
                 : rightTitlebarActionsWidth,
           }}
         />
@@ -431,11 +433,11 @@ export function createDesktopWorkbenchPaneChrome(
             id={TITLEBAR_RIGHT_PANEL_PORTAL_ID}
             data-testid="titlebar-right-panel"
             className={cn(
-              'pointer-events-none flex h-full shrink-0 items-center pr-28 [contain:style]',
+              'pointer-events-none flex h-full shrink-0 items-center [contain:style]',
               background.imagePath && background.inTopBar ? 'bg-transparent' : 'bg-background/95',
               !rightPanelLayoutExpanded && 'border-l border-border/60'
             )}
-            style={{ width: rightPanelInnerWidth }}
+            style={{ width: rightPanelInnerWidth, paddingRight: rightTitlebarActionsWidth }}
           />
         </div>
       </div>
@@ -443,7 +445,7 @@ export function createDesktopWorkbenchPaneChrome(
         id={TITLEBAR_ACTIONS_PORTAL_ID}
         data-testid="titlebar-actions"
         className={cn(
-          'electron-titlebar-interactive-region pointer-events-auto absolute top-0 z-chrome flex h-full min-w-[5rem] items-center justify-end gap-1 pr-2',
+          'electron-titlebar-interactive-region pointer-events-auto absolute top-0 z-chrome flex h-full items-center justify-end gap-1 pr-2',
           !(background.imagePath && background.inTopBar) && 'bg-background',
           'transition-none'
         )}

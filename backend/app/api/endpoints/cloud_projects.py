@@ -246,17 +246,6 @@ async def add_project_execution_environment(
     )
 
 
-def remove_project_execution_environment(
-    project_id: int,
-    device_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
-) -> None:
-    cloud_project_service.remove_execution_environment(
-        db, project_id, device_id, current_user.id
-    )
-
-
 async def initialize_project_execution_environment(
     project_id: int,
     values: ExecutionEnvironmentInitialize,
@@ -363,88 +352,6 @@ async def assign_loop_item(
         user_id=current_user.id,
         values=values,
         background_tasks=background_tasks,
-    )
-
-
-def approve_loop_item_run(
-    project_id: int,
-    item_id: str,
-    values: LoopItemApproval,
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> LoopItemResponse:
-    """Approve a pending robot run. Only the robot creator can approve."""
-
-    if external_loop_item_provider.is_external_item(db, item_id):
-        response = external_loop_item_provider.approve_run(
-            db,
-            project_id=project_id,
-            item_id=item_id,
-            user_id=current_user.id,
-            values=values,
-        )
-        from app.tasks.robot_queue_tasks import consume_queues_background
-
-        background_tasks.add_task(consume_queues_background)
-        return LoopItemResponse.model_validate(response)
-    item = loop_item_service.approve_run(
-        db,
-        project_id=project_id,
-        item_id=item_id,
-        user_id=current_user.id,
-        values=values,
-    )
-    from app.tasks.robot_queue_tasks import consume_queues_background
-
-    background_tasks.add_task(consume_queues_background)
-    publish_loop_item_changed(
-        db,
-        item=item,
-        reason="execution_approved",
-        actor_user_id=current_user.id,
-    )
-    access = cloud_project_service.access(db, project_id, current_user.id)
-    return LoopItemResponse.model_validate(
-        loop_item_service.response_values(db, item, current_user.id, access=access)
-    )
-
-
-def reject_loop_item_run(
-    project_id: int,
-    item_id: str,
-    values: LoopItemApproval,
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> LoopItemResponse:
-    """Reject a pending robot run. Only the robot creator can reject."""
-
-    if external_loop_item_provider.is_external_item(db, item_id):
-        response = external_loop_item_provider.reject_run(
-            db,
-            project_id=project_id,
-            item_id=item_id,
-            user_id=current_user.id,
-            values=values,
-        )
-        return LoopItemResponse.model_validate(response)
-    item = loop_item_service.reject_run(
-        db,
-        project_id=project_id,
-        item_id=item_id,
-        user_id=current_user.id,
-        values=values,
-    )
-    publish_loop_item_changed(
-        db,
-        item=item,
-        reason="execution_rejected",
-        actor_user_id=current_user.id,
-    )
-    access = cloud_project_service.access(db, project_id, current_user.id)
-    return LoopItemResponse.model_validate(
-        loop_item_service.response_values(db, item, current_user.id, access=access)
     )
 
 

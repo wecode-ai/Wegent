@@ -86,4 +86,3 @@ describe('window activation attribution', () => {
     ])
   })
 })
-

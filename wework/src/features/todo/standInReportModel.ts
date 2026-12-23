@@ -182,7 +182,12 @@ function reportRow(
   )
   if (carryOver && !active && !selected.length && item.task.status !== 'archived') {
     const last = runs.at(-1)
-    if (last && last.end < range.start && isOutcome(last.status)) selected.push(last)
+    const failed =
+      status === 'failed' &&
+      last?.status === 'failed' &&
+      Array.isArray(handle?.standInLastRun) &&
+      handle.standInLastRun[1] === last.end
+    if (last && last.end < range.start && (isOutcome(last.status) || failed)) selected.push(last)
   }
   const latest = selected.at(-1)
   if (!latest) return

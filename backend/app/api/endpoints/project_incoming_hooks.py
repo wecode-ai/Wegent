@@ -160,13 +160,6 @@ def _event_view(event: ProjectIncomingEvent) -> ProjectIncomingEventView:
     )
 
 
-def get_event_source_catalog() -> list[ProjectEventSourceCatalogItem]:
-    return [
-        ProjectEventSourceCatalogItem.model_validate(item)
-        for item in event_source_catalog()
-    ]
-
-
 def list_incoming_hooks(
     project_id: str,
     request: Request,
