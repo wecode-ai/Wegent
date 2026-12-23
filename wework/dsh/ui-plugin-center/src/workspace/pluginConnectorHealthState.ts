@@ -10,11 +10,12 @@ import { LOCAL_CONNECTOR_AUTH_CHANGED_EVENT } from '@/api/local/localConnectorAu
 import { isGithubCliTarget } from '@/api/local/githubCli'
 import {
   canSyncLocalLogin,
+  deviceAuthTarget,
   localConnectorAuthHealth,
-  localConnectorAuthDisplayState,
+  pluginDetailAuthState,
   pluginLocalConnectorAuthTarget,
   type LocalConnectorAuthTarget,
-  type PluginConnectorAuthState,
+  type PluginDetailAuthState,
 } from '@/api/local/localConnectorAuth'
 import { getErrorMessage } from '@/lib/error-message'
 import type { InstalledPluginItem } from '@/components/plugins/PluginManagementRows'
@@ -43,7 +44,7 @@ type ManagedBinding = Pick<LocalConnectorAuthTarget, 'accountId' | 'connectionId
 export function createPluginConnectorHealthState(key: string) {
   let input: HealthInput | undefined
   let snapshot: {
-    states: Record<string, PluginConnectorAuthState>
+    states: Record<string, PluginDetailAuthState>
     bindings: Record<string, ManagedBinding | undefined>
     error: string | null
   } = { states: {}, bindings: {}, error: null }
@@ -84,38 +85,27 @@ export function createPluginConnectorHealthState(key: string) {
   ) => {
     let binding = target.purpose === 'managed_recovery' ? snapshot.bindings[slug] : undefined
     try {
-      const health = await localConnectorAuthHealth(target, { bypassCache })
+      const health = await localConnectorAuthHealth(deviceAuthTarget(target), { bypassCache })
       if (target.purpose === 'managed_recovery') {
-        const unavailable =
-          health.managedState === 'unavailable' && health.probeOutcome === 'retryable_failure'
         if (health.reasonCode === 'plugin_auth_account_selection_required') binding = 'ambiguous'
         else if (health.accountId || health.connectionId)
           binding = { accountId: health.accountId, connectionId: health.connectionId }
         else if (health.probeOutcome !== 'retryable_failure') binding = undefined
         if (
           !binding &&
-          target.localAuth?.managedRecovery &&
-          !health.localSyncPending &&
-          health.localAvailable === true &&
-          health.reasonCode === 'plugin_auth_disconnected'
+          canSyncLocalLogin(target) &&
+          health.localSyncPending &&
+          health.localAvailable == null
         )
-          return [slug, 'local_only', null, binding] as const
-        // A healthy CLI alone does not override an explicit disconnect or opt into sync.
-        const previous = snapshot.states[slug]
-        const localFirst =
-          health.localSyncPending ||
-          (unavailable && previous !== 'disabled' && previous !== 'local_only')
-        if (localFirst && !binding && canSyncLocalLogin(target) && health.localAvailable !== false)
-          return [slug, health.localAvailable === true ? 'connected' : null, null, binding] as const
-        if (unavailable)
-          return [
-            slug,
-            health.localAvailable === false ? 'disconnected' : null,
-            null,
-            binding,
-          ] as const
+          return [slug, null, null, binding] as const
       }
-      const state = localConnectorAuthDisplayState(health)
+      const state = pluginDetailAuthState(health, target, snapshot.states[slug])
+      if (
+        target.purpose === 'managed_recovery' &&
+        health.managedState === 'unavailable' &&
+        health.probeOutcome === 'retryable_failure'
+      )
+        return [slug, state, null, binding] as const
       if (state === null)
         throw new Error(
           isGithubCliTarget(target)
@@ -240,15 +230,12 @@ export function createPluginConnectorHealthState(key: string) {
       invalidateOperation()
       publish({ states: {}, bindings: {}, error: null })
     },
-    remember(slug: string, connected: PluginConnectorAuthState, binding = snapshot.bindings[slug]) {
+    remember(slug: string, state: PluginDetailAuthState, binding?: ManagedBinding) {
       if (!observers.size || !input?.usableOnThisDevice) return
       invalidateOperation()
       publish({
-        states: { ...snapshot.states, [slug]: connected },
-        bindings: {
-          ...snapshot.bindings,
-          [slug]: connected === 'disconnected' ? undefined : binding,
-        },
+        states: { ...snapshot.states, [slug]: state },
+        bindings: { ...snapshot.bindings, [slug]: binding },
         error: null,
       })
     },

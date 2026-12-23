@@ -151,6 +151,10 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
         &root,
     )
     .await?;
+    // A staged transfer has to settle before the server accepts a queued revocation.
+    if authorization.logged_out && !matches!(prepared.operation, EnrollmentOperation::Transfer) {
+        return Err(AuthError("plugin_auth_sync_disabled"));
+    }
     let adapter = NativeAdapter::load(&root, &package.connector_slug, &package.auth_definition)?
         .with_authorization_context(authorization.context.clone());
     let interpreter = interpreter_for(&package.auth_definition)?;

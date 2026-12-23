@@ -102,6 +102,7 @@ export interface WorkbenchMessage<
   subtaskId?: string
   turnId?: string
   shellType?: string
+  questionReplies?: import('./runtime').RuntimeQuestionReply[]
   role: WorkbenchMessageRole
   content: string
   status: WorkbenchMessageStatus

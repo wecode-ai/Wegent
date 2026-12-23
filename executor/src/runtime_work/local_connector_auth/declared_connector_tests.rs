@@ -50,6 +50,49 @@ async fn local_login_preserves_the_plugin_result_without_a_cloud_broker() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn device_login_distinguishes_a_denied_grant_from_an_inconclusive_probe() {
+    let _guard = crate::plugin_account_auth::broker::test_lock().lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    fs::create_dir(root.join(".codex-plugin")).unwrap();
+    fs::write(
+        root.join(".codex-plugin/plugin.json"),
+        json!({"name":"example","connectors":[{"slug":"work","accountAuth":{
+            "credentialType":"oauth2","localEnvironment":{"AUTH_HOME":{"type":"directory"}}},
+            "localAuth":{"kind":"browser_oauth","health":["probe.sh"],"start":["login.sh"],
+                "managedRecovery":{"sourceDirectoryEnvironment":"AUTH_HOME"}}}]})
+        .to_string(),
+    )
+    .unwrap();
+    let probe =
+        |reply: Value| fs::write(root.join("probe.sh"), format!("echo '{reply}'\nexit 1")).unwrap();
+    let mut target = json!({"pluginKey":"example","connectorSlug":"work","pluginRoot":root,
+        "purpose":"local_with_sync","actionScope":"managed","preferLocalLogin":true});
+    let mut denied = json!({"status":"error","code":"plugin_auth_device_not_granted",
+        "managedState":"unavailable","probeOutcome":"confirmed","localAvailable":null});
+    probe(denied.clone());
+    let status = health(target.clone()).await.unwrap();
+    assert_eq!(status["status"], "need_login");
+    assert_eq!(status["managedState"], "disabled");
+    assert_eq!(status["reasonCode"], "plugin_auth_device_not_granted");
+    assert_eq!(status["actionScope"], "managed");
+    target["reuseLocalAuth"] = json!(true);
+    assert_eq!(start(target.clone()).await.unwrap(), status);
+
+    denied["code"] = json!("plugin_auth_permission_denied");
+    probe(denied.clone());
+    assert_eq!(health(target.clone()).await.unwrap()["status"], "error");
+    denied["code"] = json!("plugin_auth_backend_unavailable");
+    denied["managedState"] = json!("unknown");
+    denied["probeOutcome"] = json!("retryable_failure");
+    probe(denied);
+    let retry = start(target).await.unwrap();
+    assert_eq!(retry["status"], "error");
+    assert_eq!(retry["probeOutcome"], "retryable_failure");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn sync_rechecks_the_local_credential_and_rejects_isolated_recovery() {
     let _guard = crate::plugin_account_auth::broker::test_lock().lock().await;
     let home = tempfile::tempdir().unwrap();

@@ -36,6 +36,35 @@ from shared.telemetry.decorators import trace_async
 router = APIRouter(tags=["plugin-publications"])
 
 
+def create_plugin_publication_request(
+    request: PluginPublicationCreateRequest,
+    idempotency_key: str = Header(
+        ..., alias="Idempotency-Key", min_length=8, max_length=200
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user_jwt_apikey_tasktoken),
+) -> PluginPublicationUploadResponse:
+    user_id = current_user.id
+    try:
+        return plugin_publication_idempotency_service.execute(
+            db,
+            principal_type="user",
+            principal_id=user_id,
+            operation="publication_request.create",
+            idempotency_key=idempotency_key,
+            resource_key=f"source:{request.sourcePluginId or request.slug}",
+            payload=request,
+            response_model=PluginPublicationUploadResponse,
+            action=lambda: plugin_publication_service.create_request(
+                db, user_id=user_id, payload=request
+            ),
+        )
+    except PluginPackageStorageError as exc:
+        raise HTTPException(
+            status_code=503, detail="Plugin package storage unavailable"
+        ) from exc
+
+
 def list_plugin_publication_requests(
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
@@ -71,6 +100,39 @@ def get_plugin_publication_request(
         request_id=request_id,
         revision_number=revision,
     )
+
+
+def create_plugin_publication_revision(
+    request_id: int,
+    request: PluginPublicationRevisionCreateRequest,
+    idempotency_key: str = Header(
+        ..., alias="Idempotency-Key", min_length=8, max_length=200
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user_jwt_apikey_tasktoken),
+) -> PluginPublicationUploadResponse:
+    user_id = current_user.id
+    try:
+        return plugin_publication_idempotency_service.execute(
+            db,
+            principal_type="user",
+            principal_id=user_id,
+            operation="publication_revision.create",
+            idempotency_key=idempotency_key,
+            resource_key=f"request:{request_id}",
+            payload=request,
+            response_model=PluginPublicationUploadResponse,
+            action=lambda: plugin_publication_service.create_revision(
+                db,
+                user_id=user_id,
+                request_id=request_id,
+                payload=request,
+            ),
+        )
+    except PluginPackageStorageError as exc:
+        raise HTTPException(
+            status_code=503, detail="Plugin package storage unavailable"
+        ) from exc
 
 
 @trace_async("upload_plugin_publication_artifact", "marketplace.api")
@@ -111,3 +173,60 @@ async def upload_plugin_publication_revision(
             status_code=503, detail="Plugin package storage unavailable"
         ) from exc
     return Response(status_code=204)
+
+
+def complete_plugin_publication_revision(
+    request_id: int,
+    revision: int,
+    idempotency_key: str = Header(
+        ..., alias="Idempotency-Key", min_length=8, max_length=200
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user_jwt_apikey_tasktoken),
+) -> PluginPublicationRequestDetail:
+    user_id = current_user.id
+    try:
+        return plugin_publication_idempotency_service.execute(
+            db,
+            principal_type="user",
+            principal_id=user_id,
+            operation="publication_revision.complete",
+            idempotency_key=idempotency_key,
+            resource_key=f"request:{request_id}:revision:{revision}",
+            payload={},
+            response_model=PluginPublicationRequestDetail,
+            action=lambda: plugin_publication_service.complete_revision(
+                db,
+                user_id=user_id,
+                request_id=request_id,
+                revision_number=revision,
+            ),
+        )
+    except PluginPackageStorageError as exc:
+        raise HTTPException(
+            status_code=503, detail="Plugin package storage unavailable"
+        ) from exc
+
+
+def withdraw_plugin_publication_request(
+    request_id: int,
+    idempotency_key: str = Header(
+        ..., alias="Idempotency-Key", min_length=8, max_length=200
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user_jwt_apikey_tasktoken),
+) -> PluginPublicationRequestDetail:
+    user_id = current_user.id
+    return plugin_publication_idempotency_service.execute(
+        db,
+        principal_type="user",
+        principal_id=user_id,
+        operation="publication_request.withdraw",
+        idempotency_key=idempotency_key,
+        resource_key=f"request:{request_id}",
+        payload={},
+        response_model=PluginPublicationRequestDetail,
+        action=lambda: plugin_publication_service.withdraw_request(
+            db, user_id=user_id, request_id=request_id
+        ),
+    )

@@ -128,3 +128,43 @@ def disconnect(
             expected_revision=payload.expected_revision,
             device_id=payload.device_id,
         )
+
+
+def retry_revocation(
+    connection_id: str,
+    payload: PluginDeviceGrantWrite,
+    db: Session = Depends(get_plugin_db),
+    user: User = Depends(get_current_user),
+) -> PluginAccountConnectionResponse:
+    with connection_transaction(db):
+        return plugin_oauth_revocations.retry(
+            db,
+            user_id=user.id,
+            connection_id=connection_id,
+            device_id=payload.device_id,
+            expected_revision=payload.expected_revision,
+        )
+
+
+def confirm_provider_revocation(
+    connection_id: str,
+    payload: PluginProviderRevocationConfirmation,
+    db: Session = Depends(get_plugin_db),
+    user: User = Depends(get_current_user),
+) -> PluginAccountConnectionResponse:
+    with connection_transaction(db):
+        return plugin_oauth_revocations.confirm_external(
+            db,
+            user_id=user.id,
+            connection_id=connection_id,
+            expected_revision=payload.expected_revision,
+        )
+
+
+def create_migration(
+    payload: PluginMigrationCreate,
+    db: Session = Depends(get_plugin_db),
+    user: User = Depends(get_current_user),
+) -> PluginMigrationResponse:
+    with connection_transaction(db):
+        return plugin_auth_migrations.create(db, user_id=user.id, request=payload)

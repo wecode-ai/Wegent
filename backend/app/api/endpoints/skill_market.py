@@ -141,6 +141,34 @@ async def list_providers(
     )
 
 
+async def check_availability(
+    current_user: User = Depends(security.get_current_user),
+) -> AvailableResponse:
+    """
+    Check if a skill market provider is available.
+
+    Legacy availability endpoint for single-provider clients.
+    """
+    try:
+        available = skill_market_registry.has_provider()
+        provider = skill_market_registry.list_providers()[0] if available else None
+        provider_name = provider.name if provider else None
+        provider_market_url = provider.market_url if provider else None
+        logger.info(
+            "[SkillMarket] Availability check: available=%s, provider=%s",
+            available,
+            provider_name,
+        )
+        return AvailableResponse(
+            available=available,
+            market_name=provider_name if available else None,
+            market_url=provider_market_url if available else None,
+        )
+    except Exception as e:
+        logger.error("[SkillMarket] Error checking availability: %s", str(e))
+        return AvailableResponse(available=False)
+
+
 async def search_skills(
     provider: Optional[str] = Query(None, description="Skill market provider key"),
     keyword: Optional[str] = Query(None, description="Keyword search"),

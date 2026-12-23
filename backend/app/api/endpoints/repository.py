@@ -34,6 +34,25 @@ def get_repository_user_context(
     yield user_context
 
 
+async def refresh_repositories(
+    user_context: RepositoryUserContext = Depends(get_repository_user_context),
+):
+    """
+    Force refresh user's repository cache.
+    Clears the Redis cache for all git domains configured by the user,
+    forcing fresh data to be fetched from Git providers on next request.
+    """
+    cleared_domains = await repository_service.clear_user_cache(user_context)
+    logger.info(
+        f"User {user_context.user_name} cleared repository cache for domains: {cleared_domains}"
+    )
+    return {
+        "success": True,
+        "message": "Repository cache cleared successfully",
+        "cleared_domains": cleared_domains,
+    }
+
+
 async def get_repositories(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(

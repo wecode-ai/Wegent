@@ -4,6 +4,7 @@
 
 from app.api.endpoints import (
     admin,
+    api_keys,
     attachments_open,
     auth,
     cloud_projects,
@@ -16,6 +17,7 @@ from app.api.endpoints import (
     devices,
     dingtalk_docs,
     dsh_plugin_storage,
+    external_tasks,
     feedback,
     groups,
     health,
@@ -33,12 +35,15 @@ from app.api.endpoints import (
     mcp_providers,
     oauth_clients,
     oauth_provider,
+    oidc,
     openapi_responses,
     pet,
     plugin_connections,
+    plugin_publications,
     project_automations,
     project_incoming_hooks,
     projects,
+    prompt_optimization,
     remote_devices,
     repository,
     resource_library,
@@ -46,10 +51,13 @@ from app.api.endpoints import (
     runtime_work,
     share,
     sites,
+    skill_identity,
     skill_market,
     smart_apps,
     subtasks,
     system_skills,
+    token_issuers,
+    user_mcp_oauth,
     users,
     web_scraper,
     wework_api,
@@ -57,9 +65,11 @@ from app.api.endpoints import (
     wework_notifications,
     wework_transcripts,
     wiki,
+    wizard,
     work_queue,
     workspaces,
 )
+from app.api.endpoints.admin.device_ip import router as admin_device_ip_router
 from app.api.endpoints.dingtalk_wikispace import router as dingtalk_wikispace_router
 from app.api.endpoints.external_wiki import router as external_wiki_router
 from app.core.config import settings
@@ -73,8 +83,11 @@ from app.api.endpoints.adapter import (
     attachments,
     bots,
     chat,
+    dify,
+    model_runtime,
     models,
     retrievers,
+    shells,
     subscription_follows,
     subscription_market,
     subscriptions,
@@ -85,6 +98,7 @@ from app.api.endpoints.adapter import (
     templates,
 )
 from app.api.endpoints.internal import attachments_router as internal_attachments_router
+from app.api.endpoints.internal import bots_router as internal_bots_router
 from app.api.endpoints.internal import (
     conversion_callback_router,
     index_callback,
@@ -94,7 +108,12 @@ from app.api.endpoints.internal import (
     model_config_router as internal_model_config_router,
 )
 from app.api.endpoints.internal import (
+    object_storage_router,
+    plugin_publications_router,
     rag_content_router,
+)
+from app.api.endpoints.internal import robot_queue as internal_robot_queue
+from app.api.endpoints.internal import (
     services_router,
     workspace_archives_router,
 )
@@ -109,6 +128,7 @@ from app.api.router import api_router
 # Health check endpoints (no prefix, directly under /api)
 api_router.include_router(health.router, tags=["health"])
 api_router.include_router(auth.router, prefix="/auth", tags=["auth"])
+api_router.include_router(oidc.router, prefix="/auth/oidc", tags=["auth", "oidc"])
 api_router.include_router(oauth_provider.router)
 api_router.include_router(
     oauth_clients.router, prefix="/oauth-clients", tags=["oauth-clients"]
@@ -136,8 +156,15 @@ api_router.include_router(
     prefix="/connector-runtime",
     tags=["connector-runtime"],
 )
+api_router.include_router(user_mcp_oauth.router, tags=["mcp-oauth"])
+api_router.include_router(user_mcp_oauth.public_router, tags=["mcp-oauth"])
 api_router.include_router(pet.router, prefix="/users/me/pet", tags=["pet"])
 api_router.include_router(admin.router, prefix="/admin", tags=["admin"])
+api_router.include_router(
+    admin_device_ip_router,
+    prefix="/internal/admin/devices",
+    tags=["internal-admin"],
+)
 api_router.include_router(groups.router, prefix="/groups", tags=["groups"])
 api_router.include_router(im_sessions.im_router, prefix="/im", tags=["im"])
 api_router.include_router(projects.router, prefix="/projects", tags=["projects"])
@@ -205,12 +232,14 @@ api_router.include_router(
     issue_activity_comments.router, prefix="/v1", tags=["deliveries"]
 )
 api_router.include_router(feedback.router, prefix="/v1/feedback", tags=["feedback"])
+api_router.include_router(api_keys.router, prefix="/api-keys", tags=["api-keys"])
 api_router.include_router(devices.router, prefix="/devices", tags=["devices"])
 api_router.include_router(
     remote_devices.router, prefix="/remote-devices", tags=["remote-devices"]
 )
 api_router.include_router(bots.router, prefix="/bots", tags=["bots"])
 api_router.include_router(models.router, prefix="/models", tags=["public-models"])
+api_router.include_router(shells.router, prefix="/shells", tags=["shells"])
 api_router.include_router(agents.router, prefix="/agents", tags=["public-shell"])
 api_router.include_router(teams.router, prefix="/teams", tags=["teams"])
 api_router.include_router(
@@ -243,10 +272,15 @@ api_router.include_router(
     attachments.router, prefix="/attachments", tags=["attachments"]
 )
 api_router.include_router(repository.router, prefix="/git", tags=["repository"])
+api_router.include_router(dify.router, prefix="/dify", tags=["dify"])
+api_router.include_router(
+    model_runtime.router, prefix="/model-runtime", tags=["model-runtime"]
+)
 api_router.include_router(retrievers.router, prefix="/retrievers", tags=["retrievers"])
 api_router.include_router(
     wiki.internal_router, prefix="/internal/wiki", tags=["wiki-internal"]
 )
+api_router.include_router(wizard.router, prefix="/wizard", tags=["wizard"])
 api_router.include_router(
     openapi_responses.router, prefix="/v1/responses", tags=["openapi-responses"]
 )
@@ -256,6 +290,7 @@ api_router.include_router(deep_research.router, prefix="/v1", tags=["deep-resear
 api_router.include_router(
     device_chat_tasks.router, prefix="/device-chat", tags=["device-chat"]
 )
+api_router.include_router(token_issuers.router, prefix="/v1", tags=["token-issuers"])
 api_router.include_router(
     knowledge.router, prefix="/knowledge-bases", tags=["knowledge"]
 )
@@ -300,6 +335,11 @@ api_router.include_router(
     prefix="/knowledge",
     tags=["knowledge-open"],
 )
+api_router.include_router(
+    external_tasks.router,
+    prefix="/external/tasks",
+    tags=["external-tasks"],
+)
 # Unified share endpoints (Team, Task, KnowledgeBase)
 api_router.include_router(share.router, prefix="/share", tags=["share"])
 api_router.include_router(
@@ -335,6 +375,7 @@ api_router.include_router(
 )
 api_router.include_router(installed_mcps.router, prefix="/mcps", tags=["mcps"])
 api_router.include_router(installed_plugins.router, prefix="/plugins", tags=["plugins"])
+api_router.include_router(plugin_publications.router, prefix="/plugins")
 api_router.include_router(smart_apps.router, prefix="/smart-apps", tags=["smart-apps"])
 api_router.include_router(
     local_executor.router, prefix="/local-executor", tags=["local-executor"]
@@ -358,6 +399,12 @@ api_router.include_router(
 api_router.include_router(
     system_skills.router, prefix="/system-skills", tags=["system-skills"]
 )
+api_router.include_router(skill_identity.router, tags=["skill-identity"])
+api_router.include_router(
+    prompt_optimization.router,
+    prefix="/prompt-optimization",
+    tags=["prompt-optimization"],
+)
 api_router.include_router(k_router)
 
 # Internal API endpoints (for service-to-service communication)
@@ -379,7 +426,20 @@ api_router.include_router(
     knowledge_router, prefix="/internal", tags=["internal-knowledge"]
 )
 api_router.include_router(
+    internal_bots_router, prefix="/internal", tags=["internal-bots"]
+)
+api_router.include_router(
     services_router, prefix="/internal", tags=["internal-services"]
+)
+api_router.include_router(
+    object_storage_router,
+    prefix="/internal",
+    tags=["internal-object-storage"],
+)
+api_router.include_router(
+    plugin_publications_router,
+    prefix="/internal",
+    tags=["internal-plugin-publications"],
 )
 api_router.include_router(
     workspace_archives_router,
@@ -389,6 +449,9 @@ api_router.include_router(
 # api_router.include_router(
 #     callback_router, prefix="/internal", tags=["internal-callback"]
 # )
+api_router.include_router(
+    internal_robot_queue.router, prefix="/internal", tags=["internal-robot-queue"]
+)
 api_router.include_router(
     internal_attachments_router,
     prefix="/internal",

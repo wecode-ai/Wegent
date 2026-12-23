@@ -1104,6 +1104,8 @@ jobs:
             export SITES_DIRECTORY_TOKEN="$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"
             echo "::add-mask::$SITES_DIRECTORY_TOKEN"
             echo "SITES_DIRECTORY_TOKEN=$SITES_DIRECTORY_TOKEN" >> "$GITHUB_ENV"
+            export SITES_API_BASE_URL="http://127.0.0.1:18020"
+            echo "SITES_API_BASE_URL=$SITES_API_BASE_URL" >> "$GITHUB_ENV"
           fi
           # Exercise native video completion in the API suite without starting embedded Python Celery.
           cat > "$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend" <<'RUST_E2E'

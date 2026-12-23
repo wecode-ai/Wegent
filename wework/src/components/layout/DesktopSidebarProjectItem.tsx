@@ -8,18 +8,17 @@ import {
   FolderOpen,
   GitCompareArrows,
   MessageSquarePlus,
+  Palette,
   Pin,
-  Sparkles,
   X,
 } from 'lucide-react'
-import { useContext, useMemo, useState } from 'react'
+import { useCallback, useContext, useMemo, useRef, useState } from 'react'
 
 import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
 import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
 
 import { TextInputDialog } from '@/components/common/TextInputDialog'
 
-import { ProjectFolderIcon } from '@/components/projects/ProjectFolderIcon'
 import { Tooltip } from '@/components/ui/tooltip'
 
 import { getRuntimeTaskReminderItemKey } from '@/features/workbench/runtimeTaskReminders'
@@ -40,6 +39,7 @@ import type {
   ProjectWithTasks,
   RuntimeIMNotificationSettingsResponse,
   RuntimeProjectAppearanceRequest,
+  RuntimeProjectAppearance,
   RuntimeProjectPinRequest,
   RuntimeProjectReorderRequest,
   RuntimeProjectTaskReorderRequest,
@@ -58,6 +58,8 @@ import { getWorkbenchPaneKey } from './workbenchPaneIdentity'
 import { SidebarHoverCard } from './SidebarHoverCard'
 import { SidebarSortableList } from './SidebarSortableList'
 
+import { ProjectFolderAnchorIcon, type ProjectAppearanceColor } from './ProjectAppearancePicker'
+
 import { ProjectSidebarHoverCardContent } from './ProjectSidebarHoverCardContent'
 
 import {
@@ -72,7 +74,6 @@ import {
 } from './runtimeTaskSidebarHelpers'
 
 import {
-  PROJECT_APPEARANCE_COLORS,
   PROJECT_APPEARANCE_COLOR_VALUES,
   formatSidebarTemplate,
   getDeviceUnavailableActionTitle,
@@ -218,7 +219,17 @@ export function ProjectItem({
     null
   )
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
+  // Submitted-but-unconfirmed appearance override shown on the icon while a
+  // save and refresh land. Hover previews live in ProjectFolderAnchorIcon.
+  const [appearanceOverride, setAppearanceOverride] = useState<
+    ProjectAppearanceColor | 'none' | null
+  >(null)
+  const [appearancePickerOpen, setAppearancePickerOpen] = useState(false)
+  const [appearancePickerAnchor, setAppearancePickerAnchor] = useState<HTMLElement | null>(null)
+  const [appearancePickerContainer, setAppearancePickerContainer] = useState<Element | null>(null)
+  const rowRef = useRef<HTMLDivElement>(null)
   const projectActionsVisible = projectMenuOpen || projectMenuPosition !== null
+  const appearancePickerVisible = appearancePickerOpen
   const prioritizedRuntimeTaskItems = runtimeTaskItems
   const visibleRuntimeTaskItems = useMemo(
     () =>
@@ -282,8 +293,14 @@ export function ProjectItem({
     : null
   const projectAppearance = runtimeProjectWork?.project.appearance
   const projectMarker = projectAppearance?.marker
-  const projectAppearanceColor = projectAppearance?.color
-    ? PROJECT_APPEARANCE_COLOR_VALUES[projectAppearance.color]
+  const projectAppearanceColorName = (
+    projectAppearance?.color &&
+    Object.prototype.hasOwnProperty.call(PROJECT_APPEARANCE_COLOR_VALUES, projectAppearance.color)
+      ? projectAppearance.color
+      : undefined
+  ) as ProjectAppearanceColor | undefined
+  const savedAppearanceColor = projectAppearanceColorName
+    ? PROJECT_APPEARANCE_COLOR_VALUES[projectAppearanceColorName]
     : undefined
   const projectHoverSources = getProjectHoverSources(
     runtimeProjectWork,
@@ -314,26 +331,47 @@ export function ProjectItem({
       setOptimisticProjectPinned(null)
     }
   }
-  const cycleProjectAppearance = async () => {
-    const projectKey = projectSidebarStateKey
-    if (!projectKey || !projectStateDeviceId || !onSetRuntimeProjectAppearance) return
-    const currentIndex = PROJECT_APPEARANCE_COLORS.indexOf(
-      projectAppearance?.color as (typeof PROJECT_APPEARANCE_COLORS)[number]
-    )
-    const color = PROJECT_APPEARANCE_COLORS[(currentIndex + 1) % PROJECT_APPEARANCE_COLORS.length]
-    try {
-      await onSetRuntimeProjectAppearance({
-        deviceId: projectStateDeviceId,
-        projectKey,
-        appearance: { ...projectAppearance, color },
-      })
-    } catch (error) {
-      console.error('[Wework] Failed to update project appearance', error)
-      workbench?.setWorkbenchError(
-        formatOperationError(error, t('operation_errors.project_appearance'))
-      )
-    }
-  }
+  const applyProjectAppearanceColor = useCallback(
+    async (color: ProjectAppearanceColor | undefined) => {
+      const projectKey = projectSidebarStateKey
+      if (!projectKey || !projectStateDeviceId || !onSetRuntimeProjectAppearance) return false
+      const appearance: RuntimeProjectAppearance | undefined = color
+        ? { ...projectAppearance, color }
+        : projectAppearance?.marker
+          ? { marker: projectAppearance.marker }
+          : undefined
+      try {
+        await onSetRuntimeProjectAppearance({
+          deviceId: projectStateDeviceId,
+          projectKey,
+          appearance,
+        })
+      } catch (error) {
+        console.error('[Wework] Failed to update project appearance', error)
+        workbench?.setWorkbenchError(
+          formatOperationError(error, t('operation_errors.project_appearance'))
+        )
+        return false
+      }
+      return true
+    },
+    [
+      onSetRuntimeProjectAppearance,
+      projectAppearance,
+      projectSidebarStateKey,
+      projectStateDeviceId,
+      t,
+      workbench,
+    ]
+  )
+  const canChangeProjectAppearance = Boolean(
+    projectSidebarStateKey && projectStateDeviceId && onSetRuntimeProjectAppearance
+  )
+  const openAppearancePicker = useCallback((anchor: HTMLElement) => {
+    setAppearancePickerAnchor(anchor)
+    setAppearancePickerContainer(anchor.closest('[data-testid^="project-row-"]'))
+    setAppearancePickerOpen(true)
+  }, [])
   const closeArchiveConfirm = () => {
     setArchiveConfirmOpen(false)
   }
@@ -380,7 +418,7 @@ export function ProjectItem({
       <SidebarHoverCard
         testId={`project-hover-card-${project.id}`}
         interactive
-        disabled={projectActionsVisible}
+        disabled={projectActionsVisible || appearancePickerVisible}
         cardClassName="w-[320px]"
         content={
           <ProjectSidebarHoverCardContent
@@ -391,7 +429,7 @@ export function ProjectItem({
                 <span className="text-sm">{String(projectMarker.emoji)}</span>
               ) : undefined
             }
-            markerColor={projectAppearanceColor}
+            markerColor={savedAppearanceColor}
             taskCount={allRuntimeTaskItems.length}
             activeCount={projectActiveTaskCount}
             waitingCount={projectWaitingTaskCount}
@@ -408,6 +446,12 @@ export function ProjectItem({
       >
         <div
           data-testid={`project-row-${project.id}`}
+          ref={rowRef}
+          onMouseLeave={() => {
+            // While the picker is open its own handlers own the preview; a
+            // submitted override clears once the pointer leaves the row.
+            if (!appearancePickerVisible) setAppearanceOverride(null)
+          }}
           onContextMenu={event => {
             event.preventDefault()
             event.stopPropagation()
@@ -433,23 +477,35 @@ export function ProjectItem({
               data-testid={`project-drag-activator-${project.id}`}
               className="flex min-w-0 max-w-full items-center gap-2.5"
             >
-              <span
-                className="flex h-4 w-4 shrink-0 items-center justify-center"
-                style={projectAppearanceColor ? { color: projectAppearanceColor } : undefined}
-              >
-                {projectMarker?.kind === 'emoji' && 'emoji' in projectMarker ? (
-                  <span data-testid={`project-appearance-emoji-${project.id}`} className="text-sm">
-                    {String(projectMarker.emoji)}
-                  </span>
-                ) : (
-                  <ProjectFolderIcon
-                    project={project}
-                    remote={isRuntimeRemoteProject(runtimeProjectWork)}
-                    open={expanded}
-                    className="h-3.5 w-3.5 shrink-0"
-                  />
-                )}
-              </span>
+              <ProjectFolderAnchorIcon
+                project={project}
+                expanded={expanded}
+                remote={isRuntimeRemoteProject(runtimeProjectWork)}
+                marker={
+                  projectMarker?.kind === 'emoji' && 'emoji' in projectMarker ? (
+                    <span
+                      data-testid={`project-appearance-emoji-${project.id}`}
+                      className="text-sm"
+                    >
+                      {String(projectMarker.emoji)}
+                    </span>
+                  ) : undefined
+                }
+                savedColorName={projectAppearanceColorName}
+                overrideColor={appearanceOverride}
+                anchor={appearancePickerAnchor}
+                popoverContainer={appearancePickerContainer}
+                pickerOpen={appearancePickerOpen}
+                onOpenChange={setAppearancePickerOpen}
+                onCommit={color => {
+                  const submitted: ProjectAppearanceColor | 'none' = color ?? 'none'
+                  setAppearanceOverride(submitted)
+                  void applyProjectAppearanceColor(color).then(applied => {
+                    if (applied) return
+                    setAppearanceOverride(current => (current === submitted ? null : current))
+                  })
+                }}
+              />
               <span className="flex min-w-0 items-center gap-1.5">
                 <span data-testid={`project-title-${project.id}`} className="min-w-0 truncate">
                   {project.name}
@@ -529,13 +585,15 @@ export function ProjectItem({
                       },
                       {
                         label: t('workbench.change_project_appearance'),
-                        icon: Sparkles,
+                        icon: Palette,
                         testId: `change-project-appearance-${project.id}`,
-                        disabled:
-                          !runtimeProjectWork?.project.key ||
-                          !projectStateDeviceId ||
-                          !onSetRuntimeProjectAppearance,
-                        onSelect: cycleProjectAppearance,
+                        disabled: !canChangeProjectAppearance,
+                        onSelect: () => {
+                          const anchor = rowRef.current?.querySelector<HTMLElement>(
+                            '[data-testid="project-folder-anchor"]'
+                          )
+                          if (anchor) openAppearancePicker(anchor)
+                        },
                       },
                       ...(finderWorkspacePath
                         ? [

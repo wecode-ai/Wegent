@@ -31,9 +31,10 @@ fn recipients(rows: Vec<Install>, plugin: i64, release: i64) -> BTreeSet<i64> {
 
 use super::super::db::{PluginReleaseRow, PluginRow};
 
-pub(super) async fn notify(
+pub(super) async fn published_release(
     state: &CatalogState,
     release_id: i64,
+    notify: bool,
 ) -> Option<(PluginRow, PluginReleaseRow)> {
     let release = UserRepository::find_release_by_id(&state.mysql, release_id)
         .await
@@ -41,7 +42,7 @@ pub(super) async fn notify(
     let plugin = UserRepository::find_plugin_by_id(&state.mysql, release.plugin_id)
         .await
         .ok()??;
-    if let Err(error) = dispatch(state, &plugin, &release).await {
+    if notify && let Err(error) = dispatch(state, &plugin, &release).await {
         tracing::warn!(release_id, %error, "Plugin notification failed after publication");
     }
     Some((plugin, release))

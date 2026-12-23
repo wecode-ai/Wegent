@@ -218,6 +218,9 @@ export function runtimeMessageToWorkbenchMessage(
     id:
       role === "user" && clientUserMessageId ? clientUserMessageId : message.id,
     role,
+    ...(role === 'user' && Array.isArray(message.questionReplies)
+      ? { questionReplies: message.questionReplies }
+      : {}),
     subtaskId,
     turnId: message.turnId ?? message.turn_id ?? undefined,
     content,

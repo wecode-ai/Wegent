@@ -74,5 +74,10 @@ export default {
   plugins: [
     // Wework keeps its original recipes; named themes retain semantic colors.
     ({ addVariant }) => addVariant('wework', 'html[data-appearance-theme="wework"] &'),
+    // ui-sdk popups toggle data-starting-style/data-ending-style attributes
+    // while entering and exiting; Tailwind 3 has no built-in variants for
+    // them, so expose them for attribute-based enter/exit transitions.
+    ({ addVariant }) => addVariant('starting-style', '&[data-starting-style]'),
+    ({ addVariant }) => addVariant('ending-style', '&[data-ending-style]'),
   ],
 }
