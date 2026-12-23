@@ -450,6 +450,29 @@ pub async fn build_chat_execution_request(
             created_git_repository,
             include_coordinate_members: true,
             generation_tool: false,
+            caller_handles_contexts: false,
+        },
+    )
+    .await
+}
+
+/// Prepare a fresh turn whose caller owns context enrichment and dispatch.
+pub async fn prepare_chat_turn(
+    state: &RequestServices<'_>,
+    input: &BuildExecutionRequestInput<'_>,
+    runtime_model: Option<serde_json::Map<String, Value>>,
+) -> Result<ExecutionRequest, FastApiError> {
+    build_request_with_runtime(
+        state,
+        input,
+        false,
+        &[],
+        None,
+        ExecutionOverrides {
+            runtime_model,
+            include_coordinate_members: true,
+            caller_handles_contexts: true,
+            ..Default::default()
         },
     )
     .await
@@ -502,6 +525,7 @@ struct ExecutionOverrides<'a> {
     created_git_repository: Option<&'a Value>,
     include_coordinate_members: bool,
     generation_tool: bool,
+    caller_handles_contexts: bool,
 }
 
 struct ExecutionConnections<'a> {

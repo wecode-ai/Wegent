@@ -2,10 +2,21 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Exercise department discovery and live membership on the hybrid API."""
+"""Exercise Sites access policy, department discovery and membership on the hybrid API.
 
+Only the external Sites upstream is served by a local protocol stub. The Rust
+hybrid gateway, authentication, validation and forwarding all run through
+product code.
+"""
+
+import json
 import os
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import httpx
@@ -26,6 +37,140 @@ def check(response: httpx.Response, expected: int = 200) -> Any:
         expected,
     )
     return response.json() if expected == 200 else None
+
+
+def user_headers(name: str) -> dict[str, str]:
+    return {"Authorization": "Bearer " + create_access_token({"sub": name}, 5)}
+
+
+def verify_hybrid_gateway() -> None:
+    state = dict(
+        line.split("=", 1)
+        for line in Path(os.environ["WEGENT_HYBRID_STATE_FILE"])
+        .read_text()
+        .splitlines()
+    )
+    for process in ("rust", "python"):
+        os.kill(int(state[process]), 0)
+    assert (
+        urlparse(os.environ["E2E_API_URL"]).port != int(state["python_port"])
+    ), "E2E_API_URL must be served by the Rust hybrid gateway"
+
+
+def assert_rust_api_log(
+    method: str, path: str, status: int, request_id: str
+) -> None:
+    log = Path(os.environ["E2E_RUST_API_LOG"])
+    assert log.is_file(), "Rust gateway API log is required"
+    needle = f"[API] {method} {path} {status} "
+    deadline = time.monotonic() + 5
+    while True:
+        lines = log.read_text().splitlines()
+        if any(needle in line and request_id in line for line in lines):
+            return
+        assert time.monotonic() < deadline, (
+            f"Rust gateway did not log {method} {path} {status} ({request_id})"
+        )
+        time.sleep(0.05)
+
+
+def assert_python_did_not_handle(request_id: str) -> None:
+    log = Path(os.environ["E2E_PYTHON_LOG"])
+    assert log.is_file(), "Python gateway log is required"
+    assert request_id not in log.read_text(), (
+        f"Access request {request_id} reached the Python fallback"
+    )
+
+
+class RecordingSitesServer:
+    """Record Sites upstream calls and return scripted JSON responses."""
+
+    def __init__(self, base_url: str) -> None:
+        parsed = urlparse(base_url)
+        host, port = parsed.hostname, parsed.port
+        assert parsed.scheme == "http" and host == "127.0.0.1" and port, (
+            "SITES_API_BASE_URL must be a loopback HTTP endpoint"
+        )
+        self._host = host
+        self._port = port
+        self._lock = threading.Lock()
+        self._requests: list[dict[str, Any]] = []
+        self._status = 200
+        self._response: dict[str, Any] = {}
+        self._httpd: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    def __enter__(self) -> "RecordingSitesServer":
+        self.start()
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.stop()
+
+    @property
+    def requests(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._requests)
+
+    def respond(self, status: int, payload: dict[str, Any]) -> None:
+        with self._lock:
+            self._status = status
+            self._response = payload
+
+    def _record(self, entry: dict[str, Any]) -> None:
+        with self._lock:
+            self._requests.append(entry)
+
+    def _current_response(self) -> tuple[int, dict[str, Any]]:
+        with self._lock:
+            return self._status, self._response
+
+    def start(self) -> None:
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, _format: str, *_args: Any) -> None:
+                return
+
+            def do_PUT(self) -> None:  # noqa: N802 - http.server API
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length)
+                payload = json.loads(raw) if raw else {}
+                owner._record(
+                    {
+                        "method": "PUT",
+                        "path": self.path,
+                        "headers": {
+                            key.lower(): value for key, value in self.headers.items()
+                        },
+                        "body": payload,
+                    }
+                )
+                status, response = owner._current_response()
+                data = json.dumps(response).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self._httpd = ThreadingHTTPServer((self._host, self._port), Handler)
+        self._httpd.daemon_threads = True
+        self._thread = threading.Thread(
+            target=self._httpd.serve_forever,
+            name="sites-upstream-e2e",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        if self._httpd is not None:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+        self._httpd = None
+        self._thread = None
 
 
 def seed(marker: str) -> tuple[list[str], list[int], list[int]]:
@@ -89,9 +234,6 @@ def seed(marker: str) -> tuple[list[str], list[int], list[int]]:
 def verify_search(
     client: httpx.Client, marker: str, names: list[str], ids: list[int]
 ) -> None:
-    def user_headers(name: str) -> dict[str, str]:
-        return {"Authorization": "Bearer " + create_access_token({"sub": name}, 5)}
-
     owner = user_headers(names[0])
     groups = check(
         client.get(
@@ -189,7 +331,196 @@ def verify_membership(
     assert lookup(names[4], [parent, child, grandchild]) == {}
 
 
+def access_request(
+    client: httpx.Client,
+    siteid: str,
+    owner: str,
+    *,
+    request_id: str,
+    key: str,
+    payload: dict[str, Any],
+) -> httpx.Response:
+    return client.put(
+        f"/api/sites/{siteid}/access",
+        headers={
+            **user_headers(owner),
+            "Idempotency-Key": key,
+            "X-Request-ID": request_id,
+        },
+        json=payload,
+    )
+
+
+def assert_forwarded_access(
+    forwarded: dict[str, Any],
+    siteid: str,
+    owner: str,
+    key: str,
+    request_id: str,
+) -> None:
+    assert forwarded["path"] == f"/api/v1/projects/{siteid}/access"
+    headers = forwarded["headers"]
+    assert headers["x-wegent-username"] == owner
+    assert headers["idempotency-key"] == key
+    assert headers["x-request-id"] == request_id
+    assert headers["x-site-access-policy-version"] == "2"
+
+
+def verify_access_success(
+    client: httpx.Client, siteid: str, owner: str, server: RecordingSitesServer
+) -> None:
+    policy = {
+        "id": f"{siteid}-policy",
+        "project_id": siteid,
+        "target": "inner",
+        "audience": "custom",
+        "subjects": ["A.b_-", "z+1"],
+        "department_ids": ["10", "7"],
+        "department_names": {"10": "Engineering", "7": "Design"},
+        "department_sharing": True,
+        "revision_number": 3,
+        "created_by": owner,
+        "created_at": "2025-02-03T04:05:06Z",
+    }
+    server.respond(200, policy)
+    request_id = f"access-success-{uuid4().hex[:8]}"
+    key = f"site-access-{uuid4().hex[:12]}"
+    response = access_request(
+        client,
+        siteid,
+        owner,
+        request_id=request_id,
+        key=key,
+        payload={
+            "audience": "custom",
+            "subjects": [" z+1 ", "A.b_-"],
+            "department_ids": ["7", "10"],
+            "expected_revision_number": 2,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == policy
+    assert response.headers.get("x-request-id") == request_id
+    assert_forwarded_access(server.requests[-1], siteid, owner, key, request_id)
+    assert server.requests[-1]["body"] == {
+        "username": owner,
+        "target": "inner",
+        "audience": "custom",
+        "subjects": "A.b_-,z+1",
+        "department_ids": ["10", "7"],
+        "expected_revision_number": 2,
+    }
+    assert_rust_api_log("PUT", f"/api/sites/{siteid}/access", 200, request_id)
+    assert_python_did_not_handle(request_id)
+
+
+def verify_access_validation(
+    client: httpx.Client, siteid: str, owner: str, server: RecordingSitesServer
+) -> None:
+    before = len(server.requests)
+    request_id = f"access-invalid-{uuid4().hex[:8]}"
+    response = access_request(
+        client,
+        siteid,
+        owner,
+        request_id=request_id,
+        key=f"site-access-{uuid4().hex[:12]}",
+        payload={"audience": "custom"},
+    )
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body["error_code"] == 422
+    assert body["errors"][0]["loc"] == ["body"]
+    assert body["errors"][0]["type"] == "value_error"
+    assert len(server.requests) == before, "Invalid access updates must not reach Sites"
+    assert_rust_api_log("PUT", f"/api/sites/{siteid}/access", 422, request_id)
+    assert_python_did_not_handle(request_id)
+
+
+def verify_access_passthrough(
+    client: httpx.Client, siteid: str, owner: str, server: RecordingSitesServer
+) -> None:
+    for status, detail in (
+        (409, {"code": "revision_conflict", "message": "revision changed"}),
+        (403, {"code": "forbidden", "message": "owner required"}),
+        (404, {"code": "project_not_found", "message": "project missing"}),
+    ):
+        server.respond(status, {"detail": detail})
+        before = len(server.requests)
+        request_id = f"access-{status}-{uuid4().hex[:8]}"
+        key = f"site-access-{uuid4().hex[:12]}"
+        response = access_request(
+            client,
+            siteid,
+            owner,
+            request_id=request_id,
+            key=key,
+            payload={
+                "audience": "custom",
+                "department_ids": ["7", "10"],
+                "expected_revision_number": 2,
+            },
+        )
+        assert response.status_code == status, response.text
+        assert response.json() == {"detail": detail}
+        assert len(server.requests) == before + 1
+        forwarded = server.requests[-1]
+        assert_forwarded_access(forwarded, siteid, owner, key, request_id)
+        assert forwarded["body"] == {
+            "username": owner,
+            "target": "inner",
+            "audience": "custom",
+            "department_ids": ["10", "7"],
+            "expected_revision_number": 2,
+        }
+        assert_rust_api_log("PUT", f"/api/sites/{siteid}/access", status, request_id)
+        assert_python_did_not_handle(request_id)
+
+
+def verify_access_auth(
+    client: httpx.Client, siteid: str, owner: str, server: RecordingSitesServer
+) -> None:
+    before = len(server.requests)
+    anonymous_id = f"access-anon-{uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/sites/{siteid}/access",
+        headers={
+            "Idempotency-Key": f"site-access-{uuid4().hex[:12]}",
+            "X-Request-ID": anonymous_id,
+        },
+        json={"audience": "all"},
+    )
+    assert response.status_code == 401, response.text
+    assert response.json() == {"detail": "Not authenticated"}
+    assert_python_did_not_handle(anonymous_id)
+    invalid_id = f"access-invalid-{uuid4().hex[:8]}"
+    response = client.put(
+        f"/api/sites/{siteid}/access",
+        headers={
+            "Authorization": "Bearer invalid-access-token",
+            "Idempotency-Key": f"site-access-{uuid4().hex[:12]}",
+            "X-Request-ID": invalid_id,
+        },
+        json={"audience": "all"},
+    )
+    assert response.status_code == 401, response.text
+    assert response.json() == {"detail": "Could not validate credentials"}
+    assert_python_did_not_handle(invalid_id)
+    assert len(server.requests) == before, (
+        "Unauthenticated updates must not reach Sites"
+    )
+
+
+def verify_access_policy(client: httpx.Client, marker: str, owner: str) -> None:
+    with RecordingSitesServer(os.environ["SITES_API_BASE_URL"]) as server:
+        verify_access_success(client, marker, owner, server)
+        verify_access_validation(client, marker, owner, server)
+        verify_access_passthrough(client, marker, owner, server)
+        verify_access_auth(client, marker, owner, server)
+
+
 def main() -> None:
+    verify_hybrid_gateway()
     assert settings.DATABASE_URL.startswith("mysql"), "Real MySQL is required"
     marker = f"sites-department-e2e-{uuid4().hex[:12]}"
     names, users, departments = seed(marker)
@@ -199,6 +530,7 @@ def main() -> None:
         ) as client:
             verify_search(client, marker, names, departments)
             verify_membership(client, marker, names, users, departments)
+            verify_access_policy(client, marker, names[0])
     finally:
         with SessionLocal() as db:
             db.query(ResourceMember).filter(
@@ -208,7 +540,7 @@ def main() -> None:
             db.query(Namespace).filter(Namespace.id.in_(departments)).delete()
             db.query(User).filter(User.id.in_(users)).delete()
             db.commit()
-    print("Sites department search and live membership passed")
+    print("Sites department search, live membership and access policy passed")
 
 
 if __name__ == "__main__":

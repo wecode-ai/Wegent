@@ -104,6 +104,17 @@ pub struct SitesClient {
     token: String,
 }
 
+fn with_policy_version(
+    request: brz_http::RequestBuilder,
+    profile: &str,
+) -> brz_http::RequestBuilder {
+    if profile == super::access::ACCESS {
+        request.header("x-site-access-policy-version", "2")
+    } else {
+        request
+    }
+}
+
 impl SitesClient {
     /// Build the client from `SITES_API_BASE_URL` / `SITES_API_TOKEN`.
     ///
@@ -172,11 +183,9 @@ impl SitesClient {
             .http
             .endpoint_named(url, profile)
             .map_err(|_| SitesError::InvalidUrl)?;
-        let mut request = endpoint.get().query(query);
-        if profile == super::access::ACCESS {
-            request = request.header("x-site-access-policy-version", "2");
-        }
-        self.send_json(request, username).await
+        let request = endpoint.get().query(query);
+        self.send_json(with_policy_version(request, profile), username)
+            .await
     }
 
     /// The deployment endpoint accepts the project identity in the body.
@@ -220,7 +229,8 @@ impl SitesClient {
         if let Some(id) = headers.request_id {
             request = request.header("x-request-id", id.to_owned())
         }
-        self.send_json(request, headers.username).await
+        self.send_json(with_policy_version(request, profile), headers.username)
+            .await
     }
 
     async fn send_json(

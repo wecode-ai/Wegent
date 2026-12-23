@@ -16,7 +16,8 @@ pub use group_roles::{
     check_group_permission_for_names, check_group_permission_on, dedupe_group_roles,
     effective_roles_for_names, effective_roles_in_groups, group_roles_on,
     iter_user_groups_with_roles, iter_user_groups_with_roles_for_names,
-    list_resources_by_entity_match, organization_names, user_groups, user_groups_for_names,
+    list_resources_by_entity_match, organization_names, raw_group_memberships,
+    raw_group_memberships_for_names, user_groups, user_groups_for_names,
 };
 pub use wegent_backend_persistence::entity_query::EntityQuery;
 

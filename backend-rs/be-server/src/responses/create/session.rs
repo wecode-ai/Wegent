@@ -186,7 +186,10 @@ pub async fn setup_chat_session(
 ) -> Result<ChatSessionSetup, FastApiError> {
     let pending_name = task_creation::pending_task_name();
     let writes = SessionWrites {
+        reserved: None,
         pending_name: &pending_name,
+        task_name: None,
+        labels: &[],
         workspace_created: input.created_at,
         workspace_updated: input.updated_at,
         renamed: input.updated_at,
@@ -195,9 +198,20 @@ pub async fn setup_chat_session(
     setup_with_writes(store, transaction, input, &writes).await
 }
 
+/// Scheduling callers can bind a previously issued ID to a new session.
+pub(crate) struct ReservedTurn<'a> {
+    pub id: i64,
+    pub namespace: &'a str,
+    pub user_title: &'a str,
+    pub assistant_title: &'a str,
+}
+
 /// The scheduler creates each row at a separate instant. HTTP callers can
 /// still supply a single timestamp for their whole unit of work.
 pub(crate) struct SessionWrites<'a> {
+    pub reserved: Option<ReservedTurn<'a>>,
+    pub task_name: Option<&'a str>,
+    pub labels: &'a [(&'a str, &'a str)],
     pub pending_name: &'a str,
     pub workspace_created: &'a str,
     pub workspace_updated: &'a str,
@@ -283,6 +297,7 @@ pub(crate) async fn setup_with_writes(
         }
     };
     let shell = CreateTaskShellRequest {
+        reservation: writes.reserved.as_ref().map(|r| (r.id, r.namespace)),
         user_id: input.user_id,
         client_origin: input.client_origin,
         is_group_chat: input.crd.is_group_chat,
@@ -308,6 +323,18 @@ pub(crate) async fn setup_with_writes(
         ..input.crd
     };
     let mut task_json = build_task_crd(&crd_input);
+    if writes.reserved.is_some()
+        && !input.crd.is_group_chat
+        && let Some(spec) = task_json["spec"].as_object_mut()
+    {
+        spec.remove("is_group_chat");
+    }
+    for &(key, value) in writes.labels {
+        task_json["metadata"]["labels"][key] = serde_json::json!(value);
+    }
+    if let Some(name) = writes.task_name {
+        task_json["metadata"]["name"] = serde_json::json!(name);
+    }
     if input.pipeline {
         task_json["spec"]["currentStage"] = serde_json::json!(0);
     }
@@ -330,7 +357,11 @@ pub(crate) async fn setup_with_writes(
         }
         python_json_value(&task_json)
     };
-    let rename = Some((task_name(task_id), payload));
+    let name = writes
+        .task_name
+        .map(str::to_owned)
+        .unwrap_or_else(|| task_name(task_id));
+    let rename = Some((name, payload));
 
     append_subtasks(
         store,
@@ -517,6 +548,12 @@ async fn append_subtasks(
     if let Some((user, assistant)) = reserved {
         user_subtask.id = user;
         assistant_subtask.id = assistant;
+    }
+    if let Some(reserved) = &writes.reserved {
+        user_subtask.title = reserved.user_title;
+        assistant_subtask.title = reserved.assistant_title;
+        user_subtask.sender_user_id = 0;
+        user_subtask.progress = 0;
     }
     assistant_subtask.completed_at = writes.assistant_completed;
     if let Some(result) = user_result.as_deref() {

@@ -812,6 +812,11 @@ async def test_executor_callback_projects_managed_parent_comment(
         "_publish_terminal_callback",
         AsyncMock(),
     )
+    monkeypatch.setattr(
+        internal_callback,
+        "forward_event_to_channel_callbacks",
+        AsyncMock(),
+    )
 
     request = internal_callback.CallbackRequest(
         event_type=ResponsesAPIStreamEvents.RESPONSE_COMPLETED.value,

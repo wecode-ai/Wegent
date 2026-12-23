@@ -788,6 +788,7 @@ def test_application_type_handlers_expose_ordered_capabilities() -> None:
 #     assert httpx_mock.get_requests()[0].headers["x-wegent-username"] == "testuser"
 
 
+@pytest.mark.usefixtures("python_reference_routes")
 def test_update_site_access_policy_forwards_idempotency_and_normalized_subjects(
     test_client: TestClient,
     test_token: str,
@@ -832,6 +833,7 @@ def test_update_site_access_policy_forwards_idempotency_and_normalized_subjects(
     }
 
 
+@pytest.mark.usefixtures("python_reference_routes")
 def test_update_site_access_policy_requires_each_subject_to_be_a_single_account(
     test_client: TestClient,
     test_token: str,
@@ -852,6 +854,7 @@ def test_update_site_access_policy_requires_each_subject_to_be_a_single_account(
     assert httpx_mock.get_requests() == []
 
 
+@pytest.mark.usefixtures("python_reference_routes")
 def test_update_site_access_policy_saves_departments_without_personal_grants(
     test_client: TestClient,
     test_token: str,

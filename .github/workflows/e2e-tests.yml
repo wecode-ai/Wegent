@@ -1065,6 +1065,7 @@ jobs:
         run: bash .github/scripts/setup-dingtalk-oauth-e2e.sh
 
       - name: Start backend server
+        id: platform_backend
         env:
           PYTHONPATH: ${{ matrix.shardIndex == 4 && format('{0}/backend/tests/e2e/event_probe:..:.:tests/e2e', github.workspace) || '..:.:tests/e2e' }}
           WEGENT_E2E_EVENT_PROBE_DIR: ${{ matrix.shardIndex == 4 && format('{0}/.ci-artifacts/knowledge-event-probe', github.workspace) || '' }}
@@ -1103,6 +1104,8 @@ jobs:
             export SITES_DIRECTORY_TOKEN="$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"
             echo "::add-mask::$SITES_DIRECTORY_TOKEN"
             echo "SITES_DIRECTORY_TOKEN=$SITES_DIRECTORY_TOKEN" >> "$GITHUB_ENV"
+            export SITES_API_BASE_URL="http://127.0.0.1:18020"
+            echo "SITES_API_BASE_URL=$SITES_API_BASE_URL" >> "$GITHUB_ENV"
           fi
           # Exercise native video completion in the API suite without starting embedded Python Celery.
           cat > "$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend" <<'RUST_E2E'
@@ -1114,6 +1117,9 @@ jobs:
           chmod +x "$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend"
           export WEGENT_RS_BINARY_PATH="$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend"
           export LEGACY_BACKEND_URL=http://127.0.0.1:18004
+          ipc_dir=$(mktemp -d /tmp/wegent-e2e.XXXXXXXX)
+          export WEGENT_IPC_SOCKET="$ipc_dir/backend.sock"
+          echo "ipc_socket=$WEGENT_IPC_SOCKET" >> "$GITHUB_OUTPUT"
           nohup backend-rs/scripts/start-hybrid-backend.sh \
             > backend/backend.log 2>&1 &
           echo $! > backend/backend.pid
@@ -1318,7 +1324,6 @@ jobs:
           done
           package_ready || { cat project-deletion-hybrid.log; exit 1; }
           uv run --no-sync python -m tests.e2e.project_runtime_deletion package \
-            --state "$WEGENT_HYBRID_STATE_FILE" --python-log project-deletion-hybrid.log \
             || { cat project-deletion-hybrid.log; exit 1; }
 
       - name: Verify Docker Executor callbacks and dispatch past binding TTL
@@ -1413,6 +1418,7 @@ jobs:
       - name: Start parallel Backend index worker
         working-directory: ./backend
         env:
+          WEGENT_IPC_SOCKET: ${{ steps.platform_backend.outputs.ipc_socket }}
           DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
           REDIS_URL: redis://redis:6379/0
           SECRET_KEY: test-secret-key-for-ci-testing
@@ -1644,6 +1650,7 @@ jobs:
         if: matrix.shardIndex == 4
         working-directory: ./backend
         env:
+          WEGENT_IPC_SOCKET: ${{ steps.platform_backend.outputs.ipc_socket }}
           DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
           REDIS_URL: redis://redis:6379/0
           ENVIRONMENT: development

@@ -74,6 +74,84 @@ def _normalize_team_icon(content: bytes) -> bytes:
         ) from exc
 
 
+def _get_public_team_icon_asset(
+    db: Session,
+    *,
+    asset_id: int,
+    user_id: int | None = None,
+) -> SubtaskContext | None:
+    query = db.query(SubtaskContext).filter(SubtaskContext.id == asset_id)
+    if user_id is not None:
+        query = query.filter(SubtaskContext.user_id == user_id)
+    asset = query.first()
+    if (
+        asset is None
+        or (asset.type_data or {}).get("public_asset_type") != TEAM_ICON_ASSET_TYPE
+    ):
+        return None
+    return asset
+
+
+async def upload_public_team_icon(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_admin_user),
+) -> PublicTeamIconUploadResponse:
+    """Upload an image used as a public team's canonical icon."""
+    if not file.filename:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Filename is required",
+        )
+    content = await file.read(MAX_TEAM_ICON_BYTES + 1)
+    if len(content) > MAX_TEAM_ICON_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Team icon must not exceed 2 MB",
+        )
+
+    normalized = _normalize_team_icon(content)
+    asset, _ = context_service.upload_attachment(
+        db=db,
+        user_id=current_user.id,
+        filename=f"{uuid.uuid4().hex}.webp",
+        binary_data=normalized,
+    )
+    asset.type_data = {
+        **(asset.type_data or {}),
+        "public_asset_type": TEAM_ICON_ASSET_TYPE,
+    }
+    db.commit()
+    db.refresh(asset)
+    return PublicTeamIconUploadResponse(
+        asset_id=asset.id,
+        url=f"/api/resource-library/assets/team-icons/{asset.id}",
+    )
+
+
+def delete_public_team_icon(
+    asset_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_admin_user),
+) -> None:
+    """Delete an uploaded public team icon owned by the current administrator."""
+    asset = _get_public_team_icon_asset(
+        db,
+        asset_id=asset_id,
+        user_id=current_user.id,
+    )
+    if asset is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Team icon asset not found",
+        )
+    if not context_service.delete_context(db, asset.id, current_user.id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Team icon asset could not be deleted",
+        )
+
+
 def _get_team_description(team: Kind) -> Optional[str]:
     """Extract description from team json."""
     if team.json and isinstance(team.json, dict):

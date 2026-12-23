@@ -258,28 +258,22 @@ class TerminalHandoffGateway(unittest.TestCase):
 
     @contextmanager
     def _interrupt_handoff(
-        self, task_id: int, *, rust: bool, after_pair: bool = False
+        self, task_id: int, *, after_pair: bool = False
     ) -> Iterator[None]:
-        if rust and after_pair:
+        if after_pair:
             # Rust publishes terminal frames after committing the pair and before
             # dispatch. Its RUNNING update occurs after receiver acknowledgement.
             with self._reject_redis_publish():
                 yield
             return
         name = self.marker.replace("-", "_")
-        operation = "UPDATE" if after_pair else "INSERT"
-        condition = (
-            "OLD.status = 'PENDING' AND NEW.status = 'RUNNING'"
-            if after_pair
-            else "NEW.role = 'ASSISTANT'"
-        )
         with SessionLocal() as db:
             db.execute(
                 text(
                     f"""
-                    CREATE TRIGGER {name} BEFORE {operation} ON subtasks
+                    CREATE TRIGGER {name} BEFORE INSERT ON subtasks
                     FOR EACH ROW BEGIN
-                        IF NEW.task_id = {task_id:d} AND {condition} THEN
+                        IF NEW.task_id = {task_id:d} AND NEW.role = 'ASSISTANT' THEN
                             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'E2E handoff write rejected';
                         END IF;
                     END
@@ -313,7 +307,7 @@ class TerminalHandoffGateway(unittest.TestCase):
         subtask_id: int,
         answer: str,
         *,
-        rust: bool,
+        single: bool,
         fail: bool = False,
     ) -> dict:
         event = {
@@ -333,8 +327,8 @@ class TerminalHandoffGateway(unittest.TestCase):
                 }
             },
         }
-        # The single callback is Rust-owned. The batch still routes to Python.
-        if rust:
+        # Rust handles both routes. Only the batch reports failures in HTTP 200.
+        if single:
             return self._json(
                 self.api.post("/api/internal/callback", json=event),
                 500 if fail else 200,
@@ -351,22 +345,48 @@ class TerminalHandoffGateway(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, f"Timed out in {self.id()}")
             time.sleep(0.05)
 
-    def test_python_callback_retries_pipeline_handoff_once(self) -> None:
-        self._retry_pipeline_handoff(rust=False)
+    def test_batch_validates_before_processing_and_counts_lifecycle_events(
+        self,
+    ) -> None:
+        team_id, bots = self._create_team(pipeline=False)
+        task_id, subtask_id = self._seed_running_stage(team_id, bots[0])
+        path = "/api/internal/callback/batch"
+        lifecycle = {
+            "event_type": "response.in_progress",
+            "task_id": task_id,
+            "subtask_id": subtask_id,
+        }
+        done = {
+            **lifecycle,
+            "event_type": "response.completed",
+            "data": {"response": {"status": "completed", "output": []}},
+        }
+        before = self._snapshot(task_id)
+        invalid = self.api.post(path, json=[done, {**lifecycle, "data": 1}])
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(invalid.json()["detail"][0]["loc"], ["body", 1, "data"])
+        self.assertEqual(self._snapshot(task_id), before)
+        result = self._json(self.api.post(path, json=[lifecycle, done, done]))
+        self.assertEqual(
+            result, {"status": "ok", "message": "Processed 1 events, 2 skipped"}
+        )
+        self.assertEqual(self._snapshot(task_id)[1][-1]["status"], "COMPLETED")
+
+    def test_batch_callback_retries_pipeline_handoff_once(self) -> None:
+        self._retry_pipeline_handoff(single=False)
 
     def test_rust_callback_retries_pipeline_handoff_once(self) -> None:
-        self._retry_pipeline_handoff(rust=True)
+        self._retry_pipeline_handoff(single=True)
 
-    def test_python_does_not_recover_cancelled_pipeline(self) -> None:
-        self._cancel_pipeline_recovery(rust=False)
+    def test_batch_does_not_recover_cancelled_pipeline(self) -> None:
+        self._cancel_pipeline_recovery(single=False)
 
     def test_rust_does_not_recover_cancelled_pipeline(self) -> None:
-        self._cancel_pipeline_recovery(rust=True)
+        self._cancel_pipeline_recovery(single=True)
 
-    def _cancel_pipeline_recovery(self, *, rust: bool) -> None:
+    def _cancel_pipeline_recovery(self, *, single: bool) -> None:
         team_id, bots = self._create_team(pipeline=True)
-        runtime = "rust" if rust else "python"
-        queue = f"wegent:terminal-delivery:pending:{runtime}"
+        queue = "wegent:terminal-delivery:pending:rust"
         for after_pair in (False, True):
             with self.subTest(after_pair=after_pair):
                 task_id, source_id = self._seed_running_stage(
@@ -376,7 +396,7 @@ class TerminalHandoffGateway(unittest.TestCase):
                     chat_shell=True,
                 )
                 self._assert_cancelled_handoff(
-                    task_id, source_id, queue, rust=rust, after_pair=after_pair
+                    task_id, source_id, queue, single=single, after_pair=after_pair
                 )
 
     def _assert_cancelled_handoff(
@@ -385,18 +405,14 @@ class TerminalHandoffGateway(unittest.TestCase):
         source_id: int,
         queue: str,
         *,
-        rust: bool,
+        single: bool,
         after_pair: bool,
     ) -> None:
         answer = f"{self.marker}-stage-one"
         member = f"{task_id}:{source_id}"
-        marker = (
-            f"terminal-delivery-callback-{source_id}"
-            if rust
-            else f"pipelineAutoAdvance:{source_id}"
-        )
-        with self._interrupt_handoff(task_id, rust=rust, after_pair=after_pair):
-            self._callback(task_id, source_id, answer, rust=rust, fail=True)
+        marker = f"terminal-delivery-callback-{source_id}"
+        with self._interrupt_handoff(task_id, after_pair=after_pair):
+            self._callback(task_id, source_id, answer, single=single, fail=True)
             self.assertIsNotNone(self.redis.zscore(queue, member))
             self.assertTrue(
                 self.redis.zadd(queue, {member: time.time() + 120}, ch=True)
@@ -418,7 +434,7 @@ class TerminalHandoffGateway(unittest.TestCase):
 
         self.assertTrue(self.redis.zadd(queue, {member: 0}, ch=True))
         self._wait_for(lambda: self.redis.zscore(queue, member) is None)
-        self._callback(task_id, source_id, "late completion", rust=rust)
+        self._callback(task_id, source_id, "late completion", single=single)
         after, rows = self._snapshot(task_id)
         self.assertEqual(after["status"]["status"], "CANCELLED")
         self.assertEqual(after["spec"]["currentStage"], int(after_pair))
@@ -426,18 +442,15 @@ class TerminalHandoffGateway(unittest.TestCase):
         self.assertEqual(rows, expected_rows)
         self.assertNotIn(marker, after["metadata"]["labels"])
         self.assertNotIn("pipelinePendingHandoff", after["metadata"]["labels"])
-        if not rust:
-            with SessionLocal() as db:
-                self.assertIsNone(
-                    db.query(Kind)
-                    .filter_by(
-                        kind="PipelineRecovery", namespace="internal", name=member
-                    )
-                    .one_or_none()
-                )
+        with SessionLocal() as db:
+            self.assertIsNone(
+                db.query(Kind)
+                .filter_by(kind="PipelineRecovery", namespace="internal", name=member)
+                .one_or_none()
+            )
         self.assertFalse(self._model_requests())
 
-    def _retry_pipeline_handoff(self, *, rust: bool) -> None:
+    def _retry_pipeline_handoff(self, *, single: bool) -> None:
         team_id, bot_ids = self._create_team(pipeline=True)
         task_id, subtask_id = self._seed_running_stage(team_id, bot_ids[0])
         answer = f"{self.marker}-stage-one"
@@ -452,29 +465,24 @@ class TerminalHandoffGateway(unittest.TestCase):
         self.addCleanup(socket_messages.close)
         socket_messages.subscribe("socketio")
         self._wait_for(lambda: socket_messages.get_message(timeout=0.1))
-        if rust:
-            # The shared channel also carries ACK probes unrelated to this task.
-            publish_callback_probe(self)
+        # The shared channel also carries ACK probes unrelated to this task.
+        publish_callback_probe(self)
 
-        with self._interrupt_handoff(task_id, rust=rust):
-            self._callback(task_id, subtask_id, answer, rust=rust, fail=True)
+        with self._interrupt_handoff(task_id):
+            self._callback(task_id, subtask_id, answer, single=single, fail=True)
         before, original = self._snapshot(task_id)
         self.assertEqual(before["spec"]["currentStage"], 0, before)
         self.assertEqual(before["status"]["status"], "PENDING", before)
         self.assertEqual(len(original), 2, original)
-        marker = (
-            f"terminal-delivery-callback-{subtask_id}"
-            if rust
-            else f"pipelineAutoAdvance:{subtask_id}"
-        )
+        marker = f"terminal-delivery-callback-{subtask_id}"
         self.assertIn(marker, before["metadata"]["labels"])
         self.assertEqual(original[-1]["status"], "COMPLETED", original)
         self.assertEqual(original[-1]["result"]["value"], answer)
         self.assertFalse(self._model_requests())
 
-        with self._interrupt_handoff(task_id, rust=rust, after_pair=True):
+        with self._interrupt_handoff(task_id, after_pair=True):
             self._callback(
-                task_id, subtask_id, "late callback payload", rust=rust, fail=True
+                task_id, subtask_id, "late callback payload", single=single, fail=True
             )
         prepared, saved_rows = self._snapshot(task_id)
         self.assertEqual(prepared["spec"]["currentStage"], 1, prepared)
@@ -485,15 +493,14 @@ class TerminalHandoffGateway(unittest.TestCase):
 
         with self._block_pipeline_receiver(task_id, saved_rows[-1]["id"]):
             self._callback(
-                task_id, subtask_id, "unaccepted callback", rust=rust, fail=True
+                task_id, subtask_id, "unaccepted callback", single=single, fail=True
             )
             running, pending_rows = self._snapshot(task_id)
-            expected_status = "PENDING" if rust else "RUNNING"
+            expected_status = "PENDING"
             self.assertEqual(running["status"]["status"], expected_status, running)
             self.assertEqual(pending_rows[-1]["status"], expected_status, pending_rows)
             self.assertIn(marker, running["metadata"]["labels"])
-            if rust:
-                self.assertIn("pipelinePendingHandoff", running["metadata"]["labels"])
+            self.assertIn("pipelinePendingHandoff", running["metadata"]["labels"])
             self.assertFalse(self._model_requests())
 
         assistant_id = saved_rows[-1]["id"]
@@ -509,7 +516,7 @@ class TerminalHandoffGateway(unittest.TestCase):
         )
         lease_key = f"wegent:lock:pipeline-execution:{task_id}:{assistant_id}"
         with self._reject_terminal_write(task_id, assistant_id):
-            self._callback(task_id, subtask_id, "late callback payload", rust=rust)
+            self._callback(task_id, subtask_id, "late callback payload", single=single)
             self._wait_for(lambda: self.redis.get(f"chat:streaming:{assistant_id}"))
             self._wait_for(
                 lambda: next(
@@ -522,11 +529,10 @@ class TerminalHandoffGateway(unittest.TestCase):
                 )
             )
             inflight, _ = self._snapshot(task_id)
-            intent = "pipelinePendingHandoff" if rust else marker
+            intent = "pipelinePendingHandoff"
             self.assertIn(intent, inflight["metadata"]["labels"])
             self.assertEqual(inflight["status"]["status"], "RUNNING")
-            if rust:
-                assert_intermediate_frames(self, socket_messages, task_id, subtask_id)
+            assert_intermediate_frames(self, socket_messages, task_id, subtask_id)
             self.assertTrue(self.redis.exists(lease_key))
             release = self._json(
                 self.model.post("/stream-rules/release", json={"matchText": answer})
@@ -552,9 +558,9 @@ class TerminalHandoffGateway(unittest.TestCase):
         after, rows = self._wait_for(completed)
         self._wait_for(lambda: not self.redis.exists(lease_key), timeout=40)
         duplicate = self._callback(
-            task_id, subtask_id, "duplicate callback payload", rust=rust
+            task_id, subtask_id, "duplicate callback payload", single=single
         )
-        if not rust:
+        if not single:
             self.assertIn("1 skipped", duplicate["message"])
         self.assertEqual(after["status"]["status"], "COMPLETED", (after, rows))
         self.assertEqual(after["spec"]["currentStage"], 1, after)
@@ -744,7 +750,7 @@ class TerminalHandoffGateway(unittest.TestCase):
         self.assertEqual(self._snapshot(task_id)[1][-1]["result"]["value"], answer)
         self.assertEqual(len(self._model_requests()), 1)
 
-    def test_python_discovers_handoff_committed_before_redis_registration(self) -> None:
+    def test_batch_retries_after_rejected_redis_registration(self) -> None:
         team_id, bots = self._create_team(pipeline=True)
         task_id, subtask_id = self._seed_running_stage(team_id, bots[0])
         first, second = f"{self.marker}-first", f"{self.marker}-second"
@@ -754,20 +760,18 @@ class TerminalHandoffGateway(unittest.TestCase):
             )
         )
         member = f"{task_id}:{subtask_id}"
-        queue = "wegent:terminal-delivery:pending:python"
+        queue = "wegent:terminal-delivery:pending:rust"
+        before = self._snapshot(task_id)
         self.redis.execute_command("ACL", "SETUSER", "default", "-zadd")
         try:
-            self._callback(task_id, subtask_id, first, rust=False, fail=True)
-            task, rows = self._snapshot(task_id)
-            self.assertEqual(task["status"]["status"], "PENDING")
-            self.assertEqual(rows[-1]["status"], "COMPLETED")
-            self.assertIn(
-                f"pipelineAutoAdvance:{subtask_id}", task["metadata"]["labels"]
-            )
+            self._callback(task_id, subtask_id, first, single=False, fail=True)
+            # Rust registers recovery before committing the terminal result.
+            self.assertEqual(self._snapshot(task_id), before)
             self.assertIsNone(self.redis.zscore(queue, member))
             self.assertFalse(self._model_requests())
         finally:
             self.redis.execute_command("ACL", "SETUSER", "default", "+zadd")
+        self._callback(task_id, subtask_id, first, single=False)
         self._wait_for(
             lambda: self._snapshot(task_id)[0]["status"]["status"] == "COMPLETED"
         )
@@ -777,7 +781,7 @@ class TerminalHandoffGateway(unittest.TestCase):
         self.assertEqual(rows[-1]["result"]["value"], second)
         self.assertEqual(len(self._model_requests()), 1)
 
-    def test_python_replays_committed_result_after_redis_publish_failure(self) -> None:
+    def test_batch_replays_committed_result_after_redis_publish_failure(self) -> None:
         team_id, bots = self._create_team(pipeline=False)
         task_id, subtask_id = self._seed_running_stage(team_id, bots[0])
         result = f"{self.marker}-committed"
@@ -786,10 +790,10 @@ class TerminalHandoffGateway(unittest.TestCase):
         subscriber.subscribe(f"callback:channel:{subtask_id}")
         self._wait_for(lambda: subscriber.get_message(timeout=0.1))
         with self._reject_redis_publish():
-            self._callback(task_id, subtask_id, result, rust=False, fail=True)
+            self._callback(task_id, subtask_id, result, single=False, fail=True)
             self.assertEqual(self._snapshot(task_id)[1][-1]["status"], "COMPLETED")
 
-        self._callback(task_id, subtask_id, "duplicate result", rust=False)
+        self._callback(task_id, subtask_id, "duplicate result", single=False)
 
         def terminal_event() -> dict | None:
             message = subscriber.get_message(timeout=0.1)
@@ -800,7 +804,7 @@ class TerminalHandoffGateway(unittest.TestCase):
         event = self._wait_for(terminal_event)
         self.assertEqual(event["type"], "done")
         self.assertEqual(event["result"]["value"], result)
-        self._callback(task_id, subtask_id, "second duplicate", rust=False)
+        self._callback(task_id, subtask_id, "second duplicate", single=False)
         self.assertIsNone(subscriber.get_message(timeout=0.25))
 
     def test_rust_retries_post_commit_redis_publish(self) -> None:
@@ -813,7 +817,7 @@ class TerminalHandoffGateway(unittest.TestCase):
                 json={"matchText": first, "responseContent": second, "holdDone": True},
             )
         )
-        self._callback(task_id, parent_id, first, rust=True)
+        self._callback(task_id, parent_id, first, single=True)
         assistant_id = self._snapshot(task_id)[1][-1]["id"]
         marker = f"terminal-delivery-callback-{assistant_id}"
         subscription = self.redis.pubsub()

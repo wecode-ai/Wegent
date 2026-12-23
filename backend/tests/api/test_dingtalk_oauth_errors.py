@@ -25,7 +25,9 @@ def test_directory_refresh_preserves_busy_retry_response(
     app.include_router(wiki_router, prefix="/wiki")
     app.dependency_overrides[get_db] = lambda: test_db
     app.dependency_overrides[get_current_user] = lambda: test_user
-    monkeypatch.setattr(DingTalkDocService, "is_configured", lambda user: True)
+    monkeypatch.setattr(
+        DingTalkDocService, "is_configured", lambda user, db, service_id="docs": True
+    )
     monkeypatch.setattr(
         DingTalkDocService,
         "get_user_dingtalk_mcp_url",

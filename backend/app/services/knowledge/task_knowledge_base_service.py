@@ -8,21 +8,27 @@ Service for task knowledge base (group chat) binding management.
 
 import logging
 from datetime import datetime
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, NamedTuple, Optional
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.ipc import tasks as task_member_service
 from app.models.kind import Kind
-from app.models.task import TaskResource
 from app.models.user import User
 from app.schemas.kind import KnowledgeBaseTaskRef
 from app.services.knowledge.knowledge_service import KnowledgeService
 from app.services.share import knowledge_share_service
-from app.services.task_member_service import task_member_service
-from app.stores.tasks import task_store
+
+if TYPE_CHECKING:
+    from app.models.task import TaskResource
 
 logger = logging.getLogger(__name__)
+
+
+class _BindingSnapshot(NamedTuple):
+    id: int
+    json: dict
 
 
 class BoundKnowledgeBaseDetail:
@@ -66,13 +72,27 @@ class TaskKnowledgeBaseService:
 
     MAX_BOUND_KNOWLEDGE_BASES = 10
 
-    def get_task(self, db: Session, task_id: int) -> Optional[TaskResource]:
+    @staticmethod
+    def _update_json(db, *, task, payload):
+        from app.stores.tasks import task_store
+
+        task_store.update_json(db, task=task, payload=payload)
+
+    def get_task(self, db: Session, task_id: int) -> Optional["TaskResource"]:
         """Get a task by ID"""
+        from app.stores.tasks import task_store
+
         return task_store.get_regular_active_task(db, task_id=task_id)
 
     def get_user(self, db: Session, user_id: int) -> Optional[User]:
         """Get a user by ID"""
         return db.query(User).filter(User.id == user_id, User.is_active == True).first()
+
+    def _binding_task(self, db: Session, task_id: int) -> Optional[_BindingSnapshot]:
+        document = task_member_service.snapshot(task_id, "regular")
+        if document is None:
+            return None
+        return _BindingSnapshot(id=task_id, json=document)
 
     def is_group_chat(self, db: Session, task_id: int) -> bool:
         """Check if a task is configured as a group chat"""
@@ -378,7 +398,7 @@ class TaskKnowledgeBaseService:
     def _migrate_kb_ref_to_include_id(
         self,
         db: Session,
-        task: TaskResource,
+        task: "TaskResource",
         ref_index: int,
         kb_id: int,
     ) -> None:
@@ -402,7 +422,7 @@ class TaskKnowledgeBaseService:
                 kb_refs[ref_index]["id"] = kb_id
                 spec["knowledgeBaseRefs"] = kb_refs
                 task_json["spec"] = spec
-                task_store.update_json(db, task=task, payload=task_json)
+                self._update_json(db, task=task, payload=task_json)
                 db.commit()
                 logger.info(
                     f"Migrated KB reference from name to ID: "
@@ -418,19 +438,10 @@ class TaskKnowledgeBaseService:
     def _batch_migrate_kb_refs(
         self,
         db: Session,
-        task: TaskResource,
+        task: _BindingSnapshot,
         refs_to_migrate: list[tuple[int, int]],
     ) -> None:
-        """Batch migrate KB references to include ID field.
-
-        This method performs a single DB commit for all migrations,
-        which is more efficient than individual commits.
-
-        Args:
-            db: Database session
-            task: TaskResource object
-            refs_to_migrate: List of (ref_index, kb_id) tuples
-        """
+        """Ask Rust to backfill IDs only if the saved references still match."""
         if not refs_to_migrate:
             return
 
@@ -439,28 +450,12 @@ class TaskKnowledgeBaseService:
             spec = task_json.get("spec", {})
             kb_refs = spec.get("knowledgeBaseRefs", []) or []
 
-            migrated_names = []
-            for ref_index, kb_id in refs_to_migrate:
-                if 0 <= ref_index < len(kb_refs):
-                    old_name = kb_refs[ref_index].get("name")
-                    kb_refs[ref_index]["id"] = kb_id
-                    migrated_names.append(f"{old_name}->id={kb_id}")
-
-            spec["knowledgeBaseRefs"] = kb_refs
-            task_json["spec"] = spec
-            task_store.update_json(db, task=task, payload=task_json)
-            db.commit()
-
-            logger.info(
-                f"Batch migrated KB references from name to ID: "
-                f"task_id={task.id}, refs=[{', '.join(migrated_names)}]"
-            )
-        except Exception as e:
-            logger.warning(
-                f"Failed to batch migrate KB refs: task_id={task.id}, "
-                f"refs_count={len(refs_to_migrate)}, error={e}"
-            )
-            db.rollback()
+            if not task_member_service.backfill(task.id, kb_refs, refs_to_migrate):
+                logger.info("Skipped stale knowledge refs for task %s", task.id)
+        except Exception:
+            # The legacy upgrade is best-effort. It must not invalidate a
+            # successful read or roll back the caller's unrelated changes.
+            logger.warning("Could not upgrade refs for task %s", task.id, exc_info=True)
 
     def get_bound_knowledge_bases(
         self, db: Session, task_id: int, user_id: int
@@ -486,12 +481,12 @@ class TaskKnowledgeBaseService:
             HTTPException: If user is not a member or task not found
         """
         # Verify user is a member of the group chat
-        if not task_member_service.is_member(db, task_id, user_id):
+        if not task_member_service.is_member(task_id, user_id):
             raise HTTPException(
                 status_code=403, detail="You are not a member of this group chat"
             )
 
-        task = self.get_task(db, task_id)
+        task = self._binding_task(db, task_id)
         if not task:
             raise HTTPException(status_code=404, detail="Task not found")
 
@@ -568,12 +563,10 @@ class TaskKnowledgeBaseService:
         Returns:
             List of knowledge base IDs
         """
-        task = self.get_task(db, task_id)
+        task = self._binding_task(db, task_id)
         if not task:
             return []
-        if user_id is not None and not task_member_service.is_member(
-            db, task_id, user_id
-        ):
+        if user_id is not None and not task_member_service.is_member(task_id, user_id):
             return []
 
         task_json = task.json if isinstance(task.json, dict) else {}
@@ -634,7 +627,7 @@ class TaskKnowledgeBaseService:
             raise HTTPException(status_code=400, detail="This task is not a group chat")
 
         # Verify user is a member
-        if not task_member_service.is_member(db, task_id, user_id):
+        if not task_member_service.is_member(task_id, user_id):
             raise HTTPException(
                 status_code=403, detail="You are not a member of this group chat"
             )
@@ -690,7 +683,7 @@ class TaskKnowledgeBaseService:
         # Update task spec
         spec["knowledgeBaseRefs"] = kb_refs
         task_json["spec"] = spec
-        task_store.update_json(db, task=task, payload=task_json)
+        self._update_json(db, task=task, payload=task_json)
         db.commit()
         db.refresh(task)
 
@@ -741,7 +734,7 @@ class TaskKnowledgeBaseService:
             HTTPException: On validation or permission errors
         """
         # Verify user is a member
-        if not task_member_service.is_member(db, task_id, user_id):
+        if not task_member_service.is_member(task_id, user_id):
             raise HTTPException(
                 status_code=403, detail="You are not a member of this group chat"
             )
@@ -782,7 +775,7 @@ class TaskKnowledgeBaseService:
         # Update task spec
         spec["knowledgeBaseRefs"] = new_refs
         task_json["spec"] = spec
-        task_store.update_json(db, task=task, payload=task_json)
+        self._update_json(db, task=task, payload=task_json)
         db.commit()
 
         logger.info(
@@ -794,7 +787,7 @@ class TaskKnowledgeBaseService:
     def sync_subtask_kb_to_task(
         self,
         db: Session,
-        task: TaskResource,
+        task: "TaskResource",
         knowledge_id: int,
         user_id: int,
         user_name: str,
@@ -911,7 +904,7 @@ class TaskKnowledgeBaseService:
             # Update task spec
             spec["knowledgeBaseRefs"] = kb_refs
             task_json["spec"] = spec
-            task_store.update_json(db, task=task, payload=task_json)
+            self._update_json(db, task=task, payload=task_json)
             db.commit()
             db.refresh(task)
 
@@ -932,7 +925,7 @@ class TaskKnowledgeBaseService:
     def sync_subtask_kb_scope_to_task(
         self,
         db: Session,
-        task: TaskResource,
+        task: "TaskResource",
         knowledge_id: int,
         document_ids: list[int],
         user_id: int,
@@ -1087,7 +1080,7 @@ class TaskKnowledgeBaseService:
 
             spec["knowledgeBaseScopes"] = next_scope_refs
             task_json["spec"] = spec
-            task_store.update_json(db, task=task, payload=task_json)
+            self._update_json(db, task=task, payload=task_json)
             db.commit()
             db.refresh(task)
             logger.info(

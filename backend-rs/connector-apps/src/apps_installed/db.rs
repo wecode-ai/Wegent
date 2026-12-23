@@ -510,10 +510,17 @@ pub async fn has_connector_history<M: Mysql>(
     user_id: i64,
     slug: &str,
 ) -> MysqlResult<bool> {
-    let row:Option<KindRow>=mysql.fetch_optional(format!(
+    Ok(connector_history(mysql, user_id, slug).await?.is_some())
+}
+
+pub(crate) async fn connector_history<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    slug: &str,
+) -> MysqlResult<Option<KindRow>> {
+    mysql.fetch_optional(format!(
         "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' AND kinds.name = {} AND kinds.user_id = {user_id} LIMIT 1",
-        quote_sql_literal(slug)),()).await?;
-    Ok(row.is_some())
+        quote_sql_literal(slug)),()).await
 }
 
 #[cfg(test)]
