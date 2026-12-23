@@ -435,6 +435,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         cloud,
         control,
         rpc,
+        events,
         peer,
         peerContender: cloud.duplicateAppContender,
         uiTimeoutMs,
@@ -442,7 +443,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       })
 
       // Remount settings to prove consent persistence before revoking it locally.
-      await control.command('navigate', 'body', { value: '/' })
+      // verifyRemoteAntigravityModelSync already leaves Machine A on '/'.
       await control.command('navigate', 'body', { value: '/settings/connections' })
       await control.command('waitFor', TOGGLE)
       await until(

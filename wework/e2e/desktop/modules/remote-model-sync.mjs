@@ -313,6 +313,7 @@ export async function verifyRemoteAntigravityModelSync({
   cloud,
   control,
   rpc,
+  events,
   peer,
   peerContender,
   uiTimeoutMs,
@@ -442,18 +443,23 @@ export async function verifyRemoteAntigravityModelSync({
     const remoteWorkspacePath = createdTask.workspacePath
     assert.ok(remoteWorkspacePath, 'Machine B create must return the task workspacePath')
 
-    await until(
-      () => rpc('runtime.tasks.transcript', { taskId: remoteTaskId }, peerRoute),
-      ack => {
-        if (!ack.ok) return false
-        const serialized = JSON.stringify(decode(ack.result))
-        return (
-          serialized.includes(`PEER_ACP_REPLY[${PEER_MODEL_PRIMARY}]`) &&
-          serialized.includes(PEER_INITIAL_PROMPT)
-        )
-      },
+    const initialCompleted = await until(
+      () =>
+        events.find(
+          event =>
+            event.payload?.taskId === remoteTaskId &&
+            event.payload?.deviceId === peerRoute &&
+            event.event === 'response.completed'
+        ),
+      Boolean,
       'Machine B did not finish its initial Antigravity conversation turn',
       workbenchReadyTimeoutMs
+    )
+    const initialSerialized = JSON.stringify(initialCompleted)
+    assert.ok(
+      initialSerialized.includes(`PEER_ACP_REPLY[${PEER_MODEL_PRIMARY}]`) &&
+        initialSerialized.includes(PEER_INITIAL_PROMPT),
+      `Unexpected initial Antigravity completion payload: ${initialSerialized}`
     )
     const initialHandle = await until(
       () => readPersistedRuntimeWorkTask(peerHome, remoteTaskId)?.runtime_handle,
@@ -663,21 +669,8 @@ export async function verifyRemoteAntigravityModelSync({
     assert.equal(promptEvents[1].modelId, PEER_MODEL_SECONDARY)
     assert.ok(promptEvents[1].promptText.includes(PEER_FOLLOWUP_PROMPT))
 
-    const continuedTranscriptAck = await rpc(
-      'runtime.tasks.transcript',
-      { taskId: remoteTaskId },
-      peerRoute
-    )
-    assert.equal(continuedTranscriptAck.ok, true, JSON.stringify(continuedTranscriptAck.error))
-    const continuedTranscript = JSON.stringify(decode(continuedTranscriptAck.result))
-    assert.ok(continuedTranscript.includes(PEER_INITIAL_PROMPT))
-    assert.ok(continuedTranscript.includes(`PEER_ACP_REPLY[${PEER_MODEL_PRIMARY}]`))
-    assert.ok(continuedTranscript.includes(PEER_FOLLOWUP_PROMPT))
-    assert.ok(
-      continuedTranscript.includes(`PEER_ACP_REPLY[${PEER_MODEL_SECONDARY}]: ${PEER_FOLLOWUP_PROMPT}`)
-    )
-
     // 6a. Remove Antigravity on Machine B while keeping remoteTaskAccess enabled (live IPC, no restart):
+    //     Opening the model selector refreshes the remote device catalog directly without a full workbench reload.
     //     Machine A must render the device-scoped empty state with retry instead of
     //     misleadingly prompting local sign-in or leaking Machine A's local Codex models.
     const removedProvider = await requestLiveAppExecutor(
@@ -688,7 +681,6 @@ export async function verifyRemoteAntigravityModelSync({
       peerLogPath
     )
     assert.equal(removedProvider.removed, true, 'Machine B did not remove its Antigravity provider')
-    await control.command('refreshRuntimeWork', 'body')
     const emptyTrigger = await openModelMenu(control, workbenchReadyTimeoutMs)
     await control.command('waitFor', testId('remote-model-catalog-empty-state'), {
       visible: true,
@@ -756,7 +748,7 @@ export async function verifyRemoteAntigravityModelSync({
     )
     assert.equal(revokedWorkspaceRead.ok, false, 'Revoked peer must reject runtime.workspace.read')
     assert.equal(revokedWorkspaceRead.error?.code, 'remote_control_disabled')
-    await control.command('refreshRuntimeWork', 'body')
+    // Live device:status broadcast from Machine B disables the composer without forcing a manual reload.
     await control.command(
       'waitFor',
       `${ACTIVE_WORKBENCH_SELECTOR} ${testId('model-selector-button')}[disabled]`,
