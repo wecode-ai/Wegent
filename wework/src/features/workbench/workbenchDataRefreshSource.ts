@@ -17,7 +17,12 @@ import type {
 } from '@/types/api'
 import { isRemoteTaskDevice } from '@/lib/device-capabilities'
 import { normalizeRuntimeWorkspacePath } from '@/lib/runtime-project'
-import type { CloudRuntimeState, CloudWorkCheckKey, CloudWorkCheckStatus } from '@/types/workbench'
+import type {
+  CloudRuntimeState,
+  CloudWorkCheckKey,
+  CloudWorkCheckStatus,
+  CloudWorkStatus,
+} from '@/types/workbench'
 import {
   EMPTY_CLOUD_RUNTIME_STATE,
   EMPTY_RUNTIME_WORK,
@@ -440,23 +445,39 @@ export function createWorkbenchDataRefreshSource(
   let deviceInventory: CloudWorkCheckStatus = 'idle'
   let lastSettledDeviceInventory: CloudWorkCheckStatus = 'idle'
   let cloudWorkStatus = selectCloudWorkStatus(cloudRuntimeState, deviceInventory)
+  const sameCloudWorkStatus = (left: CloudWorkStatus, right: CloudWorkStatus) =>
+    left.availability === right.availability &&
+    left.deviceInventory === right.deviceInventory &&
+    left.error === right.error &&
+    left.updatedAt === right.updatedAt &&
+    left.checks.teams === right.checks.teams &&
+    left.checks.devices === right.checks.devices &&
+    left.checks.runtimeWork === right.checks.runtimeWork
   const publishCloudWorkStatus = () => {
-    cloudWorkStatus = selectCloudWorkStatus(cloudRuntimeState, deviceInventory)
+    const next = selectCloudWorkStatus(cloudRuntimeState, deviceInventory)
+    if (sameCloudWorkStatus(cloudWorkStatus, next)) return
+    cloudWorkStatus = next
     listeners.forEach(listener => listener())
   }
   const updateCloudRuntimeState = (next: CloudRuntimeState) => {
     cloudRuntimeState = next
     publishCloudWorkStatus()
   }
-  const setDeviceInventory = (status: CloudWorkCheckStatus) => {
+  const setDeviceInventory = (status: CloudWorkCheckStatus, publish = true) => {
     if (deviceInventory === status) return
     deviceInventory = status
     if (status !== 'syncing') lastSettledDeviceInventory = status
-    publishCloudWorkStatus()
+    if (publish) publishCloudWorkStatus()
   }
-  const settleDeviceInventory = (result: PromiseSettledResult<DeviceInfo[]>) =>
+  const startDeviceInventorySync = () => {
+    if (deviceInventory === 'idle' || deviceInventory === 'unavailable') {
+      setDeviceInventory('syncing')
+    }
+  }
+  const settleDeviceInventory = (result: PromiseSettledResult<DeviceInfo[]>, publish = true) =>
     setDeviceInventory(
-      result.status === 'rejected' ? 'unavailable' : result.value.length ? 'available' : 'empty'
+      result.status === 'rejected' ? 'unavailable' : result.value.length ? 'available' : 'empty',
+      publish
     )
   let cloudBackgroundRequest: CloudBackgroundRequest | null = null
   let workListRefreshRevision = 0
@@ -675,7 +696,7 @@ export function createWorkbenchDataRefreshSource(
         cloudDeviceRefresh?.abort()
         cloudDeviceRefresh = null
         cloudDeviceRevision++
-        setDeviceInventory('syncing')
+        startDeviceInventorySync()
       }
       const inventoryRevision = cloudDeviceRevision
       const candidateDeletedDeviceIds = listCloudDevices
@@ -701,10 +722,7 @@ export function createWorkbenchDataRefreshSource(
       )
       const loadedDevices = await devicesRequest
       const ownsDeviceResult = () => inventoryRevision === cloudDeviceRevision
-      if (loadedDevices && ownsDeviceResult() && isCurrentRefresh() && !options.isCancelled?.())
-        settleDeviceInventory(loadedDevices)
-
-      if (
+      const canApplyLoadedDevices = Boolean(
         isCurrentRefresh() &&
         !options?.isCancelled?.() &&
         revision != null &&
@@ -712,7 +730,11 @@ export function createWorkbenchDataRefreshSource(
         transport.cloudBackgroundApi === backgroundApi &&
         ownsDeviceResult() &&
         loadedDevices
-      ) {
+      )
+      if (loadedDevices && ownsDeviceResult() && isCurrentRefresh() && !options.isCancelled?.())
+        settleDeviceInventory(loadedDevices, !canApplyLoadedDevices)
+
+      if (canApplyLoadedDevices && loadedDevices && revision != null) {
         if (loadedDevices.status === 'rejected') {
           updateCloudRuntimeState(
             updateCloudRuntimeDevices(cloudRuntimeState, revision, loadedDevices)
@@ -1147,7 +1169,7 @@ export function createWorkbenchDataRefreshSource(
     cloudDeviceRefresh?.abort()
     const controller = new AbortController()
     cloudDeviceRefresh = controller
-    setDeviceInventory('syncing')
+    startDeviceInventorySync()
     const candidateDeletedDeviceIds = collectCandidateDeletedDeviceIds(
       localRuntimeWork.getInventory()
     )
@@ -1155,7 +1177,7 @@ export function createWorkbenchDataRefreshSource(
     const result = await readCloudDevices(list, controller.signal, candidateDeletedDeviceIds)
     if (cloudDeviceRefresh === controller) cloudDeviceRefresh = null
     if (!isCurrent() || revision !== cloudDeviceRevision) return
-    settleDeviceInventory(result)
+    settleDeviceInventory(result, false)
     const previousHadAuthoritative = canPruneUnknownRemoteHosts(cloudRuntimeState)
     const previousSignature = latestAuthoritativeDeviceSignature
     const previousDeletedSignature = latestAuthoritativeDeletedSignature
@@ -1212,7 +1234,7 @@ export function createWorkbenchDataRefreshSource(
     const user = readUser()
     const isCurrent = captureOwner()
     const revision = ++deviceListRevision
-    if (!listCloudDevices) setDeviceInventory('syncing')
+    if (!listCloudDevices) startDeviceInventorySync()
     let devices: DeviceInfo[]
     try {
       devices = await loadDevicesForRefresh(
