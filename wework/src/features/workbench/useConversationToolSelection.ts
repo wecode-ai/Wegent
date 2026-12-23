@@ -37,13 +37,32 @@ function appKeyIndex(instances: ConversationToolInstance[]) {
   return index
 }
 
-export function deviceAntigravityBilling(instances: ConversationToolInstance[] | undefined) {
-  return instances?.[appKeyIndex(instances)]?.use_for_new_chats
+export interface AntigravityBillingState {
+  known: boolean
+  useAppKey: boolean
+}
+
+// An absent inventory cannot tell whether the chosen billing mode still matches.
+// A loaded inventory without an App Key entry means subscription billing.
+export function deviceAntigravityBilling(
+  instances: ConversationToolInstance[] | undefined
+): AntigravityBillingState {
+  if (!instances) return { known: false, useAppKey: false }
+  return {
+    known: true,
+    useAppKey: instances[appKeyIndex(instances)]?.use_for_new_chats === true,
+  }
 }
 
 function inventory(instances: ConversationToolInstance[], failed = false) {
   const appIndex = appKeyIndex(instances)
-  return { instances, failed, appIndex, useAppKey: instances[appIndex]?.use_for_new_chats }
+  return {
+    instances,
+    failed,
+    appIndex,
+    useAppKey: instances[appIndex]?.use_for_new_chats,
+    billingPending: false,
+  }
 }
 
 type Inventory = ReturnType<typeof inventory>
@@ -67,7 +86,11 @@ function createToolCatalog(deviceId: string | null | undefined, read: ReadCatalo
         const billing = await readProviderInventory(event, read, deviceId)
         if (typeof billing.antigravity_app_key !== 'boolean')
           throw new Error('Antigravity billing unavailable')
-        return { ...previous, useAppKey: billing.antigravity_app_key }
+        return {
+          ...previous,
+          useAppKey: billing.antigravity_app_key,
+          billingPending: false,
+        }
       }
       const catalog = await readProviderInventory(
         event?.detail.billingOnly ? undefined : event,
@@ -98,11 +121,17 @@ function createToolCatalog(deviceId: string | null | undefined, read: ReadCatalo
             ? billingBase
             : undefined
       if (useAppKey !== undefined && previous) {
-        resource.update(() => ({ ...previous, useAppKey }))
+        resource.update(() => ({ ...previous, useAppKey, billingPending: false }))
         return
       }
       change = { event, previous }
-      resource.update(() => undefined)
+      if (previous) {
+        // Keep the last inventory visible while billing eligibility is reread.
+        // Pending billing is not execution-ready until the new value settles.
+        resource.update(data => (data ? { ...data, billingPending: true } : data))
+      } else {
+        resource.update(() => undefined)
+      }
       void resource.reload()
     },
   }
@@ -113,8 +142,13 @@ function createToolCatalog(deviceId: string | null | undefined, read: ReadCatalo
 type ToolCatalog = ReturnType<typeof createToolCatalog>
 const liveCatalogs = new WeakMap<ReadCatalog, Map<string, ToolCatalog>>()
 
-export function currentAntigravityBilling(read: ReadCatalog | undefined, device: string) {
-  return read && liveCatalogs.get(read)?.get(device)?.getSnapshot().data?.useAppKey
+export function currentAntigravityBilling(
+  read: ReadCatalog | undefined,
+  device: string
+): AntigravityBillingState {
+  const data = read ? liveCatalogs.get(read)?.get(device)?.getSnapshot().data : undefined
+  if (!data || data.billingPending) return { known: false, useAppKey: false }
+  return { known: true, useAppKey: data.useAppKey === true }
 }
 
 function catalogForPane(device: string | null | undefined, read: ReadCatalog | undefined) {

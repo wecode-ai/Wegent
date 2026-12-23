@@ -2,6 +2,8 @@ import i18n from '@/i18n'
 import { createPaneSubmissionCommands } from '@/components/layout/workbenchPaneSubmissionCommands'
 import { createPaneQueueGoalCommands } from '@/components/layout/workbenchPaneQueueGoalCommands'
 import { sendTemporaryChatMessage } from '@/components/layout/workspace-panels/temporaryChatSend'
+import { runtimePaneQueue } from '@/components/layout/workspace-panels/runtimePaneQueues'
+import { RuntimeConversationQueue } from '@wegent/collaboration/execution/runtimeConversationQueue'
 import type { RuntimePaneQueuedMessage } from '@/types/workbench'
 import type { Attachment, DeviceInfo, RuntimeTaskAddress, UnifiedModel } from '@/types/api'
 import { act, renderHook, waitFor } from '@testing-library/react'
@@ -153,7 +155,8 @@ function temporarySendContext({
   } as unknown as TemporarySendContext
 }
 
-test('keeps the next draft while the first side chat is opening and releases it on failure', async () => {
+test('admits the next draft to the opening side chat queue and binds it to the created task', async () => {
+  const queue = new RuntimeConversationQueue<number>()
   const capture = vi.fn(() => [])
   const context = temporarySendContext({
     instanceId: 'opening-side-chat',
@@ -163,8 +166,48 @@ test('keeps the next draft while the first side chat is opening and releases it 
     addExistingAttachment: vi.fn(),
     sendRuntimePaneMessage: vi.fn(),
   })
+  const lifecycleStore = context.lifecycleStore
   context.address = null
   context.createTask = undefined
+  context.conversationQueue = queue
+  let finish!: (address: RuntimeTaskAddress | false) => void
+  context.createTemporaryRuntimeTask = vi.fn(
+    () =>
+      new Promise<RuntimeTaskAddress | false>(resolve => {
+        finish = resolve
+      })
+  )
+
+  const opening = sendTemporaryChatMessage(context, 'first')
+  expect(context.sessionCommands.nativeSubmissionPending()).toBe(true)
+  await expect(sendTemporaryChatMessage(context, 'new draft')).resolves.toBe(true)
+  expect(context.createTemporaryRuntimeTask).toHaveBeenCalledTimes(1)
+  expect(queue.getSnapshot()).toMatchObject([{ content: 'new draft', status: 'queued' }])
+  expect(context.setInput).toHaveBeenCalledTimes(2)
+
+  const target = { deviceId: 'device', taskId: 'opened-task' }
+  finish(target)
+  await expect(opening).resolves.toBe(true)
+  expect(queue.getSnapshot()).toEqual([])
+  expect(runtimePaneQueue(lifecycleStore, target, 'opening-side-chat').getSnapshot()).toMatchObject(
+    [{ content: 'new draft', status: 'queued' }]
+  )
+})
+
+test('retains the queued next draft when opening the first side chat fails', async () => {
+  const queue = new RuntimeConversationQueue<number>()
+  const capture = vi.fn(() => [])
+  const context = temporarySendContext({
+    instanceId: 'opening-failed-side-chat',
+    attachments: [],
+    captureAttachmentsForScope: capture,
+    resetAttachments: vi.fn(),
+    addExistingAttachment: vi.fn(),
+    sendRuntimePaneMessage: vi.fn(),
+  })
+  context.address = null
+  context.createTask = undefined
+  context.conversationQueue = queue
   let fail!: () => void
   context.createTemporaryRuntimeTask = vi.fn(
     () =>
@@ -172,20 +215,17 @@ test('keeps the next draft while the first side chat is opening and releases it 
         fail = () => resolve(false)
       })
   )
-  for (const question of ['first', 'second']) {
-    const opening = sendTemporaryChatMessage(context, question)
-    try {
-      expect(context.sessionCommands.nativeSubmissionPending()).toBe(true)
-      await expect(sendTemporaryChatMessage(context, 'new draft')).resolves.toBe(false)
-    } finally {
-      fail()
-    }
-    await expect(opening).resolves.toBe(false)
-    expect(context.sessionCommands.nativeSubmissionPending()).toBe(false)
-  }
-  expect(context.createTemporaryRuntimeTask).toHaveBeenCalledTimes(2)
-  expect(context.setInput).toHaveBeenCalledTimes(2)
-  expect(capture).toHaveBeenCalledTimes(2)
+
+  const opening = sendTemporaryChatMessage(context, 'first')
+  expect(context.sessionCommands.nativeSubmissionPending()).toBe(true)
+  await expect(sendTemporaryChatMessage(context, 'new draft')).resolves.toBe(true)
+  expect(queue.getSnapshot()).toMatchObject([{ content: 'new draft', status: 'queued' }])
+
+  fail()
+  await expect(opening).resolves.toBe(false)
+  expect(context.sessionCommands.nativeSubmissionPending()).toBe(false)
+  expect(queue.getSnapshot()).toMatchObject([{ content: 'new draft', status: 'queued' }])
+  expect(context.createTemporaryRuntimeTask).toHaveBeenCalledTimes(1)
 })
 
 test.each([

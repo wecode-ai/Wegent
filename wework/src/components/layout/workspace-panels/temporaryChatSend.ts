@@ -1,6 +1,6 @@
 import { type PluginTrialGuide } from '@wegent/chat-core/composer-plugin-trial'
 import { includeDraftAttachmentGroup } from '@wegent/collaboration/composer'
-import type { runtimePaneQueue } from './runtimePaneQueues'
+import { runtimePaneQueue } from './runtimePaneQueues'
 import { pendingRequestUserInputPayload } from '@/components/layout/requestUserInputOverlay'
 import type { ChatSubmitOptions } from '@/components/chat/ChatInput'
 import {
@@ -175,9 +175,7 @@ export async function sendTemporaryChatMessage(
   )
     return false
   if (historySource && !scopedHistory.available) return false
-  // Until the first task has an address, a second submission would fork again.
-  // Leave the new draft and its attachments untouched until it can be queued.
-  if ((nativeConversation || !address) && sessionCommands.nativeSubmissionPending()) return false
+  if (nativeConversation && address && sessionCommands.nativeSubmissionPending()) return false
   if (!canSendWithCurrentModel()) return false
   context.onValidatedSubmit?.()
   if (!standalone) context.onValidSubmit?.()
@@ -245,6 +243,14 @@ export async function sendTemporaryChatMessage(
     ...selectedModelFields,
     ...sessionStartFields,
     ...submissionContext,
+  }
+  if (!address && sessionCommands.nativeSubmissionPending()) {
+    // The first task is still opening without an address. Keep the duplicate
+    // fork protection, but admit this draft locally into the pending
+    // conversation queue; it binds to the created conversation on success.
+    conversationQueue.enqueue(queuedMessage)
+    if (!standalone) context.onComposerMessageAdmitted?.(queuedMessage.id)
+    return true
   }
   if (nativeConversation && address && !replaceConversation) {
     sessionCommands.setNativeSubmissionPending(true)
@@ -365,6 +371,16 @@ export async function sendTemporaryChatMessage(
   }
   if (!address || replaceConversation) {
     if (!sessionCommands.isCurrent()) return true
+    if (!address) {
+      const bound = runtimePaneQueue(lifecycleStore, targetAddress, instanceId)
+      if (bound !== conversationQueue) {
+        for (const pending of conversationQueue.getSnapshot()) {
+          if (pending.status !== 'queued') continue
+          const taken = conversationQueue.take(pending.id)
+          if (taken) bound.enqueue(taken)
+        }
+      }
+    }
     setMessages(getRuntimeConversationMessages(targetAddress))
     updateAddress(targetAddress)
     if (!standalone) setGoalDraftActive(false)

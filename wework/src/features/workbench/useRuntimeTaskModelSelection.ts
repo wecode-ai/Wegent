@@ -184,7 +184,7 @@ export function useRuntimeTaskModelSelection({
       const owner = handle?.providerInstanceId
       // A global send guard can also inspect another pane's explicit selection.
       // Only the catalog of the addressed device can decide its availability.
-      const billing =
+      const billingEligible =
         typeof owner === 'string' &&
         catalogDeviceId === resolveRemoteModelDeviceId(devices, address.deviceId) &&
         followsAntigravityBilling(
@@ -194,13 +194,15 @@ export function useRuntimeTaskModelSelection({
           effectiveModel,
           taskOptions
         )
-          ? catalogDeviceId
-            ? deviceBilling
-            : currentAntigravityBilling(readCatalog, address.deviceId)
-          : undefined
+      const billing = billingEligible
+        ? catalogDeviceId
+          ? deviceBilling
+          : currentAntigravityBilling(readCatalog, address.deviceId)
+        : undefined
+      const billingKnown = billing?.known === true
       const selectedModel =
-        billing !== undefined && typeof owner === 'string'
-          ? billingModel(models, billing, owner, effectiveModel, selectedModelOptions)
+        billingKnown && typeof owner === 'string'
+          ? billingModel(models, billing.useAppKey, owner, effectiveModel, selectedModelOptions)
           : effectiveModel
       return {
         // A model chosen in this pane is authoritative even before the task
@@ -208,12 +210,13 @@ export function useRuntimeTaskModelSelection({
         selectionResolved: hasUsableSelection || activeTaskSelectionReady,
         // A resolved conversation whose saved model was deleted is not ready
         // to send, but it must stay recoverable: the selector remains usable
-        // so the user can choose a replacement.
-        selectionReady:
-          billing === undefined
-            ? activeTaskSelectionReady || (hasUsableSelection && selectedModelAvailable)
-            : hasUsableSelection && Boolean(selectedModel),
-        ...(billing !== undefined && !selectedModel && { billingModelUnavailable: true }),
+        // so the user can choose a replacement. An eligible Antigravity task
+        // also stays unready until the applicable billing choice is known.
+        selectionReady: billingEligible
+          ? billingKnown && hasUsableSelection && Boolean(selectedModel)
+          : activeTaskSelectionReady || (hasUsableSelection && selectedModelAvailable),
+        ...(billingEligible &&
+          (!billingKnown || !selectedModel) && { billingModelUnavailable: true }),
         taskSelection,
         activeModel: taskModel,
         ...((task?.runtimeHandle ?? address.runtimeHandle)?.modelProviderRouting === 'thread'
