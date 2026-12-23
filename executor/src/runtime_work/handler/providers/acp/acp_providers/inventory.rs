@@ -238,76 +238,70 @@ pub(super) fn unavailable(db: &Connection, id: &str) -> Result<bool, AppIpcError
     Ok(lookup(db, id)?.is_some_and(|info| info.unavailable()))
 }
 
-// Retain a validated prefix ending at the second ordinary candidate. App Key
-// eligibility depends on live billing. When a candidate disappears, resume
-// after the prefix rather than rescanning earlier unavailable providers.
-#[derive(Clone)]
+// Keep the validated prefix even when a new provider sorts before it.
+// App Key eligibility depends on live billing, so return two ordinary
+// candidates plus App Key when present.
 struct Defaults {
-    ids: Vec<String>,
+    ids: std::collections::BTreeSet<String>,
     after: Option<String>,
 }
 
 impl Defaults {
-    fn second_ordinary(&self) -> Option<usize> {
-        self.ids
-            .iter()
-            .enumerate()
-            .filter(|(_, id)| id.as_str() != app_key::ID)
-            .nth(1)
-            .map(|(index, _)| index)
-    }
-
     fn update(&mut self, id: &str, visible: bool) {
         if self.after.as_deref().is_some_and(|last| id > last) {
             return;
         }
-        self.ids.retain(|candidate| candidate != id);
         if visible {
-            let index = self
-                .ids
-                .partition_point(|candidate| candidate.as_str() < id);
-            self.ids.insert(index, id.to_owned());
-        }
-        if let Some(index) = self.second_ordinary() {
-            self.ids.truncate(index + 1);
-            self.after = Some(self.ids[index].clone());
+            self.ids.insert(id.to_owned());
+        } else {
+            self.ids.remove(id);
         }
     }
 }
 
 pub(super) fn default_candidates(db: &Connection) -> Result<Vec<String>, AppIpcError> {
     let token = revision(db)?;
-    let mut candidates = {
+    let (mut ids, mut after) = {
         let cache = CACHE.lock().map_err(store_error)?;
-        cache.defaults.clone().filter(|_| cache.revision == token)
-    }
-    .unwrap_or_else(|| Defaults {
-        ids: Vec::new(),
-        after: Some(String::new()),
-    });
-    if candidates.after.is_none() || candidates.second_ordinary().is_some() {
-        return Ok(candidates.ids);
+        match cache.defaults.as_ref().filter(|_| cache.revision == token) {
+            Some(c) => (
+                c.ids.iter().take(3).cloned().collect::<Vec<_>>(),
+                c.after.clone(),
+            ),
+            None => (Vec::new(), Some(String::new())),
+        }
+    };
+    let mut ordinary = ids.iter().filter(|id| id.as_str() != app_key::ID).count();
+    if after.is_none() || ordinary >= 2 {
+        return Ok(ids);
     }
     let mut next = db.prepare_cached(
         "SELECT provider_id FROM provider_models WHERE provider_id > ?1 ORDER BY provider_id LIMIT 1",
     ).map_err(store_error)?;
-    while candidates.second_ordinary().is_none() {
-        candidates.after = next
-            .query_row([&candidates.after], |row| row.get(0))
+    while ordinary < 2 {
+        after = next
+            .query_row([&after], |row| row.get::<_, String>(0))
             .optional()
             .map_err(store_error)?;
-        let Some(id) = &candidates.after else {
+        let Some(id) = &after else {
             break;
         };
-        if id == app_key::ID || !unavailable(db, id)? {
-            candidates.ids.push(id.clone());
+        if id != app_key::ID {
+            if unavailable(db, id)? {
+                continue;
+            }
+            ordinary += 1;
         }
+        ids.push(id.clone());
     }
     let mut cache = CACHE.lock().map_err(store_error)?;
     if cache.revision == token {
-        cache.defaults = Some(candidates.clone());
+        cache.defaults = Some(Defaults {
+            ids: ids.iter().cloned().collect(),
+            after,
+        });
     }
-    Ok(candidates.ids)
+    Ok(ids)
 }
 
 pub(super) fn cleanup_generation(db: &Connection) -> Result<Option<String>, AppIpcError> {
@@ -380,18 +374,41 @@ fn visit_full(
     token: &str,
     mut consume: impl FnMut(AcpProvider, Discovery, &str) -> Result<(), AppIpcError>,
 ) -> Result<(), AppIpcError> {
+    let skipped = {
+        let cache = CACHE.lock().map_err(store_error)?;
+        let mut ids = vec![app_key::ID.to_owned()];
+        if cache.revision == token {
+            ids.extend(
+                cache
+                    .entries
+                    .iter()
+                    .filter(|(_, info)| {
+                        info.status.error.as_deref() == Some("invalid_provider_snapshot")
+                    })
+                    .map(|(id, _)| id.clone()),
+            );
+        }
+        ids
+    };
     let mut query = db
         .prepare(
-            "SELECT id,config,CASE WHEN id<>?1 THEN snapshot END,
-         CASE WHEN id<>?1 THEN generation END FROM providers ORDER BY id",
+            "SELECT id,config,
+         CASE WHEN id NOT IN (SELECT value FROM json_each(?1)) THEN snapshot END,
+         CASE WHEN id NOT IN (SELECT value FROM json_each(?1)) THEN generation END
+         FROM providers ORDER BY id",
         )
         .map_err(store_error)?;
-    let mut rows = query.query([app_key::ID]).map_err(store_error)?;
+    let mut rows = query
+        .query([serde_json::to_string(&skipped).map_err(store_error)?])
+        .map_err(store_error)?;
     while let Some(row) = rows.next().map_err(store_error)? {
         let provider = read_provider(row)?;
-        if provider.id == app_key::ID {
-            let info = lookup(db, app_key::ID)?
-                .ok_or_else(|| invalid_provider("Missing App Key provider"))?;
+        if matches!(
+            row.get_ref(2).map_err(store_error)?,
+            rusqlite::types::ValueRef::Null
+        ) {
+            let info = lookup(db, &provider.id)?
+                .ok_or_else(|| invalid_provider("Missing ACP provider summary"))?;
             consume(provider, info.status.clone(), &info.generation)?;
         } else {
             let discovery = migrate_discovery(
@@ -432,9 +449,9 @@ pub(super) fn append_app_models(
             .map_err(store_error)?
             .as_bytes()
             .map_err(store_error)?;
-        match serde_json::from_slice::<Value>(payload) {
-            Ok(model) if model["provider_instance_id"] == app_key::ID => models.push(model),
-            _ => {
+        match model_index::decode_payload(app_key::ID, payload) {
+            Some(model) => models.push(model),
+            None => {
                 models.truncate(start);
                 return Ok(false);
             }

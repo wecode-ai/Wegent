@@ -273,19 +273,38 @@ fn invalid_index_payload_only_disables_its_provider() {
         persist_provider(&healthy, &available, None).unwrap();
         available.models.push(super::super::super::ProviderModel {
             id: "other".into(),
+            is_default: false,
             ..available.models[0].clone()
         });
         available.app_key_read = Some(ReadVersion::observe(false).unwrap());
         persist_provider(&broken, &available, None).unwrap();
         assert!(model_index::default_model(None).unwrap().is_none());
+        assert_eq!(
+            model_index::default_model(Some(&broken.id))
+                .unwrap()
+                .unwrap()["model_id"],
+            "test-model"
+        );
         for invalid in ["invalid", r#"{"provider_instance_id":"other"}"#] {
             provider_db()
                 .unwrap()
                 .execute(
-                    "UPDATE provider_models SET payload=?1 WHERE provider_id=?2 AND ordinal=1",
+                    "UPDATE provider_models SET payload=?1 WHERE provider_id=?2 AND ordinal=0",
                     rusqlite::params![invalid, broken.id],
                 )
                 .unwrap();
+            for query in ["test-model", "est-mod"] {
+                let page = model_index::search_page(query, None, None).unwrap();
+                assert_eq!(page.models.len(), 1);
+                assert_eq!(page.models[0]["provider_instance_id"], healthy.id);
+                assert_eq!(model_index::search(query, None).unwrap(), page.models);
+                assert!(model_index::search(query, Some(&broken.id))
+                    .unwrap()
+                    .is_empty());
+            }
+            assert!(model_index::default_model(Some(&broken.id))
+                .unwrap()
+                .is_none());
             let (instances, models) = read_catalog(false, true).unwrap();
             assert_eq!(models.len(), 1);
             assert_eq!(models[0]["provider_instance_id"], healthy.id);

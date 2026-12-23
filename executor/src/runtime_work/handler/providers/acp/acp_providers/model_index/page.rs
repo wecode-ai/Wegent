@@ -186,7 +186,7 @@ fn collect_page(
             after = last.clone();
             // Skip the rest of a corrupt provider as one range. The cursor
             // returned to callers still refers to the last visible model.
-            if full_batch && model.is_none() {
+            if full_batch && model.is_none() && visible.ends_hidden() {
                 match &mut after {
                     Position::Exact { ordinal, .. } => *ordinal = i64::MAX,
                     Position::Fuzzy(rowid) => {

@@ -470,6 +470,22 @@ fn default_from_with_overlay(
     }
 }
 
+// Never route a damaged index hit to another provider. Legacy native rows
+// can omit the instance field, but App Key entries always carry it.
+pub(super) fn decode_payload(id: &str, raw: &[u8]) -> Option<Value> {
+    match serde_json::from_slice::<Value>(raw) {
+        Ok(model)
+            if model.is_object()
+                && model
+                    .get("provider_instance_id")
+                    .map_or(id != app_key::ID, |provider| provider == id) =>
+        {
+            Some(model)
+        }
+        _ => None,
+    }
+}
+
 fn default_for_provider(
     db: &Connection,
     provider: &str,
@@ -508,7 +524,9 @@ fn default_for_provider(
         if kept.get(1).is_some_and(|(_, is_default)| *is_default) {
             return Ok(None);
         }
-        let mut model: Value = serde_json::from_str(payload).map_err(store_error)?;
+        let Some(mut model) = decode_payload(provider, payload.as_bytes()) else {
+            return Ok(None);
+        };
         overlay.normalize_payload(&mut model);
         return Ok(Some(model));
     }
@@ -534,9 +552,7 @@ fn default_for_provider(
     {
         return Ok(None);
     }
-    serde_json::from_str(&payload)
-        .map(Some)
-        .map_err(store_error)
+    Ok(decode_payload(provider, payload.as_bytes()))
 }
 
 #[cfg(test)]

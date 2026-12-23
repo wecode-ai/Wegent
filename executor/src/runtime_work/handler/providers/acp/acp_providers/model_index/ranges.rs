@@ -79,7 +79,7 @@ impl<'db> VisibleModels<'db> {
                 let model = if hidden {
                     None
                 } else {
-                    Some(serde_json::from_str(&raw).map_err(store_error)?)
+                    decode_payload(&provider, raw.as_bytes())
                 };
                 Ok(Hit {
                     provider,
@@ -89,6 +89,10 @@ impl<'db> VisibleModels<'db> {
                 })
             })
             .collect()
+    }
+
+    pub(super) fn ends_hidden(&self) -> bool {
+        self.last_hidden.is_some()
     }
 
     pub(super) fn skip_hidden_tail(&self, rowid: i64) -> Result<i64, AppIpcError> {
@@ -231,7 +235,7 @@ pub(super) fn exact_matches(
                 .map_err(store_error)?
                 .as_str()
                 .map_err(store_error)?;
-            result.push(serde_json::from_str(raw).map_err(store_error)?);
+            result.extend(decode_payload(provider, raw.as_bytes()));
         }
     } else {
         for (start, pos, end) in exact_ranges(db, "", -1)? {
@@ -248,7 +252,7 @@ pub(super) fn exact_matches(
                     }
                     let skip = batch
                         .last()
-                        .filter(|item| item.model.is_none())
+                        .filter(|_| visible.last_hidden.is_some())
                         .map(|item| item.provider.clone());
                     result.extend(batch.into_iter().filter_map(|item| item.model));
                     if let Some(id) = skip {
