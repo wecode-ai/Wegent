@@ -691,8 +691,8 @@ pub use device_running::DeviceTurn;
 #[path = "persist_running.rs"]
 mod persist_running;
 pub use persist_running::{
-    commit_subtask_running, mark_subscription_running, mark_subtask_running,
-    running_transition_statements,
+    claim_embedded_chat_dispatch, commit_subtask_running, mark_subscription_running,
+    mark_subtask_running, running_transition_statements,
 };
 
 /// Update a video completion's task status and record an auto-advance receipt
