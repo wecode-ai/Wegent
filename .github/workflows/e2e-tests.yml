@@ -1345,19 +1345,13 @@ jobs:
         if: matrix.shardIndex == 2
         working-directory: ./backend
         env:
-          DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
-          REDIS_URL: redis://redis:6379/0
-          SECRET_KEY: test-secret-key-for-ci-testing
-          ALGORITHM: HS256
-          ENVIRONMENT: development
-          DB_AUTO_MIGRATE: "false"
-          INIT_DATA_ENABLED: "true"
-          PYTHONPATH: ..:.:../backend-rs/tests
-          E2E_API_URL: http://localhost:8000
+          E2E_API_URL: http://127.0.0.1:8000
         run: |
-          uv run --no-sync python ../backend-rs/tests/e2e/dingtalk_ai_card_conversation.py
-          uv run --no-sync python ../backend-rs/tests/e2e/dingtalk_notification_card_context.py
-          uv run --no-sync python ../backend-rs/tests/e2e/issue_participation_im.py
+          # The private IM handlers run inside the pinned Legacy service.
+          # Keep HTTP traffic pointed at the current Rust gateway.
+          for check in dingtalk_ai_card_conversation dingtalk_notification_card_context issue_participation_im; do
+            bash ../backend-rs/tests/e2e/run_legacy_whitebox.sh "$check.py"
+          done
 
       - name: Run subscription callback and system MCP gateway E2E
         if: matrix.shardIndex == 1

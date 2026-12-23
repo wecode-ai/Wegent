@@ -6,41 +6,57 @@
 import argparse
 import os
 
-from sqlalchemy.orm import Session
-
-from app.db.session import SessionLocal
-from app.models.delivery import CloudProject, LoopItem
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Connection
 
 
-def manage_index(db: Session, project_id: str, action: str, present: bool) -> None:
-    project = db.get(CloudProject, project_id)
-    if project is None or project.task_provider not in {"github", "gitlab"}:
+def manage_index(db: Connection, project_id: str, action: str, present: bool) -> None:
+    project = db.execute(
+        text(
+            """
+        SELECT project_key, created_by_user_id, metadata->>'$.task_provider' AS provider
+        FROM loop_items WHERE id=:id AND resource_type='project'
+    """
+        ),
+        {"id": project_id},
+    ).one()
+    if project.provider not in {"github", "gitlab"}:
         raise ValueError("Expected the external E2E project")
-    item_id = f"{project.project_key}-1"
-    item = db.get(LoopItem, item_id)
-    if item is not None and item.cloud_project_id != project.id:
+    params = {
+        "id": f"{project.project_key}-1",
+        "project": project_id,
+        "owner": project.created_by_user_id,
+    }
+    item = db.execute(
+        text("SELECT cloud_project_id FROM loop_items WHERE id=:id"), params
+    ).one_or_none()
+    if item and item.cloud_project_id != project_id:
         raise ValueError("Index belongs to another project")
     if action == "seed":
-        if item is not None:
+        if item:
             raise ValueError("E2E index already exists")
         if present:
-            # Deliberately contradict the provider's related policy: this row
-            # must never grant access to an unrelated actor or mention recipient.
-            db.add(
-                LoopItem(
-                    id=item_id,
-                    cloud_project_id=project.id,
-                    title="External Issue index",
-                    created_by_user_id=project.created_by_user_id,
-                    metadata_json={"security_level": "open"},
-                )
+            # Deliberately contradict provider policy. A normal API write cannot create this state.
+            db.execute(
+                text(
+                    """
+                INSERT INTO loop_items
+                (id,resource_type,cloud_project_id,title,description,created_by_user_id,metadata,created_at,updated_at)
+                VALUES (:id,'task',:project,'External Issue index','',:owner,JSON_OBJECT('security_level','open'),NOW(),NOW())
+            """
+                ),
+                params,
             )
     elif action == "check":
-        if (item is not None) != present:
+        if bool(item) != present:
             raise ValueError("External Issue index presence changed unexpectedly")
-    elif action == "cleanup" and item is not None:
-        db.delete(item)
-    db.commit()
+    elif action == "cleanup" and item:
+        db.execute(
+            text(
+                "DELETE FROM loop_items WHERE id=:id AND cloud_project_id=:project AND resource_type='task'"
+            ),
+            params,
+        )
 
 
 if __name__ == "__main__":
@@ -51,5 +67,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not os.environ.get("DATABASE_URL"):
         parser.error("DATABASE_URL must explicitly select the running E2E database")
-    with SessionLocal() as db:
+    with create_engine(os.environ["DATABASE_URL"]).begin() as db:
         manage_index(db, args.project_id, args.action, args.presence == "present")

@@ -8,7 +8,7 @@ import { waitForBoardValue } from './collaboration-board-flows.mjs'
 
 import { randomBytes } from 'node:crypto'
 import { LocalPluginObjectStorage } from './local-plugin-object-storage.mjs'
-import { rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 
@@ -459,8 +459,11 @@ class RealCloudEnvironment {
 
     await this.reserveBackendPorts()
 
+    // Both processes use the same private auth socket across gateway restarts.
+    this.ipcDirectory = await mkdtemp(join(tmpdir(), 'wegent-ipc-'))
     const backendEnv = {
       ...process.env,
+      WEGENT_IPC_SOCKET: join(this.ipcDirectory, 'backend.sock'),
       DATABASE_URL: this.databaseUrl,
       CLOUD_DEVICE_RESTART_BASE_URL: '',
       CLOUD_DEVICE_RESTART_TOKEN: '',
@@ -2195,6 +2198,10 @@ class RealCloudEnvironment {
     await stopProcessGroup(this.remoteDockerExecutor)
     await Promise.all(this.generatedRemoteExecutors.map(executor => stopProcessGroup(executor)))
     await this.stopBackend()
+    if (this.ipcDirectory) {
+      await rm(this.ipcDirectory, { recursive: true, force: true })
+      this.ipcDirectory = null
+    }
     await this.pluginObjectStorage?.stop()
     await this.nevisSandboxService?.stop()
     await stopProcess(this.redis)

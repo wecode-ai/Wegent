@@ -72,7 +72,7 @@ from e2e._dingtalk_card_server import (
     RecordingDingTalkServer,
     RecordingGitLabServer,
 )
-from tests.utils.collaboration import authorize_project, authorize_project_agent
+from e2e._legacy_collaboration import authorize_project, authorize_project_agent
 
 CHANNEL_ID = 770002
 OTHER_CHANNEL_ID = 770003
