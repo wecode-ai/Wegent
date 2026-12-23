@@ -28,6 +28,10 @@ import {
   LOCAL_MODEL_SETTINGS_CHANGED_EVENT,
 } from '@/features/model-settings/localModelSettings'
 import type { StandInExecutorApi } from '@/api/standIn'
+import { IssueRunComposer, IssueRunSettings } from '@/features/todo/IssueRunSettings'
+import { createIssueRunSession } from '@/features/todo/issueRunDraft'
+import { WorkbenchContext } from '@/features/workbench/useWorkbench'
+import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
 import { useStandInConversationModel } from '@/features/todo/useStandInConversationModel'
 import { useStandInModels } from '@/features/todo/useStandInModels'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -40,6 +44,61 @@ afterEach(() => {
   cleanup()
   vi.resetAllMocks()
 })
+
+function renderFixedIssueRuns(services: WorkbenchServices, providers: string[]) {
+  const context = {
+    state: { devices: [{ id: 1, device_id: 'local', name: 'Local', status: 'online' }] },
+    services: {
+      ...services,
+      agentResourceApi: {
+        getAgent: async (team: number) => ({
+          executionPolicy: { mode: 'fixed', environment_id: '1' },
+          modelPolicy: {
+            mode: 'fixed',
+            model: {
+              runtime: 'acp',
+              source: 'native',
+              provider: providers[team - 1],
+              model_id: 'gemini-4-neon-high',
+            },
+          },
+        }),
+      },
+    },
+  } as unknown as WorkbenchContextValue
+  const session = createIssueRunSession(context.services)
+  return render(
+    <WorkbenchContext.Provider value={context}>
+      {providers.map((provider, index) => {
+        const resource = {
+          kind: 'group' as const,
+          id: index + 1,
+          team_id: index + 1,
+          name: provider,
+        }
+        const run = { resource, session, reset: vi.fn() }
+        return (
+          <div key={provider}>
+            <IssueRunSettings {...run} busy={false} onChange={vi.fn()} />
+            <IssueRunComposer run={run} issueId="example" initialInput="">
+              {({ modelControls: controls }) => (
+                <output data-testid="issue-provider">
+                  {!controls.loading &&
+                    !controls.unavailable &&
+                    !controls.error &&
+                    selectedModelExecutionFields(
+                      controls.selectedModel,
+                      controls.selectedModelOptions
+                    ).modelOptions?.providerInstanceId}
+                </output>
+              )}
+            </IssueRunComposer>
+          </div>
+        )
+      })}
+    </WorkbenchContext.Provider>
+  )
+}
 
 test('one Antigravity row switches billing directly and remembers the configured executable', async () => {
   const sub = {
@@ -215,6 +274,17 @@ test('one Antigravity row switches billing directly and remembers the configured
     )
   await waitFor(() => expect(assistantProviders()).toEqual([[sub.id], [sub.id], [sub.id]]))
   let boundInstances: typeof bound.result.current.instances
+  let fixedIssues: ReturnType<typeof renderFixedIssueRuns> | undefined
+  const fixedProviders = [sub.id, id]
+  const expectFixedProviders = () => {
+    expect(
+      screen.getAllByTestId('issue-run-model').map(item => item.dataset.modelProviderId)
+    ).toEqual(fixedProviders)
+    expect(screen.getAllByTestId('issue-provider').map(item => item.textContent)).toEqual(
+      fixedProviders
+    )
+    expect(screen.queryByRole('alert')).toBeNull()
+  }
   for (const mode of ['app', 'subscription', 'app', 'subscription']) {
     const next = mode === 'app' ? id : sub.id
     fireEvent.click(screen.getByTestId('antigravity-billing-' + mode))
@@ -314,6 +384,8 @@ test('one Antigravity row switches billing directly and remembers the configured
       expect(selection.selectedModel?.name).toBe(originalName)
     }
     await waitFor(() => expect(assistantProviders()).toEqual([[next], [sub.id], [sub.id]]))
+    fixedIssues ??= renderFixedIssueRuns(services, fixedProviders)
+    await waitFor(expectFixedProviders)
     expect(assistants.result.current[0].selectedIdentity?.provider).toBe(next)
     expect(draft.result.current.models.map(model => model.config?.providerInstanceId)).toEqual([
       next,
@@ -344,6 +416,7 @@ test('one Antigravity row switches billing directly and remembers the configured
       expect(assistantProviders()).toEqual([[enabled ? id : sub.id], [sub.id], [sub.id]])
     )
     expect(result.current[0].instances?.[1].use_for_new_chats).toBe(enabled)
+    expectFixedProviders()
   }
   expect(catalog.mock.calls.slice(initialReads)).toEqual([
     ['local', { inventoryOnly: true, billingOnly: true }],
@@ -360,6 +433,8 @@ test('one Antigravity row switches billing directly and remembers the configured
   expect(assistants.result.current[1].selectedIdentity?.provider).toBe(sub.id)
   expect(assistants.result.current[1].error).toBeNull()
   expect(assistants.result.current[2].selectedIdentity?.provider).toBe(sub.id)
+  expectFixedProviders()
+  fixedIssues?.unmount()
   rpc.mockImplementationOnce(async () => {
     app.available = false
     app.error = 'app_key_unavailable'
