@@ -59,7 +59,6 @@ def test_route_path_canonicalization(path: str, expected: str) -> None:
     ("module", "names"),
     [
         ("deliveries", ("list_issue_assignments", "list_loop_item_tasks")),
-        ("internal.robot_queue", ("emit_runtime_rpc",)),
         ("loop_item_executions", ("execution_statuses",)),
         ("groups", ("list_groups",)),
         (
@@ -165,11 +164,8 @@ def test_external_knowledge_mount_file_methods():
 
 
 def test_internal_transcript_release_is_not_mounted() -> None:
-    from app.api.endpoints.wework_transcripts import release_lease_endpoint
-
     path = "/wework-transcripts/{transcript_id}/lease/release"
     assert ("POST", _canonical_route_path(path)) not in PYTHON_ROUTES
-    assert callable(release_lease_endpoint)
 
 
 @pytest.mark.parametrize("suffix", ["chat-agents", "board-snapshot", "files"])

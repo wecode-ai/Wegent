@@ -44,11 +44,6 @@ def _patch_emitters(monkeypatch, state):
         AsyncMock(return_value=True),
     )
     monkeypatch.setattr(callback, "_publish_terminal_callback", AsyncMock())
-    monkeypatch.setattr(
-        callback,
-        "forward_event_to_channel_callbacks",
-        AsyncMock(),
-    )
     return emitter
 
 

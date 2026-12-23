@@ -200,90 +200,6 @@ def update_follow_settings(
 # ========== Developer Notification Settings Endpoints ==========
 
 
-def get_developer_notification_settings(
-    subscription_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """
-    Get notification settings for the subscription developer.
-
-    Returns the current notification level and selected channels.
-    If no settings exist, returns defaults (NOTIFY level with empty channels).
-    Only the subscription owner can access this endpoint.
-    """
-    return subscription_notification_service.get_developer_settings(
-        db=db,
-        subscription_id=subscription_id,
-        user_id=current_user.id,
-    )
-
-
-def update_developer_notification_settings(
-    subscription_id: int,
-    request: DeveloperNotificationSettingsUpdateRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """
-    Update notification settings for the subscription developer.
-
-    Allows changing the notification level and selecting notification channels.
-    Only the subscription owner can access this endpoint.
-    """
-    try:
-        return subscription_notification_service.update_developer_settings(
-            db=db,
-            subscription_id=subscription_id,
-            user_id=current_user.id,
-            notification_level=request.notification_level,
-            notification_channel_ids=request.notification_channel_ids,
-            channel_binding_configs=request.channel_binding_configs,
-            expected_channel_binding_revision=(
-                request.expected_channel_binding_revision
-            ),
-        )
-    except NotificationBindingConflictError as e:
-        from fastapi import HTTPException
-
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "message": str(e),
-                "notification_level": e.notification_level,
-                "notification_channel_ids": e.notification_channel_ids,
-                "channel_binding_revision": e.current_revision,
-                "channel_binding_configs": e.channel_binding_configs,
-            },
-        )
-    except ValueError as e:
-        from fastapi import HTTPException
-
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-def start_developer_binding_session_with_id(
-    subscription_id: int,
-    request: DeveloperBindingSessionStartRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """Start a temporary developer binding session in Redis for an existing subscription."""
-    try:
-        return subscription_notification_service.start_developer_binding_session(
-            db=db,
-            subscription_id=subscription_id,
-            user_id=current_user.id,
-            channel_id=request.channel_id,
-            bind_private=request.bind_private,
-            bind_group=request.bind_group,
-        )
-    except ValueError as e:
-        from fastapi import HTTPException
-
-        raise HTTPException(status_code=400, detail=str(e))
-
-
 def start_developer_binding_session(
     request: DeveloperBindingSessionStartRequest,
     subscription_id: Optional[int] = Query(
@@ -306,28 +222,6 @@ def start_developer_binding_session(
             channel_id=request.channel_id,
             bind_private=request.bind_private,
             bind_group=request.bind_group,
-        )
-    except ValueError as e:
-        from fastapi import HTTPException
-
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-def cancel_developer_binding_session_with_id(
-    subscription_id: int,
-    request: DeveloperBindingSessionCancelRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """Cancel a temporary developer binding session in Redis for an existing subscription."""
-    try:
-        return subscription_notification_service.cancel_developer_binding_session(
-            db=db,
-            subscription_id=subscription_id,
-            user_id=current_user.id,
-            channel_id=request.channel_id,
-            binding_session_id=request.session_id,
-            clear_group_binding=request.clear_group_binding,
         )
     except ValueError as e:
         from fastapi import HTTPException
@@ -405,25 +299,6 @@ def invite_namespace(
         subscription_id=subscription_id,
         owner_user_id=current_user.id,
         namespace_id=request.namespace_id,
-    )
-
-
-def revoke_user_invitation(
-    subscription_id: int,
-    user_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
-):
-    """
-    Revoke a user's invitation or follow relationship.
-
-    Only the subscription owner can revoke invitations.
-    """
-    return subscription_follow_service.revoke_invitation(
-        db=db,
-        subscription_id=subscription_id,
-        owner_user_id=current_user.id,
-        target_user_id=user_id,
     )
 
 
