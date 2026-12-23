@@ -40,6 +40,55 @@ def grant_plugin_visibility(
     )
 
 
+def list_plugin_upstreams(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_admin_user),
+) -> PluginUpstreamListResponse:
+    del current_user
+    return plugin_marketplace_service.list_upstreams(db)
+
+
+def create_plugin_upstream(
+    request: PluginUpstreamCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_admin_user),
+) -> PluginUpstreamItem:
+    del current_user
+    return plugin_marketplace_service.create_upstream(db, request=request)
+
+
+def update_plugin_upstream(
+    upstream_id: int,
+    request: PluginUpstreamUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_admin_user),
+) -> PluginUpstreamItem:
+    del current_user
+    return plugin_marketplace_service.update_upstream_policy(
+        db,
+        upstream_id=upstream_id,
+        sync_policy=request.syncPolicy,
+    )
+
+
+def sync_plugin_upstream(
+    upstream_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_admin_user),
+) -> PluginUpstreamItem:
+    del current_user
+    return plugin_marketplace_service.sync_upstream(db, upstream_id=upstream_id)
+
+
+def list_plugin_submissions(
+    submission_status: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_admin_user),
+) -> PluginSubmissionListResponse:
+    del current_user
+    return plugin_marketplace_service.list_submissions(db, status=submission_status)
+
+
 def review_plugin_submission(
     submission_id: int,
     request: PluginSubmissionReviewRequest,

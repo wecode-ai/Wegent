@@ -1196,6 +1196,23 @@ def add_loop_item_attachment(
     return LoopItemAttachmentResponse.model_validate(attachment)
 
 
+def import_loop_item_attachments(
+    item_id: str,
+    values: LoopItemAttachmentImport,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+) -> list[LoopItemAttachmentResponse]:
+    """Copy uploaded conversation contexts into the task attachment store."""
+
+    attachments = loop_item_service.import_context_attachments(
+        db, item_id, current_user.id, values.context_ids
+    )
+    return [
+        LoopItemAttachmentResponse.model_validate(attachment)
+        for attachment in attachments
+    ]
+
+
 def access_loop_item_attachment(
     attachment_id: str,
     db: Session = Depends(get_db),

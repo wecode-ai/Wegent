@@ -51,6 +51,19 @@ def create_agent(
     )
 
 
+def get_agent(
+    agent_id: int,
+    current_user: User = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Get specified Agent details
+    """
+    return public_shell_service.get_by_id(
+        db=db, agent_id=agent_id, current_user=current_user
+    )
+
+
 def update_agent(
     agent_id: int,
     agent_update: AgentUpdate,

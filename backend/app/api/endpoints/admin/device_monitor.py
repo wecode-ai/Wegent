@@ -481,7 +481,144 @@ async def get_all_devices(
     return AdminDeviceListResponse(items=items, total=total)
 
 
+async def get_device_stats(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_admin_user),
+    refresh: bool = False,
+):
+    """Get device statistics for admin monitoring (with caching).
+
+    Uses a 30-second in-memory cache to reduce Redis load for frequent requests.
+
+    Args:
+        db: Database session
+        current_user: Must be admin
+        refresh: Recompute statistics after a device registration changes.
+
+    Returns:
+        AdminDeviceStats with counts by status, type, and shell
+    """
+    global _STATS_CACHE
+
+    # Check cache
+    now = time.time()
+    if (
+        not refresh
+        and _STATS_CACHE["data"]
+        and (now - _STATS_CACHE["timestamp"]) < _STATS_CACHE["ttl"]
+    ):
+        logger.debug("Returning cached device stats")
+        return _STATS_CACHE["data"]
+
+    # Get all Device CRDs
+    device_kinds = (
+        db.query(Kind)
+        .filter(
+            and_(
+                Kind.kind == "Device",
+                Kind.namespace == "default",
+                Kind.is_active == True,
+            )
+        )
+        .all()
+    )
+
+    # Initialize counters
+    by_status: Dict[str, int] = {
+        DeviceStatusEnum.ONLINE.value: 0,
+        DeviceStatusEnum.OFFLINE.value: 0,
+        DeviceStatusEnum.BUSY.value: 0,
+    }
+    by_device_type: Dict[str, int] = {
+        DeviceType.LOCAL.value: 0,
+        DeviceType.APP.value: 0,
+        DeviceType.CLOUD.value: 0,
+        DeviceType.REMOTE.value: 0,
+    }
+    by_bind_shell: Dict[str, int] = {
+        BindShell.CLAUDECODE.value: 0,
+        BindShell.OPENCLAW.value: 0,
+    }
+
+    # Count unique users with devices
+    user_ids = {d.user_id for d in device_kinds}
+
+    # Build Redis keys for all devices and collect static data
+    redis_keys = []
+    device_metadata = []
+
+    for kind in device_kinds:
+        spec = kind.json.get("spec", {}) if kind.json else {}
+        device_type_val = spec.get("deviceType", DeviceType.LOCAL.value)
+        bind_shell_val = spec.get("bindShell", BindShell.CLAUDECODE.value)
+
+        # Count by device type (static data)
+        if device_type_val in by_device_type:
+            by_device_type[device_type_val] += 1
+
+        # Count by bind shell (static data)
+        if bind_shell_val in by_bind_shell:
+            by_bind_shell[bind_shell_val] += 1
+
+        # Prepare for Redis batch query
+        redis_keys.append(_device_online_key(kind))
+        device_metadata.append({"type": device_type_val, "shell": bind_shell_val})
+
+    # Batch get all Redis status (single round-trip for all devices)
+    online_info_map = await cache_manager.mget_or_raise(redis_keys)
+
+    # Count by status
+    for i, metadata in enumerate(device_metadata):
+        redis_key = redis_keys[i]
+        online_info = online_info_map.get(redis_key)
+
+        if online_info:
+            status_val = online_info.get("status", DeviceStatusEnum.ONLINE.value)
+        else:
+            status_val = DeviceStatusEnum.OFFLINE.value
+
+        # Only count offline cloud devices (not all offline devices)
+        if status_val == DeviceStatusEnum.OFFLINE.value:
+            if metadata["type"] == DeviceType.CLOUD.value:
+                by_status[status_val] += 1
+        elif status_val in by_status:
+            by_status[status_val] += 1
+
+    result = AdminDeviceStats(
+        total=len(device_kinds),
+        user_count=len(user_ids),
+        by_status=by_status,
+        by_device_type=by_device_type,
+        by_bind_shell=by_bind_shell,
+    )
+
+    # Update cache
+    _STATS_CACHE["data"] = result
+    _STATS_CACHE["timestamp"] = now
+
+    return result
+
+
 # ==================== Device Action Endpoints ====================
+
+
+async def _get_online_upgrade_device(user_id: int, device_id: str) -> Dict[str, Any]:
+    """Load the WebSocket address and task state for a device upgrade."""
+    # Get online info from Redis
+    online_info = await device_service.get_device_online_info(user_id, device_id)
+    if not online_info:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Device is offline",
+        )
+
+    if not online_info.get("socket_id"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Device socket information not found",
+        )
+
+    return online_info
 
 
 def _get_device_id(kind: Kind) -> str:
@@ -536,6 +673,86 @@ def _get_upgrade_params(force_stop_tasks: bool) -> Dict[str, Any]:
     }
 
 
+async def upgrade_device(
+    device_id: str = Path(..., description="Device unique identifier"),
+    request: AdminDeviceUpgradeRequest = ...,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_admin_user),
+):
+    """Upgrade a user's device or restart it if it is a cloud device (admin only).
+
+    Args:
+        device_id: Device unique identifier
+        request: Upgrade request with user_id and options
+        db: Database session
+        current_user: Must be admin
+
+    Returns:
+        AdminDeviceActionResponse indicating success/failure
+    """
+    user_id = request.user_id
+
+    # Get device from database
+    device_kind = device_service.get_device_by_device_id(db, user_id, device_id)
+    if not device_kind:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Device not found: device_id={device_id}, user_id={user_id}",
+        )
+
+    spec = (device_kind.json or {}).get("spec", {})
+    if spec.get("deviceType") == DeviceType.CLOUD.value:
+        result = await restart_cloud_device_for_upgrade(
+            db, device_kind, request.force_stop_tasks
+        )
+        return AdminDeviceActionResponse(success=result.success, message=result.message)
+
+    online_info = await _get_online_upgrade_device(user_id, device_id)
+
+    # Check for running tasks
+    running_task_ids = online_info.get("running_task_ids", [])
+    if running_task_ids and not request.force_stop_tasks:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Device has {len(running_task_ids)} running task(s). "
+            f"Use force_stop_tasks=true to proceed.",
+        )
+
+    # Emit upgrade command via WebSocket
+    try:
+        from app.api.ws.device_namespace import device_namespace
+
+        socket_id = online_info["socket_id"]
+        upgrade_params = _get_upgrade_params(request.force_stop_tasks)
+
+        success = await device_namespace.emit_upgrade_command(socket_id, upgrade_params)
+
+        if success:
+            logger.info(
+                f"[Admin Device Upgrade] Command sent: "
+                f"admin={current_user.user_name}, user_id={user_id}, device_id={device_id}"
+            )
+            return AdminDeviceActionResponse(
+                success=True, message="Upgrade command sent to device"
+            )
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to send upgrade command",
+            )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(
+            f"[Admin Device Upgrade] Error: device_id={device_id}, error={e}"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to trigger upgrade: {str(e)}",
+        )
+
+
 async def upgrade_all_local_devices(
     request: AdminDeviceBatchUpgradeRequest = AdminDeviceBatchUpgradeRequest(),
     db: Session = Depends(get_db),
@@ -559,6 +776,66 @@ async def upgrade_all_local_devices(
         batch.total,
     )
     return AdminDeviceBatchStartResponse(**batch.to_start_dict())
+
+
+async def restart_device(
+    device_id: str = Path(..., description="Device unique identifier"),
+    request: AdminDeviceRestartRequest = ...,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_admin_user),
+):
+    """Restart a cloud device (admin only).
+
+    Args:
+        device_id: Device unique identifier
+        request: Restart request with user_id
+        db: Database session
+        current_user: Must be admin
+
+    Returns:
+        AdminDeviceActionResponse indicating whether the request was accepted
+    """
+    user_id = request.user_id
+
+    # Validate device exists
+    device_kind = device_service.get_device_by_device_id(db, user_id, device_id)
+    if not device_kind:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Device not found: device_id={device_id}, user_id={user_id}",
+        )
+
+    # Check device type - only cloud devices can be restarted
+    spec = device_kind.json.get("spec", {}) if device_kind.json else {}
+    device_type = spec.get("deviceType", DeviceType.LOCAL.value)
+    if device_type != DeviceType.CLOUD.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only cloud devices can be restarted",
+        )
+
+    try:
+        result = await restart_cloud_device(db, user_id, device_id)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(
+            f"[Admin Device Restart] Error: device_id={device_id}, error={e}"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to trigger restart: {str(e)}",
+        )
+
+    logger.info(
+        f"[Admin Device Restart] Completed: "
+        f"admin={current_user.user_name}, user_id={user_id}, "
+        f"device_id={device_id}, success={result.success}"
+    )
+    return AdminDeviceActionResponse(
+        success=result.success,
+        message=result.message,
+    )
 
 
 async def restart_all_cloud_devices(
@@ -598,4 +875,53 @@ async def get_device_batch_status(
 
     return AdminDeviceBatchStatusResponse(
         **batch.to_status_dict(),
+    )
+
+
+async def migrate_device(
+    device_id: str = Path(..., description="Device unique identifier"),
+    request: AdminDeviceMigrateRequest = ...,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_admin_user),
+):
+    """Migrate a cloud device to another host (admin only). Currently not implemented.
+
+    Args:
+        device_id: Device unique identifier
+        request: Migrate request with user_id and optional target_host
+        db: Database session
+        current_user: Must be admin
+
+    Returns:
+        AdminDeviceActionResponse indicating the feature is not implemented
+    """
+    user_id = request.user_id
+
+    # Validate device exists
+    device_kind = device_service.get_device_by_device_id(db, user_id, device_id)
+    if not device_kind:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Device not found: device_id={device_id}, user_id={user_id}",
+        )
+
+    # Check device type - only cloud devices can be migrated
+    spec = device_kind.json.get("spec", {}) if device_kind.json else {}
+    device_type = spec.get("deviceType", DeviceType.LOCAL.value)
+    if device_type != DeviceType.CLOUD.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only cloud devices can be migrated",
+        )
+
+    logger.info(
+        f"[Admin Device Migrate] Stub called: "
+        f"admin={current_user.user_name}, user_id={user_id}, device_id={device_id}, "
+        f"target_host={request.target_host}"
+    )
+
+    # TODO: Implement actual migration logic for cloud devices
+    return AdminDeviceActionResponse(
+        success=False,
+        message="Device migration is not yet implemented. This feature will be available in a future release.",
     )
