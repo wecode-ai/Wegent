@@ -17,11 +17,11 @@ export {
   findRuntimeTaskWorkspace,
 } from '@wegent/chat-core/runtime-task-lookup'
 import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
+import { normalizeRuntimeWorkspacePath, runtimeProjectToProject } from '@/lib/runtime-project'
 import {
-  normalizeRuntimeWorkspacePath,
-  runtimeProjectToProject,
-  runtimeProjectUiId,
-} from '@/lib/runtime-project'
+  getRuntimeWorkProjectPositionIndex,
+  reuseRuntimeWorkProjectIndex,
+} from '@/lib/workspace-target'
 import { findRuntimeProvider, taskAddressRuntimeField } from '@/providers'
 import type {
   DeviceInfo,
@@ -203,6 +203,7 @@ export function removeRuntimeTasks(
       chats.reduce((total, workspace) => total + workspace.tasks.length, 0),
   }
   reuseListedIssueIndex(runtimeWork, next, addresses.map(getRuntimeTaskLifecycleKey))
+  reuseRuntimeWorkProjectIndex(runtimeWork, next)
   return next
 }
 
@@ -237,6 +238,7 @@ export function updateRuntimeWorkTask(
   })
   reuseRuntimeSidebarWorkInventories(runtimeWork, next, address.taskId)
   reuseListedIssueIndex(runtimeWork, next, changed)
+  reuseRuntimeWorkProjectIndex(runtimeWork, next)
   if (trayEntriesUnchanged) reuseTrayTaskIndex(runtimeWork, next)
   return next
 }
@@ -338,6 +340,7 @@ export function updateRuntimeWorkTaskPinned(
     chats: runtimeWork.chats.map(workspace => updateWorkspace(workspace)),
   }
   reuseListedIssueIndex(runtimeWork, next)
+  reuseRuntimeWorkProjectIndex(runtimeWork, next)
   return next
 }
 
@@ -435,11 +438,12 @@ export function resolveComposerProjectPluginNames(
 
   if (!runtimeWork) return null
   const taskProject = findRuntimeTaskProjectWork(runtimeWork, currentRuntimeTask)
-  const project =
-    taskProject ??
-    (currentProjectId == null
+  const indexedProject =
+    taskProject || currentProjectId == null
       ? null
-      : runtimeWork.projects.find(item => runtimeProjectUiId(item.project) === currentProjectId))
+      : getRuntimeWorkProjectPositionIndex(runtimeWork, currentProjectId)
+  const project =
+    taskProject ?? (indexedProject ? runtimeWork.projects[indexedProject.projectIndex] : null)
   if (!project || !isDeviceRuntimeProject(project.project)) return null
   return normalizeProjectPluginNames(
     (project.project.aiSettings?.plugins ?? []).map(plugin => plugin.pluginName)
@@ -473,35 +477,21 @@ export function getRememberedStandaloneDeviceId(
   )
 }
 
-function getSelectableProjectDeviceWorkspaces(
-  runtimeWork: RuntimeWorkListResponse | null | undefined,
-  projectId: number | null | undefined
-): RuntimeDeviceWorkspace[] {
-  return getProjectDeviceWorkspaces(runtimeWork, projectId).filter(workspace => workspace.available)
-}
-
-function getProjectDeviceWorkspaces(
-  runtimeWork: RuntimeWorkListResponse | null | undefined,
-  projectId: number | null | undefined
-): RuntimeDeviceWorkspace[] {
-  if (!projectId) return []
-  const projectWork = runtimeWork?.projects.find(
-    item => runtimeProjectUiId(item.project) === projectId
-  )
-  return projectWork?.deviceWorkspaces ?? []
-}
-
 export function getDefaultProjectDeviceWorkspace(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   projectId: number | null | undefined
 ): RuntimeDeviceWorkspace | null {
-  const workspaces = getSelectableProjectDeviceWorkspaces(runtimeWork, projectId)
+  if (!runtimeWork) return null
+  const indexed = getRuntimeWorkProjectPositionIndex(runtimeWork, projectId)
+  if (!indexed) return null
+  const projectWork = runtimeWork.projects[indexed.projectIndex]
+  if (!projectWork) return null
+  const workspaces = indexed.availableWorkspaceIndexes.map(
+    workspaceIndex => projectWork.deviceWorkspaces[workspaceIndex]
+  )
   if (workspaces.length === 1) return workspaces[0]
 
-  const projectWork = runtimeWork?.projects.find(
-    item => runtimeProjectUiId(item.project) === projectId
-  )
-  if (!projectWork || !isDeviceRuntimeProject(projectWork.project)) return null
+  if (!isDeviceRuntimeProject(projectWork.project)) return null
 
   const primaryRoot = projectWork.project.roots?.[0]?.path
   if (primaryRoot) {
@@ -531,9 +521,9 @@ export function findSelectableProject(
 ): ProjectWithTasks | null {
   const project = projects.find(item => item.id === projectId)
   if (project) return project
-  const runtimeProject = runtimeWork?.projects.find(
-    item => runtimeProjectUiId(item.project) === projectId
-  )
+  if (!runtimeWork) return null
+  const indexed = getRuntimeWorkProjectPositionIndex(runtimeWork, projectId)
+  const runtimeProject = indexed ? runtimeWork.projects[indexed.projectIndex] : undefined
   return runtimeProject ? runtimeProjectToProject(runtimeProject) : null
 }
 
@@ -542,9 +532,14 @@ export function findProjectDeviceWorkspace(
   projectId: number | null | undefined,
   deviceWorkspaceId: number | null | undefined
 ): RuntimeDeviceWorkspace | null {
-  const workspaces = getSelectableProjectDeviceWorkspaces(runtimeWork, projectId)
   if (deviceWorkspaceId) {
-    return workspaces.find(workspace => workspace.id === deviceWorkspaceId) ?? null
+    if (!runtimeWork) return null
+    const indexed = getRuntimeWorkProjectPositionIndex(runtimeWork, projectId)
+    if (!indexed) return null
+    const workspaceIndex = indexed.availableWorkspaceIndexById.get(deviceWorkspaceId)
+    return workspaceIndex === undefined
+      ? null
+      : (runtimeWork.projects[indexed.projectIndex]?.deviceWorkspaces[workspaceIndex] ?? null)
   }
   return getDefaultProjectDeviceWorkspace(runtimeWork, projectId)
 }
@@ -554,16 +549,21 @@ export function findProjectMetadataDeviceWorkspace(
   projectId: number | null | undefined,
   deviceWorkspaceId: number | null | undefined
 ): RuntimeDeviceWorkspace | null {
-  const workspaces = getProjectDeviceWorkspaces(runtimeWork, projectId)
+  if (!runtimeWork) return null
+  const indexed = getRuntimeWorkProjectPositionIndex(runtimeWork, projectId)
+  if (!indexed) return null
+  const projectWork = runtimeWork.projects[indexed.projectIndex]
+  if (!projectWork) return null
   if (deviceWorkspaceId) {
-    return workspaces.find(workspace => workspace.id === deviceWorkspaceId) ?? null
+    const workspaceIndex = indexed.workspaceIndexById.get(deviceWorkspaceId)
+    return workspaceIndex === undefined
+      ? null
+      : (projectWork.deviceWorkspaces[workspaceIndex] ?? null)
   }
+  const workspaces = projectWork.deviceWorkspaces
   if (workspaces.length === 1) return workspaces[0]
 
-  const projectWork = runtimeWork?.projects.find(
-    item => runtimeProjectUiId(item.project) === projectId
-  )
-  if (!projectWork || !isDeviceRuntimeProject(projectWork.project)) return null
+  if (!isDeviceRuntimeProject(projectWork.project)) return null
 
   const primaryRoot = projectWork.project.roots?.[0]?.path
   if (primaryRoot) {

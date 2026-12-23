@@ -426,20 +426,6 @@ impl RuntimeWorkRpcHandler {
             }),
         );
         self.upsert_local_task(link);
-        let (transcript, setup_error) =
-            match self.transcript(json!({ "taskId": local_task_id })).await {
-                Ok(transcript) => (Some(transcript), None),
-                Err(error) => {
-                    log_executor_event(
-                        "runtime task fork transcript failed",
-                        &[
-                            ("target_task_id", local_task_id.clone()),
-                            ("error", error.message.clone()),
-                        ],
-                    );
-                    (None, Some(error.message))
-                }
-            };
         log_executor_event(
             "runtime task fork completed",
             &[
@@ -461,8 +447,6 @@ impl RuntimeWorkRpcHandler {
                 "workspacePath": source.workspace_path,
             },
             "runtime": "codex",
-            "transcript": transcript,
-            "setupError": setup_error,
         }))
     }
 

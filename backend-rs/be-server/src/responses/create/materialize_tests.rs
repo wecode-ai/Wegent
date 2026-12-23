@@ -191,6 +191,68 @@ async fn materialize_auth_and_native_compile() {
     assert_eq!(execution["model_config"], json!({}));
     assert!(execution["auth_token"].is_string());
     assert!(execution["skill_identity_token"].is_string());
+
+    let acp_intent = json!({
+        "schemaVersion": 2,
+        "taskId": "remote-acp",
+        "compileOnDevice": false,
+        "newSession": true,
+        "workspacePath": "/workspace/",
+        "deviceId": "local",
+        "runtime": "acp",
+        "providerInstanceId": "antigravity",
+        "message": "hello antigravity",
+        "modelType": "runtime",
+        "modelId": "acp:[\"antigravity\",\"gemini-4-hydrogen-thinking-high\"]",
+        "modelOptions": {
+            "providerInstanceId": "antigravity",
+            "nativeModelId": "gemini-4-hydrogen-thinking-high",
+            "runnerModelProvider": "antigravity"
+        },
+        "modelSelection": {
+            "modelName": "acp:[\"antigravity\",\"gemini-4-hydrogen-thinking-high\"]",
+            "modelType": "runtime",
+            "options": {
+                "providerInstanceId": "antigravity",
+                "nativeModelId": "gemini-4-hydrogen-thinking-high",
+                "runnerModelProvider": "antigravity"
+            }
+        }
+    });
+    let acp_response = client
+        .post(&url)
+        .unwrap()
+        .bearer_auth("wg-test-device-key")
+        .json(&acp_intent)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(acp_response.status().as_u16(), 200);
+    let acp_result = acp_response.json::<Value>().await.unwrap();
+    assert_eq!(
+        acp_result["payload"]["executionRequest"]["model_config"],
+        json!({
+            "model_id": "gemini-4-hydrogen-thinking-high",
+            "model_provider": "antigravity"
+        })
+    );
+
+    let mut bad_acp_runner = acp_intent;
+    bad_acp_runner["modelOptions"]["runnerModelProvider"] = json!("other");
+    let bad_acp_response = client
+        .post(&url)
+        .unwrap()
+        .bearer_auth("wg-test-device-key")
+        .json(&bad_acp_runner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_acp_response.status().as_u16(), 400);
+    assert_eq!(
+        bad_acp_response.json::<Value>().await.unwrap()["detail"],
+        "ACP model does not belong to the selected instance"
+    );
+
     drop(client);
     stop.send(()).unwrap();
     serving.await.unwrap();

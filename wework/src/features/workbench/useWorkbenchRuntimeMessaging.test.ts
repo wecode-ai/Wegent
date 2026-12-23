@@ -2102,6 +2102,20 @@ describe('runtimeSendError', () => {
         fallback
       )
     ).toBe(i18n.t('operation_errors.worktree_prepare'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('response too large'), {
+          code: 'runtime_rpc_response_too_large',
+        }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.response_too_large'))
+    expect(
+      runtimeSendError(
+        Object.assign(new Error('response too large'), { code: 'app_ipc_response_too_large' }),
+        fallback
+      )
+    ).toBe(i18n.t('operation_errors.response_too_large'))
   })
 })
 

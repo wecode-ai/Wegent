@@ -30,6 +30,7 @@
     "wework/e2e/desktop/modules/stand-in-cloud-dingtalk.mjs",
     "wework/e2e/desktop/modules/stand-in-cloud-email.mjs",
     "wework/e2e/desktop/modules/stand-in-cloud-cold-start.mjs",
+    "executor/src/runtime_work/handler/providers/codex/catalog.rs",
     "wework/dsh/connection-dingtalk/**",
     "wework/e2e/desktop/modules/stand-in-instance-flows.mjs",
     "wework/e2e/desktop/modules/stand-in-cloud-peer-client.mjs",

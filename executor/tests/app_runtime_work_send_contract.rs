@@ -1093,20 +1093,15 @@ async fn runtime_tasks_reject_side_source_without_parent_workspace() {
 
 #[tokio::test]
 async fn runtime_tasks_fork_completed_turn_preserves_workspace_model_and_rejects_missing_turn() {
-    assert_runtime_tasks_fork_completed_turn(false, false).await;
-}
-
-#[tokio::test]
-async fn runtime_tasks_fork_preserves_created_task_when_transcript_fails() {
-    assert_runtime_tasks_fork_completed_turn(true, false).await;
+    assert_runtime_tasks_fork_completed_turn(false).await;
 }
 
 #[tokio::test]
 async fn runtime_tasks_fork_cloud_model_without_a_registered_source_route() {
-    assert_runtime_tasks_fork_completed_turn(false, true).await;
+    assert_runtime_tasks_fork_completed_turn(true).await;
 }
 
-async fn assert_runtime_tasks_fork_completed_turn(fail_transcript: bool, cloud_model: bool) {
+async fn assert_runtime_tasks_fork_completed_turn(cloud_model: bool) {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
@@ -1128,10 +1123,6 @@ async fn assert_runtime_tasks_fork_completed_turn(fail_transcript: bool, cloud_m
     );
     let log_path = temp_path("runtime-fork-turn-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
-    if fail_transcript {
-        fs::write(format!("{}.fail-fork-read", log_path.display()), "fail")
-            .expect("fork read failure marker should be written");
-    }
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let created = handler
@@ -1183,15 +1174,8 @@ async fn assert_runtime_tasks_fork_completed_turn(fail_transcript: bool, cloud_m
     assert_eq!(forked["source"]["workspacePath"], "/tmp/project");
     assert_eq!(forked["target"]["taskId"], "thread-fork-1");
     assert_eq!(forked["target"]["workspacePath"], "/tmp/project");
-    if fail_transcript {
-        assert!(forked["transcript"].is_null());
-        assert!(forked["setupError"]
-            .as_str()
-            .is_some_and(|error| error.contains("fork transcript unavailable")));
-    } else {
-        assert!(forked["transcript"].is_object());
-        assert!(forked["setupError"].is_null());
-    }
+    assert!(forked.get("transcript").is_none());
+    assert!(forked.get("setupError").is_none());
 
     let listed = handler
         .handle_runtime_rpc(json!({"method": "runtime.tasks.list", "payload": {}}))
@@ -5613,14 +5597,6 @@ while IFS= read -r line; do
         printf '%s\n' '{{"id":'"$request_id"',"error":{{"code":-32603,"message":"thread/read used the wrong Codex home"}}}}'
         continue
       fi
-      case "$line" in
-        *'"threadId":"thread-fork-1"'*)
-          if [ -f "$LOG_PATH.fail-fork-read" ]; then
-            printf '%s\n' '{{"id":'"$request_id"',"error":{{"code":-32603,"message":"fork transcript unavailable"}}}}'
-            continue
-          fi
-          ;;
-      esac
       history_mode=legacy
       if [ -f "$LOG_PATH.paginated-thread" ]; then
         history_mode=paginated

@@ -2,44 +2,22 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `GET /api/im/private-sessions` — list the current user's private IM
-//! sessions.
-//!
-//! Mirrors `app.api.endpoints.im_sessions.list_private_sessions` (the
-//! `im_router` is mounted with prefix `/im` under the app prefix `/api`) and
-//! `IMSessionService.list_user_sessions` / `get_channel_label`. The request
-//! authenticates the bearer token (`get_current_user`, which loads the active
-//! `users` row by name, handled by the shared authenticator), then reads only
-//! Redis-backed private IM state:
-//!
-//! 1. `ZREVRANGE channel:user_private_sessions:<user_id> 0 -1` — the user's
-//!    session keys, most recently seen first.
-//! 2. one `GET channel:private_session:<session_key>` per key.
-//!
-//! `cache_manager.get` swallows read failures into a missing value, so each
-//! session read is best-effort: a key whose value is absent, is not a JSON
-//! object, or fails `IMPrivateSession.from_dict` is skipped and removed from
-//! the user's sorted set with `ZREM`. The sorted-set read and the `ZREM` use
-//! the client directly and fail the request, like the source.
-//!
-//! The response renders `IMPrivateSessionListResponse` in pydantic field
-//! order: `total`, then `items` (`IMPrivateSessionOut`) with every field in
-//! declaration order — `session_key`, `channel_type`, `channel_label`,
-//! `channel_id`, `conversation_id`, `sender_id`, `display_name`, `mode`,
-//! `state`, `active_task_id`, `last_seen_at`.
+//! List owned IM addresses with the independently stored routing mode and
+//! optional manual stand-in binding. Switching to chat retains the binding.
 
-use brz_redis::{Redis, RedisBytes};
+use brz_json::OpaqueJson;
+use brz_redis::{Redis, RedisBytes, cmd};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use wegent_runtime_work::{decode_json, private_session_key};
 
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
+use crate::im_stand_in_bindings::{Binding, binding_key, mode_key};
 use crate::state::AppState;
-use brz_json::OpaqueJson;
 
-/// `IMSessionService` cache-key prefixes (`app/services/im/session_service.py`).
-const PRIVATE_SESSION_PREFIX: &str = "channel:private_session:";
 const USER_PRIVATE_SESSIONS_PREFIX: &str = "channel:user_private_sessions:";
+const SESSION_BATCH_SIZE: usize = 128;
 
 /// `get_channel_label`: the presentation label for a known channel type,
 /// otherwise the channel type itself.
@@ -62,7 +40,6 @@ fn channel_label(channel_type: &str) -> &str {
 #[serde(deny_unknown_fields)]
 struct StoredSession {
     session_key: String,
-    #[allow(dead_code, reason = "accepted to match the stored session shape")]
     user_id: i64,
     channel_type: String,
     channel_id: i64,
@@ -114,7 +91,7 @@ fn default_state() -> String {
     "idle".to_owned()
 }
 
-/// `IMPrivateSessionOut` in pydantic declaration order.
+/// Keep the existing state fields for clients of the Rust endpoint.
 #[derive(Debug, Serialize)]
 struct SessionOut {
     session_key: String,
@@ -128,6 +105,8 @@ struct SessionOut {
     state: String,
     active_task_id: Option<i64>,
     last_seen_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stand_in: Option<Binding>,
 }
 
 /// `IMPrivateSessionListResponse`.
@@ -139,10 +118,6 @@ struct ListResponse {
 
 fn user_sessions_key(user_id: i64) -> String {
     format!("{USER_PRIVATE_SESSIONS_PREFIX}{user_id}")
-}
-
-fn private_session_key(session_key: &str) -> String {
-    format!("{PRIVATE_SESSION_PREFIX}{session_key}")
 }
 
 /// `_parse_datetime` acceptance for one stored value: an absent key, JSON
@@ -179,16 +154,6 @@ fn parse_iso_datetime(value: &str) -> Option<()> {
         .map(|_| ())
 }
 
-/// `cache_manager._decode`: keep a cached value only when it is a UTF-8 JSON
-/// document. A value that is not UTF-8 or not valid JSON is `None`, which the
-/// caller's object check then rejects, matching `_decode` handing back raw
-/// bytes that `get_session` refuses.
-fn decode_json(value: &[u8]) -> Option<OpaqueJson> {
-    std::str::from_utf8(value)
-        .ok()
-        .and_then(OpaqueJson::from_json_text)
-}
-
 /// `get_session`: parse one cached document and drop it when it is not a valid
 /// `IMPrivateSession` document. A non-object payload, a missing required field,
 /// an unexpected field, or an unparsable stored datetime all render `None`.
@@ -206,14 +171,28 @@ fn stored_session(value: Option<&OpaqueJson>) -> Option<StoredSession> {
     Some(session)
 }
 
-/// `_private_session_out`, including the `IMPrivateSessionOut` field
-/// constraints. A required `last_seen_at` datetime, or a `mode`/`state` outside
-/// its `Literal`, raises at response construction in the source.
-fn render_session(session: &StoredSession) -> Result<SessionOut, FastApiError> {
+fn render_session(
+    session: &StoredSession,
+    mode: Option<&[u8]>,
+    binding: Option<&[u8]>,
+) -> Result<SessionOut, FastApiError> {
     let Some(last_seen_at) = render_stored_datetime(session.last_seen_at.as_ref()) else {
         return Err(FastApiError::unhandled());
     };
-    if !matches!(session.mode.as_str(), "chat" | "task")
+    // An explicit /chat or /standin always wins over a pre-split address.
+    let mode = match mode {
+        Some(bytes) => {
+            serde_json::from_slice::<String>(bytes).map_err(|_| FastApiError::unhandled())?
+        }
+        None if session.mode == "task" => "stand_in".to_owned(),
+        None => session.mode.clone(),
+    };
+    let stand_in = binding
+        .map(serde_json::from_slice::<Binding>)
+        .transpose()
+        .map_err(|_| FastApiError::unhandled())?;
+    if stand_in.as_ref().is_some_and(|binding| !binding.is_valid())
+        || !matches!(mode.as_str(), "chat" | "stand_in")
         || !matches!(
             session.state.as_str(),
             "idle" | "pending_new_flow" | "pending_task_switch" | "pending_task_creation"
@@ -229,58 +208,65 @@ fn render_session(session: &StoredSession) -> Result<SessionOut, FastApiError> {
         conversation_id: session.conversation_id.clone(),
         sender_id: session.sender_id.clone(),
         display_name: session.display_name.clone(),
-        mode: session.mode.clone(),
+        mode,
+        stand_in,
         state: session.state.clone(),
         active_task_id: session.active_task_id,
         last_seen_at,
     })
 }
 
-/// `IMSessionService.get_session` for one key: a read failure is a missing
-/// value (`cache_manager.get` swallows it), which marks the key for removal.
-async fn load_session(redis: &brz_redis::RedisService, session_key: &str) -> Option<StoredSession> {
-    let key = private_session_key(session_key);
-    let value = match redis.get::<_, RedisBytes>(key.as_str()).await {
-        Ok(Some(bytes)) => decode_json(bytes.as_ref()),
-        Ok(None) => None,
-        Err(error) => {
-            tracing::warn!(%error, key, "private IM session cache read failed");
-            None
-        }
-    };
-    stored_session(value.as_ref())
+fn owned_session(user_id: i64, key: &str, address: Option<&[u8]>) -> Option<StoredSession> {
+    let document = decode_json(address?)?;
+    stored_session(Some(&document))
+        .filter(|session| session.user_id == user_id && session.session_key == key)
 }
 
-/// `list_user_sessions`: read the user's session keys, load each session,
-/// remove the keys whose sessions no longer resolve, and render the survivors.
-async fn list_sessions(state: &AppState, user_id: i64) -> Result<ListResponse, FastApiError> {
-    let redis = state
-        .redis
-        .as_ref()
-        .ok_or_else(private_session_dependency_error)?;
-
+async fn list_sessions(
+    redis: &brz_redis::RedisService,
+    user_id: i64,
+) -> Result<ListResponse, FastApiError> {
+    // Read the primary so a just-confirmed mode switch is immediately visible.
     let user_key = user_sessions_key(user_id);
-    let session_keys: Vec<String> =
-        redis
-            .zrevrange(user_key.as_str(), 0, -1)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "private IM sessions sorted-set read failed");
-                FastApiError::unhandled()
-            })?;
+    let mut index = cmd("ZREVRANGE");
+    index.arg(&user_key).arg(0).arg(-1);
+    let session_keys: Vec<String> = redis.command(index).await.map_err(|error| {
+        tracing::error!(%error, "private IM sessions sorted-set read failed");
+        FastApiError::unhandled()
+    })?;
 
-    let mut sessions = Vec::with_capacity(session_keys.len());
+    let mut items = Vec::with_capacity(session_keys.len());
     let mut missing_keys = Vec::new();
-    for session_key in &session_keys {
-        match load_session(redis, session_key).await {
-            Some(session) => sessions.push(session),
-            None => missing_keys.push(session_key.clone()),
+    for keys in session_keys.chunks(SESSION_BATCH_SIZE) {
+        let mut read = cmd("MGET");
+        for key in keys {
+            read.arg(private_session_key(key))
+                .arg(mode_key(user_id, key))
+                .arg(binding_key(user_id, key));
+        }
+        let values: Vec<Option<RedisBytes>> = redis.command(read).await.map_err(|error| {
+            tracing::error!(%error, "private IM session batch read failed");
+            FastApiError::unhandled()
+        })?;
+        let (records, remainder) = values.as_chunks::<3>();
+        if !remainder.is_empty() || records.len() != keys.len() {
+            return Err(FastApiError::unhandled());
+        }
+        for (key, [address, mode, binding]) in keys.iter().zip(records) {
+            if let Some(session) = owned_session(user_id, key, address.as_deref()) {
+                items.push(render_session(
+                    &session,
+                    mode.as_deref(),
+                    binding.as_deref(),
+                )?);
+            } else {
+                missing_keys.push(key.as_str());
+            }
         }
     }
     if !missing_keys.is_empty() {
-        let members: Vec<&str> = missing_keys.iter().map(String::as_str).collect();
         redis
-            .zrem(user_key.as_str(), members)
+            .zrem(user_key.as_str(), missing_keys)
             .await
             .map_err(|error| {
                 tracing::error!(%error, "private IM sessions stale-key cleanup failed");
@@ -288,10 +274,6 @@ async fn list_sessions(state: &AppState, user_id: i64) -> Result<ListResponse, F
             })?;
     }
 
-    let mut items = Vec::with_capacity(sessions.len());
-    for session in &sessions {
-        items.push(render_session(session)?);
-    }
     Ok(ListResponse {
         total: items.len(),
         items,
@@ -312,7 +294,11 @@ async fn list_private_sessions(
     #[inject(state)] state: &AppState,
     #[auth] user: SessionUser,
 ) -> Result<ListResponse, FastApiError> {
-    list_sessions(state, i64::from(user.id)).await
+    let redis = state
+        .redis
+        .as_ref()
+        .ok_or_else(private_session_dependency_error)?;
+    list_sessions(redis, i64::from(user.id)).await
 }
 
 #[cfg(test)]
@@ -355,7 +341,7 @@ mod tests {
         // Act
         let rendered = serde_json::to_string(&ListResponse {
             total: 1,
-            items: vec![render_session(&session).unwrap()],
+            items: vec![render_session(&session, None, None).unwrap()],
         })
         .unwrap();
 
@@ -371,6 +357,34 @@ mod tests {
              \"mode\":\"chat\",\"state\":\"idle\",\"active_task_id\":null,\
              \"last_seen_at\":\"2026-09-09T19:39:41.211672\"}]}"
         );
+    }
+
+    #[test]
+    fn routing_keys_override_the_address_and_chat_retains_the_binding() {
+        let session = stored_session(Some(&opaque(session_json()))).unwrap();
+        let entered = render_session(&session, Some(br#""stand_in""#), None).unwrap();
+        assert_eq!(entered.mode, "stand_in");
+        assert!(entered.stand_in.is_none());
+
+        let binding = br#"{"deviceId":"mac","roleId":"reviewer"}"#;
+        let chat = render_session(&session, Some(br#""chat""#), Some(binding)).unwrap();
+        assert_eq!(chat.mode, "chat");
+        assert_eq!(
+            serde_json::to_value(chat).unwrap()["stand_in"]["roleId"],
+            "reviewer"
+        );
+        assert!(render_session(&session, Some(br#""unknown""#), None).is_err());
+        assert!(render_session(&session, None, Some(br#"{"deviceId":""}"#)).is_err());
+    }
+
+    #[test]
+    fn only_the_indexed_sessions_of_the_current_user_are_visible() {
+        let address = session_json();
+        let key = address["session_key"].as_str().unwrap();
+        let bytes = serde_json::to_vec(&address).unwrap();
+        assert!(owned_session(677, key, Some(&bytes)).is_some());
+        assert!(owned_session(678, key, Some(&bytes)).is_none());
+        assert!(owned_session(677, "foreign", Some(&bytes)).is_none());
     }
 
     #[test]
@@ -437,7 +451,7 @@ mod tests {
             .unwrap()
             .insert("last_seen_at".to_owned(), Value::Null);
         let session = stored_session(Some(&opaque(nulled))).unwrap();
-        assert!(render_session(&session).is_err());
+        assert!(render_session(&session, None, None).is_err());
     }
 
     #[test]

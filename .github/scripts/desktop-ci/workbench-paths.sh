@@ -584,6 +584,18 @@ classify_workbench_path() {
       return
       ;;
 
+    wework/e2e/desktop/modules/cloud-sidebar-project-flow.mjs)
+      select_target "cloud:cloud-project-creation"
+      return
+      ;;
+
+    wework/dsh/ui-cloud-work/src/CloudWorkPage*)
+      select_catalog_path_targets "$path" || true
+      select_target "cloud:cloud-device-lifecycle"
+      select_target "cloud:cloud-project-creation"
+      return
+      ;;
+
     # DSH UI composition verifies that Wework starts empty and gains each
     # application, route, settings page, and navigation item from plugins.
     wework/dsh/app-wework/* | \
