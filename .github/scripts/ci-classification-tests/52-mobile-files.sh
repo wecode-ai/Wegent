@@ -117,7 +117,6 @@ for shared_file_path in \
 done
 
 for continuation_path in \
-  wework-mobile/test/runtimeIntegration.ts \
   wework-mobile/src/services/remoteMessages.ts \
   wework-mobile/src/services/devicePinSession.ts \
   wework-mobile/src/hooks/mobileFollowUp.ts; do

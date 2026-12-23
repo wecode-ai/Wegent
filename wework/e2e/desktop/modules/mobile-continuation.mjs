@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { loadMobileLocalPayloadBuilders } from './mobile-local-payload-builders.mjs'
 import {
   assistantMessage,
   codexRequestKind,
@@ -15,12 +15,6 @@ const guide = 'MOBILE_GUIDE_ACTIVE_TURN'
 const queued = 'MOBILE_QUEUE_NEXT_TURN'
 const guidedReply = 'MOBILE_GUIDANCE_RECEIVED'
 const queuedReply = 'MOBILE_QUEUE_DRAINED'
-
-async function loadMobile() {
-  const { runnerImport } = await import('vite')
-  const entry = new URL('../../../../wework-mobile/test/runtimeIntegration.ts', import.meta.url)
-  return (await runnerImport(fileURLToPath(entry), { configFile: false })).module
-}
 
 async function verifyPreferences(request, deviceId, mobile) {
   const { createDevicePinSessions, RuntimeSessionCache, selectedOnlineDeviceId } = mobile
@@ -98,7 +92,7 @@ export function mobileContinuation() {
 
     async verify({ request, rpc, until, address, modelSelection }) {
       const { taskId, deviceId } = address
-      const mobile = await loadMobile()
+      const mobile = await loadMobileLocalPayloadBuilders()
       await verifyPreferences(request, deviceId, mobile)
       const {
         mobileFollowUp,

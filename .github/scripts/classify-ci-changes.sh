@@ -257,7 +257,7 @@ classify_path() {
       changed[wework_e2e]=true
       ;;
     # Mobile continuation uses the real stand-in cloud checkpoint.
-    wework-mobile/test/runtimeIntegration.ts | wework-mobile/src/services/remoteMessages.ts | \
+    wework-mobile/src/services/remoteMessages.ts | \
       wework-mobile/src/services/devicePinSession.ts | wework-mobile/src/hooks/mobileFollowUp.ts)
       changed[wework_e2e]=true
       ;;
