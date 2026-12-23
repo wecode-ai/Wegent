@@ -45,9 +45,9 @@ def seed(owner_id: int) -> None:
             text(
                 """
             INSERT INTO loop_items (id,resource_type,public_id,project_key,name,description,
-                created_by_user_id,storage_prefix,metadata,created_at,updated_at)
+                created_by_user_id,status,next_item_number,storage_prefix,metadata,created_at,updated_at)
             VALUES (:id,'project',:public_id,'FEEDBACK','Desktop feedback','',:owner,
-                :prefix,JSON_OBJECT('membership_mode','inherit'),NOW(),NOW())
+                'active',1,:prefix,JSON_OBJECT('membership_mode','inherit'),NOW(),NOW())
         """
             ),
             dict(
