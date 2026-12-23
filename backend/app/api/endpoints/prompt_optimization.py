@@ -17,7 +17,6 @@ from app.services.prompt_optimization import apply_prompt_changes
 router = APIRouter()
 
 
-# @router.post("/apply", response_model=ApplyPromptChangesResponse)
 def apply_prompt_optimization_changes(
     request: ApplyPromptChangesRequest,
     db: Session = Depends(get_db),

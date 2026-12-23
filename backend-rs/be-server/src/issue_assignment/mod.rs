@@ -13,9 +13,13 @@ mod external;
 pub(crate) mod inbox;
 mod initial;
 mod journal;
+pub(crate) use journal::record_round_owner;
+mod manager;
+pub(crate) use manager::Manager;
 pub(crate) mod notification;
 mod patch;
 mod position;
+pub(crate) use position::persist_board_order;
 mod push;
 mod read;
 pub(crate) mod repository;
@@ -78,11 +82,13 @@ struct Effects {
     human_notice: Option<crate::issue_notification::Notification>,
     previous_user: Option<i32>,
     queued: Option<i64>,
+    enqueued: bool,
     robot_creator: Option<(i64, String)>,
 }
 
 impl Effects {
     fn track_execution(&mut self, execution: &crate::background_jobs::project::queue::Execution) {
+        self.enqueued = true;
         self.queued = (execution.status == "queued").then_some(execution.id);
     }
 }
@@ -107,7 +113,43 @@ async fn assign_loop_item(
     .await
 }
 
+pub(crate) async fn write_board_item(
+    state: &Arc<AppState>,
+    user: UserRow,
+    project: i64,
+    item_id: &str,
+    assignment: bool,
+    manager: Option<Manager>,
+    body: Value,
+) -> Result<Value, FastApiError> {
+    let ctx = brz_http_server::Context::current();
+    let http = state.attachment_http.with_context(&ctx);
+    if assignment {
+        let item = assign(
+            state,
+            http,
+            Some(project),
+            item_id,
+            Actor::Board(Box::new(user), manager),
+            AssignmentInput::parse(body)?,
+        )
+        .await?;
+        serde_json::to_value(item).map_err(|_| FastApiError::internal())
+    } else {
+        patch::patch_body(
+            state,
+            http,
+            item_id,
+            wegent_identity::flexible_auth::FlexibleUser(user),
+            false,
+            body,
+        )
+        .await
+    }
+}
+
 enum Actor {
+    Board(Box<UserRow>, Option<Manager>),
     Session(TransactionFlexibleUser),
     Verified(Box<UserRow>, Option<Box<Item>>, Option<Value>),
 }
@@ -120,145 +162,69 @@ async fn assign(
     principal: Actor,
     input: AssignmentInput,
 ) -> Result<LoopItemResponse, FastApiError> {
-    let assignment = &input;
+    let redeliver = input.redeliver;
     // The Issue lock and version guard serialize an assignment. As with
     // automated dispatch, do not gap-lock adjacent projects' queue entries.
     let options = store::automation_write_options();
-    let saved = state
-        .mysql
-        .with_transaction_options(options, async move |tx| {
-            let mut initial = None;
-            let mut external_edit = None;
-            let actor = match principal {
-                Actor::Verified(actor, preloaded, edit) => {
-                    external_edit = edit;
-                    initial = preloaded;
-                    *actor
-                }
-                Actor::Session(principal) => {
-                    match flexible_user_in_transaction(tx, principal).await {
-                        Ok(actor) => actor,
-                        Err(error) => return Ok(Err(session_auth_error(error))),
-                    }
-                }
-            };
-            if initial.is_none()
-                && let Some(project) = find_external_project_on(&mut &mut *tx, item_id).await?
+    let (saved, publication) = wegent_backend_persistence::transaction_outcome::run_with_options(
+        &state.mysql,
+        options,
+        async move |tx| {
+            let mut input = input;
+            let mut handoff = None;
+            if let Actor::Board(user, Some(manager)) = &principal
+                && input.assignee_type == AssigneeType::Agent
             {
-                if expected_project.is_some_and(|n| project.id != n.to_string()) {
-                    return Ok(Err(HttpError::todo_not_found().into_fastapi()));
-                }
-                return Ok(Box::pin(external::assign(
+                handoff = Box::pin(manager.prepare(
                     tx,
                     state,
-                    &http,
-                    actor,
-                    project,
+                    user.id,
+                    expected_project,
                     item_id,
-                    assignment,
-                    expected_project.is_some(),
-                    external_edit.as_ref(),
+                    &mut input,
                 ))
-                .await?
-                .map(|saved| Outcome::External(Box::new(saved))));
+                .await?;
             }
-            // A provider change must not turn a combined upstream edit
-            // into a local assignment that silently drops the content.
-            if external_edit.is_some() {
-                return Ok(Err(repository::conflict()));
-            }
-            let unlocked = if let Some(initial) = initial {
-                *initial
-            } else if let Some(item) = repository::item_on(&mut &mut *tx, item_id, false).await? {
-                item
-            } else {
-                return Ok(Err(HttpError::todo_not_found().into_fastapi()));
+            let saved = Box::pin(assign_on(
+                tx,
+                state,
+                http,
+                expected_project,
+                item_id,
+                principal,
+                &input,
+                handoff.as_ref().map(|handoff| handoff.dispatch_id()),
+            ))
+            .await
+            .map_err(assignment_write_error)??;
+            let enqueued = match &saved {
+                Outcome::Native(saved) => saved.effects.enqueued,
+                Outcome::External(saved) => saved.effects.enqueued,
             };
-            if let Err(error) =
-                repository::require_access(&mut &mut *tx, &unlocked, actor.id, None).await
+            let publication = if let Some(handoff) = handoff
+                && enqueued
             {
-                return Ok(Err(error.into_fastapi()));
-            }
-            if expected_project.is_none() {
-                // PATCH first checks the local item, then enters assign_project_issue.
-                if find_external_project_on(&mut &mut *tx, item_id)
-                    .await?
-                    .is_some()
-                {
-                    return Ok(Err(repository::conflict()));
-                }
-            }
-            let access =
-                match repository::require_access(&mut &mut *tx, &unlocked, actor.id, None).await {
-                    Ok(access) => access,
-                    Err(error) => return Ok(Err(error.into_fastapi())),
-                };
-            let Some(item) = repository::item_on(&mut &mut *tx, item_id, true).await? else {
-                return Ok(Err(HttpError::todo_not_found().into_fastapi()));
-            };
-            let locked_access =
-                match repository::require_access(&mut &mut *tx, &item, actor.id, Some(&access))
+                Box::pin(handoff.complete(tx, state))
                     .await
-                {
-                    Ok(access) => access,
-                    Err(error) => return Ok(Err(error.into_fastapi())),
-                };
-            let provider = locked_access.provider();
-            if provider != "local" {
-                return Ok(Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
-                    format!(
-                        "Project tasks are provided by {provider}; use the local Issue provider"
-                    ),
-                )));
-            }
-            if expected_project
-                .is_some_and(|number| item.entity.cloud_project_id != number.to_string())
-            {
-                return Ok(Err(HttpError::todo_not_found().into_fastapi()));
-            }
-            if !locked_access.can_assign()
-                || (assignment.assignee_type != AssigneeType::User && !locked_access.can_execute())
-            {
-                return Ok(Err(HttpError::insufficient_permission().into_fastapi()));
-            }
-            if item.entity.version != assignment.version {
-                return Ok(Err(repository::conflict()));
-            }
-            let scope = Scope {
-                project: &item.entity.cloud_project_id,
-                issue: item_id,
-                actor: actor.id,
-            };
-            let order = if let Some(requested) = &assignment.position {
-                match position::prepare(tx, &scope, &item, &locked_access, requested).await? {
-                    Ok(order) => Some(order),
-                    Err(error) => return Ok(Err(error)),
-                }
+                    .map_err(assignment_write_error)?
             } else {
                 None
             };
-            let write = AssignmentWrite::Direct(order);
-            let result = if assignment.assignee_type == AssigneeType::User {
-                assign_human(tx, &scope, &item, &actor, &locked_access, assignment, write).await?
-            } else {
-                Box::pin(runner::assign(
-                    tx, state, &scope, &item, assignment, write, false,
-                ))
-                .await?
-            };
-            let effects = match result {
-                Ok(result) => result,
-                Err(error) => return Ok(Err(error)),
-            };
-            Ok(Ok(Outcome::Native(Box::new(SavedAssignment {
-                actor,
-                access,
-                effects,
-            }))))
-        })
-        .await
-        .map_err(assignment_write_error)??;
+            Ok(
+                wegent_backend_persistence::transaction_outcome::Completion::Commit((
+                    saved,
+                    publication,
+                )),
+            )
+        },
+        FastApiError::internal,
+    )
+    .await?;
+    if let Some(effects) = publication
+        && let Err(error) = crate::background_jobs::robot::projection::publish(state, effects).await
+    {
+        tracing::warn!(%error,"Manager handoff publication failed after commit");
+    }
 
     let saved = match saved {
         Outcome::Native(saved) => *saved,
@@ -277,14 +243,156 @@ async fn assign(
             return Ok(response);
         }
     };
-    finish_assignment(
-        state,
-        item_id,
-        saved,
-        input.redeliver,
-        expected_project.is_none(),
-    )
-    .await
+    finish_assignment(state, item_id, saved, redeliver, expected_project.is_none()).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn assign_on(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    state: &Arc<AppState>,
+    http: brz_http::RequestHttp<'_>,
+    expected_project: Option<i64>,
+    item_id: &str,
+    principal: Actor,
+    assignment: &AssignmentInput,
+    keep_dispatch: Option<i64>,
+) -> MysqlResult<Result<Outcome, FastApiError>> {
+    let mut initial = None;
+    let mut external_edit = None;
+    let actor = match principal {
+        Actor::Board(user, _) => *user,
+        Actor::Verified(actor, preloaded, edit) => {
+            external_edit = edit;
+            initial = preloaded;
+            *actor
+        }
+        Actor::Session(principal) => match flexible_user_in_transaction(tx, principal).await {
+            Ok(actor) => actor,
+            Err(error) => return Ok(Err(session_auth_error(error))),
+        },
+    };
+    if initial.is_none()
+        && let Some(project) = find_external_project_on(&mut &mut *tx, item_id).await?
+    {
+        if expected_project.is_some_and(|n| project.id != n.to_string()) {
+            return Ok(Err(HttpError::todo_not_found().into_fastapi()));
+        }
+        return Ok(Box::pin(external::assign(
+            tx,
+            state,
+            &http,
+            actor,
+            project,
+            item_id,
+            assignment,
+            expected_project.is_some(),
+            external_edit.as_ref(),
+        ))
+        .await?
+        .map(|saved| Outcome::External(Box::new(saved))));
+    }
+    // A provider change must not turn a combined upstream edit
+    // into a local assignment that silently drops the content.
+    if external_edit.is_some() {
+        return Ok(Err(repository::conflict()));
+    }
+    let unlocked = if let Some(initial) = initial {
+        *initial
+    } else if let Some(item) = repository::item_on(&mut &mut *tx, item_id, false).await? {
+        item
+    } else {
+        return Ok(Err(HttpError::todo_not_found().into_fastapi()));
+    };
+    if let Err(error) = repository::require_access(&mut &mut *tx, &unlocked, actor.id, None).await {
+        return Ok(Err(error.into_fastapi()));
+    }
+    if expected_project.is_none() {
+        // PATCH first checks the local item, then enters assign_project_issue.
+        if find_external_project_on(&mut &mut *tx, item_id)
+            .await?
+            .is_some()
+        {
+            return Ok(Err(repository::conflict()));
+        }
+    }
+    let access = match repository::require_access(&mut &mut *tx, &unlocked, actor.id, None).await {
+        Ok(access) => access,
+        Err(error) => return Ok(Err(error.into_fastapi())),
+    };
+    let Some(item) = repository::item_on(&mut &mut *tx, item_id, true).await? else {
+        return Ok(Err(HttpError::todo_not_found().into_fastapi()));
+    };
+    let locked_access =
+        match repository::require_access(&mut &mut *tx, &item, actor.id, Some(&access)).await {
+            Ok(access) => access,
+            Err(error) => return Ok(Err(error.into_fastapi())),
+        };
+    let provider = locked_access.provider();
+    if provider != "local" {
+        return Ok(Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            format!("Project tasks are provided by {provider}; use the local Issue provider"),
+        )));
+    }
+    if expected_project.is_some_and(|number| item.entity.cloud_project_id != number.to_string()) {
+        return Ok(Err(HttpError::todo_not_found().into_fastapi()));
+    }
+    if !locked_access.can_assign()
+        || (assignment.assignee_type != AssigneeType::User && !locked_access.can_execute())
+    {
+        return Ok(Err(HttpError::insufficient_permission().into_fastapi()));
+    }
+    if item.entity.version != assignment.version {
+        return Ok(Err(repository::conflict()));
+    }
+    let scope = Scope {
+        project: &item.entity.cloud_project_id,
+        issue: item_id,
+        actor: actor.id,
+    };
+    let order = if let Some(requested) = &assignment.position {
+        match position::prepare(tx, &scope, &item, &locked_access, requested).await? {
+            Ok(order) => Some(order),
+            Err(error) => return Ok(Err(error)),
+        }
+    } else {
+        None
+    };
+    let write = AssignmentWrite::Direct(order);
+    let result = if assignment.assignee_type == AssigneeType::User {
+        assign_human(
+            tx,
+            &scope,
+            &item,
+            &actor,
+            &locked_access,
+            assignment,
+            write,
+            keep_dispatch,
+        )
+        .await?
+    } else {
+        Box::pin(runner::assign(
+            tx,
+            state,
+            &scope,
+            &item,
+            assignment,
+            write,
+            false,
+            keep_dispatch,
+        ))
+        .await?
+    };
+    let effects = match result {
+        Ok(result) => result,
+        Err(error) => return Ok(Err(error)),
+    };
+    Ok(Ok(Outcome::Native(Box::new(SavedAssignment {
+        actor,
+        access,
+        effects,
+    }))))
 }
 
 async fn finish_assignment(
@@ -369,6 +477,7 @@ impl AssignmentWrite {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn assign_human(
     tx: &mut brz_mysql::MysqlTransactionService,
     scope: &Scope<'_>,
@@ -377,6 +486,7 @@ async fn assign_human(
     access: &ItemReadAccess,
     input: &AssignmentInput,
     write: AssignmentWrite,
+    keep_dispatch: Option<i64>,
 ) -> MysqlResult<Result<Effects, FastApiError>> {
     let (order, schema) = write.parts();
     let separate_actor_session = schema.is_some();
@@ -472,6 +582,7 @@ async fn assign_human(
         },
         order.as_ref().map(|order| order.own_order),
         None,
+        keep_dispatch,
     )
     .await?
     {

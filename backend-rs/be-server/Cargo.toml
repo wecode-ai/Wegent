@@ -126,6 +126,7 @@ http = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["http1", "server"] }
 jsonwebtoken = { workspace = true }
+jsonschema = { workspace = true }
 # `md5` for the repository-token digest and the URL-metadata cache key
 # (`hashlib.md5`).
 regex = { workspace = true }
@@ -139,6 +140,7 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "
 toml = { workspace = true }
 tokio-util = { workspace = true, features = ["io"] }
 tracing = { workspace = true }
+unicase = { workspace = true }
 url = { workspace = true }
 yaml-rust2 = { workspace = true }
 zip = { workspace = true, features = ["deflate"] }

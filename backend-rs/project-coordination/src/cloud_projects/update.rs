@@ -29,6 +29,7 @@
 //! The post-commit `users` reload reproduces SQLAlchemy's `expire_on_commit`:
 //! the response path re-reads the caller by primary key before its first read.
 mod create;
+pub use create::create_for_user;
 mod fields;
 pub(crate) use fields::workflow_definition_value;
 mod metadata;
@@ -83,7 +84,7 @@ async fn update_cloud_project(
     #[auth] current_user: SessionUser,
     body: Value,
 ) -> Result<CollaborativeProject, FastApiError> {
-    update_project(state, project_id, &current_user, &body).await
+    update_project(state, project_id, &current_user.0, &body).await
 }
 
 /// Marker carried on the sentinel error that ends a rejected transaction.
@@ -128,10 +129,10 @@ fn map_update_error(error: brz_mysql::MysqlError) -> FastApiError {
 }
 
 /// Handler body for `PATCH /api/v1/cloud-projects/{project_id}`.
-async fn update_project(
+pub async fn update_project(
     state: &ProjectState,
     project_id: &str,
-    current_user: &SessionUser,
+    current_user: &wegent_identity::auth::UserRow,
     body: &Value,
 ) -> Result<CollaborativeProject, FastApiError> {
     // FastAPI validates the path parameter and the body before the endpoint
@@ -140,7 +141,7 @@ async fn update_project(
     let update = CloudProjectUpdate::decode(body)?;
 
     // `require_cloud_project_role(db, project_id, user_id, Maintainer)`.
-    let user_id = current_user.0.id;
+    let user_id = current_user.id;
     let target = update_target(&state.mysql, project_number, user_id)
         .await
         .map_err(internal_error)?
@@ -181,7 +182,7 @@ async fn update_project(
     let reloaded_name = reload_user(&state.mysql, user_id)
         .await
         .map_err(internal_error)?
-        .unwrap_or_else(|| current_user.0.user_name.clone());
+        .unwrap_or_else(|| current_user.user_name.clone());
 
     // Reauthorize after the commit. Keep the refreshed entity for the body,
     // just as the source session does, and derive both permission fields from

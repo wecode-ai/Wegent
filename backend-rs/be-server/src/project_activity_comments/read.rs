@@ -380,6 +380,32 @@ fn project_task_not_found() -> FastApiError {
     FastApiError::detail(StatusCode::NOT_FOUND, "Project task not found")
 }
 
+/// MCP reads share the HTTP endpoint's Issue access and redaction policy.
+pub(crate) async fn board_comments(
+    state: &AppState,
+    user: &UserRow,
+    project_id: &str,
+    item_id: &str,
+    after_sequence: i64,
+    limit: i64,
+) -> Result<Vec<Value>, FastApiError> {
+    let context = brz_http_server::Context::current();
+    let http = state.attachment_http.with_context(&context);
+    read_on(
+        &mut &state.mysql,
+        state,
+        &http,
+        project_id,
+        item_id,
+        user,
+        CommentPage::Window {
+            after_sequence,
+            limit,
+        },
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

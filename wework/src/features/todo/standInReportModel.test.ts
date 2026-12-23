@@ -1,0 +1,134 @@
+import { expect, test } from 'vitest'
+import { runtimeItem } from '@/features/notifications/standInNotifications.fixtures'
+import { activityOutcome, buildReport, groupReportRows } from './standInReportModel'
+
+const day = new Date(2026, 11, 22).getTime()
+const now = day + 30_000
+const origin = {
+  ...(runtimeItem.task.runtimeHandle?.origin as object),
+  type: 'issue_dispatch',
+  userId: 7,
+}
+
+test('reused Issue counts once per period and keeps its old outcome during another execution', () => {
+  const item = {
+    ...runtimeItem,
+    task: {
+      ...runtimeItem.task,
+      updatedAt: now,
+      runtimeHandle: {
+        origin,
+        standInPreviousAt: day - 2000,
+        standInLastRun: [day, day + 2000, 1000, 'failed'],
+        standInTiming: { start: day + 10_000, wait: 1000, waitingSince: day + 25_000 },
+      },
+    },
+  }
+  expect(buildReport([item], 'today', now + 9000, undefined, true)).toMatchObject({
+    total: 22000,
+    wait: 7000,
+  })
+  const history = new Map([[item.key, [[day - 7000, day - 2000, 300, 'done']]]])
+  expect(buildReport([item], 'yesterday', now)).toMatchObject({
+    missingHistory: true,
+    counts: { all: 0 },
+  })
+  const yesterday = buildReport([item], 'yesterday', now, history)
+  expect(yesterday).toMatchObject({ total: 5000, wait: 300, counts: { completed: 1, all: 1 } })
+  expect(buildReport([item], 'today', now)).toMatchObject({
+    total: 22000,
+    wait: 7000,
+    counts: { running: 1, all: 1 },
+  })
+  expect(buildReport([item], 'week', now, history)).toMatchObject({
+    total: 27000,
+    wait: 7300,
+    counts: { all: 1, running: 1 },
+  })
+})
+
+test('old tasks without timing, private conversations and delegated branches cannot inflate durations', () => {
+  const task = { ...runtimeItem.task, status: 'done', running: false, completedAt: now }
+  const items = [
+    origin,
+    { ...origin, type: 'stand_in_identity' },
+    { ...origin, type: 'connection_work' },
+    { ...origin, roleDelegation: { root: 'a' } },
+  ].map(source => ({ ...runtimeItem, task: { ...task, runtimeHandle: { origin: source } } }))
+  expect(buildReport(items, 'today', now)).toMatchObject({
+    measured: 0,
+    counts: { all: 1, completed: 1 },
+  })
+})
+
+test('filters by the actual connection, status and keyword even when identical titles mention another source', () => {
+  const providers = [
+    ['github', '@wegent/dsh-connection-git/github'],
+    ['gitlab', '@wegent/dsh-connection-git/gitlab'],
+    ['email', '@wegent/dsh-connection-runtime/email'],
+    ['other', 'custom/connector'],
+  ] as const
+  const inbox = providers.map(([id, sourceProvider]) => ({
+    ...runtimeItem,
+    key: id,
+    projectName: 'Payments',
+    task: {
+      ...runtimeItem.task,
+      title: 'DingTalk follow-up',
+      running: false,
+      status: 'done',
+      completedAt: now,
+      runtimeHandle: {
+        origin: { ...origin, type: 'connection_work', inboxWorkId: id, sourceProvider },
+      },
+    },
+  }))
+  const report = buildReport(inbox, 'today', now)
+  const matched = groupReportRows(report.rows, 'completed', 'payments')
+  expect(matched.get('all')).toHaveLength(4)
+  for (const [key] of providers) expect(matched.get(key)?.map(row => row.item.key)).toEqual([key])
+  expect(matched.has('dingtalk')).toBe(false)
+  expect(groupReportRows(report.rows, 'running', 'payments').get('all')).toEqual([])
+  expect(groupReportRows(report.rows, 'completed', 'absent').get('all')).toEqual([])
+})
+
+test('automatic runs count the business outcome separately from successful execution', () => {
+  const items = ['needs_owner', 'risk', 'unconfirmed', 'tracking', 'waiting_reply', 'done'].map(
+    outcome => ({
+      ...runtimeItem,
+      key: outcome,
+      task: {
+        ...runtimeItem.task,
+        running: false,
+        status: 'done',
+        completedAt: now,
+        runtimeHandle: { origin, standInLastRun: [day, day + 2000, 300, outcome] },
+      },
+    })
+  )
+  const report = buildReport(items, 'today', now)
+  expect(report.counts).toMatchObject({ all: 6, completed: 1, waiting: 3, running: 2 })
+  expect(report.completed.map(row => row.item.key)).toEqual(['done'])
+  expect(
+    groupReportRows(report.rows, 'waiting', '')
+      .get('all')
+      ?.map(row => row.item.key)
+      .sort()
+  ).toEqual(['needs_owner', 'risk', 'unconfirmed'])
+  expect(report.total).toBe(12000)
+  expect(report.carried).toEqual([])
+  const later = buildReport(items, 'today', now + 9 * 86400000)
+  expect(later.counts.all).toBe(0)
+  expect(later.total).toBe(0)
+  expect(later.carried.map(row => activityOutcome(row.item))).toEqual([
+    'needs_owner',
+    'risk',
+    'unconfirmed',
+    'tracking',
+    'waiting_reply',
+  ])
+  expect(buildReport(items, 'yesterday', now + 9 * 86400000).carried).toEqual([])
+  items[0].task.runtimeHandle.standInLastRun[3] = 'done'
+  items[1].task.status = 'archived'
+  expect(buildReport(items, 'today', now + 9 * 86400000).carried).toHaveLength(3)
+})

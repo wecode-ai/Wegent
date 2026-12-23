@@ -10,7 +10,6 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.kind import Kind
 from app.models.user import User
@@ -59,7 +58,6 @@ def _shell_to_response(shell: Kind) -> PublicShellResponse:
     )
 
 
-# @standalone_route(router.get("/public-shells", response_model=PublicShellListResponse))
 async def list_public_shells(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=1000),
@@ -86,11 +84,6 @@ async def list_public_shells(
     )
 
 
-# @router.post(
-#     "/public-shells",
-#     response_model=PublicShellResponse,
-#     status_code=status.HTTP_201_CREATED,
-# )
 async def create_public_shell(
     shell_data: PublicShellCreate,
     db: Session = Depends(get_db),
@@ -131,7 +124,6 @@ async def create_public_shell(
     return _shell_to_response(new_shell)
 
 
-# @router.put("/public-shells/{shell_id}", response_model=PublicShellResponse)
 async def update_public_shell(
     shell_data: PublicShellUpdate,
     shell_id: int = Path(..., description="Shell ID"),
@@ -187,7 +179,6 @@ async def update_public_shell(
     return _shell_to_response(shell)
 
 
-# @router.delete("/public-shells/{shell_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_public_shell(
     shell_id: int = Path(..., description="Shell ID"),
     db: Session = Depends(get_db),

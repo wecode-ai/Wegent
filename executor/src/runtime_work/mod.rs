@@ -45,6 +45,7 @@ mod response;
 pub(crate) use response::CONNECTION_EVENT_SUBSCRIPTIONS;
 mod restored_workspaces;
 mod runtime_handle_messages;
+mod stand_in_report;
 mod stand_in_result;
 mod stand_in_task_permissions;
 pub(crate) mod store;

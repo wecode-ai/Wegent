@@ -407,6 +407,8 @@ pub(crate) struct ProjectTaskItem {
     is_group_chat: bool,
     project_id: i64,
     updated_at: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pending_cleanup: bool,
 }
 
 /// One `ProjectWithTasksResponse` item, in the pydantic model's field
@@ -583,6 +585,7 @@ fn task_item(task: &ProjectTaskRow, project_id: i64) -> ProjectTaskItem {
         is_group_chat: spec.and_then(|spec| spec.is_group_chat).unwrap_or(false),
         project_id,
         updated_at: pydantic_datetime(task.updated_at),
+        pending_cleanup: false,
     }
 }
 
@@ -731,6 +734,7 @@ async fn get_project(
             Some(&origin),
             None,
             None,
+            false,
             0,
             None,
         )

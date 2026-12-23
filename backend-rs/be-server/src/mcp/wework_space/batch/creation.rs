@@ -7,6 +7,7 @@ use std::sync::Arc;
 pub(super) enum Deferred {
     Assignment(Box<Publication>),
     Created(Box<batch::Created>),
+    Comment(Box<crate::project_activity_comments::BoardComment>),
 }
 
 #[derive(Deserialize)]
