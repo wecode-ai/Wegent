@@ -1,5 +1,5 @@
 {
-  "revision": "a48dce2fe173",
+  "revision": "c57b6f22fa12",
   "tables": [
     {
       "table": "background_executions",
@@ -79,6 +79,7 @@
         "CREATE INDEX idx_exec_automation_run_id ON loop_item_executions (automation_run_id)",
         "CREATE INDEX idx_exec_device_status_order ON loop_item_executions (executor_owner_user_id, execution_device_id, execution_environment, status, priority_weight, queued_at, id)",
         "CREATE INDEX idx_exec_dispatch_due ON loop_item_executions (status, execution_environment, next_dispatch_at, id)",
+        "CREATE INDEX idx_exec_item_project_latest ON loop_item_executions (loop_item_id, cloud_project_id, id)",
         "CREATE INDEX idx_exec_item_status ON loop_item_executions (loop_item_id, status)",
         "CREATE INDEX idx_exec_runtime_capacity ON loop_item_executions (executor_owner_user_id, runtime_instance_id, status)",
         "CREATE INDEX idx_exec_runtime_continuation ON loop_item_executions (runtime_task_id, executor_owner_user_id, loop_item_id, cloud_project_id, runtime_device_id)",
@@ -429,6 +430,7 @@
         "CREATE INDEX idx_loop_items_parent_type_created ON loop_items (parent_id, resource_type, created_at, sort_order)",
         "CREATE INDEX idx_loop_items_project_path ON loop_items (cloud_project_id, path)",
         "CREATE INDEX idx_loop_items_project_type ON loop_items (cloud_project_id, resource_type)",
+        "CREATE INDEX idx_loop_items_runtime_task ON loop_items (task_user_id, task_id, resource_type, device_id, unlinked_at, deleted_at, linked_at, id)",
         "CREATE INDEX idx_loop_items_status ON loop_items (status) COMMENT 'a48dce2fe173:replaced'",
         "CREATE INDEX idx_loop_items_user_type_item ON loop_items (user_id, resource_type, loop_item_id)",
         "CREATE INDEX ix_loop_items_assignee_team_id ON loop_items (assignee_team_id)",
@@ -472,6 +474,24 @@
         "CREATE INDEX ix_wiki_contents_generation_id ON wiki_contents (generation_id)",
         "CREATE INDEX ix_wiki_contents_id ON wiki_contents (id)",
         "CREATE INDEX ix_wiki_contents_type ON wiki_contents (type)"
+      ]
+    },
+    {
+      "table": "project_connections",
+      "statements": [
+        "CREATE TABLE project_connections (id VARCHAR(64) PRIMARY KEY, project_id BIGINT NOT NULL, actor INT NOT NULL, device VARCHAR(128) NOT NULL, provider VARCHAR(256) NOT NULL, fingerprint CHAR(64) NOT NULL, resource JSON NOT NULL, allow_send TINYINT NOT NULL DEFAULT 0, UNIQUE KEY connection_identity (project_id, actor, device, fingerprint), INDEX project_grants (project_id, id), INDEX send_grants (project_id, actor, device, allow_send), INDEX runtime_grants (project_id, actor, device, provider, id)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "table": "project_data_sources",
+      "statements": [
+        "CREATE TABLE project_data_sources (id VARCHAR(64) PRIMARY KEY, project_id BIGINT NOT NULL, actor INT NOT NULL, revision BIGINT NOT NULL DEFAULT 1, config JSON NOT NULL, created_count BIGINT NOT NULL DEFAULT 0, progress JSON NULL, lease_until BIGINT NULL, drain_at BIGINT NULL, INDEX source_drain (drain_at,id), initialized TINYINT NOT NULL DEFAULT 0, due BIGINT NULL, lease VARCHAR(64) NULL, last_run BIGINT NULL, report JSON NULL, INDEX project_sources (project_id,id), INDEX due_sources (due,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+      ]
+    },
+    {
+      "table": "project_source_records",
+      "statements": [
+        "CREATE TABLE project_source_records (source_id VARCHAR(64) NOT NULL, fingerprint CHAR(64) NOT NULL, issue_id VARCHAR(128) NULL, payload JSON NULL, failure VARCHAR(64) NULL, pending TINYINT NOT NULL DEFAULT 0, INDEX queue (source_id,pending,fingerprint), PRIMARY KEY (source_id,fingerprint), FOREIGN KEY (source_id) REFERENCES project_data_sources(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
       ]
     }
   ]

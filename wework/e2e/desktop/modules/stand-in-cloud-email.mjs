@@ -56,7 +56,7 @@ export function createCloudEmailLifecycle({
       mail = await startRealMailServer(join(resultDir, 'cloud-mail-server'), runtimeRoot)
       appEnvironment.NODE_EXTRA_CA_CERTS = mail.certificate
     },
-    async verify(control, { cloud, remoteClient, localRpc }) {
+    async verify(control, { cloud, remoteClient, localRpc, device, connections }) {
       const startedAt = Date.now()
       assert.ok(mail, 'Cloud mail server must be prepared before verification')
 
@@ -94,6 +94,27 @@ export function createCloudEmailLifecycle({
       assert.equal(savedPage.items[0].email, mail.config.email)
       assert.equal(savedPage.items[0].password, undefined)
       const accountId = savedPage.items[0].id
+      const discovered = await remoteClient.call('runtime.connections.resources', {
+        providerId: PROVIDER,
+        kind: 'inbox',
+        query: mail.config.email,
+      })
+      const source = discovered.items.find(item => item.profile === accountId)
+      assert.ok(source, 'The verified inbox must be discoverable as a project connection')
+      const grant = await connections({ action: 'add', device, source })
+      const list = async () => (await connections({ action: 'list' })).items
+      const entry = (await list()).find(row => row.id === grant.id)
+      assert.equal(entry.name, mail.config.email)
+      assert.equal(entry.allowSend, 0)
+      assert.equal(entry.resource, undefined)
+      await connections({ action: 'remove', id: grant.id })
+      assert.ok(!(await list()).some(row => row.id === grant.id))
+      assert.equal(
+        (await remoteClient.call('runtime.connections.email.accounts', { action: 'list' })).items[0]
+          .id,
+        accountId,
+        'Revocation must preserve the personal account'
+      )
 
       // Cross-device isolation: saving on the cloud device must not leak to the local desktop.
       const localAccounts = await localRpc('runtime.connections.email.accounts', { action: 'list' })

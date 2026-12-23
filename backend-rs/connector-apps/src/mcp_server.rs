@@ -277,8 +277,8 @@ async fn visible_app_for_user<M: brz_mysql::Mysql>(
     user: &UserRow,
     slug: &str,
 ) -> Option<ConnectorApp> {
-    let rows = db::list_connector_app_kinds(mysql).await.ok()?;
-    let apps: Vec<ConnectorApp> = rows.iter().map(service::row_to_app).collect();
+    let row = db::find_connector_app_by_slug(mysql, slug).await.ok()??;
+    let apps = [service::row_to_app(&row)];
     service::list_visible_apps(&apps, user)
         .into_iter()
         .find(|app| app.slug == slug)
@@ -469,6 +469,37 @@ async fn call_tool(
     call_tool_for_user(&state.mysql, &user, app_scope, params).await
 }
 
+/// Recheck discovery, account and the app allowlist on every scheduled read.
+pub async fn read_project_tool<M: brz_mysql::Mysql>(
+    mysql: &M,
+    actor: i32,
+    name: &str,
+    arguments: &Value,
+) -> Option<Value> {
+    let (slug, upstream_name) = wegent_protocol::connector::split_tool(name)?;
+    let user = db::find_user_by_id(mysql, i64::from(actor)).await.ok()??;
+    if !user.users_is_active {
+        return None;
+    }
+    let app = visible_app_for_user(mysql, &user, &slug).await?;
+    let result = invoke_visible_tool(
+        mysql,
+        &user,
+        app,
+        upstream_name,
+        arguments.clone(),
+        Invocation::ProjectRead,
+    )
+    .await;
+    if result["isError"] == true {
+        return None;
+    }
+    result
+        .get("structuredContent")
+        .or_else(|| result.get("content"))
+        .cloned()
+}
+
 async fn call_tool_for_user<M: brz_mysql::Mysql>(
     mysql: &M,
     user: &UserRow,
@@ -494,6 +525,38 @@ async fn call_tool_for_user<M: brz_mysql::Mysql>(
     let Some(app) = visible_app_for_user(mysql, user, &slug).await else {
         return failure("Connector app not found");
     };
+    invoke_visible_tool(
+        mysql,
+        user,
+        app,
+        upstream_name,
+        arguments,
+        Invocation::Interactive,
+    )
+    .await
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Invocation {
+    Interactive,
+    ProjectRead,
+}
+
+fn declared_read_only(hints: &Value) -> bool {
+    hints["readOnlyHint"] == true
+        && ["destructiveHint", "openWorldHint"]
+            .iter()
+            .all(|key| hints.get(*key).is_none_or(|v| v == false))
+}
+
+async fn invoke_visible_tool<M: brz_mysql::Mysql>(
+    mysql: &M,
+    user: &UserRow,
+    app: ConnectorApp,
+    upstream_name: &str,
+    arguments: Value,
+    invocation: Invocation,
+) -> Value {
     if !app.tool_allowlist.is_empty()
         && !app.tool_allowlist.iter().any(|tool| tool == upstream_name)
     {
@@ -510,22 +573,26 @@ async fn call_tool_for_user<M: brz_mysql::Mysql>(
         }
     };
     if app.transport == "http" {
-        return match call_http_tool(&app, upstream_name, &arguments, &headers).await {
+        return match call_http_tool(&app, upstream_name, &arguments, &headers, invocation).await {
             HttpToolOutcome::Result(result) => result,
             HttpToolOutcome::Unauthorized(message) => {
                 unauthorized(mysql, &app, user.users_id, &message, attempted_access).await
             }
         };
     }
-    match mcp::call_tool_for_transport(
-        &app.transport,
-        &app.mcp_url,
-        &headers,
-        upstream_name,
-        &arguments,
-    )
-    .await
-    {
+    let result = if invocation == Invocation::ProjectRead {
+        read_in_session(&app, &headers, upstream_name, &arguments).await
+    } else {
+        mcp::call_tool_for_transport(
+            &app.transport,
+            &app.mcp_url,
+            &headers,
+            upstream_name,
+            &arguments,
+        )
+        .await
+    };
+    match result {
         Ok(call) => success(&call),
         Err(mcp::McpError::Unauthorized(message)) => {
             unauthorized(mysql, &app, user.users_id, &message, attempted_access).await
@@ -537,12 +604,41 @@ async fn call_tool_for_user<M: brz_mysql::Mysql>(
     }
 }
 
+// Discover and invoke under the same upstream session and authorization.
+async fn read_in_session(
+    app: &ConnectorApp,
+    headers: &[(String, String)],
+    name: &str,
+    arguments: &Value,
+) -> Result<mcp::ToolCall, mcp::McpError> {
+    let mut session = mcp::McpSession::open(&app.transport, &app.mcp_url, headers).await?;
+    let tools = mcp::list_tools_session(&mut session).await?;
+    let mut matching = tools.iter().filter(|tool| tool.name == name);
+    let allowed = matching
+        .next()
+        .and_then(|tool| tool.annotations.as_ref())
+        .is_some_and(|hints| declared_read_only(&hints.to_value()));
+    if !allowed || matching.next().is_some() {
+        return Err(mcp::McpError::Transport(
+            "Project sources require one read-only tool".into(),
+        ));
+    }
+    let result = session
+        .request(
+            "tools/call",
+            Some(json!({"name":name,"arguments":arguments})),
+        )
+        .await?;
+    Ok(mcp::ToolCall::from_result(&result))
+}
+
 /// Run one configured HTTP operation for a `transport = "http"` app.
 async fn call_http_tool(
     app: &ConnectorApp,
     upstream_name: &str,
     arguments: &Value,
     headers: &[(String, String)],
+    invocation: Invocation,
 ) -> HttpToolOutcome {
     let definitions = match http_tools::definitions(app) {
         Ok(definitions) => definitions,
@@ -551,6 +647,9 @@ async fn call_http_tool(
     let Some(tool) = definitions.iter().find(|tool| tool.name == upstream_name) else {
         return HttpToolOutcome::Result(failure("Connector tool not found"));
     };
+    if invocation == Invocation::ProjectRead && !tool.method.eq_ignore_ascii_case("GET") {
+        return HttpToolOutcome::Result(failure("Project sources require HTTP GET tools"));
+    }
     match http_tools::call(app, tool, arguments, headers).await {
         Ok(call) => HttpToolOutcome::Result(success(&call)),
         Err(http_tools::HttpToolError::InvalidArguments(message)) => {

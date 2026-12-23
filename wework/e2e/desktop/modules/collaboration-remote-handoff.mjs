@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { findEventFact } from './conversation-event-model.mjs'
+import { modelRequestTexts } from './model-tool-output.mjs'
 import { selectCollaborationIssueAgent } from './workspace-flows.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import {
@@ -58,6 +60,10 @@ export function createRemoteHandoff({
   let issue
   let project
   let answered = 0
+  let resumed = 0
+  const wake = 'Issue timer resumed on the original thread'
+  const discover = 'issue-timer-resource'
+  const subscribe = 'issue-timer-subscribe'
   let held
   const requests = async () =>
     (await request(`/api/v1/loop-items/${issue.id}/human-requests`)).items
@@ -74,6 +80,10 @@ export function createRemoteHandoff({
     cleanup: releaseModelResponse,
     async events(body, serialized, response, responseId) {
       if (!issue) return null
+      if (modelRequestTexts(body, 'user').includes('"eventType":"timer.elapsed"')) {
+        assert.equal(++resumed, 1, 'Only one task continuation may result from this wait')
+        return [assistantMessage(wake)]
+      }
       const answeredQuestion = serialized.includes(ANSWER)
       const nativeQuestionReturned = requestContainsToolOutput(body, CALL)
       const markedBlocking = requestContainsToolOutput(body, BLOCK)
@@ -84,7 +94,37 @@ export function createRemoteHandoff({
         !serialized.includes(`cloud://projects/${project.id}/todos/${issue.id}`)
       )
         return null
+      if (answeredQuestion && !requestContainsToolOutput(body, subscribe)) {
+        const found = requestContainsToolOutput(body, discover)
+        const toolName = found ? 'subscribe_connection_events' : 'list_connection_event_resources'
+        const toolCallId = found ? subscribe : discover
+        const source = found
+          ? findEventFact(
+              readMcpToolOutput(body, discover),
+              value => value.providerId === 'wework/timer'
+            )
+          : undefined
+        if (found) assert.equal(source?.kind, 'delay')
+        return mcpToolRequestEvents(body, {
+          toolName,
+          directToolName: 'mcp__wework_space__' + toolName,
+          toolCallId,
+          searchCallId: toolCallId + '_search',
+          argumentsValue: found
+            ? {
+                subscription_key: 'remote-handoff',
+                source,
+                continuation: 'Check the original Issue after the timer',
+              }
+            : { provider_id: 'wework/timer', kind: 'delay', query: '0.05' },
+        }).events
+      }
       if (answeredQuestion) {
+        const armed = findEventFact(
+          readMcpToolOutput(body, subscribe),
+          value => value.subscription
+        )?.subscription
+        assert.equal(armed?.status, 'armed')
         assert.equal(++answered, 1, 'The original task must consume the human answer once')
         return [assistantMessage(COMPLETE)]
       }
@@ -307,6 +347,15 @@ export function createRemoteHandoff({
         'The answer did not complete on the original remote thread',
         modelResponseTimeoutMs
       )
+      await waitForValue(
+        () => options.readThread(question.runtime_task_id),
+        value =>
+          value.threadId === before.threadId &&
+          value.messages?.some(entry => entry.role === 'assistant' && entry.content.includes(wake)),
+        'The Issue timer did not wake the original remote agent thread',
+        modelResponseTimeoutMs
+      )
+      assert.equal(resumed, 1)
       assert.equal(answered, 1)
       const inbox = await request(INBOX)
       assert.equal(hasQuestion(inbox, question.id), false)

@@ -35,7 +35,15 @@ pub(super) fn binding(link: &RuntimeTaskLink) -> Result<Value, AppIpcError> {
         runtime_session_id_from_link(link)
     };
     let id = id.filter(|id| !id.is_empty()).ok_or_else(unavailable)?;
-    Ok(json!({"engine":engine,"id":id}))
+    let mut binding = json!({"engine":engine,"id":id});
+    let (origin, delegated) =
+        crate::runtime_work::util::saved_execution_origin(&link.runtime_handle);
+    if !delegated {
+        if let Some(issue) = workbench_control::issue_event_binding(origin) {
+            binding["issue"] = issue;
+        }
+    }
+    Ok(binding)
 }
 
 pub(super) fn validate(record: &Value, link: &RuntimeTaskLink) -> Result<(), AppIpcError> {

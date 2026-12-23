@@ -1,0 +1,31 @@
+{
+  "revision": "b16e317dcf92",
+  "parents": [
+    "a48dce2fe173"
+  ],
+  "source": "project_data_sources",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE TABLE IF NOT EXISTS project_data_sources (id VARCHAR(64) PRIMARY KEY, project_id BIGINT NOT NULL, actor INT NOT NULL, revision BIGINT NOT NULL DEFAULT 1, config JSON NOT NULL, created_count BIGINT NOT NULL DEFAULT 0, progress JSON NULL, lease_until BIGINT NULL, drain_at BIGINT NULL, INDEX source_drain (drain_at,id), initialized TINYINT NOT NULL DEFAULT 0, due BIGINT NULL, lease VARCHAR(64) NULL, last_run BIGINT NULL, report JSON NULL, INDEX project_sources (project_id,id), INDEX due_sources (due,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+      ]
+    },
+    {
+      "sql": [
+        "CREATE TABLE IF NOT EXISTS project_source_records (source_id VARCHAR(64) NOT NULL, fingerprint CHAR(64) NOT NULL, issue_id VARCHAR(128) NULL, payload JSON NULL, failure VARCHAR(64) NULL, pending TINYINT NOT NULL DEFAULT 0, INDEX queue (source_id,pending,fingerprint), PRIMARY KEY (source_id,fingerprint), FOREIGN KEY (source_id) REFERENCES project_data_sources(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DROP TABLE IF EXISTS project_source_records"
+      ]
+    },
+    {
+      "sql": [
+        "DROP TABLE IF EXISTS project_data_sources"
+      ]
+    }
+  ]
+}

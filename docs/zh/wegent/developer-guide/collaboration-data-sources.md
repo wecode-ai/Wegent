@@ -4,6 +4,87 @@ sidebar_position: 62
 
 # 协作项目多数据源接入
 
+## 后端数据源与项目智能体
+
+网页和 Wework 共用云端项目的 **项目设置 → 数据源**。当项目由 Wegent 管理事项时，项目所有者和维护者可添加来源。
+
+1. 选择 HTTPS GET、只读 POST、只读连接器或 Webhook。连接器沿用保存人的授权。Webhook 用样例试读，保存后才接收推送。
+2. 映射字段或用 JavaScript 将输入转为数组。每条记录需要稳定的 `key` 和 `title`。将智能体需要的关联编号和上下文放在 `description`，仅填写可以在项目中共享的信息。试读最多展示三条。
+3. 在项目自动处理中创建“新建事项”规则，选择已有智能体并写明判断标准、可用工具和需要人工确认的情况。默认按项目规则匹配。多条规则适用时，点 **选择已有规则** 指定一条。没有匹配规则且未指定时只建单。
+4. 确认保存。拉取来源默认首次只记录存量编号，可勾选首次导入。重复编号不会覆盖已有事项。关闭客户端后服务端仍会采集和建单。失败记录可单独检查、修正并确认重放。
+
+### 项目连接与临时订阅
+
+在 **项目设置 → 连接** 中，所有者或维护者选择自己的执行设备，查找并授权一个具体资源，例如一个邮箱或一段钉钉会话。凭据留在原设备。只有在授权人账号和同一设备上运行的项目单智能体任务才能使用该资源。复用智能体到其他项目时，需要分别授权。
+
+默认仅允许订阅。需要发送邮件或钉钉消息时，先勾选允许发送，再启动 Codex 任务，每次外发都需确认。可以在智能体指令中写明“先监听指定联系人 4 天，再发出询问。收到回复后核实内容，超时则在事项里说明仍未收到回复”。命中或到期后，原任务续接一次。设备需在线且原会话可续接，超时不能证明操作成功。
+
+已完成事项有人工协作记录时，管理者可根据处理状态生成脱敏建议，预览后确认更新智能体提示词或写入知识库。
+
+### 接入与任务续接
+
+```mermaid
+flowchart LR
+  A[接口或推送] --> B[转换与去重] --> C[创建事项]
+  C -->|task.created| D[项目自动化规则]
+  D -->|指派| E[已有智能体任务]
+  H[项目已授权资源] -->|限定可用范围| E
+  E -->|逐次确认| I[连接发送消息]
+  E -->|需要外部信号| F[任务原生订阅]
+  F -->|事件或超时| E
+  E -->|需要人工判断| G[事项人工参与]
+  G -->|答复| E
+```
+
+向 `POST /api/v1/cloud-projects/{projectId}/data-sources` 发送项目管理者已认证的请求。用 `preview` 试读，再用 `save` 保存。只读连接器使用工具全名和 JSON 参数。HTTP 工具仅限 GET。MCP 工具须声明 `readOnlyHint: true`，且未声明破坏性操作或开放世界访问。使用下例可先试读推送来源。
+
+```json
+{
+  "action": "preview",
+  "config": {
+    "name": "Tickets",
+    "url": "",
+    "method": "PUSH",
+    "format": "json",
+    "enabled": true,
+    "importExisting": false,
+    "interval": 5,
+    "transform": {
+      "key": "id",
+      "title": "title",
+      "description": "reference"
+    }
+  },
+  "payload": [
+    {
+      "id": "42",
+      "title": "Check inventory",
+      "reference": "inventory-42"
+    }
+  ]
+}
+```
+
+保存时将 `action` 换为 `save` 并移除样例 `payload`。可选的 `config.automationRuleId` 指向项目已有的建单规则，规则的触发条件仍须匹配记录。映射还支持 `priority`、`tags`、`start_at` 和 `due_at`。JSON 可用字段路径或脚本，文本和二进制十六进制输入使用脚本。额外授权的 GET 数据与主响应组成 `{ data, extra }`。
+
+- `deliver` 携带保存返回的 `id` 和 `payload`。冲突时保留数据稍后重投。用 `lookup` 和 `id`、`key` 查询建单进度及关联事项。
+- `failures` 分页列出失败记录。`failure` 用来源 `id` 和失败编号 `failure` 读取 `row` 与配置 `revision`。修正后以这四个字段调用 `retry`。
+- 智能体通过当前任务发现已授权的事件资源。项目执行任务通过 `wework_space` 的 `list_connection_event_providers` 和 `list_connection_event_resources` 发现资源，使用 `subscribe_connection_events` 订阅并保存续接说明，登记后核对一次当前状态，仍需等待则结束本轮。收到信号后核实最新状态并避免重复操作。数据源推送只负责建单。协作组角色不会因此获得个人会话控制权限。
+
+通过 `POST /api/v1/cloud-projects/{projectId}/connections` 的 `add`、`list` 和 `remove` 管理授权。任务把发现的完整资源作为 `source`，用 `match` 匹配事件字段（例如 `{"/senderId":"someone@example.com"}`），用 `continuation` 描述后续工作。设置 `wait_for_event: true` 和 `timeout_seconds: 345600` 表示从订阅生效起等待四天。确认订阅生效后再调用 `send_project_message`，重试同一条消息时复用 `message_key`。钉钉群默认仅监听提及当前账号的消息。
+
+### 部署
+
+迁移 `c57b6f22fa12` 在数据源迁移之后创建项目连接授权表，并为任务绑定和事项执行记录添加索引。部署前评估两张现有表的在线建索引开销。回滚会删除新增索引和项目授权，保留设备账号。
+
+迁移 `b16e317dcf92` 创建来源和导入记录两张表。回滚会删除配置、同步位置、失败记录和去重关联，保留已建事项。
+
+部署时启用 Rust Backend 迁移、调度器和工作进程。采集每 15 秒调度，建单队列每 5 秒调度。每次读取一页，转换后每页最多 4096 条，超限时不推进游标。单响应最多 4 MiB，网络超时 25 秒，脚本运行上限两秒，不跟随重定向。下一页游标为空时结束本轮，只在末页提交增量位置。增量参数可以传递时间戳或不透明令牌。使用稳定排序，必要时重叠拉取，由编号去重。
+
+HTTPS 凭据使用服务端环境变量 `WEGENT_SOURCE_<项目ID>_<别名>`，API 和工作进程需要相同授权。绑定完整 url、method、headers 及 POST 的 body。分页时还要绑定 cursorParameter 与可选的 sinceParameter。指定 privateAddress 可将 HTTPS 域名固定至私网 IPv4。额外 GET 必须设置 allowJoin。签名配置 signingKey 使用 HMAC-SHA256，输入依次为 Unix 秒、方法、完整 URL、实际请求体，以换行分隔，GET 请求体为空。时间放在 X-Source-Time，十六进制签名放在 X-Source-Signature。OAuth 由已授权连接器管理。勿把密钥放在配置、脚本或样例中。
+
+## 设备上的系统接入
+
 项目管理者在 Wework 里编写或导入程序，指定本机或自己的在线云设备执行。一个程序可以连接多个来源，多个程序可以将结果写入同一项目。**业务逻辑由程序实现，SDK 可选。** 项目继续使用已有事项、状态、历史、工作台记录和访问控制，无需增加数据库表。Wegent 网页端可以查看有权限的项目结果。
 
 先在 Wework 的 **设置 → 通用 → 实验性功能** 打开开关。**系统接入** 和工作台的 **设备同步** 默认隐藏。成员查看工作台、撰稿和分工无需开启实验性功能。

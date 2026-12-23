@@ -90,6 +90,12 @@ impl RuntimeWorkRpcHandler {
         }
         let session = session::binding(link)?;
         let mut source = intent["source"].clone();
+        if session["issue"].is_object() {
+            if let Some(fields) = source.as_object_mut() {
+                fields.remove("projectConnectionId");
+                fields.remove("allowSend");
+            }
+        }
         for field in ["providerId", "profile", "kind", "id", "name"] {
             if source[field].as_str().is_none_or(|v| v.trim().is_empty()) {
                 return Err(invalid(

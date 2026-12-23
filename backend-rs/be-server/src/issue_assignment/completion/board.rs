@@ -21,7 +21,7 @@ pub(crate) struct Board<'a> {
 }
 
 impl Board<'_> {
-    async fn role(&self, tx: &mut Tx, required: &str) -> Result<(), FastApiError> {
+    pub(crate) async fn role(&self, tx: &mut Tx, required: &str) -> Result<(), FastApiError> {
         let access = project_access_details(
             &TransactionView::new(tx, &self.state.mysql),
             self.project,

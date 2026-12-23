@@ -904,6 +904,9 @@ export function createWeworkSharedWorkspaceApi<
   return {
     ...delivery,
     workspaces: sharedHttpApi.workspaces,
+    projectConnections: sharedHttpApi.projectConnections,
+    dataSources: sharedHttpApi.dataSources,
+    lessonLibrary: sharedHttpApi.lessonLibrary,
     metrics: sharedHttpApi.metrics,
     resources: sharedHttpApi.resources,
     gitRepositories: sharedHttpApi.gitRepositories,

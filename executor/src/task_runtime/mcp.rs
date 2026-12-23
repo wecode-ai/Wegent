@@ -164,6 +164,7 @@ pub(crate) struct SpaceMcpRequestContext {
     stand_in_private_conversation: bool,
     stand_in_scheduled_read: Option<stand_in::ScheduledRead>,
     control: Option<crate::workbench_control::ControlContext>,
+    issue_events: Option<crate::workbench_control::ControlContext>,
     personal_project_catalog: Option<crate::workbench_control::ControlContext>,
     current_device_id: Option<String>,
     principal_id: Option<String>,
@@ -288,6 +289,7 @@ impl SpaceMcpRequestContext {
             stand_in_private_conversation: false,
             stand_in_scheduled_read: None,
             control: None,
+            issue_events: None,
             personal_project_catalog: None,
             current_device_id: None,
             principal_id: None,
@@ -317,6 +319,7 @@ impl SpaceMcpRequestContext {
             stand_in_private_conversation: false,
             stand_in_scheduled_read: None,
             control: None,
+            issue_events: None,
             personal_project_catalog: None,
             current_device_id: None,
             principal_id: None,
@@ -501,6 +504,11 @@ pub(crate) fn project_space_request_context(
         .filter(|id| *id > 0)
         .map(|id| id.to_string());
     context.local_comment_origin = comments::local_stand_in_origin(request);
+    if is_role_bound(context.grant()) && grant_allows(context.grant(), BoardToolCategory::Execution)
+    {
+        context.issue_events = crate::workbench_control::ControlContext::for_issue_events(request)
+            .filter(crate::workbench_control::available);
+    }
     context.feedback_source = feedback::Execution::from_request(request, context.grant());
     context.bound_project_store = request
         .extra
@@ -1090,6 +1098,14 @@ pub(crate) async fn call_tool_with_context(
 ) -> Value {
     if context.surface == WeworkMcpSurface::StandIn {
         return stand_in::call(runtime, name, arguments, context).await;
+    }
+    if context.surface == WeworkMcpSurface::ProjectSpace
+        && crate::workbench_control::issue_event_operation(name)
+    {
+        let Some(events) = context.issue_events.as_ref() else {
+            return text_result("Task event subscriptions unavailable".into(), true);
+        };
+        return crate::workbench_control::call(events, name, arguments).await;
     }
     if context.surface == WeworkMcpSurface::Notifications && name != "send_notification" {
         return text_result(

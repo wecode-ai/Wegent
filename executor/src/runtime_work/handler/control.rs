@@ -89,9 +89,13 @@ impl RuntimeWorkRpcHandler {
                 | "update_assistant_schedule"
                 | "list_assistant_schedule_runs"
         );
-        if let Err(error) = workbench_control::validate_arguments(operation, &args)
-            .and_then(|_| self.validate_control_origin(context, assistant || calendar))
-        {
+        if let Err(error) = workbench_control::validate_arguments(operation, &args).and_then(|_| {
+            if context.issue_event_call(operation) {
+                self.validate_issue_event(context)
+            } else {
+                self.validate_control_origin(context, assistant || calendar)
+            }
+        }) {
             return boxed_rpc(move || async move { Err(error) });
         }
         if assistant {
@@ -127,7 +131,8 @@ impl RuntimeWorkRpcHandler {
         }
         // Use the Runtime dispatcher so only the selected branch occupies a worker's stack.
         match operation {
-            "start_temporary_connection"
+            "send_project_message"
+            | "start_temporary_connection"
             | "validate_connection_manifest"
             | "list_connection_event_providers"
             | "list_connection_event_resources"
@@ -918,11 +923,15 @@ fn cloud_bound(link: &RuntimeTaskLink) -> bool {
 }
 
 fn cloud_task_context_path(device: &str, task: &str) -> String {
-    let query = url::form_urlencoded::Serializer::new(String::new())
+    let query = runtime_task_query(device, task);
+    format!("/v1/runtime-tasks/cloud-context?{query}")
+}
+
+fn runtime_task_query(device: &str, task: &str) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
         .append_pair("device_id", device)
         .append_pair("task_id", task)
-        .finish();
-    format!("/v1/runtime-tasks/cloud-context?{query}")
+        .finish()
 }
 
 fn authorize_cloud_context_response(context: &Value) -> Result<(), AppIpcError> {

@@ -189,6 +189,10 @@ pub(super) fn capability(name: &str) -> Value {
         "validate_connection_manifest" => {
             object(json!({"providerIds":array(string())}), &["providerIds"])
         }
+        "send_project_message" => object(
+            json!({"status":string(),"messageId":string(),"taskId":string(),"duplicate":{"type":"boolean"}}),
+            &["status"],
+        ),
         "list_connection_event_providers" => {
             object(json!({"items":array(json!({"type":"object"}))}), &["items"])
         }

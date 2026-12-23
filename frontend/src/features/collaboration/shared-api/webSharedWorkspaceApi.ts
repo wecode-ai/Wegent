@@ -558,6 +558,9 @@ export function createWebSharedWorkspaceApi(
 
   return {
     workspaces: sharedHttpApi.workspaces,
+    projectConnections: sharedHttpApi.projectConnections,
+    dataSources: sharedHttpApi.dataSources,
+    lessonLibrary: sharedHttpApi.lessonLibrary,
     metrics: sharedHttpApi.metrics,
     milestones: sharedHttpApi.milestones,
     resources: sharedHttpApi.resources,

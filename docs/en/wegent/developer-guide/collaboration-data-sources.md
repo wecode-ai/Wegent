@@ -4,6 +4,87 @@ sidebar_position: 62
 
 # Connecting multiple systems to a collaboration project
 
+## Backend data sources and project agents
+
+Web and Wework share **Project settings → Data sources** for cloud projects with Wegent-managed issues. Owners and Maintainers can add sources.
+
+1. Choose HTTPS GET, a read-only POST query, a read-only connector or a webhook. Connectors use the saving user's authorization. Webhooks preview a sample and accept deliveries after saving.
+2. Map fields or use JavaScript to return an array. Each record needs a stable `key` and a `title`. Include the reference and context the agent needs in `description`. Only share data suitable for project members. Preview shows up to three rows.
+3. In project automation, create an issue creation rule, choose an existing agent and describe the decision criteria, permitted tools and when to involve a person. Rules match automatically. When multiple rules apply, use **Choose an existing rule**. With no selected or matching rule, the import only creates an issue.
+4. Save the source. The first pull records existing IDs by default. You can import existing records instead. Duplicate IDs leave existing issues intact. Server collection and issue creation continue when clients close. Inspect, correct and replay failed records individually.
+
+### Project connections and temporary subscriptions
+
+Under **Project settings → Connections**, an Owner or Maintainer chooses their own execution device and grants a specific resource, such as a mailbox or DingTalk conversation. Credentials stay on the device. Only single-agent tasks in this project running under that account on that device may use the resource. Reusing an agent in another project requires a separate grant.
+
+Grants allow subscriptions by default. To send email or DingTalk messages, enable sending before launching a Codex task. Confirm each outgoing message. For example, instruct the agent to listen for a specific contact for four days before sending a question, check any reply, and report a timeout in the issue. The first match or timeout resumes the original task once. Delivery requires the original device online and a resumable session. A timeout does not establish success.
+
+For completed issues with human participation, managers can preview de-identified suggestions based on handoff states and confirm a prompt or knowledge base update.
+
+### Import and task continuation
+
+```mermaid
+flowchart LR
+  A[Endpoint or push] --> B[Transform and deduplicate] --> C[Create issue]
+  C -->|task.created| D[Project automation]
+  D -->|Assign| E[Existing agent task]
+  H[Project grants] -->|Scope resources| E
+  E -->|Confirm each send| I[Connection delivery]
+  E -->|External signal needed| F[Native task subscription]
+  F -->|Event or timeout| E
+  E -->|Decision needed| G[Issue participation]
+  G -->|Reply| E
+```
+
+Send authenticated project management requests to `POST /api/v1/cloud-projects/{projectId}/data-sources`. Use `preview` before `save`. For a read-only connector, supply its qualified tool name and JSON arguments. HTTP tools must use GET. MCP tools must declare `readOnlyHint: true` and cannot declare destructive or open-world behavior. This example previews a push source.
+
+```json
+{
+  "action": "preview",
+  "config": {
+    "name": "Tickets",
+    "url": "",
+    "method": "PUSH",
+    "format": "json",
+    "enabled": true,
+    "importExisting": false,
+    "interval": 5,
+    "transform": {
+      "key": "id",
+      "title": "title",
+      "description": "reference"
+    }
+  },
+  "payload": [
+    {
+      "id": "42",
+      "title": "Check inventory",
+      "reference": "inventory-42"
+    }
+  ]
+}
+```
+
+To save, replace `action` with `save` and remove the sample `payload`. Optional `config.automationRuleId` selects an existing issue creation rule. Its trigger conditions still apply. Mappings also support `priority`, `tags`, `start_at` and `due_at`. Use paths or a script for JSON and a script for text or hexadecimal input. Additional authorized GET responses are passed to the script as `{ data, extra }`.
+
+- Send `deliver` with the returned source `id` and `payload`. Retain the data and retry on conflict. Use `lookup` with `id` and `key` to check progress and the linked issue.
+- Page through `failures`. Use `failure` with the source `id` and failure identifier `failure` to read `row` and `revision`. Send these four fields to `retry` after correction.
+- Discover authorized resources in the current task. For project execution, use `list_connection_event_providers` and `list_connection_event_resources` in `wework_space`, then call `subscribe_connection_events` with continuation instructions, recheck once and finish the turn if still waiting. Verify current state before acting on a wake-up. A source delivery only imports issues. Group roles gain no personal conversation controls.
+
+Manage grants with `add`, `list` and `remove` at `POST /api/v1/cloud-projects/{projectId}/connections`. Pass the entire discovered resource as `source`, match event fields with `match` (for example `{"/senderId":"someone@example.com"}`) and describe the next action in `continuation`. Use `wait_for_event: true` and `timeout_seconds: 345600` to wait four days from activation. Confirm activation before calling `send_project_message`. Reuse `message_key` for the same message. DingTalk group subscriptions listen for mentions of the connected account by default.
+
+### Deployment
+
+Migration `c57b6f22fa12` creates the project connection grants table after the data source migration and indexes task bindings and issue executions. Assess the cost of online index creation on both existing tables before deployment. Downgrading removes the new indexes and grants and preserves device accounts.
+
+Migration `b16e317dcf92` creates the source and import record tables. Downgrading removes configuration, progress, failed records and deduplication links. Existing issues remain.
+
+Enable Rust Backend migrations, scheduler and workers. Collection runs every 15 seconds and the creation queue every five seconds. Each read processes one page of up to 4,096 transformed rows. Oversized pages leave the cursor unchanged. Responses are limited to 4 MiB each with a 25-second network timeout, two seconds for JavaScript and no redirects. An empty next cursor closes a cycle and commits its timestamp or opaque watermark. Use stable ordering and overlapping windows when needed.
+
+Configure `WEGENT_SOURCE_<projectID>_<alias>` on API and workers with the exact url, method, headers and POST body. Bind cursorParameter and optional sinceParameter for pagination. A privateAddress pins an HTTPS domain to a private IPv4 address. Joined GET grants require allowJoin. With signingKey the HMAC-SHA256 input consists of Unix seconds, method, full URL and actual request body separated by newlines. GET has an empty body. X-Source-Time carries the timestamp and X-Source-Signature carries the hexadecimal signature. Authorized connectors handle OAuth. Keep credentials out of samples, scripts and project settings.
+
+## Device-based integrations
+
 A project manager writes or imports a collector in Wework and chooses this computer or an online cloud device. A single program can join multiple sources. Several programs can write to the same project. **The SDK is optional.** Programs implement business logic. Existing issues, statuses, history, workbench records and access rules store the results without adding database tables. Wegent users can read the shared results that their project permissions allow.
 
 Enable **Settings → General → Experimental features** in Wework to see **System integrations** and **Device sync**. Both are hidden by default. Members can view workbenches, draft stories and assign work without enabling experimental features.

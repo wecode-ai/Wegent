@@ -7,6 +7,10 @@ import type { WorkbenchClient } from './client'
 import type { FrameBindings } from './bridge'
 
 export interface Scope {
+  api?: Pick<
+    import('../ports/SharedWorkspaceApi').SharedWorkspaceApi,
+    'agents' | 'dataSources' | 'lessonLibrary'
+  >
   activity?: FrameBindings['activity']
   active?: boolean
   theme: string

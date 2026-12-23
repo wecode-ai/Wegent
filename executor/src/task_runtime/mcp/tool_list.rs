@@ -87,6 +87,14 @@ fn select(context: &SpaceMcpRequestContext) -> ToolList {
                             .is_some_and(|category| grant_allows(context.grant(), category))
                     })
                     .cloned()
+                    .chain(context.issue_events.iter().flat_map(|events| {
+                        crate::workbench_control::issue_event_tools()
+                            .iter()
+                            .filter(move |tool| {
+                                events.issue_event_call(tool["name"].as_str().unwrap_or_default())
+                            })
+                            .cloned()
+                    }))
                     .chain(feedback::available(context).then(|| feedback::tool(context)))
                     .collect(),
             )

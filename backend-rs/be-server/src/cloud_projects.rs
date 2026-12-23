@@ -27,3 +27,5 @@ mod collaboration_metrics;
 pub(crate) mod issue_creation;
 
 pub(crate) use wegent_project_coordination::cloud_projects::metadata_board_statuses;
+mod connections;
+pub(crate) mod data_sources;

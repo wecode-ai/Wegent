@@ -167,6 +167,11 @@ fn host_is_live(host: &ConnectionHost) -> bool {
         .is_some_and(|at| chrono::Utc::now().timestamp() - at <= 15)
 }
 
+pub(crate) fn available() -> bool {
+    HOST.lock()
+        .is_ok_and(|host| host.as_deref().is_some_and(host_is_live))
+}
+
 pub(crate) fn provider_guidance() -> Vec<Value> {
     HOST.lock()
         .ok()

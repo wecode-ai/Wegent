@@ -75,9 +75,16 @@ impl RuntimeWorkRpcHandler {
             &self.device_id,
             task,
         );
-        let context = ControlContext::from_request(&request).ok_or_else(delivery_error)?;
-        self.validate_control_context(&context)?;
-        self.authorize_control_target(&context, &link).await?;
+        if record["session"]["issue"].is_object() {
+            let context = ControlContext::for_issue_events(&request).ok_or_else(delivery_error)?;
+            self.validate_issue_event(&context)?;
+            self.authorize_issue_subscription(&context, &record["intent"]["source"], false)
+                .await?;
+        } else {
+            let context = ControlContext::from_request(&request).ok_or_else(delivery_error)?;
+            self.validate_control_context(&context)?;
+            self.authorize_control_target(&context, &link).await?;
+        }
         self.verify_runtime_user(&json!({"userId":snapshot["ownerId"]}))
             .await?;
         let id = self.subscription_id(task, record["subscription_key"].as_str().unwrap());

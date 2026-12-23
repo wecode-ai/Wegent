@@ -366,11 +366,11 @@ async fn write_issue(
         actor: user.id,
         security: parent_security,
     };
-    let (issue, schema, implicit_robot) = match draft.insert(state, tx, status, bucket_name).await?
-    {
-        Ok(value) => value,
-        Err(error) => return Ok(Err(error)),
-    };
+    let (issue, schema, implicit_robot) =
+        match Box::pin(draft.insert(state, tx, status, bucket_name)).await? {
+            Ok(value) => value,
+            Err(error) => return Ok(Err(error)),
+        };
     if !input.is_local_human_assignment() {
         let assignment = crate::issue_assignment::InitialAssignment {
             implicit_robot,

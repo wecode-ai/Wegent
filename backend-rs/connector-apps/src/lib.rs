@@ -22,6 +22,7 @@ mod connector_runtime;
 mod execution_apps;
 pub mod external_authorization;
 mod mcp_server;
+pub use mcp_server::read_project_tool;
 mod oauth;
 
 tokio::task_local! {

@@ -122,11 +122,11 @@ function waitAbortable(ms, signal) {
       clearTimeout(timer)
       reject(signal.reason ?? mailError('connection_timeout'))
     }
+    // Keep the outstanding transaction alive until it acquires the lock, aborts or expires.
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort)
       resolve()
     }, ms)
-    timer.unref?.()
     signal?.addEventListener('abort', onAbort, { once: true })
   })
 }

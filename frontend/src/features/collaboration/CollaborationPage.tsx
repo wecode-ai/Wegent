@@ -79,6 +79,7 @@ import TopNavigation from '@/features/layout/TopNavigation'
 import { useTranslation } from '@/hooks/useTranslation'
 import { CollaborationContextSidebar } from '@/features/collaboration/CollaborationContextSidebar'
 import { webPersonalIssuesApi } from './webPersonalIssues'
+import type { SharedWorkspaceApi } from '@wegent/collaboration'
 import { createWebSharedWorkspaceApi } from '@/features/collaboration/shared-api'
 import { webProjectAgentConfigurationHost } from '@/features/collaboration/ProjectAgentConfigurationHost'
 import { useUser } from '@/features/common/UserContext'
@@ -250,6 +251,13 @@ export function CollaborationPage({
     const ipc = createCloudRuntimeIpcClient(socketOptions)
     return {
       ...createWebSharedWorkspaceApi(apiClient),
+      connectionDirectory: {
+        devices: async () => (await deviceApis.getAllDevices()).items,
+        providers: device =>
+          ipc.request('runtime.connections.catalog', { checkAccounts: false }, device),
+        resources: (device, providerId, kind, query, cursor) =>
+          ipc.request('runtime.connections.resources', { providerId, kind, query, cursor }, device),
+      } satisfies NonNullable<SharedWorkspaceApi['connectionDirectory']>,
       activity: createProjectChatClient(socketOptions),
       runtime: {
         checkDeviceAccess: createBrowserRuntimeDeviceAccess(
@@ -370,6 +378,8 @@ export function CollaborationPage({
       'automatic-processing',
       'configuration-sharing',
       'workbenches',
+      'data-sources',
+      'connections',
     ].includes(section)
       ? (section as ProjectSettingsSectionId)
       : null
@@ -741,6 +751,7 @@ export function CollaborationPage({
           value={
             workbenchClient && user
               ? {
+                  api,
                   client: workbenchClient,
                   activity: api.activity,
                   theme,

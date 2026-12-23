@@ -2,6 +2,151 @@ use super::super::tests::{context, seed, EnvGuard};
 use super::*;
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)] // Isolate the task's durable event store.
+async fn project_agent_uses_the_bound_task_subscription_and_respects_cloud_access() {
+    let _guard = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::home(root.path().to_str().unwrap());
+    let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+    let mut link = seed(&handler, "agent-task");
+    let origin = json!({"type":"board_task","dispatch_role":"executor","cloudProjectId":"42","loopItemId":"item","executionId":9,"run_id":"run","event":{"type":"task.created"}});
+    link.runtime_handle["origin"] = origin.clone();
+    handler.store.upsert_task(link.clone());
+    let mut request = context("agent-task").request;
+    request.extra.insert("origin".into(), origin);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url: format!("http://{}/api", listener.local_addr().unwrap()),
+        auth_token: "wg-test".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    });
+    let readable = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let access = readable.clone();
+    let app=axum::Router::new().route("/api/v1/runtime-tasks/project-connections",axum::routing::get(move |axum::extract::Query(query):axum::extract::Query<std::collections::HashMap<String,String>>|async move {
+        assert_eq!(query["task_id"],"agent-task");
+        assert_eq!(query["connection_execution"],"9");
+        axum::Json(json!({"device_id":"control-test-device","task_id":"agent-task","cloud_project_id":"42","loop_item_id":"item","loop_item":{"can_view_detail":access.load(std::sync::atomic::Ordering::SeqCst)}}))
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    assert!(ControlContext::from_request(&request).is_none());
+    let caller = ControlContext::for_issue_events(&request).unwrap();
+    let space = crate::task_runtime::mcp::project_space_request_context(&request).unwrap();
+    let visible = crate::task_runtime::mcp::visible_tools(&space);
+    assert!(visible
+        .iter()
+        .any(|tool| tool["name"] == "subscribe_connection_events"));
+    assert!(visible
+        .iter()
+        .all(|tool| tool["name"] != "read_conversation" && tool["name"] != "invoke_capability"));
+    assert!(handler
+        .control_operation(
+            &caller,
+            "list_connection_event_resources",
+            json!({"provider_id":"private","kind":"document","query":"a"})
+        )
+        .await
+        .is_err());
+    assert!(handler
+        .control_operation(&caller, "get_control_context", json!({}))
+        .await
+        .is_err());
+    let resources = handler
+        .control_operation(
+            &caller,
+            "list_connection_event_resources",
+            json!({"provider_id":timer::ID,"kind":"delay","query":"1"}),
+        )
+        .await
+        .unwrap();
+    let mut args = json!({"source":resources["items"][0],"subscription_key":"next","continuation":"Recheck current state"});
+    let runtime = crate::task_runtime::TaskRuntime::new(
+        crate::task_runtime::LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap(),
+    )
+    .unwrap();
+    let response = crate::task_runtime::mcp::call_tool_with_context(
+        &runtime,
+        "subscribe_connection_events",
+        args.clone(),
+        &space,
+    )
+    .await;
+    assert_eq!(response["isError"], false, "{response}");
+    let id = handler.subscription_id("agent-task", "next");
+    event_store::read(
+        &handler.event_subscription_path(),
+        event_store::Scope::Task("agent-task"),
+        |state| {
+            let record = &state["operations"][&id];
+            assert_eq!(record["session"], session::binding(&link)?);
+            assert_eq!(record["task_id"], "agent-task");
+            assert_eq!(record["status"], "armed");
+            Ok(())
+        },
+    )
+    .unwrap();
+    handler.store.update_task("agent-task", |link| {
+        link.interaction_status = Some("waitingForUserInput".into())
+    });
+    event_store::transact(&handler.event_subscription_path(), |state| {
+        state["operations"][&id]["source"]["enabledAfter"] = json!("2020-01-01T00:00:00Z");
+        Ok(())
+    })
+    .unwrap();
+    handler
+        .dispatch_conversation_connection_events(false, false)
+        .await
+        .unwrap();
+    event_store::read(
+        &handler.event_subscription_path(),
+        event_store::Scope::Task("agent-task"),
+        |state| {
+            assert_eq!(state["operations"][&id]["status"], "pending");
+            Ok(())
+        },
+    )
+    .unwrap();
+    let mut replacement = link.clone();
+    replacement.runtime_handle["origin"]["executionId"] = json!(10);
+    assert!(session::validate(
+        &json!({"session":session::binding(&link).unwrap()}),
+        &replacement
+    )
+    .is_err());
+    readable.store(false, std::sync::atomic::Ordering::SeqCst);
+    handler
+        .store
+        .update_task("agent-task", |link| link.interaction_status = None);
+    // Pending events blocked by a user interaction resume on the maintenance pass.
+    handler
+        .dispatch_conversation_connection_events(true, false)
+        .await
+        .unwrap();
+    event_store::read(
+        &handler.event_subscription_path(),
+        event_store::Scope::Task("agent-task"),
+        |state| {
+            assert_eq!(state["operations"][&id]["status"], "cancelled");
+            assert_eq!(state["operations"][&id]["error_code"], "permission_denied");
+            Ok(())
+        },
+    )
+    .unwrap();
+    args["subscription_key"] = json!("another");
+    assert_eq!(
+        handler
+            .control_operation(&caller, "subscribe_connection_events", args)
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    request.extra.get_mut("origin").unwrap()["dispatchId"] = json!("group");
+    assert!(ControlContext::for_issue_events(&request).is_none());
+    server.abort();
+}
+
+#[tokio::test]
 #[allow(clippy::await_holding_lock)] // Keep the test Executor home isolated through snapshot reads.
 async fn only_empty_connection_snapshots_are_portable() {
     let _guard = crate::test_env::lock();

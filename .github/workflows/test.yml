@@ -413,6 +413,7 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-write-bounds-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-coordination cloud_projects::agent_writes::tests::team_share_preserves_deadlocks_and_keeps_permission_failures_non_retryable \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-write-team-share-mysql.log
+          cargo test --locked -p wegent-backend-rs --lib cloud_projects::data_sources::tests::project_sources_mysql -- --ignored --exact
           cargo test --locked --lib cloud_projects::collaboration_metrics::mysql_tests -- --ignored \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/collaboration-metrics-mysql.log
           cargo test --locked --lib loop_tasks::assistant_participation::mysql_tests -- --ignored \

@@ -54,10 +54,8 @@ pub async fn authorized_project<M: Mysql>(
     user_id: i32,
 ) -> Result<Option<(ProjectListRow, &'static str)>, brz_mysql::MysqlError> {
     Ok(
-        collaboration_access::authorized_projects(mysql, user_id, Some(project_id), None)
+        collaboration_access::authorized_project_on(&mut &*mysql, user_id, project_id)
             .await?
-            .into_iter()
-            .next()
             .and_then(|access| {
                 role_for_priority(access.priority).map(|role| (access.project, role))
             }),
