@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Project deletion must fence new executions and confirm the device closed its session.
 use super::{Lease, Outcome, TaskMutationsState};
+use brz_mysql::MysqlResult;
 use brz_redis::{Redis, RedisBytes, RedisService, SetExpiration, SetOptions};
 use serde_json::Value;
-use std::time::Duration;
+use std::{future::Future, pin::Pin, time::Duration};
 use wegent_device_identity::{
     DeviceKindRow, device_connection_route_id, device_identity_ids, kinds_device_query,
     record_id_from_route, resolve_device_alias,
@@ -21,6 +22,7 @@ const RELEASE: &str = "
 pub(super) struct Target {
     current: Option<String>,
     finished: bool,
+    running_devices: Option<Vec<String>>,
 }
 
 impl Target {
@@ -34,16 +36,32 @@ impl Target {
                 payload["status"]["status"].as_str(),
                 Some("COMPLETED" | "FAILED" | "CANCELLED" | "DELETE")
             ),
+            running_devices: None,
         }
     }
 
     pub(super) fn has_live_device(&self) -> bool {
+        if let Some(devices) = &self.running_devices {
+            return !devices.is_empty();
+        }
         !self.finished && self.current.is_some()
+    }
+
+    pub(super) fn is_finished(&self) -> bool {
+        self.finished
+    }
+
+    pub(super) fn mark_run_finished(&mut self) {
+        self.finished = true;
+    }
+
+    pub(super) fn use_running_device_refs(&mut self, devices: Vec<String>) {
+        self.running_devices = Some(devices);
     }
 
     fn lookups<'a>(&'a self, devices: &'a [String]) -> Vec<&'a str> {
         let mut ids: Vec<_> = devices.iter().map(String::as_str).collect();
-        if !self.finished {
+        if self.running_devices.is_none() && !self.finished {
             ids.extend(self.current.as_deref());
         }
         ids.sort_unstable();
@@ -52,6 +70,9 @@ impl Target {
     }
 
     fn needs_confirmation(&self, device: &str) -> bool {
+        if let Some(devices) = &self.running_devices {
+            return devices.iter().any(|id| id == device);
+        }
         !self.finished
             && self
                 .current
@@ -86,7 +107,25 @@ async fn read(redis: &RedisService, owner: i64, id: &str) -> Result<Value, Outco
 }
 
 #[derive(Default)]
-pub(super) struct Routes(Option<Vec<DeviceKindRow>>);
+pub(super) struct Routes(Option<DeviceAliases>);
+
+enum DeviceAliases {
+    Loading(Pin<Box<dyn Future<Output = MysqlResult<Vec<DeviceKindRow>>> + Send>>),
+    Loaded(MysqlResult<Vec<DeviceKindRow>>),
+}
+
+impl DeviceAliases {
+    async fn rows(&mut self) -> Result<&[DeviceKindRow], Outcome> {
+        if let Self::Loading(query) = self {
+            // A per-task timeout must not discard the batch's alias query.
+            *self = Self::Loaded(query.as_mut().await);
+        }
+        match self {
+            Self::Loaded(rows) => rows.as_deref().map_err(|_| Outcome::Failed),
+            Self::Loading(_) => unreachable!("alias query completed"),
+        }
+    }
+}
 
 impl Routes {
     async fn online(
@@ -101,17 +140,13 @@ impl Routes {
             return Ok(info);
         }
         // Snapshot the owner's historical aliases only on the first legacy miss.
-        let rows = match &self.0 {
-            Some(rows) => rows,
-            None => self.0.insert(
-                state
-                    .views
-                    .mysql
-                    .fetch_all(kinds_device_query(owner), ())
-                    .await
-                    .map_err(|_| Outcome::Failed)?,
-            ),
-        };
+        let aliases = self.0.get_or_insert_with(|| {
+            let mysql = state.views.mysql.clone();
+            DeviceAliases::Loading(Box::pin(async move {
+                mysql.fetch_all(kinds_device_query(owner), ()).await
+            }))
+        });
+        let rows = aliases.rows().await?;
         if let Some(row) = resolve_device_alias(rows, id) {
             let route = device_connection_route_id(row);
             if route != id {
@@ -247,8 +282,57 @@ fn classify(ack: &Value) -> Result<(), Outcome> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn running_device_refs_require_confirmation_even_with_a_terminal_parent() {
+        let mut target = super::Target::from_payload(&serde_json::json!({
+            "spec": {"device_id":"old-route"},
+            "status": {"status":"COMPLETED"},
+        }));
+        target.use_running_device_refs(vec!["live-device".into()]);
+        assert!(target.has_live_device());
+        assert!(target.needs_confirmation("live-device"));
+        assert!(!target.needs_confirmation("old-route"));
+        assert_eq!(target.lookups(&["live-device".into()]), ["live-device"]);
+    }
+
+    #[test]
+    fn finished_confirmation_boundary_ignores_only_the_stale_current_device() {
+        let mut target = super::Target::from_payload(&serde_json::json!({
+            "spec": {"device_id":"previous-stage"},
+            "status": {"status":"PENDING_CONFIRMATION"},
+        }));
+        assert!(target.has_live_device());
+        target.mark_run_finished();
+        assert!(!target.has_live_device());
+        let pending = ["known-device".into()];
+        assert_eq!(target.lookups(&pending), ["known-device"]);
+        assert!(!target.needs_confirmation("previous-stage"));
+    }
+
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn cancelled_task_wait_does_not_discard_the_alias_query() {
+        use std::{future::poll_fn, pin::pin, task::Poll};
+
+        let (complete, result) = tokio::sync::oneshot::channel();
+        let mut aliases = DeviceAliases::Loading(Box::pin(async move {
+            result.await.expect("the alias query is still being polled");
+            Ok(Vec::new())
+        }));
+        {
+            let mut first_task = pin!(aliases.rows());
+            poll_fn(|cx| {
+                assert!(first_task.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+        }
+        complete.send(()).unwrap();
+        assert!(aliases.rows().await.unwrap().is_empty());
+        assert!(aliases.rows().await.unwrap().is_empty());
+    }
 
     #[test]
     fn close_call_targets_one_socket_with_string_id_and_confirmation() {

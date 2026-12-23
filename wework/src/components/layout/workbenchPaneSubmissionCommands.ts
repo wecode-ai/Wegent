@@ -20,7 +20,7 @@ import type {
   RuntimeTaskLaunchBatch,
   SendCurrentInputOptions,
 } from '@/features/workbench/workbenchContextTypes'
-import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
+import { inferRuntimeName, resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
 import { toSelectionConfig } from '@/features/workbench/workbenchModelSelection'
 import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import { persistAttachmentReferences } from '@/lib/attachments'
@@ -193,9 +193,14 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       const blankSelection = projectChat.resolveBlankPaneModelSelection(inputScopeKey, projectId)
       const effectiveModel =
         blankSelection.selectedModel ?? resolveAutomaticModel(projectChat.models)
-      if (!effectiveModel) return {}
+      if (!effectiveModel) {
+        return projectChat.activeModelDeviceId && !blankSelection.selectionReady
+          ? { modelSelection: null }
+          : {}
+      }
       return {
         modelSelection: toSelectionConfig(effectiveModel, blankSelection.selectedModelOptions),
+        ...(!options.runtime ? { runtime: inferRuntimeName(effectiveModel) } : {}),
       }
     }
     const submittedInput = (inputOverride ?? input).trim()

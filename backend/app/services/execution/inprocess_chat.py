@@ -7,6 +7,7 @@
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 from threading import Event, Lock
 from time import monotonic
 from typing import Optional
@@ -24,6 +25,11 @@ _active_runs: dict[int, dict[asyncio.Task, Event]] = {}
 _active_runs_lock = Lock()
 
 
+def _request_chat_stop(run: asyncio.Task) -> None:
+    if not run.done() and not run.cancelling():
+        run.cancel()
+
+
 def stop_inprocess_chat(task_id: int, *, timeout: float = 5.0) -> bool:
     """Cancel on the execution loop and wait until the local run exits."""
     with _active_runs_lock:
@@ -32,7 +38,7 @@ def stop_inprocess_chat(task_id: int, *, timeout: float = 5.0) -> bool:
     for run, finished in runs:
         if not finished.is_set():
             try:
-                run.get_loop().call_soon_threadsafe(run.cancel)
+                run.get_loop().call_soon_threadsafe(_request_chat_stop, run)
             except RuntimeError:
                 if not finished.is_set():
                     return False
@@ -45,7 +51,37 @@ def _is_dispatchable(task_id: int) -> bool:
         return task is not None and task.is_active in TaskResource.is_active_query()
 
 
+@asynccontextmanager
+async def track_inprocess_chat(task_id: int):
+    """Track the worker until Chat resources have been released."""
+    run = asyncio.current_task()
+    assert run is not None
+    finished = Event()
+    with _active_runs_lock:
+        _active_runs.setdefault(task_id, {})[run] = finished
+    try:
+        if not await asyncio.to_thread(_is_dispatchable, task_id):
+            raise RuntimeError("Task is no longer dispatchable")
+        yield
+    finally:
+        with _active_runs_lock:
+            runs = _active_runs[task_id]
+            del runs[run]
+            if not runs:
+                del _active_runs[task_id]
+            finished.set()
+
+
 async def dispatch_inprocess_chat(
+    request: ExecutionRequest,
+    emitter: ResultEmitter,
+    event_parser: ResponsesAPIEventParser,
+) -> None:
+    async with track_inprocess_chat(request.task_id):
+        await _dispatch_inprocess_chat(request, emitter, event_parser)
+
+
+async def _dispatch_inprocess_chat(
     request: ExecutionRequest,
     emitter: ResultEmitter,
     event_parser: ResponsesAPIEventParser,
@@ -65,14 +101,7 @@ async def dispatch_inprocess_chat(
         f"task_id={request.task_id}, subtask_id={request.subtask_id}"
     )
 
-    run = asyncio.current_task()
-    assert run is not None
-    finished = Event()
-    with _active_runs_lock:
-        _active_runs.setdefault(request.task_id, {})[run] = finished
     try:
-        if not await asyncio.to_thread(_is_dispatchable, request.task_id):
-            raise RuntimeError("Task is no longer dispatchable")
         # Import chat_shell's ChatService
         from chat_shell.services.chat_service import ChatService
         from shared.models import EmitterBuilder
@@ -119,13 +148,6 @@ async def dispatch_inprocess_chat(
         # emits a classified error with format_error_message. Emitting
         # twice causes a race on the frontend.
         raise
-    finally:
-        with _active_runs_lock:
-            runs = _active_runs[request.task_id]
-            del runs[run]
-            if not runs:
-                del _active_runs[request.task_id]
-            finished.set()
 
 
 class ChatShellBridgeTransport:

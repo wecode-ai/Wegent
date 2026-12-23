@@ -214,6 +214,7 @@ async fn update_project_inner(
             Some(refreshed.user_id),
             Some(client_origin),
             None,
+            false,
         )
         .await
         .map_err(update_project_error)?;

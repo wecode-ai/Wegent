@@ -22,7 +22,7 @@ use crate::task_store_default::DefaultTaskStore;
 use crate::task_store_project_count::active_task_status_predicate;
 use crate::task_store_statements::StatementArg;
 
-/// The five plain columns of the summary query are labeled
+/// The core task columns of the summary query are labeled
 /// `<table>_<column>` so every source can be decoded independently of the
 /// physical table name.
 fn summary_projection(table: &str) -> String {
@@ -31,6 +31,7 @@ fn summary_projection(table: &str) -> String {
          {table}.project_id AS {table}_project_id, \
          {table}.created_at AS {table}_created_at, \
          {table}.updated_at AS {table}_updated_at, \
+         {table}.is_active AS task_active_state, \
          JSON_EXTRACT({table}.json, '$.\"spec\".\"title\"') AS title, \
          JSON_EXTRACT({table}.json, '$.\"spec\".\"device_id\"') AS device_id, \
          JSON_EXTRACT({table}.json, '$.\"spec\".\"is_group_chat\"') AS is_group_chat, \
@@ -76,6 +77,7 @@ pub struct ProjectTaskSummaryQuery<'a> {
     pub client_origin: Option<&'a str>,
     pub before: Option<(NaiveDateTime, i64)>,
     pub title: Option<&'a str>,
+    pub include_pending_cleanup: bool,
     pub owner_user_id: Option<i64>,
     pub project_id: i64,
     /// None selects all tasks for project detail, newest update first.
@@ -178,8 +180,13 @@ impl ProjectTaskSummaryQuery<'_> {
             sql.push_str(predicate);
             sql.push_str(" AND ");
         }
+        let active = if self.include_pending_cleanup {
+            "IN (1, 4)"
+        } else {
+            "= 1"
+        };
         sql.push_str(&format!(
-            "{table}.kind = 'Task' AND {table}.is_active = 1 AND {}",
+            "{table}.kind = 'Task' AND {table}.is_active {active} AND {}",
             active_task_status_predicate(table)
         ));
         if self.owner_user_id.is_some() {
@@ -212,6 +219,7 @@ pub struct ProjectTaskSummary {
     pub workspace_source: Option<serde_json::Value>,
     pub workspace_path: Option<serde_json::Value>,
     pub status: Option<serde_json::Value>,
+    pub pending_cleanup: bool,
 }
 
 impl ProjectTaskSummary {
@@ -229,6 +237,7 @@ impl ProjectTaskSummary {
             workspace_source: json_leaf(row, "workspace_source")?,
             workspace_path: json_leaf(row, "workspace_path")?,
             status: json_leaf(row, "status")?,
+            pending_cleanup: row.get_required::<i64>("task_active_state")? == 4,
         })
     }
 }
@@ -257,6 +266,7 @@ pub trait TaskStoreProjectSummaries: Send + Sync {
         client_origin: Option<&str>,
         before: Option<(NaiveDateTime, i64)>,
         title: Option<&str>,
+        include_pending_cleanup: bool,
         skip: i64,
         limit: Option<i64>,
     ) -> MysqlResult<Vec<ProjectTaskSummary>>;
@@ -271,6 +281,7 @@ async fn list_single_source<M: Mysql>(
     client_origin: Option<&str>,
     before: Option<(NaiveDateTime, i64)>,
     title: Option<&str>,
+    include_pending_cleanup: bool,
     skip: i64,
     limit: Option<i64>,
 ) -> MysqlResult<Vec<ProjectTaskSummary>> {
@@ -280,6 +291,7 @@ async fn list_single_source<M: Mysql>(
         client_origin,
         before,
         title,
+        include_pending_cleanup,
         owner_user_id: Some(owner_user_id),
         project_id,
         limit,
@@ -301,6 +313,7 @@ pub async fn count_active_project_task_summaries_read<M: Mysql>(
     owner_user_id: Option<i64>,
     client_origin: Option<&str>,
     title: Option<&str>,
+    include_pending_cleanup: bool,
 ) -> MysqlResult<i64> {
     let query = ProjectTaskSummaryQuery {
         table: "tasks",
@@ -308,6 +321,7 @@ pub async fn count_active_project_task_summaries_read<M: Mysql>(
         client_origin,
         before: None,
         title,
+        include_pending_cleanup,
         owner_user_id,
         project_id,
         limit: Some(0),
@@ -332,6 +346,7 @@ impl<M: Mysql> TaskStoreProjectSummaries for DefaultTaskStore<M> {
         client_origin: Option<&str>,
         before: Option<(NaiveDateTime, i64)>,
         title: Option<&str>,
+        include_pending_cleanup: bool,
         skip: i64,
         limit: Option<i64>,
     ) -> MysqlResult<Vec<ProjectTaskSummary>> {
@@ -342,6 +357,7 @@ impl<M: Mysql> TaskStoreProjectSummaries for DefaultTaskStore<M> {
             client_origin,
             before,
             title,
+            include_pending_cleanup,
             skip,
             limit,
         )
@@ -393,6 +409,7 @@ mod tests {
             client_origin: Some("frontend"),
             before: None,
             title: None,
+            include_pending_cleanup: false,
             owner_user_id: Some(1796),
             project_id: 2773,
             limit: Some(51),
@@ -400,7 +417,7 @@ mod tests {
         };
         let expected = "SELECT tasks.id AS tasks_id, tasks.name AS tasks_name, \
             tasks.project_id AS tasks_project_id, tasks.created_at AS tasks_created_at, \
-            tasks.updated_at AS tasks_updated_at, \
+            tasks.updated_at AS tasks_updated_at, tasks.is_active AS task_active_state, \
             JSON_EXTRACT(tasks.json, '$.\"spec\".\"title\"') AS title, \
             JSON_EXTRACT(tasks.json, '$.\"spec\".\"device_id\"') AS device_id, \
             JSON_EXTRACT(tasks.json, '$.\"spec\".\"is_group_chat\"') AS is_group_chat, \
@@ -429,6 +446,7 @@ mod tests {
             client_origin: Some("frontend"),
             before: None,
             title: None,
+            include_pending_cleanup: false,
             owner_user_id: Some(74),
             project_id: 3092,
             limit: Some(0),
@@ -444,6 +462,20 @@ mod tests {
             "AND tasks.user_id = ? AND tasks.client_origin = ? AND tasks.project_id = ?"
         ));
         assert_eq!(query.count_args(&[]).len(), 3);
+        let including_pending = ProjectTaskSummaryQuery {
+            include_pending_cleanup: true,
+            ..query
+        };
+        assert!(
+            including_pending
+                .count_statement()
+                .contains("tasks.is_active IN (1, 4)")
+        );
+        assert!(
+            including_pending
+                .select_statement()
+                .contains("tasks.is_active IN (1, 4)")
+        );
     }
 
     #[test]
@@ -454,6 +486,7 @@ mod tests {
             client_origin: None,
             before: Some((datetime("2026-10-20 19:07:25"), 9)),
             title: Some("Ping An"),
+            include_pending_cleanup: false,
             owner_user_id: Some(7),
             project_id: 3,
             limit: Some(11),
@@ -501,6 +534,7 @@ mod tests {
                 Some("frontend"),
                 None,
                 None,
+                false,
                 0,
                 Some(51),
             )
@@ -521,6 +555,7 @@ mod tests {
             Some(1796),
             Some("frontend"),
             None,
+            false,
         )
         .await
         .unwrap();

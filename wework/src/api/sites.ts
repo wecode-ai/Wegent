@@ -150,12 +150,21 @@ export interface SiteUserCandidate {
   email?: string | null
 }
 
+export interface SiteAccessDepartment {
+  id: number
+  name: string
+  display_name?: string | null
+}
+
 export interface SiteAccessPolicy {
   id: string
   project_id: string
   target: 'inner'
   audience: SiteAccessAudience
   subjects: string[]
+  department_ids?: string[]
+  department_names?: Record<string, string>
+  department_sharing?: boolean
   revision_number: number
   created_by: string
   created_at: string
@@ -164,6 +173,8 @@ export interface SiteAccessPolicy {
 export interface UpdateSiteAccessInput {
   audience: SiteAccessAudience
   subjects: string[]
+  department_ids?: string[]
+  expected_revision_number?: number
 }
 
 export interface SiteAnalyticsRange {
@@ -200,6 +211,7 @@ export interface SitesApi {
     idempotencyKey: string
   ): Promise<SiteCollaborator>
   searchUsers(query: string, signal?: AbortSignal): Promise<SiteUserCandidate[]>
+  searchAccessDepartments(query: string, signal?: AbortSignal): Promise<SiteAccessDepartment[]>
   removeCollaborator(siteid: string, subject: string): Promise<void>
   getSiteAccess(siteid: string): Promise<SiteAccessPolicy>
   updateSiteAccess(
@@ -290,6 +302,19 @@ export function createSitesApi(baseUrl: string, options: SitesApiOptions = {}): 
         `/sites/${encodeURIComponent(siteid)}/collaborators/${encodeURIComponent(subject)}`
       )
     },
+    async searchAccessDepartments(query, signal) {
+      const params = new URLSearchParams({
+        q: query,
+        limit: '20',
+        include_organization: 'true',
+        include_member_counts: 'false',
+      })
+      const response = await client.get<{ items: SiteAccessDepartment[] }>(
+        '/groups/search?' + params,
+        { signal }
+      )
+      return response.items
+    },
     getSiteAccess(siteid) {
       return client.get(`/sites/${encodeURIComponent(siteid)}/access`)
     },
@@ -318,6 +343,7 @@ export function createUnavailableSitesApi(): SitesApi {
     listCollaborators: unavailable,
     addCollaborator: unavailable,
     searchUsers: unavailable,
+    searchAccessDepartments: unavailable,
     removeCollaborator: unavailable,
     getSiteAccess: unavailable,
     updateSiteAccess: unavailable,

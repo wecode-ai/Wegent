@@ -394,6 +394,7 @@ impl ExecutorManager {
     pub async fn cleanup_sandbox_by_task(&self, task_id: i64) -> Result<bool> {
         #[derive(serde::Deserialize)]
         struct Cleanup {
+            deleted: Option<bool>,
             redis_cleared: Option<bool>,
             reason: Option<String>,
         }
@@ -418,14 +419,23 @@ impl ExecutorManager {
         );
         let cleanup: Cleanup = response.json().await?;
         anyhow::ensure!(
-            cleanup.reason.as_deref() != Some("executor_manager_error"),
+            !matches!(
+                cleanup.reason.as_deref(),
+                Some(
+                    "executor_manager_error"
+                        | "sandbox_lookup_failed"
+                        | "sandbox_storage_unavailable"
+                )
+            ),
             "runtime cleanup unavailable"
         );
-        Ok(cleanup.redis_cleared == Some(true)
-            && matches!(
-                cleanup.reason.as_deref(),
-                Some("sandbox_deleted" | "sandbox_metadata_cleared")
-            ))
+        Ok(match cleanup.reason.as_deref() {
+            Some("already_terminated") => cleanup.deleted == Some(true),
+            Some("sandbox_deleted" | "sandbox_metadata_cleared") => {
+                cleanup.redis_cleared == Some(true)
+            }
+            _ => false,
+        })
     }
 
     /// `_call_executor_cancel`: `POST {EXECUTOR_CANCEL_TASK_URL}` with
@@ -504,6 +514,26 @@ impl ExecutorManager {
         executor_name: &str,
         executor_namespace: &str,
     ) -> Result<()> {
+        self.delete_named_executor(executor_name, executor_namespace, false)
+            .await
+    }
+
+    /// Project deletion may retry after a previous attempt removed the executor.
+    pub async fn delete_project_executor(
+        &self,
+        executor_name: &str,
+        executor_namespace: &str,
+    ) -> Result<()> {
+        self.delete_named_executor(executor_name, executor_namespace, true)
+            .await
+    }
+
+    async fn delete_named_executor(
+        &self,
+        executor_name: &str,
+        executor_namespace: &str,
+        allow_missing: bool,
+    ) -> Result<()> {
         let endpoint = self
             .client
             .endpoint_named(
@@ -525,8 +555,11 @@ impl ExecutorManager {
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
             let body = response.json::<serde_json::Value>().await?;
+            let status = body.get("status").and_then(|value| value.as_str());
             anyhow::ensure!(
-                body == true || body.get("status").and_then(|v| v.as_str()) == Some("success"),
+                body == true
+                    || status == Some("success")
+                    || (allow_missing && status == Some("not_found")),
                 "executor deletion failed"
             );
             Ok(())
@@ -801,17 +834,34 @@ mod archive_request_tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
-            for body in [r#"{"status":"failed"}"#, r#"{"status":"success"}"#, "true"] {
+            for (status, body) in [
+                (200, r#"{"status":"failed"}"#),
+                (200, r#"{"status":"success"}"#),
+                (200, "true"),
+                (200, r#"{"status":"not_found"}"#),
+                (200, r#"{"status":"not_found"}"#),
+                (403, r#"{"status":"not_found"}"#),
+                (200, r#"{"status":"failed"}"#),
+            ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 read_request(&mut stream);
-                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                write!(stream,"HTTP/1.1 {status} status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
             }
         });
         let manager = ExecutorManager::new(format!("http://{addr}")).unwrap();
-        for expected in [false, true, true] {
+        for expected in [false, true, true, false] {
             assert_eq!(
                 manager
                     .delete_executor_task("runtime", "default")
+                    .await
+                    .is_ok(),
+                expected
+            );
+        }
+        for expected in [true, false, false] {
+            assert_eq!(
+                manager
+                    .delete_project_executor("runtime", "default")
                     .await
                     .is_ok(),
                 expected
