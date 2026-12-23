@@ -70,7 +70,7 @@ jobs:
             git diff --name-only "$BASE_SHA...$HEAD_SHA" |
               .github/scripts/classify-ci-changes.sh
             if ! git diff --quiet "$BASE_SHA...$HEAD_SHA" -- \
-              .github/scripts/run-executor-platform-tests.sh \
+              .github/scripts/run-executor-platform-tests.sh .github/scripts/prepare-antigravity-macos.sh \
               executor/src/runtime_work/handler/providers/antigravity/app_key{.rs,/} \
               executor/src/runtime_work/handler/providers/acp/{acp_providers.rs,acp_turns.rs,acp_turns/launch.rs} \
               executor/crates/acp-harness/src/lib.rs \

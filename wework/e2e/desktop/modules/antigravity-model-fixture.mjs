@@ -55,7 +55,7 @@ function writeTool(response, body, id, name, args) {
   writeCompletion(response, body, { tool_calls: [call] }, 'tool_calls')
 }
 
-function writeCompletion(response, body, delta, reason) {
+export function writeCompletion(response, body, delta, reason) {
   const identity = {
     id: 'chatcmpl-wework-antigravity',
     created: 1,

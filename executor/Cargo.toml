@@ -33,6 +33,7 @@ test = true
 
 [features]
 default = []
+antigravity-desktop-e2e = ["wegent-model-proxy/test-support"]
 dev-reload = ["dep:ctrlc", "dep:notify"]
 
 [workspace]

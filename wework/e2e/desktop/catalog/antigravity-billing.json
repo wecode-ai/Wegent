@@ -1,0 +1,20 @@
+{
+  "resourceBudget": "local",
+  "order": 199110,
+  "scenario": "./scenarios/antigravity-billing.scenario.mjs",
+  "scenarioOnly": true,
+  "ci": { "macos": { "order": 1 } },
+  "paths": [
+    ".github/scripts/prepare-antigravity-macos.sh",
+    "wework/e2e/desktop/modules/antigravity-model-fixture.mjs",
+    "wework/dsh/ui-core-settings/src/ConversationProvidersSettings.tsx",
+    "wework/src/features/workbench/antigravityBillingPicker.ts",
+    "wework/src/features/workbench/useConversationToolSelection.ts",
+    "wework/src/features/workbench/useRuntimeTaskModelSelection.ts",
+    "executor/src/runtime_work/handler/providers/antigravity/**",
+    "executor/src/runtime_work/handler/providers/acp/acp_providers.rs",
+    "executor/src/runtime_work/handler/providers/acp/acp_turns*",
+    "executor/crates/acp-harness/src/providers/antigravity/**",
+    "executor/crates/model-proxy/src/local_model_proxy/turn_listener/gemini.rs"
+  ]
+}

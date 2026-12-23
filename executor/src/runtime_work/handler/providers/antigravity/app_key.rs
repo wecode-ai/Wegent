@@ -14,6 +14,33 @@ pub(in crate::runtime_work::handler) mod turn;
 #[path = "app_key/tests.rs"]
 mod tests;
 
+#[cfg(all(test, target_os = "macos"))]
+use tests as fixture;
+
+#[cfg(all(not(test), target_os = "macos", feature = "antigravity-desktop-e2e"))]
+mod fixture {
+    use super::UNAVAILABLE;
+
+    pub(super) fn keychain_path() -> Result<std::path::PathBuf, &'static str> {
+        Ok(crate::runtime_work::store::runtime_work_dir().join("billing.keychain-db"))
+    }
+
+    pub(super) fn model_port() -> Result<u16, &'static str> {
+        std::env::var("WEWORK_E2E_MODEL_SERVER_PORT")
+            .map_err(|_| UNAVAILABLE)?
+            .parse()
+            .map_err(|_| UNAVAILABLE)
+    }
+}
+
+// Pin the credential source and model destination together for the process lifetime.
+#[cfg(target_os = "macos")]
+fn isolated_billing() -> bool {
+    static ISOLATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ISOLATED
+        .get_or_init(|| cfg!(test) || std::env::var("VITE_WEWORK_E2E").as_deref() == Ok("true"))
+}
+
 // Older executors accept only ASCII alphanumerics and hyphens. They must
 // reject this binding instead of launching a generic ACP session with OAuth.
 pub(in crate::runtime_work::handler) const ID: &str = "antigravity_app";
@@ -360,11 +387,7 @@ pub(in crate::runtime_work::handler) async fn bind(
         return Err(super::invalid_provider("Expected an Antigravity launcher"));
     }
     let (key, version) = read_current_key(generation).await?;
-    #[cfg(not(all(test, target_os = "macos")))]
-    let route = HarnessTurnRoute::gemini(&key).map_err(store_error)?;
-    #[cfg(all(test, target_os = "macos"))]
-    let route = HarnessTurnRoute::gemini_for_test(&key, tests::model_port().map_err(store_error)?)
-        .map_err(store_error)?;
+    let route = gemini_route(&key)?;
     launch.use_gemini_proxy(route.base_url());
     Ok(Binding {
         _route: route,
@@ -520,16 +543,34 @@ fn read_key() -> Result<Vec<u8>, &'static str> {
     Err(UNAVAILABLE)
 }
 
+fn gemini_route(key: &[u8]) -> Result<HarnessTurnRoute, AppIpcError> {
+    #[cfg(all(target_os = "macos", any(test, feature = "antigravity-desktop-e2e")))]
+    if isolated_billing() {
+        return HarnessTurnRoute::gemini_for_test(key, fixture::model_port().map_err(store_error)?)
+            .map_err(store_error);
+    }
+    HarnessTurnRoute::gemini(key).map_err(store_error)
+}
+
 #[cfg(target_os = "macos")]
 fn read_key() -> Result<Vec<u8>, &'static str> {
-    #[cfg(not(test))]
-    let keychain =
-        security_framework::os::macos::keychain::SecKeychain::default().map_err(|_| UNAVAILABLE)?;
-    #[cfg(test)]
-    let keychain =
-        security_framework::os::macos::keychain::SecKeychain::open(tests::keychain_path()?)
-            .map_err(|_| UNAVAILABLE)?;
-    read_from(&keychain)
+    use security_framework::os::macos::keychain::SecKeychain;
+    if !isolated_billing() {
+        return read_from(&SecKeychain::default().map_err(|_| UNAVAILABLE)?);
+    }
+    // A stock binary launched by the desktop runner must not read the login Keychain.
+    #[cfg(not(any(test, feature = "antigravity-desktop-e2e")))]
+    return Err(UNAVAILABLE);
+    #[cfg(any(test, feature = "antigravity-desktop-e2e"))]
+    {
+        let chain = SecKeychain::open(fixture::keychain_path()?).map_err(|_| UNAVAILABLE)?;
+        let key = read_from(&chain)?;
+        #[cfg(not(test))]
+        if key != b"desktop-fixture" {
+            return Err(UNAVAILABLE);
+        }
+        Ok(key)
+    }
 }
 
 #[cfg(target_os = "macos")]
