@@ -462,6 +462,155 @@ pub fn runtime_config() -> HybridConfig {
     )
 }
 
+pub async fn assert_create_executor_cleanup_policy(mysql: &MysqlService) {
+    require_loopback_services();
+    wegent_database_migrations::upgrade(mysql).await.unwrap();
+    let user_id = 71;
+    mysql
+        .execute(
+            "INSERT INTO users (id,user_name,password_hash,git_info,is_active,role,auth_source,preferences,created_at,updated_at)
+             VALUES (?,'responses-fixture-71','',JSON_OBJECT(),1,'user','password','{}',NOW(),NOW())",
+            (user_id,),
+        )
+        .await
+        .unwrap();
+    for (kind, name, spec) in [
+        (
+            "Team",
+            "cleanup-fixture",
+            json!({
+                "collaborationModel":"solo",
+                "members":[{"botRef":{"name":"cleanup-bot","namespace":"default"},"role":"worker"}]
+            }),
+        ),
+        (
+            "Bot",
+            "cleanup-bot",
+            json!({
+                "modelRef":{"name":"cleanup-model","namespace":"default"},
+                "shellRef":{"name":"cleanup-shell","namespace":"default"}
+            }),
+        ),
+        ("Shell", "cleanup-shell", json!({"shellType":"Codex"})),
+        (
+            "Model",
+            "cleanup-model",
+            json!({
+                "modelType":"llm",
+                "modelConfig":{"env":{"model":"openai","model_id":"fixture-model",
+                    "base_url":"http://127.0.0.1:1/v1","api_key":"fixture-model-key"}}
+            }),
+        ),
+    ] {
+        mysql
+            .execute(
+                "INSERT INTO kinds (user_id,kind,name,namespace,json,is_active,created_at,updated_at)
+                 VALUES (?,?,?,'default',?,1,NOW(),NOW())",
+                (user_id, kind, name, json!({"spec":spec}).to_string()),
+            )
+            .await
+            .unwrap();
+    }
+
+    let mut state = build_app_state().await.unwrap();
+    state.mysql = mysql.clone();
+    state.task_store = Arc::new(wegent_backend_rs::task_store::DefaultTaskStore::new(
+        mysql.clone(),
+    ));
+    state.user_reader = Arc::new(PublicUserReader::new(mysql.clone()));
+    state.auth = AuthConfig {
+        jwt_key: "responses-fixture-signing-key".into(),
+        legacy_jwt_keys: Vec::new(),
+        algorithm: "HS256".into(),
+    };
+    state
+        .redis
+        .as_ref()
+        .unwrap()
+        .eval::<_, _, _, i64>(RATE_SCRIPT, ["responses-cleanup-fixture"], ["60", "0"])
+        .await
+        .unwrap();
+    let (callback_url, stop, server) = start_callback_server(state).await;
+    let url = callback_url.replace("/api/internal/callback", "/api/v1/responses");
+    let client = brz_http::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    for (header, expected) in [(None, "true"), (Some("false"), "false")] {
+        let task_id = post_cleanup_turn(&client, &url, user_id, header, None).await;
+        assert_cleanup_label(mysql, task_id, expected).await;
+        if header.is_some() {
+            // Seed a completed task with the opt-out setting independently of
+            // the just-dispatched turn and its asynchronous executor result.
+            let continuation = mysql
+                .execute(
+                    "INSERT INTO tasks (user_id,kind,name,namespace,json,is_active,
+                       created_at,updated_at,project_id,client_origin,is_group_chat)
+                     SELECT user_id,kind,'cleanup-continuation',namespace,
+                       JSON_SET(json,'$.status.status','COMPLETED'),is_active,
+                       created_at,updated_at,project_id,client_origin,is_group_chat
+                     FROM tasks WHERE id=?",
+                    (task_id,),
+                )
+                .await
+                .unwrap()
+                .last_insert_id as i64;
+            assert!(continuation > 0);
+            let resumed = post_cleanup_turn(&client, &url, user_id, None, Some(continuation)).await;
+            assert_eq!(resumed, continuation);
+            assert_cleanup_label(mysql, continuation, "false").await;
+        }
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap();
+}
+
+async fn post_cleanup_turn(
+    client: &brz_http::Client,
+    url: &str,
+    user_id: i32,
+    header: Option<&str>,
+    previous: Option<i64>,
+) -> i64 {
+    let mut request = client
+        .post(url)
+        .unwrap()
+        .header("authorization", format!("Bearer {}", token_for(user_id)))
+        .header("x-forwarded-for", url);
+    if let Some(value) = header {
+        request = request.header("auto-delete-executor", value);
+    }
+    let response = request
+        .json(&json!({
+            "model":"default#cleanup-fixture",
+            "input":"check executor cleanup policy",
+            "previous_response_id":previous.map(|id| format!("resp_{id}"))
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let bytes = response.bytes().await.unwrap();
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    body["id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("resp_")
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+async fn assert_cleanup_label(mysql: &MysqlService, task_id: i64, expected: &str) {
+    let task: Json<Value> = mysql
+        .fetch_one("SELECT json FROM tasks WHERE id=?", (task_id,))
+        .await
+        .unwrap();
+    assert_eq!(task.0["metadata"]["labels"]["autoDeleteExecutor"], expected);
+}
+
 async fn assert_create_access(
     client: &brz_http::Client,
     address: std::net::SocketAddr,
