@@ -29,6 +29,7 @@ mod sqlite_budget;
 pub mod sqlite_request_profile;
 mod stand_in_dispatches;
 mod stand_in_issue_follow;
+mod stand_in_report;
 mod stand_in_role_requests;
 pub use human_requests::IssueHumanRequestScope;
 mod issue_badges;

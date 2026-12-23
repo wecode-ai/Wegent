@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from './executor-rpc.mjs'
+import { readStoryTaskEvidence } from './stand-in-private-story-evidence.mjs'
 import { storyUntil } from './stand-in-source-story-evidence.mjs'
 import {
   assistantMessage,
@@ -15,24 +16,19 @@ import {
 } from './response-protocol.mjs'
 
 const MESSAGE = 'STAND_IN_EVENT_FAILURE_ISOLATION'
-const RESULT = 'The independent source event completed.'
+const RESULT = '缺少发布权限，已排查但无法恢复，请联系发布负责人。'
 // One coordinator pass starts cloud authorization and the next collects its result.
 const EVENT_RETIREMENT_TIMEOUT_MS = 15_000
 
 export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelResponseTimeoutMs }) {
   let modelCalls = 0
-  let reportedTaskId
   return {
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname)) {
         return false
       }
       const body = await readRequestBody(request)
-      const resultEvents = delegatedTaskResultEvents(body, {
-        onReadResult({ taskId, status, answer }) {
-          if (status === 'done' && answer === RESULT) reportedTaskId = taskId
-        },
-      })
+      const resultEvents = delegatedTaskResultEvents(body)
       if (resultEvents) {
         const resultId = `event-failure-isolation-result-${Date.now()}`
         response.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -47,7 +43,11 @@ export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelRe
       modelCalls += 1
       response.writeHead(200, { 'content-type': 'text/event-stream' })
       response.end(
-        createSse([responseCreated(MESSAGE), assistantMessage(RESULT), responseCompleted(MESSAGE)])
+        createSse([
+          responseCreated(MESSAGE),
+          assistantMessage('【需要接手】' + RESULT),
+          responseCompleted(MESSAGE),
+        ])
       )
       return true
     },
@@ -166,22 +166,29 @@ export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelRe
           'The independent source must complete its real native turn'
         )
         assert.ok(modelCalls > 0, 'The independent event must reach the native model')
-        // Keep the temporary source authorized through the exact child read and result.
-        await storyUntil(
+        const alert = await storyUntil(
           () =>
-            reportedTaskId === work.taskId
-              ? rpc('runtime.tasks.transcript', {
-                  taskId: `stand-in-chat-${userId}-role-${roleId}`,
-                  limit: 100,
-                })
-              : null,
+            rpc('runtime.tasks.transcript', {
+              taskId: 'stand-in-chat-' + userId + '-role-' + roleId,
+              limit: 100,
+            }),
           transcript =>
-            transcript?.messages?.some(
-              message => message.role === 'assistant' && message.content?.includes(RESULT)
+            transcript.messages?.some(
+              row => row.role === 'assistant' && row.content?.includes(RESULT)
             ),
           modelResponseTimeoutMs,
-          'The role must report the independent source result before its settings are restored'
+          'A finished DingTalk turn with an unresolved request must notify the handling assistant'
         )
+        assert.equal(
+          alert.messages.filter(row => row.role === 'assistant' && row.content?.includes(RESULT))
+            .length,
+          1
+        )
+        const evidence = await readStoryTaskEvidence(executorHome, work.taskId)
+        assert.equal(evidence.completion.status, 'done')
+        assert.equal(evidence.completion.latestRun[3], 'needs_owner')
+        assert.equal(evidence.completion.reportOnly, false)
+        assert.ok(evidence.receipt)
       } finally {
         database.close()
         await rpc('runtime.stand_in.personal.save', {

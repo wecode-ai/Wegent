@@ -264,6 +264,23 @@ impl RuntimeWorkRpcHandler {
                 actor.runtime_handle["executionRequest"]["runtime_command_id"].as_str()
                     == caller_command
             });
+        if name == "confirm_work_outcome" {
+            let actor = actor
+                .as_ref()
+                .filter(|actor| {
+                    let origin = &actor.runtime_handle["origin"];
+                    command_matches
+                        && identity.device == self.device_id
+                        && origin["type"] == "stand_in_identity"
+                        && origin["userId"] == identity.user
+                        && origin["deviceId"] == identity.device
+                        && origin["conversationScope"].is_null()
+                        && actor.runtime_handle["executionRequest"]["user_id"] == identity.user
+                        && actor.status != "archived"
+                })
+                .ok_or_else(denied)?;
+            return self.confirm_work_outcome(actor, &args);
+        }
         let issue_execution = execution_tool && issue_origin;
         let task_execution = execution_tool
             && actor

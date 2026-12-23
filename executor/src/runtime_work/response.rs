@@ -1400,6 +1400,14 @@ fn runtime_handle_list_summary_fields(
     include_connection_events: bool,
 ) -> RuntimeHandleListSummaryFields {
     let mut fields = Map::new();
+    if let Some(runs) = runtime_handle["standInRuns"].as_array() {
+        if let Some(latest) = runs.last() {
+            fields.insert("standInLastRun".into(), latest.clone());
+        }
+        if runs.len() > 1 {
+            fields.insert("standInPreviousAt".into(), runs[runs.len() - 2][1].clone());
+        }
+    }
     if let Some(subscriptions) = runtime_handle[CONNECTION_EVENT_SUBSCRIPTIONS]
         .as_array()
         .filter(|_| include_connection_events)
@@ -1468,6 +1476,7 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
     matches!(
         key,
         "message"
+            | "standInRuns"
             | "cloudTranscript"
             | CONNECTION_EVENT_SUBSCRIPTIONS
             | "collaborationMemberRuntimeProfiles"

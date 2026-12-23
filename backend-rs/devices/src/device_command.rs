@@ -43,6 +43,9 @@ use crate::device_identity::{DeviceKindRow, resolve_owned_device_alias};
 use crate::device_online_state::read_online_state;
 use crate::http_compat::FastApiError;
 
+mod observation;
+pub use observation::{ObservationCommand, ObservationRpc};
+
 /// `DeviceNamespace("/local-executor")`.
 const LOCAL_EXECUTOR_NAMESPACE: &str = "/local-executor";
 /// `LocalDeviceCommandService.execute_command`'s event name.
@@ -106,6 +109,19 @@ async fn execute_device_command(
     #[auth] user: SessionUser,
 ) -> Result<DeviceCommandResponse, FastApiError> {
     let request = DeviceCommandRequest::validated(&body)?;
+    // Observation commands are owned Runtime operations, never shell commands.
+    // The Runtime resolves the owner and the live installation in one lookup.
+    if let Some(command) = ObservationCommand::parse(&request)? {
+        let started = std::time::Instant::now();
+        let receipt = state
+            .observation_rpc
+            .call(state, i64::from(user.0.id), &device_id, command)
+            .await?;
+        return Ok(DeviceCommandResponse::observation(
+            receipt,
+            started.elapsed(),
+        ));
+    }
     let services = DeviceCommandServices {
         mysql: &state.mysql,
         redis: state.redis.as_ref(),
