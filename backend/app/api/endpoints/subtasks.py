@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.subtask import (
@@ -42,9 +41,6 @@ router = APIRouter()
 _MAX_CURSOR_ID = 2**63 - 1
 
 
-# @standalone_route(
-#     router.get("", response_model=SubtaskListResponse | TaskHistoryPageResponse)
-# )
 def list_subtasks(
     task_id: int = Query(..., description="Task ID"),
     page: int = Query(1, ge=1, description="Page number"),
@@ -117,7 +113,6 @@ def list_subtasks(
     return {"total": total, "items": items}
 
 
-# @standalone_route(router.get("/{subtask_id}", response_model=SubtaskInDB))
 def get_subtask(
     subtask_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -133,10 +128,6 @@ def get_subtask(
     return subtask
 
 
-# @router.get(
-#     "/{subtask_id}/file-changes/diff",
-#     response_model=TurnFileChangesDiffResponse,
-# )
 async def get_turn_file_changes_diff(
     subtask_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -150,10 +141,6 @@ async def get_turn_file_changes_diff(
     )
 
 
-# @router.post(
-#     "/{subtask_id}/file-changes/revert",
-#     response_model=TurnFileChangesRevertResponse,
-# )
 async def revert_turn_file_changes(
     subtask_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -167,7 +154,6 @@ async def revert_turn_file_changes(
     )
 
 
-# @router.put("/{subtask_id}", response_model=SubtaskInDB)
 def update_subtask(
     subtask_id: int,
     subtask_update: SubtaskUpdate,
@@ -180,7 +166,6 @@ def update_subtask(
     )
 
 
-# @router.delete("/{subtask_id}")
 def delete_subtask(
     subtask_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -193,7 +178,6 @@ def delete_subtask(
     return {"message": "Subtask deleted successfully"}
 
 
-# @standalone_route(router.post("/{subtask_id}/edit", response_model=MessageEditResponse))
 def edit_user_message(
     subtask_id: int,
     request: MessageEditRequest,
@@ -228,7 +212,6 @@ def edit_user_message(
     )
 
 
-# @router.get("/tasks/{task_id}/messages/poll", response_model=PollMessagesResponse)
 async def poll_new_messages(
     task_id: int,
     last_subtask_id: Optional[int] = Query(
@@ -265,7 +248,6 @@ async def poll_new_messages(
     )
 
 
-# @router.get("/tasks/{task_id}/streaming-status", response_model=StreamingStatus)
 async def get_streaming_status(
     task_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -315,7 +297,6 @@ async def get_streaming_status(
     )
 
 
-# @router.get("/tasks/{task_id}/stream/subscribe")
 async def subscribe_group_stream(
     task_id: int,
     subtask_id: int = Query(..., description="Subtask ID to subscribe to"),

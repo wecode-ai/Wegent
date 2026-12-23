@@ -207,9 +207,7 @@ pub fn python_repr(value: &Value) -> String {
 }
 
 /// Python `repr()` of a JSON scalar: `None`, `True`, `False`, and decimals.
-/// Floats use Rust's shortest round-trip rendering, which matches Python's
-/// `repr()` for the common integral and fractional values (only the exponent
-/// spelling of extreme magnitudes can differ).
+/// Floats use shortest round-trip rendering with Python's signed exponent.
 fn python_scalar_repr(value: &Value) -> String {
     match value {
         Value::Null => "None".to_owned(),
@@ -222,7 +220,15 @@ fn python_scalar_repr(value: &Value) -> String {
                 unsigned.to_string()
             } else {
                 let float = number.as_f64().unwrap_or_default();
-                format!("{float:?}")
+                let rendered = format!("{float:?}");
+                if let Some((mantissa, exponent)) = rendered.split_once('e') {
+                    let exponent = exponent
+                        .parse::<i32>()
+                        .expect("Rust renders an integer exponent");
+                    format!("{mantissa}e{exponent:+03}")
+                } else {
+                    rendered
+                }
             }
         }
         Value::String(text) => text.clone(),
@@ -309,6 +315,10 @@ mod tests {
         assert_eq!(python_str(&json!(false)), "False");
         assert_eq!(python_str(&json!(7)), "7");
         assert_eq!(python_str(&json!(-3)), "-3");
+        assert_eq!(python_str(&json!(1e-5)), "1e-05");
+        assert_eq!(python_str(&json!(1e-4)), "0.0001");
+        assert_eq!(python_str(&json!(1e16)), "1e+16");
+        assert_eq!(python_str(&json!(-0.0)), "-0.0");
         assert_eq!(python_str(&json!("ok")), "ok");
         assert_eq!(python_str(&json!(["a", 1])), "['a', 1]");
         assert_eq!(python_str(&json!({"k": "v"})), "{'k': 'v'}");

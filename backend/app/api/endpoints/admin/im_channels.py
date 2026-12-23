@@ -16,7 +16,6 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.kind import Kind
 from app.models.user import User
@@ -153,7 +152,6 @@ class IMChannelAdapter:
         return f"<IMChannelAdapter(id={self.id}, name='{self.name}', type='{self.channel_type}')>"
 
 
-# @standalone_route(router.get("/im-channels", response_model=IMChannelListResponse))
 async def list_im_channels(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
@@ -191,7 +189,6 @@ async def list_im_channels(
     )
 
 
-# @router.get("/im-channels/{channel_id}", response_model=IMChannelResponse)
 async def get_im_channel(
     channel_id: int = Path(..., description="Channel ID"),
     db: Session = Depends(get_db),
@@ -218,11 +215,6 @@ async def get_im_channel(
     return _kind_to_response(channel)
 
 
-# @router.post(
-#     "/im-channels",
-#     response_model=IMChannelResponse,
-#     status_code=status.HTTP_201_CREATED,
-# )
 async def create_im_channel(
     channel_data: IMChannelCreate,
     db: Session = Depends(get_db),
@@ -308,7 +300,6 @@ async def create_im_channel(
     return _kind_to_response(new_channel)
 
 
-# @router.put("/im-channels/{channel_id}", response_model=IMChannelResponse)
 async def update_im_channel(
     channel_data: IMChannelUpdate,
     channel_id: int = Path(..., description="Channel ID"),
@@ -411,7 +402,6 @@ async def update_im_channel(
     return _kind_to_response(channel)
 
 
-# @router.delete("/im-channels/{channel_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_im_channel(
     channel_id: int = Path(..., description="Channel ID"),
     db: Session = Depends(get_db),
@@ -463,7 +453,6 @@ async def delete_im_channel(
     return None
 
 
-# @router.post("/im-channels/{channel_id}/toggle", response_model=IMChannelResponse)
 async def toggle_im_channel(
     channel_id: int = Path(..., description="Channel ID"),
     db: Session = Depends(get_db),
@@ -529,9 +518,6 @@ async def toggle_im_channel(
     return _kind_to_response(channel)
 
 
-# @standalone_route(
-#     router.post("/im-channels/{channel_id}/restart", response_model=IMChannelStatus)
-# )
 async def restart_im_channel(
     channel_id: int = Path(..., description="Channel ID"),
     db: Session = Depends(get_db),
@@ -600,9 +586,6 @@ async def restart_im_channel(
         )
 
 
-# @standalone_route(
-#     router.get("/im-channels/{channel_id}/status", response_model=IMChannelStatus)
-# )
 async def get_im_channel_status(
     channel_id: int = Path(..., description="Channel ID"),
     db: Session = Depends(get_db),

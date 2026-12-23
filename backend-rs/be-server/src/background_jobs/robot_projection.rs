@@ -23,7 +23,7 @@ struct Run {
 }
 
 #[derive(Default)]
-pub(super) struct Effects {
+pub(crate) struct Effects {
     pub messages: Vec<Message>,
     pub notices: Vec<Pending>,
 }
@@ -131,7 +131,7 @@ pub(super) async fn ensure_managed_activity(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn terminal_on(
+pub(crate) async fn terminal_on(
     tx: &mut impl MysqlTransaction,
     app: &AppState,
     row: &Execution,
@@ -258,7 +258,7 @@ fn message_key(id: &str, deleted: bool) -> String {
         .collect()
 }
 
-pub(super) async fn publish(state: &AppState, effects: Effects) -> Result<()> {
+pub(crate) async fn publish(state: &AppState, effects: Effects) -> Result<()> {
     for message in effects.messages {
         match state.redis.as_ref() {
             Some(redis) => {

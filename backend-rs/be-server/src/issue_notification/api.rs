@@ -276,12 +276,36 @@ async fn create(
     #[auth] user: TransactionFlexibleUser,
     body: Value,
 ) -> Result<Response, Error> {
+    let value = send(http, state, Sender::Http(user), body).await?;
+    Ok(Response::owned_bytes(
+        StatusCode::CREATED,
+        serde_json::to_vec(&value).map_err(|_| Error::internal())?,
+    )
+    .content_type("application/json"))
+}
+pub(crate) enum Sender<'a> {
+    Http(TransactionFlexibleUser),
+    Board(&'a crate::auth::UserRow),
+}
+pub(crate) async fn send(
+    http: brz_http::RequestHttp<'_>,
+    state: &AppState,
+    user: Sender<'_>,
+    body: Value,
+) -> Result<Value, Error> {
     let (notice, stored) = run(
         &state.mysql,
         async move |tx| {
-            let actor = flexible_user_in_transaction(tx, user)
-                .await
-                .map_err(session_auth_error)?;
+            let session;
+            let actor = match user {
+                Sender::Board(row) => row,
+                Sender::Http(user) => {
+                    session = flexible_user_in_transaction(tx, user)
+                        .await
+                        .map_err(session_auth_error)?;
+                    &session
+                }
+            };
             let args = Create::parse(body)?;
             let recipient = args.recipient_user_id.unwrap_or(actor.id);
             let (payload, prefs) = if let Some(project) = args.project_id {
@@ -301,7 +325,7 @@ async fn create(
                     "Notifying another user requires a shared project",
                 ));
             } else {
-                (json!({}), actor.preferences)
+                (json!({}), actor.preferences.clone())
             };
             let created = Utc::now().naive_utc();
             let id = wegent_project_notifications::uuid();
@@ -344,11 +368,7 @@ async fn create(
         value
     });
     deliver(state, vec![notice]);
-    Ok(Response::owned_bytes(
-        StatusCode::CREATED,
-        serde_json::to_vec(&value).map_err(|_| Error::internal())?,
-    )
-    .content_type("application/json"))
+    Ok(value)
 }
 
 #[test]

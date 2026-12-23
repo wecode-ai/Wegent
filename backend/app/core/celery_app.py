@@ -95,8 +95,6 @@ celery_app = Celery(
         "app.tasks.dingtalk_auto_sync_tasks",
         "app.tasks.robot_queue_tasks",
         "app.tasks.project_automation_tasks",
-        "app.tasks.plugin_marketplace_tasks",
-        "app.tasks.collaboration_tasks",
         "app.tasks.video_tasks",
     ],
 )
@@ -151,7 +149,6 @@ celery_app.conf.update(
 # scanner. Keep event-driven workers used by the remaining Python endpoints.
 _RUST_PERIODIC_TASKS = (
     "app.tasks.robot_queue_tasks.scan_robot_queue",
-    "app.tasks.plugin_marketplace_tasks.sync_plugin_upstreams",
     "app.tasks.project_automation_tasks.check_due_project_automations",
     "app.tasks.project_automation_tasks.check_pending_project_incoming_events",
     "app.tasks.project_automation_tasks.check_due_project_event_subscriptions",

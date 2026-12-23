@@ -34,7 +34,6 @@ from starlette.types import Message
 from app.api.api import api_router
 from app.api.endpoints.health import health, probe_router
 from app.api.endpoints.oauth_provider import metadata_router as oauth_metadata_router
-from app.api.router import is_python_fallback
 from app.core.cache import cache_manager
 from app.core.config import settings
 from app.core.exceptions import (
@@ -688,8 +687,7 @@ async def _application_lifespan(app: FastAPI):
 
 def create_app():
     # Toggle API docs/OpenAPI via environment (settings.ENABLE_API_DOCS, default True)
-    fallback = is_python_fallback()
-    enable_docs = settings.ENABLE_API_DOCS and not fallback
+    enable_docs = settings.ENABLE_API_DOCS
     openapi_url = f"{settings.API_PREFIX}/openapi.json" if enable_docs else None
     docs_url = f"{settings.API_PREFIX}/docs" if enable_docs else None
     redoc_url = f"{settings.API_PREFIX}/redoc" if enable_docs else None
@@ -952,8 +950,7 @@ def create_app():
     from app.services.execution.package_runtime import mount_package_runtime
 
     mount_package_runtime(app)
-    if not fallback:
-        app.include_router(oauth_metadata_router)
+    app.include_router(oauth_metadata_router)
     app.include_router(api_router, prefix=settings.API_PREFIX)
     if not settings.API_PREFIX:
         app.include_router(probe_router)
@@ -969,9 +966,7 @@ def create_app():
             settings.LEGACY_BACKEND_URL,
             settings.API_PREFIX,
             # A local /{knowledge_base_id} would otherwise capture this slug.
-            prefer_paths=(
-                {"/knowledge-bases/organization-namespace"} if fallback else set()
-            ),
+            prefer_paths={"/knowledge-bases/organization-namespace"},
         )
 
     # Mount MCP Server endpoints
@@ -1043,8 +1038,4 @@ def create_socketio_asgi_app():
 
 
 # Combined ASGI app (Socket.IO + FastAPI)
-app = (
-    _fastapi_app
-    if settings.LEGACY_API_ONLY or is_python_fallback()
-    else create_socketio_asgi_app()
-)
+app = _fastapi_app if settings.LEGACY_API_ONLY else create_socketio_asgi_app()

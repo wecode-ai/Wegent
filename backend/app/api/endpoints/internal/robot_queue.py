@@ -17,7 +17,6 @@ router = APIRouter(
 )
 
 
-# @router.get("/device-status")
 async def robot_queue_device_status(
     user_id: int,
     device_id: str,

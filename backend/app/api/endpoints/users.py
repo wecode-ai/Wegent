@@ -12,7 +12,6 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.models.subtask_context import ContextStatus, ContextType
 from app.models.system_config import SystemConfig
@@ -144,7 +143,6 @@ class WegentRuntimeUserResponse(BaseModel):
     user: str
 
 
-# @standalone_route(router.get("/features", response_model=FeatureFlags))
 async def get_feature_flags(
     _current_user: User = Depends(security.get_current_user),
 ):
@@ -164,9 +162,6 @@ async def get_feature_flags(
     )
 
 
-# @standalone_route(
-#     router.get("/me/wegent-runtime", response_model=WegentRuntimeUserResponse)
-# )
 async def read_wegent_runtime_user(
     authorization: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
@@ -206,7 +201,6 @@ async def read_wegent_runtime_user(
     )
 
 
-# @standalone_route(router.put("/me", response_model=UserInDB))
 async def update_current_user_endpoint(
     user_update: UserUpdate,
     db: Session = Depends(get_db),
@@ -237,12 +231,6 @@ async def update_current_user_endpoint(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
-# @standalone_route(
-#     router.get(
-#         "/me/runtime-configs/{runtime}",
-#         response_model=UserRuntimeConfigResponse,
-#     )
-# )
 async def get_user_runtime_config(
     runtime: str,
     db: Session = Depends(get_db),
@@ -265,10 +253,6 @@ async def get_user_runtime_config(
         ) from exc
 
 
-# @router.put(
-#     "/me/runtime-configs/{runtime}",
-#     response_model=UserRuntimeConfigResponse,
-# )
 async def update_user_runtime_config(
     runtime: str,
     request: UserRuntimeConfigUpdateRequest,
@@ -292,12 +276,6 @@ async def update_user_runtime_config(
         ) from exc
 
 
-# @standalone_route(
-#     router.put(
-#         "/me/proxy-config",
-#         response_model=UserProxyConfigResponse,
-#     )
-# )
 async def update_user_proxy_config(
     request: UserProxyConfigRequest,
     db: Session = Depends(get_db),
@@ -319,12 +297,6 @@ async def update_user_proxy_config(
         ) from exc
 
 
-# @standalone_route(
-#     router.get(
-#         "/me/proxy-config",
-#         response_model=UserProxyConfigResponse,
-#     )
-# )
 async def get_user_proxy_config(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),
@@ -338,10 +310,6 @@ async def get_user_proxy_config(
     )
 
 
-# @router.post(
-#     "/me/runtime-configs/{runtime}/auth-json",
-#     response_model=UserRuntimeConfigResponse,
-# )
 async def upload_user_runtime_auth_json(
     runtime: str,
     request: UserRuntimeAuthJsonRequest,
@@ -366,10 +334,6 @@ async def upload_user_runtime_auth_json(
         ) from exc
 
 
-# @router.post(
-#     "/me/runtime-configs/{runtime}/import-device",
-#     response_model=UserRuntimeConfigResponse,
-# )
 async def import_user_runtime_auth_json_from_device(
     runtime: str,
     request: UserRuntimeConfigImportRequest,
@@ -399,10 +363,6 @@ async def import_user_runtime_auth_json_from_device(
         ) from exc
 
 
-# @router.get(
-#     "/me/mcps/providers/{provider_id}/services/{service_id}",
-#     response_model=MCPProviderServiceConfigResponse,
-# )
 async def get_mcp_provider_service_config(
     provider_id: str,
     service_id: str,
@@ -428,10 +388,6 @@ async def get_mcp_provider_service_config(
     )
 
 
-# @router.put(
-#     "/me/mcps/providers/{provider_id}/services/{service_id}",
-#     response_model=MCPProviderServiceConfigResponse,
-# )
 async def update_mcp_provider_service_config(
     provider_id: str,
     service_id: str,
@@ -475,7 +431,6 @@ async def update_mcp_provider_service_config(
     )
 
 
-# @router.delete("/me/git-token/{git_domain:path}", response_model=UserInDB)
 async def delete_git_token(
     git_domain: str,
     git_info_id: Optional[str] = Query(
@@ -515,7 +470,6 @@ async def delete_git_token(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
-# @router.put("/me/git-token-order", response_model=UserInDB)
 async def reorder_git_tokens(
     order: GitTokenOrderUpdate,
     db: Session = Depends(get_db),
@@ -527,7 +481,6 @@ async def reorder_git_tokens(
     )
 
 
-# @router.post("", response_model=UserInDB, status_code=status.HTTP_201_CREATED)
 def create_user(
     user_create: UserCreate,
     db: Session = Depends(get_db),
@@ -621,7 +574,6 @@ def _is_ready_attachment_context(context: object) -> bool:
     )
 
 
-# @standalone_route(router.get("/recent-teams", response_model=list[QuickAccessTeam]))
 @trace_sync("get_user_recent_teams", "users.api")
 def get_user_recent_teams(
     is_code: bool = False,
@@ -641,12 +593,6 @@ def get_user_recent_teams(
     return [_quick_access_team_from_data(team) for team in teams]
 
 
-# @standalone_route(
-#     router.post(
-#         "/quick-launch/prepare-preset",
-#         response_model=QuickLaunchPreparePresetResponse,
-#     )
-# )
 async def prepare_quick_launch_preset(
     request: QuickLaunchPreparePresetRequest,
     db: Session = Depends(get_db),
@@ -814,7 +760,6 @@ class SearchUsersResponse(BaseModel):
 # ==================== User Search ====================
 
 
-# @standalone_route(router.get("/search", response_model=SearchUsersResponse))
 async def search_users(
     q: str = Query(..., min_length=1, description="Search query"),
     limit: int = Query(
@@ -837,7 +782,6 @@ async def search_users(
     )
 
 
-# @router.get("/by-ids", response_model=SearchUsersResponse)
 async def get_users_by_ids(
     ids: list[int] = Query(..., description="User IDs to resolve"),
     db: Session = Depends(get_db),
@@ -865,9 +809,6 @@ async def get_users_by_ids(
 # ==================== Available Notification Channels ====================
 
 
-# @standalone_route(
-#     router.get("/me/available-channels", response_model=list[NotificationChannelInfo])
-# )
 async def get_user_available_channels(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),
