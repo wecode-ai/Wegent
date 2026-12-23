@@ -259,23 +259,44 @@ fn reindex(left: &[Sibling], right: &[Sibling], start: i64, step: i64) -> Reorde
     }
 }
 
+pub(crate) async fn persist_board_order(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    changes: Vec<(String, i64, i64)>,
+) -> MysqlResult<()> {
+    let changes = changes
+        .into_iter()
+        .map(|(id, version, new_order)| Move {
+            id,
+            version,
+            new_order,
+        })
+        .collect::<Vec<_>>();
+    persist_moves(tx, &changes).await
+}
+
 impl Reordering {
     pub(super) async fn persist(
         self,
         tx: &mut brz_mysql::MysqlTransactionService,
     ) -> MysqlResult<()> {
-        // Bound SQL size while locking only the rows that move. A stale
-        // version aborts the assignment and rolls back earlier batches.
-        for batch in self.changes.chunks(128) {
-            let result = tx.execute(update_sql(batch), ()).await?;
-            if result.rows_affected != batch.len() as u64 {
-                return Err(brz_mysql::MysqlError::InvalidQuery {
-                    reason: super::VERSION_CONFLICT.into(),
-                });
-            }
-        }
-        Ok(())
+        persist_moves(tx, &self.changes).await
     }
+}
+
+async fn persist_moves(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    changes: &[Move],
+) -> MysqlResult<()> {
+    // A stale version aborts the entire operation, including earlier batches.
+    for batch in changes.chunks(128) {
+        let result = tx.execute(update_sql(batch), ()).await?;
+        if result.rows_affected != batch.len() as u64 {
+            return Err(brz_mysql::MysqlError::InvalidQuery {
+                reason: super::VERSION_CONFLICT.into(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn update_sql(batch: &[Move]) -> String {

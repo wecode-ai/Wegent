@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { requestExecutor } from './executor-rpc.mjs'
-import { storyUntil } from './stand-in-source-story-evidence.mjs'
+import { assertAutomaticOutcome, storyUntil } from './stand-in-source-story-evidence.mjs'
 import { verifyDirectCollectionBackoff } from './stand-in-direct-backoff.mjs'
 import { seedCollectionTimeout } from './stand-in-collection-timeout.mjs'
 import { DIRECT_INDEX_MARKER, verifyAllDirectDelayedIndex } from './stand-in-all-direct-index.mjs'
@@ -205,7 +205,7 @@ export function createDirectRecoveryVerification(options) {
         const directIndexId = latestText.match(
           new RegExp(`${DIRECT_INDEX_MARKER}-(?:thanks|task)`)
         )?.[0]
-        if (directIndexId) events = [assistantMessage(`Handled ${directIndexId}`)]
+        if (directIndexId) events = [assistantMessage(`[Resolved] Handled ${directIndexId}`)]
       }
       if (!events && input.includes('Review this silent intake batch')) {
         coordinatorCalls++
@@ -238,7 +238,7 @@ export function createDirectRecoveryVerification(options) {
         }
       } else if (!events && input.includes(`${MARKER}-collection-lock`)) {
         collectionLockCalls++
-        events = [assistantMessage(`${MARKER}_COLLECTION_LOCK_RECOVERED`)]
+        events = [assistantMessage(`[Resolved] ${MARKER}_COLLECTION_LOCK_RECOVERED`)]
       } else if (!events && input.includes(MARKER)) {
         if (dispatchBatch) {
           const fresh = JSON.stringify(
@@ -252,7 +252,9 @@ export function createDirectRecoveryVerification(options) {
           )
         }
         workCalls++
-        events = [assistantMessage(dispatchBatch ? BATCH_RESULT : `${MARKER}_DONE`)]
+        events = [
+          assistantMessage('[Resolved] ' + (dispatchBatch ? BATCH_RESULT : `${MARKER}_DONE`)),
+        ]
       }
       if (!events) return false
       const id = `${MARKER}-${Date.now()}`
@@ -477,31 +479,20 @@ export function createDirectRecoveryVerification(options) {
         )
         assert.equal(workCalls, 3)
         dispatchBatch = false
-        await storyUntil(
-          () => rpc(control, 'runtime.tasks.transcript', { taskId: PRIMARY, limit: 100 }),
-          value =>
-            value.messages?.some(
-              message =>
-                message.role === 'assistant' &&
-                message.content?.includes(`任务 ${direct.taskId}（done）：${BATCH_RESULT}`)
-            ),
-          options.modelResponseTimeoutMs,
-          'The primary conversation must report the selected batch result before archiving its source'
+        await assertAutomaticOutcome(
+          (method, params) => rpc(control, method, params),
+          options.executorHome,
+          direct.taskId,
+          BATCH_RESULT,
+          options.modelResponseTimeoutMs
         )
-        const deliveries = resultDeliveries.filter(delivery => ids.includes(delivery.taskId))
-        assert.ok(
-          deliveries.length > 0,
-          'A real source result must reach the native model with effort none'
+        assert.deepEqual(
+          resultDeliveries.filter(delivery => ids.includes(delivery.taskId)),
+          [],
+          'Automatic intake must not launch result delivery turns'
         )
-        for (const delivery of deliveries) {
-          assert.equal(delivery.model, 'gpt-5.6-luna')
-          assert.equal(
-            delivery.effort,
-            'none',
-            'The native model request must preserve the stand-in catalog default none during result delivery'
-          )
-        }
         await verifyCollectionLockRecovery({
+          executorHome: options.executorHome,
           database,
           rpc: (method, params) => rpc(control, method, params),
           root,
@@ -511,6 +502,7 @@ export function createDirectRecoveryVerification(options) {
         })
         assert.equal(collectionLockCalls, 1, 'The recovered all-contact message executes once')
         await verifyAllDirectDelayedIndex({
+          executorHome: options.executorHome,
           database,
           rpc: (method, params) => rpc(control, method, params),
           root,
@@ -558,7 +550,7 @@ export function createDirectRecoveryVerification(options) {
             rpc: (method, params) => rpc(control, method, params),
             taskId: PRIMARY,
           })
-          await verifyStandInGroupCatchUp({
+          const manualTaskId = await verifyStandInGroupCatchUp({
             database,
             rpc: (method, params) => rpc(control, method, params),
             root,
@@ -567,6 +559,16 @@ export function createDirectRecoveryVerification(options) {
             readModelGap: () => groupModelGap,
             modelTimeoutMs: options.modelResponseTimeoutMs,
           })
+          const deliveries = resultDeliveries.filter(delivery => delivery.taskId === manualTaskId)
+          assert.ok(deliveries.length > 0, 'Manual work must reach the native model for reporting')
+          for (const delivery of deliveries) {
+            assert.equal(delivery.model, 'gpt-5.6-luna')
+            assert.equal(
+              delivery.effort,
+              'none',
+              'Result delivery must preserve the catalog default effort'
+            )
+          }
           await delayedInquiry.verify({
             rpc: (method, params) => rpc(control, method, params),
             taskId: PRIMARY,

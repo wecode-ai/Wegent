@@ -30,7 +30,7 @@ use base64::Engine as _;
 use brz_json::adapters::python_truthy;
 use serde_json::{Map, Value, json};
 
-use crate::device_identity::{DeviceType, resolve_runtime_route_identity};
+use crate::device_identity::{DeviceType, identity_from_device, resolve_session_device};
 use crate::device_online_state::read_online_state;
 use crate::{
     RuntimeCallError, RuntimeRequestServices, call_runtime_method_envelope,
@@ -50,8 +50,9 @@ const SOCKET_ACK_GRACE_SECONDS: i64 = 5;
 pub(crate) const REMOTE_CONTROL_DISABLED_MESSAGE: &str =
     "Remote control is disabled for this app device";
 /// `RUNTIME_MODEL_CONFIG_METHODS`.
-const RUNTIME_MODEL_CONFIG_METHODS: [&str; 10] = [
+const RUNTIME_MODEL_CONFIG_METHODS: [&str; 11] = [
     "runtime.text.generate",
+    "runtime.text.predict_reply",
     "runtime.tasks.create",
     "runtime.tasks.send",
     CREATE_FROM_INTENT,
@@ -149,7 +150,7 @@ fn rpc_route_error(
 
 /// `_normalize_timeout`: an unreadable, non-positive or absent value is the 30 s
 /// default, and every accepted value is capped at 600 s.
-pub(super) fn normalize_timeout(timeout_seconds: i64) -> i64 {
+fn normalize_timeout(timeout_seconds: i64) -> i64 {
     if timeout_seconds <= 0 {
         DEFAULT_TIMEOUT_SECONDS
     } else {
@@ -165,12 +166,33 @@ pub(crate) async fn resolve_route(
     user_id: i64,
     submitted_device_id: &str,
 ) -> Result<Route, CallFailure> {
-    let identity = resolve_runtime_route_identity(app.mysql, user_id, submitted_device_id)
+    resolve_route_with_control(app, user_id, submitted_device_id, false).await
+}
+
+async fn resolve_route_with_control(
+    app: &RuntimeRequestServices<'_>,
+    user_id: i64,
+    submitted_device_id: &str,
+    subscription_control: bool,
+) -> Result<Route, CallFailure> {
+    let device = resolve_session_device(app.mysql, user_id, submitted_device_id)
         .await
         .map_err(|error| {
             tracing::error!(%error, user_id, "runtime route identity read failed");
             CallFailure::Internal
         })?;
+    let identity = match device {
+        Some(device) if subscription_control => {
+            Some(device.control_identity().ok_or_else(|| {
+                CallFailure::Rpc(rpc_error(
+                    "remote_control_disabled",
+                    REMOTE_CONTROL_DISABLED_MESSAGE,
+                ))
+            })?)
+        }
+        Some(device) => identity_from_device(&device),
+        None => None,
+    };
     let Some(identity) = identity else {
         return Err(CallFailure::Rpc(rpc_route_error(
             "device_not_found",
@@ -180,19 +202,20 @@ pub(crate) async fn resolve_route(
             submitted_device_id,
         )));
     };
-    online_route(app.transport, user_id, identity)
+    online_route(app, user_id, identity)
         .await
         .map_err(|error| *error)
 }
 
 pub(crate) async fn online_route(
-    transport: crate::RuntimeRpcServices<'_>,
+    app: &RuntimeRequestServices<'_>,
     user_id: i64,
     identity: crate::device_identity::RuntimeRouteIdentity,
 ) -> Result<Route, Box<CallFailure>> {
-    let online = read_online_state::<Value>(transport.redis, user_id, &identity.runtime_device_id)
-        .await
-        .map_err(|_| CallFailure::Internal)?;
+    let online =
+        read_online_state::<Value>(app.transport.redis, user_id, &identity.runtime_device_id)
+            .await
+            .map_err(|_| CallFailure::Internal)?;
     let device = &identity.logical_device_id;
     let unavailable = |code: &str, reason: &str| {
         let message = format!("Device '{device}' {reason}");
@@ -306,7 +329,10 @@ pub(super) async fn call_with_device_read(
     via_control_task: bool,
 ) -> Result<Value, CallFailure> {
     let normalized_timeout = normalize_timeout(timeout_seconds);
-    let route = resolve_route(app, user_id, submitted_device_id).await?;
+    let subscription_control =
+        wegent_devices::device_command::ObservationCommand::is_subscription_method(method);
+    let route =
+        resolve_route_with_control(app, user_id, submitted_device_id, subscription_control).await?;
     if method == "runtime.tasks.permissions.set" && payload["userId"].as_i64() != Some(user_id) {
         return Err(CallFailure::Rpc(rpc_error(
             "permission_denied",

@@ -223,6 +223,7 @@ fn ensure_read_cursor(metadata: &mut Value, actor: i32, revision: i64) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn update_on(
     tx: &mut brz_mysql::MysqlTransactionService,
     schema: &LoopNodeSchema,
@@ -231,6 +232,7 @@ pub(super) async fn update_on(
     assignee: AssignmentProjection<'_>,
     sort_order: Option<i64>,
     status: Option<&str>,
+    keep_dispatch: Option<i64>,
 ) -> MysqlResult<bool> {
     groups::replace_dispatch_on(
         tx,
@@ -238,6 +240,7 @@ pub(super) async fn update_on(
         &item.entity.id,
         &item.metadata,
         None,
+        keep_dispatch,
     )
     .await?;
     let user = assignee.user.map_or_else(

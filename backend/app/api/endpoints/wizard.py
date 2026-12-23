@@ -20,7 +20,6 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.router import standalone_route
 from app.core import security
 from app.core.config import settings
 from app.models.kind import Kind
@@ -90,7 +89,6 @@ def get_core_questions() -> List[CoreQuestion]:
     ]
 
 
-# @router.get("/core-questions", response_model=CoreQuestionsResponse)
 async def get_wizard_core_questions(
     current_user: User = Depends(security.get_current_user),
 ):
@@ -375,7 +373,6 @@ Which skills would be most useful for this AI assistant? Only recommend skills t
     return available_skills, recommended_skills
 
 
-# @router.post("/generate-followup", response_model=FollowUpResponse)
 async def generate_followup_questions(
     request: FollowUpRequest,
     db: Session = Depends(get_db),
@@ -552,7 +549,6 @@ IMPORTANT:
         )
 
 
-# @router.post("/recommend-config", response_model=RecommendConfigResponse)
 async def recommend_shell_and_model(
     request: RecommendConfigRequest,
     db: Session = Depends(get_db),
@@ -764,7 +760,6 @@ async def recommend_shell_and_model(
     )
 
 
-# @router.post("/generate-prompt", response_model=GeneratePromptResponse)
 async def generate_system_prompt(
     request: GeneratePromptRequest,
     db: Session = Depends(get_db),
@@ -998,7 +993,6 @@ I'm here to help you with: {request.answers.purpose}
         )
 
 
-# @router.post("/create-all", response_model=CreateAllResponse)
 async def create_all_resources(
     request: CreateAllRequest,
     db: Session = Depends(get_db),
@@ -1197,7 +1191,6 @@ async def create_all_resources(
         )
 
 
-# @router.post("/test-prompt", response_model=TestPromptResponse)
 async def test_system_prompt(
     request: TestPromptRequest,
     db: Session = Depends(get_db),
@@ -1378,7 +1371,6 @@ def _get_model_for_wizard(
     )
 
 
-# @standalone_route(router.post("/test-prompt/stream"))
 async def test_system_prompt_stream(
     request: TestPromptRequest,
     db: Session = Depends(get_db),
@@ -1408,7 +1400,6 @@ async def test_system_prompt_stream(
     )
 
 
-# @standalone_route(router.post("/iterate-prompt", response_model=IteratePromptResponse))
 async def iterate_system_prompt(
     request: IteratePromptRequest,
     db: Session = Depends(get_db),

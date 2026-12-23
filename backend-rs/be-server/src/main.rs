@@ -39,19 +39,16 @@ async fn run() -> Result<(), wegent_backend_rs::BoxError> {
     let config = HybridConfig::from_env()?;
     let state = Arc::new(build_prepared_app_state().await?);
     use wegent_backend_rs::dingtalk_chatbot_runtime::{DefaultStaffMapper, serve_with_dingtalk};
-    let observations_enabled = wegent_backend_rs::config::optional_env_or_dotenv(
-        "WEGENT_RUNTIME_OBSERVATION_JOBS_ENABLED",
-    )
-    .map(|value| value.parse::<bool>())
-    .transpose()?
-    .unwrap_or(false);
     let application = Application::build(Arc::clone(&state))
         .await?
         .with_background_jobs(|registry| {
+            let observations =
+                wegent_backend_rs::config::env_or_dotenv("WEGENT_RS_RUNTIME_OBSERVATIONS_ENABLED")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("true"));
             wegent_backend_rs::background_jobs::register_standalone_jobs(
                 registry,
                 state.clone(),
-                observations_enabled,
+                observations,
             )
         })?;
     serve_with_dingtalk(

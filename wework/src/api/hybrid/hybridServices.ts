@@ -2042,6 +2042,14 @@ export function createHybridWorkbenchServices(
       async inbox(userId, deviceId) {
         return (await standInApiForDevice(deviceId)).inbox(userId, deviceId)
       },
+      async reportRuns(userId, deviceId, roleId, reportTaskIds) {
+        return (await standInApiForDevice(deviceId)).reportRuns(
+          userId,
+          deviceId,
+          roleId,
+          reportTaskIds
+        )
+      },
       async remoteRoleBranches(userId, deviceId, taskId) {
         return (await standInApiForDevice(deviceId)).remoteRoleBranches(userId, deviceId, taskId)
       },

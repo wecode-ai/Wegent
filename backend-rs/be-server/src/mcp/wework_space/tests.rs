@@ -13,14 +13,23 @@ fn transport_advertises_and_dispatches_the_board_tools() {
         params: None,
     };
     let body: Value = serde_json::from_str(&dispatch(&request)).unwrap();
-    assert_eq!(body["result"]["tools"][0]["name"], "list_board_items");
-    assert_eq!(body["result"]["tools"][1]["name"], "describe_space_board");
     let names: Vec<&str> = body["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
+    assert_eq!(names.len(), 45);
+    assert_eq!(
+        names.iter().collect::<std::collections::HashSet<_>>().len(),
+        45
+    );
+    for name in &names {
+        assert!(
+            native_tool(name) || catalog::group(name).is_some(),
+            "{name}"
+        );
+    }
     assert!(names.contains(&"get_board_operation"));
     for args in [json!({"operation_key":"k"}), json!({"operation_id":"id"})] {
         assert!(matches!(
@@ -62,6 +71,19 @@ fn task_context_rejects_cross_space_requests() {
     assert_eq!(ctx.project_id(""), Ok(42));
     assert!(ctx.project_id("43").is_err());
     assert!(Context::default().project_id("").is_err());
+}
+
+#[test]
+fn list_board_items_rejects_executor_dispatch() {
+    let executor = Context::from_labels(
+        &json!({"source":"project_automation","weworkSpaceProjectId":"42","weworkSpaceTaskId":"item","dispatchRole":"executor"}),
+    );
+    let denied = list_board_items_target(&executor, "42").unwrap_err();
+    assert_eq!(denied["error"]["code"], "scope_violation");
+    let manager = Context::from_labels(
+        &json!({"source":"project_automation","weworkSpaceProjectId":"42","weworkSpaceTaskId":"item","dispatchRole":"manager"}),
+    );
+    assert_eq!(list_board_items_target(&manager, "42"), Ok(42));
 }
 
 #[test]
@@ -229,4 +251,36 @@ async fn member_search_blocks_dispatch_and_viewer_without_querying_accounts() {
         .unwrap();
     assert_eq!(denied["error"]["code"], "permission_denied");
     assert!(!db.queries().iter().any(|sql| sql.contains("LIKE")));
+}
+
+#[test]
+fn both_board_paths_have_native_get_and_post() {
+    for path in ["/mcp/wework-space/sse", "/api/mcp/wework-space/sse"] {
+        let methods =
+            brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
+                .into_iter()
+                .flat_map(|entry| (entry.0.routes)())
+                .filter(|route| route.path == path)
+                .fold(0u16, |bits, route| bits | route.methods);
+        assert_eq!(methods & 0x22, 0x22, "{path}");
+    }
+}
+#[test]
+fn schemas_validate_nested_fields_before_dispatch() {
+    for tool in listing()["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let _ = catalog::validate(name, &json!({}));
+    }
+    assert!(catalog::validate("get_current_context", &json!({})).is_ok());
+    assert!(
+        catalog::validate(
+            "send_notification",
+            &json!({"title":"test","body":"hello","recipient_user_id":false})
+        )
+        .is_err()
+    );
+    assert!(catalog::validate("remove_space_member", &json!({"space":{},"user_id":1})).is_err());
+    for role in ["executor", "member", "worker"] {
+        assert!(authorization::is_executor(&json!({"dispatchRole":role})))
+    }
 }

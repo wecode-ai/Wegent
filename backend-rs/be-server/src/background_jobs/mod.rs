@@ -38,8 +38,7 @@ pub(crate) fn register_public_jobs(
     // Keep it and the migrated Python workers. Removing the old job filter must
     // not also activate unrelated maintenance, deliveries or workbench actions.
     // Re-enable these registrations only after independent worker validation.
-    // The standalone entrypoint handles managed Issues and opt-in observation jobs.
-    // register_native_jobs(registry, state.clone())?;
+    // The standalone entrypoint registers its own jobs separately.
     maintenance::register(registry, state.clone())?;
     cleanup::register(registry, state.clone())?;
     let stalled = state.clone();
@@ -68,22 +67,6 @@ pub(crate) fn register_public_jobs(
     Ok(())
 }
 
-/// Keep observation collection and delivery paired and off by default during cutover.
-pub fn register_standalone_jobs(
-    registry: &mut BackgroundJobRegistry,
-    state: Arc<crate::AppState>,
-    observations_enabled: bool,
-) -> anyhow::Result<()> {
-    register_managed_issues(registry, state.clone())?;
-    if observations_enabled {
-        wegent_runtime_observations::register_jobs(
-            registry,
-            Arc::new(crate::runtime_observations::job_state(state)),
-        )?;
-    }
-    Ok(())
-}
-
 #[allow(dead_code)]
 fn register_native_jobs(
     registry: &mut BackgroundJobRegistry,
@@ -94,6 +77,23 @@ fn register_native_jobs(
     device::register_native(registry, state.clone())?;
     project::register_workbench(registry, state.clone())?;
     crate::external_agents::register_jobs(registry, state.clone())?;
+    Ok(())
+}
+
+/// Observation collection and delivery must be enabled together on the
+/// selected standalone schedulers and workers. Embedded deployments opt out.
+pub fn register_standalone_jobs(
+    registry: &mut BackgroundJobRegistry,
+    state: Arc<crate::AppState>,
+    runtime_observations: bool,
+) -> anyhow::Result<()> {
+    register_managed_issues(registry, state.clone())?;
+    if runtime_observations {
+        wegent_runtime_observations::register_jobs(
+            registry,
+            Arc::new(crate::runtime_observations::job_state(state)),
+        )?;
+    }
     Ok(())
 }
 
@@ -127,17 +127,22 @@ async fn cutover_keeps_queue_refresh_and_migrated_jobs_only() -> anyhow::Result<
         ]
     );
     let shared_count = names.len();
-    register_standalone_jobs(&mut registry, state.clone(), false)?;
-    let standalone = registry.registered_names().collect::<Vec<_>>();
-    assert_eq!(standalone.len(), shared_count + 2);
-    assert!(standalone.contains(&"wegent.managed_issue.scan"));
-    assert!(standalone.contains(&"wegent.managed_issue.execute"));
-
-    let mut opted_in = BackgroundJobRegistry::default();
-    register_standalone_jobs(&mut opted_in, state, true)?;
-    let jobs = opted_in.registered_names().collect::<Vec<_>>();
-    assert_eq!(jobs.len(), 4);
-    assert!(jobs.contains(&"runtime_observation_collectors"));
-    assert!(jobs.contains(&"runtime_observation_deliveries"));
+    for enabled in [false, true] {
+        let mut registry = BackgroundJobRegistry::default();
+        register_public_jobs(&mut registry, state.clone())?;
+        register_standalone_jobs(&mut registry, state.clone(), enabled)?;
+        let standalone = registry.registered_names().collect::<Vec<_>>();
+        assert_eq!(standalone.len(), shared_count + if enabled { 4 } else { 2 });
+        assert!(standalone.contains(&"wegent.managed_issue.scan"));
+        assert!(standalone.contains(&"wegent.managed_issue.execute"));
+        assert_eq!(
+            standalone.contains(&"runtime_observation_collectors"),
+            enabled
+        );
+        assert_eq!(
+            standalone.contains(&"runtime_observation_deliveries"),
+            enabled
+        );
+    }
     Ok(())
 }

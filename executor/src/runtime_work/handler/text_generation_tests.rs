@@ -4,6 +4,42 @@
 use super::*;
 
 #[test]
+fn remote_reply_prediction_only_refreshes_the_bound_cloud_model() {
+    let mut source = RuntimeTaskLink::new_pending("a".into(), "/work".into(), "Reply".into());
+    source.runtime_handle = json!({
+        "modelSelection":{"modelType":"user","options":{
+            "weworkCloudModelNamespace":"team","weworkCloudModelResourceUserId":"7"
+        }},
+        "executionRequest":{"model_config":{"model_id":"model","wework_model_kind":"cloud",
+            "base_url":"https://gateway.example/api/runtime-work/llm-responses-proxy"}}
+    });
+    let mut payload = json!({
+        "executionRequest":{"auth_token":"ignored"},
+        "modelConfig":{"model_id":"model","api_key":"current","base_url":"https://other.example",
+            "default_headers":{"X-Wegent-Model-Type":"user","X-Wegent-Model-Namespace":"team",
+                "X-Wegent-Model-User-Id":"7","Other":"ignored"}}
+    });
+    let request = text_generation::app_prediction_request(&source, &payload).unwrap();
+    assert_eq!(request.model_config["api_key"], "current");
+    assert_eq!(
+        request.model_config["base_url"],
+        source.runtime_handle["executionRequest"]["model_config"]["base_url"]
+    );
+    assert!(request.auth_token.is_none());
+    assert!(request.model_config["default_headers"]
+        .get("Other")
+        .is_none());
+    source.runtime_handle["modelSelection"]["options"]["weworkCloudModelResourceUserId"] = json!(7);
+    assert!(text_generation::app_prediction_request(&source, &payload).is_ok());
+    payload["modelConfig"]["default_headers"]["X-Wegent-Model-User-Id"] = json!("8");
+    assert!(text_generation::app_prediction_request(&source, &payload).is_err());
+    source.runtime_handle["modelSelection"]["options"]["weworkCloudModelResourceUserId"] =
+        json!("invalid");
+    payload["modelConfig"]["default_headers"]["X-Wegent-Model-User-Id"] = json!("0");
+    assert!(text_generation::app_prediction_request(&source, &payload).is_err());
+}
+
+#[test]
 fn reply_prediction_does_not_resume_legacy_in_memory_chats() {
     let _lock = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();

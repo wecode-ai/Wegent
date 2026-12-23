@@ -31,8 +31,7 @@ pub struct DeviceCommandResponse {
 }
 
 impl DeviceCommandResponse {
-    /// Move the confirmed Runtime receipt directly into the public command envelope.
-    pub fn runtime_receipt(stdout: Value, elapsed: std::time::Duration) -> Self {
+    pub(crate) fn observation(stdout: Value, elapsed: std::time::Duration) -> Self {
         Self {
             success: true,
             exit_code: Some(0),

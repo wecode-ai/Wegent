@@ -53,7 +53,6 @@ async def _tool_summaries_by_app(
     return summaries
 
 
-# @router.get("/list", response_model=ConnectorAppListResponse)
 async def list_apps(
     cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=100),
@@ -93,7 +92,6 @@ async def list_apps(
     )
 
 
-# @router.post("/read", response_model=ConnectorAppReadResponse)
 async def read_apps(
     payload: ConnectorAppReadRequest,
     db: Session = Depends(get_db),

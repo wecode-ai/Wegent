@@ -207,9 +207,10 @@ impl AppState {
     }
 
     pub(crate) fn devices_state(&self) -> wegent_devices::DevicesState {
+        let runtime = Arc::new(crate::runtime_work::DeviceRuntime(self.auth.clone()));
         wegent_devices::DevicesState {
-            subscription_rpc: &wegent_runtime_work::SubscriptionRpc,
-            capacity_probe: Arc::new(crate::runtime_work::CapacityProbe(self.auth.clone())),
+            capacity_probe: runtime.clone(),
+            observation_rpc: runtime,
             mysql: self.mysql.clone(),
             redis: self.redis.clone(),
             socketio_redis: self.socketio_redis.clone(),

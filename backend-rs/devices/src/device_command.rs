@@ -43,6 +43,9 @@ use crate::device_identity::{DeviceKindRow, resolve_owned_device_alias};
 use crate::device_online_state::read_online_state;
 use crate::http_compat::FastApiError;
 
+mod observation;
+pub use observation::{ObservationCommand, ObservationRpc};
+
 /// `DeviceNamespace("/local-executor")`.
 const LOCAL_EXECUTOR_NAMESPACE: &str = "/local-executor";
 /// `LocalDeviceCommandService.execute_command`'s event name.
@@ -97,29 +100,6 @@ impl DeviceType {
     }
 }
 
-mod subscription;
-pub use subscription::{SubscriptionCommand, SubscriptionRpc};
-
-async fn owned_device(
-    mysql: &MysqlService,
-    user_id: i64,
-    device_id: &str,
-) -> Result<DeviceKindRow, FastApiError> {
-    // `device_service.get_device_by_device_id`.
-    let device = resolve_owned_device_alias(mysql, user_id, device_id)
-        .await
-        .map_err(|error| mysql_failure(error, "device identity lookup failed"))?;
-    let Some(device) = device else {
-        tracing::warn!(user_id, device_id, "device command: device not found");
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Device not found or access denied",
-        ));
-    };
-
-    Ok(device)
-}
-
 /// POST /api/devices/{device_id}/commands.
 #[brz_http_server::post("/api/devices/:device_id/commands")]
 async fn execute_device_command(
@@ -129,10 +109,12 @@ async fn execute_device_command(
     #[auth] user: SessionUser,
 ) -> Result<DeviceCommandResponse, FastApiError> {
     let request = DeviceCommandRequest::validated(&body)?;
-    if let Some(command) = SubscriptionCommand::parse(&request)? {
-        let owner = i64::from(user.0.id);
-        let device = owned_device(&state.mysql, owner, &device_id).await?;
-        return command.execute(state, owner, &device).await;
+    // Observation commands are owned Runtime operations, never shell commands.
+    // The Runtime resolves the owner and the live installation in one lookup.
+    if let Some(command) = ObservationCommand::parse(&request)? {
+        return command
+            .execute(state, i64::from(user.0.id), &device_id)
+            .await;
     }
     let services = DeviceCommandServices {
         mysql: &state.mysql,
@@ -316,7 +298,18 @@ async fn execute_owned_command(
         CommandOrigin::Workspace if workspace_operation(&request.command_key) => true,
         CommandOrigin::Workspace => return Err(unhandled()),
     };
-    let device = owned_device(state.mysql, user_id, device_id).await?;
+    // `device_service.get_device_by_device_id`.
+    let device = resolve_owned_device_alias(state.mysql, user_id, device_id)
+        .await
+        .map_err(|error| mysql_failure(error, "device identity lookup failed"))?;
+    let Some(device) = device else {
+        tracing::warn!(user_id, device_id, "device command: device not found");
+        return Err(FastApiError::detail(
+            StatusCode::NOT_FOUND,
+            "Device not found or access denied",
+        ));
+    };
+
     let device_type = device_kind_type(&device)?;
 
     if matches!(origin, CommandOrigin::GitSync) {

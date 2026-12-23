@@ -80,7 +80,6 @@ def test_worker_retires_only_rust_periodic_scanners(monkeypatch):
         {
             "app.tasks.subscription_tasks.check_due_subscriptions": object(),
             "app.tasks.knowledge_tasks.scan_stale_index_tasks": object(),
-            "app.tasks.collaboration_tasks.reindex_issue_change_request_badges": object(),
         }
     )
     app = SimpleNamespace(tasks=tasks)
@@ -89,5 +88,4 @@ def test_worker_retires_only_rust_periodic_scanners(monkeypatch):
     assert set(tasks) == {
         "app.tasks.subscription_tasks.check_due_subscriptions",
         "app.tasks.knowledge_tasks.scan_stale_index_tasks",
-        "app.tasks.collaboration_tasks.reindex_issue_change_request_badges",
     }

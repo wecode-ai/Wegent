@@ -366,6 +366,7 @@ function AccountStandInWorkspace({
     settingsRequest,
   ])
   const [dashboardOpen, setDashboardOpen] = useState(false)
+  const [reportOpen, setReportOpen] = useState(false)
   const [pendingStarter, setPendingStarter] = useState<StandInStarterRequest>()
   // The workspace survives account updates that remount the overview on a new Executor.
   const [openedSettingsRequest, setOpenedSettingsRequest] = useState<string>()
@@ -780,6 +781,8 @@ function AccountStandInWorkspace({
             onSelectAssistantDevice={independentRole ? undefined : bindDevice}
             initialProfileId={pendingSettingsRequest ? roleLocation?.roleId : undefined}
             initialSelectedRoleId={roleLocation?.roleId}
+            reportOpen={reportOpen}
+            onReportChange={setReportOpen}
             starterHome={starterHome}
             pendingStarter={pendingStarter}
             onStarterRequestChange={setPendingStarter}

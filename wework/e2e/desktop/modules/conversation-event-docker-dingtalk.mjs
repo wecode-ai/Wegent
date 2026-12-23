@@ -106,7 +106,7 @@ export function createRemoteDockerDingTalkCheck(options) {
           readMcpToolOutput(body, 'docker-dt-reply').includes('welcome-handbook-reply'),
           'Docker DingTalk reply tool must return the protocol reply receipt'
         )
-        events = [assistantMessage(REPLY_RESULT)]
+        events = [assistantMessage(`【已处理】${REPLY_RESULT}`)]
       }
 
       responseCount += 1
@@ -206,8 +206,8 @@ export function createRemoteDockerDingTalkCheck(options) {
             const overview = await rpc('runtime.stand_in.work.list', { userId })
             return overview.items.find(item => item.roleId === ROLE_ID && item.task)
           },
-          Boolean,
-          'Docker remote device DingTalk reply must record its work item',
+          item => item?.task.runtimeHandle?.standInLastRun?.[3] === 'done',
+          'Docker DingTalk reply must settle in the work report before removing the assistant',
           timeoutMs
         )
         await waitForValue(
