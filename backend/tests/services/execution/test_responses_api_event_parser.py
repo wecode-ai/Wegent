@@ -96,6 +96,50 @@ class TestResponsesAPIEventParserToolIds:
         assert result.result["value"] == "Visible answer."
         assert result.result["reasoning_content"] == "First thought. Second thought."
 
+    def test_response_completed_preserves_timing_from_response_extension(self):
+        parser = ResponsesAPIEventParser()
+        timing = {
+            "agentStartedAt": 1_000,
+            "agentFinishedAt": 2_000,
+            "contextAssemblyStartedAt": 500,
+            "contextAssemblyFinishedAt": 900,
+        }
+
+        result = parser.parse(
+            task_id=1,
+            subtask_id=2,
+            message_id=3,
+            event_type=ResponsesAPIStreamEvents.RESPONSE_COMPLETED.value,
+            data={"response": {"output": [], "timing": timing}},
+        )
+
+        assert result is not None
+        assert result.type == EventType.DONE
+        assert result.data["timing"] == timing
+
+    def test_response_completed_preserves_model_calls(self):
+        parser = ResponsesAPIEventParser()
+        model_calls = [
+            {
+                "startedAt": 1_000,
+                "finishedAt": 1_200,
+                "model": "test-model",
+                "provider": "test-provider",
+            }
+        ]
+
+        result = parser.parse(
+            task_id=1,
+            subtask_id=2,
+            message_id=3,
+            event_type=ResponsesAPIStreamEvents.RESPONSE_COMPLETED.value,
+            data={"response": {"output": [], "model_calls": model_calls}},
+        )
+
+        assert result is not None
+        assert result.type == EventType.DONE
+        assert result.result["model_calls"] == model_calls
+
     def test_status_updated_event_emits_status_update(self):
         parser = ResponsesAPIEventParser()
 

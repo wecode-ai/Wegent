@@ -368,6 +368,7 @@ class ChatService(ChatInterface):
         from chat_shell import AgentConfig, create_chat_agent
 
         add_span_event("process_chat_started", {"task_id": request.task_id})
+        context_assembly_started_at_ms = int(time.time() * 1000)
 
         # Create chat context for resource management
         context = ChatContext(request)
@@ -617,6 +618,7 @@ class ChatService(ChatInterface):
                 "[CHAT_SERVICE_PERF] create_agent_builder: %.2fms",
                 (time.perf_counter() - t2) * 1000,
             )
+            emitter.record_context_assembly(context_assembly_started_at_ms)
 
             # Stream tokens from agent
             add_span_event("streaming_started")
@@ -678,6 +680,9 @@ class ChatService(ChatInterface):
             )
             if termination_reason:
                 state.termination_reason = termination_reason
+            model_calls = getattr(agent_builder, "_last_model_calls", None)
+            if model_calls:
+                state.model_calls = model_calls
             if context_guard.context_compactions:
                 state.context_compactions = context_guard.context_compactions
 

@@ -139,6 +139,8 @@ def extract_completed_result(response_data: dict) -> dict:
         "task_file_changes": response_data.get("task_file_changes"),
         "executor_session": response_data.get("executor_session"),
         "reasoning_content": reasoning_content,
+        "timing": response_data.get("timing"),
+        "model_calls": response_data.get("model_calls"),
     }
 
 
@@ -193,7 +195,7 @@ class ResponsesAPIEventParser:
         # Map OpenAI Responses API events to internal EventType
         if event_type == ResponsesAPIStreamEvents.RESPONSE_CREATED.value:
             start_data = {}
-            for key in ("shell_type", "bot_name"):
+            for key in ("shell_type", "bot_name", "timing"):
                 if data.get(key) is not None:
                     start_data[key] = data.get(key)
             return ExecutionEvent(
@@ -238,6 +240,7 @@ class ResponsesAPIEventParser:
             # response.completed -> DONE
             response_data = data.get("response", {})
             result = extract_completed_result(response_data)
+            timing = data.get("timing") or response_data.get("timing")
             request_key = self._request_key(task_id, subtask_id)
             buffered_reasoning = self._reasoning_buffers.get(request_key)
             if not result.get("reasoning_content") and buffered_reasoning:
@@ -249,6 +252,7 @@ class ResponsesAPIEventParser:
                 subtask_id=subtask_id,
                 content="",
                 result=result,
+                data={"timing": timing} if isinstance(timing, dict) else {},
                 message_id=message_id,
             )
 
@@ -280,22 +284,26 @@ class ResponsesAPIEventParser:
         elif event_type == ResponsesAPIStreamEvents.ERROR.value:
             # error -> ERROR
             self._clear_task_contexts(task_id, subtask_id)
+            timing = data.get("timing") or data.get("response", {}).get("timing")
             return ExecutionEvent(
                 type=EventType.ERROR,
                 task_id=task_id,
                 subtask_id=subtask_id,
                 error=data.get("message", "Unknown error"),
                 error_code=data.get("code"),
+                data={"timing": timing} if isinstance(timing, dict) else {},
                 message_id=message_id,
             )
 
         elif event_type == ResponsesAPIStreamEvents.RESPONSE_INCOMPLETE.value:
             # response.incomplete -> CANCELLED
             self._clear_task_contexts(task_id, subtask_id)
+            timing = data.get("timing") or data.get("response", {}).get("timing")
             return ExecutionEvent(
                 type=EventType.CANCELLED,
                 task_id=task_id,
                 subtask_id=subtask_id,
+                data={"timing": timing} if isinstance(timing, dict) else {},
                 message_id=message_id,
             )
 

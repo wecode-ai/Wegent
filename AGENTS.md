@@ -1,5 +1,165 @@
 # Wegent contributor guide
 
+## Local demo branch operations (local/task-timing-v3 only)
+
+This worktree is the dedicated local demo environment for task timing work. Keep
+the following operational context in this worktree and do not copy it to the PR
+branch.
+
+- Processes started directly in an agent-owned terminal session are terminated
+  when that terminal session is reclaimed. Start the demo services as user
+  systemd transient units instead: `wgent-demo-backend`, `wgent-demo-frontend`,
+  and `wgent-demo-chat-shell`.
+- Do not start the persistent system unit `wegent-frontend.service` for this demo.
+  It runs `next dev`; on 2026-11-27 its first task-page compile took 102 seconds
+  and it grew to 7.0G memory, causing the UI to appear stuck. Always recreate the
+  transient `wgent-demo-frontend` unit with the explicit Node 26 PATH and `next
+  start` after a production build.
+- Check status with `systemctl --user status wgent-demo-backend
+  wgent-demo-frontend wgent-demo-chat-shell`; stop them with `systemctl --user
+  stop wgent-demo-backend wgent-demo-frontend wgent-demo-chat-shell`.
+- These transient units intentionally have no automatic restart. A Linux reboot
+  or user session restart removes them; restart them manually only when the
+  user asks for the demo environment again.
+- `next dev` repeatedly grew to multi-gigabyte RSS and triggered systemd-oomd.
+  For the stable demo, build once with `pnpm build` (allocate up to 6-7G), then
+  run `pnpm exec next start -H 0.0.0.0 -p 3000` with `MemoryHigh=1G`,
+  `MemoryMax=2G`, and `MemorySwapMax=512M`. Do not use `next dev` for this
+  long-running demo environment. If the frontend disappears, check
+  `journalctl --user -u wgent-demo-frontend` for `systemd-oomd` before assuming
+  an application crash.
+- If all demo ports disappear without kernel/OOM errors, first check whether
+  the user systemd units are still active before treating it as an application
+  crash. Historical evidence on 2026-11-26: process disappearance was caused by
+  agent terminal-session reclamation, while MySQL and Redis stayed healthy.
+- The demo uses the prebuilt Rust gateway at
+  `/home/ubuntu/.cache/wegent/cargo-target/repositories/3e0c1925cbf90e2a0562f933/debug/wegent-backend-rs`.
+  After changing Rust code, rebuild with Rust 1.94.0 and restart the backend
+  unit. System Cargo 1.77 cannot parse the workspace's Rust 2024 edition.
+- Disk space is limited. During natural work pauses, delete only clearly
+  disposable build intermediates (for example `backend-rs/target`,
+  `frontend/.next/cache`, and Cargo `debug/incremental`). Keep the two
+  running-binary copies named above; deleting their containing `debug` or
+  `deps` tree would break the active backend. On 2026-11-27 this cleanup
+  released about 50G and restored the filesystem from 96% to about 70% used.
+- The minimal demo intentionally runs only backend, Chat Shell, and frontend.
+  It does not include executor-manager on port 8001 or Docker/E2B sandboxes.
+  Therefore sandbox tools such as `exec` and `list_files` can be invoked but
+  fail with "All connection attempts failed". This is expected in this
+  environment, not an OOM or timing-feature regression.
+- When independent verification work is available, delegate it to a subagent so
+  the root agent preserves context. On 2026-11-27 this was used successfully for
+  the timing-panel production frontend build: the subagent ran `pnpm run build`
+  in `frontend/`, confirmed success and warnings, and left the worktree clean.
+
+## Task timing progress
+
+Validated end to end by tasks 21 and 23:
+
+- Multi-turn `waiting_user` intervals are inferred between assistant completion
+  and the next user message; opening the report never extends the session.
+- Each model invocation produces an `agent` child span with the real model ID,
+  provider, attempt, `firstTokenAt`, and `timeToFirstTokenMs`.
+- UI hover and the Markdown report display first-token and output-phase timing.
+- Task 23 used `deepseek-v4-pro`; first token was 210ms and 132ms across the
+  two turns, proving the source and display chain.
+
+Commits:
+
+- Local demo branch: `269d8de5e feat(timing): capture model call phases`
+- PR branch: `5dac769f6 feat(timing): capture model call phases`
+- PR remote `fork/feature/task-timing-overview` is confirmed at `5dac769f6`.
+
+In progress (2026-11-27): tool-call spans.
+
+- Implemented in the working tree, not committed yet: Responses tool lifecycle
+  events carry `startedAt`/`completedAt`; the Rust parser preserves them;
+  `tool_start` creates an open `tool` child span under the Agent span and
+  `tool_result` closes it. Argument-stream previews do not create tool spans.
+- The ordinary Rust `/chat` SSE consumer also persists nonterminal events'
+  timing spans before forwarding/persisting stream state; package/pipeline mode
+  still uses the callback path. The function-call parser branch preserves
+  `startedAt` like MCP and shell calls.
+- Focused validation passed: chat_shell tool events (7), shared emitter factory
+  (43), backend-rs `internal_callback::timing_spans::tests` (20),
+  `internal_callback::tests::tool_lifecycle_events_preserve_execution_boundaries`,
+  and `responses::create::sse_sync::consumer_tests::a_forwarded_dispatch_publishes_the_chat_frames`.
+- The Rust gateway binary was rebuilt at 2026-11-27 00:40 and all three demo
+  services are healthy at 00:44. Start the backend with an absolute
+  `WEGENT_RS_BINARY_PATH` pointing to the prebuilt binary; otherwise the
+  launcher tries a release build. Chat Shell needs the internal service token
+  in both `CHAT_SHELL_REMOTE_STORAGE_TOKEN` and
+  `CHAT_SHELL_INTERNAL_SERVICE_TOKEN`. Run a new task that definitely invokes
+  a tool and inspect its timing report/DB spans before committing or syncing to
+  PR #4825.
+
+Task 23 evidence:
+
+- `task_timing_spans` contains two parent Agent spans and two `Model call`
+  child spans, but no tool spans.
+- Persisted assistant results contain only text blocks; the test did not show
+  a persisted tool block.
+- The Rust side already implements `block_event_spans` for tool and subagent
+  blocks, so first verify whether tool blocks/events are produced and persisted.
+
+Task 45 evidence (2026-11-27 05:19):
+
+- Socket.IO `chat:send` executed `load_skill` through the real Rust `/chat`
+  SSE consumer, Chat Shell, and MySQL.
+- `GET /api/tasks/45/timing` returned one completed `tool` span labeled
+  `load_skill` (13ms), nested under the Agent span, alongside two model-call
+  spans. This is the first end-to-end proof of tool timing coverage.
+
+Task 47 evidence and lazy-skill duplication fix (2026-11-27 11:30):
+
+- Task 47 proved tool spans end to end, but exposed a real duplicate: the
+  outer lazy-skill proxy and inner concrete `list_files` each emitted
+  `TOOL_START` under different IDs. The inner event had no model-visible call
+  ID and fell back to a generated UUID.
+- Fix in local commit `72ae44c3a fix(timing): deduplicate lazy skill tool
+  spans` and PR commit `07566ddaf` (pushed to
+  `fork/feature/task-timing-overview`): `LazySkillProviderTool` forwards the
+  outer tool-call ID in Runnable metadata, and `graph_builder` prefers that ID
+  for `on_tool_start` events. Focused chat_shell tests passed (50/50).
+- The demo services are healthy under the three transient systemd units. The
+  fix is loaded by Chat Shell uvicorn reload, but a fresh end-to-end
+  `list_files` task has not yet been run after the fix. Next validation should
+  confirm exactly one `list_files` span with the model-visible call ID.
+
+Task 53 / timeline analysis view status (2026-11-27 18:20):
+
+- The linked timeline/table interaction was intentionally reverted after user
+  testing because scrolling between sections caused page jumping. Subtask ID
+  remains a table column, while `#` is a stable report-order number. Keep the
+  timeline hover pulse, but do not restore click-to-scroll linking without a
+  new agreed design.
+- Sample coverage colors were adjusted: covered time uses light primary
+  (`timelineCoverageBackground()`), while unsampled gaps use neutral gray in
+  both light and dark themes. Keep the legend and timeline gap colors aligned.
+- The “折叠等待用户” toggle is intended as a non-linear analysis view. The user
+  rejected the first implementation because waiting markers moved to the start
+  and non-waiting blocks did not expand correctly. Root causes are known:
+  waiting spans were not assigned compressed offsets (fallback zero), and
+  nested spans were counted/positioned incorrectly.
+- Correct algorithm to implement: remove waiting-user time from the real
+  timeline while preserving event order. Compute a piecewise time mapping from
+  real timestamp to compressed time by unioning non-waiting spans and gap
+  segments, then map each span start/end. Waiting markers keep their original
+  relative position as fixed 6px blocks, and non-waiting blocks stretch into
+  the freed space. Top-level “时间构成” must remain real-time attribution.
+- Current uncommitted work is in `TaskTimingPanel.tsx` and
+  `timeline-utils.ts`. A partial `buildCompressedTimelineOffsets` exists but is
+  not correct yet; do not trust or commit it as-is. The toggle style was being
+  changed from ghost/link-like text to a compact bordered Button consistent
+  with the panel actions.
+- Local commit `1ab164bc7` contains the previous broken analysis-view attempt
+  under the misleading message `revert(timing): remove linked span selection`.
+  Before syncing PR, squash/reword this to an accurate message such as
+  `feat(timing): improve timeline analysis view`.
+- Server is now 16 cores / 32G RAM / 400G disk. Frontend builds usually do
+  not require stopping services. Still avoid parallel Rust builds, and keep
+  the stable demo on `next start`, not `next dev`.
+
 Wegent is an AI-native operating system for defining, organizing, and running agent teams. Keep the system simpler after every change: reuse existing abstractions, remove obsolete paths, and fix the primary flow rather than hiding defects behind fallbacks.
 
 ## Repository map

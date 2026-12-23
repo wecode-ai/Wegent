@@ -583,7 +583,7 @@ export function MobileChatInputControls({
               )}
 
               {(showRepositorySelector || showClarificationAction || showCorrectionAction) && (
-                <div className="mt-3 overflow-hidden rounded-xl bg-white dark:bg-[#2c2c2e]">
+                <div className="mt-3 overflow-hidden rounded-xl bg-surface">
                   {showRepositorySelector && (
                     <MobileRepositorySelector
                       selectedRepo={selectedRepo}

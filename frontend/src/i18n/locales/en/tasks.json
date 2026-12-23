@@ -226,6 +226,165 @@
     "tooltip_preserved": "Executor is preserved and will not be cleaned up",
     "tooltip_not_preserved": "Click to preserve executor from cleanup"
   },
+  "timing": {
+    "action": "Timing analysis",
+    "title": "Timing analysis",
+    "close": "Close timing analysis",
+    "refresh": "Refresh timing data",
+    "loading": {
+      "title": "Loading timing data",
+      "description": "Summarizing observed execution intervals."
+    },
+    "empty": {
+      "title": "No timing data",
+      "description": "This task has no execution records to analyze yet."
+    },
+    "error": {
+      "title": "Failed to load timing",
+      "retry": "Retry"
+    },
+    "errors": {
+      "load_failed": "Timing data could not be loaded."
+    },
+    "summary": {
+      "title": "Time breakdown",
+      "wall_time": "Session {{duration}}",
+      "tool": "Tool call",
+      "subagent": "Subagent",
+      "agent": "Agent self time",
+      "context_assembly": "Context assembly",
+      "model": "Model call",
+      "waiting_user": "Waiting for user",
+      "queue": "Queue time",
+      "environment_setup": "Environment setup time",
+      "gap": "Unobserved",
+      "no_samples_compact": "{{count}} categories have no samples",
+      "coverage": "Observed coverage {{observed}} · {{percent}}",
+      "hint": "Waiting for user covers time after control is returned to the user; parallel model, tool, and subagent execution is counted once; unobserved means no telemetry record exists and does not imply idle time."
+    },
+    "contributors": {
+      "title": "Top latency contributors",
+      "investigations": "Suggested investigations"
+    },
+    "actors": {
+      "title": "Participants",
+      "hint": "Parallel participants each show their full busy time, so rows may add up to more than the session duration.",
+      "roles": {
+        "main_agent": "Main agent",
+        "subagent": "Subagent",
+        "model": "Model",
+        "tool": "Tool"
+      }
+    },
+    "suggestions": {
+      "model_dominates": "Model calls take most of the observed time. Check prompt and context size, and compare provider TTFT against Generation time.",
+      "tool_dominates": "A tool call takes most of the observed time. Inspect the slowest tool's arguments, output size, and retry behavior.",
+      "context_assembly_dominates": "Context assembly takes a large share. Check attachment sync size, message history length, and skill loading.",
+      "queue_dominates": "The task waited in queue before dispatch. Check executor availability and dispatch concurrency.",
+      "environment_setup_dominates": "Environment setup takes a large share. Check workspace provisioning and dependency installation.",
+      "waiting_user_dominates": "Most observed time waited for the user. This is interaction latency, not system latency.",
+      "subagent_dominates": "Subagent execution takes most of the observed time. Inspect the subagent's own spans for the inner bottleneck.",
+      "agent_dominates": "Agent self time dominates. Inspect the span table for the largest agent intervals and check state I/O or event processing.",
+      "unobserved_gap": "A large part of the session has no span coverage. Check whether the executor or chat shell emitted timing events for that window."
+    },
+    "categories": {
+      "tool": {
+        "description": "Tool execution initiated by an agent",
+        "example": "Bash, pnpm, git, MCP tools"
+      },
+      "subagent": {
+        "description": "Independent subagent execution intervals",
+        "example": "Parallel workers, reviewers, researchers"
+      },
+      "agent": {
+        "description": "Main-agent execution not covered by model calls, tool calls, or subagents",
+        "example": "Main loop, state I/O, context assembly, event processing"
+      },
+      "context_assembly": {
+        "description": "Context preparation and assembly before agent execution",
+        "example": "Attachment sync, context loading, message building, agent construction"
+      },
+      "model": {
+        "description": "The complete duration of one model API call",
+        "example": "Request, TTFT, generation, response completion"
+      },
+      "waiting_user": {
+        "description": "Time after the system returns control to the user while waiting for a reply, confirmation, or approval",
+        "example": "Waiting for a follow-up, approval, clarification, or a form"
+      },
+      "queue": {
+        "description": "Time waiting in the queue before a task is dequeued",
+        "example": "Queue wait, scheduling"
+      },
+      "environment_setup": {
+        "description": "Environment preparation from dequeuing to task dispatch",
+        "example": "Instance creation, readiness, dependency setup, dispatch"
+      },
+      "gap": {
+        "description": "An interval not covered by an observed record",
+        "example": "Check task logs; it does not imply idle time"
+      },
+      "other": {
+        "description": "Observed records not mapped to a known category",
+        "example": "Backend types not yet mapped in this client"
+      },
+      "no_samples": "No samples yet"
+    },
+    "timeline": {
+      "title": "Execution timeline",
+      "inclusive_note": "Each bar shows one execution interval. Agent bars may overlap tools or subagents, so their duration can differ from the breakdown above.",
+      "empty": "No execution intervals",
+      "span_meta": "{{kind}} · Subtask {{subtask}} · {{duration}}",
+      "open_span_meta": "{{kind}} · Subtask {{subtask}} · running as of the snapshot",
+      "coverage": "Observed coverage",
+      "gap_meta": "Unobserved {{start}} → {{end}} · {{duration}} · check task logs for this interval",
+      "collapse_title": "Collapse:",
+      "compressed_note": "Collapsed intervals are fixed-width markers. Remaining intervals expand into the freed space; order is preserved and widths are not real time proportions."
+    },
+    "status": {
+      "completed": "Completed",
+      "running": "Running",
+      "failed": "Failed",
+      "COMPLETED": "Completed",
+      "RUNNING": "Running",
+      "FAILED": "Failed",
+      "CANCELLED": "Cancelled",
+      "PENDING": "Pending",
+      "PENDING_CONFIRMATION": "Pending confirmation",
+      "DELETE": "Deleted"
+    },
+    "spans": {
+      "title": "Execution intervals",
+      "report_order": "#",
+      "subtask_id": "Subtask ID",
+      "subtask": "Subtask",
+      "kind": "Type",
+      "label": "Name",
+      "start": "Start",
+      "end": "End",
+      "duration": "Duration",
+      "model": "Model",
+      "attempt": "Attempt",
+      "first_token": "First token",
+      "output": "Output phase",
+      "running": "Running",
+      "status": "Status",
+      "interval": "Relative interval",
+      "sort_by_duration": "Sort by duration",
+      "sort_by_start": "Sort by start time",
+      "pagination_range": "{{start}}-{{end}} of {{count}}",
+      "page_number": "{{page}} / {{totalPages}}",
+      "previous_page": "Previous page",
+      "next_page": "Next page",
+      "page_size": "Rows per page",
+      "page_size_all": "All"
+    },
+    "report": {
+      "copy": "Copy diagnostic report",
+      "copied": "Copied",
+      "copy_failed": "Copy failed"
+    }
+  },
   "preview": {
     "title": "Subscription Preview",
     "task_name": "Task Name",

@@ -2,6 +2,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+from __future__ import annotations
+
 """Load skill tool for on-demand skill prompt expansion.
 
 This tool implements session-level skill expansion caching with persistence:
@@ -20,6 +22,7 @@ from collections.abc import Iterator
 from typing import Any, Awaitable, Callable, Optional, Set
 
 from langchain_core.callbacks import CallbackManagerForToolRun
+from langchain_core.runnables.config import RunnableConfig
 from langchain_core.tools import BaseTool, ToolException
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
@@ -76,8 +79,11 @@ class LazySkillProviderTool(BaseTool):
         ``LazySkillProviderInput`` declares no fields and accepts arbitrary input
         via ``extra="allow"``. LangChain's default ``_to_args_and_kwargs`` discards
         every argument when the schema has no declared fields, which would strip the
-        real tool's arguments (e.g. ``command``/``file_path``) before delegation.
+        real tool's arguments before delegation.
         Returning the raw input preserves them so the concrete tool can validate.
+
+        The outer tool-call ID is returned positionally so the concrete tool
+        can emit timing events under the model-visible call identity.
         """
         if isinstance(tool_input, dict):
             return (tool_call_id,), dict(tool_input)
@@ -126,7 +132,12 @@ class LazySkillProviderTool(BaseTool):
                 },
                 config={"callbacks": []},
             )
-        return await actual_tool.ainvoke(kwargs)
+        # Forward the outer tool-call ID so the concrete tool can emit timing
+        # events under the model-visible call identity.
+        forwarded_config: RunnableConfig = {}
+        if tool_call_id:
+            forwarded_config["metadata"] = {"wegent_tool_call_id": tool_call_id}
+        return await actual_tool.ainvoke(kwargs, config=forwarded_config)
 
 
 class LoadSkillTool(BaseTool):

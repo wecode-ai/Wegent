@@ -621,7 +621,7 @@ export function ChatInputControls({
                 enableCorrectionMode={enableCorrectionMode}
                 onCorrectionModeToggle={onCorrectionModeToggle}
                 correctionModelName={correctionModelName}
-                taskId={selectedTaskDetail?.id ?? null}
+                correctionTaskId={selectedTaskDetail?.id ?? null}
                 disabled={selectorsDisabled}
                 selectedTeam={selectedTeam}
                 hasMessages={hasMessages}
@@ -713,7 +713,7 @@ export function ChatInputControls({
               enableCorrectionMode={enableCorrectionMode}
               onCorrectionModeToggle={onCorrectionModeToggle}
               correctionModelName={correctionModelName}
-              taskId={selectedTaskDetail?.id ?? null}
+              correctionTaskId={selectedTaskDetail?.id ?? null}
               disabled={selectorsDisabled}
               selectedTeam={selectedTeam}
               hasMessages={hasMessages}

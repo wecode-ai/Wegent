@@ -19,6 +19,7 @@ import {
   ChevronDown,
   Download,
   MessageSquare,
+  Timer,
   Users,
   MoreHorizontal,
 } from 'lucide-react'
@@ -52,6 +53,7 @@ import { useMessagePresenter, type DisplayMessage } from '../../presentation/use
 import { useTraceAction } from '@/hooks/useTraceAction'
 import { getRuntimeConfigSync } from '@/lib/runtime-config'
 import { useIsMobile } from '@/features/layout/hooks/useMediaQuery'
+import { openTaskTimingPanel } from '@/features/tasks/components/timing/TaskTimingPanel'
 import {
   correctionApis,
   CorrectionResponse,
@@ -1154,6 +1156,13 @@ function MessagesArea({
               <span>{t('chat:export.export_docx') || 'Export DOCX'}</span>
             </DropdownMenuItem>
             <DropdownMenuItem
+              onClick={() => openTaskTimingPanel(selectedTaskDetail.id)}
+              className="flex items-center gap-2 cursor-pointer"
+            >
+              <Timer className="h-4 w-4" />
+              <span>{t('tasks:timing.action')}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
               onClick={() => {
                 const feedbackUrl = getRuntimeConfigSync().feedbackUrl
                 window.open(feedbackUrl, '_blank')
@@ -1234,6 +1243,17 @@ function MessagesArea({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => openTaskTimingPanel(selectedTaskDetail.id)}
+          data-testid="task-timing-menu-action"
+          className="flex items-center gap-1 h-8 pl-2 pr-3 rounded-[7px] text-sm"
+        >
+          <Timer className="h-3.5 w-3.5" />
+          {t('tasks:timing.action')}
+        </Button>
 
         <Button
           variant="outline"
