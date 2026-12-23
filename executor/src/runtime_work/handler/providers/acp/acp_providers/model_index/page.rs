@@ -358,13 +358,16 @@ mod tests {
                 [&broken.id],
             )
             .unwrap();
-            for query in ["Test model", "est"] {
-                let page = search_page(query, None, None).unwrap();
-                assert_eq!(page.models.len(), 1);
-                assert_eq!(page.models[0]["provider_instance_id"], healthy.id);
-                assert!(page.next_cursor.is_none());
-                assert_eq!(search(query, None).unwrap(), page.models);
-            }
+            let check_matches = || {
+                for query in ["Test model", "est"] {
+                    let page = search_page(query, None, None).unwrap();
+                    assert_eq!(page.models.len(), 1);
+                    assert_eq!(page.models[0]["provider_instance_id"], healthy.id);
+                    assert!(page.next_cursor.is_none());
+                    assert_eq!(search(query, None).unwrap(), page.models);
+                }
+            };
+            check_matches();
             assert_eq!(
                 default_model(None).unwrap().unwrap()["provider_instance_id"],
                 healthy.id
@@ -372,6 +375,36 @@ mod tests {
             assert!(pinned_labels(&broken.id, "stale-0").unwrap().is_none());
             assert!(pinned_model(&broken.id, "stale-0").unwrap().is_none());
             assert!(default_model(Some(&broken.id)).unwrap().is_none());
+            persist_provider(
+                &broken,
+                &stale,
+                generation_in(&db, &broken.id).unwrap().as_deref(),
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE provider_models SET payload='invalid' WHERE provider_id=?1",
+                [&broken.id],
+            )
+            .unwrap();
+            check_matches();
+            persist_provider(
+                &broken,
+                &stale,
+                generation_in(&db, &broken.id).unwrap().as_deref(),
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE providers SET config='invalid' WHERE id=?1",
+                [&broken.id],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO providers VALUES (?1,'invalid','invalid','broken')",
+                [app_key::ID],
+            )
+            .unwrap();
+            check_matches();
+            assert!(pinned_labels(&broken.id, "stale-0").unwrap().is_none());
         });
     }
 

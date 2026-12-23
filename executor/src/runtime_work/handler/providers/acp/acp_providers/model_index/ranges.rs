@@ -75,12 +75,15 @@ impl<'db> VisibleModels<'db> {
             .into_iter()
             .map(|(provider, position, ordinal, raw)| {
                 let hidden = self.unavailable(&provider)?;
-                self.last_hidden = hidden.then(|| provider.clone());
                 let model = if hidden {
                     None
                 } else {
                     decode_payload(&provider, raw.as_bytes())
                 };
+                if !hidden && model.is_none() {
+                    self.checked.insert(provider.clone(), true);
+                }
+                self.last_hidden = model.is_none().then(|| provider.clone());
                 Ok(Hit {
                     provider,
                     position,
@@ -235,7 +238,10 @@ pub(super) fn exact_matches(
                 .map_err(store_error)?
                 .as_str()
                 .map_err(store_error)?;
-            result.extend(decode_payload(provider, raw.as_bytes()));
+            let Some(model) = decode_payload(provider, raw.as_bytes()) else {
+                break;
+            };
+            result.push(model);
         }
     } else {
         for (start, pos, end) in exact_ranges(db, "", -1)? {

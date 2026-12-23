@@ -123,7 +123,7 @@ pub(super) fn generation(db: &Connection, id: &str) -> Result<Option<String>, Ap
     let sql = if model_index::table_exists(db, "provider_inventory").map_err(store_error)? {
         "SELECT generation FROM providers INDEXED BY providers_binding WHERE id=?1"
     } else {
-        "SELECT coalesce(json_extract(config,'$.inventory.generation'),generation) FROM providers WHERE id=?1"
+        "SELECT coalesce(CASE WHEN json_valid(config) THEN json_extract(config,'$.inventory.generation') END,generation) FROM providers WHERE id=?1"
     };
     let value: Option<String> = db
         .query_row(sql, [id], |row| row.get(0))
@@ -190,19 +190,19 @@ pub(super) fn config(
 // Read them without installing any schema. Its snapshot trigger discards
 // the old summary on refresh.
 fn projection(db: &Connection) -> Result<String, AppIpcError> {
-    const STATUS: &str =
-        "CASE WHEN json_extract(p.config,'$.inventory.bytes')=octet_length(p.snapshot)
+    const STATUS: &str = "CASE WHEN NOT json_valid(p.config) THEN 'invalid'
+        WHEN json_extract(p.config,'$.inventory.bytes')=octet_length(p.snapshot)
         THEN json_extract(p.config,'$.inventory.status') ELSE p.snapshot END";
     if model_index::table_exists(db, "provider_inventory").map_err(store_error)? {
         Ok(format!(
-            "SELECT p.id,p.config,coalesce(i.status,{STATUS}),
+            "SELECT p.id,p.config,CASE WHEN json_valid(p.config) THEN coalesce(i.status,{STATUS}) ELSE 'invalid' END,
             coalesce(i.invalidated_generation,p.generation),i.has_models
             FROM providers p INDEXED BY providers_binding
             LEFT JOIN provider_inventory i ON i.provider_id=p.id"
         ))
     } else {
         Ok(format!("SELECT p.id,p.config,{STATUS},
-            coalesce(json_extract(p.config,'$.inventory.generation'),p.generation),NULL FROM providers p"))
+            coalesce(CASE WHEN json_valid(p.config) THEN json_extract(p.config,'$.inventory.generation') END,p.generation),NULL FROM providers p"))
     }
 }
 
@@ -306,9 +306,36 @@ pub(super) fn unavailable(db: &Connection, id: &str) -> Result<bool, AppIpcError
     Ok(lookup(db, id)?.is_some_and(|info| info.unavailable()))
 }
 
+// The model index and ordinary snapshots are replaced together. For legacy
+// rows without a summary, use that index until a catalog read validates the
+// snapshot. A pinned lookup must never decode the entire catalog.
+pub(super) fn pinned_unavailable(db: &Connection, id: &str) -> Result<bool, AppIpcError> {
+    if id == app_key::ID {
+        return unavailable(db, id);
+    }
+    if let Some(info) = cached(&revision(db)?, id)? {
+        return Ok(info.unavailable());
+    }
+    let hidden = db
+        .query_row(
+            "SELECT CASE WHEN NOT json_valid(config) THEN 1
+             WHEN json_type(config,'$.inventory') IS NULL THEN 0
+             ELSE json_extract(config,'$.inventory.bytes') IS NOT octet_length(snapshot)
+               OR json_extract(config,'$.inventory.status.error') IS NOT NULL
+               OR json_extract(config,'$.inventory.status.indexed_models') IS NOT 1
+             END FROM providers WHERE id=?1",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()
+        .map_err(store_error)?;
+    Ok(hidden != Some(false))
+}
+
 // Keep the validated prefix even when a new provider sorts before it.
 // App Key eligibility depends on live billing, so return two ordinary
 // candidates plus App Key when present.
+#[derive(Default)]
 struct Defaults {
     ids: std::collections::BTreeSet<String>,
     after: Option<String>,
@@ -453,6 +480,7 @@ pub(super) fn visit(
     let ids = providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
     let mut found = summaries(db, &token, &ids)?;
     let mut catalog = Vec::with_capacity(providers.len());
+    let mut defaults = Defaults::default();
     for provider in providers {
         let info = found
             .remove(&provider.id)
@@ -462,10 +490,14 @@ pub(super) fn visit(
             info.status.clone(),
             &info.generation,
         )?;
+        if !info.unavailable() {
+            defaults.ids.insert(provider.id.clone());
+        }
         catalog.push((provider, info));
     }
     let mut cache = CACHE.lock().map_err(store_error)?;
     if cache.revision == token && cache.corrections == corrections {
+        cache.defaults = Some(defaults);
         cache.catalog = Some(Arc::new(catalog));
         cache.catalog_dirty = false;
     }

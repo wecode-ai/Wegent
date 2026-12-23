@@ -304,7 +304,7 @@ pub(in crate::runtime_work::handler) fn pinned_model(
         None
     };
     let snapshot = db.transaction().map_err(store_error)?;
-    if unavailable(&snapshot, provider)? {
+    if inventory::pinned_unavailable(&snapshot, provider)? {
         return Ok(None);
     }
     let mut model = pinned_model_detail_from(&snapshot, provider, model_id)?;
@@ -400,7 +400,7 @@ fn read_pinned_model(provider: &str, model_id: &str) -> Result<Option<PinnedMode
         return Ok(None);
     }
     let snapshot = db.transaction().map_err(store_error)?;
-    if unavailable(&snapshot, provider)? {
+    if inventory::pinned_unavailable(&snapshot, provider)? {
         return Ok(None);
     }
     pinned_model_from(&snapshot, provider, model_id)

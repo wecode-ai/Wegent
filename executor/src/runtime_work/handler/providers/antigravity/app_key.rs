@@ -55,7 +55,7 @@ pub(super) fn billing(db: &Connection) -> Result<(bool, i64), AppIpcError> {
         return Ok((true, 0));
     };
     let mut config: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(&config).map_err(store_error)?;
+        serde_json::from_str(&config).map_err(|_| invalid_billing())?;
     if let Some(value) = config.remove("billing") {
         let pref: Preference = serde_json::from_value(value).map_err(|_| invalid_billing())?;
         if pref.version < 0 {
