@@ -8,8 +8,6 @@ import argparse
 import asyncio
 import json
 import os
-import re
-import signal
 from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -30,7 +28,6 @@ from tests.e2e.sandbox_archive_cleanup import IMAGE, MANAGER, docker, json_respo
 
 MODEL = "http://localhost:9999"
 MANAGER_LOG = Path("../executor_manager/workspace-manager.log")
-STOP = "/api/internal/services/tasks/{}/stop-local-chat"
 
 
 def container_id(name):
@@ -76,16 +73,19 @@ def owner(*, admin=False):
 
 
 @contextmanager
-def runtime_fixture(user_id, name):
+def runtime_fixture(user_id, name, *, project_id=None):
     with SessionLocal() as db:
-        project = Project(user_id=user_id, name=name)
-        db.add(project)
-        db.flush()
+        owns_project = project_id is None
+        if owns_project:
+            project = Project(user_id=user_id, name=name)
+            db.add(project)
+            db.flush()
+            project_id = project.id
         task = TaskResource(
             kind="Task",
             user_id=user_id,
             name=name,
-            project_id=project.id,
+            project_id=project_id,
             json={
                 "metadata": {"name": name},
                 "spec": {"title": name, "prompt": name},
@@ -94,7 +94,7 @@ def runtime_fixture(user_id, name):
         )
         db.add(task)
         db.flush()
-        project_id, task_id = project.id, task.id
+        task_id = task.id
         add_turn(
             db,
             user_id,
@@ -127,7 +127,8 @@ def runtime_fixture(user_id, name):
                 synchronize_session=False
             )
             db.query(TaskResource).filter_by(id=task_id).delete()
-            db.query(Project).filter_by(id=project_id).delete()
+            if owns_project:
+                db.query(Project).filter_by(id=project_id).delete()
             db.commit()
 
 
@@ -149,12 +150,15 @@ def add_turn(db, owner_id, task_id, message_id, namespace, name, status):
     return turn.id
 
 
-async def batch(client, project_id, task_id):
+async def batch(client, project_id, *task_ids):
     return json_response(
         await client.request(
             "DELETE",
             "/api/tasks/bulk",
-            json={"project_id": project_id, "task_ids": [str(task_id)]},
+            json={
+                "project_id": project_id,
+                "task_ids": [str(task_id) for task_id in task_ids],
+            },
         )
     )
 
@@ -410,15 +414,6 @@ async def consume_chat(api, payload):
 
 
 @contextmanager
-def paused_process(pid):
-    os.kill(pid, signal.SIGSTOP)
-    try:
-        yield
-    finally:
-        os.kill(pid, signal.SIGCONT)
-
-
-@contextmanager
 def mark_pending_before_dispatch(user_id):
     # Place the task in the same state as a committed deletion claim just as
     # the new assistant is persisted, before the public request can dispatch.
@@ -445,8 +440,8 @@ def mark_pending_before_dispatch(user_id):
             db.commit()
 
 
-async def run_package_cases(api_url, state, python_log):
-    for case in ("stop", "stop-timeout", "dispatch-fence"):
+async def run_package_cases(api_url):
+    for case in ("retain-running-chat", "dispatch-fence"):
         with owner() as (user_id, name, headers):
             async with AsyncExitStack() as stack:
                 api = await stack.enter_async_context(
@@ -504,56 +499,56 @@ async def run_package_cases(api_url, state, python_log):
                         await wait_for_model(model, name, 1)
                         project, task, result = find_chat(user_id)
                         assert result.get("_embedded_chat_dispatch") is True, result
-                        offset = len(python_log.read_text())
-                        if case == "stop-timeout":
-                            pid = int(
-                                dict(
-                                    line.split("=", 1)
-                                    for line in state.read_text().splitlines()
-                                )["python"]
+                        with runtime_fixture(
+                            user_id, f"{name}-completed", project_id=project
+                        ) as (_, completed_task):
+                            response = await batch(api, project, task, completed_task)
+                            assert response["deleted_task_ids"] == [str(completed_task)]
+                            assert response["retained_chat_task_ids"] == [str(task)]
+                            assert (
+                                task_state(completed_task) == TaskResource.STATE_DELETED
                             )
-                            with paused_process(pid):
-                                pending = await batch(api, project, task)
-                                await assert_pending(api, project, task, pending)
-                                assert (
-                                    not stream.done()
-                                ), "Chat should still be running while Python is paused"
-                            internal_headers = {
-                                "Authorization": f"Bearer {os.environ['E2E_INTERNAL_SERVICE_TOKEN']}"
-                            }
-                            stopped = await api.post(
-                                STOP.format(task),
-                                headers=internal_headers,
-                                json={"timeout": 5},
+                            assert task_state(task) == TaskResource.STATE_ACTIVE
+                            assert (
+                                not stream.done()
+                            ), "Bulk delete interrupted the running Chat"
+                            folder_path = f"/api/projects/{project}"
+                            assert (await api.get(folder_path)).status_code == 200
+                            assert (
+                                await api.delete(
+                                    folder_path, params={"require_empty": "true"}
+                                )
+                            ).status_code == 409
+                            json_response(
+                                await model.post(
+                                    "/stream-rules/release", json={"matchText": name}
+                                )
                             )
-                            assert stopped.status_code == 204, stopped.text
                             await asyncio.wait_for(stream, 15)
-                        await assert_deleted(
-                            api, project, task, await batch(api, project, task)
-                        )
-                        await asyncio.wait_for(stream, 15)
-                        await wait_for_model(model, name, 0)
-                        stop_path = re.escape(STOP.format(task))
-                        assert re.search(
-                            rf"response: POST {stop_path} .*\b204\s",
-                            python_log.read_text()[offset:],
-                        ), "Python never acknowledged the project deletion's stop-local-chat request"
+                            with SessionLocal() as db:
+                                assert (
+                                    db.query(Subtask)
+                                    .filter_by(task_id=task, role=SubtaskRole.ASSISTANT)
+                                    .one()
+                                    .status
+                                    == SubtaskStatus.COMPLETED
+                                ), "The retained Chat did not complete normally"
+                            assert task_state(task) == TaskResource.STATE_ACTIVE
+                            await assert_deleted(
+                                api, project, task, await batch(api, project, task)
+                            )
                 print(f"PASS project runtime deletion: {case}", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["manager", "package"])
-    parser.add_argument("--state", type=Path)
-    parser.add_argument("--python-log", type=Path)
     args = parser.parse_args()
     url = os.environ["E2E_API_URL"]
     if args.mode == "manager":
         asyncio.run(run_manager_cases(url))
     else:
-        if args.state is None or args.python_log is None:
-            parser.error("package mode requires --state and --python-log")
-        asyncio.run(run_package_cases(url, args.state, args.python_log))
+        asyncio.run(run_package_cases(url))
 
 
 if __name__ == "__main__":

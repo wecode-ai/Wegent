@@ -288,13 +288,15 @@ def bulk_delete_tasks(
 ) -> TaskArchiveBatchResponse:
     """Soft delete up to 50 tasks owned by the current user."""
     if request.project_id is not None:
-        deleted, failed, busy, queued = task_kinds_service.bulk_delete_project_tasks(
-            db=db,
-            project_id=request.project_id,
-            task_ids=request.task_ids,
-            user_id=current_user.id,
-            client_origin=client_origin,
-            isolate_cleanup_budget=request.isolate_cleanup_budget,
+        deleted, failed, busy, queued, retained_chat = (
+            task_kinds_service.bulk_delete_project_tasks(
+                db=db,
+                project_id=request.project_id,
+                task_ids=request.task_ids,
+                user_id=current_user.id,
+                client_origin=client_origin,
+                isolate_cleanup_budget=request.isolate_cleanup_budget,
+            )
         )
         return ProjectTaskBulkDeleteResponse(
             message="Project task deletion batch processed",
@@ -303,6 +305,7 @@ def bulk_delete_tasks(
             failed_task_ids=failed,
             busy_task_ids=busy,
             queued_task_ids=queued,
+            retained_chat_task_ids=retained_chat,
         )
     count = task_kinds_service.bulk_delete_tasks(
         db=db,

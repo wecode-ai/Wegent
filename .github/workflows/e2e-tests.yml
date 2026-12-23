@@ -1318,7 +1318,6 @@ jobs:
           done
           package_ready || { cat project-deletion-hybrid.log; exit 1; }
           uv run --no-sync python -m tests.e2e.project_runtime_deletion package \
-            --state "$WEGENT_HYBRID_STATE_FILE" --python-log project-deletion-hybrid.log \
             || { cat project-deletion-hybrid.log; exit 1; }
 
       - name: Verify Docker Executor callbacks and dispatch past binding TTL

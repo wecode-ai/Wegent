@@ -154,7 +154,7 @@ def verify_task_claim_releases_its_lock_when_the_folder_is_locked(
         result = TaskKindsService(Kind).bulk_delete_project_tasks(
             deleting, project_id=7, task_ids=[4], user_id=1, client_origin="wework"
         )
-        assert result == ([], [], ["4"], []), result
+        assert result == ([], [], ["4"], [], []), result
         task = SqlAlchemyTaskStore().get_by_id_for_update(other, task_id=4, nowait=True)
         assert task and task.is_active == TaskResource.STATE_ACTIVE
 

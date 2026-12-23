@@ -4,13 +4,10 @@ from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 import app.stores.tasks as task_stores
-from app.api.endpoints.internal import services
 from app.models.kind import Kind
 from app.models.project import Project
 from app.models.subtask import Subtask, SubtaskStatus
@@ -21,36 +18,10 @@ from app.services.adapters.task_kinds.operations import (
     ProjectCleanupUnavailable,
     ProjectTaskQueued,
 )
-from app.services.execution import inprocess_chat
 from app.services.execution.device_socketio import (
     ProjectDeviceClose,
     ProjectDeviceRoutes,
 )
-
-
-def test_internal_standalone_stop_requires_auth_and_acknowledges_exit(monkeypatch):
-    monkeypatch.setattr(
-        services.settings, "INTERNAL_SERVICE_TOKEN", "test-internal-token"
-    )
-    monkeypatch.setattr(services.settings, "STANDALONE_MODE", True)
-    stop = Mock(side_effect=[False, True])
-    monkeypatch.setattr(inprocess_chat, "stop_inprocess_chat", stop)
-    app = FastAPI()
-    app.include_router(services.router)
-    path = "/services/tasks/13/stop-local-chat"
-    body = {"timeout": 3}
-    headers = {"Authorization": "Bearer test-internal-token"}
-    with TestClient(app) as client:
-        assert client.post(path, json=body).status_code == 401
-        assert (
-            client.post(path, json={"timeout": 6}, headers=headers).status_code == 422
-        )
-        assert client.post(path, json=body, headers=headers).status_code == 409
-        assert client.post(path, json=body, headers=headers).status_code == 204
-        monkeypatch.setattr(services.settings, "STANDALONE_MODE", False)
-        assert client.post(path, json=body, headers=headers).status_code == 404
-    assert stop.call_count == 2
-    stop.assert_called_with(13, timeout=3)
 
 
 def _create_mock_task_resource(task_id: int, user_id: int) -> Mock:
@@ -118,7 +89,7 @@ def test_project_cleanup_reports_unprocessed_tasks_as_retryable(failure):
         result = service.bulk_delete_project_tasks(
             db, project_id=7, task_ids=[10, 11, 12], user_id=1, client_origin="frontend"
         )
-    assert result == ([], ["10", "11", "12"], [], [])
+    assert result == ([], ["10", "11", "12"], [], [], [])
     assert cleanup.call_count == (0 if failure == "budget" else 1)
     assert response.cancel.called is (failure == "device_lookup")
 
@@ -155,37 +126,16 @@ def test_isolated_project_cleanup_gives_middle_tasks_time_between_slow_tasks():
             isolate_cleanup_budget=True,
         )
 
-    assert result == ([str(task_id) for task_id in range(2, 10)], ["1", "10"], [], [])
+    assert result == (
+        [str(task_id) for task_id in range(2, 10)],
+        ["1", "10"],
+        [],
+        [],
+        [],
+    )
     assert deadlines[0] == 2.0
     assert deadlines[-1] == 20.0
     assert all(deadline <= 20.0 for deadline in deadlines)
-
-
-@pytest.mark.asyncio
-async def test_stop_inprocess_chat_waits_for_execution_exit(monkeypatch):
-    from chat_shell.services import chat_service
-
-    started = asyncio.Event()
-    released = asyncio.Event()
-
-    async def chat(*args):
-        started.set()
-        try:
-            await asyncio.Future()
-        finally:
-            released.set()
-
-    monkeypatch.setattr(inprocess_chat, "_is_dispatchable", lambda _task_id: True)
-    monkeypatch.setattr(chat_service, "ChatService", lambda: SimpleNamespace(chat=chat))
-    request = SimpleNamespace(task_id=13, subtask_id=42, message_id=1)
-    run = asyncio.create_task(
-        inprocess_chat.dispatch_inprocess_chat(request, Mock(), Mock())
-    )
-    await asyncio.wait_for(started.wait(), 1)
-    assert await asyncio.to_thread(inprocess_chat.stop_inprocess_chat, 13)
-    assert released.is_set()
-    with pytest.raises(asyncio.CancelledError):
-        await run
 
 
 def test_failed_runtime_cleanup_keeps_project_task_retryable(test_db, test_user):
@@ -228,6 +178,7 @@ def test_failed_runtime_cleanup_keeps_project_task_retryable(test_db, test_user)
             [str(task_id)],
             [],
             [],
+            [],
         )
     assert task.is_active == TaskResource.STATE_PROJECT_DELETING
     assert task.project_id == project_id
@@ -239,6 +190,7 @@ def test_failed_runtime_cleanup_keeps_project_task_retryable(test_db, test_user)
     ):
         assert service.bulk_delete_project_tasks(test_db, **request) == (
             [str(task_id)],
+            [],
             [],
             [],
             [],
@@ -302,7 +254,7 @@ def test_project_delete_completed_chat_shell_task(test_db, test_user, reason):
         ) as executors,
         patch.object(service, "_cleanup_task_memories"),
     ):
-        deleted, failed, busy, queued = service.bulk_delete_project_tasks(
+        deleted, failed, busy, queued, retained = service.bulk_delete_project_tasks(
             test_db,
             project_id=project.id,
             user_id=test_user.id,
@@ -310,6 +262,7 @@ def test_project_delete_completed_chat_shell_task(test_db, test_user, reason):
             client_origin="frontend",
         )
 
+    assert retained == []
     sandbox_cleanup.assert_awaited_once_with(
         task_id=task.id, archive_before_delete=False
     )
@@ -394,7 +347,7 @@ def test_project_cleanup_skips_busy_and_queued_tasks_and_keeps_processing(
             task_ids=[busy, queued, ready],
             user_id=user_id,
             client_origin="frontend",
-        ) == ([str(ready)], [], [str(busy)], [str(queued)])
+        ) == ([str(ready)], [], [str(busy)], [str(queued)], [])
 
     if legacy_running:
         confirm_device.assert_called_once_with(
@@ -688,7 +641,9 @@ def test_project_delete_requires_confirmed_executor_cleanup(
             client_origin="frontend",
         )
 
-    assert result == ((["100"], [], [], []) if deleted else ([], ["100"], [], []))
+    assert result == (
+        (["100"], [], [], [], []) if deleted else ([], ["100"], [], [], [])
+    )
     assert runtime_client_factory.called is manager_expected
     if any(name == "device-local" for _, name in refs):
         close_device.assert_called_once_with(
@@ -698,22 +653,3 @@ def test_project_delete_requires_confirmed_executor_cleanup(
     assert db.commit.call_count == 2
     assert "_project_deletion_claim" not in task.json
     assert task.is_active == TaskResource.STATE_PROJECT_DELETING
-
-
-def test_standalone_project_delete_checks_local_run_with_only_historical_device_refs():
-    service = TaskKindsService(Kind)
-    with (
-        patch(
-            "app.services.adapters.task_kinds.operations.settings.STANDALONE_MODE", True
-        ),
-        patch.object(
-            service,
-            "_confirm_project_device_close",
-            return_value=ProjectDeviceClose.CLOSED,
-        ),
-        patch.object(inprocess_chat, "stop_inprocess_chat", return_value=False) as stop,
-    ):
-        assert not service._cleanup_task_runtime_for_refs(
-            100, 1, [(None, "device-old")], require_complete=True, project_claim="claim"
-        )
-        stop.assert_called_once_with(100, timeout=5.0)

@@ -80,6 +80,10 @@ class ProjectTaskBusy(HTTPException):
         super().__init__(409, "Task is being used by another operation")
 
 
+class ProjectChatRetained(Exception):
+    """The current deletion operation must leave an active Chat alone."""
+
+
 class ProjectTaskQueued(HTTPException):
     def __init__(self, *, can_restore: bool) -> None:
         super().__init__(409, "Task has unfinished device work")
@@ -917,13 +921,6 @@ class TaskOperationsMixin:
         if prior and prior["expires_at"] > time():
             db.rollback()
             raise ProjectTaskBusy()
-        original_state = task.is_active
-        payload[PROJECT_DELETION_CLAIM] = {
-            "token": token,
-            "expires_at": time() + PROJECT_DELETION_LEASE_SECONDS,
-        }
-        task.is_active = TaskResource.STATE_PROJECT_DELETING
-        task_stores.task_store.update_json(db, task=task, payload=payload)
         refs, completed_chat_only = (
             task_stores.subtask_store.project_deletion_runtime_refs(
                 db,
@@ -932,6 +929,26 @@ class TaskOperationsMixin:
                 chat_executor=INPROCESS_CHAT_EXECUTOR,
             )
         )
+        if settings.STANDALONE_MODE and settings.CHAT_SHELL_MODE == "package":
+            from app.services.execution.inprocess_chat import has_active_inprocess_chat
+
+            if has_active_inprocess_chat(task_id):
+                db.rollback()
+                raise ProjectChatRetained()
+        if (
+            not task_finished
+            and execution_status != TaskStatus.PENDING_CONFIRMATION
+            and INPROCESS_CHAT_EXECUTOR in refs
+        ):
+            db.rollback()
+            raise ProjectChatRetained()
+        original_state = task.is_active
+        payload[PROJECT_DELETION_CLAIM] = {
+            "token": token,
+            "expires_at": time() + PROJECT_DELETION_LEASE_SECONDS,
+        }
+        task.is_active = TaskResource.STATE_PROJECT_DELETING
+        task_stores.task_store.update_json(db, task=task, payload=payload)
         db.commit()
         try:
             cleaned = self._cleanup_task_runtime_for_refs(
@@ -1050,13 +1067,8 @@ class TaskOperationsMixin:
         from app.services.execution import get_executor_runtime_client
 
         if require_complete and settings.STANDALONE_MODE:
-            from app.services.execution.inprocess_chat import stop_inprocess_chat
             from app.services.execution.stalled_tasks import LOCAL_EXECUTOR_NAMES
 
-            if not stop_inprocess_chat(
-                task_id, timeout=_cleanup_timeout(deadline, 5.0)
-            ):
-                return False
             unique_executor_keys = {
                 (namespace, name)
                 for namespace, name in unique_executor_keys
@@ -1431,8 +1443,8 @@ class TaskOperationsMixin:
         user_id: int,
         client_origin: str,
         isolate_cleanup_budget: bool = False,
-    ) -> tuple[list[str], list[str], list[str], list[str]]:
-        deleted, failed, busy, queued = [], [], [], []
+    ) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
+        deleted, failed, busy, queued, retained_chat = [], [], [], [], []
         deadline = monotonic() + PROJECT_DELETION_BATCH_SECONDS
         from app.services.execution.device_socketio import ProjectDeviceRoutes
 
@@ -1465,6 +1477,8 @@ class TaskOperationsMixin:
                     deleted.append(str(task_id))
             except ProjectTaskBusy:
                 busy.append(str(task_id))
+            except ProjectChatRetained:
+                retained_chat.append(str(task_id))
             except ProjectTaskQueued:
                 queued.append(str(task_id))
             except ProjectCleanupUnavailable as exc:
@@ -1482,7 +1496,7 @@ class TaskOperationsMixin:
                 db.rollback()
                 logger.exception("Failed to delete project task task_id=%s", task_id)
                 failed.append(str(task_id))
-        return deleted, failed, busy, queued
+        return deleted, failed, busy, queued, retained_chat
 
     def delete_all_personal_tasks(
         self,

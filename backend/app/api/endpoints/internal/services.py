@@ -13,12 +13,11 @@ import asyncio
 import logging
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.core.config import settings
 from app.models.task import TaskResource
 from app.services.auth import verify_internal_service_token
 from app.services.chat.webpage_ws_chat_emitter import (
@@ -65,22 +64,6 @@ class HealthResponse(BaseModel):
 
     status: str
     service: str = "internal-services"
-
-
-class LocalChatStopRequest(BaseModel):
-    timeout: float = Field(gt=0, le=5)
-
-
-@router.post("/tasks/{task_id}/stop-local-chat", status_code=204)
-def stop_local_chat(task_id: int, body: LocalChatStopRequest) -> Response:
-    """Acknowledge exit of the Chat run owned by this standalone process."""
-    if not settings.STANDALONE_MODE:
-        raise HTTPException(status_code=404, detail="Standalone Chat is unavailable")
-    from app.services.execution.inprocess_chat import stop_inprocess_chat
-
-    if not stop_inprocess_chat(task_id, timeout=body.timeout):
-        raise HTTPException(status_code=409, detail="Standalone Chat is still stopping")
-    return Response(status_code=204)
 
 
 # ==================== API Endpoints ====================

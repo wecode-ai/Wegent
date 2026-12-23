@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 from sse_starlette.sse import ServerSentEvent
 
-from app.api.endpoints.internal.services import router as services_router
 from app.core.config import settings
 from app.services.execution.package_runtime import (
     PACKAGE_RUNTIME_PATH,
@@ -162,7 +161,7 @@ def test_embedded_engine_reuses_chat_shell_sse(runtime, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_standalone_stop_waits_for_embedded_chat_cleanup(monkeypatch):
+async def test_standalone_tracks_active_chat_until_exit(monkeypatch):
     from app.services.execution import inprocess_chat
     from chat_shell.services.chat_service import chat_service
     from chat_shell.services.storage.session import session_manager
@@ -175,21 +174,15 @@ async def test_standalone_stop_waits_for_embedded_chat_cleanup(monkeypatch):
     )
     monkeypatch.setattr(session_manager, "is_cancelled", lambda _: False)
     started = asyncio.Event()
-    releasing = asyncio.Event()
     finish_release = asyncio.Event()
 
     async def chat(*_args):
         started.set()
-        try:
-            await asyncio.Future()
-        finally:
-            releasing.set()
-            await finish_release.wait()
+        await finish_release.wait()
 
     monkeypatch.setattr(chat_service, "chat", chat)
     app = FastAPI()
     mount_package_runtime(app)
-    app.include_router(services_router)
     headers = {"Authorization": "Bearer unit-package-token"}
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://runtime", headers=headers
@@ -207,17 +200,11 @@ async def test_standalone_stop_waits_for_embedded_chat_cleanup(monkeypatch):
         )
         try:
             await asyncio.wait_for(started.wait(), 3)
-            stop = asyncio.create_task(
-                client.post("/services/tasks/7/stop-local-chat", json={"timeout": 3})
-            )
-            await asyncio.wait_for(releasing.wait(), 2)
-            assert not await asyncio.to_thread(
-                inprocess_chat.stop_inprocess_chat, 7, timeout=0.05
-            )
-            assert not stop.done()
+            assert inprocess_chat.has_active_inprocess_chat(7)
+            assert not stream.done()
             finish_release.set()
-            assert (await stop).status_code == 204
             assert (await asyncio.wait_for(stream, 3)).status_code == 200
+            assert not inprocess_chat.has_active_inprocess_chat(7)
         finally:
             finish_release.set()
             if not stream.done():

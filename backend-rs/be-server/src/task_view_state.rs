@@ -4,60 +4,20 @@
 
 //! Wire task projections to the deployment's store and extensions.
 
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use wegent_task_views::TaskViewsState;
 
 use crate::AppState;
-use wegent_backend_config::{DEFAULT_PYTHON_UPSTREAM, env_or_dotenv};
+use wegent_backend_config::env_or_dotenv;
 use wegent_task_mutations::ProjectDeletionEffects;
 
 impl ProjectDeletionEffects for AppState {
     fn standalone(&self) -> bool {
-        can_stop_embedded_chat(
+        runs_standalone_package_chat(
             env_or_dotenv("STANDALONE_MODE").as_deref(),
             &wegent_responses_streaming::routing::chat_shell_mode(),
         )
-    }
-
-    fn stop_local_chat(
-        &self,
-        task_id: i64,
-        timeout: Duration,
-    ) -> Pin<Box<dyn Future<Output = Result<bool, ()>> + Send + '_>> {
-        Box::pin(async move {
-            if timeout.is_zero() {
-                return Err(());
-            }
-            let token = self
-                .internal_chat
-                .internal_service_token
-                .as_deref()
-                .ok_or(())?;
-            let upstream = env_or_dotenv("WEGENT_PYTHON_UPSTREAM_URL")
-                .unwrap_or_else(|| DEFAULT_PYTHON_UPSTREAM.into());
-            let api = env_or_dotenv("API_PREFIX").unwrap_or_else(|| "/api".into());
-            let endpoint = format!(
-                "{}{}/internal/services/tasks/{task_id}/stop-local-chat",
-                upstream.trim_end_matches('/'),
-                api.trim_end_matches('/')
-            );
-            let response = self
-                .attachment_http
-                .post(endpoint.as_str())
-                .map_err(|_| ())?
-                .bearer_auth(token.trim())
-                .timeout(timeout + Duration::from_millis(250))
-                .json(&serde_json::json!({"timeout": timeout.as_secs_f64()}))
-                .send()
-                .await
-                .map_err(|_| ())?;
-            match response.status().as_u16() {
-                204 => Ok(true),
-                409 => Ok(false),
-                _ => Err(()),
-            }
-        })
     }
 
     fn enqueue_memory_cleanup(
@@ -71,7 +31,7 @@ impl ProjectDeletionEffects for AppState {
     }
 }
 
-fn can_stop_embedded_chat(standalone: Option<&str>, chat_shell_mode: &str) -> bool {
+fn runs_standalone_package_chat(standalone: Option<&str>, chat_shell_mode: &str) -> bool {
     // HTTP Chat Shell owns its workers outside the embedded Python process.
     chat_shell_mode == "package"
         && standalone.is_some_and(|value| {
@@ -110,13 +70,13 @@ pub(crate) fn mutations(app: &AppState) -> wegent_task_mutations::TaskMutationsS
 
 #[cfg(test)]
 mod tests {
-    use super::can_stop_embedded_chat;
+    use super::runs_standalone_package_chat;
 
     #[test]
-    fn embedded_stop_is_used_only_for_standalone_package_mode() {
-        assert!(can_stop_embedded_chat(Some(" TRUE "), "package"));
-        assert!(!can_stop_embedded_chat(Some("true"), "http"));
-        assert!(!can_stop_embedded_chat(Some("false"), "package"));
-        assert!(!can_stop_embedded_chat(None, "package"));
+    fn embedded_chat_requires_standalone_package_mode() {
+        assert!(runs_standalone_package_chat(Some(" TRUE "), "package"));
+        assert!(!runs_standalone_package_chat(Some("true"), "http"));
+        assert!(!runs_standalone_package_chat(Some("false"), "package"));
+        assert!(!runs_standalone_package_chat(None, "package"));
     }
 }

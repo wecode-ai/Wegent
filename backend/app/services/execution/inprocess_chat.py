@@ -8,8 +8,7 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from threading import Event, Lock
-from time import monotonic
+from threading import Lock
 from typing import Optional
 
 import app.stores.tasks as task_stores
@@ -21,33 +20,19 @@ from .emitters import ResultEmitter
 from .response_parser import ResponsesAPIEventParser
 
 logger = logging.getLogger(__name__)
-_active_runs: dict[int, dict[asyncio.Task, Event]] = {}
+_active_runs: dict[int, set[asyncio.Task]] = {}
 _active_runs_lock = Lock()
 
 
-def _request_chat_stop(run: asyncio.Task) -> None:
-    if not run.done() and not run.cancelling():
-        run.cancel()
-
-
-def stop_inprocess_chat(task_id: int, *, timeout: float = 5.0) -> bool:
-    """Cancel on the execution loop and wait until the local run exits."""
+def has_active_inprocess_chat(task_id: int) -> bool:
     with _active_runs_lock:
-        runs = tuple(_active_runs.get(task_id, {}).items())
-    deadline = monotonic() + timeout
-    for run, finished in runs:
-        if not finished.is_set():
-            try:
-                run.get_loop().call_soon_threadsafe(_request_chat_stop, run)
-            except RuntimeError:
-                if not finished.is_set():
-                    return False
-    return all(finished.wait(max(0, deadline - monotonic())) for _, finished in runs)
+        return bool(_active_runs.get(task_id))
 
 
 def _is_dispatchable(task_id: int) -> bool:
     with SessionLocal() as db:
-        task = task_stores.task_store.get_by_id(db, task_id=task_id)
+        # Serialize admission with project deletion after registering the local run.
+        task = task_stores.task_store.get_by_id_for_update(db, task_id=task_id)
         return task is not None and task.is_active in TaskResource.is_active_query()
 
 
@@ -56,9 +41,8 @@ async def track_inprocess_chat(task_id: int):
     """Track the worker until Chat resources have been released."""
     run = asyncio.current_task()
     assert run is not None
-    finished = Event()
     with _active_runs_lock:
-        _active_runs.setdefault(task_id, {})[run] = finished
+        _active_runs.setdefault(task_id, set()).add(run)
     try:
         if not await asyncio.to_thread(_is_dispatchable, task_id):
             raise RuntimeError("Task is no longer dispatchable")
@@ -66,10 +50,9 @@ async def track_inprocess_chat(task_id: int):
     finally:
         with _active_runs_lock:
             runs = _active_runs[task_id]
-            del runs[run]
+            runs.remove(run)
             if not runs:
                 del _active_runs[task_id]
-            finished.set()
 
 
 async def dispatch_inprocess_chat(

@@ -40,6 +40,7 @@ pub(super) struct ProjectResults {
     pub deleted_task_ids: Vec<String>,
     pub busy_task_ids: Vec<String>,
     pub queued_task_ids: Vec<String>,
+    pub retained_chat_task_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
