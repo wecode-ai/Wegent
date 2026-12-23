@@ -167,7 +167,10 @@ fn lax_u64(raw: &str) -> Result<u64, std::num::ParseIntError> {
         }
         _ => value,
     };
-    let digits = base.strip_prefix('+').unwrap_or(base);
+    let digits = match base.strip_prefix('+') {
+        Some(rest) if !rest.starts_with('+') => rest,
+        _ => base,
+    };
     if !digits.contains('_') {
         return digits.parse();
     }

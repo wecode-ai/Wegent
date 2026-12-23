@@ -79,6 +79,21 @@ fn revisions_above_i64_max_are_accepted() {
 }
 
 #[test]
+fn rejects_malformed_revision_strings() {
+    for invalid in ["++2", "+-2", "1__0", "0x10"] {
+        let err = prepare(
+            KEY,
+            json!({"audience":"owner","expected_revision_number":invalid}),
+            "owner",
+        )
+        .unwrap_err();
+        let error = &err.body_json()["errors"][0];
+        assert_eq!(error["type"], "int_parsing", "{invalid}");
+        assert_eq!(error["input"], invalid);
+    }
+}
+
+#[test]
 fn json_decode_errors_match_python_escapes_and_columns() {
     let error = decode(br#"{"a":"\x"}"#, Some("application/json")).unwrap_err();
     let body = error.body_json();

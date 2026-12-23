@@ -22,14 +22,15 @@ impl std::fmt::Display for JsonDecodeError {
 
 pub fn describe(text: &str, error: &serde_json::Error) -> JsonDecodeError {
     let message = error.to_string();
-    let (line, reported_column) = (error.line(), error.column());
+    let (error_line, reported_column) = (error.line(), error.column());
     // serde reports byte columns; Python reports character columns and offsets.
     let (mut offset, mut column) = char_position(
         text,
-        line,
+        error_line,
         reported_column,
         message.starts_with("EOF while parsing"),
     );
+    let mut line = error_line;
     // Python reports the start of an unparsable literal token (`n`/`t`/`f`).
     if message.starts_with("expected ident") {
         let line_start = offset.saturating_sub(column.saturating_sub(1));
@@ -62,7 +63,19 @@ pub fn describe(text: &str, error: &serde_json::Error) -> JsonDecodeError {
     } else if message.starts_with("unterminated string") {
         "Unterminated string starting at"
     } else if message.starts_with("invalid escape") {
-        escape_heading(text, &mut offset, &mut column)
+        let error_byte = line_start_byte(text, error_line) + reported_column.saturating_sub(1);
+        let (escape_byte, unicode) =
+            invalid_escape(text, error_byte).unwrap_or((error_byte.saturating_sub(1), false));
+        let byte_index = escape_byte + usize::from(unicode);
+        let (escape_line, escape_column, escape_offset) = position_of_byte(text, byte_index);
+        line = escape_line;
+        column = escape_column;
+        offset = escape_offset;
+        if unicode {
+            "Invalid \\uXXXX escape"
+        } else {
+            "Invalid \\escape"
+        }
     } else if message.starts_with("EOF while parsing") {
         eof_heading(&message, text)
     } else {
@@ -101,22 +114,75 @@ fn eof_heading(message: &str, text: &str) -> &'static str {
     "Expecting value"
 }
 
-/// Python's heading and position for serde's `invalid escape` error.
-fn escape_heading(text: &str, offset: &mut usize, column: &mut usize) -> &'static str {
-    let characters: Vec<char> = text.chars().collect();
-    let simple_escape = *offset > 0 && characters.get(*offset - 1) == Some(&'\\');
-    let unicode_escape = *offset >= 5
-        && characters.get(*offset - 5) == Some(&'\\')
-        && characters.get(*offset - 4) == Some(&'u');
-    if !simple_escape && unicode_escape {
-        *offset -= 4;
-        *column = (*column).saturating_sub(4);
-        "Invalid \\uXXXX escape"
-    } else {
-        *offset = (*offset).saturating_sub(1);
-        *column = (*column).saturating_sub(1);
-        "Invalid \\escape"
+/// Byte index where a 1-based line starts.
+fn line_start_byte(text: &str, line: usize) -> usize {
+    if line <= 1 {
+        return 0;
     }
+    let mut current = 1;
+    for (index, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            current += 1;
+            if current == line {
+                return index + 1;
+            }
+        }
+    }
+    text.len()
+}
+
+/// Byte index of the active invalid escape and whether it is a `\u` escape.
+fn invalid_escape(text: &str, error_byte: usize) -> Option<(usize, bool)> {
+    let bytes = text.as_bytes();
+    let mut in_string = false;
+    let mut index = 0;
+    while index < bytes.len() && index <= error_byte {
+        let byte = bytes[index];
+        if !in_string {
+            in_string = byte == b'"';
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = false;
+            index += 1;
+            continue;
+        }
+        if byte != b'\\' {
+            index += 1;
+            continue;
+        }
+        match bytes.get(index + 1).copied() {
+            Some(b'u') => {
+                let valid = bytes
+                    .get(index + 2..index + 6)
+                    .is_some_and(|hex| hex.iter().all(|byte| byte.is_ascii_hexdigit()));
+                if !valid {
+                    return Some((index, true));
+                }
+                index += 6;
+            }
+            Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => {
+                index += 2;
+            }
+            _ => return Some((index, false)),
+        }
+    }
+    None
+}
+
+/// 1-based line/column and zero-based character offset for a byte index.
+fn position_of_byte(text: &str, byte_index: usize) -> (usize, usize, usize) {
+    let mut end = byte_index.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let prefix = &text[..end];
+    let line = 1 + prefix.bytes().filter(|byte| *byte == b'\n').count();
+    let line_start = prefix.rfind('\n').map_or(0, |position| position + 1);
+    let column = prefix[line_start..].chars().count() + 1;
+    let position = prefix.chars().count();
+    (line, column, position)
 }
 
 /// Zero-based character offset and one-based character column for a serde
@@ -165,6 +231,9 @@ mod tests {
             (r#"{"a":"\x"}"#, "Invalid \\escape", 1, 7, 6),
             (r#"{"é":"\x"}"#, "Invalid \\escape", 1, 7, 6),
             (r#"{"a":"\uZZZZ"}"#, "Invalid \\uXXXX escape", 1, 8, 7),
+            (r#"{"a":"\u12é4"}"#, "Invalid \\uXXXX escape", 1, 8, 7),
+            (r#"{"a":"\u00\q"}"#, "Invalid \\uXXXX escape", 1, 8, 7),
+            (r#"{"a":"\\u12\x"}"#, "Invalid \\escape", 1, 12, 11),
             (
                 r#"{"é":1,}"#,
                 "Expecting property name enclosed in double quotes",
