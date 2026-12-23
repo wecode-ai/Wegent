@@ -280,6 +280,12 @@ mod tests {
         for method in [
             "executor.remote_task_access.update",
             "device.execute_command",
+            "runtime.connections.subscriptions.cancel",
+            "runtime.connections.observations.refresh",
+            "runtime.connections.observers.start",
+            "runtime.connections.observers.renew",
+            "runtime.connections.observers.refresh",
+            "runtime.connections.observers.stop",
             "runtime.terminal.start",
             "runtime.text.generate",
             "runtime.tasks.rollback",

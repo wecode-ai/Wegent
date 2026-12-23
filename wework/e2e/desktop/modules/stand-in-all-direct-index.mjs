@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { storyUntil } from './stand-in-source-story-evidence.mjs'
+import { assertAutomaticOutcome, storyUntil } from './stand-in-source-story-evidence.mjs'
 
 export const DIRECT_INDEX_MARKER = 'ALL_DIRECT_INDEX_STORY'
 const PEER = 'all-direct-index-peer'
@@ -80,6 +80,7 @@ async function enableAllDirect({ database, rpc, userId, providerId, original, en
 
 /** Protocol integration: only the external DingTalk search index and the model are simulated. */
 export async function verifyAllDirectDelayedIndex({
+  executorHome,
   database,
   rpc,
   root,
@@ -115,21 +116,7 @@ export async function verifyAllDirectDelayedIndex({
       item => item.role === 'assistant' && item.content?.includes(`Handled ${id}`)
     )
   const waitForReport = (taskId, id) =>
-    storyUntil(
-      () =>
-        rpc('runtime.tasks.transcript', {
-          taskId: `stand-in-chat-${userId}-role-${ROLE}`,
-          limit: 20,
-        }),
-      value =>
-        value.messages?.some(
-          item =>
-            item.role === 'assistant' &&
-            item.content?.includes(`任务 ${taskId}（done）：Handled ${id}`)
-        ),
-      timeoutMs ?? 20_000,
-      `The assistant must report ${id} while the source grant is still active`
-    )
+    assertAutomaticOutcome(rpc, executorHome, taskId, 'Handled ' + id, timeoutMs ?? 20_000)
 
   try {
     await publishIndex(path, [thanks])

@@ -1822,6 +1822,7 @@ impl RuntimeWorkRpcHandler {
             if changed {
                 link.interaction_status = status.map(ToOwned::to_owned);
                 link.updated_at = now_ms().max(link.updated_at);
+                crate::runtime_work::stand_in_report::interaction(link, link.updated_at, status);
             }
         });
         if updated.is_some() && changed {
@@ -4535,22 +4536,16 @@ impl RuntimeWorkRpcHandler {
                     .extra
                     .get(command_journal::INTERRUPTED_TURN)
                     .and_then(Value::as_str);
-                let parent_outcome = active_turn
+                let parent_turn = active_turn
                     .map(|turn| turn.turn_id.as_str())
-                    .or(interrupted_turn)
-                    .map(|turn_id| {
-                        (
-                            turn_id,
-                            matches!(&turn.outcome, ExecutionOutcome::Completed { .. }),
-                        )
-                    });
+                    .or(interrupted_turn);
                 let finished = self.finish_codex_local_task(
                     local_task_id,
                     execution_id,
-                    thread_id.clone(),
+                    &turn,
                     status,
                     active_turn.is_none() && interrupted_turn.is_some(),
-                    parent_outcome,
+                    parent_turn,
                 );
                 if !finished {
                     log_executor_event(
