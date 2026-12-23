@@ -862,6 +862,14 @@ export function createWorkbenchDataRefreshSource(
         runtimeWork,
         standaloneDeviceId: resolveCurrentStandaloneDeviceId(devices),
       })
+      if (
+        !devicesResult &&
+        reconciledRuntimeWorkResult?.status === 'fulfilled' &&
+        backgroundApi?.listDevices &&
+        hasUnknownRemoteRuntimeWork(reconciledRuntimeWorkResult.value, devices)
+      ) {
+        void refreshCloudDeviceInventory(backgroundApi.listDevices)
+      }
     } finally {
       if (cloudBackgroundRequest === request) {
         const followUp =

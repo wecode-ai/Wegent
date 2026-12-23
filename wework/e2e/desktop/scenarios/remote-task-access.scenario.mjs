@@ -23,6 +23,7 @@ import {
 } from '../modules/response-protocol.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { createMobileRuntimeQuestions } from '../modules/mobile-runtime-questions.mjs'
+import { verifyRemoteAntigravityModelSync } from '../modules/remote-model-sync.mjs'
 
 const TOGGLE = '[data-testid="remote-task-access-toggle"]'
 const LOCAL_PROMPT = 'WEWORK_LOCAL_TASK_REMOTE_ACCESS'
@@ -103,7 +104,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       const route = original.execution_target_id
       assert.ok(route)
       assert.equal(original.runtime_features?.remoteTaskAccess?.enabled, false)
-      await cloud.startDuplicateAppDeviceIdentity()
+      await cloud.startDuplicateAppDeviceIdentity({ configureCodex: false })
       const peer = (await cloud.devices()).find(
         device => device.device_type === 'app' && device.id !== original.id
       )
@@ -448,8 +449,19 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         timeoutMs: workbenchReadyTimeoutMs,
       })
 
+      await verifyRemoteAntigravityModelSync({
+        cloud,
+        control,
+        rpc,
+        events,
+        peer,
+        peerContender: cloud.duplicateAppContender,
+        uiTimeoutMs,
+        workbenchReadyTimeoutMs,
+      })
+
       // Remount settings to prove consent persistence before revoking it locally.
-      await control.command('navigate', 'body', { value: '/' })
+      // verifyRemoteAntigravityModelSync already leaves Machine A on '/'.
       await control.command('navigate', 'body', { value: '/settings/connections' })
       await control.command('waitFor', TOGGLE)
       await until(

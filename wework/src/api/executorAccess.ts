@@ -96,6 +96,7 @@ export interface ExecutorCommandClient {
       command_key: string
       path?: string
       cwd?: string
+      task_id?: string
       args?: string[]
       env?: Record<string, unknown>
       timeout_seconds?: number

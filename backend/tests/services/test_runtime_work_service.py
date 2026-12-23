@@ -6658,3 +6658,73 @@ def test_acp_create_payload_carries_instance_and_native_model():
     assert payload["runtime"] == "acp"
     assert payload["providerInstanceId"] == "acp-other"
     assert payload["modelId"] == "model/shared"
+
+
+def test_acp_model_override_uses_native_model_id_option():
+    from app.schemas.runtime_work import RuntimeTaskCreateRequest
+    from app.services import runtime_work_service as service
+
+    request = RuntimeTaskCreateRequest(
+        schemaVersion=2,
+        runtime="acp",
+        message="Continue Antigravity conversation",
+        modelId='acp:["antigravity","gemini-4-hydrogen-thinking-high"]',
+        modelType="runtime",
+        modelOptions={
+            "providerInstanceId": "antigravity",
+            "nativeModelId": "gemini-4-hydrogen-thinking-high",
+        },
+    )
+
+    config, model_name, force_override = service._runtime_model_override(
+        db=None,
+        user_id=1,
+        request=request,
+    )
+
+    assert config == {
+        "model_id": "gemini-4-hydrogen-thinking-high",
+        "model_provider": "antigravity",
+    }
+    assert model_name is None
+    assert force_override is False
+
+
+def test_build_runtime_send_preserves_acp_runtime_and_provider_instance(monkeypatch):
+    from app.schemas.runtime_work import RuntimeModelSelection, RuntimeTaskAddress
+    from app.services import runtime_work_service as service
+
+    captured: dict[str, Any] = {}
+
+    def fake_build(**kwargs):
+        captured["request"] = kwargs["request"]
+        return SimpleNamespace(new_session=True)
+
+    monkeypatch.setattr(service, "_build_runtime_execution_request", fake_build)
+    address = RuntimeTaskAddress(
+        deviceId="peer-device",
+        taskId="task-acp-1",
+        workspacePath="/workspace",
+        runtimeHandle={"providerInstanceId": "antigravity"},
+    )
+    selection = RuntimeModelSelection(
+        modelName='acp:["antigravity","gemini-4-hydrogen-thinking-high"]',
+        modelType="runtime",
+        options={
+            "providerInstanceId": "antigravity",
+            "nativeModelId": "gemini-4-hydrogen-thinking-high",
+        },
+    )
+
+    execution = service._build_runtime_send_execution_request(
+        db=None,
+        user_id=1,
+        address=address,
+        message="Follow up on remote Antigravity",
+        attachment_ids=[],
+        model_selection=selection,
+    )
+
+    assert execution.new_session is False
+    assert captured["request"].runtime == "acp"
+    assert captured["request"].provider_instance_id == "antigravity"

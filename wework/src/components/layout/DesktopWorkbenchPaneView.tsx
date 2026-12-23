@@ -128,7 +128,7 @@ export function DesktopWorkbenchPaneView({
     background,
     state,
     workspaceFileApi,
-    projectChat,
+    paneDeviceModels,
     forkCurrentRuntimeTask,
     prepareDeviceWorkspace,
     deleteDeviceWorkspace,
@@ -704,7 +704,7 @@ export function DesktopWorkbenchPaneView({
           defaultModelSelection={appPreferences?.preferences.supervisorModelSelection ?? null}
           defaultIntervalSeconds={appPreferences?.preferences.supervisorIntervalSeconds ?? 30}
           defaultInstructions={appPreferences?.preferences.supervisorPrinciples ?? ''}
-          models={projectChat.models}
+          models={paneDeviceModels}
           onOpenChange={open =>
             setSupervisorDialogTaskKey(
               open && !issueExecutionReadOnly ? supervisorDialogScopeKey : null

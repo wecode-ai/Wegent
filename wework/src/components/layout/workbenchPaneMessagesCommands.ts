@@ -186,12 +186,30 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     const {
       currentRuntimeTask,
       lifecycleStore,
+      projectChat,
       sendRuntimePaneMessage,
       answeredRequestUserInputIds,
     } = sessionOwner.frame
     const { setError, setQueuedMessages } = sessionOwner.commands
 
     if (!currentRuntimeTask) return { accepted: false, queued: false }
+    if (
+      !message.requestUserInputResponse &&
+      projectChat.isModelCatalogReady &&
+      !projectChat.modelDeviceCatalogLoading &&
+      !pendingRequestUserInputPayload(
+        getRuntimeConversationMessages(currentRuntimeTask),
+        answeredRequestUserInputIds
+      )
+    ) {
+      const taskSelection = projectChat.resolveRuntimeTaskModelSelection?.(currentRuntimeTask)
+      if (taskSelection && taskSelection.selectionResolved && !taskSelection.selectionReady) {
+        ;(options.onError ?? setError)(
+          i18n.t('workbench.harness_model_required', '请选择可用的 Wework 模型')
+        )
+        return { accepted: false, queued: false }
+      }
+    }
     const operation = beginRuntimeConversationOperation(currentRuntimeTask)
     let pendingAdmission = false
     try {

@@ -18,8 +18,17 @@ fn handler(root: &Path) -> RuntimeWorkRpcHandler {
     handler
 }
 
-fn memory_review_handler(root: &Path) -> (RuntimeWorkRpcHandler, ScalarEnv) {
+fn memory_review_handler(root: &Path) -> (RuntimeWorkRpcHandler, [ScalarEnv; 3]) {
     let claude_home = ScalarEnv::set("WEGENT_CLAUDE_HOME", root.join("claude").to_str().unwrap());
+    let codex_home_path = root.join("codex");
+    fs::create_dir_all(&codex_home_path).unwrap();
+    fs::write(
+        codex_home_path.join("auth.json"),
+        json!({"auth_mode": "chatgpt", "tokens": {"access_token": "test-token"}}).to_string(),
+    )
+    .unwrap();
+    let codex_home = ScalarEnv::set("CODEX_HOME", codex_home_path.to_str().unwrap());
+    let wegent_codex_home = ScalarEnv::set("WEGENT_CODEX_HOME", codex_home_path.to_str().unwrap());
     let mut handler = handler(root);
     install_native_history(&mut handler, root, Vec::new(), None);
     for (name, response) in [
@@ -36,7 +45,7 @@ fn memory_review_handler(root: &Path) -> (RuntimeWorkRpcHandler, ScalarEnv) {
     ] {
         fs::write(root.join(format!("{name}.json")), response.to_string()).unwrap();
     }
-    (handler, claude_home)
+    (handler, [claude_home, codex_home, wegent_codex_home])
 }
 
 fn queue_stand_in_turns(handler: &mut RuntimeWorkRpcHandler, root: &Path) {

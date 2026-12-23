@@ -56,8 +56,9 @@ function subscribeDesktopViewportRightBoundary(
 
 export function ModelSelector({
   emptyState,
+  catalogNotice,
   ...props
-}: ModelSelectorProps & { emptyState?: ReactNode }) {
+}: ModelSelectorProps & { emptyState?: ReactNode; catalogNotice?: ReactNode }) {
   const { t } = useTranslation('common')
   const isMobile = useIsMobile()
   const persistentModeEnabled = usePersistentModeEnabled()
@@ -72,6 +73,7 @@ export function ModelSelector({
       isMobile={isMobile}
       persistentModeEnabled={persistentModeEnabled}
       shortcut={shortcut}
+      catalogNotice={catalogNotice}
       {...(emptyState === undefined
         ? { onOpenModelSettings: () => navigateTo('/settings/personal/models') }
         : { emptyState })}
