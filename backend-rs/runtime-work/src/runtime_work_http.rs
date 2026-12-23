@@ -131,6 +131,31 @@ async fn apply_user_message_identity(
     Ok(())
 }
 
+fn apply_send_options(
+    payload: &mut serde_json::Map<String, Value>,
+    body: &Value,
+) -> Result<(), FastApiError> {
+    let goal = &body["initialGoal"];
+    if !goal.is_null() {
+        if !body["requestUserInputResponse"].is_null()
+            || !goal["objective"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+            || (!goal["tokenBudget"].is_null()
+                && !goal["tokenBudget"].as_i64().is_some_and(|n| n > 0))
+            || (!goal["status"].is_null()
+                && crate::runtime_work_goal::GoalStatus::deserialize(&goal["status"]).is_err())
+        {
+            return Err(invalid("initialGoal"));
+        }
+        payload.insert("initialGoal".into(), goal.clone());
+    }
+    if body["queueIfBusy"] == true {
+        payload.insert("queueIfBusy".into(), json!(true));
+    }
+    Ok(())
+}
+
 #[brz_http_server::post("/api/runtime-work/send")]
 async fn send(
     #[inject(state)] state: &RuntimeWorkState,
@@ -195,12 +220,10 @@ async fn send(
             .interpreted_answer(owner, &body)
             .await;
     }
-    touch_workspace_mapping(state, owner, &address).await?;
     let mut payload = address.payload();
     payload.insert("message".into(), json!(message));
-    if body["queueIfBusy"] == true {
-        payload.insert("queueIfBusy".into(), json!(true));
-    }
+    apply_send_options(&mut payload, &body)?;
+    touch_workspace_mapping(state, owner, &address).await?;
     if !body["resourceEventKeys"].is_null() {
         payload.insert(
             "resourceEventKeys".into(),
@@ -435,6 +458,22 @@ mod tests {
             assert!(!is_cloud_board_task(&changed));
         }
     }
+    #[test]
+    fn continuation_preserves_goal_and_rejects_invalid_or_mixed_input() {
+        let mut payload = serde_json::Map::new();
+        let body = json!({"initialGoal":{"objective":"finish","status":"active","tokenBudget":null},"queueIfBusy":true});
+        apply_send_options(&mut payload, &body).unwrap();
+        assert_eq!(Value::Object(payload), body);
+        for invalid in [
+            json!({"initialGoal":{"objective":" "}}),
+            json!({"initialGoal":{"objective":"finish","tokenBudget":0}}),
+            json!({"initialGoal":{"objective":"finish","status":"unknown"}}),
+            json!({"initialGoal":{"objective":"finish"},"requestUserInputResponse":{}}),
+        ] {
+            assert!(apply_send_options(&mut serde_json::Map::new(), &invalid).is_err());
+        }
+    }
+
     #[tokio::test]
     async fn message_clock_requires_nonempty_client_identity() {
         let mut payload = serde_json::Map::new();
