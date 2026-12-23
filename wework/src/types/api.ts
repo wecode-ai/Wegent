@@ -856,6 +856,8 @@ export interface RuntimeTaskForkResponse {
   transcript?: RuntimeTranscriptResponse | null
   setupError?: string | null
   error?: string | null
+  code?: string | null
+  errorCode?: string | null
 }
 
 export interface UpdateProjectRequest {
