@@ -1,7 +1,8 @@
 import { beginOperation } from '@/telemetry/operationBus'
 import { usePluginVersionSubmission } from '../hooks/usePluginVersionSubmission'
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPluginCatalogState } from './pluginCatalogState'
+import { waitForPersonalPluginPublication } from './personalPluginCloudInstall'
 import {
   createPluginPublicationState,
   matchingPublicationRequests,
@@ -14,7 +15,6 @@ import {
   commitPluginInventoryInstallation,
 } from '@/features/plugins/pluginInventory'
 import type {
-  PluginAccessResponse,
   PluginAccessUpdateRequest,
   PluginMarketplaceItem,
   PluginSubmissionCompleteResponse,
@@ -41,6 +41,10 @@ import {
 import type { Dispatch, SetStateAction } from 'react'
 import type { PluginMarketplaceState } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
 import type { PluginCatalogInput } from './pluginCatalogState'
+
+type PublishTarget = InstalledPluginItem & {
+  submissionSource: Awaited<ReturnType<PluginCatalogInput['pluginApi']['getSubmissionSource']>>
+}
 
 interface PublishingInput {
   setSelectedMarketplacePluginId: Dispatch<SetStateAction<string | number | null>>
@@ -71,8 +75,9 @@ export function usePluginWorkspacePublishing({
   const [pluginShareSaving, setPluginShareSaving] = useState(false)
   const [pluginShareError, setPluginShareError] = useState<string | null>(null)
   const [pluginSharePreparing, setPluginSharePreparing] = useState(false)
-  const [pluginPublishTarget, setPluginPublishTarget] = useState<InstalledPluginItem | null>(null)
-  const [pluginPublishAccess, setPluginPublishAccess] = useState<PluginAccessResponse | null>(null)
+  const [pluginPublishTarget, setPluginPublishTarget] = useState<PublishTarget | null>(null)
+  const publishPreparation = useRef(0)
+  const pluginPublishAccess = pluginPublishTarget?.submissionSource.access ?? null
   const [pluginPublishPreparing, setPluginPublishPreparing] = useState(false)
   const publications = useMemo(
     () => createPluginPublicationState(pluginApi, catalog),
@@ -183,27 +188,25 @@ export function usePluginWorkspacePublishing({
   }
 
   const openPublishCreatedPlugin = async (plugin: InstalledPluginItem) => {
-    const isCurrent = capturePluginScope()
+    const preparation = ++publishPreparation.current
+    const inScope = capturePluginScope()
+    const isCurrent = () => inScope() && preparation === publishPreparation.current
     setPluginPublishError(null)
     setPluginPublishShareRecovery(false)
-    setPluginPublishAccess(null)
     setPluginPublishTarget(null)
     setPluginPublishPreparing(true)
-    const owned = findOwnedMarketplacePlugin(plugin)
     try {
-      const ownedPersonalPluginId =
-        owned?.accessRole === 'owner' && owned.visibility === 'personal'
-          ? Number(owned.id)
-          : undefined
-      const [access] = await Promise.all([
-        ownedPersonalPluginId
-          ? pluginApi.getMarketplacePluginAccess(ownedPersonalPluginId)
-          : Promise.resolve(null),
-        refreshPublicationRequests(ownedPersonalPluginId),
+      const pluginId = plugin.raw.spec.pluginId ?? linkedCloudPluginId(plugin.raw)
+      const [submissionSource] = await Promise.all([
+        pluginApi.getSubmissionSource(createdPluginSlug(plugin), pluginId),
+        pluginId !== null ? refreshPublicationRequests(pluginId) : undefined,
       ])
       if (!isCurrent()) return
-      setPluginPublishAccess(access)
-      setPluginPublishTarget(plugin)
+      if (pluginId === null && submissionSource.access) {
+        await refreshPublicationRequests(submissionSource.access.pluginId)
+        if (!isCurrent()) return
+      }
+      setPluginPublishTarget({ ...plugin, submissionSource })
     } catch (error) {
       if (!isCurrent()) return
       catalog.showNotice({
@@ -254,29 +257,33 @@ export function usePluginWorkspacePublishing({
     void openPublishCreatedPlugin(target)
   }
 
-  const publishCreatedPlugin = async (
-    plugin: InstalledPluginItem,
-    request: PluginPublishRequest
-  ) => {
+  const publishCreatedPlugin = async (plugin: PublishTarget, request: PluginPublishRequest) => {
     const isCurrent = capturePluginScope()
     setPluginPublishError(null)
     setPluginPublishShareRecovery(false)
     setIsUploadingPlugin(true)
-    const ownedListing = findOwnedMarketplacePlugin(plugin)
+    let source = plugin.submissionSource
     let attempt = beginOperation(
-      request.intent === 'restricted' &&
-        ownedListing?.accessRole === 'owner' &&
-        ownedListing.visibility === 'personal'
-        ? 'plugin.share'
-        : 'plugin.publish_request'
+      request.intent === 'restricted' && source.access ? 'plugin.share' : 'plugin.publish_request'
     )
     try {
-      if (
-        request.intent === 'restricted' &&
-        ownedListing?.accessRole === 'owner' &&
-        ownedListing.visibility === 'personal'
-      ) {
-        const access = await pluginApi.updateMarketplacePluginAccess(ownedListing.id, {
+      if (!source.access) {
+        await waitForPersonalPluginPublication(plugin.raw.spec.source.pluginKey)
+        if (!isCurrent()) return attempt.cancel()
+        source = await pluginApi.getSubmissionSource(
+          createdPluginSlug(plugin),
+          plugin.raw.spec.pluginId ?? linkedCloudPluginId(plugin.raw)
+        )
+        if (!isCurrent()) return attempt.cancel()
+        if (request.intent === 'restricted' && source.access?.scope === 'restricted') {
+          throw new Error(
+            t('workbench.plugins_share_changed', '分享范围已变更，请重新打开分享窗口确认。')
+          )
+        }
+      }
+      const shareId = source.access?.pluginId
+      if (request.intent === 'restricted' && shareId != null) {
+        const access = await pluginApi.updateMarketplacePluginAccess(shareId, {
           scope: request.targets.length > 0 ? 'restricted' : 'private',
           targets: request.targets,
           allowCopy: request.targets.length > 0 && request.allowCopy,
@@ -286,31 +293,35 @@ export function usePluginWorkspacePublishing({
           return
         }
         attempt.succeed()
-        catalog.applyMarketplaceAccess(ownedListing.id, access)
+        catalog.applyMarketplaceAccess(access)
         setPluginPublishTarget(null)
-        setPluginPublishAccess(null)
         catalog.showNotice({
-          id: 'share-saved-' + ownedListing.id,
+          id: 'share-saved-' + shareId,
           kind: 'success',
           message: t('workbench.plugins_share_saved_notice', '分享范围已更新。'),
         })
         return
       }
 
-      const file = await localPluginApi.packageCreatedPlugin(plugin.raw)
+      const [file, listingType] = await Promise.all([
+        localPluginApi.packageCreatedPlugin(plugin.raw),
+        source.listingType ??
+          localPluginApi
+            .readInstalledPluginDetail(plugin.raw, { refresh: true })
+            .then(personalPluginListingType),
+      ])
       if (!isCurrent()) {
         attempt.cancel()
         return
       }
       if (request.intent === 'enterprise') {
-        let sourcePluginId =
-          ownedListing?.visibility === 'personal' ? Number(ownedListing.id) : null
+        let sourcePluginId = shareId
         if (!sourcePluginId) {
           const personalPublication = await pluginApi.publishSubmission(file, {
             slug: createdPluginSlug(plugin),
             displayName: plugin.name,
             version: plugin.version || '0.1.0',
-            listingType: personalPluginListingType(plugin.raw),
+            listingType,
             purpose: 'restricted_share',
             visibility: 'personal',
             targets: [],
@@ -360,7 +371,7 @@ export function usePluginWorkspacePublishing({
                 sourcePluginId,
                 slug: createdPluginSlug(plugin),
                 displayName: plugin.name,
-                listingType: personalPluginListingType(plugin.raw),
+                listingType,
                 ...snapshotMetadata,
               },
               request.operationAttemptId
@@ -373,7 +384,6 @@ export function usePluginWorkspacePublishing({
         publications.remember([publication])
         catalog.refresh(false)
         setPluginPublishTarget(null)
-        setPluginPublishAccess(null)
         catalog.showNotice({
           id: 'publication-created-' + publication.id,
           kind: 'success',
@@ -389,7 +399,7 @@ export function usePluginWorkspacePublishing({
         slug: createdPluginSlug(plugin),
         displayName: plugin.name,
         version: plugin.version || '0.1.0',
-        listingType: personalPluginListingType(plugin.raw),
+        listingType,
         purpose: 'restricted_share',
         visibility: request.visibility,
         targets: request.targets,
@@ -409,7 +419,6 @@ export function usePluginWorkspacePublishing({
         return
       }
       setPluginPublishTarget(null)
-      setPluginPublishAccess(null)
       if (request.intent === 'restricted') {
         catalog.showNotice({
           id: 'share-created-' + completed.submission.id,
@@ -520,7 +529,7 @@ export function usePluginWorkspacePublishing({
         return
       }
       attempt.succeed()
-      catalog.applyMarketplaceAccess(pluginShareState.plugin.id, access)
+      catalog.applyMarketplaceAccess(access)
       setPluginShareState(null)
     } catch (error) {
       if (!isCurrent()) {
@@ -604,7 +613,6 @@ export function usePluginWorkspacePublishing({
     pluginPublishTarget,
     setPluginPublishTarget,
     pluginPublishAccess,
-    setPluginPublishAccess,
     pluginPublishPreparing,
     setPluginPublishPreparing,
     publications,

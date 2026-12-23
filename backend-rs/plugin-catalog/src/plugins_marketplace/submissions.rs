@@ -5,7 +5,7 @@
 
 mod artifact;
 mod complete;
-mod grants;
+pub mod grants;
 mod init;
 mod notify;
 mod private_install;

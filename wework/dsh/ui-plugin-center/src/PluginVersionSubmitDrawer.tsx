@@ -5,8 +5,9 @@ import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowRight, FileText, LoaderCircle, Users, X } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import { formatPluginVersion } from '@/components/plugins/plugin-display'
+import { pluginGrantCounts } from './pluginOwnerActions'
 
 export interface PluginVersionSubmitDrawerProps {
   pluginName: string
@@ -53,15 +54,17 @@ function PluginVersionComparison({
 
 function PluginVersionAccessSummary({ access }: { access: PluginAccessResponse }) {
   const { t } = useTranslation('common')
-  const userCount = access.targets.filter(target => target.entityType === 'user').length
-  const departmentCount = access.targets.filter(target => target.entityType === 'namespace').length
+  const { grantUserCount, grantNamespaceCount } = useMemo(
+    () => pluginGrantCounts(access.targets),
+    [access.targets]
+  )
   const scopeSummary =
     access.scope === 'private' || access.targets.length === 0
       ? t('workbench.plugins_version_submit_private', '仅自己可用')
       : t('workbench.plugins_version_submit_scope_summary', {
-          members: t('workbench.plugins_version_submit_members', { count: userCount }),
+          members: t('workbench.plugins_version_submit_members', { count: grantUserCount }),
           departments: t('workbench.plugins_version_submit_departments', {
-            count: departmentCount,
+            count: grantNamespaceCount,
           }),
         })
   return (

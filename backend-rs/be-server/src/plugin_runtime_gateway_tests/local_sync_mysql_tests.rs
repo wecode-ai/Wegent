@@ -1,4 +1,5 @@
 //! Real HTTP/MySQL/Redis contract; invoked by the existing Backend Rust CI job.
+use crate::permissions::{EntityResolver, EntityResolvers, ResolutionPurpose};
 use crate::{Application, auth::AppAuthenticator, config::AuthConfig};
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
@@ -10,6 +11,38 @@ use anyhow::Context as _;
 
 #[path = "local_sync_completion_mysql_tests.rs"]
 mod completion_tests;
+
+struct TestDepartment;
+
+#[async_trait::async_trait]
+impl EntityResolver<brz_redis::RedisService> for TestDepartment {
+    async fn match_bindings(
+        &self,
+        _: &EntityResolvers,
+        _: Option<&brz_redis::RedisService>,
+        user: i64,
+        ids: &[String],
+        _: ResolutionPurpose,
+    ) -> brz_mysql::MysqlResult<Vec<String>> {
+        Ok(ids
+            .iter()
+            .filter(|id| user == 81001 && *id == "eng")
+            .cloned()
+            .collect())
+    }
+
+    async fn get_resource_ids_by_entity(
+        &self,
+        _: &EntityResolvers,
+        _: &brz_mysql::MysqlService,
+        _: Option<&brz_redis::RedisService>,
+        _: i64,
+        _: &str,
+        _: &str,
+    ) -> brz_mysql::MysqlResult<Vec<i64>> {
+        Ok(Vec::new())
+    }
+}
 
 #[derive(FromMysqlRow)]
 struct StoredKind {
@@ -87,6 +120,9 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
     }
     let mut state = crate::build_app_state().await?;
     state.mysql = mysql.clone();
+    state
+        .entity_resolvers
+        .register("org_department", TestDepartment);
     state.user_reader = Arc::new(crate::user_reader::PublicUserReader::new(mysql.clone()));
     state.auth = AuthConfig {
         jwt_key: "local-sync-contract-test".into(),
@@ -259,9 +295,125 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
     assert_eq!(mysql.fetch_one::<_,_,Count>("SELECT COUNT(*) AS n FROM kinds WHERE user_id=81001 AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account'",()).await?.n,1);
     eprintln!("[plugin-local-sync] Validating device receipts and lease contention");
     completion_tests::verify(mysql, address, target.id, &state.plugin_runtime_state()).await?;
+    verify_plugin_sharing(mysql, &client, address).await?;
     eprintln!("[plugin-local-sync] Draining the HTTP fixture");
     stop.send(()).unwrap();
     task.await??;
     eprintln!("[plugin-local-sync] Closing the isolated MySQL schema");
+    Ok(())
+}
+
+async fn verify_plugin_sharing(
+    mysql: &brz_mysql::MysqlService,
+    client: &brz_http::Client,
+    address: std::net::SocketAddr,
+) -> anyhow::Result<()> {
+    let token = |id| {
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::default(),
+            &json!({"sub":format!("local-sync-{id}"),"exp":chrono::Utc::now().timestamp()+300}),
+            &jsonwebtoken::EncodingKey::from_secret(b"local-sync-contract-test"),
+        )
+    };
+    let owner = token(81002)?;
+    let source = format!("http://{address}/api/plugins/submissions/source?slug=one-skill");
+    let access = format!("http://{address}/api/plugins/marketplace/991002/access");
+    let read = async |url: &str| -> anyhow::Result<Value> {
+        let reply = client.get(url)?.bearer_auth(&owner).send().await?;
+        assert_eq!(reply.status().as_u16(), 200);
+        Ok(reply.json().await?)
+    };
+    let save = async |body: Value, status: u16| -> anyhow::Result<Value> {
+        let reply = client
+            .put(&access)?
+            .bearer_auth(&owner)
+            .json(&body)
+            .send()
+            .await?;
+        let actual = reply.status().as_u16();
+        let value = reply.json::<Value>().await?;
+        assert_eq!(actual, status, "{value}");
+        Ok(value)
+    };
+    assert_eq!(
+        read(&source).await?,
+        json!({"listingType":null,"access":null})
+    );
+    mysql.execute("INSERT INTO plugins (id,catalog_namespace,slug,listing_type,owner_user_id,visibility,keywords_json,interface_json,created_at,updated_at) VALUES (991002,'personal/81002','one-skill','skill',81002,'personal',JSON_ARRAY(),JSON_OBJECT(),NOW(),NOW())",()).await?;
+    assert_eq!(
+        read(&source).await?,
+        json!({"listingType":"skill","access":null})
+    );
+    let linked = format!("{source}&plugin_id=991002");
+    assert_eq!(
+        client
+            .get(&linked)?
+            .bearer_auth(token(81001)?)
+            .send()
+            .await?
+            .status()
+            .as_u16(),
+        404
+    );
+    let mismatch = json!({"slug":"one-skill","displayName":"One","version":"1.2.0","filename":"fixture.zip","sha256":"a".repeat(64),"sizeBytes":100,"listingType":"plugin"});
+    let reply = client
+        .post(format!("http://{address}/api/plugins/submissions/init"))?
+        .bearer_auth(&owner)
+        .json(&mismatch)
+        .send()
+        .await?;
+    assert_eq!(reply.status().as_u16(), 409);
+    assert_eq!(
+        reply.json::<Value>().await?["detail"],
+        "Plugin listing type cannot be changed"
+    );
+    mysql
+        .execute("UPDATE plugins SET status='published' WHERE id=991002", ())
+        .await?;
+    let direct = save(
+        json!({"scope":"restricted","targets":[{"entityType":"user","entityId":"81001"}]}),
+        200,
+    )
+    .await?;
+    assert_eq!(
+        read(&source).await?,
+        json!({"listingType":"skill","access":direct})
+    );
+    assert_eq!(read(&linked).await?, read(&source).await?);
+    mysql.execute("INSERT INTO namespace (id,name,display_name,owner_user_id,visibility,description,is_active) VALUES (21,'team','Team',81002,'private','',1),(22,'team/sub','Child',81001,'private','',1)",()).await?;
+    mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,requested_at,created_at,updated_at) VALUES ('Namespace',22,'user','81001','approved',NOW(),NOW(),NOW())",()).await?;
+    mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES (81001,'InstalledPlugin','default','legacy-alias',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",()).await?;
+    let group = json!({"entityType":"namespace","entityId":"21","displayName":"spoof"});
+    let shared = save(
+        json!({"scope":"restricted","targets":[group,group],"allowCopy":true}),
+        200,
+    )
+    .await?;
+    assert_eq!(
+        shared["targets"],
+        json!([{"entityType":"namespace","entityId":"21","displayName":"Team"}])
+    );
+    assert_eq!(shared["allowCopy"], true);
+    assert_eq!(shared["revocationPendingCount"], 0);
+    for (kind, id, status) in [
+        ("namespace", "22", 403),
+        ("namespace", "99", 422),
+        ("org_department", " ", 422),
+        ("user", "81002", 422),
+    ] {
+        save(json!({"scope":"restricted","targets":[{"entityType":kind,"entityId":id,"displayName":"Team"}]}),status).await?;
+    }
+    assert_eq!(read(&access).await?, shared);
+    let department =
+        json!({"entityType":"org_department","entityId":"eng","displayName":"Engineering"});
+    let retained = save(json!({"scope":"restricted","targets":[department]}), 200).await?;
+    assert_eq!(retained["targets"], json!([department]));
+    assert_eq!(retained["revocationPendingCount"], 0);
+    let private = save(json!({"scope":"private","allowCopy":true}), 200).await?;
+    assert_eq!(private["targets"], json!([]));
+    assert_eq!(private["allowCopy"], false);
+    assert_eq!(private["revocationPendingCount"], 1);
+    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81001 AND kind='InstalledPlugin' AND namespace='default' AND name='legacy-alias'",()).await?;
+    assert!(!active);
     Ok(())
 }

@@ -2404,6 +2404,7 @@
     "plugins_share_allow_copy": "允许复制为个人插件",
     "plugins_share_allow_copy_hint": "接收者可创建独立的本地副本",
     "plugins_share_all_disabled": "全员可用暂未开放",
+    "plugins_share_changed": "分享范围已变更，请重新打开分享窗口确认。",
     "plugins_share_manage_hint": "仅用于管理个人插件的可见成员；扩大到组织或全部请使用「发布」。",
     "plugins_share_saving": "保存中…",
     "plugins_personal_created": "个人创建",

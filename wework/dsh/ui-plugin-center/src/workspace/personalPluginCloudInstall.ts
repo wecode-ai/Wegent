@@ -39,6 +39,7 @@ class PersonalPluginInstallError extends Error {}
 interface BackgroundInstall {
   cancelled: boolean
   isCurrent(): boolean
+  publication: Promise<void>
   settled?: Promise<void>
   completed?: boolean
   listingId?: number
@@ -68,6 +69,14 @@ export async function cancelPersonalPluginCloudInstall(pluginKey: string | undef
   if (!job) return
   job.cancelled = true
   await job.settled?.catch(() => undefined)
+}
+
+/** An import can publish the first private release while the share dialog is open. */
+export async function waitForPersonalPluginPublication(pluginKey: string) {
+  const device = getKnownLocalExecutorDeviceId()
+  if (!device) return
+  const job = pending.get(workKey(device, pluginKey))
+  if (job && !job.cancelled && job.isCurrent()) await job.publication
 }
 
 function sourceKey(source: LocalPluginSource): string | undefined {
@@ -253,6 +262,7 @@ async function syncPersonalInstall(
   source: LocalPluginSource,
   pluginKey: string,
   job: BackgroundInstall,
+  publicationSettled: () => void,
   selectedListing?: PersonalPluginSyncListing
 ) {
   const requireCurrent = () => {
@@ -296,12 +306,14 @@ async function syncPersonalInstall(
     requireCurrent()
     if (restored.spec.pluginId !== plan.pluginId || !restored.spec.releaseId)
       throw new PersonalPluginInstallError('Restored private plugin identity was not confirmed')
+    publicationSettled()
     await local.linkPersonalPluginRelease(plugin, plan.pluginId, restored.spec.releaseId, {
       isCurrent: () => !job.cancelled && job.isCurrent(),
       accountInstall: 'updateRelease',
     })
     return
   }
+  publicationSettled()
   await local.linkPersonalPluginRelease(plugin, plan.pluginId, plan.releaseId, {
     isCurrent: () => !job.cancelled && job.isCurrent(),
     accountInstall: plan.firstRelease ? 'updateRelease' : 'keepRelease',
@@ -353,9 +365,13 @@ export function capturePersonalPluginCloudInstall(
       if (previous.completed !== true || previous.cancelled || !isCurrent()) return false
       if (!selectedListing || previous.listingId === Number(selectedListing.id)) return true
     }
+    let publicationSettled!: () => void
     const job: BackgroundInstall = {
       cancelled: false,
       isCurrent,
+      publication: new Promise<void>(resolve => {
+        publicationSettled = resolve
+      }),
       listingId: selectedListing ? Number(selectedListing.id) : undefined,
     }
     const attempt = beginOperation('plugin.install_request')
@@ -372,6 +388,7 @@ export function capturePersonalPluginCloudInstall(
         source,
         pluginKey,
         job,
+        publicationSettled,
         selectedListing
       )
       await job.settled
@@ -391,6 +408,8 @@ export function capturePersonalPluginCloudInstall(
       attempt.fail('request')
       throw error
     } finally {
+      // Even after a failed import, sharing must check the authoritative cloud state.
+      publicationSettled()
       if (pending.get(key) === job) pending.delete(key)
     }
   }

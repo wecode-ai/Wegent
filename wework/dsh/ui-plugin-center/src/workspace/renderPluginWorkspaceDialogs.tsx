@@ -37,7 +37,6 @@ export function renderPluginWorkspaceDialogs({
   pluginPublishAccess,
   pluginPublishPublication,
   setPluginPublishTarget,
-  setPluginPublishAccess,
   openPublicationProgress,
   pluginPublishShareRecovery,
   t,
@@ -115,7 +114,6 @@ export function renderPluginWorkspaceDialogs({
       }
       onViewPublication={requestId => {
         setPluginPublishTarget(null)
-        setPluginPublishAccess(null)
         void openPublicationProgress(requestId)
       }}
       shareRecoveryLabel={
@@ -127,7 +125,6 @@ export function renderPluginWorkspaceDialogs({
       onClose={() => {
         if (isUploadingPlugin) return
         setPluginPublishTarget(null)
-        setPluginPublishAccess(null)
         setPluginPublishError(null)
         setPluginPublishShareRecovery(false)
       }}

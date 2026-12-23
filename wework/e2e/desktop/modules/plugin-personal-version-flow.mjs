@@ -543,6 +543,17 @@ export async function verifyPersonalPluginVersionSubmission({
       .sort()
   const marketplaceSkills = skillNames(marketplaceDetail)
   assert.deepEqual(marketplaceSkills, ['audience-check', 'version-check'])
+  // Saving the existing audience must not publish the author's pending local version.
+  await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-share-"]')
+  await control.command('clickWhenEnabled', testId('plugin-share-intent-continue'))
+  await control.command('waitFor', testId(`plugin-share-target-remove-user-${recipient.id}`))
+  await control.command('clickWhenEnabled', testId('plugin-share-save-scope'))
+  await control.command('waitFor', testId('plugin-share-dialog'), { visible: false })
+  assert.equal((await request(pluginPath)).latestReleaseId, before.latestReleaseId)
+  assert.deepEqual(await request(`/plugins/submissions/source?slug=${slug}`), {
+    listingType: 'plugin',
+    access: accessBefore,
+  })
   await control.command('click', testId('plugin-detail-back-button'))
   await control.command('clickWhenEnabled', testId('plugins-manage-button'))
   const managedSourceRow = `[data-testid^="installed-plugin-row-"] > button[aria-label*="${updatedDisplayName}"]`

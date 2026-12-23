@@ -2,109 +2,244 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+//! One validation and persistence policy for submissions and access edits.
 use super::{FastApiError, MysqlTransaction, StatusCode, db_error, invalid};
+use crate::permissions::EntityResolvers;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use wegent_backend_persistence::sql_support::{
+    StatementArg::{Int, Str},
+    id_in_clause,
+};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Target {
-    entity_type: String,
-    entity_id: String,
+pub struct Target {
+    pub entity_type: String,
+    pub entity_id: String,
     #[serde(default)]
     display_name: String,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Access {
+pub struct Access {
     targets: Vec<Target>,
-    allow_copy: bool,
+    pub allow_copy: bool,
+    #[serde(skip)]
+    namespace_names: HashSet<String>,
 }
 
-pub(super) async fn validate<T: MysqlTransaction>(
+impl Access {
+    pub fn is_empty(&self) -> bool {
+        self.targets.is_empty()
+    }
+
+    pub fn ids(&self, kind: &str) -> impl Iterator<Item = &str> {
+        self.targets
+            .iter()
+            .filter(move |t| t.entity_type == kind)
+            .map(|t| t.entity_id.as_str())
+    }
+
+    pub fn includes_namespace(&self, name: &str) -> bool {
+        self.namespace_names.contains(name)
+            || name
+                .match_indices('/')
+                .any(|(i, _)| self.namespace_names.contains(&name[..i]))
+    }
+
+    pub fn has_namespaces(&self) -> bool {
+        !self.namespace_names.is_empty()
+    }
+
+    pub async fn replace<T: MysqlTransaction>(
+        &self,
+        tx: &mut T,
+        plugin: i64,
+        owner: i64,
+    ) -> Result<(), FastApiError> {
+        tx.execute(
+            "DELETE FROM resource_members WHERE resource_type IN ('Plugin','PLUGIN') AND resource_id=?",
+            (plugin,),
+        ).await.map_err(db_error)?;
+        // Keep the number of bound parameters below MySQL's statement limit.
+        for batch in self.targets.chunks(1000) {
+            let values = vec![
+                "('Plugin',?,?,?,?,?,'Reporter','approved',?,0,?,NOW(),0,UTC_TIMESTAMP(),NOW(),NOW())";
+                batch.len()
+            ]
+            .join(",");
+            let mut args = Vec::with_capacity(batch.len() * 7);
+            for t in batch {
+                let uid = if t.entity_type == "user" {
+                    t.entity_id
+                        .parse::<i64>()
+                        .map_err(|_| invalid("Invalid plugin share user"))?
+                } else {
+                    0
+                };
+                args.extend([
+                    Int(plugin),
+                    Str(t.entity_type.clone()),
+                    Str(t.entity_id.clone()),
+                    Str(t.display_name.clone()),
+                    Int(uid),
+                    Int(owner),
+                    Int(owner),
+                ]);
+            }
+            tx.execute(format!(
+                "INSERT INTO resource_members (resource_type, resource_id, entity_type, entity_id, \
+                 entity_display_name, user_id, `role`, status, invited_by_user_id, share_link_id, \
+                 reviewed_by_user_id, reviewed_at, copied_resource_id, requested_at, created_at, updated_at) \
+                 VALUES {values}"),args).await.map_err(db_error)?;
+        }
+        Ok(())
+    }
+}
+
+fn numeric_id(value: &str, error: &'static str) -> Result<i64, FastApiError> {
+    value
+        .parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| invalid(error))
+}
+
+const BAD_USER: &str = "Invalid plugin share user";
+const BAD_GROUP: &str = "Invalid plugin share department";
+
+pub async fn validate<T: MysqlTransaction>(
     tx: &mut T,
+    resolvers: &EntityResolvers,
     owner: i64,
     raw: &[Target],
     copy: bool,
 ) -> Result<Access, FastApiError> {
     let mut targets = Vec::new();
     let mut seen = HashSet::new();
+    let mut users = Vec::new();
+    let mut groups = Vec::new();
     for mut t in raw.iter().cloned() {
         if t.entity_id.is_empty() || t.entity_id.chars().count() > 100 {
             return Err(invalid("Invalid plugin share target"));
         }
-        match t.entity_type.as_str() {
-            "user" | "namespace" => {
-                let user = t.entity_type == "user";
-                let bad = || {
-                    invalid(if user {
-                        "Invalid plugin share user"
-                    } else {
-                        "Invalid plugin share department"
-                    })
-                };
-                let id = t
-                    .entity_id
-                    .parse::<i64>()
-                    .ok()
-                    .filter(|i| *i > 0)
-                    .ok_or_else(bad)?;
-                if user && id == owner {
+        let id = match t.entity_type.as_str() {
+            "user" => {
+                let id = numeric_id(&t.entity_id, BAD_USER)?;
+                if id == owner {
                     continue;
                 }
-                t.entity_id = id.to_string();
-                if user {
-                    let row: Option<(String,)> = tx
-                        .fetch_optional(
-                            "SELECT user_name FROM users WHERE id=? AND is_active=true",
-                            (id,),
-                        )
-                        .await
-                        .map_err(db_error)?;
-                    t.display_name = row.ok_or_else(bad)?.0;
-                } else {
-                    let row: Option<(String, i64)> = tx
-                        .fetch_optional(
-                            "SELECT COALESCE(NULLIF(display_name,''),name),owner_user_id \
-                         FROM namespace WHERE id=? AND is_active=true",
-                            (id,),
-                        )
-                        .await
-                        .map_err(db_error)?;
-                    let (name, creator) = row.ok_or_else(bad)?;
-                    if creator != owner {
-                        let member: Option<(i64,)> = tx.fetch_optional(
-                            "SELECT id FROM resource_members WHERE resource_type IN ('Namespace','NAMESPACE') \
-                             AND resource_id=? AND entity_type='user' AND entity_id=? \
-                             AND status IN ('approved','APPROVED') LIMIT 1",
-                            (id,owner.to_string()),
-                        ).await.map_err(db_error)?;
-                        if member.is_none() {
-                            return Err(FastApiError::detail(
-                                StatusCode::FORBIDDEN,
-                                "Department is not accessible",
-                            ));
-                        }
-                    }
-                    t.display_name = name;
+                Some(id)
+            }
+            "namespace" => Some(numeric_id(&t.entity_id, BAD_GROUP)?),
+            "org_department" if resolvers.contains("org_department") => {
+                t.entity_id = t.entity_id.trim().to_owned();
+                t.display_name = t.display_name.trim().to_owned();
+                if t.entity_id.is_empty()
+                    || t.display_name.is_empty()
+                    || t.display_name.chars().count() > 100
+                {
+                    return Err(invalid(BAD_GROUP));
                 }
+                None
             }
             _ => return Err(invalid("Invalid plugin share target")),
+        };
+        if let Some(id) = id {
+            t.entity_id = id.to_string();
         }
-        if seen.insert((t.entity_type.clone(), t.entity_id.clone())) {
-            targets.push(t);
+        if !seen.insert((t.entity_type.clone(), t.entity_id.clone())) {
+            continue;
         }
+        if let Some(id) = id {
+            if t.entity_type == "user" {
+                users.push(id);
+            } else {
+                groups.push(id);
+            }
+        }
+        targets.push(t);
     }
-    Ok(Access {
+    let mut access = Access {
         allow_copy: copy && !targets.is_empty(),
         targets,
-    })
+        namespace_names: HashSet::new(),
+    };
+    resolve_names(tx, owner, &mut access, &users, &groups).await?;
+    Ok(access)
+}
+
+async fn resolve_names<T: MysqlTransaction>(
+    tx: &mut T,
+    owner: i64,
+    access: &mut Access,
+    users: &[i64],
+    groups: &[i64],
+) -> Result<(), FastApiError> {
+    let mut names = HashMap::new();
+    for ids in users.chunks(1000) {
+        let (filter, args) = id_in_clause("id", ids);
+        let rows: Vec<(i64, String)> = tx
+            .fetch_all(
+                format!("SELECT id,user_name FROM users WHERE is_active=true AND {filter}"),
+                args,
+            )
+            .await
+            .map_err(db_error)?;
+        if rows.len() != ids.len() {
+            return Err(invalid(BAD_USER));
+        }
+        names.extend(
+            rows.into_iter()
+                .map(|(id, name)| ((true, id.to_string()), name)),
+        );
+    }
+    for ids in groups.chunks(1000) {
+        let (filter, mut args) = id_in_clause("n.id", ids);
+        args.splice(..0, [Int(owner), Str(owner.to_string())]);
+        let rows: Vec<(i64, String, String, bool)> = tx
+            .fetch_all(
+                format!(
+                    "SELECT n.id,n.name,COALESCE(NULLIF(n.display_name,''),n.name), \
+             (n.owner_user_id=? OR EXISTS(SELECT 1 FROM resource_members m \
+              WHERE m.resource_type IN ('Namespace','NAMESPACE') AND m.resource_id=n.id \
+              AND m.entity_type='user' AND m.entity_id=? AND m.status IN ('approved','APPROVED'))) \
+             FROM namespace n WHERE n.is_active=true AND {filter}"
+                ),
+                args,
+            )
+            .await
+            .map_err(db_error)?;
+        if rows.len() != ids.len() {
+            return Err(invalid(BAD_GROUP));
+        }
+        for (id, path, name, allowed) in rows {
+            if !allowed {
+                return Err(FastApiError::detail(
+                    StatusCode::FORBIDDEN,
+                    "Department is not accessible",
+                ));
+            }
+            access.namespace_names.insert(path);
+            names.insert((false, id.to_string()), name);
+        }
+    }
+    for target in &mut access.targets {
+        if target.entity_type != "org_department" {
+            target.display_name = names
+                .remove(&(target.entity_type == "user", target.entity_id.clone()))
+                .ok_or_else(|| invalid("Invalid plugin share target"))?;
+        }
+    }
+    Ok(())
 }
 
 // Revalidate after package scanning, before replacing any grants in the publishing transaction.
 pub(super) async fn apply<T: MysqlTransaction>(
     tx: &mut T,
+    resolvers: &EntityResolvers,
     plugin: i64,
     owner: i64,
     pending: &serde_json::Value,
@@ -117,29 +252,8 @@ pub(super) async fn apply<T: MysqlTransaction>(
             .map_err(db_error)?;
         return Ok(());
     }
-    let access = validate(tx, owner, &access.targets, access.allow_copy).await?;
-    tx.execute(
-        "DELETE FROM resource_members WHERE resource_type IN ('Plugin','PLUGIN') AND resource_id=?",
-        (plugin,),
-    )
-    .await
-    .map_err(db_error)?;
-    for t in access.targets {
-        let uid = if t.entity_type == "user" {
-            t.entity_id
-                .parse::<i64>()
-                .map_err(|_| invalid("Invalid plugin share user"))?
-        } else {
-            0
-        };
-        tx.execute(
-            "INSERT INTO resource_members (resource_type, resource_id, entity_type, entity_id, \
-             entity_display_name, user_id, `role`, status, invited_by_user_id, share_link_id, \
-             reviewed_by_user_id, reviewed_at, copied_resource_id, requested_at, created_at, updated_at) \
-             VALUES ('Plugin', ?, ?, ?, ?, ?, 'Reporter', 'approved', ?, 0, ?, NOW(), 0, UTC_TIMESTAMP(), NOW(), NOW())",
-            (plugin,t.entity_type,t.entity_id,t.display_name,uid,owner,owner),
-        ).await.map_err(db_error)?;
-    }
+    let access = validate(tx, resolvers, owner, &access.targets, access.allow_copy).await?;
+    access.replace(tx, plugin, owner).await?;
     tx.execute(
         "UPDATE plugins SET visibility='personal',allow_copy=?,updated_at=NOW() WHERE id=?",
         (access.allow_copy, plugin),
@@ -169,11 +283,19 @@ mod tests {
         ))
         .await
         .unwrap();
-        run(&db, verify, FastApiError::internal).await.unwrap();
+        let resolvers = EntityResolvers::public(db.clone());
+        run(
+            &db,
+            async |tx| verify(tx, &resolvers).await,
+            FastApiError::internal,
+        )
+        .await
+        .unwrap();
     }
 
     async fn verify(
         tx: &mut brz_mysql::MysqlTransactionService,
+        resolvers: &EntityResolvers,
     ) -> Result<Completion<()>, FastApiError> {
         for sql in [
             "CREATE TEMPORARY TABLE plugin_releases(id BIGINT PRIMARY KEY,plugin_id BIGINT,created_by_user_id BIGINT,status TEXT,scan_report_json JSON,storage_key VARCHAR(250))",
@@ -214,22 +336,24 @@ mod tests {
           {"entityType":"namespace","entityId":"10"},
         ]))
         .unwrap();
-        let single = json!(validate(tx, 1, &raw[1..2], false).await?);
-        apply(tx, 9, 1, &single).await?;
+        let single = json!(validate(tx, resolvers, 1, &raw[1..2], false).await?);
+        apply(tx, resolvers, 9, 1, &single).await?;
         assert!(check_access(tx, 9, 1).await.is_err());
         let result: (String, bool) = tx.fetch_one("SELECT m.entity_display_name,p.allow_copy FROM plugins p JOIN resource_members m ON m.resource_id=p.id WHERE p.id=9",()).await.unwrap();
         assert_eq!(result, ("recipient".into(), false));
-        let pending = json!(validate(tx, 1, &raw, true).await?);
+        let pending = json!(validate(tx, resolvers, 1, &raw, true).await?);
         assert_eq!(pending["targets"].as_array().unwrap().len(), 2);
         assert_eq!(pending["targets"][0]["displayName"], "recipient");
-        apply(tx, 9, 1, &pending).await?;
+        apply(tx, resolvers, 9, 1, &pending).await?;
         let forbidden =
             json!({"targets":[{"entityType":"namespace","entityId":"11"}],"allowCopy":false});
-        assert!(apply(tx, 9, 1, &forbidden).await.is_err());
+        assert!(apply(tx, resolvers, 9, 1, &forbidden).await.is_err());
+        let unregistered = json!({"targets":[{"entityType":"org_department","entityId":"eng","displayName":"Engineering"}],"allowCopy":false});
+        assert!(apply(tx, resolvers, 9, 1, &unregistered).await.is_err());
         tx.execute("UPDATE users SET is_active=false", ())
             .await
             .unwrap();
-        assert!(apply(tx, 9, 1, &pending).await.is_err());
+        assert!(apply(tx, resolvers, 9, 1, &pending).await.is_err());
         let grants: Vec<(String, i64)> = tx
             .fetch_all(
                 "SELECT entity_id,user_id FROM resource_members WHERE resource_id=9 ORDER BY id",

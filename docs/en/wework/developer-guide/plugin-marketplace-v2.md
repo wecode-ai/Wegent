@@ -369,8 +369,13 @@ If another recovery transaction temporarily holds the cache lease, the operation
 | POST/PUT/DELETE | `/plugins/marketplace/{id}/install`, `/plugins/installed/{id}`         | Install, update, enable/disable, and uninstall                                            |
 | GET/PUT         | `/plugins/marketplace/{id}/access`                                     | Personal owner atomically manages member/department ACLs and `allowCopy`                  |
 | POST            | `/plugins/marketplace/{id}/copy`                                       | Authorized recipient copies a personal plugin                                             |
+| GET             | `/plugins/submissions/source`                                          | Read the current owner's personal plugin type and sharing settings                         |
 | POST/GET        | `/plugins/submissions/init`, `/{id}/complete`, `/{id}`, `/{id}/cancel` | After migration, artifact upload and scan for personal restricted sharing only            |
 | GET/POST/PATCH  | `/admin/plugins/upstreams...`                                          | Temporarily retains selected-upstream behavior; it is not the Wework-official public flow |
+
+When opening the sharing dialog, send `slug` and include `plugin_id` if the local plugin has a cloud link. The endpoint only looks up personal plugins owned by the current user. Reuse the cloud `listingType` for drafts and published plugins. Only infer the type from full local details for a new listing. When the response includes a non-null `access` object, change the audience with `PUT /plugins/marketplace/{id}/access` to preserve the shared version.
+
+Both initial sharing and access updates support users and groups. Department grants require a registered `org_department` resolver. Apply migration `b76c5148a2df` before updating the backend, then update Wework. The migration indexes installed plugins by plugin ID for revocation.
 
 ### 7.2 Enterprise publication requests
 

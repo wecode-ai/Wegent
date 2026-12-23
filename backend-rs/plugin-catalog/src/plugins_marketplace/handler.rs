@@ -218,6 +218,68 @@ pub struct PluginAccess {
     revocation_pending_count: usize,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SubmissionSource {
+    listing_type: Option<String>,
+    access: Option<PluginAccess>,
+}
+
+// Marketplace discovery omits drafts and can be stale after a background install.
+// Resolve the current owner's exact source before choosing between upload and PUT.
+#[brz_http_server::get("/api/plugins/submissions/source")]
+async fn get_submission_source(
+    #[inject(state)] state: &CatalogState,
+    #[auth] user: crate::auth::SessionUser,
+    slug: String,
+    plugin_id: Option<i64>,
+) -> Result<HttpResponse<SubmissionSource>, FastApiError> {
+    submission_source(&state.mysql, user.id.into(), &slug, plugin_id)
+        .await
+        .map(HttpResponse::new)
+}
+
+async fn submission_source(
+    mysql: &brz_mysql::MysqlService,
+    owner: i64,
+    slug: &str,
+    plugin_id: Option<i64>,
+) -> Result<SubmissionSource, FastApiError> {
+    type Source = (i64, String, String, bool, String);
+    let row: Option<Source> = if let Some(id) = plugin_id {
+        mysql.fetch_optional(
+            "SELECT id,listing_type,status,allow_copy,slug FROM plugins WHERE id=? AND owner_user_id=? AND visibility='personal'",
+            (id,owner),
+        ).await
+    } else {
+        mysql.fetch_optional(
+            "SELECT id,listing_type,status,allow_copy,slug FROM plugins WHERE catalog_namespace=? AND slug=? AND owner_user_id=? AND visibility='personal'",
+            (format!("personal/{owner}"),slug,owner),
+        ).await
+    }.map_err(|e| detail_error(e.into()))?;
+    let Some((id, listing_type, status, copy, name)) = row else {
+        if plugin_id.is_some() {
+            return Err(FastApiError::not_found("Owned plugin not found"));
+        }
+        return Ok(SubmissionSource {
+            listing_type: None,
+            access: None,
+        });
+    };
+    let access = if status == "published" {
+        Some(read_access(mysql, id, copy).await?)
+    } else {
+        if name != slug {
+            return Err(FastApiError::not_found("Owned plugin not found"));
+        }
+        None
+    };
+    Ok(SubmissionSource {
+        listing_type: Some(listing_type),
+        access,
+    })
+}
+
 fn access_view(plugin_id: i64, allow_copy: bool, targets: Vec<AccessTarget>) -> PluginAccess {
     let restricted = !targets.is_empty();
     PluginAccess {
@@ -258,7 +320,17 @@ pub async fn plugin_access(
             "Plugin is not shareable",
         ));
     }
-    let targets = UserRepository::list_plugin_grants_for_plugin(mysql, plugin.id)
+    let mut view = read_access(mysql, plugin.id, plugin.allow_copy).await?;
+    view.revocation_pending_count = revoked;
+    attach_request_id(HttpResponse::new(view), request_id)
+}
+
+async fn read_access(
+    mysql: &brz_mysql::MysqlService,
+    plugin_id: i64,
+    allow_copy: bool,
+) -> Result<PluginAccess, FastApiError> {
+    let targets = super::db::UserRepository::list_plugin_grants_for_plugin(mysql, plugin_id)
         .await
         .map_err(|e| detail_error(e.into()))?
         .into_iter()
@@ -268,9 +340,7 @@ pub async fn plugin_access(
             display_name: grant.entity_display_name,
         })
         .collect();
-    let mut view = access_view(plugin.id, plugin.allow_copy, targets);
-    view.revocation_pending_count = revoked;
-    attach_request_id(HttpResponse::new(view), request_id)
+    Ok(access_view(plugin_id, allow_copy, targets))
 }
 
 #[test]

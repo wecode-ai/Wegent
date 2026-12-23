@@ -10,7 +10,11 @@ use crate::{
     PluginState,
     auth::SessionUser,
     http_compat::FastApiError,
-    plugins_marketplace::{PluginAccess, plugin_access},
+    plugins_marketplace::{
+        PluginAccess,
+        grants::{self, Target},
+        plugin_access,
+    },
     sql_support::{
         StatementArg::{Int, Str},
         id_in_clause,
@@ -22,7 +26,7 @@ use brz_mysql::{
 };
 use futures_util::{StreamExt, stream};
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
 #[path = "access_revocation.rs"]
 mod revocation;
@@ -41,14 +45,6 @@ struct Update {
     scope: Scope,
     #[serde(default)]
     targets: Vec<Target>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Target {
-    entity_id: String,
-    entity_type: String,
-    #[serde(default, rename = "displayName")]
-    _display_name: String,
 }
 fn validate(body: &[u8]) -> Result<Update, FastApiError> {
     let invalid = || {
@@ -79,85 +75,6 @@ fn validate(body: &[u8]) -> Result<Update, FastApiError> {
     Ok(req)
 }
 
-async fn approved_users(
-    tx: &mut MysqlTransactionService,
-    owner: i64,
-    req: &Update,
-) -> Result<BTreeMap<i64, String>, FastApiError> {
-    if matches!(req.scope, Scope::Private) {
-        return Ok(BTreeMap::new());
-    }
-    let invalid = |msg| FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, msg);
-    let mut ids = BTreeSet::new();
-    for target in &req.targets {
-        if target.entity_type != "user" {
-            return Err(invalid("Invalid plugin share department"));
-        }
-        let id = target
-            .entity_id
-            .parse::<i64>()
-            .map_err(|_| invalid("Invalid plugin share user"))?;
-        if id != owner {
-            ids.insert(id);
-        }
-    }
-    if ids.is_empty() {
-        return Err(invalid(
-            "Restricted sharing requires at least one member or department",
-        ));
-    }
-    let (filter, args) = id_in_clause("id", &ids.into_iter().collect::<Vec<_>>());
-    let count = args.len();
-    let users: Vec<(i64, String)> = tx
-        .fetch_all(
-            format!("SELECT id,user_name FROM users WHERE is_active=true AND {filter}"),
-            args,
-        )
-        .await
-        .map_err(db_error)?;
-    if users.len() != count {
-        return Err(invalid("Invalid plugin share user"));
-    }
-    Ok(users.into_iter().collect())
-}
-
-async fn replace_grants(
-    tx: &mut MysqlTransactionService,
-    owner: i64,
-    plugin: i64,
-    users: BTreeMap<i64, String>,
-) -> Result<(), FastApiError> {
-    tx.execute(
-        "DELETE FROM resource_members WHERE resource_type IN ('Plugin','PLUGIN') AND resource_id=?",
-        (plugin,),
-    )
-    .await
-    .map_err(db_error)?;
-    if users.is_empty() {
-        return Ok(());
-    }
-    let values = vec![
-        "('Plugin',?,'user',?,?,?,'Reporter','approved',?,0,?,NOW(),0,UTC_TIMESTAMP(),NOW(),NOW())";
-        users.len()
-    ]
-    .join(",");
-    let args = users
-        .into_iter()
-        .flat_map(|(id, name)| {
-            [
-                Int(plugin),
-                Str(id.to_string()),
-                Str(name),
-                Int(id),
-                Int(owner),
-                Int(owner),
-            ]
-        })
-        .collect::<Vec<_>>();
-    tx.execute(format!("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,entity_display_name,user_id,`role`,status,invited_by_user_id,share_link_id,reviewed_by_user_id,reviewed_at,copied_resource_id,requested_at,created_at,updated_at) VALUES {values}"),args).await.map_err(db_error)?;
-    Ok(())
-}
-
 async fn update<'a>(
     tx: &mut MysqlTransactionService,
     state: &'a PluginState,
@@ -166,10 +83,10 @@ async fn update<'a>(
     plugin: i64,
     req: &Update,
 ) -> Result<Completion<Vec<(i64, i64)>>, FastApiError> {
-    let row:Option<(String,String,bool,String,String)>=tx.fetch_optional(
-        "SELECT status,visibility,allow_copy,catalog_namespace,slug FROM plugins WHERE id=? AND owner_user_id=? FOR UPDATE",
+    let row:Option<(String,String,bool)>=tx.fetch_optional(
+        "SELECT status,visibility,allow_copy FROM plugins WHERE id=? AND owner_user_id=? FOR UPDATE",
         (plugin,owner)).await.map_err(db_error)?;
-    let (status, visibility, copy, namespace, slug) =
+    let (status, visibility, copy) =
         row.ok_or_else(|| FastApiError::not_found("Owned plugin not found"))?;
     if status != "published" || visibility != "personal" {
         return Err(FastApiError::detail(
@@ -177,12 +94,22 @@ async fn update<'a>(
             "Plugin is not shareable",
         ));
     }
-    let users = approved_users(tx, owner, req).await?;
-    let name = crate::plugins_installed::auto_update::kind_name(&namespace, &slug);
-    let revoked = revocation::stage(tx, state, held, owner, plugin, &name, &users)
+    let targets = match req.scope {
+        Scope::Private => &[][..],
+        Scope::Restricted => &req.targets,
+    };
+    let access =
+        grants::validate(tx, &state.entity_resolvers, owner, targets, req.allow_copy).await?;
+    if matches!(req.scope, Scope::Restricted) && access.is_empty() {
+        return Err(FastApiError::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Restricted sharing requires at least one member or department",
+        ));
+    }
+    let revoked = revocation::stage(tx, state, held, owner, plugin, &access)
         .await
         .map_err(http_error)?;
-    let allow = req.allow_copy && !users.is_empty();
+    let allow = access.allow_copy;
     if copy != allow {
         tx.execute(
             "UPDATE plugins SET allow_copy=?, updated_at=? WHERE id=?",
@@ -191,7 +118,7 @@ async fn update<'a>(
         .await
         .map_err(db_error)?;
     }
-    replace_grants(tx, owner, plugin, users).await?;
+    access.replace(tx, plugin, owner).await?;
     revocation::verify(held).await.map_err(http_error)?;
     Ok(Completion::Commit(revoked))
 }

@@ -199,6 +199,7 @@ async fn identity<T: MysqlTransaction>(
     Ok(p)
 }
 async fn create<T: MysqlTransaction>(
+    resolvers: &crate::permissions::EntityResolvers,
     tx: &mut T,
     owner: i64,
     input: &Init,
@@ -210,7 +211,7 @@ async fn create<T: MysqlTransaction>(
     }
     if !input.targets.is_empty() || input.allow_copy {
         report["pendingAccess"] = serde_json::json!(
-            super::grants::validate(tx, owner, &input.targets, input.allow_copy).await?
+            super::grants::validate(tx, resolvers, owner, &input.targets, input.allow_copy).await?
         );
     }
     let plugin = identity(tx, owner, input).await?;
@@ -309,7 +310,7 @@ async fn init_plugin_submission(
     let mut t = transaction_outcome::run(
         &state.mysql,
         async |tx| {
-            create(tx, user.id.into(), &input)
+            create(&state.entity_resolvers, tx, user.id.into(), &input)
                 .await
                 .map(Completion::Commit)
         },

@@ -275,6 +275,17 @@ export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
       const suffix = revision === undefined ? '' : '?revision=' + encodeURIComponent(revision)
       return client.get('/plugins/publication-requests/' + id + suffix)
     },
+    getSubmissionSource(
+      slug: string,
+      pluginId: number | null
+    ): Promise<{
+      listingType: 'plugin' | 'skill' | null
+      access: PluginAccessResponse | null
+    }> {
+      const query = new URLSearchParams({ slug })
+      if (pluginId !== null) query.set('plugin_id', String(pluginId))
+      return client.get(`/plugins/submissions/source?${query}`)
+    },
     initSubmission,
     completeSubmission(id: number): Promise<PluginSubmissionCompleteResponse> {
       return client.post(`/plugins/submissions/${id}/complete`)

@@ -123,7 +123,7 @@ async fn complete_plugin_submission(
             }
             let report = report(&package, &row, &staging, &security);
             if let Some(pending) = report.get("pendingAccess") {
-                super::grants::apply(tx, plugin.id, uid, pending).await?;
+                super::grants::apply(tx, &state.entity_resolvers, plugin.id, uid, pending).await?;
             } else if private && plugin.allow_copy {
                 tx.execute("UPDATE plugins SET allow_copy=false WHERE id=?", (plugin.id,)).await.map_err(db_error)?;
             }

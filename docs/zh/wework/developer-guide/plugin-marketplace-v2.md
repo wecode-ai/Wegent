@@ -364,8 +364,13 @@ HTTP 接口不得启动 `publish_official_plugin.py` 子进程，也不得复制
 | POST/PUT/DELETE | `/plugins/marketplace/{id}/install`、`/plugins/installed/{id}`         | 安装、更新、启停和卸载                           |
 | GET/PUT         | `/plugins/marketplace/{id}/access`                                     | 个人所有者原子管理成员/部门 ACL 与 `allowCopy`   |
 | POST            | `/plugins/marketplace/{id}/copy`                                       | 授权接收者复制个人插件                           |
+| GET             | `/plugins/submissions/source`                                          | 查询当前用户的个人插件类型和分享范围             |
 | POST/GET        | `/plugins/submissions/init`、`/{id}/complete`、`/{id}`、`/{id}/cancel` | 迁移后仅用于个人定向分享的制品上传与扫描         |
 | GET/POST/PATCH  | `/admin/plugins/upstreams...`                                          | 暂时保留精选上游能力；不等同 Wework 官方公开流程 |
+
+打开分享窗口时，传入 `slug`，有云端关联时同时传入 `plugin_id`。接口只查询当前用户拥有的个人插件。草稿和已发布插件沿用云端的 `listingType`，首次创建时才从完整的本地详情判断类型。返回的 `access` 非空时，修改分享范围只调用 `PUT /plugins/marketplace/{id}/access`，保留当前共享版本。
+
+首次分享和修改范围均支持用户及用户组。只有部署方注册了 `org_department` 解析器，才能授权给企业部门。部署时先应用迁移 `b76c5148a2df`，再更新后端和 Wework。该迁移为撤销授权时按插件 ID 查询安装记录添加索引。
 
 ### 7.2 企业发布申请
 

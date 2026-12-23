@@ -20,6 +20,7 @@ import { mergeInstalledPlugins } from '@/components/plugins/installedPluginMerge
 import {
   cancelPersonalPluginCloudInstall,
   capturePersonalPluginCloudInstall,
+  waitForPersonalPluginPublication,
 } from './personalPluginCloudInstall'
 import { createPluginCatalogState, type PluginCatalogInput } from './pluginCatalogState'
 import { createPluginWorkspaceOperations } from '@/components/plugins/workspace/pluginWorkspaceOperations'
@@ -458,6 +459,7 @@ test('a pending or failed account install cannot delay another personal plugin',
   )
 
   const firstAttempt = schedule(first)
+  const shareReady = waitForPersonalPluginPublication(first.spec.source.pluginKey)
   const repeatedAttempt = schedule(first)
   const independentAttempt = schedule(second)
   await vi.waitFor(() => expect(onInstalled).toHaveBeenCalledExactlyOnceWith())
@@ -467,6 +469,8 @@ test('a pending or failed account install cannot delay another personal plugin',
   ])
   expect(local.packageCreatedPlugin).not.toHaveBeenCalled()
 
+  // Sharing can read the cloud release before the account installation finishes.
+  await shareReady
   failing.reject(new ApiError('Account install failed', 503))
   await vi.waitFor(() => expect(console.warn).toHaveBeenCalled())
   expect(await firstAttempt).toBe(false)

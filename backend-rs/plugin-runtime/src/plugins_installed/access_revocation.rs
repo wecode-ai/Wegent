@@ -3,11 +3,14 @@
 
 //! The catalog row excludes new installs until grants and device removals commit.
 use super::*;
+use crate::permissions::ResolutionPurpose;
 use crate::plugins_installed::write_coordination::{
     ACQUIRE_WAIT, OPERATION_BUDGET, business_revision, installation_write_revision,
 };
 use brz_mysql::MysqlResult;
+use futures_util::TryStreamExt;
 use serde_json::Value;
+use std::collections::HashSet;
 
 type Recipient = (i64, i64, String, Value);
 
@@ -17,23 +20,23 @@ pub(super) async fn stage<'a>(
     held: &mut Vec<Lease<'a>>,
     owner: i64,
     plugin: i64,
-    name: &str,
-    users: &BTreeMap<i64, String>,
+    access: &grants::Access,
 ) -> MysqlResult<Vec<(i64, i64)>> {
-    let (filter, mut args) = recipient_filter(tx, plugin, name).await?;
-    args.extend([Int(owner), Str(plugin.to_string())]);
-    let mut rows:Vec<Recipient>=tx.fetch_all(
-        format!("SELECT user_id,id,name,JSON_OBJECT('spec',JSON_OBJECT( \
+    let deadline = tokio::time::Instant::now() + OPERATION_BUDGET;
+    // The generated index covers both canonical installation names and legacy aliases.
+    let mut rows: Vec<Recipient> = tx.fetch_all(
+        "SELECT user_id,id,name,JSON_OBJECT('spec',JSON_OBJECT( \
          'revision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.revision'),'0') AS JSON), \
          'writeRevision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.writeRevision'),'0') AS JSON))) \
-         FROM kinds WHERE {filter} kind='InstalledPlugin' AND namespace='default' AND is_active=true \
-         AND user_id<>? AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.pluginId'))=? ORDER BY user_id,name,id"),
-        args).await?;
-    rows.retain(|(user, ..)| !users.contains_key(user));
+         FROM kinds WHERE installed_plugin_id=? AND kind='InstalledPlugin' AND namespace='default' AND is_active=true \
+         AND user_id<>? AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.pluginId'))=? ORDER BY user_id,name,id",
+        (plugin, owner, plugin.to_string())).await?;
+    tokio::time::timeout_at(deadline, retain_revoked(tx, app, access, &mut rows))
+        .await
+        .map_err(|_| coordination_error("plugin_write_busy"))??;
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let deadline = tokio::time::Instant::now() + OPERATION_BUDGET;
     for group in rows.chunk_by(|a, b| a.0 == b.0) {
         let names = group.iter().map(|row| row.2.clone()).collect();
         held.push(
@@ -61,30 +64,71 @@ pub(super) async fn verify(leases: &[Lease<'_>]) -> MysqlResult<()> {
     Ok(())
 }
 
-// The canonical name covers new installs. Include previous grant holders to
-// catch legacy aliases. A group grant needs the full membership check.
-async fn recipient_filter(
+// Resolve only installed accounts. An explicit grant, an approved membership in a
+// granted group or its descendants, or a registered external grant keeps the install.
+async fn retain_revoked(
     tx: &mut MysqlTransactionService,
-    plugin: i64,
-    name: &str,
-) -> MysqlResult<(String, Vec<crate::sql_support::StatementArg>)> {
-    let grants:Vec<(String,String)>=tx.fetch_all(
-        "SELECT entity_type,entity_id FROM resource_members WHERE resource_type IN ('Plugin','PLUGIN') AND resource_id=?",
-        (plugin,)).await?;
-    let mut users = Vec::new();
-    for (kind, id) in grants {
-        match (kind.as_str(), id.parse::<i64>()) {
-            ("user", Ok(id)) => users.push(id),
-            _ => return Ok((String::new(), vec![])),
+    app: &PluginState,
+    access: &grants::Access,
+    rows: &mut Vec<Recipient>,
+) -> MysqlResult<()> {
+    let direct: HashSet<_> = access.ids("user").collect();
+    rows.retain(|(user, ..)| !direct.contains(user.to_string().as_str()));
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let departments: Vec<String> = access.ids("org_department").map(str::to_owned).collect();
+    if !access.has_namespaces() && departments.is_empty() {
+        return Ok(());
+    }
+    let mut users: Vec<_> = rows.iter().map(|r| r.0).collect();
+    users.dedup();
+    let mut retained = HashSet::new();
+    if access.has_namespaces() {
+        for batch in users.chunks(1000) {
+            let placeholders = vec!["?"; batch.len()].join(",");
+            let args = batch
+                .iter()
+                .map(|id| Str(id.to_string()))
+                .collect::<Vec<_>>();
+            let memberships:Vec<(String,String)> = tx.fetch_all(format!(
+                "SELECT m.entity_id,n.name FROM resource_members m JOIN namespace n ON n.id=m.resource_id \
+                 WHERE m.entity_type='user' AND m.entity_id IN ({placeholders}) \
+                 AND m.resource_type IN ('Namespace','NAMESPACE') AND m.status IN ('approved','APPROVED') \
+                 AND n.is_active=true"), args).await?;
+            for (id, path) in memberships {
+                if access.includes_namespace(&path)
+                    && let Ok(user) = id.parse::<i64>()
+                {
+                    retained.insert(user);
+                }
+            }
         }
     }
-    let mut args = vec![Str(name.to_owned())];
-    if users.is_empty() {
-        return Ok(("name=? AND".into(), args));
+    if !departments.is_empty() {
+        users.retain(|user| !retained.contains(user));
+        let departments = &departments;
+        let matched: Vec<_> = stream::iter(users)
+            .map(|user| async move {
+                let ids = app
+                    .entity_resolvers
+                    .match_bindings(
+                        app.redis.as_ref(),
+                        user,
+                        "org_department",
+                        departments,
+                        ResolutionPurpose::ResourceAccess,
+                    )
+                    .await?;
+                Ok::<_, brz_mysql::MysqlError>((!ids.is_empty()).then_some(user))
+            })
+            .buffer_unordered(8)
+            .try_collect()
+            .await?;
+        retained.extend(matched.into_iter().flatten());
     }
-    let (filter, ids) = id_in_clause("user_id", &users);
-    args.extend(ids);
-    Ok((format!("(name=? OR {filter}) AND"), args))
+    rows.retain(|(user, ..)| !retained.contains(user));
+    Ok(())
 }
 
 // The same identity and both revision fences as an individual account uninstall.
