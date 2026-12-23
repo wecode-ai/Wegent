@@ -274,7 +274,10 @@ class SitesService:
             "GET",
             f"/api/v1/projects/{quote(siteid, safe='')}/access",
             params={"target": "inner"},
-            headers={"X-Wegent-Username": username},
+            headers={
+                "X-Wegent-Username": username,
+                "X-Site-Access-Policy-Version": "2",
+            },
         )
         return self._parse_access_policy(payload)
 
@@ -287,14 +290,20 @@ class SitesService:
         subjects: list[str],
         idempotency_key: str,
         request_id: str,
+        department_ids: list[str] | None = None,
+        expected_revision_number: int | None = None,
     ) -> SiteAccessPolicy:
         body: dict[str, Any] = {
             "username": username,
             "target": "inner",
             "audience": audience,
         }
-        if audience == "custom":
+        if audience == "custom" and subjects:
             body["subjects"] = ",".join(subjects)
+        if department_ids is not None:
+            body["department_ids"] = department_ids
+        if expected_revision_number is not None:
+            body["expected_revision_number"] = expected_revision_number
         payload = await self._request(
             "PUT",
             f"/api/v1/projects/{quote(siteid, safe='')}/access",
@@ -303,6 +312,7 @@ class SitesService:
                 "X-Wegent-Username": username,
                 "Idempotency-Key": idempotency_key,
                 "X-Request-ID": request_id,
+                "X-Site-Access-Policy-Version": "2",
             },
         )
         return self._parse_access_policy(payload)

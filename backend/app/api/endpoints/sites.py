@@ -177,6 +177,11 @@ async def get_site_access_policy(
         _raise_sites_error(error)
 
 
+@router.put(
+    "/{siteid}/access",
+    response_model=SiteAccessPolicy,
+    response_model_exclude_none=True,
+)
 async def update_site_access_policy(
     siteid: str,
     payload: SiteAccessPolicyUpdateRequest,
@@ -196,6 +201,8 @@ async def update_site_access_policy(
             username=current_user.user_name,
             audience=payload.audience,
             subjects=payload.subjects,
+            department_ids=payload.department_ids,
+            expected_revision_number=payload.expected_revision_number,
             idempotency_key=idempotency_key,
             request_id=request.state.request_id,
         )

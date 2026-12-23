@@ -172,7 +172,11 @@ impl SitesClient {
             .http
             .endpoint_named(url, profile)
             .map_err(|_| SitesError::InvalidUrl)?;
-        self.send_json(endpoint.get().query(query), username).await
+        let mut request = endpoint.get().query(query);
+        if profile == super::access::ACCESS {
+            request = request.header("x-site-access-policy-version", "2");
+        }
+        self.send_json(request, username).await
     }
 
     /// The deployment endpoint accepts the project identity in the body.
