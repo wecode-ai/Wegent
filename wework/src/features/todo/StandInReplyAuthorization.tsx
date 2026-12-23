@@ -4,19 +4,21 @@ import { SettingsRow, SettingsSwitch } from '@/components/settings/settings-ui'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useState } from 'react'
 
+export type ReplySource = 'dingtalk' | 'email' | 'custom'
+
 export function StandInReplyAuthorization({
   name,
   policy,
   disabled,
   testId,
-  email = false,
+  source,
   onChange,
 }: {
   name: string
   policy: StandInHandlingPolicy
   disabled: boolean
   testId: string
-  email?: boolean
+  source: ReplySource
   onChange(policy: StandInHandlingPolicy): void
 }) {
   const { t } = useTranslation('common')
@@ -44,9 +46,11 @@ export function StandInReplyAuthorization({
         open={confirming}
         title={t('standIn.authorization.allow_title')}
         description={t(
-          email
+          source === 'email'
             ? 'standIn.authorization.allow_description_email'
-            : 'standIn.authorization.allow_description',
+            : source === 'custom'
+              ? 'standIn.authorization.allow_description_custom'
+              : 'standIn.authorization.allow_description',
           { name }
         )}
         cancelLabel={t('standIn.cancel')}

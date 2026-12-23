@@ -2,9 +2,9 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import '@/i18n'
-import { StandInReplyAuthorization } from './StandInReplyAuthorization'
+import { type ReplySource, StandInReplyAuthorization } from './StandInReplyAuthorization'
 
-function fixture(askBeforeAct = true, disabled = false, email = false) {
+function fixture(askBeforeAct = true, disabled = false, source: ReplySource = 'dingtalk') {
   const policy = { automatic: true, askBeforeAct, immediate: false }
   const onChange = vi.fn()
   const user = userEvent.setup()
@@ -13,7 +13,7 @@ function fixture(askBeforeAct = true, disabled = false, email = false) {
       name="产品研发群"
       policy={policy}
       disabled={disabled}
-      email={email}
+      source={source}
       testId="source-reply-policy"
       onChange={onChange}
     />
@@ -53,8 +53,19 @@ describe('source reply authorization', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
+  it('keeps tool approvals separate from a scoped custom connector grant', async () => {
+    const { toggle, user, onChange, policy } = fixture(true, false, 'custom')
+    await user.click(toggle)
+    const dialog = screen.getByRole('alertdialog')
+    expect(dialog).toHaveTextContent('产品研发群')
+    expect(dialog).toHaveTextContent('工具自身的审批仍然有效')
+    expect(onChange).not.toHaveBeenCalled()
+    await user.click(within(dialog).getByTestId('source-reply-policy-allow-replies'))
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ ...policy, askBeforeAct: false })
+  })
+
   it('shows email-specific recipient constraints only for email sources', async () => {
-    const { toggle, user } = fixture(true, false, true)
+    const { toggle, user } = fixture(true, false, 'email')
     await user.click(toggle)
     const dialog = screen.getByRole('alertdialog', { name: '关闭发送前逐次确认？' })
     expect(dialog).toHaveTextContent('新收件人')

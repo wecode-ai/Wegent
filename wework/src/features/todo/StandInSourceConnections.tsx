@@ -36,6 +36,8 @@ import {
 } from './sourceConnectionsModel'
 import { StandInConnectionForm } from './StandInConnectionForm'
 import { StandInProcessingSettings } from './StandInProcessingSettings'
+import type { ReplySource } from './StandInReplyAuthorization'
+import { GIT_CONNECTION_PREFIX } from './standInGitConnectionsModel'
 
 type SourceConnectionsProps = {
   role: StandInRole
@@ -375,11 +377,16 @@ function StandInSourceConnectionsContent({
     : dingTalk && editor === 'kind'
       ? kindRows
       : accountRows
+  const replySource: ReplySource | undefined = provider.id.startsWith(GIT_CONNECTION_PREFIX)
+    ? undefined
+    : dingTalk
+      ? 'dingtalk'
+      : 'custom'
   const policyRows = (combinePolicies ? accountRows.slice(0, 1) : visiblePolicies).map(row => ({
     key: identity(row),
     name: combinePolicies ? t('standIn.workspace.dingtalk_every_message') : row.name,
     policy: row.policy,
-    outbound: dingTalk,
+    outbound: replySource,
     testId:
       row.scope === 'all'
         ? `${prefix}-policy-all-${combinePolicies ? 'messages' : row.kind}`

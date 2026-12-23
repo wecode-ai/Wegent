@@ -373,6 +373,12 @@ Choose manual delegation, approval before operations, or automatic handling inde
 
 Screenshots in a connected conversation are downloaded through its read-only source query into host-generated temporary files, without another operation approval for viewing images. Missing account authentication or revoked source access still requires restoring that connection. To mention a colleague in a group, the stand-in must obtain their real person ID and pass the reply tool's mention parameter; typing “@Name” in the body produces text only. Reply sending still follows the source's confirmation settings, and message acceptance does not prove that the recipient received a mention notification.
 
+<a id="custom-connection-replies"></a>
+
+Select a receive scope for the external connector and expand **Processing**. **Confirm each send** defaults to on for new scopes. To turn it off, check the scope in the dialog, confirm the change and save the assistant settings. Cancel keeps confirmation on. To restore confirmation, turn it back on and save.
+
+This setting covers routine replies under the assistant’s instructions in that scope, independently of when processing starts. It grants no write access to read-only connections and leaves tool approvals intact. Built-in GitHub and GitLab connections still require confirmation for each write.
+
 Open **My assistants → Assistant details → Manage assistant → Connections → source details → Processing**. A DingTalk scope with one policy shows its settings directly. For sources with a collapsed policy summary, select **Configure** to reveal the settings or **Collapse** to hide them. Save the stand-in settings to apply changes:
 
 - **Processing**: Use the menu to choose **Handle manually**, **Queue in background**, or **Handle on trigger**. Background handling waits five minutes from the first pending event of the same source, then evaluates what needs action. New DingTalk sources default to handling on trigger. Saved sources keep their selected processing mode.

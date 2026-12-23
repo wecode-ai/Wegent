@@ -49,6 +49,16 @@ export async function verifyStandInResourceScopes(control, rpc, providerId) {
     await control.command('click', `[data-testid="${prefix}-search"]`)
     for (const resource of ['record-1', 'record-2'])
       await control.command('clickWhenEnabled', `[data-testid="${prefix}-result-${resource}"]`)
+    await control.command('clickWhenEnabled', '[data-testid="stand-in-processing-settings-toggle"]')
+    const policyId = `${prefix}-policy-record-1`
+    const confirm = `[data-testid="${policyId}-confirm-replies"]`
+    await control.command('waitFor', `${confirm}[aria-checked="true"]`)
+    await control.command('clickWhenEnabled', confirm)
+    await control.command('clickWhenEnabled', `[data-testid="${policyId}-keep-confirmation"]`)
+    await control.command('waitFor', `${confirm}[aria-checked="true"]`)
+    await control.command('clickWhenEnabled', confirm)
+    await control.command('clickWhenEnabled', `[data-testid="${policyId}-allow-replies"]`)
+    await control.command('waitFor', `${confirm}[aria-checked="false"]`)
     const draft = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
     assert.deepEqual(draft, all, 'Scope changes are a draft until saved')
     await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-save"]')
@@ -58,6 +68,11 @@ export async function verifyStandInResourceScopes(control, rpc, providerId) {
     assert.deepEqual(
       rows.map(row => row.id),
       ['record-1', 'record-2']
+    )
+    assert.deepEqual(
+      rows.map(row => row.policy.askBeforeAct),
+      [false, true],
+      'Only the explicitly confirmed scope allows continuous replies'
     )
     assert.ok(
       rows.every(
