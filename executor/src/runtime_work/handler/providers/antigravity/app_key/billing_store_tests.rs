@@ -285,7 +285,16 @@ fn invalid_index_payload_only_disables_its_provider() {
                 .unwrap()["model_id"],
             "test-model"
         );
-        for invalid in ["invalid", r#"{"provider_instance_id":"other"}"#] {
+        let mut missing_id = model_index::default_model(Some(&broken.id))
+            .unwrap()
+            .unwrap();
+        missing_id.as_object_mut().unwrap().remove("model_id");
+        let missing_id = missing_id.to_string();
+        for invalid in [
+            "invalid",
+            r#"{"provider_instance_id":"other"}"#,
+            &missing_id,
+        ] {
             provider_db()
                 .unwrap()
                 .execute(

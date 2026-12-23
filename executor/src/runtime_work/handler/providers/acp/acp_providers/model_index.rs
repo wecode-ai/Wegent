@@ -473,17 +473,38 @@ fn default_from_with_overlay(
 // Never route a damaged index hit to another provider. Legacy native rows
 // can omit the instance field, but App Key entries always carry it.
 pub(super) fn decode_payload(id: &str, raw: &[u8]) -> Option<Value> {
-    match serde_json::from_slice::<Value>(raw) {
-        Ok(model)
-            if model.is_object()
-                && model
-                    .get("provider_instance_id")
-                    .map_or(id != app_key::ID, |provider| provider == id) =>
-        {
-            Some(model)
-        }
-        _ => None,
+    let Ok(model) = serde_json::from_slice::<Value>(raw) else {
+        return None;
+    };
+    if !model.is_object()
+        || model
+            .get("provider_instance_id")
+            .is_some_and(|value| value != id)
+    {
+        return None;
     }
+    if id == app_key::ID {
+        let model_id = model["model_id"].as_str()?;
+        if model["runtime"] != "acp"
+            || model["provider_instance_id"] != id
+            || model["provider"] != id
+            || model_id.trim().is_empty()
+            || model["local_model_id"] != model_id
+            || !model["label"].is_string()
+            || !model["is_default"].is_boolean()
+            || model
+                .get("model_family")
+                .is_some_and(|value| SessionModelFamily::deserialize(value).is_err())
+            || model.get("provider_model_aliases").is_some_and(|value| {
+                !value
+                    .as_array()
+                    .is_some_and(|aliases| aliases.iter().all(Value::is_string))
+            })
+        {
+            return None;
+        }
+    }
+    Some(model)
 }
 
 fn default_for_provider(

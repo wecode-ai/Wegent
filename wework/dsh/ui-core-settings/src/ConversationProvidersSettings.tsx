@@ -144,7 +144,10 @@ export function ConversationProvidersSettings() {
     conversationProviderEvents.dispatchEvent(
       new CustomEvent('change', { detail: { deviceId, sourceId, ...change } })
     )
-    providerInvalidations?.postMessage({ deviceId, modelsChanged: change.useAppKey === undefined })
+    providerInvalidations?.postMessage({
+      deviceId,
+      modelsChanged: !change.billingOnly && change.useAppKey === undefined,
+    })
   }
   const refreshCatalog = () => {
     const inventory = catalog.reload().then(() => {
@@ -191,7 +194,11 @@ export function ConversationProvidersSettings() {
         .catch(() => 'save' as const)
       // An invalidation can arrive on either side of the commit, before its receipt.
       if (catalog.getSnapshot() !== snapshot) {
-        refreshCatalog()
+        if (error === 'app_key_unavailable') refreshCatalog()
+        else {
+          void catalog.reload()
+          notifyProviderChange({ billingOnly: true })
+        }
         return
       }
       if (error) {

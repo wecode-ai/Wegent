@@ -24,12 +24,13 @@ pub(super) struct Summary {
     pub status: Discovery,
 }
 
-type Catalog = Vec<(AcpProvider, Arc<Summary>)>;
+type Catalog = Vec<(Arc<AcpProvider>, Arc<Summary>)>;
 
 struct Cache {
     revision: String,
     entries: BTreeMap<String, Arc<Summary>>,
     catalog: Option<Arc<Catalog>>,
+    catalog_dirty: bool,
     defaults: Option<Defaults>,
 }
 
@@ -37,6 +38,7 @@ static CACHE: Mutex<Cache> = Mutex::new(Cache {
     revision: String::new(),
     entries: BTreeMap::new(),
     catalog: None,
+    catalog_dirty: false,
     defaults: None,
 });
 
@@ -60,6 +62,7 @@ fn remember(revision: &str, id: &str, summary: Summary) -> Result<Arc<Summary>, 
                 revision: revision.to_owned(),
                 entries: BTreeMap::new(),
                 catalog: None,
+                catalog_dirty: false,
                 defaults: None,
             },
         );
@@ -85,7 +88,6 @@ pub(super) fn commit_change(
         tx.commit().map_err(store_error)?;
     }
     // Never hold the cache lock over I/O or report a committed write as failed.
-    let _previous;
     if let Ok(mut cache) = CACHE.lock() {
         if cache.revision == before && before != after {
             cache.revision = after;
@@ -96,7 +98,7 @@ pub(super) fn commit_change(
                     discovery.is_some_and(|d| d.error.is_none() && !d.models.is_empty()),
                 );
             }
-            _previous = cache.catalog.take();
+            cache.catalog_dirty = true;
         }
     }
     Ok(())
@@ -329,26 +331,48 @@ pub(super) fn visit(
     if include_models {
         return visit_full(db, &token, consume);
     }
-    {
-        let warm = {
-            let cache = CACHE.lock().map_err(store_error)?;
-            cache.catalog.clone().filter(|_| cache.revision == token)
-        };
-        if let Some(catalog) = warm {
-            for (provider, info) in catalog.iter() {
-                consume(provider.clone(), info.status.clone(), &info.generation)?;
-            }
-            return Ok(());
+    let (previous, dirty) = {
+        let cache = CACHE.lock().map_err(store_error)?;
+        (
+            cache.catalog.clone().filter(|_| cache.revision == token),
+            cache.catalog_dirty,
+        )
+    };
+    if let Some(catalog) = previous.as_ref().filter(|_| !dirty) {
+        for (provider, info) in catalog.iter() {
+            consume(
+                provider.as_ref().clone(),
+                info.status.clone(),
+                &info.generation,
+            )?;
         }
+        return Ok(());
     }
+    // Keep the previous sorted catalog off the write path. Reuse a parsed
+    // config only if its exact summary survived all intervening commits.
+    let mut prior = previous
+        .iter()
+        .flat_map(|entries| entries.iter())
+        .peekable();
     let mut providers = Vec::new();
     let mut query = db
         .prepare("SELECT id,config FROM providers ORDER BY id")
         .map_err(store_error)?;
     let mut rows = query.query([]).map_err(store_error)?;
     while let Some(row) = rows.next().map_err(store_error)? {
-        let provider = read_provider(row)?;
-        providers.push(provider);
+        let id = row
+            .get_ref(0)
+            .map_err(store_error)?
+            .as_str()
+            .map_err(store_error)?;
+        while prior.next_if(|(old, _)| old.id.as_str() < id).is_some() {}
+        if let Some((old, info)) = prior.next_if(|(old, _)| old.id == id) {
+            if cached(&token, id)?.is_some_and(|current| Arc::ptr_eq(&current, info)) {
+                providers.push(old.clone());
+                continue;
+            }
+        }
+        providers.push(Arc::new(read_provider(row)?));
     }
     let ids = providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
     let mut found = summaries(db, &token, &ids)?;
@@ -357,12 +381,17 @@ pub(super) fn visit(
         let info = found
             .remove(&provider.id)
             .ok_or_else(|| invalid_provider("Missing ACP provider summary"))?;
-        consume(provider.clone(), info.status.clone(), &info.generation)?;
+        consume(
+            provider.as_ref().clone(),
+            info.status.clone(),
+            &info.generation,
+        )?;
         catalog.push((provider, info));
     }
     let mut cache = CACHE.lock().map_err(store_error)?;
     if cache.revision == token {
         cache.catalog = Some(Arc::new(catalog));
+        cache.catalog_dirty = false;
     }
     Ok(())
 }

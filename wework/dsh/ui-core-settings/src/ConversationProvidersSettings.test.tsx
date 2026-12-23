@@ -479,13 +479,17 @@ test.each(['superseded', 'committed last', 'unavailable', 'rejected'])(
       if (outcome === 'committed last') app.use_for_new_chats = true
       return { use_for_new_chats: true }
     })
-    const read: StandInExecutorApi['catalog'] = async (_, options) =>
-      options?.billingOnly
+    let inventoryReads = 0
+    const read: StandInExecutorApi['catalog'] = async (_, options) => {
+      if (!options?.billingOnly) inventoryReads++
+      return options?.billingOnly
         ? { models: [], antigravity_app_key: app.use_for_new_chats }
         : { models: [], ...inventory() }
+    }
     const { result } = renderHook(() => useConversationToolCatalog('local', read, true))
     render(<ConversationProvidersSettings />)
     fireEvent.click(await screen.findByTestId('antigravity-billing-app'))
+    const initialReads = inventoryReads
     try {
       expect(screen.getByTestId('antigravity-billing-app')).toHaveAttribute('aria-disabled', 'true')
       expect(app.use_for_new_chats).toBe(outcome === 'superseded')
@@ -506,6 +510,7 @@ test.each(['superseded', 'committed last', 'unavailable', 'rejected'])(
     expect(selected).not.toHaveAttribute('aria-disabled', 'true')
     expect(selected).toHaveAttribute('data-checked')
     expect(result.current.useAppKey).toBe(enabled)
+    if (outcome !== 'unavailable') expect(inventoryReads).toBe(initialReads)
   }
 )
 
