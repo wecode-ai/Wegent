@@ -130,7 +130,10 @@ fn team_options_default_only_uses_filtered_visible_models() {
     );
 
     let visible = build_team_options_response(&policy, vec![default, other]);
-    assert_eq!(visible.default_model.as_ref().map(|model| model.id), Some(7));
+    assert_eq!(
+        visible.default_model.as_ref().map(|model| model.id),
+        Some(7)
+    );
     assert!(visible.default_model_valid);
     assert_eq!(visible.models.len(), 2);
 }
@@ -179,7 +182,10 @@ async fn team_options_hide_allowlist_excluded_default_from_response_json() {
     });
     let config_columns = vec![
         ("system_configs_id", I64(1)),
-        ("system_configs_config_key", Text("knowledge_rerank_policy".into())),
+        (
+            "system_configs_config_key",
+            Text("knowledge_rerank_policy".into()),
+        ),
         ("system_configs_config_value", Text(stored.to_string())),
         ("system_configs_version", I64(1)),
     ];
