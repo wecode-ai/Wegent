@@ -33,6 +33,10 @@ def mount_package_runtime(app: FastAPI) -> None:
     if settings.CHAT_SHELL_MODE == "package":
         from chat_shell.api.v1.response import router
 
+        if settings.STANDALONE_MODE:
+            from app.services.execution.inprocess_chat import track_inprocess_chat
+
+            runtime.state.track_inprocess_chat = track_inprocess_chat
         runtime.include_router(router)
     app.mount(PACKAGE_RUNTIME_PATH, runtime)
 

@@ -76,6 +76,8 @@ pub(crate) struct TaskBulkDeleteRequest {
     pub project_id: Option<i64>,
     #[serde(default, deserialize_with = "ids")]
     pub task_ids: Vec<i64>,
+    #[serde(default)]
+    pub isolate_cleanup_budget: bool,
 }
 
 impl TaskBulkDeleteRequest {
@@ -92,6 +94,11 @@ impl TaskBulkDeleteRequest {
             return Err(format!(
                 "task_ids must contain at most {MAX_TASK_DELETE_BATCH_SIZE} items"
             ));
+        }
+        if self.isolate_cleanup_budget && (self.project_id.is_none() || self.task_ids.len() > 10) {
+            return Err(
+                "isolate_cleanup_budget requires a project batch of at most 10 tasks".into(),
+            );
         }
         Ok(())
     }

@@ -185,6 +185,7 @@ pub(crate) struct ListProjectTasksParams {
     cursor: Option<String>,
     title: Option<String>,
     pub(crate) include_total: bool,
+    pub(crate) include_pending_cleanup: bool,
     pub(crate) client_origin: String,
 }
 
@@ -195,6 +196,7 @@ impl ListProjectTasksParams {
         cursor: Option<String>,
         title: Option<String>,
         include_total: Option<String>,
+        include_pending_cleanup: Option<String>,
         client_origin: Option<String>,
     ) -> Result<Self, FastApiError> {
         Ok(Self {
@@ -203,6 +205,10 @@ impl ListProjectTasksParams {
             cursor: validate_query_string(cursor, "cursor", None, Some(512))?,
             title: validate_query_string(title, "title", Some(1), None)?,
             include_total: parse_include_flag(include_total.as_deref(), "include_total")?,
+            include_pending_cleanup: parse_include_flag(
+                Some(include_pending_cleanup.as_deref().unwrap_or("false")),
+                "include_pending_cleanup",
+            )?,
             client_origin: parse_client_origin(client_origin.as_deref())?,
         })
     }
@@ -277,6 +283,7 @@ pub(crate) fn summary_task_item(task: &ProjectTaskSummary, project_id: i64) -> P
             .unwrap_or(false),
         project_id,
         updated_at: pydantic_datetime(task.updated_at),
+        pending_cleanup: task.pending_cleanup,
     }
 }
 
@@ -325,13 +332,21 @@ pub(crate) async fn list_project_tasks(
     cursor: Option<String>,
     title: Option<String>,
     include_total: Option<String>,
+    include_pending_cleanup: Option<String>,
     deletion_scope: Option<String>,
     task_id: Vec<String>,
     client_origin: Option<String>,
 ) -> Result<ProjectTasksResponse, FastApiError> {
     // FastAPI validates the path/query parameters before the endpoint body.
-    let params =
-        ListProjectTasksParams::parse(page, limit, cursor, title, include_total, client_origin)?;
+    let params = ListProjectTasksParams::parse(
+        page,
+        limit,
+        cursor,
+        title,
+        include_total,
+        include_pending_cleanup,
+        client_origin,
+    )?;
     if let Some(scope) = DeletionScope::parse(deletion_scope.as_deref(), task_id)? {
         if scope == DeletionScope::Ids && params.cursor.is_some() {
             return Err(FastApiError::detail(
@@ -381,6 +396,8 @@ async fn list_project_tasks_inner(
         .map_err(task_list_error)?
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))?;
 
+    let include_pending_cleanup =
+        params.include_pending_cleanup && project.projects_user_id == user_id;
     let total = if params.include_total {
         Some(
             state
@@ -390,6 +407,7 @@ async fn list_project_tasks_inner(
                     Some(project.projects_user_id),
                     Some(&params.client_origin),
                     params.title.as_deref(),
+                    include_pending_cleanup,
                 )
                 .await
                 .map_err(task_list_error)?,
@@ -425,6 +443,7 @@ async fn list_project_tasks_inner(
             Some(&params.client_origin),
             before,
             params.title.as_deref(),
+            include_pending_cleanup,
             skip,
             Some(params.limit + 1),
         )
