@@ -16,7 +16,7 @@ pub use wegent_video_jobs::{
     VideoStatus,
 };
 
-pub(crate) fn services(app: &AppState) -> VideoJobs {
+fn services(app: &AppState) -> VideoJobs {
     let recovery_mode = app.recovery_mode;
     VideoJobs {
         mysql: app.mysql.clone(),
@@ -50,6 +50,26 @@ pub(crate) async fn dispatch(app: &AppState, request: &ExecutionRequest) -> Resu
     let _stream = (request.model_config["modelType"] == "video")
         .then(|| app.shutdown.register(request.subtask_id));
     wegent_video_jobs::dispatch(&services(app), request, &Completion(app)).await
+}
+
+pub(crate) async fn start_tool(
+    app: &AppState,
+    user: i64,
+    task_id: i64,
+    subtask_id: i64,
+    config: Value,
+    input: wegent_video_jobs::VideoInput,
+) -> Result<Value> {
+    wegent_video_jobs::start_tool(
+        &services(app),
+        user,
+        task_id,
+        subtask_id,
+        config,
+        input,
+        &Completion(app),
+    )
+    .await
 }
 
 struct Completion<'a>(&'a AppState);

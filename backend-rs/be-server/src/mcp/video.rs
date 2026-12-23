@@ -210,9 +210,8 @@ async fn call(
             Ok(config) => config,
             Err(error) => return json!({"error":error}),
         };
-    let jobs = crate::background_jobs::video::services(state);
-    Box::pin(wegent_video_jobs::start_tool(
-        &jobs,
+    Box::pin(crate::background_jobs::video::start_tool(
+        state,
         auth.user_id,
         auth.task_id,
         auth.subtask_id,
@@ -225,6 +224,18 @@ async fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn unauthenticated_call_does_not_resolve_the_model() {
+        let db = crate::sql_test_support::mysql_rows::MysqlRows::start(|_| {
+            panic!("anonymous calls must not read MySQL")
+        })
+        .await;
+        let state = crate::app_test_support::app(db.mysql.clone());
+        assert_eq!(
+            call(&state, None, &json!({"prompt":"p"})).await["error"],
+            "Authentication required"
+        );
+    }
     #[test]
     fn lists_video_tool() {
         let request = RpcRequest {

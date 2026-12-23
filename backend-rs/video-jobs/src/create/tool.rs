@@ -16,6 +16,11 @@ pub struct VideoInput {
 }
 
 fn overrides(config: &mut Value, input: &VideoInput) -> Result<()> {
+    if !config.is_object()
+        || !(config["videoConfig"].is_null() || config["videoConfig"].is_object())
+    {
+        bail!("Invalid video model configuration");
+    }
     if let Some(ratio) = input
         .ratio
         .as_deref()
@@ -52,6 +57,7 @@ pub async fn start_tool(
     subtask_id: i64,
     mut config: Value,
     input: VideoInput,
+    completion: &dyn crate::FinishExecution,
 ) -> Result<Value> {
     overrides(&mut config, &input)?;
     let images = media::references(
@@ -107,7 +113,8 @@ pub async fn start_tool(
             .to_owned(),
         video_block_id: format!(
             "video-{}",
-            &wegent_identity::wework_auth_tokens::uuid4_hex().context("system randomness")?[..8]
+            &wegent_identity::wework_auth_tokens::uuid4_hex()
+                .map_err(|_| anyhow::anyhow!("system randomness unavailable"))?[..8]
         ),
         model_config: config,
         message_id: None,
@@ -118,8 +125,16 @@ pub async fn start_tool(
         request_id: None,
         scheduled_token: None,
     };
-    if !persist(state, &poll, "polling").await? {
-        bail!("Video subtask is no longer running")
+    match persist(state, &poll, "polling").await {
+        Ok(true) => (),
+        Ok(false) => bail!("Video subtask is no longer running"),
+        Err(e) => {
+            let error = format!("Failed to persist video job {}: {e}", poll.job_id);
+            completion
+                .finish(task_id, subtask_id, "FAILED", None, Some(&error))
+                .await?;
+            bail!(error)
+        }
     }
     if let Err(e) = enqueue(state, &poll).await {
         let error = format!("Failed to dispatch video job {}: {e}", poll.job_id);
