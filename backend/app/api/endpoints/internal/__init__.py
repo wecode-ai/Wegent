@@ -7,7 +7,6 @@
 from app.core.config import settings
 
 from .attachments import router as attachments_router
-from .bots import router as bots_router
 
 # from .callback import router as callback_router
 # from .chat_storage import router as chat_storage_router
@@ -20,6 +19,9 @@ from .rag_content import router as rag_content_router
 from .services import router as services_router
 from .workspace_archives import router as workspace_archives_router
 
+# from .bots import router as bots_router
+
+
 # RAG router is conditionally imported based on STANDALONE_MODE
 # RAG module is heavy (llama_index, scipy, pandas, grpc) - skip in standalone mode
 if not settings.STANDALONE_MODE:
@@ -27,7 +29,7 @@ if not settings.STANDALONE_MODE:
 
 __all__ = [
     "attachments_router",
-    "bots_router",
+    # "bots_router",
     # "callback_router",
     # "chat_storage_router",
     "conversion_callback_router",

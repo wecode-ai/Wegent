@@ -97,8 +97,9 @@ from app.api.endpoints.adapter import (
     teams,
     templates,
 )
+
+# from app.api.endpoints.internal import bots_router as internal_bots_router
 from app.api.endpoints.internal import attachments_router as internal_attachments_router
-from app.api.endpoints.internal import bots_router as internal_bots_router
 from app.api.endpoints.internal import (
     conversion_callback_router,
     index_callback,
@@ -425,9 +426,9 @@ api_router.include_router(external_wiki_router, tags=["external-wiki"])
 api_router.include_router(
     knowledge_router, prefix="/internal", tags=["internal-knowledge"]
 )
-api_router.include_router(
-    internal_bots_router, prefix="/internal", tags=["internal-bots"]
-)
+# api_router.include_router(
+#     internal_bots_router, prefix="/internal", tags=["internal-bots"]
+# )
 api_router.include_router(
     services_router, prefix="/internal", tags=["internal-services"]
 )
