@@ -776,6 +776,7 @@ fn try_heal_antigravity_row(db: &mut Connection) -> Result<Option<String>, ()> {
     if !prune_discovery(&mut discovery) {
         return Ok(Some(generation));
     }
+    let before = inventory::revision(&tx).map_err(|_| ())?;
     let updated_snapshot = serde_json::to_string(&discovery).map_err(|_| ())?;
     let config = inventory::config(&provider, &discovery, &generation, updated_snapshot.len())
         .map_err(|_| ())?;
@@ -795,7 +796,7 @@ fn try_heal_antigravity_row(db: &mut Connection) -> Result<Option<String>, ()> {
     if written > 0 {
         model_index::replace(&tx, &provider, &discovery).map_err(|_| ())?;
     }
-    tx.commit().map_err(|_| ())?;
+    inventory::commit_change(tx, before, ANTIGRAVITY_ID, None).map_err(|_| ())?;
     Ok(Some(generation))
 }
 

@@ -66,6 +66,32 @@ fn remember(revision: &str, id: &str, summary: Summary) -> Result<Arc<Summary>, 
     Ok(value)
 }
 
+// Only carry summaries over a known single-provider commit. An external
+// writer or an older reader with a different token still forces a fresh read.
+pub(super) fn commit_change(
+    tx: rusqlite::Transaction<'_>,
+    before: String,
+    id: &str,
+    verified: Option<app_key::ReadVersion>,
+) -> Result<(), AppIpcError> {
+    let after = revision(&tx)?;
+    if let Some(read) = verified {
+        read.commit(tx)?;
+    } else {
+        tx.commit().map_err(store_error)?;
+    }
+    // Never hold the cache lock over I/O or report a committed write as failed.
+    let _previous;
+    if let Ok(mut cache) = CACHE.lock() {
+        if cache.revision == before && before != after {
+            cache.revision = after;
+            cache.entries.remove(id);
+            _previous = cache.catalog.take();
+        }
+    }
+    Ok(())
+}
+
 // Keep the full non-App-Key snapshot readable by older executors. Its first
 // config column can serve the small status and generation without loading
 // model data. Older writers replace config on save or write a small error
@@ -150,15 +176,18 @@ impl Summary {
 
 // Search the same summaries as the catalog. Batch cache misses so older
 // snapshots are decoded once per revision, not once per match or page.
-pub(super) fn hidden_providers(db: &Connection, ids: &[&str]) -> Result<Vec<String>, AppIpcError> {
-    let token = revision(db)?;
-    let mut hidden = Vec::new();
+fn summaries(
+    db: &Connection,
+    token: &str,
+    ids: &[&str],
+) -> Result<BTreeMap<String, Arc<Summary>>, AppIpcError> {
+    let mut result = BTreeMap::new();
     let mut missing = Vec::new();
     for &id in ids {
-        match cached(&token, id)? {
-            Some(info) if info.unavailable() => hidden.push(id.to_owned()),
-            Some(_) => {}
-            None => missing.push(id),
+        if let Some(info) = cached(token, id)? {
+            result.insert(id.to_owned(), info);
+        } else {
+            missing.push(id);
         }
     }
     if !missing.is_empty() {
@@ -172,12 +201,20 @@ pub(super) fn hidden_providers(db: &Connection, ids: &[&str]) -> Result<Vec<Stri
             .map_err(store_error)?;
         while let Some(row) = rows.next().map_err(store_error)? {
             let id: String = row.get(0).map_err(store_error)?;
-            if remember(&token, &id, read_summary(row).map_err(store_error)?)?.unavailable() {
-                hidden.push(id);
-            }
+            let summary = remember(token, &id, read_summary(row).map_err(store_error)?)?;
+            result.insert(id, summary);
         }
     }
-    Ok(hidden)
+    Ok(result)
+}
+
+pub(super) fn hidden_providers(db: &Connection, ids: &[&str]) -> Result<Vec<String>, AppIpcError> {
+    let found = summaries(db, &revision(db)?, ids)?;
+    Ok(ids
+        .iter()
+        .filter(|&&id| found.get(id).is_none_or(|s| s.unavailable()))
+        .map(|&id| id.to_owned())
+        .collect())
 }
 
 pub(super) fn unavailable(db: &Connection, id: &str) -> Result<bool, AppIpcError> {
@@ -214,9 +251,9 @@ pub(super) fn visit(
             return Ok(());
         }
     }
-    let mut catalog = Vec::new();
+    let mut providers = Vec::new();
     let mut query = db
-        .prepare(&format!("{} ORDER BY p.id", projection(db)?))
+        .prepare("SELECT id,config FROM providers ORDER BY id")
         .map_err(store_error)?;
     let mut rows = query.query([]).map_err(store_error)?;
     while let Some(row) = rows.next().map_err(store_error)? {
@@ -226,10 +263,15 @@ pub(super) fn visit(
         if id != provider.id || (id == app_key::ID) != (provider.kind == app_key::ID) {
             return Err(invalid_provider("Invalid ACP provider identity"));
         }
-        let info = match cached(&token, &id)? {
-            Some(info) => info,
-            None => remember(&token, &id, read_summary(row).map_err(store_error)?)?,
-        };
+        providers.push(provider);
+    }
+    let ids = providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
+    let mut found = summaries(db, &token, &ids)?;
+    let mut catalog = Vec::with_capacity(providers.len());
+    for provider in providers {
+        let info = found
+            .remove(&provider.id)
+            .ok_or_else(|| invalid_provider("Missing ACP provider summary"))?;
         consume(provider.clone(), info.status.clone(), &info.generation)?;
         catalog.push((provider, info));
     }
@@ -342,6 +384,7 @@ mod tests {
             let before = lookup(&db, &healthy.id).unwrap().unwrap();
             assert!(before.status.models.is_empty());
             assert_eq!(before.status.capabilities["autoReview"], false);
+            persist_provider(&AcpProvider::antigravity(), &discovery, None).unwrap();
             let (catalog, _) = read_catalog(false, false).unwrap();
             assert_eq!(
                 catalog.iter().find(|p| p["id"] == healthy.id).unwrap()["capabilities"],

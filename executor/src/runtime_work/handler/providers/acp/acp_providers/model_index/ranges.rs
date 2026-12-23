@@ -242,7 +242,15 @@ pub(super) fn exact_matches(
                         .last()
                         .filter(|item| item.model.is_none())
                         .map(|item| item.provider.clone());
-                    result.extend(batch.into_iter().filter_map(|item| item.model));
+                    // UNION ALL merges both indexes in key order. The same
+                    // model can straddle a batch boundary when both fields match.
+                    for item in batch {
+                        if item.provider != after || item.ordinal != ordinal {
+                            after = item.provider;
+                            ordinal = item.ordinal;
+                            result.extend(item.model);
+                        }
+                    }
                     if let Some(id) = skip {
                         after = id;
                         ordinal = i64::MAX;
@@ -272,7 +280,7 @@ pub(super) fn exact_query(scoped: bool) -> &'static str {
         "SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
          WHERE provider_id < coalesce(?4, x'') AND (provider_id, ordinal) > (?2, ?3)
            AND model_id = ?1 COLLATE NOCASE
-         UNION
+         UNION ALL
          SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_label
          WHERE provider_id < coalesce(?4, x'') AND (provider_id, ordinal) > (?2, ?3)
            AND label = ?1 COLLATE NOCASE

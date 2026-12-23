@@ -428,6 +428,7 @@ fn mark_unavailable(generation: &str) -> Result<Option<(Connection, String)>, Ap
         error: Some("app_key_unavailable".into()),
         ..Discovery::default()
     };
+    let before = super::inventory::revision(&tx)?;
     let fence = uuid::Uuid::new_v4().to_string();
     tx.execute(
         "UPDATE providers SET snapshot=?2, generation=?3 WHERE id=?1",
@@ -438,7 +439,7 @@ fn mark_unavailable(generation: &str) -> Result<Option<(Connection, String)>, Ap
         ],
     )
     .map_err(store_error)?;
-    tx.commit().map_err(store_error)?;
+    super::inventory::commit_change(tx, before, ID, None)?;
     Ok(Some((db, fence)))
 }
 

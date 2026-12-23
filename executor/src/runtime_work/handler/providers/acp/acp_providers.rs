@@ -370,10 +370,11 @@ impl RuntimeWorkRpcHandler {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(store_error)?;
+        let before = inventory::revision(&tx)?;
         let removed = stored_provider(&tx, id)?;
         tx.execute("DELETE FROM providers WHERE id = ?1", [id])
             .map_err(store_error)?;
-        tx.commit().map_err(store_error)?;
+        inventory::commit_change(tx, before, id, None)?;
         if id == ANTIGRAVITY_ID {
             stale_models::invalidate_cleaned(&provider_db_path());
         }
@@ -455,6 +456,9 @@ impl RuntimeWorkRpcHandler {
         let Some(provider) = needs_update(&tx) else {
             return;
         };
+        let Ok(before) = inventory::revision(&tx) else {
+            return;
+        };
         let discovery = Discovery::authentication_required();
         let Ok(snapshot) = serde_json::to_string(&discovery) else {
             return;
@@ -471,7 +475,7 @@ impl RuntimeWorkRpcHandler {
             ),
             Ok(1)
         ) && model_index::replace(&tx, &provider, &discovery).is_ok()
-            && tx.commit().is_ok()
+            && inventory::commit_change(tx, before, ANTIGRAVITY_ID, None).is_ok()
         {
             stale_models::record_cleaned(&provider_db_path(), expected_generation.to_owned());
             self.live_acp_sessions
@@ -737,6 +741,7 @@ fn persist_provider(
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(store_error)?;
+    let before = inventory::revision(&tx)?;
     let previous = if previous_generation.is_some() {
         stored_provider(&tx, &provider.id)?
     } else {
@@ -774,14 +779,16 @@ fn persist_provider(
         ));
     }
     model_index::replace(&tx, provider, discovery)?;
-    if provider.id == app_key::ID {
-        discovery
-            .app_key_read
-            .ok_or_else(|| invalid_provider("Missing App Key authorization"))?
-            .commit(tx)?;
+    let verified = if provider.id == app_key::ID {
+        Some(
+            discovery
+                .app_key_read
+                .ok_or_else(|| invalid_provider("Missing App Key authorization"))?,
+        )
     } else {
-        tx.commit().map_err(store_error)?;
-    }
+        None
+    };
+    inventory::commit_change(tx, before, &provider.id, verified)?;
     if provider.id == ANTIGRAVITY_ID && !stale_models::has_stale_models(discovery) {
         stale_models::record_cleaned(&provider_db_path(), generation);
     }

@@ -436,6 +436,12 @@ mod tests {
                 .enumerate()
                 .all(|(ordinal, model)| model["model_id"] == format!("example-{ordinal}")));
         }
+        let exact = exact_matches(&db, "example", None).unwrap();
+        assert_eq!(exact.len(), discovery.models.len());
+        assert!(exact
+            .iter()
+            .enumerate()
+            .all(|(n, m)| m["model_id"] == format!("example-{n}")));
         let unique = page_from(&db, "example-1", None, None).unwrap();
         assert_eq!(unique.models, [json!({"model_id":"example-1"})]);
         assert!(unique.next_cursor.is_none());
