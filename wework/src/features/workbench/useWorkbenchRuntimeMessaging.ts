@@ -1378,7 +1378,9 @@ export function useWorkbenchRuntimeMessaging({
                 modelType: overrideSelection.modelType,
                 modelOptions: overrideSelection.options ?? {},
               }
-          : {}
+          : intent.modelOptions
+            ? { modelOptions: intent.modelOptions }
+            : {}
         : null
       const executionModel = options?.taskCreateRequest?.modelId
         ? {

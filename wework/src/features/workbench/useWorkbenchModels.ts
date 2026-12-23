@@ -34,6 +34,8 @@ export function useWorkbenchModels({
   api,
   locked,
   enabled = true,
+  deviceId = null,
+  cloudOnly = false,
   filterModel,
   scopeKey = DEFAULT_MODEL_SCOPE_KEY,
   persistSelection = true,
@@ -66,6 +68,8 @@ export function useWorkbenchModels({
           api,
           locked,
           enabled,
+          deviceId,
+          cloudOnly,
           filterModel,
           scopeKey,
           persistSelection,
@@ -81,6 +85,8 @@ export function useWorkbenchModels({
       api,
       locked,
       enabled,
+      deviceId,
+      cloudOnly,
       filterModel,
       scopeKey,
       persistSelection,
@@ -95,6 +101,8 @@ export function useWorkbenchModels({
     return {
       enabled,
       selectionReady,
+      deviceId,
+      cloudOnly,
       scopeKey,
       models: source.getCatalog(filterModel).models,
       config: view.effectiveSelectionConfig,
@@ -109,6 +117,8 @@ export function useWorkbenchModels({
     derive,
     enabled,
     selectionReady,
+    deviceId,
+    cloudOnly,
     scopeKey,
     source,
     filterModel,
@@ -140,6 +150,7 @@ export function useWorkbenchModels({
     'window',
     LOCAL_MODEL_SETTINGS_CHANGED_EVENT,
     () => {
+      if (cloudOnly || deviceId) return
       api.refresh?.({ scope: 'local' })
       void source.loadModels()
     },
@@ -390,7 +401,10 @@ export function useWorkbenchModels({
     getSelectedModelForScope,
     getSelectedModelOptionsForScope,
     selectionRevision: snapshot.selectionRevision,
-    isLoading: enabled && snapshot.isLoading,
+    isLoading: enabled && (snapshot.isLoading || snapshot.deviceCatalogLoading),
     error: enabled ? snapshot.error : null,
+    providerInstances: enabled ? snapshot.providerInstances : undefined,
+    deviceCatalogLoading: enabled && snapshot.deviceCatalogLoading,
+    deviceCatalogError: enabled ? snapshot.deviceCatalogError : null,
   }
 }

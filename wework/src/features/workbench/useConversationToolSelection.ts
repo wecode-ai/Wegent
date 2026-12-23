@@ -62,6 +62,7 @@ export interface UseConversationToolSelectionOptions {
   ownershipKey: string
   deviceId: string | null | undefined
   readCatalog: StandInExecutorApi['catalog'] | undefined
+  providerInstances?: ConversationToolInstance[]
   models: UnifiedModel[]
   selectedModel: UnifiedModel | null
   boundToolId?: string
@@ -93,6 +94,7 @@ export function useConversationToolSelection({
   ownershipKey,
   deviceId,
   readCatalog,
+  providerInstances,
   models,
   selectedModel,
   boundToolId,
@@ -107,8 +109,9 @@ export function useConversationToolSelection({
   const catalog = useConversationToolCatalog(
     deviceId,
     readCatalog,
-    enabled && (catalogEnabled || toolMenuOpen)
+    enabled && providerInstances === undefined && (catalogEnabled || toolMenuOpen)
   )
+  const effectiveInstances = providerInstances ?? catalog.instances
   const { toolIndex, conversationTools, hasSelectableTools } = useMemo(() => {
     if (!enabled) {
       return {
@@ -117,7 +120,7 @@ export function useConversationToolSelection({
         hasSelectableTools: false,
       }
     }
-    const tools = conversationExecutionTools(models, catalog.instances ?? [], canSwitchTools)
+    const tools = conversationExecutionTools(models, effectiveInstances ?? [], canSwitchTools)
     const list = [...tools.values()]
     let hasSelectable = false
     if (canSwitchTools) {
@@ -129,7 +132,7 @@ export function useConversationToolSelection({
       }
     }
     return { toolIndex: tools, conversationTools: list, hasSelectableTools: hasSelectable }
-  }, [enabled, models, catalog.instances, canSwitchTools])
+  }, [enabled, models, effectiveInstances, canSwitchTools])
   const selectedToolId = boundToolId ?? draftToolId
   const conversationTool = selectedToolId ? toolIndex.get(selectedToolId) : undefined
   const unavailableDraftTool = Boolean(
@@ -168,14 +171,15 @@ export function useConversationToolSelection({
     },
     [modelTool?.id, onSelectModel, ownershipKey, scopeKey, selectedModel]
   )
+  const { failed: catalogFailed, reload: reloadCatalog } = catalog
   const handleToolMenuOpenChange = useCallback(
     (open: boolean) => {
       setToolMenuOpen(open)
-      if (open && catalog.failed) {
-        catalog.reload()
+      if (open && catalogFailed) {
+        reloadCatalog()
       }
     },
-    [catalog]
+    [catalogFailed, reloadCatalog]
   )
 
   return {

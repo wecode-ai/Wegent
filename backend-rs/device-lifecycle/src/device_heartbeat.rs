@@ -65,6 +65,14 @@ fn error_ack(message: &str) -> Value {
     serde_json::to_value(ErrorAck { error: message }).expect("a string serializes")
 }
 
+fn remote_task_access_enabled(features: Option<&Value>) -> bool {
+    features
+        .and_then(|value| value.get("remoteTaskAccess"))
+        .and_then(|value| value.get("enabled"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
 /// One validated `DeviceHeartbeatPayload`.
 struct HeartbeatPayload {
     device_id: String,
@@ -179,6 +187,15 @@ pub async fn heartbeat(
     };
 
     let online = device::get_online(state.redis, user_id, &route_id).await;
+    let previous_remote_task_access =
+        remote_task_access_enabled(online.as_ref().and_then(|doc| doc.get("runtime_features")));
+    let next_remote_task_access = payload
+        .runtime_features
+        .as_ref()
+        .map(|features| remote_task_access_enabled(Some(features)))
+        .unwrap_or(previous_remote_task_access);
+    let remote_task_access_changed =
+        online.is_some() && previous_remote_task_access != next_remote_task_access;
     if let Some(online_socket_id) = online
         .as_ref()
         .and_then(|online| online.get("socket_id"))
@@ -266,6 +283,27 @@ pub async fn heartbeat(
         .await;
     }
     let runtime_auth_missing = runtime_auth_missing(payload.runtime_auth_files.as_ref());
+    if remote_task_access_changed {
+        let status = online
+            .as_ref()
+            .and_then(|doc| doc.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or("online");
+        let status_payload = json!({ "device_id": route_id, "status": status });
+        if let Err(error) = effects
+            .emit_local(DeviceEvent::Status, user_id, &status_payload)
+            .await
+        {
+            tracing::warn!(%error, user_id, "device:status remoteTaskAccess delivery failed");
+        }
+        super::device_lifecycle::publish_chat_event(
+            state.redis,
+            "device:status",
+            &status_payload,
+            user_id,
+        )
+        .await;
+    }
     if let Err(error) = broadcast_slot_update(state, effects.as_ref(), user_id, &route_id).await {
         tracing::warn!(%error, user_id, "device:slot_update heartbeat delivery failed");
     }
@@ -679,5 +717,17 @@ mod tests {
             capabilities.get("digest").and_then(Value::as_str),
             Some("d")
         );
+    }
+
+    #[test]
+    fn remote_task_access_enabled_detects_consent_toggles() {
+        assert!(!remote_task_access_enabled(None));
+        assert!(!remote_task_access_enabled(Some(&json!({}))));
+        assert!(!remote_task_access_enabled(Some(&json!({
+            "remoteTaskAccess": { "version": 1, "enabled": false }
+        }))));
+        assert!(remote_task_access_enabled(Some(&json!({
+            "remoteTaskAccess": { "version": 1, "enabled": true }
+        }))));
     }
 }
