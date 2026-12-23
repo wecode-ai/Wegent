@@ -36,6 +36,7 @@ async fn bulk_delete_tasks_route(
             project,
             &origin,
             &body.task_ids,
+            body.isolate_cleanup_budget,
         )
         .await);
     }

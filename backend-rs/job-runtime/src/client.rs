@@ -1,6 +1,9 @@
 //! Application-owned durable task submission and distributed-lock access.
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
 use anyhow::{Context, Result, bail};
 use brz_schedule::{Job, JobProvider, LockProvider, SubmitResult};
@@ -11,8 +14,15 @@ use super::config::BackgroundJobsConfig;
 
 pub(super) struct Providers {
     pub jobs: Arc<dyn JobProvider>,
+    pub dedicated: BTreeMap<String, Arc<dyn JobProvider>>,
     pub locks: Arc<dyn LockProvider>,
-    pub policies: std::collections::BTreeMap<String, u32>,
+    pub policies: BTreeMap<String, u32>,
+}
+
+impl Providers {
+    fn jobs_for(&self, name: &str) -> &dyn JobProvider {
+        self.dedicated.get(name).unwrap_or(&self.jobs).as_ref()
+    }
 }
 
 #[derive(Clone)]
@@ -38,11 +48,22 @@ impl BackgroundJobsClient {
         &self,
         jobs: Arc<dyn JobProvider>,
         locks: Arc<dyn LockProvider>,
-        policies: std::collections::BTreeMap<String, u32>,
+        policies: BTreeMap<String, u32>,
+    ) -> Result<()> {
+        self.bind_dedicated_providers(jobs, locks, policies, BTreeMap::new())
+    }
+
+    pub(super) fn bind_dedicated_providers(
+        &self,
+        jobs: Arc<dyn JobProvider>,
+        locks: Arc<dyn LockProvider>,
+        policies: BTreeMap<String, u32>,
+        dedicated: BTreeMap<String, Arc<dyn JobProvider>>,
     ) -> Result<()> {
         self.providers
             .set(Providers {
                 jobs,
+                dedicated,
                 locks,
                 policies,
             })
@@ -93,7 +114,7 @@ impl BackgroundJobsClient {
             .get()
             .context("background job providers have not started")?;
         Ok(providers
-            .jobs
+            .jobs_for(name)
             .get(&format!("{name}:{deduplication_key}"))
             .await?)
     }
@@ -126,7 +147,7 @@ impl BackgroundJobsClient {
         if let Some(at) = run_at {
             job.run_at_ms = at.timestamp_millis();
         }
-        Ok(providers.jobs.submit(job).await?)
+        Ok(providers.jobs_for(name).submit(job).await?)
     }
 }
 
