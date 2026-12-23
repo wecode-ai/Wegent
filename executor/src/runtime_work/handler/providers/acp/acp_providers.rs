@@ -49,6 +49,9 @@ pub(super) struct Discovery {
     pub(super) error: Option<String>,
     capabilities: Value,
     models: Vec<ProviderModel>,
+    // New snapshots keep the model list in provider_models.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    indexed_models: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     provider_model_aliases: Vec<String>,
 }
@@ -180,29 +183,15 @@ impl AcpProvider {
     }
 
     fn public_models<'a>(&'a self, discovery: &'a Discovery) -> impl Iterator<Item = Value> + 'a {
-        self.public_models_with_overlay(discovery, None)
-    }
-
-    fn public_models_with_overlay<'a>(
-        &'a self,
-        discovery: &'a Discovery,
-        overlay: Option<&'a stale_models::StaleAntigravityOverlay>,
-    ) -> impl Iterator<Item = Value> + 'a {
         let supported_command_approvals =
             supported_command_approvals(&self.kind, &discovery.capabilities);
-        let aliases: &[String] = match overlay {
-            Some(overlay) => overlay.cleaned_aliases(),
-            None => &discovery.provider_model_aliases,
-        };
+        let aliases = &discovery.provider_model_aliases;
         discovery
             .models
             .iter()
-            .filter(move |model| overlay.is_none_or(|overlay| !overlay.is_stale(&model.id)))
             .enumerate()
             .map(move |(index, model)| {
-                let is_default = model.is_default
-                    || (index == 0
-                        && overlay.is_some_and(|overlay| overlay.promotes_first_to_default()));
+                let is_default = model.is_default;
                 let mut entry = json!({
                     "runtime": "acp", "provider": self.id, "provider_instance_id": self.id,
                     "model_id": model.id, "local_model_id": model.id, "label": model.label,
@@ -512,22 +501,18 @@ fn provider_with_generation(
     db: &Connection,
     id: &str,
 ) -> Result<(AcpProvider, String), AppIpcError> {
-    db.query_row(
-        "SELECT config, generation FROM provider_bindings WHERE id = ?1",
-        [id],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-    )
-    .optional()
-    .map_err(store_error)?
-    .map(|(data, generation)| {
-        let provider: AcpProvider = serde_json::from_str(&data).map_err(store_error)?;
-        if provider.id != id || (id == app_key::ID) != (provider.kind == app_key::ID) {
-            return Err(invalid_provider("Invalid ACP provider identity"));
-        }
-        Ok((provider, generation))
-    })
-    .transpose()?
-    .ok_or_else(|| AppIpcError::new("provider_unavailable", "ACP provider is not configured"))
+    let _snapshot = if db.is_autocommit() {
+        Some(db.unchecked_transaction().map_err(store_error)?)
+    } else {
+        None
+    };
+    let missing = || AppIpcError::new("provider_unavailable", "ACP provider is not configured");
+    let provider = stored_provider(db, id)?.ok_or_else(missing)?;
+    if provider.id != id || (id == app_key::ID) != (provider.kind == app_key::ID) {
+        return Err(invalid_provider("Invalid ACP provider identity"));
+    }
+    let generation = generation_in(db, id)?.ok_or_else(missing)?;
+    Ok((provider, generation))
 }
 
 fn stored_provider(db: &Connection, id: &str) -> Result<Option<AcpProvider>, AppIpcError> {
@@ -588,32 +573,15 @@ pub(super) fn read_catalog(
     } else {
         None
     };
-    let mut query = db
-        .prepare(if include_models {
-            inventory::FULL
-        } else {
-            inventory::SUMMARY
-        })
-        .map_err(store_error)?;
-    let rows = query
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(store_error)?;
-    let mut models = Vec::new();
+    let tx = db.transaction().map_err(store_error)?;
+    let mut visible = Vec::new();
     let mut disconnected = false;
-    for row in rows {
-        let (config, snapshot, generation) = row.map_err(store_error)?;
-        let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
-        let discovery: Discovery = serde_json::from_str(&snapshot).map_err(store_error)?;
+    let mut overlay = None;
+    inventory::visit(&tx, |provider, discovery, generation| {
         let mut descriptor = provider.descriptor(&discovery, include_config);
         if provider.id == app_key::ID {
             disconnected = discovery.error.is_some();
-            descriptor["use_for_new_chats"] = json!(app_key::billing(&db)?.0);
+            descriptor["use_for_new_chats"] = json!(app_key::billing(&tx)?.0);
         }
         match provider.id.as_str() {
             ANTIGRAVITY_ID => descriptors[0] = descriptor,
@@ -623,14 +591,18 @@ pub(super) fn read_catalog(
             }
             _ => descriptors.push(descriptor),
         }
-        if include_models {
-            let overlay = stale_antigravity.as_deref().filter(|overlay| {
-                provider.id == ANTIGRAVITY_ID && overlay.generation() == generation
-            });
-            models.extend(provider.public_models_with_overlay(&discovery, overlay));
+        if include_models && discovery.error.is_none() && discovery.indexed_models {
+            if provider.id == ANTIGRAVITY_ID {
+                overlay = stale_antigravity
+                    .as_deref()
+                    .filter(|value| value.generation() == generation);
+            }
+            visible.push(provider.id);
         }
-    }
-    drop(query);
+        Ok(())
+    })?;
+    let models = inventory::catalog_models(&tx, &visible, overlay)?;
+    drop(tx);
     if disconnected {
         app_key::resume_cleanup(db)?;
     }
@@ -727,26 +699,12 @@ fn provider_db() -> Result<Connection, AppIpcError> {
         )
         .map_err(store_error)?;
     }
-    // The generation follows a potentially large discovery snapshot in the row.
-    // Read it from the index without walking the snapshot's overflow pages.
-    db.execute(
-        "CREATE INDEX IF NOT EXISTS providers_binding ON providers(id, generation)",
-        [],
-    )
-    .map_err(store_error)?;
     model_index::initialize(&mut db)?;
-    inventory::sync_pending(&mut db)?;
     Ok(db)
 }
 
 fn generation_in(db: &Connection, id: &str) -> Result<Option<String>, AppIpcError> {
-    db.query_row(
-        "SELECT generation FROM provider_bindings WHERE id = ?1",
-        [id],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(store_error)
+    Ok(inventory::lookup(db, id)?.map(|entry| entry.generation.clone()))
 }
 
 pub(super) fn provider_generation(id: &str) -> Result<Option<String>, AppIpcError> {
@@ -755,13 +713,7 @@ pub(super) fn provider_generation(id: &str) -> Result<Option<String>, AppIpcErro
 
 #[cfg(test)]
 pub(super) fn provider_model_revision() -> Result<String, AppIpcError> {
-    provider_db()?
-        .query_row(
-            "SELECT revision FROM provider_model_revision WHERE id = 1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(store_error)
+    inventory::revision(&provider_db()?)
 }
 
 fn persist_provider(
@@ -778,14 +730,25 @@ fn persist_provider(
     } else {
         None
     };
-    let config = serde_json::to_string(provider).map_err(store_error)?;
-    let snapshot = serde_json::to_string(discovery).map_err(store_error)?;
+    let config = if provider.id == app_key::ID {
+        app_key::saved_config(&tx, provider)?
+    } else {
+        serde_json::to_string(provider).map_err(store_error)?
+    };
+    // The legacy healer needs the original models only while pruning is pending.
+    let stale = provider.id == ANTIGRAVITY_ID && stale_models::has_stale_models(discovery);
+    let snapshot = if stale {
+        serde_json::to_string(discovery)
+    } else {
+        serde_json::to_string(&inventory::compact(discovery))
+    }
+    .map_err(store_error)?;
     let generation = uuid::Uuid::new_v4().to_string();
     let written = match previous_generation {
-        Some(previous) => tx.execute(
-            "UPDATE providers SET config = ?2, snapshot = ?3, generation = ?4
-             WHERE id = ?1 AND (SELECT generation FROM provider_bindings WHERE id = ?1) = ?5",
-            params![provider.id, config, snapshot, generation, previous],
+        Some(previous) if generation_in(&tx, &provider.id)?.as_deref() != Some(previous) => Ok(0),
+        Some(_) => tx.execute(
+            "UPDATE providers SET config = ?2, snapshot = ?3, generation = ?4 WHERE id = ?1",
+            params![provider.id, config, snapshot, generation],
         ),
         None => tx.execute(
             "INSERT OR IGNORE INTO providers (id, config, snapshot, generation) VALUES (?1, ?2, ?3, ?4)",
@@ -800,7 +763,6 @@ fn persist_provider(
     }
     model_index::replace(&tx, provider, discovery)?;
     if provider.id == app_key::ID {
-        app_key::write_billing(&tx, true, Some(provider.billing_version))?;
         discovery
             .app_key_read
             .ok_or_else(|| invalid_provider("Missing App Key authorization"))?
@@ -808,7 +770,7 @@ fn persist_provider(
     } else {
         tx.commit().map_err(store_error)?;
     }
-    if provider.id == ANTIGRAVITY_ID && !stale_models::has_stale_models(discovery) {
+    if provider.id == ANTIGRAVITY_ID && !stale {
         stale_models::record_cleaned(&provider_db_path(), generation);
     }
     Ok(previous)
@@ -854,6 +816,7 @@ pub(super) async fn discover(launch: &Launch) -> Discovery {
     match tokio::time::timeout(PROBE_TIMEOUT, AcpSession::launch(launch, None)).await {
         Ok(Ok(session)) => Discovery {
             app_key_read: None,
+            indexed_models: false,
             error: None,
             capabilities: json!({
                 "loadSession": session.can_resume(),

@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[path = "billing_store_tests.rs"]
+mod billing_store;
+
 #[test]
 fn key_loss_only_invalidates_the_matching_connection() {
     use super::super::{persist_provider, provider_generation, read_catalog, AcpProvider};

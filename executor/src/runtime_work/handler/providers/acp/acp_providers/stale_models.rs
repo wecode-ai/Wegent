@@ -98,14 +98,6 @@ impl StaleAntigravityOverlay {
         self.promote_first_to_default && self.first_surviving_model_id.as_deref() == Some(model_id)
     }
 
-    pub(super) fn promotes_first_to_default(&self) -> bool {
-        self.promote_first_to_default
-    }
-
-    pub(super) fn cleaned_aliases(&self) -> &[String] {
-        &self.cleaned_aliases
-    }
-
     /// Reconciles `is_default` and `provider_model_aliases` on surviving
     /// Antigravity payloads so unhealed index reads match `prune_discovery` +
     /// `AcpProvider::public_models` identically.
@@ -784,7 +776,8 @@ fn try_heal_antigravity_row(db: &mut Connection) -> Result<Option<String>, ()> {
     if !prune_discovery(&mut discovery) {
         return Ok(Some(generation));
     }
-    let updated_snapshot = serde_json::to_string(&discovery).map_err(|_| ())?;
+    let updated_snapshot =
+        serde_json::to_string(&inventory::compact(&discovery)).map_err(|_| ())?;
     let written = tx
         .execute(
             "UPDATE providers SET snapshot = ?2

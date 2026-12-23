@@ -33,8 +33,35 @@ impl super::AcpProvider {
 }
 
 // An explicit App Key setup predating the selector is already opted in.
-// Keep billing outside providers so changing it preserves paged model cursors.
+// Store the preference in the existing provider config, separate from model data.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Preference {
+    enabled: bool,
+    version: i64,
+}
+
 pub(super) fn billing(db: &Connection) -> Result<(bool, i64), AppIpcError> {
+    let config: Option<String> = db
+        .query_row("SELECT config FROM providers WHERE id=?1", [ID], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(store_error)?;
+    let Some(config) = config else {
+        return Ok((true, 0));
+    };
+    let mut config: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&config).map_err(store_error)?;
+    if let Some(value) = config.remove("billing") {
+        let pref: Preference = serde_json::from_value(value).map_err(store_error)?;
+        if pref.version < 0 {
+            return Err(super::invalid_provider(
+                "Invalid Antigravity billing version",
+            ));
+        }
+        return Ok((pref.enabled, pref.version));
+    }
+    // Read a preview install without creating, migrating or clearing its tables.
     if !model_index::table_exists(db, "antigravity_billing").map_err(store_error)? {
         return Ok((true, 0));
     }
@@ -53,6 +80,35 @@ pub(super) fn billing(db: &Connection) -> Result<(bool, i64), AppIpcError> {
             "Invalid Antigravity billing preference",
         )),
     }
+}
+
+fn next_preference(
+    db: &Connection,
+    enabled: bool,
+    expected: Option<i64>,
+) -> Result<(Preference, bool), AppIpcError> {
+    let (current, version) = billing(db)?;
+    if expected.is_some_and(|expected| version != expected) {
+        return Err(AppIpcError::new(
+            "acp_provider_update_conflict",
+            "Antigravity billing changed",
+        ));
+    }
+    let changed = enabled != current;
+    let version = version
+        .checked_add(i64::from(changed))
+        .ok_or_else(|| super::invalid_provider("Invalid Antigravity billing version"))?;
+    Ok((Preference { enabled, version }, changed))
+}
+
+pub(super) fn saved_config(
+    db: &Connection,
+    provider: &super::AcpProvider,
+) -> Result<String, AppIpcError> {
+    let (preference, _) = next_preference(db, true, Some(provider.billing_version))?;
+    let mut config = serde_json::to_value(provider).map_err(store_error)?;
+    config["billing"] = serde_json::to_value(preference).map_err(store_error)?;
+    Ok(config.to_string())
 }
 
 // A quick-chat window can submit an old draft before a settings notification
@@ -111,32 +167,53 @@ pub(in crate::runtime_work::handler) async fn billing_snapshot(
     Ok(serde_json::json!({"models": [], "antigravity_app_key": generation.is_some() && enabled}))
 }
 
-pub(super) fn write_billing(
+fn has_models(db: &Connection) -> Result<bool, AppIpcError> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM provider_models WHERE provider_id=?1)",
+        [ID],
+        |r| r.get(0),
+    )
+    .map_err(store_error)
+}
+
+fn write_billing(
     tx: &rusqlite::Transaction<'_>,
     enabled: bool,
     expected: Option<i64>,
 ) -> Result<(), AppIpcError> {
-    let (current, version) = billing(tx)?;
-    if expected.is_some_and(|expected| version != expected) {
-        return Err(AppIpcError::new(
-            "acp_provider_update_conflict",
-            "Antigravity billing changed",
-        ));
-    }
-    if enabled == current {
+    let (preference, changed) = next_preference(tx, enabled, expected)?;
+    if !changed {
         return Ok(());
     }
-    if version == 0 {
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS antigravity_billing (
-            id TEXT PRIMARY KEY REFERENCES providers(id) ON DELETE CASCADE,
-            enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), version INTEGER NOT NULL CHECK(version > 0))").map_err(store_error)?;
+    // The existing AFTER UPDATE trigger invalidates every catalog cursor. This
+    // transaction only changes billing, so retain its original model revision.
+    let revision = super::inventory::revision(tx)?;
+    let json = serde_json::to_string(&preference).map_err(store_error)?;
+    let info = super::inventory::lookup(tx, ID)?
+        .ok_or_else(|| super::invalid_provider("Missing App Key provider"))?;
+    // A preview row can still contain the full model list. Reuse the committed
+    // index on the first actual edit. Leave invalid snapshots and fences intact.
+    let updated = if info.status.error.is_none() && info.status.indexed_models && has_models(tx)? {
+        let snapshot = serde_json::to_string(&info.status).map_err(store_error)?;
+        tx.execute("UPDATE providers SET config=json_set(config, '$.billing', json(?2)), snapshot=?3 WHERE id=?1",
+            rusqlite::params![ID, json, snapshot])
+    } else {
+        tx.execute("UPDATE providers SET config=json_set(config, '$.billing', json(?2)) WHERE id=?1",
+            rusqlite::params![ID, json])
+    }.map_err(store_error)?;
+    if updated != 1
+        || tx
+            .execute(
+                "UPDATE provider_model_revision SET revision=?1 WHERE id=1",
+                [revision],
+            )
+            .map_err(store_error)?
+            != 1
+    {
+        return Err(super::invalid_provider(
+            "Missing Antigravity billing configuration",
+        ));
     }
-    tx.execute(
-        "INSERT INTO antigravity_billing(id,enabled,version) VALUES (?1,?2,1)
-        ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled, version=version+1",
-        rusqlite::params![ID, enabled],
-    )
-    .map_err(store_error)?;
     Ok(())
 }
 
@@ -185,15 +262,10 @@ fn persist_billing(verified: Option<(String, i64, ReadVersion)>) -> Result<(), A
         .filter(|p| p.id == ID && p.kind == ID)
         .ok_or_else(|| super::invalid_provider("Invalid App Key provider identity"))?;
     if let Some((generation, _, _)) = &verified {
-        let ready: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM provider_bindings WHERE id=?1 AND generation=?2
-             AND EXISTS(SELECT 1 FROM provider_inventory WHERE provider_id=?1 AND has_models=1))",
-                [ID, generation],
-                |row| row.get(0),
-            )
-            .map_err(store_error)?;
-        if !ready {
+        if super::generation_in(&tx, ID)?.as_ref() != Some(generation)
+            || super::inventory::unavailable(&tx, ID)?
+            || !has_models(&tx)?
+        {
             return Err(AppIpcError::new(
                 "acp_provider_update_conflict",
                 "Refresh App Key before switching",
@@ -344,29 +416,26 @@ fn mark_unavailable(generation: &str) -> Result<Option<(Connection, String)>, Ap
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(store_error)?;
-    let unavailable = Discovery {
-        error: Some("app_key_unavailable".into()),
-        ..Discovery::default()
-    };
-    let status = serde_json::to_string(&unavailable).map_err(store_error)?;
-    let fence = uuid::Uuid::new_v4().to_string();
-    let changed = tx
-        .execute(
-            "UPDATE provider_inventory SET status=?3, has_models=0, invalidated_generation=?4
-             WHERE provider_id=?1 AND invalidated_generation IS NULL AND status<>?3
-             AND EXISTS(SELECT 1 FROM providers INDEXED BY providers_binding WHERE id=?1 AND generation=?2)",
-            rusqlite::params![ID, generation, status, fence],
-        )
-        .map_err(store_error)?;
-    if changed == 0 {
+    if super::generation_in(&tx, ID)?.as_deref() != Some(generation)
+        || super::inventory::unavailable(&tx, ID)?
+    {
         return Ok(None);
     }
     stored_provider(&tx, ID)?
         .filter(|p| p.id == ID && p.kind == ID)
         .ok_or_else(|| super::invalid_provider("Invalid App Key provider identity"))?;
+    let status = Discovery {
+        error: Some("app_key_unavailable".into()),
+        ..Discovery::default()
+    };
+    let fence = uuid::Uuid::new_v4().to_string();
     tx.execute(
-        "UPDATE provider_model_revision SET revision=?1 WHERE id=1",
-        [&fence],
+        "UPDATE providers SET snapshot=?2, generation=?3 WHERE id=?1",
+        rusqlite::params![
+            ID,
+            serde_json::to_string(&status).map_err(store_error)?,
+            fence
+        ],
     )
     .map_err(store_error)?;
     tx.commit().map_err(store_error)?;
@@ -376,16 +445,14 @@ fn mark_unavailable(generation: &str) -> Result<Option<(Connection, String)>, Ap
 // Reuse the exact database connection. A cancelled sender or a previous
 // process may have committed the fence without finishing the cleanup.
 pub(super) fn resume_cleanup(db: Connection) -> Result<(), AppIpcError> {
-    let fence: Option<String> = db
-        .query_row(
-            "SELECT invalidated_generation FROM provider_inventory
-         WHERE provider_id=?1 AND invalidated_generation IS NOT NULL
-         AND EXISTS(SELECT 1 FROM provider_models WHERE provider_id=?1)",
-            [ID],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(store_error)?;
+    let fence = {
+        let tx = db.unchecked_transaction().map_err(store_error)?;
+        let Some(fence) = super::inventory::cleanup_generation(&tx)? else {
+            return Ok(());
+        };
+        let pending = has_models(&tx)?;
+        pending.then_some(fence)
+    };
     if let Some(fence) = fence {
         schedule_cleanup(db, fence)?;
     }
@@ -423,19 +490,23 @@ fn schedule_cleanup(mut db: Connection, fence: String) -> Result<(), AppIpcError
 }
 
 // The fence hides the entire old index before cleanup starts. Reconnection
-// replaces the inventory row atomically, stopping even a partially completed job.
+// replaces the provider snapshot atomically, stopping even a partially completed job.
 fn clean_invalidated_models(db: &mut Connection, fence: &str) -> Result<(), AppIpcError> {
     const BATCH: usize = 32;
     loop {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(store_error)?;
-        let count = tx.execute(
-            "DELETE FROM provider_models WHERE provider_id=?1 AND ordinal IN
-             (SELECT ordinal FROM provider_models WHERE provider_id=?1 ORDER BY ordinal LIMIT ?2)
-             AND EXISTS (SELECT 1 FROM provider_inventory WHERE provider_id=?1 AND invalidated_generation=?3)",
-            rusqlite::params![ID, BATCH, fence],
-        ).map_err(store_error)?;
+        if super::inventory::cleanup_generation(&tx)?.as_deref() != Some(fence) {
+            return Ok(());
+        }
+        let count = tx
+            .execute(
+                "DELETE FROM provider_models WHERE provider_id=?1 AND ordinal IN
+             (SELECT ordinal FROM provider_models WHERE provider_id=?1 ORDER BY ordinal LIMIT ?2)",
+                rusqlite::params![ID, BATCH],
+            )
+            .map_err(store_error)?;
         tx.commit().map_err(store_error)?;
         if count < BATCH {
             return Ok(());

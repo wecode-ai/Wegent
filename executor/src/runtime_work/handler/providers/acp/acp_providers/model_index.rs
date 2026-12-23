@@ -6,7 +6,10 @@ use super::*;
 
 #[path = "model_index/ranges.rs"]
 mod ranges;
-use ranges::{exact_ranges, fuzzy_ranges, unavailable};
+use inventory::unavailable;
+pub(in crate::runtime_work::handler) use ranges::search;
+#[cfg(test)]
+use ranges::{exact_matches, exact_query, fuzzy_matches, FUZZY_QUERY};
 
 #[path = "model_index/page.rs"]
 mod page;
@@ -119,7 +122,6 @@ pub(super) fn initialize(db: &mut Connection) -> Result<(), AppIpcError> {
     db.pragma_update(None, "foreign_keys", true)
         .map_err(store_error)?;
     page::initialize(db)?;
-    inventory::initialize(db)?;
     if table_exists(db, "provider_model_search").map_err(store_error)? {
         initialize_pinned_index(db)?;
         if !table_exists(db, "provider_approval_capabilities").map_err(store_error)? {
@@ -189,7 +191,6 @@ pub(super) fn replace(
     provider: &AcpProvider,
     discovery: &Discovery,
 ) -> Result<(), AppIpcError> {
-    inventory::replace(db, &provider.id, discovery)?;
     let auto_review = discovery
         .capabilities
         .get("autoReview")
@@ -281,57 +282,6 @@ pub(super) fn search_scope(provider: &str) -> String {
     format!("z{}z", search_text(provider))
 }
 
-fn apply_stale_overlay(
-    mut models: Vec<Value>,
-    overlay: Option<&stale_models::StaleAntigravityOverlay>,
-) -> Vec<Value> {
-    let Some(overlay) = overlay else {
-        return models;
-    };
-    models.retain_mut(|model| {
-        if overlay.is_stale_payload(model) {
-            return false;
-        }
-        overlay.normalize_payload(model);
-        true
-    });
-    models
-}
-
-pub(in crate::runtime_work::handler) fn search(
-    name: &str,
-    provider: Option<&str>,
-) -> Result<Vec<Value>, AppIpcError> {
-    let path = provider_db_path();
-    if !path.try_exists().map_err(store_error)? {
-        return Ok(Vec::new());
-    }
-    let mut db = provider_db()?;
-    let overlay = if stale_models::should_check_provider(provider) {
-        stale_models::ensure_antigravity_clean(&mut db, &path)?
-    } else {
-        None
-    };
-    let snapshot = db.transaction().map_err(store_error)?;
-    let matched = apply_stale_overlay(
-        exact_matches(&snapshot, name, provider)?,
-        overlay.as_deref(),
-    );
-    let matched = if matched.is_empty() {
-        apply_stale_overlay(
-            fuzzy_matches(&snapshot, name, provider)?,
-            overlay.as_deref(),
-        )
-    } else {
-        matched
-    };
-    drop(snapshot);
-    if provider.is_none_or(|id| id == app_key::ID) {
-        app_key::resume_cleanup(db)?;
-    }
-    Ok(matched)
-}
-
 pub(in crate::runtime_work::handler) fn pinned_model(
     provider: &str,
     model_id: &str,
@@ -353,7 +303,11 @@ pub(in crate::runtime_work::handler) fn pinned_model(
     } else {
         None
     };
-    let mut model = pinned_model_detail_from(&db, provider, model_id)?;
+    let snapshot = db.transaction().map_err(store_error)?;
+    if unavailable(&snapshot, provider)? {
+        return Ok(None);
+    }
+    let mut model = pinned_model_detail_from(&snapshot, provider, model_id)?;
     if let (Some(model), Some(overlay)) = (model.as_mut(), overlay.as_deref()) {
         if overlay.is_promoted_default(model_id) {
             model["is_default"] = json!(true);
@@ -373,7 +327,6 @@ const PINNED_MODEL_DETAIL_QUERY: &str = "
     JOIN providers AS provider ON provider.id = model.provider_id
     LEFT JOIN provider_approval_capabilities AS caps ON caps.provider_id = model.provider_id
     WHERE model.model_id = ?1 COLLATE BINARY AND model.provider_id = ?2
-      AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?2)
     ORDER BY model.ordinal LIMIT 1
 ";
 
@@ -418,7 +371,6 @@ const PINNED_MODEL_QUERY: &str = "
     FROM provider_models AS model INDEXED BY provider_models_pinned
     JOIN providers AS provider ON provider.id = model.provider_id
     WHERE model.model_id = ?1 COLLATE BINARY AND model.provider_id = ?2
-      AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?2)
     ORDER BY model.ordinal LIMIT 1
 ";
 
@@ -447,7 +399,11 @@ fn read_pinned_model(provider: &str, model_id: &str) -> Result<Option<PinnedMode
     {
         return Ok(None);
     }
-    pinned_model_from(&db, provider, model_id)
+    let snapshot = db.transaction().map_err(store_error)?;
+    if unavailable(&snapshot, provider)? {
+        return Ok(None);
+    }
+    pinned_model_from(&snapshot, provider, model_id)
 }
 
 fn pinned_model_from(
@@ -466,104 +422,6 @@ fn pinned_model_from(
     .map_err(store_error)
 }
 
-fn exact_matches(
-    db: &Connection,
-    name: &str,
-    provider: Option<&str>,
-) -> Result<Vec<Value>, AppIpcError> {
-    let mut statement = db
-        .prepare_cached(exact_query(provider.is_some()))
-        .map_err(store_error)?;
-    let mut result = Vec::new();
-    let mut read = |args: &[&dyn rusqlite::ToSql]| -> Result<(), AppIpcError> {
-        let rows = statement
-            .query_map(args, |row| row.get::<_, String>(0))
-            .map_err(store_error)?;
-        for row in rows {
-            result.push(serde_json::from_str(&row.map_err(store_error)?).map_err(store_error)?);
-        }
-        Ok(())
-    };
-    if let Some(provider) = provider {
-        read(&[&name, &provider])?;
-    } else {
-        for (start, pos, end) in exact_ranges(db, "", -1)? {
-            read(&[&name, &start, &pos, &end])?;
-        }
-    }
-    Ok(result)
-}
-
-fn exact_query(scoped: bool) -> &'static str {
-    // A scoped OR predicate can scan every model for the selected provider.
-    // Merge the two indexed ranges while returning each row only once.
-    // Resolve the indexed key first. A separate NOT EXISTS predicate is
-    // evaluated for every duplicate label, even for a disabled provider.
-    if scoped {
-        "SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
-         WHERE model_id = ?1 COLLATE NOCASE AND provider_id =
-           (SELECT ?2 WHERE NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?2))
-         UNION ALL
-         SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_label
-         WHERE label = ?1 COLLATE NOCASE AND model_id != ?1 COLLATE NOCASE AND provider_id =
-           (SELECT ?2 WHERE NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?2))
-         ORDER BY provider_id, ordinal"
-    } else {
-        "SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
-         WHERE provider_id < coalesce(?4, x'') AND (provider_id, ordinal) > (?2, ?3)
-           AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=provider_models.provider_id) AND model_id = ?1 COLLATE NOCASE
-         UNION ALL
-         SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_label
-         WHERE provider_id < coalesce(?4, x'') AND (provider_id, ordinal) > (?2, ?3)
-           AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=provider_models.provider_id) AND label = ?1 COLLATE NOCASE AND model_id != ?1 COLLATE NOCASE
-         ORDER BY provider_id, ordinal"
-    }
-}
-
-fn fuzzy_query_text(name: &str, provider: Option<&str>) -> String {
-    let phrase = format!(
-        "{{model_id label}} : \"{}\"",
-        search_text(&name.to_lowercase())
-    );
-    match provider {
-        Some(provider) => format!("scope : \"{}\" AND {phrase}", search_scope(provider)),
-        None => phrase,
-    }
-}
-
-fn fuzzy_matches(
-    db: &Connection,
-    name: &str,
-    provider: Option<&str>,
-) -> Result<Vec<Value>, AppIpcError> {
-    if let Some(id) = provider {
-        if unavailable(db, id)? {
-            return Ok(Vec::new());
-        }
-    }
-    let query = fuzzy_query_text(name, provider);
-    let [(lo, hi), (second_lo, second_hi)] = fuzzy_ranges(db, 0)?;
-    let mut statement = db.prepare_cached(FUZZY_QUERY).map_err(store_error)?;
-    let rows = statement
-        .query_map(params![query, lo, hi, second_lo, second_hi], |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(store_error)?;
-    rows.map(|row| serde_json::from_str(&row.map_err(store_error)?).map_err(store_error))
-        .collect()
-}
-
-const FUZZY_QUERY: &str = "
-    WITH spans(lo, hi) AS (VALUES (?2, ?3), (?4, ?5))
-    SELECT model.payload FROM spans CROSS JOIN provider_model_search
-    CROSS JOIN provider_model_search_keys AS key ON key.rowid = provider_model_search.rowid
-    CROSS JOIN provider_models AS model USING (provider_id, ordinal)
-    WHERE spans.lo < spans.hi AND provider_model_search MATCH ?1
-      AND provider_model_search.rowid > spans.lo AND provider_model_search.rowid <= spans.hi
-      AND NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=key.provider_id)
-    ORDER BY key.provider_id, key.ordinal
-";
-
 pub(in crate::runtime_work::handler) fn default_model(
     provider: Option<&str>,
 ) -> Result<Option<Value>, AppIpcError> {
@@ -577,7 +435,8 @@ pub(in crate::runtime_work::handler) fn default_model(
     } else {
         None
     };
-    default_from_with_overlay(&db, provider, overlay.as_deref())
+    let snapshot = db.transaction().map_err(store_error)?;
+    default_from_with_overlay(&snapshot, provider, overlay.as_deref())
 }
 
 #[cfg(test)]
@@ -591,30 +450,36 @@ fn default_from_with_overlay(
     overlay: Option<&stale_models::StaleAntigravityOverlay>,
 ) -> Result<Option<Value>, AppIpcError> {
     if let Some(provider) = provider {
+        if unavailable(db, provider)? {
+            return Ok(None);
+        }
         return default_for_provider(db, provider, overlay);
     }
-    let first: Option<String> = db
-        .query_row(
-            "SELECT provider_id FROM provider_inventory WHERE has_models = 1 ORDER BY provider_id LIMIT 1",
-            [],
-            |row| row.get(0),
+    // Seek directly to the next provider, stopping at the second visible one.
+    let mut next = db
+        .prepare_cached(
+            "SELECT provider_id FROM provider_models WHERE provider_id > ?1 ORDER BY provider_id LIMIT 1",
         )
+        .map_err(store_error)?;
+    let mut after = String::new();
+    let mut only = None;
+    while let Some(id) = next
+        .query_row([&after], |row| row.get::<_, String>(0))
         .optional()
-        .map_err(store_error)?;
-    let Some(provider) = first else {
-        return Ok(None);
-    };
-    let another: bool = db
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM provider_inventory WHERE has_models = 1 AND provider_id > ?1)",
-            [&provider],
-            |row| row.get(0),
-        )
-        .map_err(store_error)?;
-    if another {
-        return Ok(None);
+        .map_err(store_error)?
+    {
+        if !unavailable(db, &id)? {
+            if only.is_some() {
+                return Ok(None);
+            }
+            only = Some(id.clone());
+        }
+        after = id;
     }
-    default_for_provider(db, &provider, overlay)
+    match only {
+        Some(id) => default_for_provider(db, &id, overlay),
+        None => Ok(None),
+    }
 }
 
 fn default_for_provider(
@@ -661,8 +526,7 @@ fn default_for_provider(
     }
     let mut query = db
         .prepare_cached(
-            "SELECT payload, is_default FROM provider_models WHERE provider_id =
-               (SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM invalidated_providers WHERE provider_id=?1))
+            "SELECT payload, is_default FROM provider_models WHERE provider_id = ?1
              ORDER BY is_default DESC, ordinal LIMIT 2",
         )
         .map_err(store_error)?;
@@ -688,16 +552,19 @@ fn default_for_provider(
 }
 
 #[cfg(test)]
+const TEST_PROVIDERS: &str = "
+    CREATE TABLE providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL,
+                            generation TEXT NOT NULL DEFAULT 'legacy');
+";
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn exact_selection_uses_both_indexes_and_updates_with_provider_metadata() {
         let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE TABLE providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL);",
-        )
-        .unwrap();
+        db.execute_batch(TEST_PROVIDERS).unwrap();
         let provider = AcpProvider::antigravity();
         let discovery = Discovery {
             models: vec![
@@ -717,7 +584,7 @@ mod tests {
             ..Discovery::default()
         };
         db.execute(
-            "INSERT INTO providers VALUES (?1, ?2, ?3)",
+            "INSERT INTO providers(id, config, snapshot) VALUES (?1, ?2, ?3)",
             params![
                 provider.id,
                 serde_json::to_string(&provider).unwrap(),
@@ -764,7 +631,7 @@ mod tests {
         let other = AcpProvider::opencode();
         let tx = db.transaction().unwrap();
         tx.execute(
-            "INSERT INTO providers VALUES (?1, ?2, ?3)",
+            "INSERT INTO providers(id, config, snapshot) VALUES (?1, ?2, ?3)",
             params![
                 other.id,
                 serde_json::to_string(&other).unwrap(),
@@ -980,16 +847,16 @@ mod tests {
     #[test]
     fn fuzzy_lookup_migrates_legacy_models_and_uses_fts_literal_queries() {
         let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE TABLE providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL);",
-        )
-        .unwrap();
+        db.execute_batch(TEST_PROVIDERS).unwrap();
         db.execute_batch(SCHEMA).unwrap();
         let label = "Alpha İ界 🙂%_+\"\0 END";
+        let mut discovery = Discovery::available_for_test();
+        discovery.models[0].id = "first".into();
+        discovery.models[0].label = label.into();
         for provider_id in ["provider", "provider-extra"] {
             db.execute(
-                "INSERT INTO providers VALUES (?1, '{}', '{}')",
-                [provider_id],
+                "INSERT INTO providers(id, config, snapshot) VALUES (?1, '{}', ?2)",
+                params![provider_id, serde_json::to_string(&discovery).unwrap()],
             )
             .unwrap();
             db.execute(
@@ -1027,9 +894,8 @@ mod tests {
                 params![
                     format!("label : \"{}\"", search_text("界")),
                     0,
-                    i64::MAX,
-                    0,
-                    0
+                    -1,
+                    i64::MAX
                 ],
                 |row| row.get::<_, String>(3),
             )
@@ -1059,17 +925,9 @@ mod tests {
     #[test]
     fn discovery_rollback_preserves_existing_fuzzy_matches() {
         let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE TABLE providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL);",
-        )
-        .unwrap();
+        db.execute_batch(TEST_PROVIDERS).unwrap();
         initialize(&mut db).unwrap();
         let provider = AcpProvider::antigravity();
-        db.execute(
-            "INSERT INTO providers VALUES (?1, '{}', '{}')",
-            [&provider.id],
-        )
-        .unwrap();
         let discovery = |ids: &[&str]| Discovery {
             models: ids
                 .iter()
@@ -1084,7 +942,13 @@ mod tests {
         };
         {
             let tx = db.transaction().unwrap();
-            replace(&tx, &provider, &discovery(&["prior-model"])).unwrap();
+            let prior = discovery(&["prior-model"]);
+            tx.execute(
+                "INSERT INTO providers(id, config, snapshot) VALUES (?1, '{}', ?2)",
+                params![provider.id, serde_json::to_string(&prior).unwrap()],
+            )
+            .unwrap();
+            replace(&tx, &provider, &prior).unwrap();
             tx.commit().unwrap();
         }
         db.execute_batch(
