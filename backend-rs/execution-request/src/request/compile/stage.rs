@@ -21,11 +21,28 @@ pub(super) async fn resolve<'a>(
     state: &RequestServices<'_>,
     input: &'a BuildExecutionRequestInput<'_>,
 ) -> Result<(KindRow, Option<&'a str>), FastApiError> {
-    let stage = member(&input.team.json.0, input.task_json)?;
+    let stage = member(&input.team.json.0, input.task_json).inspect_err(|_| {
+        tracing::warn!(
+            task_id = input.task_id,
+            subtask_id = input.assistant_subtask_id,
+            request_id = input.request_id,
+            step = "resolve_pipeline_stage",
+            reason = "invalid_stage_index",
+            "execution request stage lookup failed"
+        );
+    })?;
     let reference = &stage["botRef"];
-    let name = reference["name"]
-        .as_str()
-        .ok_or_else(FastApiError::internal)?;
+    let name = reference["name"].as_str().ok_or_else(|| {
+        tracing::warn!(
+            task_id = input.task_id,
+            subtask_id = input.assistant_subtask_id,
+            request_id = input.request_id,
+            step = "resolve_pipeline_stage",
+            reason = "invalid_stage_bot_reference",
+            "execution request stage lookup failed"
+        );
+        FastApiError::internal()
+    })?;
     let namespace = reference["namespace"].as_str().unwrap_or("default");
     let mut cache = wegent_capabilities::task_skills::kinds::KindCacheStore::new(
         state.mysql,
@@ -37,10 +54,33 @@ pub(super) async fn resolve<'a>(
     let row = cache
         .get_by_name_and_namespace_row(input.team.user_id, "Bot", namespace, name)
         .await
-        .map_err(dependency)?
+        .map_err(|error| compilation_mysql_error(input, "resolve_pipeline_stage_bot", &error))?
         .map(crate::resolution::kinds_row)
-        .ok_or_else(FastApiError::internal)?;
-    if input.bot_ids.first().is_some_and(|id| *id != row.id) {
+        .ok_or_else(|| {
+            tracing::warn!(
+                task_id = input.task_id,
+                subtask_id = input.assistant_subtask_id,
+                request_id = input.request_id,
+                step = "resolve_pipeline_stage_bot",
+                "pipeline stage Bot is unavailable"
+            );
+            FastApiError::internal()
+        })?;
+    if let Some(&expected_bot_id) = input.bot_ids.first()
+        && expected_bot_id != row.id
+    {
+        tracing::warn!(
+            task_id = input.task_id,
+            subtask_id = input.assistant_subtask_id,
+            request_id = input.request_id,
+            current_stage = input.task_json["spec"]["currentStage"]
+                .as_u64()
+                .unwrap_or(0),
+            candidate_bot_id = expected_bot_id,
+            stage_bot_id = row.id,
+            step = "pipeline_stage_bot_check",
+            "pipeline stage Bot identity changed"
+        );
         return Err(FastApiError::internal());
     }
     Ok((row, stage["prompt"].as_str()))
