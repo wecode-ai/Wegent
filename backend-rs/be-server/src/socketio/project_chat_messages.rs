@@ -152,12 +152,10 @@ pub(super) async fn client_message_on(
     tx: &mut impl brz_mysql::MysqlTransaction,
     user_id: i64,
     client_message_id: &str,
-    lock: bool,
 ) -> brz_mysql::MysqlResult<Option<MessageRow>> {
-    let lock = if lock { " FOR UPDATE" } else { "" };
     let sql = format!(
         "SELECT {MESSAGE_COLUMNS} FROM project_chat_messages \
-         WHERE sender_type = 'user' AND sender_id = ? AND client_message_id = ? LIMIT 1{lock}"
+         WHERE sender_type = 'user' AND sender_id = ? AND client_message_id = ? LIMIT 1"
     );
     tx.fetch_optional(&sql, (user_id.to_string(), client_message_id))
         .await
@@ -540,9 +538,6 @@ pub(crate) async fn verify_comment_receipt(mysql: &brz_mysql::MysqlService) -> a
         runtime_activity_key: "",
         status: "completed",
     };
-    mysql
-        .execute(INSERT_MESSAGE_SQL, insert_message_args(&trigger))
-        .await?;
     let replica = MysqlRows::start_results(|_| (vec![("id", MysqlValue::I64(0))], vec![])).await;
     let schema: String = mysql.fetch_one("SELECT DATABASE()", ()).await?;
     let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")?;
@@ -552,6 +547,20 @@ pub(crate) async fn verify_comment_receipt(mysql: &brz_mysql::MysqlService) -> a
         "comment-receipt",
         brz_mysql::MysqlServiceOptions::default(),
     )?;
+    // Keep one sender's missing receipt open while a different sender inserts
+    // into the same empty index range on a separate connection.
+    mysql
+        .with_transaction(async |tx| {
+            assert!(client_message_on(tx, 7, "pending-comment").await?.is_none());
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                split.execute(INSERT_MESSAGE_SQL, insert_message_args(&trigger)),
+            )
+            .await
+            .expect("another sender's receipt lookup blocked the comment insert")?;
+            Ok(())
+        })
+        .await?;
     let app = crate::app_test_support::app(split.clone());
     let mut receipt = None;
     for expected_new in [true, false] {
