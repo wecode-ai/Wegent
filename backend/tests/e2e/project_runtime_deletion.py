@@ -424,14 +424,18 @@ def mark_pending_before_dispatch(user_id):
     # the new assistant is persisted, before the public request can dispatch.
     name = f"e2e_project_fence_{user_id}"
     with SessionLocal() as db:
-        db.execute(text(f"""
+        db.execute(
+            text(
+                f"""
             CREATE TRIGGER {name} AFTER INSERT ON subtasks FOR EACH ROW
             BEGIN
                 IF NEW.user_id = {user_id} AND NEW.role = 'ASSISTANT' THEN
                     UPDATE tasks SET is_active = 4 WHERE id = NEW.task_id;
                 END IF;
             END
-        """))
+        """
+            )
+        )
         db.commit()
     try:
         yield

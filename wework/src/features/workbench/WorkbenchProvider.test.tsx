@@ -21473,4 +21473,118 @@ describe('WorkbenchProvider runtime tasks', () => {
       }),
     })
   })
+
+  test('keeps settled deviceInventory stable during background refreshes and only re-enters syncing from idle or unavailable', async () => {
+    let pendingListDevices = deferred<DeviceInfo[]>()
+    const listDevices = vi.fn().mockImplementation(() => pendingListDevices.promise)
+    const services = createWorkbenchServices({
+      deviceApi: {
+        listDevices: vi
+          .fn()
+          .mockResolvedValue([createDevice({ device_id: 'local-device', device_type: 'local' })]),
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      cloudBackgroundApi: {
+        listTeams: vi.fn().mockResolvedValue([]),
+        listDevices,
+        listRuntimeWork: vi.fn().mockResolvedValue(createRuntimeWork({ projects: [] })),
+      },
+    })
+
+    const observed: string[] = []
+    const statusRefs: unknown[] = []
+    function DeviceInventoryProbe() {
+      const { cloudWorkStatus, refreshDevices } = useWorkbench()
+      if (statusRefs.at(-1) !== cloudWorkStatus) {
+        statusRefs.push(cloudWorkStatus)
+      }
+      if (observed.at(-1) !== cloudWorkStatus.deviceInventory) {
+        observed.push(cloudWorkStatus.deviceInventory)
+      }
+      return (
+        <div>
+          <span data-testid="device-inventory-status">{cloudWorkStatus.deviceInventory}</span>
+          <button type="button" onClick={() => void refreshDevices({ cloudOnly: true })}>
+            refresh cloud only
+          </button>
+          <button type="button" onClick={() => void refreshDevices()}>
+            refresh all devices
+          </button>
+        </div>
+      )
+    }
+
+    render(
+      <WorkbenchProvider user={{ id: 1, user_name: 'alice', email: 'a@b.c' }} services={services}>
+        <DeviceInventoryProbe />
+      </WorkbenchProvider>
+    )
+
+    // 1. Initial load enters syncing from idle, then settles to available.
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('syncing')
+    )
+    const cloudDevice = createDevice({
+      id: 101,
+      device_id: 'cloud-device-1',
+      name: 'Cloud Device 1',
+      status: 'online',
+      device_type: 'cloud',
+    })
+    await act(async () => {
+      pendingListDevices.resolve([cloudDevice])
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('available')
+    )
+
+    // 2. Subsequent cloud-only refresh keeps deviceInventory and cloudWorkStatus reference stable while unchanged.
+    observed.length = 0
+    const settledStatusRef = statusRefs.at(-1)
+    pendingListDevices = deferred<DeviceInfo[]>()
+    await userEvent.click(screen.getByText('refresh cloud only'))
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('available')
+    expect(observed).not.toContain('syncing')
+    expect(statusRefs.at(-1)).toBe(settledStatusRef)
+    await act(async () => {
+      pendingListDevices.resolve([cloudDevice])
+    })
+    expect(statusRefs.at(-1)).toBe(settledStatusRef)
+
+    // 3. Settling to an empty list transitions directly to empty, and a follow-up full refresh stays empty while in-flight.
+    pendingListDevices = deferred<DeviceInfo[]>()
+    await userEvent.click(screen.getByText('refresh cloud only'))
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(3))
+    await act(async () => {
+      pendingListDevices.resolve([])
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('empty')
+    )
+    observed.length = 0
+    pendingListDevices = deferred<DeviceInfo[]>()
+    await userEvent.click(screen.getByText('refresh all devices'))
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(4))
+    expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('empty')
+    expect(observed).not.toContain('syncing')
+
+    // 4. Failure transitions to unavailable, and retrying from unavailable enters syncing before recovering.
+    await act(async () => {
+      pendingListDevices.reject(new Error('gateway unavailable'))
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('unavailable')
+    )
+    pendingListDevices = deferred<DeviceInfo[]>()
+    await userEvent.click(screen.getByText('refresh cloud only'))
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('syncing')
+    )
+    await act(async () => {
+      pendingListDevices.resolve([cloudDevice])
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('available')
+    )
+  })
 })

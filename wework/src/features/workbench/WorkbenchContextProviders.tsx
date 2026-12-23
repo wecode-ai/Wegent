@@ -3,6 +3,7 @@ import {
   WorkbenchOwnerLeaseContext,
   WorkbenchQueueActionsContext,
   WorkbenchSidebarRemindersContext,
+  WorkbenchTaskStatusContext,
 } from './workbenchContexts'
 import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useRuntimeTaskReminders, type RuntimeTaskReminderState } from './runtimeTaskReminders'
@@ -116,6 +117,21 @@ export function WorkbenchContextProviders({
     () => ({ forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError }),
     [forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError]
   )
+  const {
+    services: { deviceApi },
+    setWorkbenchError: setPaneWorkbenchError,
+    sendRuntimePaneGuidance,
+    sendRuntimePaneMessage,
+  } = paneValue
+  const taskStatusActions = useMemo(
+    () => ({
+      deviceApi,
+      setWorkbenchError: setPaneWorkbenchError,
+      sendRuntimePaneGuidance,
+      sendRuntimePaneMessage,
+    }),
+    [deviceApi, setPaneWorkbenchError, sendRuntimePaneGuidance, sendRuntimePaneMessage]
+  )
   return (
     <RuntimeTaskLifecycleProvider store={sharedLifecycleStore} writerStore={lifecycleStore}>
       <AttachmentDownloadProvider
@@ -133,16 +149,18 @@ export function WorkbenchContextProviders({
                     refreshDevices={refreshDevicesAfterRestart}
                   >
                     <WorkbenchQueueActionsContext.Provider value={queueActions}>
-                      <WorkbenchReminderProvider
-                        runtimeWork={value.state.runtimeWork}
-                        lifecycleStore={lifecycleStore}
-                        services={paneValue.services}
-                        publish={publishTaskReminders}
-                      >
-                        <AttachmentPreviewProvider>
-                          <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
-                        </AttachmentPreviewProvider>
-                      </WorkbenchReminderProvider>
+                      <WorkbenchTaskStatusContext.Provider value={taskStatusActions}>
+                        <WorkbenchReminderProvider
+                          runtimeWork={value.state.runtimeWork}
+                          lifecycleStore={lifecycleStore}
+                          services={paneValue.services}
+                          publish={publishTaskReminders}
+                        >
+                          <AttachmentPreviewProvider>
+                            <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                          </AttachmentPreviewProvider>
+                        </WorkbenchReminderProvider>
+                      </WorkbenchTaskStatusContext.Provider>
                     </WorkbenchQueueActionsContext.Provider>
                   </WorkbenchCloudDeviceRestarts>
                 </DesktopGitAccountConfigurationProvider>
