@@ -2,6 +2,13 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 
+const DEVICE_NOT_GRANTED: &str = "plugin_auth_device_not_granted";
+
+fn disabled(reason: &str) -> Value {
+    json!({"status":"need_login","managedState":"disabled","probeOutcome":"confirmed",
+        "reasonCode":reason,"actionScope":"managed"})
+}
+
 pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
     if gitlab_cli::is_target(&payload) {
         return gitlab_cli::health(&payload).await;
@@ -16,8 +23,7 @@ pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
             .await
             .map_err(|e| AppIpcError::new(e.0, e.0))?;
         if device.disconnected {
-            return Ok(json!({"status":"need_login","managedState":"disabled",
-                "probeOutcome":"confirmed","reasonCode":"plugin_auth_sync_disabled","actionScope":"managed"}));
+            return Ok(disabled("plugin_auth_sync_disabled"));
         }
         if spec.managed_recovery_environment.is_some() {
             let mut local = payload;
@@ -26,9 +32,9 @@ pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
         }
         let local = probe_local_health(&plugin_root, &spec, &payload).await?;
         if device.needs_reconnect {
-            return Ok(json!({"status":"need_login","managedState":"disabled",
-                "probeOutcome":"confirmed","reasonCode":"plugin_auth_disconnected",
-                "actionScope":"managed","localAvailable":local["status"] == "ok"}));
+            let mut status = disabled("plugin_auth_disconnected");
+            status["localAvailable"] = json!(local["status"] == "ok");
+            return Ok(status);
         }
         if local["status"] == "need_login" {
             if let Some(managed) = device
@@ -89,7 +95,22 @@ pub(super) async fn probe_local_health(
         DEFAULT_COMMAND_TIMEOUT_SECONDS,
     )
     .await?;
+    // A transferred profile can delegate its health command to the broker.
+    // A confirmed device refusal already answers the device probe. Keep login
+    // on the managed path without a second cloud request or a CLI fallback.
+    if spec.account_auth && prefers_local_login(spec, payload) && device_grant_denied(&result) {
+        return Ok(disabled(DEVICE_NOT_GRANTED));
+    }
     Ok(normalize_status_response(&result, spec, None))
+}
+
+fn device_grant_denied(result: &Value) -> bool {
+    result["status"] == "error"
+        && result["code"] == DEVICE_NOT_GRANTED
+        && result["managedState"] == "unavailable"
+        && result["probeOutcome"] == "confirmed"
+        && result["localAvailable"].is_null()
+        && result["actionScope"] != "local"
 }
 
 fn local_availability(local: &Result<Value, AppIpcError>) -> Value {
@@ -131,6 +152,7 @@ pub(super) fn independent_local_profile(health: &Value) -> bool {
 
 pub(super) fn local_probe_is_final(result: &Value) -> bool {
     independent_local_profile(result)
+        || (result["managedState"] == "disabled" && result["reasonCode"] == DEVICE_NOT_GRANTED)
         || result["status"] == "error"
         || result["probeOutcome"] == "retryable_failure"
 }
