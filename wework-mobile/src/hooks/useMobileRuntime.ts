@@ -70,7 +70,8 @@ const readFailureRecorded = () => {}
 export function useMobileRuntime(
   config: RuntimeSessionConfig | null,
   userId: number,
-  localOptions?: MobileLocalRuntimeOptions
+  localOptions?: MobileLocalRuntimeOptions,
+  followUpPreference: 'queue' | 'guide' = 'queue'
 ): MobileRuntimeState {
   const deviceInventoryRef = useRef<DeviceInfo[]>([])
   const { api, stream, cache, local, cloudConnection, predictions } = useMobileRuntimeSession(
@@ -830,7 +831,13 @@ export function useMobileRuntime(
     setError,
     currentTaskRunning ? currentAddress : null,
     currentTask?.runtime,
-    modelSelection
+    modelSelection,
+    currentTask?.runtime === 'codex' &&
+      (currentTask.executionState?.phase === 'starting' ||
+        currentTask.executionState?.phase === 'running') &&
+      currentTask.modelSelection?.options?.reasoning === 'persistent'
+      ? 'send-only'
+      : followUpPreference
   )
 
   const projectActions = useProjectActions({

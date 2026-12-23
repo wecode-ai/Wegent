@@ -10,7 +10,7 @@ export function mobileFollowUp(
   runtime: string | undefined,
   modelSelection: ModelSelectionConfig | null,
   randomUUID: () => string
-): MobileRuntimeState['followUp'] {
+): NonNullable<MobileRuntimeState['followUp']> {
   const canGuide = (runtime ?? currentAddress.runtime) === 'codex'
   return {
     canGuide,

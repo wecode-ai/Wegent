@@ -72,6 +72,7 @@ export interface MobileRuntimeState {
   selectModel: (model: UnifiedModel, options?: ModelOptions) => void
   selectPermissionMode: (mode: RuntimePermissionMode) => void
   followUp?: {
+    behavior?: import('../../../packages/collaboration/src/composer/composerInputTypes').ComposerFollowUpBehavior
     canGuide: boolean
     submit: (mode: 'queue' | 'guide', message: string, attachmentIds: number[]) => Promise<string>
   }

@@ -30,7 +30,7 @@ describe('creating a conversation on the only computer', () => {
     execution_target_id: null,
   }
   function Harness({ session = config }: { session?: RuntimeSessionConfig }) {
-    state = useMobileRuntime(session, 7)
+    state = useMobileRuntime(session, 7, undefined, 'guide')
     return null
   }
 
@@ -55,6 +55,7 @@ describe('creating a conversation on the only computer', () => {
     await act(() => state.openConversation(state.conversations[0]!))
     const actions = state.followUp!
     expect(actions.canGuide).toBe(true)
+    expect(actions.behavior).toBe('guide')
     mocks.sendMessage.mockResolvedValueOnce({ accepted: true, status: 'queued', queuePosition: 2 })
     await expect(actions.submit('queue', 'later', [42])).resolves.toContain('第2位')
     expect(mocks.sendMessage).toHaveBeenCalledWith(

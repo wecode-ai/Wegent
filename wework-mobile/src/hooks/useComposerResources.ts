@@ -25,7 +25,8 @@ export function useComposerResources(
   setError: (error: string | null) => void,
   runningAddress: RuntimeTaskAddress | null,
   runtime: string | undefined,
-  modelSelection: ModelSelectionConfig | null
+  modelSelection: ModelSelectionConfig | null,
+  behavior: import('../../../packages/collaboration/src/composer/composerInputTypes').ComposerFollowUpBehavior
 ) {
   const uploadAttachment = useCallback(
     async (asset: RuntimeUploadAsset) => {
@@ -68,16 +69,19 @@ export function useComposerResources(
   const followUp = useMemo(
     () =>
       runningAddress
-        ? mobileFollowUp(
-            api,
-            runningAddress,
-            currentAddressRef,
-            runtime,
-            modelSelection,
-            Crypto.randomUUID
-          )
+        ? {
+            behavior,
+            ...mobileFollowUp(
+              api,
+              runningAddress,
+              currentAddressRef,
+              runtime,
+              modelSelection,
+              Crypto.randomUUID
+            ),
+          }
         : undefined,
-    [api, runningAddress, currentAddressRef, runtime, modelSelection]
+    [api, runningAddress, currentAddressRef, runtime, modelSelection, behavior]
   )
   return { uploadAttachment, loadComposerApps, followUp }
 }

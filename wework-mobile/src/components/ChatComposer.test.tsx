@@ -82,6 +82,7 @@ vi.mock('react-native', () => ({
   View: 'View',
 }))
 vi.mock('react-native-paper', () => ({
+  Menu: Object.assign(({ children }: React.PropsWithChildren) => children, { Item: 'MenuItem' }),
   ActivityIndicator: 'ActivityIndicator',
   Text: 'Text',
   useTheme: () => ({
@@ -399,10 +400,15 @@ describe('ChatComposer', () => {
     const props = await render({ running: true, followUp: { canGuide: true, submit } })
     expect(element('chat-guide')).toBeUndefined()
     await act(() => element('chat-input').props.onChangeText('继续检查'))
+    expect(element('chat-stop')).toBeUndefined()
+    expect(element('chat-guide')).toBeUndefined()
+    await act(() =>
+      element('chat-send').props.onLongPress({ nativeEvent: { pageX: 200, pageY: 400 } })
+    )
     await act(() => element('chat-guide').props.onPress())
     expect(element('chat-input').props.value).toBe('继续检查')
     await act(async () => {
-      const press = element('chat-queue').props.onPress
+      const press = element('chat-send').props.onPress
       await Promise.all([press(), press()])
     })
     expect(submit.mock.calls).toEqual([
@@ -414,6 +420,19 @@ describe('ChatComposer', () => {
     expect(element('chat-stop')).toBeDefined()
     expect(props.onStop).not.toHaveBeenCalled()
   })
+
+  it.each(['guide', 'send-only'] as const)(
+    'uses %s for the running primary send action',
+    async behavior => {
+      const submit = vi.fn().mockResolvedValue('已发送引导')
+      await render({ running: true, followUp: { canGuide: true, behavior, submit } })
+      await act(() => element('chat-input').props.onChangeText('继续'))
+      expect(Boolean(element('chat-send').props.onLongPress)).toBe(behavior === 'guide')
+      await act(() => element('chat-send').props.onPress())
+      expect(submit).toHaveBeenCalledWith('guide', '继续', [])
+      expect(element('chat-stop')).toBeDefined()
+    }
+  )
 
   it('allows stopping and ignores a late queue receipt after switching conversations', async () => {
     let finish!: (status: string) => void
@@ -429,7 +448,7 @@ describe('ChatComposer', () => {
     await act(() => element('chat-input').props.onChangeText('later'))
     expect(element('chat-guide')).toBeUndefined()
     await act(() => {
-      void element('chat-queue').props.onPress()
+      void element('chat-send').props.onPress()
     })
     expect(element('chat-stop').props.disabled).toBe(false)
     await act(() => renderer.update(<ChatComposer {...props} conversationKey="second" />))

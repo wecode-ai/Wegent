@@ -1,3 +1,4 @@
+import { primaryComposerSubmitOptions } from '../../../packages/collaboration/src/composer/composerInputTypes'
 import { showErrorAlert } from '@/services/errorAlerts'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import * as DocumentPicker from 'expo-document-picker'
@@ -14,7 +15,7 @@ import {
   TextInput,
   View,
 } from 'react-native'
-import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
+import { ActivityIndicator, Menu, Text, useTheme } from 'react-native-paper'
 
 import { composerLogoUrl, composerMessage } from '@/domain/composerApps'
 import { chatComposerPresentation } from '@/domain/chatComposerPresentation'
@@ -124,6 +125,7 @@ export function ChatComposer({
   const [pending, setPending] = useState(false)
   const submitting = useRef<symbol | null>(null)
   const [receipt, setReceipt] = useState('')
+  const [modeAnchor, setModeAnchor] = useState<{ x: number; y: number } | null>(null)
   const disabled = sending || pending
   useEffect(() => {
     submitting.current = null
@@ -132,6 +134,9 @@ export function ChatComposer({
   useEffect(() => {
     setReceipt('')
   }, [conversationKey, running])
+  useEffect(() => {
+    setModeAnchor(null)
+  }, [conversationKey, running, active])
   const [message, setMessage] = useState('')
   const [focused, setFocused] = useState(false)
   const [goalDraftActive, setGoalDraftActive] = useState(false)
@@ -166,13 +171,23 @@ export function ChatComposer({
     reasoningEfforts.length > 1
       ? Math.max(0, reasoningEfforts.indexOf(reasoningEffort ?? '')) / (reasoningEfforts.length - 1)
       : 0
-  const canSend = Boolean(outgoingMessage) && !disabled && !running && !sendDisabled && !uploading
+  const behavior = followUp?.canGuide ? (followUp.behavior ?? 'queue') : 'queue'
+  const primaryMode = primaryComposerSubmitOptions(running, behavior)?.guideWhenBusy
+    ? 'guide'
+    : 'queue'
+  const canFollowUp = running && followUp && !goalDraftActive && !stopping
+  const chooseMode = canFollowUp && followUp.canGuide && behavior !== 'send-only'
+  const canSend =
+    Boolean(outgoingMessage) &&
+    !disabled &&
+    (!running || canFollowUp) &&
+    !sendDisabled &&
+    !uploading
   const hasStructuredSelection =
     planModeActive || goalDraftActive || attachments.length > 0 || selectedApps.length > 0
   const hasExpandedContext = hasStructuredSelection || uploading
-  const showFollowUp = running && followUp && outgoingMessage && !goalDraftActive
   const expanded =
-    Boolean(showFollowUp || receipt) ||
+    Boolean(receipt) ||
     chatComposerPresentation(active && focused, hasExpandedContext) === 'expanded'
   const glassColorScheme: GlassColorScheme = theme.dark ? 'dark' : 'light'
   const resolvedTestIDs = { ...defaultTestIDs, ...testIDs }
@@ -199,11 +214,14 @@ export function ChatComposer({
       ? ''
       : emptyContextPlaceholder
 
-  const submit = async (override?: string, mode?: 'queue' | 'guide') => {
+  const submit = async (
+    override?: string,
+    mode: 'queue' | 'guide' | undefined = running ? primaryMode : undefined
+  ) => {
     const value = composerMessage(override ?? message, selectedApps)
     if (!value || disabled || sendDisabled || uploading || submitting.current) return
     const attachmentIds = attachments.map(attachment => attachment.id)
-    if (mode && followUp && running && !stopping) {
+    if (mode && canFollowUp) {
       const request = Symbol()
       submitting.current = request
       setPending(true)
@@ -399,11 +417,19 @@ export function ChatComposer({
   )
   const sendButton = (
     <Pressable
-      accessibilityLabel="发送"
+      accessibilityLabel={
+        running ? (primaryMode === 'guide' ? '引导当前回复' : '回复结束后发送') : '发送'
+      }
+      accessibilityHint={chooseMode ? '长按选择发送方式' : undefined}
+      onLongPress={
+        chooseMode
+          ? ({ nativeEvent }) => setModeAnchor({ x: nativeEvent.pageX, y: nativeEvent.pageY })
+          : undefined
+      }
       accessibilityRole="button"
       accessibilityState={{ disabled: !canSend }}
       disabled={!canSend}
-      onPress={() => void submit()}
+      onPress={() => submit()}
       style={({ pressed }) => [styles.actionButton, pressed && styles.pressed]}
       testID={resolvedTestIDs.send}
     >
@@ -460,7 +486,12 @@ export function ChatComposer({
       <Ionicons color={theme.colors.onSurface} name="mic-outline" size={24} />
     </Pressable>
   )
-  const primaryAction = running ? stopButton : outgoingMessage ? sendButton : voiceStartButton
+  const primaryAction =
+    running && (!outgoingMessage || !canFollowUp || pending)
+      ? stopButton
+      : outgoingMessage
+        ? sendButton
+        : voiceStartButton
 
   return (
     <View collapsable={false} ref={wrapperRef}>
@@ -483,40 +514,7 @@ export function ChatComposer({
             pointerEvents={voiceActive ? 'none' : 'auto'}
             style={voiceActive ? styles.voiceHiddenContent : styles.composerBody}
           >
-            {showFollowUp ? (
-              <View style={styles.followUpRow}>
-                {(['queue', 'guide'] as const).map(mode => {
-                  if (mode === 'guide' && !followUp.canGuide) return null
-                  const label = mode === 'queue' ? '加入队列' : '引导'
-                  const blocked = disabled || uploading || stopping || sendDisabled
-                  return (
-                    <Pressable
-                      key={mode}
-                      testID={`chat-${mode}`}
-                      accessibilityRole="button"
-                      accessibilityLabel={label}
-                      accessibilityHint={
-                        mode === 'queue' ? '当前任务结束后发送' : '立即补充当前轮次的指令'
-                      }
-                      accessibilityState={{ disabled: blocked }}
-                      disabled={blocked}
-                      style={({ pressed }) => [
-                        styles.followUpButton,
-                        (pressed || blocked) && styles.pressed,
-                      ]}
-                      onPress={() => submit(undefined, mode)}
-                    >
-                      <Ionicons
-                        name={mode === 'queue' ? 'list-outline' : 'navigate-outline'}
-                        color={theme.colors.primary}
-                        size={17}
-                      />
-                      <Text style={{ color: theme.colors.primary }}>{label}</Text>
-                    </Pressable>
-                  )
-                })}
-              </View>
-            ) : running && receipt ? (
+            {running && receipt && !outgoingMessage ? (
               <Text
                 accessibilityLiveRegion="polite"
                 testID="chat-follow-up-receipt"
@@ -741,6 +739,21 @@ export function ChatComposer({
         </LiquidGlassSurface>
       </LiquidGlassGroup>
 
+      {modeAnchor && chooseMode && canSend && (
+        <Menu visible anchor={modeAnchor} onDismiss={() => setModeAnchor(null)}>
+          {(['queue', 'guide'] as const).map(mode => (
+            <Menu.Item
+              key={mode}
+              testID={`chat-${mode}`}
+              title={mode === 'queue' ? '回复结束后发送' : '引导当前回复'}
+              onPress={() => {
+                setModeAnchor(null)
+                return submit(undefined, mode)
+              }}
+            />
+          ))}
+        </Menu>
+      )}
       <ComposerContextMenu
         anchor={menuAnchor}
         goalDraftActive={goalDraftActive}
@@ -882,14 +895,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   actionButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  followUpRow: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap' },
-  followUpButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 12,
-    minHeight: 48,
-  },
   actions: { height: 44, flexDirection: 'row', alignItems: 'center' },
   actionSpacer: { flex: 1 },
   modelButton: {
