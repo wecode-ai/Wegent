@@ -125,6 +125,19 @@ export async function verifyInteractionArchiving(control, timeoutMs, taskId) {
     await control.command('waitFor', `${PAGE} [data-testid="interaction-list-item"]`, {
       text: item.question,
     })
+    const status = item.mode === 'dismiss' ? 'dismissed' : 'handled'
+    const marker = `[data-testid="interaction-history-status"][data-status="${status}"]`
+    const historyItem = `${PAGE} [data-testid="interaction-list-item"]:has(${marker})`
+    await control.command('waitFor', historyItem, { text: item.question })
+    await control.command('click', historyItem, { text: item.question })
+    await control.command(
+      'waitFor',
+      `${PAGE} [data-testid="interaction-history-summary"]:has(${marker})`,
+      {
+        text: item.question,
+        visible: true,
+      }
+    )
     assert.equal(
       Number(
         await control.command('getElementCount', `${PAGE} [data-testid="interaction-dismiss"]`)

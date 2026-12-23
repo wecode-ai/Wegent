@@ -27,7 +27,7 @@ export type CommitMessageGenerator = (context: {
   stagedDiff: string
 }) => Promise<string>
 
-type EnvironmentWorkspaceTarget = Pick<WorkspaceTarget, 'deviceId' | 'path'> &
+type EnvironmentWorkspaceTarget = Pick<WorkspaceTarget, 'deviceId' | 'path' | 'taskId'> &
   Partial<Pick<WorkspaceTarget, 'source'>>
 
 interface GitRemoteParts {
@@ -364,6 +364,7 @@ function environmentInfoCacheKey(
     projectId: project?.id ?? null,
     deviceId,
     path: target?.path ?? null,
+    taskId: target?.taskId?.trim() || null,
     source: target?.source ?? 'project',
     executionTarget: config?.execution?.targetType ?? 'local',
     workspaceSource: workspace?.source,
@@ -564,6 +565,7 @@ async function runGitCommand(
   path: string,
   options: {
     args?: string[]
+    taskId?: string
     timeoutSeconds?: number
     maxOutputBytes?: number
   } = {}
@@ -573,6 +575,9 @@ async function runGitCommand(
     path,
     timeout_seconds: options.timeoutSeconds ?? 10,
     max_output_bytes: options.maxOutputBytes ?? 4096,
+  }
+  if (options.taskId) {
+    request.task_id = options.taskId
   }
   if (options.args) {
     request.args = options.args
@@ -592,11 +597,13 @@ async function runGitCommand(
 async function probeGitRepository(
   api: DeviceCommandApi,
   deviceId: string,
-  path: string
+  path: string,
+  taskId?: string
 ): Promise<boolean> {
   const response = await api.executeCommand(deviceId, {
     command_key: 'git_is_worktree',
     path,
+    ...(taskId ? { task_id: taskId } : {}),
     args: [path],
     timeout_seconds: 10,
     max_output_bytes: 4096,
@@ -608,12 +615,13 @@ async function probeGitRepository(
 async function loadBranchDiffShortStat(
   api: DeviceCommandApi,
   deviceId: string,
-  path: string
+  path: string,
+  taskId?: string
 ): Promise<string | null> {
   // Compare the current branch with its merge base to the primary branch.
   // This includes committed branch changes as well as tracked worktree changes.
   try {
-    return await runGitCommand(api, deviceId, 'git_branch_diff_shortstat', path)
+    return await runGitCommand(api, deviceId, 'git_branch_diff_shortstat', path, { taskId })
   } catch {
     // No diff base could be resolved, most commonly because HEAD does not
     // exist yet (a repository without commits). Callers use this to decide
@@ -626,14 +634,14 @@ async function commandContext(
   api: DeviceCommandApi,
   project: ProjectWithTasks | null,
   target?: EnvironmentWorkspaceTarget | null
-): Promise<{ deviceId: string; path: string }> {
+): Promise<{ deviceId: string; path: string; taskId?: string }> {
   if (target) {
     const deviceId = target.deviceId.trim()
     const path = target.path.trim()
     if (!deviceId || !path) {
       throw new Error('Workspace target device and path are required')
     }
-    return { deviceId, path }
+    return { deviceId, path, taskId: target.taskId?.trim() || undefined }
   }
 
   if (!project) {
@@ -681,12 +689,14 @@ async function loadProjectEnvironmentUncached(
 
   let deviceId: string
   let path: string
+  let taskId: string | undefined
   try {
     const context = await traceEnvironmentOperation(diagnostics, 'workspace_context', () =>
       commandContext(api, project, target)
     )
     deviceId = context.deviceId
     path = context.path
+    taskId = context.taskId
     logEnvironmentLoad(diagnostics, 'workspace_ready', { deviceId, path })
   } catch (error) {
     return {
@@ -703,24 +713,24 @@ async function loadProjectEnvironmentUncached(
 
   try {
     const branchNamePromise = traceEnvironmentOperation(diagnostics, 'git_branch', () =>
-      runGitCommand(api, deviceId, 'git_branch', path)
+      runGitCommand(api, deviceId, 'git_branch', path, { taskId })
     )
     const diffPromise = traceEnvironmentOperation(diagnostics, 'git_diff', () =>
-      loadBranchDiffShortStat(api, deviceId, path)
+      loadBranchDiffShortStat(api, deviceId, path, taskId)
     ).then(async shortStat => {
       // A successful shortstat includes only tracked changes. Inspect pending
       // files only when shortstat is unavailable, such as before the first commit.
       if (shortStat !== null) return parseGitShortStat(shortStat)
 
       const porcelain = await traceEnvironmentOperation(diagnostics, 'git_status', () =>
-        runGitCommand(api, deviceId, 'git_status_porcelain', path)
+        runGitCommand(api, deviceId, 'git_status_porcelain', path, { taskId })
       ).catch(() => '')
       const lines = porcelain.split('\n').filter(line => line.trim().length > 0)
       const additions = porcelainHasTrackedChanges(lines) ? 0 : lines.length
       return { additions: `+${additions}`, deletions: '-0' }
     })
     const remoteUrlPromise = traceEnvironmentOperation(diagnostics, 'git_remote', () =>
-      runGitCommand(api, deviceId, 'git_remote_url', path)
+      runGitCommand(api, deviceId, 'git_remote_url', path, { taskId })
     ).catch(() => '')
     const branchInfoPromise = Promise.all([branchNamePromise, remoteUrlPromise]).then(
       ([branchName, remoteUrl]) => {
@@ -744,7 +754,9 @@ async function loadProjectEnvironmentUncached(
     logEnvironmentLoad(diagnostics, 'completed', { branchName: branchInfo.branchName })
     return { ...branchInfo, ...diff }
   } catch (error) {
-    const isGitRepository = await probeGitRepository(api, deviceId, path).catch(() => undefined)
+    const isGitRepository = await probeGitRepository(api, deviceId, path, taskId).catch(
+      () => undefined
+    )
     if (isGitRepository === false) {
       return {
         ...environmentWorkspaceInfo,
@@ -876,8 +888,9 @@ export async function loadProjectEnvironmentDiff(
   target?: EnvironmentWorkspaceTarget | null,
   mode: EnvironmentDiffMode = 'branch'
 ): Promise<string> {
-  const { deviceId, path } = await commandContext(api, project, target)
+  const { deviceId, path, taskId } = await commandContext(api, project, target)
   return runGitCommand(api, deviceId, ENVIRONMENT_DIFF_COMMANDS[mode], path, {
+    taskId,
     timeoutSeconds: 30,
     maxOutputBytes: 5 * 1024 * 1024,
   })
