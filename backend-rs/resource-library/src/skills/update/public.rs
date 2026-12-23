@@ -218,8 +218,7 @@ async fn replace_public_skill(
         .ok_or_else(|| bad("File must be a ZIP package (.zip)"))?;
     let doc = store(
         state,
-        skill_id,
-        &skill,
+        (&skill).into(),
         filename,
         Package::Upload(&file.bytes),
         source(&form)?,

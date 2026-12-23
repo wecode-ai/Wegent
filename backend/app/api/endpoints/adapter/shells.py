@@ -192,7 +192,6 @@ def _user_shell_to_unified(
     )
 
 
-# @router.get("/unified/{shell_name}", response_model=dict)
 def get_unified_shell(
     shell_name: str,
     shell_type: Optional[str] = Query(
@@ -258,7 +257,6 @@ def get_unified_shell(
     raise HTTPException(status_code=404, detail="Shell not found")
 
 
-# @router.post("", response_model=dict, status_code=status.HTTP_201_CREATED)
 def create_shell(
     request: ShellCreateRequest,
     group_name: Optional[str] = Query(None, description="Group name (namespace)"),
@@ -392,7 +390,6 @@ def create_shell(
     return _user_shell_to_unified(db_obj).model_dump()
 
 
-# @router.put("/{shell_name}", response_model=dict)
 def update_shell(
     shell_name: str,
     request: ShellUpdateRequest,
@@ -523,7 +520,6 @@ def update_shell(
     return _user_shell_to_unified(shell).model_dump()
 
 
-# @router.delete("/{shell_name}")
 def delete_shell(
     shell_name: str,
     db: Session = Depends(get_db),
@@ -593,7 +589,6 @@ def delete_shell(
     return {"message": "Shell deleted successfully"}
 
 
-# @router.post("/validate-image", response_model=ImageValidationResponse)
 async def validate_image(
     request: ImageValidationRequest,
     current_user: User = Depends(security.get_current_user),
@@ -829,9 +824,6 @@ async def _update_validation_status(
         return False
 
 
-# @router.get(
-#     "/validation-status/{validation_id}", response_model=ValidationStatusResponse
-# )
 async def get_validation_status(
     validation_id: str,
     current_user: User = Depends(security.get_current_user),
@@ -870,7 +862,6 @@ async def get_validation_status(
         )
 
 
-# @router.post("/validation-status/{validation_id}")
 async def update_validation_status(
     validation_id: str,
     request: ValidationStatusUpdateRequest,

@@ -18,7 +18,6 @@ from fastapi import (
 )
 from pydantic import ValidationError
 
-from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.site import (
@@ -75,7 +74,6 @@ def _raise_sites_error(error: Exception) -> NoReturn:
     raise error
 
 
-# @standalone_route(router.get("", response_model=SiteListResponse))
 async def list_sites(
     app_type: SiteAppType = Query(default="web"),
     q: str | None = Query(default=None),
@@ -100,9 +98,6 @@ async def list_sites(
         _raise_sites_error(error)
 
 
-# @standalone_route(
-#     router.get("/{siteid}/analytics", response_model=SiteAnalyticsResponse)
-# )
 async def get_site_analytics(
     siteid: str,
     request: Request,
@@ -148,12 +143,6 @@ async def get_site_analytics(
         _raise_sites_error(error)
 
 
-# @standalone_route(
-#     router.get(
-#         "/{siteid}/collaborators",
-#         response_model=SiteCollaboratorListResponse,
-#     )
-# )
 async def list_site_collaborators(
     siteid: str,
     current_user: User = Depends(security.get_current_user),
@@ -171,7 +160,6 @@ async def list_site_collaborators(
         _raise_sites_error(error)
 
 
-# @standalone_route(router.get("/{siteid}/access", response_model=SiteAccessPolicy))
 async def get_site_access_policy(
     siteid: str,
     current_user: User = Depends(security.get_current_user),
@@ -226,13 +214,6 @@ async def update_site_access_policy(
         _raise_sites_error(error)
 
 
-# @standalone_route(
-#     router.post(
-#         "/{siteid}/collaborators",
-#         response_model=SiteCollaborator,
-#         status_code=status.HTTP_201_CREATED,
-#     )
-# )
 async def add_site_collaborator(
     siteid: str,
     payload: SiteCollaboratorAddRequest,
@@ -262,10 +243,6 @@ async def add_site_collaborator(
         _raise_sites_error(error)
 
 
-# @router.delete(
-#     "/{siteid}/collaborators/{subject}",
-#     status_code=status.HTTP_204_NO_CONTENT,
-# )
 async def remove_site_collaborator(
     siteid: str,
     subject: str,
@@ -289,7 +266,6 @@ async def remove_site_collaborator(
         _raise_sites_error(error)
 
 
-# @router.post("/{siteid}/publish", response_model=SiteResponse)
 async def publish_site(
     siteid: str,
     current_user: User = Depends(security.get_current_user),
@@ -311,7 +287,6 @@ async def publish_site(
         _raise_sites_error(error)
 
 
-# @standalone_route(router.put("/{siteid}/network", response_model=SiteResponse))
 async def update_site_network(
     siteid: str,
     request: SiteNetworkUpdateRequest,
@@ -332,7 +307,6 @@ async def update_site_network(
         _raise_sites_error(error)
 
 
-# @router.put("/{siteid}", response_model=SiteResponse)
 async def update_site(
     siteid: str,
     request: SiteUpdateRequest,
@@ -362,7 +336,6 @@ async def update_site(
         _raise_sites_error(error)
 
 
-# @standalone_route(router.patch("/{siteid}", response_model=SiteResponse))
 async def update_site_metadata(
     siteid: str,
     request: SiteMetadataUpdateRequest,
@@ -408,12 +381,6 @@ async def update_site_metadata(
         _raise_sites_error(error)
 
 
-# @standalone_route(
-#     router.get(
-#         "/{siteid}/environment-variables",
-#         response_model=EnvironmentSnapshot,
-#     )
-# )
 async def get_environment_variables(
     siteid: str,
     response: Response,
@@ -434,13 +401,6 @@ async def get_environment_variables(
         _raise_sites_error(error)
 
 
-# @standalone_route(
-#     router.patch(
-#         "/{siteid}/environment-variables",
-#         response_model=EnvironmentRevision,
-#         status_code=status.HTTP_201_CREATED,
-#     )
-# )
 async def patch_environment_variables(
     siteid: str,
     payload: EnvironmentVariablesPatchRequest,
@@ -472,11 +432,6 @@ async def patch_environment_variables(
         _raise_sites_error(error)
 
 
-# @router.put(
-#     "/{siteid}/environment-variables/{key}",
-#     response_model=EnvironmentRevision,
-#     status_code=status.HTTP_201_CREATED,
-# )
 async def put_environment_variable(
     siteid: str,
     key: str,
@@ -510,11 +465,6 @@ async def put_environment_variable(
         _raise_sites_error(error)
 
 
-# @router.delete(
-#     "/{siteid}/environment-variables/{key}",
-#     response_model=EnvironmentRevision,
-#     status_code=status.HTTP_201_CREATED,
-# )
 async def delete_environment_variable(
     siteid: str,
     key: str,
@@ -548,7 +498,6 @@ async def delete_environment_variable(
         _raise_sites_error(error)
 
 
-# @router.delete("/{siteid}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_site(
     siteid: str,
     current_user: User = Depends(security.get_current_user),

@@ -145,6 +145,7 @@ pub(super) async fn record_with_context(
         };
     if let Some(existing) = active.iter().rev().find(|event| matches_member(event))
         && input.repeat == Repeat::Reuse
+        && input.trigger != "collaboration_round"
         && (existing.metadata.trigger.as_deref() != Some("default") || input.trigger == "default")
     {
         return Ok((
@@ -174,7 +175,7 @@ pub(super) async fn record_with_context(
         None => Arc::new(LoopNodeSchema::load(tx).await?),
     };
     let mut cancellations = Vec::new();
-    if input.member_type == "human" && step.is_empty() {
+    if (input.member_type == "human" || input.trigger == "collaboration_round") && step.is_empty() {
         let mut active = active.into_iter().peekable();
         for (event, raw) in events.iter().zip(raw_metadata) {
             if !active
@@ -340,5 +341,33 @@ async fn refresh_index(
             )
             .await?;
     }
+    Ok(())
+}
+
+/// The round already admitted agents and sent human notices. Only replace
+/// root assignments here, leaving workflow-step assignments untouched.
+pub(crate) async fn record_round_owner(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    issue: &store::Node,
+    actor: i32,
+    member_type: &str,
+    member_id: &str,
+    name: &str,
+) -> MysqlResult<()> {
+    let scope = Scope {
+        project: &issue.cloud_project_id,
+        issue: &issue.id,
+        actor,
+    };
+    let input = NewAssignment {
+        member_type,
+        member_id,
+        name,
+        workflow_step: "",
+        notify: false,
+        trigger: "collaboration_round",
+        repeat: Repeat::Reuse,
+    };
+    record(tx, &scope, &input, None).await?;
     Ok(())
 }

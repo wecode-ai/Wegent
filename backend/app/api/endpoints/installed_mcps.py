@@ -24,7 +24,6 @@ router = APIRouter(tags=["mcps"])
 logger = logging.getLogger(__name__)
 
 
-# @router.get("/installed", response_model=InstalledMCPListResponse)
 def list_installed_mcps(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),
@@ -36,11 +35,6 @@ def list_installed_mcps(
     )
 
 
-# @router.post(
-#     "/custom",
-#     response_model=InstalledMCP,
-#     status_code=status.HTTP_201_CREATED,
-# )
 async def create_custom_mcp(
     request: InstalledMCPCustomCreateRequest,
     db: Session = Depends(get_db),
@@ -70,11 +64,6 @@ async def create_custom_mcp(
     return installed
 
 
-# @router.post(
-#     "/install",
-#     response_model=InstalledMCP,
-#     status_code=status.HTTP_201_CREATED,
-# )
 async def install_provider_mcp(
     request: InstalledMCPInstallRequest,
     db: Session = Depends(get_db),
@@ -105,7 +94,6 @@ async def install_provider_mcp(
     return installed
 
 
-# @router.put("/installed/{installed_id}", response_model=InstalledMCP)
 async def update_installed_mcp(
     installed_id: int,
     request: InstalledMCPUpdateRequest,
@@ -137,7 +125,6 @@ async def update_installed_mcp(
     return installed
 
 
-# @router.delete("/installed/{installed_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def uninstall_installed_mcp(
     installed_id: int,
     db: Session = Depends(get_db),

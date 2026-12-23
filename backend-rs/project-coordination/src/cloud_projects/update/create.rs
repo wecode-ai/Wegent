@@ -172,7 +172,19 @@ async fn create_project(
     #[auth] user: FlexibleUser,
     body: Value,
 ) -> Result<Response, Error> {
-    let args = parse(&body, &state.jwt_key)?;
+    let result = create_for_user(state, &user.0, &body).await?;
+    Ok(Response::owned_bytes(
+        StatusCode::CREATED,
+        serde_json::to_vec(&result).map_err(|_| Error::internal())?,
+    )
+    .content_type("application/json"))
+}
+pub async fn create_for_user(
+    state: &ProjectState,
+    user: &wegent_identity::auth::UserRow,
+    body: &Value,
+) -> Result<Value, Error> {
+    let args = parse(body, &state.jwt_key)?;
     let owner = user.id;
     let id=state.mysql.with_transaction(async |tx|{
         let parent=workspace(tx,args.workspace,owner).await?;
@@ -205,11 +217,7 @@ async fn create_project(
         .next()
         .ok_or_else(cloud_project_not_found)?;
     let result = project.response(owner, &user.user_name);
-    Ok(Response::owned_bytes(
-        StatusCode::CREATED,
-        serde_json::to_vec(&result).map_err(|_| Error::internal())?,
-    )
-    .content_type("application/json"))
+    serde_json::to_value(result).map_err(|_| Error::internal())
 }
 #[cfg(test)]
 mod tests {

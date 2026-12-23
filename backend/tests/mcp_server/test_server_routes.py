@@ -1680,12 +1680,11 @@ def test_migrated_mcp_methods_leave_other_python_routes_registered(
     )
 
 
-def test_fallback_only_starts_mounted_mcp_managers(monkeypatch):
-    monkeypatch.setenv("WEGENT_PYTHON_FALLBACK", "1")
+def test_all_mounted_mcp_managers_start(monkeypatch):
     monkeypatch.setattr(settings, "LEGACY_API_ONLY", False)
     monkeypatch.setattr(settings, "EXTERNAL_KNOWLEDGE_MCP_ENABLED", False)
-    from app.mcp_server.server import _KNOWLEDGE_MCP_SPEC
+    from app.mcp_server.server import MCP_APP_SPECS
 
     assert [server for _, server in get_mcp_lifespan_servers()] == [
-        _KNOWLEDGE_MCP_SPEC.server
+        spec.server for spec in MCP_APP_SPECS
     ]

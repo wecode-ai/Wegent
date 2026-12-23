@@ -42,7 +42,7 @@ async fn patch_item(
 fn serialize(value: impl serde::Serialize) -> Result<Value, FastApiError> {
     serde_json::to_value(value).map_err(|_| FastApiError::internal())
 }
-async fn patch_body(
+pub(super) async fn patch_body(
     state: &Arc<AppState>,
     http: brz_http::RequestHttp<'_>,
     item_id: &str,

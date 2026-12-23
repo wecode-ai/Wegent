@@ -345,7 +345,7 @@ mod tests {
     #[allow(clippy::await_holding_lock)] // Serialize process-wide broker state across test runtimes.
     async fn review_reports_missing_artifact() {
         let _guard = crate::test_env::lock();
-        let _broker = crate::plugin_account_auth::broker::test_lock().lock().await;
+        let _broker_lock = crate::plugin_account_auth::broker::test_lock().lock().await;
         let home = tempfile::tempdir().expect("temporary directory should be created");
         let workspace = tempfile::tempdir().expect("temporary directory should be created");
         let result = turn_file_changes(
@@ -364,7 +364,7 @@ mod tests {
     #[allow(clippy::await_holding_lock)] // Serialize process-wide broker state across test runtimes.
     async fn review_rejects_checksum_mismatch() {
         let _guard = crate::test_env::lock();
-        let _broker = crate::plugin_account_auth::broker::test_lock().lock().await;
+        let _broker_lock = crate::plugin_account_auth::broker::test_lock().lock().await;
         let home = tempfile::tempdir().expect("temporary directory should be created");
         let workspace = tempfile::tempdir().expect("temporary directory should be created");
         let artifact_id = "turn-file-changes/task-1/sub-2";
