@@ -35,11 +35,27 @@ pub(crate) fn decode_text(bytes: &[u8], truncated: bool) -> DecodedText<'_> {
             is_utf8: true,
         };
     }
+    let lossy = || {
+        String::from_utf8_lossy(if truncated {
+            without_incomplete_utf8_tail(bytes)
+        } else {
+            bytes
+        })
+    };
     DecodedText {
-        content: decode_chinese(bytes, truncated)
-            .map_or_else(|| String::from_utf8_lossy(bytes), Cow::Owned),
+        content: decode_chinese(bytes, truncated).map_or_else(lossy, Cow::Owned),
         is_utf8: false,
     }
+}
+
+/// Drops a last character that was cut off, but keeps bytes that are simply invalid.
+fn without_incomplete_utf8_tail(bytes: &[u8]) -> &[u8] {
+    (bytes.len().saturating_sub(3)..bytes.len())
+        .find(|&start| {
+            std::str::from_utf8(&bytes[start..])
+                .is_err_and(|error| error.valid_up_to() == 0 && error.error_len().is_none())
+        })
+        .map_or(bytes, |start| &bytes[..start])
 }
 
 fn decode_chinese(bytes: &[u8], truncated: bool) -> Option<String> {
@@ -50,7 +66,7 @@ fn decode_chinese(bytes: &[u8], truncated: bool) -> Option<String> {
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
     detector.feed(bytes, !truncated);
     let guessed = detector.guess(None, Utf8Detection::Deny);
-    if guessed != GBK && guessed != GB18030 && !is_short_common_chinese(bytes) {
+    if guessed != GBK && guessed != GB18030 && !is_short_common_chinese(bytes, truncated) {
         return None;
     }
     let mut decoder = GB18030.new_decoder_without_bom_handling();
@@ -76,10 +92,12 @@ fn is_mostly_utf8(bytes: &[u8]) -> bool {
 
 /// Detection is unreliable for a handful of characters, so a short text also counts
 /// as Chinese when every character is common Chinese in GB2312: level-1 hanzi
-/// (rows B0-D7) or punctuation and full-width forms (rows A1 and A3).
-fn is_short_common_chinese(bytes: &[u8]) -> bool {
+/// (rows B0-D7) or punctuation and full-width forms (rows A1 and A3). Text that is
+/// mostly valid two-byte UTF-8 is damaged UTF-8 instead.
+fn is_short_common_chinese(bytes: &[u8], truncated: bool) -> bool {
     let mut rest = bytes;
     let mut characters = 0;
+    let mut utf8_characters = 0;
     while let [first, tail @ ..] = rest {
         rest = tail;
         if first.is_ascii() {
@@ -87,11 +105,14 @@ fn is_short_common_chinese(bytes: &[u8]) -> bool {
         }
         match (first, tail) {
             (0xa1 | 0xa3 | 0xb0..=0xd7, [0xa1..=0xfe, after @ ..]) => rest = after,
+            // The prefix ends inside a character, which the decoder drops.
+            (0x81..=0xfe, []) if truncated => break,
             _ => return false,
         }
         characters += 1;
+        utf8_characters += usize::from(std::str::from_utf8(&[*first, tail[0]]).is_ok());
     }
-    characters <= MAX_SHORT_TEXT_CHARACTERS
+    characters <= MAX_SHORT_TEXT_CHARACTERS && utf8_characters * 2 <= characters
 }
 
 #[cfg(test)]
@@ -140,7 +161,7 @@ mod tests {
         let encode = |encoding: &'static encoding_rs::Encoding, text: &str| {
             encoding.encode(text).0.into_owned()
         };
-        let samples: [(&str, Vec<u8>); 15] = [
+        let samples: [(&str, Vec<u8>); 16] = [
             ("latin1 Müller", b"M\xfcller".to_vec()),
             ("latin1 élève", b"\xe9l\xe8ve".to_vec()),
             (
@@ -177,6 +198,10 @@ mod tests {
                 [&b"\xff"[..], "中文内容正常显示".as_bytes()].concat(),
             ),
             (
+                "short utf-8 with a damaged byte",
+                b"\xc3\xa9\xc3\xa9\xb0\xa9".to_vec(),
+            ),
+            (
                 "utf-8 ending mid character",
                 "这是一份中文测试文件".as_bytes()[..29].to_vec(),
             ),
@@ -200,6 +225,30 @@ mod tests {
                 assert_eq!(decoded.content, expected);
                 assert_eq!(decoded.is_utf8, is_utf8);
             }
+        }
+    }
+
+    #[test]
+    fn truncated_mostly_ascii_text_keeps_its_last_chinese_characters() {
+        let bytes = [vec![b'a'; 1000], gbk("你好")].concat();
+        for (cut, expected) in [(1004, "你好"), (1003, "你"), (1002, "你"), (1001, "")] {
+            let decoded = decode_text(&bytes[..cut], true);
+            assert_eq!(decoded.content.trim_start_matches('a'), expected, "{cut}");
+        }
+    }
+
+    #[test]
+    fn truncated_damaged_utf8_drops_only_the_incomplete_last_character() {
+        let damaged = [&b"\xff"[..], "中文".as_bytes()].concat();
+        for (tail, expected) in [
+            (&b""[..], "\u{fffd}中文"),
+            (b"\xe4\xb8", "\u{fffd}中文"),
+            (b"\xf0\x9f\x98", "\u{fffd}中文"),
+            (b"\xff", "\u{fffd}中文\u{fffd}"),
+        ] {
+            let bytes = [&damaged, tail].concat();
+            let decoded = decode_text(&bytes, true);
+            assert_eq!(decoded.content, expected);
         }
     }
 }
