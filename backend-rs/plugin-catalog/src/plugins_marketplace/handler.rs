@@ -215,6 +215,7 @@ pub struct PluginAccess {
     scope: &'static str,
     targets: Vec<AccessTarget>,
     allow_copy: bool,
+    access_revision: String,
     revocation_pending_count: usize,
 }
 
@@ -223,6 +224,13 @@ fn access_view(plugin_id: i64, allow_copy: bool, targets: Vec<AccessTarget>) -> 
     PluginAccess {
         plugin_id,
         scope: if restricted { "restricted" } else { "private" },
+        access_revision: super::grants::revision(
+            plugin_id,
+            allow_copy,
+            targets
+                .iter()
+                .map(|t| (t.entity_type.as_str(), t.entity_id.as_str())),
+        ),
         targets,
         allow_copy: restricted && allow_copy,
         revocation_pending_count: 0,
@@ -297,6 +305,7 @@ fn private_access_disables_copy_and_grants_preserve_display_order() {
     assert_eq!(
         serde_json::to_value(shared).unwrap(),
         json!({
+            "accessRevision":super::grants::revision(1,true,[("user","u"),("org_department","d")].into_iter()),
             "pluginId":1,"scope":"restricted","allowCopy":true,"revocationPendingCount":0,
             "targets":[{"entityType":"org_department","entityId":"d","displayName":"a"},
                        {"entityType":"user","entityId":"u","displayName":"z"}]

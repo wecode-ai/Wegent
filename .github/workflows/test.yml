@@ -348,6 +348,8 @@ jobs:
           EXECUTOR_MANAGER_URL: http://127.0.0.1:1
         run: |
           set -o pipefail
+          cargo test --locked -p wegent-plugin-catalog --lib personal_share_revalidates_before_replacing_grants -- --ignored --nocapture \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/plugin-access-grants-mysql.log
           cargo test --locked -p wegent-backend-rs --lib plugin_runtime_gateway_tests::local_sync_mysql_tests -- --ignored --nocapture \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/plugin-local-sync-mysql.log
           cargo test --locked -p wegent-backend-rs --lib plugin_runtime_gateway_tests::native_auth_mysql_tests -- --ignored --nocapture \

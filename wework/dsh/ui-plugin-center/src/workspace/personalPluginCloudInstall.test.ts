@@ -454,6 +454,28 @@ test.each([false, true])(
   }
 )
 
+test('a timed out share stops waiting without cancelling or duplicating the background import', async () => {
+  const { schedule } = fixture()
+  const listing = Promise.withResolvers<{ items: PluginMarketplaceItem[] }>()
+  mocks.list.mockReturnValue(listing.promise)
+  const installed = schedule(first)
+  vi.useFakeTimers()
+  try {
+    const wait = waitForPersonalPluginPublication(first.spec.source.pluginKey)
+    const expired = expect(wait).rejects.toMatchObject({ errorCode: 'PLUGIN_PUBLICATION_TIMEOUT' })
+    await vi.advanceTimersByTimeAsync(30_000)
+    await expired
+  } finally {
+    vi.useRealTimers()
+  }
+  const reopened = waitForPersonalPluginPublication(first.spec.source.pluginKey)
+  listing.resolve({ items: [cloudRelease('first', 17)] })
+  expect(await reopened).toBe(17)
+  expect(await installed).toBe(true)
+  expect(mocks.list).toHaveBeenCalledTimes(1)
+  expect(mocks.publish).not.toHaveBeenCalled()
+})
+
 test('a pending or failed account install cannot delay another personal plugin', async () => {
   const { schedule, local, onInstalled } = fixture()
   const failing = Promise.withResolvers<void>()

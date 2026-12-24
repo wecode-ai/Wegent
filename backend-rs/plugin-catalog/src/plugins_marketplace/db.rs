@@ -346,6 +346,11 @@ pub const RELEASE_COLUMNS: &str = "plugin_releases.id AS plugin_releases_id, \
      plugin_releases_publication_revision_id, plugin_releases.source_commit_sha AS \
      plugin_releases_source_commit_sha, plugin_releases.created_at AS \
      plugin_releases_created_at, plugin_releases.published_at AS plugin_releases_published_at";
+/// Canonical decimal ID for InstalledPlugin rows, including legacy aliases.
+/// Never match a stale source reference when the installation has a primary ID.
+pub const INSTALLED_PLUGIN_ID: &str = "TRIM(LEADING '0' FROM COALESCE(NULLIF(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(json, \
+     '$.spec.pluginId')),'null'),''), JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.source.catalogItemId'))))";
+
 pub const KIND_COLUMNS: &str = "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
      kinds.kind AS kinds_kind, kinds.name AS kinds_name, kinds.namespace AS kinds_namespace, \
      kinds.json AS kinds_json, kinds.is_active AS kinds_is_active, kinds.created_at AS \
@@ -605,15 +610,23 @@ impl UserRepository {
     where
         M: Mysql,
     {
-        mysql
-            .fetch_all(
-                format!(
-                    "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.user_id = {user_id} AND kinds.kind = \
-                     'InstalledPlugin' AND kinds.namespace = 'default'"
-                ),
-                (),
-            )
-            .await
+        Self::installed_kinds(mysql, user_id, None).await
+    }
+
+    pub async fn installed_kinds<M: Mysql>(
+        mysql: &M,
+        user_id: i64,
+        plugin: Option<i64>,
+    ) -> MysqlResult<Vec<InstalledKindRow>> {
+        let mut sql = format!(
+            "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.user_id = {user_id} AND kinds.kind = \
+             'InstalledPlugin' AND kinds.namespace = 'default'"
+        );
+        if let Some(id) = plugin {
+            sql.push_str(&format!(" AND {INSTALLED_PLUGIN_ID}=?"));
+            return mysql.fetch_all(sql, (id.to_string(),)).await;
+        }
+        mysql.fetch_all(sql, ()).await
     }
 
     /// `_device_installation`'s `db.get(Kind, installed_kind_id)`.

@@ -24,6 +24,7 @@ import {
   PluginPublicationRiskStep,
   type PluginPublicationRiskDeclaration,
 } from './PluginPublicationRiskStep'
+import { raceWithTimeout } from '@/lib/promise-timeout'
 import { PluginShareTargetSearch } from './PluginShareTargetSearch'
 export type { PluginPublicationRiskDeclaration } from './PluginPublicationRiskStep'
 
@@ -31,6 +32,8 @@ export type PluginPublishRequest =
   | {
       intent: 'restricted'
       visibility: 'personal'
+      sourcePluginId?: number | null
+      expectedAccessRevision?: string
       targets: PluginAccessTarget[]
       allowCopy: boolean
     }
@@ -58,6 +61,7 @@ interface PluginPublishDialogProps {
   publishing: boolean
   error?: string | null
   initialAccess?: PluginAccessResponse | null
+  loadAccess?: () => Promise<PluginAccessResponse | null>
   activePublication?: ActivePluginPublicationSummary | null
   shareRecoveryLabel?: string | null
   onShareRecovery?: () => void
@@ -108,7 +112,8 @@ export function PluginPublishDialog({
   pluginVersion = '0.1.0',
   publishing,
   error,
-  initialAccess,
+  initialAccess: existingAccess,
+  loadAccess,
   activePublication,
   shareRecoveryLabel,
   onShareRecovery,
@@ -122,6 +127,10 @@ export function PluginPublishDialog({
   const [screen, setScreen] = useState<Screen>('intent')
   const [intent, setIntent] = useState<'restricted' | 'enterprise'>('restricted')
   const [enterpriseStep, setEnterpriseStep] = useState<EnterpriseStep>(1)
+  const [initialAccess, setInitialAccess] = useState(existingAccess)
+  const [loadingAccess, setLoadingAccess] = useState(false)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const accessAttempt = useRef(0)
   const [targets, setTargets] = useState<PluginAccessTarget[]>(initialAccess?.targets ?? [])
   const [allowCopy, setAllowCopy] = useState(initialAccess?.allowCopy ?? false)
   const [releaseNotes, setReleaseNotes] = useState('')
@@ -169,7 +178,28 @@ export function PluginPublishDialog({
     )
   }
 
-  const continueFromIntent = () => {
+  const continueFromIntent = async () => {
+    if (intent === 'restricted' && loadAccess && initialAccess === undefined) {
+      const attempt = ++accessAttempt.current
+      setLoadingAccess(true)
+      setLoadFailed(false)
+      try {
+        const access = await raceWithTimeout(
+          loadAccess(),
+          15_000,
+          () => new Error('Access lookup timed out')
+        )
+        if (accessAttempt.current !== attempt) return
+        setInitialAccess(access)
+        setTargets(access?.targets ?? [])
+        setAllowCopy(access?.allowCopy ?? false)
+      } catch {
+        if (accessAttempt.current === attempt) setLoadFailed(true)
+        return
+      } finally {
+        if (accessAttempt.current === attempt) setLoadingAccess(false)
+      }
+    }
     if (
       intent === 'enterprise' &&
       publicationRequiresProgress &&
@@ -578,7 +608,12 @@ export function PluginPublishDialog({
           <RadioGroup
             value={intent}
             onValueChange={next => {
-              if (next === 'restricted' || next === 'enterprise') setIntent(next)
+              if (next === 'restricted' || next === 'enterprise') {
+                accessAttempt.current++
+                setLoadingAccess(false)
+                setLoadFailed(false)
+                setIntent(next)
+              }
             }}
             className="mt-5 space-y-3"
             aria-labelledby="plugin-share-intent-title"
@@ -714,6 +749,9 @@ export function PluginPublishDialog({
                 </p>
               </div>
             ) : null}
+            {loadFailed && (
+              <p role="alert">{t('workbench.plugins_publication_readiness_failed')}</p>
+            )}
             {errorContent}
           </RadioGroup>
         ) : (
@@ -809,15 +847,18 @@ export function PluginPublishDialog({
             <Button
               type="button"
               data-testid="plugin-share-intent-continue"
-              onClick={continueFromIntent}
+              disabled={loadingAccess}
+              onClick={() => void continueFromIntent()}
             >
-              {intent === 'enterprise' && publicationRequiresProgress
-                ? t('workbench.plugins_publication_view_progress', '查看申请进度')
-                : intent === 'restricted'
-                  ? t('workbench.plugins_share_select_people', '选择成员或部门')
-                  : activePublication?.canCreateRevision
-                    ? t('workbench.plugins_publication_create_revision', '提交新修订版')
-                    : t('workbench.plugins_publication_continue', '继续填写发布申请')}
+              {loadingAccess
+                ? t('workbench.plugins_loading_plugins')
+                : intent === 'enterprise' && publicationRequiresProgress
+                  ? t('workbench.plugins_publication_view_progress', '查看申请进度')
+                  : intent === 'restricted'
+                    ? t('workbench.plugins_share_select_people', '选择成员或部门')
+                    : activePublication?.canCreateRevision
+                      ? t('workbench.plugins_publication_create_revision', '提交新修订版')
+                      : t('workbench.plugins_publication_continue', '继续填写发布申请')}
             </Button>
           ) : (
             <Button
@@ -827,6 +868,10 @@ export function PluginPublishDialog({
               onClick={() =>
                 onPublish({
                   intent: 'restricted',
+                  ...(loadAccess && {
+                    sourcePluginId: initialAccess?.pluginId ?? null,
+                    expectedAccessRevision: initialAccess?.accessRevision,
+                  }),
                   visibility: 'personal',
                   targets,
                   allowCopy: targets.length > 0 && allowCopy,

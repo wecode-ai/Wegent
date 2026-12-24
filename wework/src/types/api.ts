@@ -1807,12 +1807,14 @@ export interface PluginAccessTarget {
 }
 
 export interface PluginAccessUpdateRequest {
+  expectedAccessRevision?: string
   scope: 'private' | 'restricted'
   targets: PluginAccessTarget[]
   allowCopy: boolean
 }
 
 export interface PluginAccessResponse extends PluginAccessUpdateRequest {
+  accessRevision: string
   pluginId: number
   revocationPendingCount: number
 }

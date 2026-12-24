@@ -6,6 +6,7 @@ use super::*;
 use crate::plugins_installed::write_coordination::{
     ACQUIRE_WAIT, business_revision, installation_write_revision,
 };
+use crate::plugins_marketplace::db::INSTALLED_PLUGIN_ID;
 use brz_mysql::MysqlResult;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -30,27 +31,51 @@ pub(super) async fn lookup_scope(
     tx: &mut MysqlTransactionService,
     plugin: i64,
     copy: bool,
-    snapshot: Option<&mut Option<Audience>>,
-) -> MysqlResult<bool> {
-    let Some(snapshot) = snapshot else {
+    snapshot: &mut Option<Audience>,
+    expected: Option<&str>,
+    preflight: bool,
+) -> Result<bool, FastApiError> {
+    if !preflight && snapshot.is_none() && expected.is_none() {
         let broad: Option<(i64,)> = tx
             .fetch_optional(format!("SELECT id {GRANTS} AND {BROAD} LIMIT 1"), (plugin,))
-            .await?;
+            .await
+            .map_err(http_error)?;
         return Ok(broad.is_some());
-    };
+    }
     // Comparing grant rows also detects a replacement when allow_copy is unchanged.
     let grants: Vec<Grant> = tx
         .fetch_all(
             format!("SELECT id,entity_type,entity_id,status,{BROAD} {GRANTS} ORDER BY id"),
             (plugin,),
         )
-        .await?;
+        .await
+        .map_err(http_error)?;
     let broad = grants.iter().any(|grant| grant.4);
     let current = Audience { copy, grants };
-    match snapshot {
-        Some(old) if *old != current => return Err(coordination_error("plugin_write_conflict")),
-        None => *snapshot = Some(current),
-        _ => {}
+    // The identical preflight snapshot already passed the client's precondition.
+    if snapshot.as_ref() == Some(&current) {
+        return Ok(broad);
+    }
+    if let Some(expected) = expected {
+        let approved = current
+            .grants
+            .iter()
+            .filter(|g| g.3.eq_ignore_ascii_case("approved"))
+            .map(|g| (g.1.as_str(), g.2.as_str()));
+        if grants::revision(plugin, copy, approved) != expected {
+            return Err(FastApiError::json_body(
+                StatusCode::CONFLICT,
+                serde_json::json!({
+                    "detail":{"code":"PLUGIN_ACCESS_CHANGED","message":"Sharing settings changed. Reopen the dialog to review them."}
+                }),
+            ));
+        }
+    }
+    if snapshot.is_some() {
+        return Err(http_error(coordination_error("plugin_write_conflict")));
+    }
+    if preflight {
+        *snapshot = Some(current);
     }
     Ok(broad)
 }
@@ -64,23 +89,25 @@ async fn recipients<T: brz_mysql::FromMysqlRow + Send>(
     select: &str,
     order: &str,
 ) -> MysqlResult<Vec<T>> {
-    const FILTER: &str = "WHERE kind='InstalledPlugin' AND namespace='default' AND is_active=true \
-        AND user_id<>? AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.pluginId'))=?";
+    let filter = format!(
+        "WHERE kind='InstalledPlugin' AND namespace='default' AND is_active=true \
+        AND user_id<>? AND {INSTALLED_PLUGIN_ID}=?"
+    );
     let id = plugin.to_string();
     if broad {
         return tx
             .fetch_all(
-                format!("{select} FROM kinds {FILTER} ORDER BY {order}"),
+                format!("{select} FROM kinds {filter} ORDER BY {order}"),
                 (owner, id),
             )
             .await;
     }
     // Drive alias lookups from previous direct grants, excluding canonical names.
     tx.fetch_all(
-        format!("{select} FROM kinds {FILTER} AND name=? UNION ALL \
+        format!("{select} FROM kinds {filter} AND name=? UNION ALL \
                  {select} FROM (SELECT DISTINCT CAST(entity_id AS SIGNED) AS account_id {GRANTS}) AS prior \
                  STRAIGHT_JOIN kinds ON kinds.user_id=prior.account_id \
-                 {FILTER} AND name<>? ORDER BY {order}"),
+                 {filter} AND name<>? ORDER BY {order}"),
         (owner, id.as_str(), name, plugin, owner, id.as_str(), name),
     ).await
 }
@@ -91,11 +118,11 @@ pub(super) async fn stage<'a>(
     held: &mut Vec<Lease<'a>>,
     plugin: i64,
     rows: &[Recipient],
-    deadline: tokio::time::Instant,
 ) -> MysqlResult<Vec<(i64, i64)>> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
+    let deadline = Instant::now() + OPERATION_BUDGET;
     for group in rows.chunk_by(|a, b| a.0 == b.0) {
         let names = group.iter().map(|row| row.2.clone()).collect();
         held.push(
@@ -217,7 +244,7 @@ async fn deactivate(
          k.json=JSON_SET(k.json,'$.spec.enabled',CAST('false' AS JSON),'$.spec.installState','uninstalled', \
          '$.spec.revision',c.revision+1,'$.spec.writeRevision',c.write_revision+1) \
          WHERE k.kind='InstalledPlugin' AND k.namespace='default' AND k.user_id=c.owner_id \
-         AND k.name=c.name AND k.is_active=true AND JSON_UNQUOTE(JSON_EXTRACT(k.json,'$.spec.pluginId'))=? \
+         AND k.name=c.name AND k.is_active=true AND {INSTALLED_PLUGIN_ID}=? \
          AND COALESCE(JSON_EXTRACT(k.json,'$.spec.revision'),0)=c.revision \
          AND COALESCE(JSON_EXTRACT(k.json,'$.spec.writeRevision'),0)=c.write_revision"),args).await?;
     if changed.rows_affected != rows.len() as u64 {

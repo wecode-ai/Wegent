@@ -1,3 +1,5 @@
+import { createdPluginSlugFromKey } from '@/features/plugins/pluginMarketplaceIdentity'
+export { createdPluginSlugFromKey }
 import type { InstalledPlugin, PluginMarketplaceItem } from '@/types/api'
 import { getInitializedBundledPluginMarketplace } from '@/desktop/localExecutor'
 import { isPersonalMarketplaceId } from '@/features/plugins/builtinPlugins'
@@ -43,10 +45,6 @@ export function personalPluginListingType(plugin: InstalledPlugin): 'plugin' | '
     components.monitors.length === 0 &&
     components.bins.length === 0
   return isSingleSkill ? 'skill' : 'plugin'
-}
-
-export function createdPluginSlugFromKey(pluginKey: string): string {
-  return pluginKey.toLowerCase().replace(/[^a-z0-9._-]+/g, '-')
 }
 
 /**

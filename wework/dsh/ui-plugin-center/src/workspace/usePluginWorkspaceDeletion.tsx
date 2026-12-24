@@ -22,11 +22,11 @@ import {
   isBundledMarketplacePlugin,
   isBundledPluginSource,
 } from '@/components/plugins/pluginSourcePresentation'
-import { toInstalledPluginItem } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
 import {
-  cancelPersonalPluginCloudInstall,
   readOwnedPersonalPluginRelease,
-} from './personalPluginCloudInstall'
+  toInstalledPluginItem,
+} from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
+import { cancelPersonalPluginCloudInstall } from './personalPluginCloudInstall'
 import { createdPluginSlugFromKey } from '../pluginOwnerLocalPackage'
 import { TERMINAL_PUBLICATION_STATUSES } from './pluginPublicationState'
 import type { PluginWorkspaceServices } from './pluginWorkspaceTypes'

@@ -559,7 +559,8 @@ where
 
     let installed_by_plugin_id: HashMap<i64, InstalledSelection> = match user_id {
         Some(user_id) => {
-            let installed_rows = UserRepository::list_installed_kinds(mysql, user_id).await?;
+            let plugin = query.owned_slug.as_ref().map(|_| rows[0].id);
+            let installed_rows = UserRepository::installed_kinds(mysql, user_id, plugin).await?;
             select_installed(&installed_rows)
         }
         None => HashMap::new(),

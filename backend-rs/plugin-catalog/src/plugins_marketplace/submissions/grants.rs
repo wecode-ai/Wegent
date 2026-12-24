@@ -6,6 +6,7 @@
 use super::{FastApiError, MysqlTransaction, StatusCode, db_error, invalid};
 use crate::permissions::EntityResolvers;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use wegent_backend_persistence::sql_support::{
     StatementArg::{Int, Str},
@@ -28,6 +29,26 @@ pub struct Access {
     pub allow_copy: bool,
     #[serde(skip)]
     namespace_names: HashSet<String>,
+}
+
+/// Order, display names and regenerated row IDs do not change the effective audience.
+pub fn revision<'a>(
+    plugin: i64,
+    copy: bool,
+    targets: impl Iterator<Item = (&'a str, &'a str)>,
+) -> String {
+    let mut ids: Vec<_> = targets.collect();
+    ids.sort_unstable();
+    let mut digest = Sha256::new();
+    digest.update(plugin.to_be_bytes());
+    digest.update([u8::from(copy && !ids.is_empty())]);
+    for (kind, id) in ids {
+        for field in [kind, id] {
+            digest.update((field.len() as u64).to_be_bytes());
+            digest.update(field.as_bytes());
+        }
+    }
+    format!("{:x}", digest.finalize())
 }
 
 impl Access {

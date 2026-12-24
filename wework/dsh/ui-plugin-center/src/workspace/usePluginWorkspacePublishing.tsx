@@ -3,10 +3,7 @@ import { ApiError } from '@/api/http'
 import { usePluginVersionSubmission } from '../hooks/usePluginVersionSubmission'
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPluginCatalogState } from './pluginCatalogState'
-import {
-  readOwnedPersonalPluginRelease,
-  waitForPersonalPluginPublication,
-} from './personalPluginCloudInstall'
+import { waitForPersonalPluginPublication } from './personalPluginCloudInstall'
 import {
   createPluginPublicationState,
   matchingPublicationRequests,
@@ -40,6 +37,7 @@ import {
 } from '../pluginOwnerLocalPackage'
 import { withPublishedPluginCloudLink } from '../publishedPluginIdentity'
 import {
+  readOwnedPersonalPluginRelease,
   toInstalledPluginItem,
   type PluginShareState,
 } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
@@ -277,6 +275,7 @@ export function usePluginWorkspacePublishing({
     setPluginPublishShareRecovery(false)
     setIsUploadingPlugin(true)
     let sourcePluginId = pluginPublishAccess?.pluginId
+    let expectedAccessRevision = pluginPublishAccess?.accessRevision
     let attempt = beginOperation(
       request.intent === 'restricted' && sourcePluginId ? 'plugin.share' : 'plugin.publish_request'
     )
@@ -294,6 +293,7 @@ export function usePluginWorkspacePublishing({
         if (sourcePluginId && request.intent === 'restricted') {
           const current = await pluginApi.getMarketplacePluginAccess(sourcePluginId)
           if (!isCurrent()) return attempt.cancel()
+          expectedAccessRevision = current.accessRevision
           if (current.scope === 'restricted') {
             attempt.cancel()
             return shareChanged()
@@ -302,6 +302,7 @@ export function usePluginWorkspacePublishing({
       }
       if (request.intent === 'restricted' && sourcePluginId) {
         const access = await pluginApi.updateMarketplacePluginAccess(sourcePluginId, {
+          expectedAccessRevision,
           scope: request.targets.length > 0 ? 'restricted' : 'private',
           targets: request.targets,
           allowCopy: request.targets.length > 0 && request.allowCopy,
@@ -471,7 +472,17 @@ export function usePluginWorkspacePublishing({
         return
       }
       attempt.fail('request')
-      if (error instanceof ApiError && error.errorCode === 'PRIVATE_FIRST_INSTALL_CONFLICT') {
+      if (error instanceof ApiError && error.errorCode === 'PLUGIN_PUBLICATION_TIMEOUT') {
+        setPluginPublishError(
+          t('workbench.plugins_share_upload_pending', '插件仍在后台上传，请稍后重试分享。')
+        )
+        return
+      }
+      if (
+        error instanceof ApiError &&
+        (error.errorCode === 'PRIVATE_FIRST_INSTALL_CONFLICT' ||
+          error.errorCode === 'PLUGIN_ACCESS_CHANGED')
+      ) {
         return shareChanged()
       }
       const message = getErrorMessage(error, 'Failed to publish local plugin')
@@ -545,10 +556,10 @@ export function usePluginWorkspacePublishing({
     setPluginShareError(null)
     const attempt = beginOperation('plugin.share')
     try {
-      const access = await pluginApi.updateMarketplacePluginAccess(
-        pluginShareState.plugin.id,
-        request
-      )
+      const access = await pluginApi.updateMarketplacePluginAccess(pluginShareState.plugin.id, {
+        ...request,
+        expectedAccessRevision: pluginShareState.access.accessRevision,
+      })
       if (!isCurrent()) {
         attempt.cancel()
         return
@@ -562,6 +573,13 @@ export function usePluginWorkspacePublishing({
         return
       }
       attempt.fail('request')
+      if (error instanceof ApiError && error.errorCode === 'PLUGIN_ACCESS_CHANGED') {
+        catalog.refresh(false, false)
+        setPluginShareError(
+          t('workbench.plugins_share_changed', '分享范围已变更，请重新打开分享窗口确认。')
+        )
+        return
+      }
       setPluginShareError(error instanceof Error ? error.message : 'Failed to save plugin access')
     } finally {
       if (isCurrent()) setPluginShareSaving(false)

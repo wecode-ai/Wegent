@@ -334,7 +334,7 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
     assert_eq!(mysql.fetch_one::<_,_,Count>("SELECT COUNT(*) AS n FROM kinds WHERE user_id=81001 AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account'",()).await?.n,1);
     eprintln!("[plugin-local-sync] Validating device receipts and lease contention");
     completion_tests::verify(mysql, address, target.id, &state.plugin_runtime_state()).await?;
-    verify_plugin_sharing(mysql, &client, address).await?;
+    verify_plugin_sharing(mysql, &client, address, &state.plugin_runtime_state()).await?;
     eprintln!("[plugin-local-sync] Draining the HTTP fixture");
     stop.send(()).unwrap();
     task.await??;
@@ -346,7 +346,9 @@ async fn verify_plugin_sharing(
     mysql: &brz_mysql::MysqlService,
     client: &brz_http::Client,
     address: std::net::SocketAddr,
+    runtime: &wegent_plugin_runtime::PluginState,
 ) -> anyhow::Result<()> {
+    use wegent_plugin_runtime::test_support::write_coordination::PluginWriteLease;
     let token = |id| {
         jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
@@ -445,7 +447,7 @@ async fn verify_plugin_sharing(
     assert_eq!(read(&access).await?["scope"], "private");
     // A canonical install can also match the old direct grant. Retire it once,
     // alongside the string-ID alias, without touching the owner's or another plugin's install.
-    save(
+    let initial = save(
         json!({"scope":"restricted","targets":[{"entityType":"user","entityId":"81003"}]}),
         200,
     )
@@ -455,12 +457,49 @@ async fn verify_plugin_sharing(
          (81003,'PluginSyncState','plugin-sync','account',JSON_OBJECT('spec',JSON_OBJECT('revision',1)),1),\
          (81003,'InstalledPlugin','default','one-skill-f58497ad28',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1),\
          (81003,'InstalledPlugin','default','old-name',JSON_OBJECT('spec',JSON_OBJECT('pluginId','991002')),1),\
-         (81003,'InstalledPlugin','default','another',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991003)),1),\
+         (81003,'InstalledPlugin','default','catalog-only',JSON_OBJECT('spec',JSON_OBJECT('source',JSON_OBJECT('type','marketplace','catalogItemId','991002','pluginKey','one-skill'),'enabled',TRUE,'installState','installed')),1),\
+         (81003,'Device','default','offline',JSON_OBJECT('spec',JSON_OBJECT('deviceType','app','appDeviceId','offline')),1),\
+         (81003,'InstalledPlugin','default','another',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991003,'source',JSON_OBJECT('catalogItemId','991002'))),1),\
          (81002,'InstalledPlugin','default','one-skill-f58497ad28',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",
         (),
     ).await?;
-    let removed = save(json!({"scope":"private"}), 200).await?;
-    assert_eq!(removed["revocationPendingCount"], 2);
+    let revoke = json!({"scope":"private","expectedAccessRevision":initial["accessRevision"]});
+    let lease =
+        PluginWriteLease::acquire_names(runtime.redis.as_ref(), 81003, vec!["old-name".into()])
+            .await?;
+    let busy = save(revoke.clone(), 503).await?;
+    lease.release().await;
+    assert_eq!(busy["detail"], "plugin_write_busy");
+    assert_eq!(read(&access).await?, initial);
+    let removed = save(revoke, 200).await?;
+    let (active,): (bool,) = mysql.fetch_one(
+        "SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='catalog-only'",
+        (),
+    ).await?;
+    assert!(
+        !active,
+        "catalogItemId-only installation survived a private ACL change"
+    );
+    assert_eq!(removed["revocationPendingCount"], 3);
+    let (sync,): (Value,) = mysql.fetch_one(
+        "SELECT json FROM kinds WHERE user_id=81003 AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account'", (),
+    ).await?;
+    assert_eq!(sync["spec"]["revision"], 2);
+    let (state,): (String,) = mysql.fetch_one(
+        "SELECT d.state FROM plugin_device_installations d JOIN kinds k ON k.id=d.installed_kind_id AND k.user_id=d.user_id \
+         WHERE k.user_id=81003 AND k.kind='InstalledPlugin' AND k.namespace='default' AND k.name='catalog-only' \
+         AND d.device_id=(SELECT CONCAT('app-record-',id) FROM kinds WHERE user_id=81003 AND kind='Device' AND namespace='default' AND name='offline')", (),
+    ).await?;
+    assert_eq!(state, "uninstalling");
+    // Another window still has the revoked user selected and adds a second user.
+    let stale = save(
+        json!({"scope":"restricted","expectedAccessRevision":initial["accessRevision"],
+        "targets":[initial["targets"][0],{"entityType":"user","entityId":"81001"}]}),
+        409,
+    )
+    .await?;
+    assert_eq!(stale["detail"]["code"], "PLUGIN_ACCESS_CHANGED");
+    assert_eq!(read(&access).await?["scope"], "private");
     let survivors: Vec<(i64, String)> = mysql
         .fetch_all(
             "SELECT user_id,name FROM kinds WHERE kind='InstalledPlugin' AND namespace='default' \
@@ -481,6 +520,19 @@ async fn verify_plugin_sharing(
     )
     .await?;
     assert_eq!(read(&access).await?, direct);
+    let copied = save(
+        json!({"scope":"restricted","targets":direct["targets"],"allowCopy":true,
+        "expectedAccessRevision":direct["accessRevision"]}),
+        200,
+    )
+    .await?;
+    assert_ne!(copied["accessRevision"], direct["accessRevision"]);
+    save(
+        json!({"scope":"private","expectedAccessRevision":direct["accessRevision"]}),
+        409,
+    )
+    .await?;
+    assert_eq!(read(&access).await?, copied);
     mysql.execute("INSERT INTO namespace (id,name,display_name,owner_user_id,visibility,description,is_active) VALUES (21,'team','Team',81002,'private','',1),(22,'team/sub','Child',81001,'private','',1)",()).await?;
     mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,requested_at,created_at,updated_at) VALUES ('Namespace',22,'user','81001','approved',NOW(),NOW(),NOW())",()).await?;
     mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES (81001,'InstalledPlugin','default','legacy-alias',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",()).await?;
@@ -535,7 +587,9 @@ async fn verify_plugin_sharing(
 
     // The old group still allows another account to install before the edit commits.
     mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,requested_at,created_at,updated_at) VALUES ('Namespace',22,'user','81003','approved',NOW(),NOW(),NOW())",()).await?;
-    let concurrent = save(change_department("during-install"), 200).await?;
+    let mut during_install = change_department("during-install");
+    during_install["expectedAccessRevision"] = concurrent["accessRevision"].clone();
+    let concurrent = save(during_install, 200).await?;
     assert_eq!(concurrent["revocationPendingCount"], 1);
     let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='just-installed'",()).await?;
     assert!(!active);

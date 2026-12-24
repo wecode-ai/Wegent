@@ -1,5 +1,9 @@
 import { useCallback, useMemo, useState } from 'react'
-import { createDefaultPluginApi } from './workspace/marketplaceWorkspaceHelpers'
+import { createdPluginSlugFromKey } from '@/features/plugins/pluginMarketplaceIdentity'
+import {
+  createDefaultPluginApi,
+  readOwnedPersonalPluginRelease,
+} from './workspace/marketplaceWorkspaceHelpers'
 import { PluginCreatorResultCard } from './PluginCreatorResultCard'
 import { PluginPublishDialog, type PluginPublishRequest } from './PluginPublishDialog'
 import {
@@ -67,7 +71,6 @@ function ConversationResultActions({
     [pluginApi]
   )
 
-  const published = result.status === 'published' || result.status === 'pending_review'
   const statusLabel =
     result.status === 'published'
       ? t('workbench.plugins_creator_published_status', '已发布')
@@ -98,7 +101,9 @@ function ConversationResultActions({
         value: [
           'The user approved publishing the Plugin Creator result from this Task workspace.',
           `Run this exact command: ${command}`,
-          'Do not rebuild the plugin elsewhere. The command revalidates, packages, uploads, scans, and submits the current workspace source.',
+          request.intent === 'restricted' && request.sourcePluginId
+            ? 'Only update sharing of the existing release. Do not upload or publish a new version.'
+            : 'Do not rebuild the plugin elsewhere. The command revalidates, packages, uploads, scans, and submits the current workspace source.',
           'After it succeeds, include its complete [WEGENT_PLUGIN_RESULT] line verbatim on its own line in your final response.',
         ].join('\n'),
       },
@@ -137,12 +142,28 @@ function ConversationResultActions({
             }
           )
         }}
-        onPublish={!published && !waiting ? () => setDialogOpen(true) : undefined}
+        onPublish={
+          result.status !== 'pending_review' && !waiting ? () => setDialogOpen(true) : undefined
+        }
       />
       {dialogOpen ? (
         <PluginPublishDialog
+          key={JSON.stringify([
+            cloudConnection.serviceKey,
+            cloudConnection.user?.id,
+            result.taskId,
+            result.relativePath,
+            result.version,
+          ])}
           pluginName={result.displayName || result.name}
           pluginVersion={result.version}
+          loadAccess={async () => {
+            const owned = await readOwnedPersonalPluginRelease(
+              pluginApi,
+              createdPluginSlugFromKey(result.name)
+            )
+            return owned ? pluginApi.getMarketplacePluginAccess(owned.id) : null
+          }}
           publishing={publishing}
           error={error}
           onClose={() => {

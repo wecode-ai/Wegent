@@ -44,6 +44,8 @@ enum Scope {
 struct Update {
     #[serde(default, rename = "allowCopy")]
     allow_copy: bool,
+    #[serde(default, rename = "expectedAccessRevision")]
+    expected_revision: Option<String>,
     scope: Scope,
     #[serde(default)]
     targets: Vec<Target>,
@@ -88,7 +90,7 @@ struct Edit<'a> {
     req: &'a Update,
     prior: Option<revocation::Audience>,
     membership: BTreeMap<i64, bool>,
-    deadline: Instant,
+    directory_deadline: Instant,
 }
 
 impl Edit<'_> {
@@ -149,17 +151,19 @@ impl Edit<'_> {
                 .any(|t| t.entity_type == "org_department");
         let (copy, name, access) = self.validate_access(tx, state, preflight).await?;
         let departments: Vec<_> = access.ids("org_department").map(str::to_owned).collect();
-        let snapshot = (!departments.is_empty()).then_some(&mut self.prior);
-        let broad = revocation::lookup_scope(tx, plugin, copy, snapshot)
-            .await
-            .map_err(http_error)?;
-        let (mut rows, mut missing) = timeout_at(
-            self.deadline,
-            revocation::candidates(tx, owner, plugin, &name, &access, broad, preflight),
+        let broad = revocation::lookup_scope(
+            tx,
+            plugin,
+            copy,
+            &mut self.prior,
+            req.expected_revision.as_deref(),
+            preflight,
         )
-        .await
-        .map_err(|_| http_error(coordination_error("plugin_write_busy")))?
-        .map_err(http_error)?;
+        .await?;
+        let (mut rows, mut missing) =
+            revocation::candidates(tx, owner, plugin, &name, &access, broad, preflight)
+                .await
+                .map_err(http_error)?;
         // End the read transaction before any directory I/O. A concurrent install
         // or lost group grant can introduce a new account on the locked pass.
         if preflight {
@@ -172,7 +176,7 @@ impl Edit<'_> {
             }
             rows.retain(|r| self.membership.get(&r.0) == Some(&false));
         }
-        let revoked = revocation::stage(tx, state, held, plugin, &rows, self.deadline)
+        let revoked = revocation::stage(tx, state, held, plugin, &rows)
             .await
             .map_err(http_error)?;
         let allow = access.allow_copy;
@@ -212,7 +216,7 @@ impl Edit<'_> {
                     }
                     let unavailable = || http_error(coordination_error("plugin_write_unavailable"));
                     let results = timeout_at(
-                        self.deadline,
+                        self.directory_deadline,
                         app.entity_resolvers.revocation_membership(
                             app.redis.as_ref(),
                             &users,
@@ -258,7 +262,7 @@ async fn update_marketplace_plugin_access(
             req: &req,
             prior: None,
             membership: BTreeMap::new(),
-            deadline: Instant::now() + OPERATION_BUDGET,
+            directory_deadline: Instant::now() + OPERATION_BUDGET,
         }
         .run(&app, &mut held)
         .await;

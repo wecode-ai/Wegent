@@ -4,6 +4,7 @@ import {
   type RuntimeLocalPluginApi as LocalCodexPluginApi,
 } from '@/providers'
 import { ApiError } from '@/api/http'
+import { raceWithTimeout } from '@/lib/promise-timeout'
 import {
   getKnownLocalExecutorDeviceId,
   getInitializedBundledPluginMarketplace,
@@ -20,7 +21,10 @@ import {
   isPackableCreatedPlugin,
   personalPluginListingType,
 } from '../pluginOwnerLocalPackage'
-import { createDefaultPluginApi } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
+import {
+  createDefaultPluginApi,
+  readOwnedPersonalPluginRelease,
+} from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
 import type { PluginWorkspaceServices } from './pluginWorkspaceTypes'
 
 interface PersonalPluginCloudScope {
@@ -76,7 +80,18 @@ export async function waitForPersonalPluginPublication(pluginKey: string) {
   const device = getKnownLocalExecutorDeviceId()
   if (!device) return
   const job = pending.get(workKey(device, pluginKey))
-  if (job && !job.cancelled && job.isCurrent()) return job.publication
+  if (!job || job.cancelled || !job.isCurrent()) return
+  // Only detach this dialog. The import owns the upload and may still finish.
+  return raceWithTimeout(
+    job.publication,
+    30_000,
+    () =>
+      new ApiError(
+        'Personal plugin publication is still pending',
+        408,
+        'PLUGIN_PUBLICATION_TIMEOUT'
+      )
+  )
 }
 
 function sourceKey(source: LocalPluginSource): string | undefined {
@@ -85,19 +100,6 @@ function sourceKey(source: LocalPluginSource): string | undefined {
   if (getInitializedBundledPluginMarketplace()?.defaultPluginNames?.includes(source.pluginName))
     return undefined
   return source.pluginName
-}
-
-export async function readOwnedPersonalPluginRelease(
-  api: Pick<AccountApi, 'listMarketplacePlugins'>,
-  slug: string
-) {
-  const { items } = await api.listMarketplacePlugins({ ownedSlug: slug })
-  const matches = items.filter(
-    item => item.visibility === 'personal' && item.accessRole === 'owner' && item.name === slug
-  )
-  if (matches.length > 1)
-    throw new PersonalPluginInstallError('Personal plugin cloud identity is ambiguous')
-  return matches[0]
 }
 
 async function readPackageVersion(file: File): Promise<string> {
@@ -286,7 +288,9 @@ async function syncPersonalInstall(
     if (
       !Number.isSafeInteger(selectedId) ||
       selectedId <= 0 ||
-      (linkedId !== null ? linkedId !== selectedId : sourceSlug !== selectedListing.name)
+      (linkedId !== null
+        ? linkedId !== selectedId
+        : sourceSlug !== createdPluginSlugFromKey(selectedListing.name))
     )
       throw new PersonalPluginInstallError(
         'Local personal plugin does not match the selected cloud source'
@@ -296,7 +300,7 @@ async function syncPersonalInstall(
     api,
     local,
     plugin,
-    selectedListing?.name ?? sourceSlug,
+    selectedListing ? createdPluginSlugFromKey(selectedListing.name) : sourceSlug,
     requireCurrent,
     selectedListing
   )

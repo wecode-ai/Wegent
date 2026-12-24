@@ -17,7 +17,10 @@ import {
   isOpenAiOfficialMarketplaceId,
   isOpenAiOfficialRemoteMarketplaceId,
 } from '@/features/plugins/marketplaceIdentity'
-import { marketplaceNameForVisibility } from '@/features/plugins/pluginMarketplaceIdentity'
+import {
+  createdPluginSlugFromKey,
+  marketplaceNameForVisibility,
+} from '@/features/plugins/pluginMarketplaceIdentity'
 import { queuePluginPromptTrial, queuePluginTrial } from '@/features/plugins/pluginTrial'
 import type { PluginMarketplaceCacheSnapshot } from '@/features/plugins/pluginMarketplaceCache'
 import type { InstalledPlugin, PluginAccessResponse, PluginMarketplaceItem } from '@/types/api'
@@ -252,6 +255,21 @@ export function createDefaultPluginApi(apiBaseUrl?: string, token?: string | nul
     }),
     resolvedApiBaseUrl
   )
+}
+
+export async function readOwnedPersonalPluginRelease(
+  api: Pick<ReturnType<typeof createDefaultPluginApi>, 'listMarketplacePlugins'>,
+  slug: string
+) {
+  const { items } = await api.listMarketplacePlugins({ ownedSlug: slug })
+  const matches = items.filter(
+    item =>
+      item.visibility === 'personal' &&
+      item.accessRole === 'owner' &&
+      createdPluginSlugFromKey(item.name) === slug
+  )
+  if (matches.length > 1) throw new Error('Personal plugin cloud identity is ambiguous')
+  return matches[0]
 }
 
 export function marketplaceComponentCount(item: PluginMarketplaceItem): number {
