@@ -77,6 +77,11 @@ impl TaskListTransfers {
     pub(in crate::local::backend) fn resume(&self, cursor: &Value) -> Value {
         let id = cursor["snapshotId"].as_str().unwrap_or_default();
         let mut snapshots = self.snapshots.lock().unwrap();
+        if cursor["release"] == true {
+            let removed = snapshots.remove(id);
+            drop(snapshots);
+            return json!({"success": true, "released": removed.is_some()});
+        }
         let Some(snapshot) = snapshots
             .get_mut(id)
             .filter(|s| Instant::now() < s.deadline)

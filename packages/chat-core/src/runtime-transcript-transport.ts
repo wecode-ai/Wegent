@@ -28,25 +28,31 @@ export async function readRuntimeTranscript<T>(
 export async function readRuntimeTaskList<T>(
   params: Record<string, unknown>,
   request: (params: Record<string, unknown>) => Promise<unknown>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  release?: (page: unknown) => void
 ): Promise<T> {
   signal?.throwIfAborted()
   const query = { ...params, taskListProtocolVersion: 1 }
   const response = await request(query)
-  signal?.throwIfAborted()
-  if (!isRecord(response) || response.taskListProtocolVersion === undefined) return response as T
-  const result = await readSnapshot(
-    response,
-    'taskList',
-    cursor => {
-      signal?.throwIfAborted()
-      return request({ ...query, taskListTransfer: cursor })
-    },
-    chunks => decodeBrowserGzip(chunks, signal, 64 * 1024 * 1024)
-  )
-  if (!isRecord(result) || result.success !== true || !Array.isArray(result.workspaces))
-    throw invalidTaskList()
-  return result as T
+  try {
+    signal?.throwIfAborted()
+    if (!isRecord(response) || response.taskListProtocolVersion === undefined) return response as T
+    const result = await readSnapshot(
+      response,
+      'taskList',
+      cursor => {
+        signal?.throwIfAborted()
+        return request({ ...query, taskListTransfer: cursor })
+      },
+      chunks => decodeBrowserGzip(chunks, signal, 64 * 1024 * 1024)
+    )
+    if (!isRecord(result) || result.success !== true || !Array.isArray(result.workspaces))
+      throw invalidTaskList()
+    return result as T
+  } catch (error) {
+    release?.(response)
+    throw error
+  }
 }
 
 function invalidTaskList(): Error {

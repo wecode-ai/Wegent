@@ -645,6 +645,13 @@ mod tests {
         );
         let mut page = encode_runtime_rpc_response(list, response.clone(), Some(&transfers));
         let id = page["transfer"]["snapshotId"].clone();
+        let abandoned = encode_runtime_rpc_response(list, response.clone(), Some(&transfers));
+        let release = json!({
+            "snapshotId": abandoned["transfer"]["snapshotId"],
+            "release": true
+        });
+        assert_eq!(transfers.resume(&release)["released"], true);
+        assert_eq!(transfers.resume(&release)["released"], false);
         let mut compressed = Vec::new();
         loop {
             assert!(

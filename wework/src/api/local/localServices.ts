@@ -2609,6 +2609,7 @@ export function createRuntimeWorkApiFromIpc(
         }
         return identity ? qualifyLocalRuntimeWork(runtimeWork, identity) : runtimeWork
       } catch (error) {
+        if (requestOptions?.signal?.aborted && error === requestOptions.signal.reason) throw error
         console.error(`[Wework] ${transportLabel} runtime IPC list failed`, {
           elapsedMs: Math.round(nowMs() - startedAt),
           error,
