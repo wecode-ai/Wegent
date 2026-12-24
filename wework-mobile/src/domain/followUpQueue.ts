@@ -78,7 +78,7 @@ export class FollowUpQueue {
   ) {
     this.key = runtimeTaskKey(address)
     this.pending.subscribe(() => {
-      if (this.getSnapshot().length) this.registry.set(this.key, this)
+      if (this.pending.size) this.registry.set(this.key, this)
       else this.registry.delete(this.key)
     })
   }
@@ -139,8 +139,7 @@ export class FollowUpQueue {
     if (this.inFlight || this.editing) throw new Error('请等待当前操作完成')
     if (mode !== 'queue' && !this.busy) throw new Error('当前回复已结束')
     if (mode === 'queue' && this.busy) {
-      const item = this.getSnapshot().find(item => item.id === id)
-      if (item) this.pending.revise(id, item.content)
+      this.pending.revise(id)
       return
     }
     await this.pending.send(id, this.port(mode))

@@ -63,6 +63,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 按编号打开 Issue | 协作 → 我的工作 → 查找事项，或协作标题旁的放大镜 | 输入编号后回车。也可按 ⌘K / Ctrl+K。见[按编号打开 Issue](./projects.md#open-issue-by-reference) |
 | 显示更多 / 收起历史任务         | 左侧栏 → 展开项目 → 任务列表底部 → 显示更多 / 收起                                         | **显示更多** 仅在仍有未能显示的任务时出现，每次最多再显示 10 条；**收起** 在主动扩展列表后出现，并返回默认展示数量。运行中和排队任务可能位于最初 5 条中，但超出上限时仍会继续显示；置顶任务同样始终显示；见[左侧栏任务管理](./tasks.md#sidebar-task-management) |
 | 查看运行中项目的任务            | 左侧栏 → 任务正在运行的项目 | 项目收起且有任务运行时，项目名旁显示一个转圈。展开项目后，在各任务行查看运行状态；见[左侧栏任务管理](./tasks.md#sidebar-task-management) |
+| 展开或收起助理委派对话 | 左侧栏 → 有委派子会话的父任务行左侧箭头或父任务行 | 子会话缩进在父会话下并以柔弧连线标示状态；点击箭头独立展开/收起，点击父行自动收起其他父会话的委派列表，收起态在右侧显示分段进度环；见[左侧栏任务管理](./tasks.md#sidebar-task-management) |
 | 查看后台记忆整理任务            | 我的助理 → 默认助理 → 助理详情 → 管理助理 → 连接 → 日历 → 助理记忆整理 → 运行记录                                    | 默认不显示在左侧任务栏；见[记忆操作](./personal-stand-in.md#stand-in-memory-controls)                                                                                                                                                                           |
 | 仅中国大陆法定工作日执行        | 左侧栏 → 已安排 → 对应任务 → 频率，或项目设置 → 自动处理 → 按时间定期处理                          | 仅周期 Cron 计划显示，默认关闭。选择每天可覆盖补班周末。见[个人定时任务](./tasks.md#personal-schedules)与[看板自动化](./workbench.md#board-automations)。                                                                                                         |
 | 指定周期任务时区                | 左侧栏 → 已安排 → 对应任务 → 频率右侧齿轮 → 时区                                           | 仅周期安排显示；助理日历编辑页也提供同一入口，见[日历安排](./personal-stand-in.md)                                                                                                                                                                              |
@@ -298,7 +299,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 集成 → 浏览器       | 下载目录、浏览器数据与缓存                                                            | `/settings/browser`                     |
 | 编码 → 执行环境     | Node.js 等执行环境配置，见[设置与数据](./settings.md)                                 | `/settings/execution-environments`      |
 | 编码 → 打开方式     | 管理本机已检测应用的显示、隐藏、顺序和刷新；仅桌面，见[工作台操作](./workbench.md#文件树路径菜单与-ide) | `/settings/coding/openers`              |
-| 编码 → 编码工具     | 选择[会话执行工具与终端编码工具](./settings.md#local-coding-harnesses)                                          | `/settings/harnesses`                   |
+| 编码 → 编码工具     | 配置[会话执行工具与终端编码工具](./settings.md#local-coding-harnesses)，可在 macOS 上切换 Antigravity 计费方式 | `/settings/harnesses`                   |
 | 编码 → Hooks        | 配置工具与异步生命周期钩子；见[设置说明](./settings.md#hooks-controls)                | `/settings/hooks`                       |
 | 编码 → 代码托管     | GitHub / GitLab 等连接；开发者模式的 Git 插件入口，见[Git 连接](./git-connections.md) | `/settings/git-hosting`                 |
 | 编码 → 工作树       | Worktree 位置、保留与清理；开发者模式的 Git 插件入口                                  | `/settings/worktrees`                   |

@@ -11,6 +11,10 @@ import { runtimeProjectKey } from '@/lib/runtime-project'
 import { getRuntimeProjectSidebarStateKey } from '@/lib/runtime-project-state'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import {
+  getActiveArchiveHostKeys,
+  subscribeActiveArchiveHostKeyChanges,
+} from './pendingRuntimeTaskArchives'
+import {
   EMPTY_WORKSPACE_INVENTORY,
   getRuntimeSidebarWorkspaceInventory,
   type RuntimeSidebarWorkspaceInventory,
@@ -22,16 +26,22 @@ export interface RuntimeSidebarProjectStatus {
   waitingCount: number
   unreadCount: number
   runningTaskKeys: ReadonlySet<string>
+  waitingTaskKeys: ReadonlySet<string>
+  archiveHostTaskKeys?: ReadonlySet<string>
 }
 
 const EMPTY_KEYS: ReadonlySet<string> = new Set()
 const EMPTY_RUNNING_KEYS = new RuntimeTaskKeySet()
+const EMPTY_WAITING_KEYS = new RuntimeTaskKeySet()
+const EMPTY_ARCHIVE_HOST_KEYS = new RuntimeTaskKeySet()
 const EMPTY_PROJECTS: RuntimeProjectWork[] = []
 const EMPTY_STATUS: RuntimeSidebarProjectStatus = {
   activeCount: 0,
   waitingCount: 0,
   unreadCount: 0,
   runningTaskKeys: EMPTY_RUNNING_KEYS,
+  waitingTaskKeys: EMPTY_WAITING_KEYS,
+  archiveHostTaskKeys: EMPTY_ARCHIVE_HOST_KEYS,
 }
 
 interface ProjectEntry {
@@ -41,6 +51,8 @@ interface ProjectEntry {
   waitingCount: number
   unreadCount: number
   running: RuntimeTaskKeySet
+  waiting: RuntimeTaskKeySet
+  archiveHosts: RuntimeTaskKeySet
   nextOrder: number
   snapshot: RuntimeSidebarProjectStatus
 }
@@ -56,6 +68,7 @@ interface IndexedKey {
   running: boolean
   waiting: boolean
   unread: boolean
+  archiveHost: boolean
 }
 
 interface StatusState {
@@ -64,6 +77,7 @@ interface StatusState {
   lifecycle: ReturnType<RuntimeTaskLifecycleStore['getSidebarSnapshot']>
   tasks: ReturnType<RuntimeTaskLifecycleStore['getSnapshot']>['tasks']
   unread: ReadonlySet<string>
+  archiveHosts: ReadonlySet<string>
 }
 
 interface StatusSource {
@@ -85,7 +99,9 @@ function projectSnapshot(entry: ProjectEntry): RuntimeSidebarProjectStatus {
     entry.activeCount === previous.activeCount &&
     entry.waitingCount === previous.waitingCount &&
     entry.unreadCount === previous.unreadCount &&
-    entry.running === previous.runningTaskKeys
+    entry.running === previous.runningTaskKeys &&
+    entry.waiting === previous.waitingTaskKeys &&
+    entry.archiveHosts === previous.archiveHostTaskKeys
   )
     return previous
   return {
@@ -93,6 +109,8 @@ function projectSnapshot(entry: ProjectEntry): RuntimeSidebarProjectStatus {
     waitingCount: entry.waitingCount,
     unreadCount: entry.unreadCount,
     runningTaskKeys: entry.running,
+    waitingTaskKeys: entry.waiting,
+    archiveHostTaskKeys: entry.archiveHosts,
   }
 }
 
@@ -106,12 +124,17 @@ export function createRuntimeSidebarProjectStatusSource(
   const entries = new Map<string, ProjectEntry>()
   const index: BTree<string, IndexedKey> = previous?.index.clone() ?? EmptyBTree.clone()
   const listeners = new Set<() => void>()
+  const archiveScopePrefix = `${lifecycleStore.notificationScope}:`
+  const archiveKeyToLifecycleKey = (archiveKey: string) =>
+    archiveKey.startsWith(archiveScopePrefix) ? archiveKey.slice(archiveScopePrefix.length) : null
   let observedLifecycle = previous?.lifecycle ?? lifecycleStore.getSidebarSnapshot()
   let observedTasks = previous?.tasks ?? lifecycleStore.getSnapshot().tasks
   let observedUnread = previous?.unread ?? unreadKeySource?.getSnapshot() ?? EMPTY_KEYS
+  let observedArchiveHosts = previous?.archiveHosts ?? getActiveArchiveHostKeys()
   let version = 0
   let stopLifecycle: (() => void) | undefined
   let stopUnread: (() => void) | undefined
+  let stopArchiveHosts: (() => void) | undefined
 
   function adjustMembership(
     projectKey: string,
@@ -126,6 +149,7 @@ export function createRuntimeSidebarProjectStatusSource(
       running: observedLifecycle.runningTaskKeys.has(key),
       waiting: observedLifecycle.waitingTaskKeys.has(key),
       unread: observedUnread.has(key),
+      archiveHost: observedArchiveHosts.has(`${archiveScopePrefix}${key}`),
     }
     const memberships = new Map(indexed.memberships)
     const before = memberships.get(projectKey)
@@ -141,6 +165,10 @@ export function createRuntimeSidebarProjectStatusSource(
     entry.unreadCount += Number(indexed.unread) * countDelta
     if (indexed.running && Boolean(before?.count) !== Boolean(count))
       entry.running = entry.running.withMembership(key, count ? order : undefined)
+    if (indexed.waiting && Boolean(before?.count) !== Boolean(count))
+      entry.waiting = entry.waiting.withMembership(key, count ? order : undefined)
+    if (indexed.archiveHost && Boolean(before?.count) !== Boolean(count))
+      entry.archiveHosts = entry.archiveHosts.withMembership(key, count ? order : undefined)
   }
 
   function updateInventory(
@@ -191,6 +219,8 @@ export function createRuntimeSidebarProjectStatusSource(
           waitingCount: 0,
           unreadCount: 0,
           running: EMPTY_RUNNING_KEYS,
+          waiting: EMPTY_WAITING_KEYS,
+          archiveHosts: EMPTY_ARCHIVE_HOST_KEYS,
           nextOrder: 0,
           snapshot: EMPTY_STATUS,
         }
@@ -208,6 +238,7 @@ export function createRuntimeSidebarProjectStatusSource(
   function refresh(keys: Iterable<string>) {
     const lifecycle = lifecycleStore.getSidebarSnapshot()
     const unread = unreadKeySource?.getSnapshot() ?? EMPTY_KEYS
+    const archiveHosts = getActiveArchiveHostKeys()
     const affected = new Map<string, ProjectEntry>()
     for (const key of keys) {
       const indexed = index.get(key)
@@ -215,12 +246,14 @@ export function createRuntimeSidebarProjectStatusSource(
       const running = lifecycle.runningTaskKeys.has(key)
       const waiting = lifecycle.waitingTaskKeys.has(key)
       const visibleUnread = unread.has(key)
+      const archiveHost = archiveHosts.has(`${archiveScopePrefix}${key}`)
       const runningDelta = Number(running) - Number(indexed.running)
       const waitingDelta = Number(waiting) - Number(indexed.waiting)
       const unreadDelta = Number(visibleUnread) - Number(indexed.unread)
+      const archiveHostDelta = Number(archiveHost) - Number(indexed.archiveHost)
       const activeDelta = Number(running && !waiting) - Number(indexed.running && !indexed.waiting)
-      if (!runningDelta && !waitingDelta && !unreadDelta) continue
-      index.set(key, { ...indexed, running, waiting, unread: visibleUnread })
+      if (!runningDelta && !waitingDelta && !unreadDelta && !archiveHostDelta) continue
+      index.set(key, { ...indexed, running, waiting, unread: visibleUnread, archiveHost })
       for (const [projectKey, { count, nonWaitingCount, order }] of indexed.memberships) {
         const entry = affected.get(projectKey) ?? { ...entries.get(projectKey)! }
         entry.activeCount += activeDelta * nonWaitingCount
@@ -228,6 +261,13 @@ export function createRuntimeSidebarProjectStatusSource(
         entry.unreadCount += unreadDelta * count
         if (runningDelta)
           entry.running = entry.running.withMembership(key, running ? order : undefined)
+        if (waitingDelta)
+          entry.waiting = entry.waiting.withMembership(key, waiting ? order : undefined)
+        if (archiveHostDelta)
+          entry.archiveHosts = entry.archiveHosts.withMembership(
+            key,
+            archiveHost ? order : undefined
+          )
         affected.set(projectKey, entry)
       }
     }
@@ -249,6 +289,7 @@ export function createRuntimeSidebarProjectStatusSource(
   function synchronize() {
     const lifecycle = lifecycleStore.getSidebarSnapshot()
     const unread = unreadKeySource?.getSnapshot() ?? EMPTY_KEYS
+    const archiveHosts = getActiveArchiveHostKeys()
     const keys = new Set<string>()
     if (lifecycle !== observedLifecycle) {
       for (const set of [
@@ -263,9 +304,20 @@ export function createRuntimeSidebarProjectStatusSource(
       for (const key of observedUnread) keys.add(key)
       for (const key of unread) keys.add(key)
     }
+    if (archiveHosts !== observedArchiveHosts) {
+      for (const archiveKey of observedArchiveHosts) {
+        const lifecycleKey = archiveKeyToLifecycleKey(archiveKey)
+        if (lifecycleKey) keys.add(lifecycleKey)
+      }
+      for (const archiveKey of archiveHosts) {
+        const lifecycleKey = archiveKeyToLifecycleKey(archiveKey)
+        if (lifecycleKey) keys.add(lifecycleKey)
+      }
+    }
     observedLifecycle = lifecycle
     observedTasks = lifecycleStore.getSnapshot().tasks
     observedUnread = unread
+    observedArchiveHosts = archiveHosts
     refresh(keys)
   }
 
@@ -295,6 +347,7 @@ export function createRuntimeSidebarProjectStatusSource(
         lifecycle: observedLifecycle,
         tasks: observedTasks,
         unread: observedUnread,
+        archiveHosts: observedArchiveHosts,
       })
     },
     subscribe(listener) {
@@ -316,6 +369,11 @@ export function createRuntimeSidebarProjectStatusSource(
           observedUnread = unreadKeySource.getSnapshot()
           refresh(keys)
         })
+        stopArchiveHosts = subscribeActiveArchiveHostKeyChanges(archiveKey => {
+          observedArchiveHosts = getActiveArchiveHostKeys()
+          const lifecycleKey = archiveKeyToLifecycleKey(archiveKey)
+          if (lifecycleKey) refresh([lifecycleKey])
+        })
         synchronize()
       }
       return () => {
@@ -323,8 +381,10 @@ export function createRuntimeSidebarProjectStatusSource(
         if (listeners.size) return
         stopLifecycle?.()
         stopUnread?.()
+        stopArchiveHosts?.()
         stopLifecycle = undefined
         stopUnread = undefined
+        stopArchiveHosts = undefined
       }
     },
   }

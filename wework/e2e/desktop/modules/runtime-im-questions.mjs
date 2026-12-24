@@ -34,7 +34,7 @@ const PREFIX = 'WEWORK_IM_QUESTION_'
 function startQuestionFixture(backendEnv, userId, timeoutMs) {
   const child = spawn(
     'uv',
-    ['run', '--no-sync', 'python', 'tests/e2e/runtime_question_reply_fixture.py'],
+    ['run', '--no-sync', 'python', '../backend-rs/tests/e2e/runtime_question_reply_fixture.py'],
     {
       cwd: join(repoDir, 'backend'),
       env: { ...backendEnv, PYTHONPATH: [repoDir, join(repoDir, 'backend')].join(delimiter) },

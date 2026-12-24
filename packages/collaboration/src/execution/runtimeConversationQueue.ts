@@ -22,47 +22,83 @@ export interface RuntimeConversationQueuePort<Lifecycle = unknown> {
 
 /** The same pending-message state machine is used in PC and browser side conversations. */
 export class RuntimeConversationQueue<Lifecycle = unknown> {
-  private messages: RuntimePaneQueuedMessage[] = [];
+  private messages = new Map<string, RuntimePaneQueuedMessage>();
+  private snapshot?: RuntimePaneQueuedMessage[];
+  // A queue of untouched drafts can hand off its immutable snapshot directly.
+  private draftsOnly = true;
   private listeners = new Set<() => void>();
   private blocked = new Map<string, Lifecycle>();
   private awaitingNextTurn: { lifecycle: Lifecycle } | null = null;
-  getSnapshot = () => this.messages;
+  get size() {
+    return this.messages.size;
+  }
+  getSnapshot = () => (this.snapshot ??= Array.from(this.messages.values()));
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
     };
   };
-  private update(
-    change: (
-      messages: RuntimePaneQueuedMessage[],
-    ) => RuntimePaneQueuedMessage[],
-  ) {
-    this.messages = change(this.messages);
+  private changed() {
+    this.snapshot = undefined;
+    if (!this.messages.size) this.draftsOnly = true;
+    this.notify();
+  }
+  private notify() {
     this.listeners.forEach((listener) => listener());
   }
   enqueue(
     message: RuntimePaneQueuedMessage,
     blockedLifecycle?: { value: Lifecycle },
   ) {
-    if (this.messages.some((item) => item.id === message.id)) return;
+    if (this.messages.has(message.id)) return;
+    if (message.status !== "queued" || blockedLifecycle) this.draftsOnly = false;
     if (blockedLifecycle) this.blocked.set(message.id, blockedLifecycle.value);
-    this.update((messages) => [...messages, message]);
+    this.messages.set(message.id, message);
+    this.changed();
+  }
+  moveQueuedTo(target: RuntimeConversationQueue<Lifecycle>) {
+    if (this === target || !this.messages.size) return;
+    if (this.draftsOnly && !target.messages.size) {
+      target.messages = this.messages;
+      target.snapshot = this.snapshot;
+      this.messages = new Map();
+    } else {
+      let moved = false;
+      let added = false;
+      for (const [id, message] of this.messages) {
+        if (message.status !== "queued") continue;
+        this.messages.delete(id);
+        this.blocked.delete(id);
+        moved = true;
+        if (target.messages.has(id)) continue;
+        target.messages.set(id, message);
+        added = true;
+      }
+      if (!moved) return;
+      if (!added) return this.changed();
+      target.snapshot = undefined;
+    }
+    // Either subscriber can synchronously read both queues.
+    this.changed();
+    target.notify();
   }
   take(id: string) {
-    const message = this.messages.find(
-      (item) => item.id === id && item.status !== "sending",
-    );
-    if (!message) return null;
-    this.blocked.delete(id);
-    this.update((messages) => messages.filter((item) => item.id !== id));
+    const message = this.messages.get(id);
+    if (!message || message.status === "sending") return null;
+    this.remove(id);
     return message;
   }
-  revise(id: string, content: string) {
-    const message = this.messages.find((item) => item.id === id);
-    if (!message || message.status === "sending" || !content.trim()) return false;
+  revise(id: string, content?: string) {
+    const message = this.messages.get(id);
+    if (!message || message.status === "sending") return false;
+    if (content !== undefined && !content.trim()) return false;
     this.blocked.delete(id);
-    this.patch(id, { content, status: "queued", error: undefined });
+    this.patch(id, {
+      content: content ?? message.content,
+      status: "queued",
+      error: undefined,
+    });
     return true;
   }
   cancel(id: string) {
@@ -76,10 +112,10 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
     ) {
       this.awaitingNextTurn = null;
     }
-    if (busy || this.messages.some((message) => message.status === "sending"))
+    if (busy || this.getSnapshot().some((message) => message.status === "sending"))
       return;
     if (this.awaitingNextTurn) return;
-    const message = this.messages.find((item) => item.status === "queued");
+    const message = this.getSnapshot().find((item) => item.status === "queued");
     if (!message) return;
     if (
       this.blocked.has(message.id) &&
@@ -92,13 +128,11 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
     id: string,
     port: RuntimeConversationQueuePort<Lifecycle>,
   ): Promise<boolean> {
-    const message = this.messages.find(
-      (item) => item.id === id && item.status !== "sending",
-    );
+    const message = this.messages.get(id);
     if (
       !message ||
       this.awaitingNextTurn ||
-      this.messages.some((item) => item.status === "sending")
+      this.getSnapshot().some((item) => item.status === "sending")
     )
       return false;
     const lifecycleBeforeSend = port.lifecycle();
@@ -139,10 +173,8 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
     busy: boolean,
   ): Promise<boolean> {
     if (!busy) return this.send(id, port);
-    const message = this.messages.find(
-      (item) => item.id === id && item.status !== "sending",
-    );
-    if (!message) return false;
+    const message = this.messages.get(id);
+    if (!message || message.status === "sending") return false;
     this.blocked.delete(id);
     this.patch(id, {
       status: "sending",
@@ -162,7 +194,7 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
     return false;
   }
   applyGuidance(payload: RuntimeGuidanceAppliedPayload) {
-    const message = this.messages.find(
+    const message = this.getSnapshot().find(
       (item) =>
         item.status === "sending" &&
         item.deliveryMode === "guidance" &&
@@ -174,7 +206,7 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
     return message ?? null;
   }
   reconcileGuidance(appliedMessageIds: ReadonlySet<string>) {
-    for (const message of this.messages) {
+    for (const message of this.getSnapshot()) {
       if (
         message.deliveryMode === "guidance" &&
         appliedMessageIds.has(message.id)
@@ -183,14 +215,15 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
     }
   }
   private patch(id: string, patch: Partial<RuntimePaneQueuedMessage>) {
-    if (this.messages.some((item) => item.id === id))
-      this.update((messages) =>
-        messages.map((item) => (item.id === id ? { ...item, ...patch } : item)),
-      );
+    const message = this.messages.get(id);
+    if (!message) return;
+    this.draftsOnly = false;
+    this.messages.set(id, { ...message, ...patch });
+    this.changed();
   }
   private remove(id: string) {
     this.blocked.delete(id);
-    this.update((messages) => messages.filter((item) => item.id !== id));
+    if (this.messages.delete(id)) this.changed();
   }
   private fail(id: string, error: string) {
     this.blocked.delete(id);

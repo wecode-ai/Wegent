@@ -1292,9 +1292,16 @@ impl RuntimeWorkRpcHandler {
                 .personal_stand_in(user, &self.device_id)
                 .map_err(settings_error)?;
             let gate = self.task_send_gate(&format!("automation-operation:{}", run.automation_id));
-            let _guard = gate.lock().await;
-            self.dispatch_arrangement(&run, &settings).await?;
-            return Ok(json!({"success":true}));
+            // Poll calendar admission off the coordinator stack. Keep the operation
+            // locked until the sender stops, even if the coordinator is cancelled.
+            let guard = gate.lock_owned().await;
+            let handler = self.clone();
+            return super::dispatch::isolated_admission(move || async move {
+                let _guard = guard;
+                handler.dispatch_arrangement(&run, &settings).await?;
+                Ok(json!({"success":true}))
+            })
+            .await;
         }
         if events.iter().any(|event| event["kind"] == "assignment") {
             if events.len() != 1 {

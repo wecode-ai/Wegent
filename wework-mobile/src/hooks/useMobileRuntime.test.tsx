@@ -144,6 +144,8 @@ describe('creating a conversation on the only computer', () => {
     })
     expect(queue.getSnapshot()[0]).toMatchObject({ status: 'failed', content: 'now' })
     expect(state.messages).toEqual([])
+    await queue.expedite(id, 'queue')
+    expect(queue.getSnapshot()[0]).toMatchObject({ status: 'queued', content: 'now', id })
     await act(async () => {
       await queue.expedite(id, 'guide')
     })

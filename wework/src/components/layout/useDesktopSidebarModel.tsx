@@ -62,6 +62,7 @@ import {
   getRuntimeSidebarTaskItems,
   isRuntimeTaskSelected,
 } from './runtimeTaskSidebarHelpers'
+import { useDesktopSidebarDelegation } from './useSidebarDelegationExpansion'
 import {
   debugRuntimeSidebarState,
   runtimeSidebarScrollMetrics,
@@ -637,6 +638,23 @@ export function useDesktopSidebarModel({
       session => session.sessionId === activeLocalHarnessSessionId
     )
   const {
+    regularChatDelegationGroups,
+    hasDelegatedChatGroups,
+    projectDelegationGroupsById,
+    expandedDelegationKeys,
+    onToggleDelegationParent,
+    onActivateDelegationParent,
+    onActivateDelegationChild,
+  } = useDesktopSidebarDelegation({
+    storageScope,
+    devices,
+    regularChatTaskItems,
+    sidebarRuntimeProjects,
+    visibleExpandedProjectIds,
+    collapsedReadTaskKeys,
+    currentRuntimeTask,
+  })
+  const {
     archiveSectionMode,
     setArchiveSectionMode,
     forceArchiveSectionMode,
@@ -887,6 +905,13 @@ export function useDesktopSidebarModel({
     isArchivingChatSection,
     onStartStandaloneChat,
     regularChatTaskItems,
+    regularChatDelegationGroups,
+    hasDelegatedChatGroups,
+    projectDelegationGroupsById,
+    expandedDelegationKeys,
+    onToggleDelegationParent,
+    onActivateDelegationParent,
+    onActivateDelegationChild,
     installedReleaseNotes,
     setReleaseNotesDialogOpen,
     appUpdate,

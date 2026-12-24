@@ -103,6 +103,7 @@ function useIssueRun(
     fixed: target.fixed,
     stale: problem === 'stale',
     fixedModel,
+    boundProvider: fixedModel?.runtime === 'acp' ? fixedModel.provider : null,
     pending,
     deviceLocked: routingPending || Boolean(routingProblem || target.fixed),
     error,
@@ -180,7 +181,9 @@ export function IssueRunComposer({
   const controls = useStandInConversationModel(
     services,
     route.settings,
-    Boolean(!route.offers && route.settings.executionDeviceId)
+    Boolean(!route.offers && route.settings.executionDeviceId),
+    undefined,
+    route.boundProvider
   )
   const { error, action } = useRunFeedback(route, controls, run.reset)
   if (route.offers && run.resource.team_id)
@@ -245,7 +248,13 @@ export function IssueRunSettings({
   )
   const { local, settings, devices, fixed, fixedModel, pending, deviceLocked } = route
   const { executionDeviceId } = settings
-  const models = useStandInModels(services, settings, Boolean(!route.offers && executionDeviceId))
+  const models = useStandInModels(
+    services,
+    settings,
+    Boolean(!route.offers && executionDeviceId),
+    undefined,
+    route.boundProvider
+  )
   const { error, action } = useRunFeedback(route, models, reset)
   if (route.offers)
     return (

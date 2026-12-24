@@ -57,6 +57,7 @@ import {
 } from './desktopSidebarHelpers'
 import { ProjectItem } from './DesktopSidebarProjectItem'
 import { RuntimeTaskRow } from './DesktopSidebarTaskRow'
+import { SidebarDelegatedTaskGroup } from './SidebarDelegatedTaskGroup'
 import type { DesktopSidebarProps, OpenSettingsOptions } from './desktopSidebarTypes'
 import { LocalHarnessSessionRow, SidebarReleaseNotesCard } from './DesktopSidebarWidgets'
 import { useDesktopSidebarModel } from './useDesktopSidebarModel'
@@ -168,6 +169,13 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     isArchivingChatSection,
     onStartStandaloneChat,
     regularChatTaskItems,
+    regularChatDelegationGroups,
+    hasDelegatedChatGroups,
+    projectDelegationGroupsById,
+    expandedDelegationKeys,
+    onToggleDelegationParent,
+    onActivateDelegationParent,
+    onActivateDelegationChild,
     installedReleaseNotes,
     setReleaseNotesDialogOpen,
     appUpdate,
@@ -596,6 +604,11 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                             onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                             onOpenLocalHarnessSession={onOpenLocalHarnessSession}
                             onCloseLocalHarnessSession={onCloseLocalHarnessSession}
+                            delegationGroups={projectDelegationGroupsById.get(project.id)}
+                            expandedDelegationKeys={expandedDelegationKeys}
+                            onToggleDelegationParent={onToggleDelegationParent}
+                            onActivateDelegationParent={onActivateDelegationParent}
+                            onActivateDelegationChild={onActivateDelegationChild}
                           />
                         )}
                       />
@@ -738,6 +751,11 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                               onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                               onOpenLocalHarnessSession={onOpenLocalHarnessSession}
                               onCloseLocalHarnessSession={onCloseLocalHarnessSession}
+                              delegationGroups={projectDelegationGroupsById.get(project.id)}
+                              expandedDelegationKeys={expandedDelegationKeys}
+                              onToggleDelegationParent={onToggleDelegationParent}
+                              onActivateDelegationParent={onActivateDelegationParent}
+                              onActivateDelegationChild={onActivateDelegationChild}
                             />
                           )}
                         />
@@ -812,15 +830,15 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                               : t('workbench.no_chats', '暂无会话')}
                           </div>
                         )
-                      ) : regularChatTaskItems.length > 0 ? (
+                      ) : regularChatDelegationGroups.length > 0 ? (
                         <SidebarSortableList
                           testId="runtime-chat-task-sortable-list"
                           accessibleLabel={t('workbench.chats')}
                           className="space-y-0.5"
-                          items={regularChatTaskItems}
-                          getId={({ workspace, task }) => getRuntimeTaskSortableId(workspace, task)}
-                          getLabel={({ task }) => task.title}
-                          getExternalDragData={({ workspace, task }) => ({
+                          items={regularChatDelegationGroups}
+                          getId={group => group.key}
+                          getLabel={group => group.parent.task.title}
+                          getExternalDragData={({ parent: { workspace, task } }) => ({
                             paneKey: getWorkbenchPaneKey({
                               currentRuntimeTask: {
                                 deviceId: workspace.deviceId,
@@ -830,66 +848,105 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                             }),
                             title: task.title,
                           })}
-                          canDrag={({ task }) =>
+                          canDrag={({ parent: { task } }) =>
                             Boolean(getRuntimeTaskThreadId(task) && onReorderRuntimeProjectTasks)
                           }
                           onMove={async (moved, before) => {
-                            const movedThreadId = getRuntimeTaskThreadId(moved.task)
+                            const movedThreadId = getRuntimeTaskThreadId(moved.parent.task)
                             if (!movedThreadId || !onReorderRuntimeProjectTasks) {
                               throw new Error('Runtime task ordering is unavailable')
                             }
-                            if (before && before.workspace.deviceId !== moved.workspace.deviceId) {
+                            if (
+                              before &&
+                              before.parent.workspace.deviceId !== moved.parent.workspace.deviceId
+                            ) {
                               throw new Error(
                                 'Tasks from different devices cannot be reordered together'
                               )
                             }
                             const beforeThreadId = before
-                              ? getRuntimeTaskThreadId(before.task)
+                              ? getRuntimeTaskThreadId(before.parent.task)
                               : null
                             await onReorderRuntimeProjectTasks({
-                              deviceId: moved.workspace.deviceId,
+                              deviceId: moved.parent.workspace.deviceId,
                               projectKey: 'chats',
                               threadId: movedThreadId,
                               beforeThreadId,
                               insertAtEnd: beforeThreadId === null,
                             })
                           }}
-                          renderItem={({ workspace, task }) => (
-                            <RuntimeTaskRow
-                              nowMs={nowMs}
-                              workspace={workspace}
-                              devices={devices}
-                              task={task}
-                              projectName={null}
-                              selected={
-                                getRuntimeTaskSplitGroup(splitGroupMemberships, workspace, task)
-                                  ?.active ||
-                                isRuntimeTaskSelected(currentRuntimeTask, workspace, task)
-                              }
-                              splitGroup={getRuntimeTaskSplitGroup(
-                                splitGroupMemberships,
-                                workspace,
-                                task
-                              )}
-                              unread={visibleUnreadRuntimeTaskKeys.has(
-                                getRuntimeTaskReminderItemKey(workspace, task)
-                              )}
-                              indentClassName="pl-2.5"
-                              imNotificationSettings={imNotificationSettings}
-                              showDeviceMarker={false}
-                              stateDeviceId={workspace.deviceId}
-                              onOpenRuntimeTask={onOpenRuntimeTask}
-                              onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
-                              onRenameRuntimeTask={onRenameRuntimeTask}
-                              onArchiveRuntimeTask={onArchiveRuntimeTask}
-                              onSetRuntimeTaskPinned={
-                                onSetRuntimeTaskPinned
-                                  ? setRuntimeTaskPinnedOptimistically
-                                  : undefined
-                              }
-                              onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
-                            />
-                          )}
+                          renderItem={group => {
+                            if (group.children.length > 0) {
+                              return (
+                                <SidebarDelegatedTaskGroup
+                                  group={group}
+                                  expanded={expandedDelegationKeys.has(group.key)}
+                                  onToggleExpand={onToggleDelegationParent}
+                                  onActivateParent={onActivateDelegationParent}
+                                  onActivateChild={onActivateDelegationChild}
+                                  nowMs={nowMs}
+                                  devices={devices}
+                                  projectName={null}
+                                  currentRuntimeTask={currentRuntimeTask}
+                                  splitGroupMemberships={splitGroupMemberships}
+                                  unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
+                                  imNotificationSettings={imNotificationSettings}
+                                  showDeviceMarker={false}
+                                  parentIndentClassName="pl-0.5"
+                                  parentFallbackIndentClassName={
+                                    hasDelegatedChatGroups ? 'pl-7' : 'pl-2.5'
+                                  }
+                                  onOpenRuntimeTask={onOpenRuntimeTask}
+                                  onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
+                                  onRenameRuntimeTask={onRenameRuntimeTask}
+                                  onArchiveRuntimeTask={onArchiveRuntimeTask}
+                                  onSetRuntimeTaskPinned={
+                                    onSetRuntimeTaskPinned
+                                      ? setRuntimeTaskPinnedOptimistically
+                                      : undefined
+                                  }
+                                  onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
+                                />
+                              )
+                            }
+                            const { workspace, task } = group.parent
+                            return (
+                              <RuntimeTaskRow
+                                nowMs={nowMs}
+                                workspace={workspace}
+                                devices={devices}
+                                task={task}
+                                projectName={null}
+                                selected={
+                                  getRuntimeTaskSplitGroup(splitGroupMemberships, workspace, task)
+                                    ?.active ||
+                                  isRuntimeTaskSelected(currentRuntimeTask, workspace, task)
+                                }
+                                splitGroup={getRuntimeTaskSplitGroup(
+                                  splitGroupMemberships,
+                                  workspace,
+                                  task
+                                )}
+                                unread={visibleUnreadRuntimeTaskKeys.has(
+                                  getRuntimeTaskReminderItemKey(workspace, task)
+                                )}
+                                indentClassName={hasDelegatedChatGroups ? 'pl-7' : 'pl-2.5'}
+                                imNotificationSettings={imNotificationSettings}
+                                showDeviceMarker={false}
+                                stateDeviceId={workspace.deviceId}
+                                onOpenRuntimeTask={onOpenRuntimeTask}
+                                onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
+                                onRenameRuntimeTask={onRenameRuntimeTask}
+                                onArchiveRuntimeTask={onArchiveRuntimeTask}
+                                onSetRuntimeTaskPinned={
+                                  onSetRuntimeTaskPinned
+                                    ? setRuntimeTaskPinnedOptimistically
+                                    : undefined
+                                }
+                                onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
+                              />
+                            )
+                          }}
                         />
                       ) : null}
                       {standaloneLocalHarnessSessions.map(session => (

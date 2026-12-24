@@ -123,6 +123,7 @@ test('every registered checkpoint retains a real module and a CI execution owner
     ...catalog.ci.core_segments,
     ...catalog.ci.cloud_segments,
     ...catalog.ci.formal_release_segments,
+    ...catalog.ci.macos_segments,
     ...UPGRADE_CHECKPOINTS,
   ])
   for (const id of catalog.DESKTOP_CHECKPOINTS) {

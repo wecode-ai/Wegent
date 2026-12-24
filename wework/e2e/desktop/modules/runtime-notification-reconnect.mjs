@@ -89,7 +89,12 @@ export function createRuntimeNotificationReconnect({
   const fixture = async payload => {
     const output = await commandOutputAsync(
       'uv',
-      ['run', '--no-sync', 'python', 'tests/e2e/runtime_notification_reconnect_fixture.py'],
+      [
+        'run',
+        '--no-sync',
+        'python',
+        '../backend-rs/tests/e2e/runtime_notification_reconnect_fixture.py',
+      ],
       {
         cwd: join(repoDir, 'backend'),
         env: {

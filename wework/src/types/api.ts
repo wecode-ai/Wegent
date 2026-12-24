@@ -1884,6 +1884,7 @@ export interface UnifiedModelListResponse {
     runtime: 'codex' | 'claude_code' | 'acp'
     available?: boolean
     managed_model_available?: boolean
+    use_for_new_chats?: boolean
     error?: string
   }>
   /** True while the target remote/cloud device catalog read is still in flight. */

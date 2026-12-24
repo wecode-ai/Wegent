@@ -8,9 +8,8 @@ from copy import deepcopy
 from typing import Any
 
 import pytest
+from e2e.terminal_handoff_frames import intermediate_frame
 from socketio.async_pubsub_manager import AsyncPubSubManager
-
-from tests.e2e.terminal_handoff_frames import intermediate_frame
 
 # Match backend-rs/socket-events/src/socketio_emit.rs::emit_message.
 RUST_STATUS = json.loads(

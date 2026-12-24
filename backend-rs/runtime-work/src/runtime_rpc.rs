@@ -30,7 +30,7 @@ use base64::Engine as _;
 use brz_json::adapters::python_truthy;
 use serde_json::{Map, Value, json};
 
-use crate::device_identity::{DeviceType, resolve_runtime_route_identity};
+use crate::device_identity::{DeviceType, identity_from_device, resolve_session_device};
 use crate::device_online_state::read_online_state;
 use crate::{
     RuntimeCallError, RuntimeRequestServices, call_runtime_method_envelope,
@@ -166,24 +166,45 @@ pub(crate) async fn resolve_route(
     user_id: i64,
     submitted_device_id: &str,
 ) -> Result<Route, CallFailure> {
-    let identity = resolve_runtime_route_identity(app.mysql, user_id, submitted_device_id)
+    resolve_route_with_control(app, user_id, submitted_device_id, false)
+        .await
+        .map_err(|error| *error)
+}
+
+async fn resolve_route_with_control(
+    app: &RuntimeRequestServices<'_>,
+    user_id: i64,
+    submitted_device_id: &str,
+    subscription_control: bool,
+) -> Result<Route, Box<CallFailure>> {
+    let device = resolve_session_device(app.mysql, user_id, submitted_device_id)
         .await
         .map_err(|error| {
             tracing::error!(%error, user_id, "runtime route identity read failed");
             CallFailure::Internal
         })?;
+    let identity = match device {
+        Some(device) if subscription_control => {
+            Some(device.control_identity().ok_or_else(|| {
+                CallFailure::Rpc(rpc_error(
+                    "remote_control_disabled",
+                    REMOTE_CONTROL_DISABLED_MESSAGE,
+                ))
+            })?)
+        }
+        Some(device) => identity_from_device(&device),
+        None => None,
+    };
     let Some(identity) = identity else {
-        return Err(CallFailure::Rpc(rpc_route_error(
+        return Err(Box::new(CallFailure::Rpc(rpc_route_error(
             "device_not_found",
             "Device not found, access denied, or ambiguous historical identity; \
              select a specific device",
             false,
             submitted_device_id,
-        )));
+        ))));
     };
-    online_route(app, user_id, identity)
-        .await
-        .map_err(|error| *error)
+    online_route(app, user_id, identity).await
 }
 
 pub(crate) async fn online_route(
@@ -307,7 +328,11 @@ pub(super) async fn call_with_device_read(
     compiled_continuation: bool,
     via_control_task: bool,
 ) -> Result<Value, CallFailure> {
-    let route = resolve_route(app, user_id, submitted_device_id).await?;
+    let subscription_control =
+        wegent_devices::device_command::ObservationCommand::is_subscription_method(method);
+    let route = resolve_route_with_control(app, user_id, submitted_device_id, subscription_control)
+        .await
+        .map_err(|error| *error)?;
     call_routed(
         app,
         user_id,
