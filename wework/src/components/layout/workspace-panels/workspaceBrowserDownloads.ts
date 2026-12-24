@@ -107,8 +107,12 @@ export function createBrowserDownloads(model: BrowserSessionModel) {
     )
     const peek = model.state.downloadPeek
     if (peek && !retained[peek.id]) model.set('downloadPeek', null)
-    for (const id of unreadDownloads) if (!retained[id]) unreadDownloads.delete(id)
-    model.set('unreadDownloadCount', unreadDownloads.size)
+    if (unreadDownloads.size) {
+      const keepUnread = Object.keys(retained).filter(id => unreadDownloads.has(id))
+      unreadDownloads.clear()
+      for (const id of keepUnread) unreadDownloads.add(id)
+      model.set('unreadDownloadCount', unreadDownloads.size)
+    }
     if (model.options.active && model.state.downloadsOpen) void refreshDownloads()
     else model.set('downloadsLoading', false)
   }
