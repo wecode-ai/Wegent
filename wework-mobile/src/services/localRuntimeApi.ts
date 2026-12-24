@@ -136,16 +136,22 @@ export class LocalRuntimeApi {
       },
       context
     )
-    return this.runtime.requestUserWork(address.taskId, 'Wework 正在执行', 'runtime.tasks.send', {
-      address,
-      taskId: address.taskId,
-      message,
-      clientUserMessageId,
-      modelSelection: selection,
-      ...(queueIfBusy ? { queueIfBusy } : {}),
-      ...(initialGoal ? { initialGoal } : {}),
-      executionRequest,
-    })
+    return this.runtime.requestUserWork(
+      address.taskId,
+      'Wework 正在执行',
+      options.interrupt ? 'runtime.tasks.interrupt_and_send' : 'runtime.tasks.send',
+      {
+        address,
+        taskId: address.taskId,
+        message,
+        clientUserMessageId,
+        modelSelection: selection,
+        ...(options.guidanceCorrection ? { guidanceCorrection: options.guidanceCorrection } : {}),
+        ...(queueIfBusy ? { queueIfBusy } : {}),
+        ...(initialGoal ? { initialGoal } : {}),
+        executionRequest,
+      }
+    )
   }
 
   respondToUserInput(

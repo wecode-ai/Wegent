@@ -252,48 +252,6 @@ export const terminalHistoryUserText = (index, fallbackText) => {
   return fallbackText
 }
 
-// Persist the same explicit question identities as a submitted async answer.
-// Legacy Codex numbers text items across the rollout, starting at item-1.
-// Native history already has stable item IDs in the seeded thread.
-export function historyReplyPresentations(
-  rollout,
-  prefix = rollout ? 'cloud-search-turn-' : 'native-search-turn-'
-) {
-  const questionIds = new Map()
-  if (rollout) {
-    let ordinal = 0
-    let turnId
-    for (const { type, payload } of rollout) {
-      if (type !== 'event_msg') continue
-      if (payload.type === 'task_started') turnId = payload.turn_id
-      if (
-        payload.type === 'user_message' ||
-        (payload.type === 'agent_message' && payload.message)
-      ) {
-        ordinal++
-        if (payload.questions?.length) questionIds.set(turnId, `item-${ordinal}`)
-      }
-    }
-  }
-  return [
-    [ASYNC_QUESTION_TURN, ASYNC_REPLY_TURN, ASYNC_ANSWER],
-    [COMMENT_QUESTION_TURN, COMMENT_REPLY_TURN, 'yes'],
-  ].map(([questionTurn, replyTurn, answer]) => {
-    const turnId = prefix + replyTurn
-    const interactionScope = prefix + questionTurn
-    const questionItemId = rollout
-      ? questionIds.get(interactionScope)
-      : interactionScope + '-assistant-0'
-    assert.ok(questionItemId, 'The history fixture is missing its async question')
-    return {
-      turnId,
-      clientUserMessageId: turnId + '-user',
-      content: terminalHistoryUserText(replyTurn, ''),
-      questionReplies: [{ questionItemId, interactionScope, questionId: 'question_1', answer }],
-    }
-  })
-}
-
 export async function assertAsyncHistoryUnloaded(control) {
   assert.equal(Number(await control.command('getElementCount', QUESTION_REPLIES)), 0)
   const initialText = await control.command('getText', HISTORY_TRANSCRIPT_CONTENT_SELECTOR)
@@ -410,6 +368,63 @@ export function terminalHistoryCompletion(turnId, text, terminal) {
       }
 }
 
+export function appendLegacyHistory(records, turnPrefix, prompt, answer, attachment) {
+  // Legacy replay assigns sequential item IDs to user and assistant messages.
+  const isMessage = payload =>
+    payload.type === 'user_message' || (payload.type === 'agent_message' && payload.message)
+  let messageCount = records.filter(row => row.type === 'event_msg' && isMessage(row.payload)).length
+  let previousQuestion
+  const timestamp = '2026-10-20T00:00:00Z'
+  const presentations = []
+  for (let index = 0; index < TERMINAL_HISTORY_TURN_COUNT; index += 1) {
+    const turnId = `${turnPrefix}-${index}`
+    const terminal = terminalHistoryTurn(index)
+    const text = terminal?.text ?? answer(index)
+    const assistantEvents = terminalHistoryAssistantEvents(index, text, turnId)
+    const reply = terminalReplyPresentation(index, turnId, Date.parse(timestamp), previousQuestion)
+    if (reply) presentations.push(reply)
+    previousQuestion = undefined
+    const file = attachment?.turnId === turnId ? attachment : undefined
+    for (const payload of [
+      { type: 'task_started', turn_id: turnId, model_context_window: null },
+      {
+        type: 'user_message',
+        message: file?.message ?? prompt(index),
+        client_id: file?.clientUserMessageId ?? reply?.clientUserMessageId,
+        text_elements: [],
+        local_images: [],
+      },
+      ...assistantEvents,
+      terminalHistoryCompletion(turnId, assistantEvents.at(-1).message, terminal),
+    ]) {
+      if (isMessage(payload)) messageCount++
+      if (payload.questions) {
+        previousQuestion = { interactionScope: turnId, questionItemId: `item-${messageCount}` }
+      }
+      records.push({ timestamp, type: 'event_msg', payload })
+    }
+  }
+  return presentations
+}
+
+function terminalReplyPresentation(index, turnId, createdAt, question) {
+  if (index !== ASYNC_REPLY_TURN && index !== COMMENT_REPLY_TURN) return
+  assert.ok(question, 'The reply must follow its persisted question')
+  return {
+    turnId,
+    clientUserMessageId: `${turnId}-user`,
+    content: terminalHistoryUserText(index),
+    createdAt,
+    questionReplies: [
+      {
+        ...question,
+        questionId: 'question_1',
+        answer: index === ASYNC_REPLY_TURN ? ASYNC_ANSWER : 'yes',
+      },
+    ],
+  }
+}
+
 // Reuse the completed thread's real item schema without changing a running turn's ordinals.
 export function seedNativeTerminalHistory(sqliteHome, threadId) {
   const database = new DatabaseSync(join(sqliteHome, 'thread_history_1.sqlite'))
@@ -440,6 +455,8 @@ export function seedNativeTerminalHistory(sqliteHome, threadId) {
     const insertItem = database.prepare(`INSERT INTO thread_items
       (thread_id, turn_id, item_id, rollout_ordinal, created_at_ms, item_json, item_type)
       VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    let previousQuestion
+    const presentations = []
     const startedAt = Date.now()
     database.exec('BEGIN IMMEDIATE')
     let ordinal = maximum + 1
@@ -448,6 +465,11 @@ export function seedNativeTerminalHistory(sqliteHome, threadId) {
       const terminal = terminalHistoryTurn(index)
       const parts = terminalHistoryAssistantParts(index, `Native search answer ${index}`)
       const timestamp = startedAt + index * 1000
+      const reply = terminalReplyPresentation(index, turnId, timestamp, previousQuestion)
+      if (reply) presentations.push(reply)
+      previousQuestion = parts[0].questions
+        ? { interactionScope: turnId, questionItemId: `${turnId}-assistant-0` }
+        : undefined
       const endOrdinal = ordinal + parts.length + 2
       insertTurn.run(
         threadId,
@@ -516,6 +538,7 @@ export function seedNativeTerminalHistory(sqliteHome, threadId) {
       ordinal = endOrdinal + 1
     }
     database.exec('COMMIT')
+    return presentations
   } finally {
     database.close()
   }

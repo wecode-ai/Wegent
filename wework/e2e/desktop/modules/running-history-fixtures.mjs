@@ -42,20 +42,19 @@ export function writeStoppedRunningHistoryFixtures(
         )
       )
     }
-    if (presentations.length) {
-      const insert = database.prepare(
-        `INSERT INTO runtime_work_presentations (task_id, ordinal, client_id, payload)
+    for (const { taskId, presentation } of presentations) {
+      database
+        .prepare(
+          `INSERT INTO runtime_work_presentations (task_id, ordinal, client_id, payload)
            VALUES (?, (SELECT COALESCE(MAX(ordinal), -1) + 1 FROM runtime_work_presentations
                        WHERE task_id = ?), ?, ?)`
-      )
-      for (const { taskId, presentation } of presentations) {
-        insert.run(
+        )
+        .run(
           taskId,
           taskId,
           presentation.clientUserMessageId,
           Buffer.from(JSON.stringify(presentation))
         )
-      }
     }
     database.exec('COMMIT')
   } finally {

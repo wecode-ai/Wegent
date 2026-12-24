@@ -166,11 +166,21 @@ describe('shared PC and Web conversation queue', () => {
     const sending = queue.pump(port, false)
     await queue.pump(port, false)
     queue.cancel('one')
+    expect(queue.revise('one', 'too late')).toBe(false)
     expect(queue.take('one')).toBeNull()
     expect(port.send).toHaveBeenCalledTimes(1)
     finish({ sent: true })
     await sending
     expect(queue.getSnapshot()).toEqual([])
+  })
+  it('revises a pending message in place without losing its identity or model', () => {
+    const { queue } = setup()
+    const first = { ...message('one'), modelId: 'original-model' }
+    queue.enqueue(first)
+    queue.enqueue(message('two'))
+    expect(queue.revise('one', '   ')).toBe(false)
+    expect(queue.revise('one', 'Revised')).toBe(true)
+    expect(queue.getSnapshot()).toEqual([{ ...first, content: 'Revised' }, message('two')])
   })
   it('retains non-busy failures for editing and restores the original attachment and model payload', async () => {
     const { queue, port } = setup()

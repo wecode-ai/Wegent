@@ -183,11 +183,18 @@ export function createCachedHistoryTask(source) {
             kind: 'request_user_input',
             delivery: 'async',
             itemId: itemId(name, index),
+            interactionScope: turnId(name),
             questions: [{ id: `${name}-${index}`, question: title }],
           },
         },
       ],
     })
+  const reply = (name, index, answer) => ({
+    interactionScope: turnId(name),
+    questionItemId: itemId(name, index),
+    questionId: `${name}-${index}`,
+    answer,
+  })
   append('before', 0, 'Cached search earlier context')
   for (const [name, status, text] of [
     ['cancelled', 'cancelled', 'interrupted'],
@@ -271,11 +278,6 @@ export function createCachedHistoryTask(source) {
   append('plan', 0, USER_HISTORY_PROJECTION.plan.content, { role: 'user' })
   append('plan', 1, 'Implementation plan accepted', { status: 'done' })
   question('comment-question', 0, USER_HISTORY_PROJECTION.commentedReply.question)
-  const reply = (name, index, answer) => ({
-    questionItemId: itemId(name, index),
-    questionId: `${name}-${index}`,
-    answer,
-  })
   append('comment-reply', 0, USER_HISTORY_PROJECTION.commentedReply.content, {
     role: 'user',
     questionReplies: [reply('comment-question', 0, 'yes')],

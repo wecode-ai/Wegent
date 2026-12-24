@@ -1,3 +1,4 @@
+import { ensureProjectExpandedInActiveSidebar } from '../modules/project-sidebar.mjs'
 import { assertMovedProject, moveTaskToProject } from '../modules/task-project-move.mjs'
 import {
   LONG_HISTORY_ITEM_COUNT,
@@ -51,12 +52,8 @@ import {
   WORKBENCH_READY_TIMEOUT_MS,
 } from '../modules/shared.mjs'
 import {
-  TERMINAL_HISTORY_TURN_COUNT as LEGACY_TURN_COUNT,
-  historyReplyPresentations,
+  appendLegacyHistory,
   seedNativeTerminalHistory,
-  terminalHistoryAssistantEvents,
-  terminalHistoryCompletion,
-  terminalHistoryTurn,
   terminalHistoryUserText,
   verifyNativeTerminalHistorySearch,
   waitForHighlightedHistoryMatch as waitForHighlightedSearchTarget,
@@ -139,37 +136,39 @@ async function seedLegacySearchHistory(executorHome, sqliteHome, task) {
   const metadata = rollout.find(record => record.type === 'session_meta')
   assert.ok(metadata?.payload, 'The legacy fixture rollout has no session metadata')
   metadata.payload.history_mode = 'legacy'
-  for (let index = 0; index < LEGACY_TURN_COUNT; index += 1) {
-    const turnId = `legacy-search-turn-${index}`
-    const terminal = terminalHistoryTurn(index)
-    const answer = terminal?.text ?? `Legacy search answer ${index}`
-    const assistantEvents = terminalHistoryAssistantEvents(index, answer, turnId)
-    const prompt = terminalHistoryUserText(
-      index,
-      LEGACY_MATCH_TURNS.includes(index)
-        ? `${LEGACY_PROMPT} ${index}`
-        : `Legacy search prompt ${index}`
-    )
-    const attachmentTurn = index === LEGACY_MATCH_TURNS[0]
-    const events = [
-      { type: 'task_started', turn_id: turnId, model_context_window: null },
+  const attachment = {
+    clientUserMessageId: 'legacy-attachment-user',
+    turnId: `legacy-search-turn-${LEGACY_MATCH_TURNS[0]}`,
+    content: `${LEGACY_PROMPT} ${LEGACY_MATCH_TURNS[0]}`,
+    attachments: [
       {
-        type: 'user_message',
-        message: attachmentTurn
-          ? `${prompt}\n\n# User-provided text attachments\nMIME Type: text/markdown\nContent: ${LEGACY_ATTACHMENT_PREVIEW}`
-          : prompt,
-        client_id: attachmentTurn ? 'legacy-attachment-user' : turnId + '-user',
-        text_elements: [],
-        local_images: [],
+        id: -1,
+        filename: 'notes.md',
+        file_size: Buffer.byteLength(LEGACY_ATTACHMENT_PREVIEW),
+        mime_type: 'text/markdown',
+        status: 'ready',
+        file_extension: '.md',
+        created_at: '2026-10-20T00:00:00Z',
       },
-      ...assistantEvents,
-      terminalHistoryCompletion(turnId, assistantEvents.at(-1).message, terminal),
-    ]
-    rollout.push(
-      ...events.map(payload => ({ timestamp: '2026-10-20T00:00:00Z', type: 'event_msg', payload }))
-    )
+    ],
   }
-  await writeFile(path, rollout.map(record => JSON.stringify(record)).join('\n') + '\n')
+  const replies = appendLegacyHistory(
+    rollout,
+    'legacy-search-turn',
+    index =>
+      terminalHistoryUserText(
+        index,
+        LEGACY_MATCH_TURNS.includes(index)
+          ? `${LEGACY_PROMPT} ${index}`
+          : `Legacy search prompt ${index}`
+      ),
+    index => `Legacy search answer ${index}`,
+    {
+      ...attachment,
+      message: `${attachment.content}\n\n# User-provided text attachments\nMIME Type: text/markdown\nContent: ${LEGACY_ATTACHMENT_PREVIEW}`,
+    }
+  )
+  await writeFile(path, `${rollout.map(record => JSON.stringify(record)).join('\n')}\n`)
   const database = new DatabaseSync(join(sqliteHome, 'state_5.sqlite'))
   try {
     database.exec('PRAGMA busy_timeout = 10000')
@@ -180,26 +179,7 @@ async function seedLegacySearchHistory(executorHome, sqliteHome, task) {
   } finally {
     database.close()
   }
-  const replies = historyReplyPresentations(rollout, 'legacy-search-turn-')
-  return [
-    ...replies,
-    {
-      clientUserMessageId: 'legacy-attachment-user',
-      turnId: `legacy-search-turn-${LEGACY_MATCH_TURNS[0]}`,
-      content: `${LEGACY_PROMPT} ${LEGACY_MATCH_TURNS[0]}`,
-      attachments: [
-        {
-          id: -1,
-          filename: 'notes.md',
-          file_size: Buffer.byteLength(LEGACY_ATTACHMENT_PREVIEW),
-          mime_type: 'text/markdown',
-          status: 'ready',
-          file_extension: '.md',
-          created_at: '2026-10-20T00:00:00Z',
-        },
-      ],
-    },
-  ]
+  return [attachment, ...replies]
 }
 
 function transcriptRaceRecorder(resultDir) {
@@ -251,28 +231,12 @@ async function verifyMoveToProject(control, { taskId, executorHome, timeoutMs })
   const targetPath = join(executorHome, 'task-move-target')
   await mkdir(targetPath, { recursive: true })
   await createSingleRootLocalProject(control, targetPath, 'Task move target')
-  const { currentProject } = JSON.parse(
-    await control.command('getWorkbenchDebugSnapshot')
-  ).workbench
+  const { workbench } = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
   const row = '[data-testid="runtime-local-task-row-' + taskId + '"]'
   await control.command('click', row)
   const address = await waitForTaskAddress(control, taskId, timeoutMs)
   const moved = await moveTaskToProject(control, 'Task move target', address, timeoutMs)
-  return { ...moved, projectId: currentProject.id }
-}
-
-async function revealMovedTask(control, moved, timeoutMs) {
-  // A restart can restore the destination collapsed. Expand before arming a timed read.
-  const button = `[data-testid="project-row-${moved.projectId}"] [data-testid="project-item-button"]`
-  await control.command('waitFor', button, { timeoutMs })
-  if ((await control.command('getAttribute', button, { value: 'aria-expanded' })) === 'false') {
-    await control.command('clickWhenEnabled', button, { timeoutMs })
-  }
-  await control.command(
-    'waitFor',
-    `[data-testid="runtime-local-task-row-${moved.address.taskId}"]`,
-    { timeoutMs }
-  )
+  return { ...moved, projectId: workbench.currentProject.id }
 }
 
 async function waitForTaskAddress(control, taskId, timeoutMs) {
@@ -600,16 +564,20 @@ export function createDesktopScenario({
         const task = readPersistedRuntimeWorkTask(executorHome, switchTaskId)
         assert.ok(task?.thread_id, 'The completed native search task was missing')
         const cachedTask = createCachedHistoryTask(task)
-        seedNativeTerminalHistory(codexSqliteHome, task.thread_id)
+        const replies = seedNativeTerminalHistory(codexSqliteHome, task.thread_id)
         writeStoppedRunningHistoryFixtures(executorHome, [task], {
           cachedTask,
-          presentations: historyReplyPresentations().map(presentation => ({
-            taskId: switchTaskId,
-            presentation,
-          })),
+          presentations: replies.map(presentation => ({ taskId: switchTaskId, presentation })),
         })
       })
       await control.command('waitFor', switchTaskRow, { timeoutMs: uiTimeoutMs })
+      // A restored sidebar can have the destination collapsed. Prepare the switch
+      // before starting the timed cancellation so the read is still in flight.
+      await ensureProjectExpandedInActiveSidebar(control, {
+        projectId: moved.projectId,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', taskRow, { visible: true, timeoutMs: uiTimeoutMs })
       await gates.arm({
         id: 'cancellation-initial-history',
         kind: 'response',
@@ -619,7 +587,6 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', switchTaskRow, { timeoutMs: uiTimeoutMs })
       await gates.wait('cancellation-initial-history', undefined, uiTimeoutMs)
       const nativeSearchAddress = await waitForTaskAddress(control, switchTaskId, uiTimeoutMs)
-      await revealMovedTask(control, moved, uiTimeoutMs)
       await verifyOlderHistoryReadCancellation(control, {
         address: nativeSearchAddress,
         otherTaskId: taskId,
@@ -705,20 +672,19 @@ export function createDesktopScenario({
           ]
           const legacyTask = readPersistedRuntimeWorkTask(executorHome, switchTaskId)
           assert.ok(legacyTask, 'The legacy search task was missing from persisted runtime storage')
-          const presentations = await seedLegacySearchHistory(
+          const legacyReplies = await seedLegacySearchHistory(
             executorHome,
             codexSqliteHome,
             legacyTask
           )
           writeStoppedRunningHistoryFixtures(executorHome, [task, legacyTask], {
-            presentations: presentations.map(presentation => ({
-              taskId: switchTaskId,
-              presentation,
-            })),
+            presentations: legacyReplies.map(presentation => ({ taskId: switchTaskId, presentation })),
           })
         },
       })
-      await revealMovedTask(control, moved, uiTimeoutMs)
+      await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('clickWhenEnabled', `[data-testid="${taskRowTestId}"]`, {
         timeoutMs: uiTimeoutMs,
       })
