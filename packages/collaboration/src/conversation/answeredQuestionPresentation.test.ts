@@ -5,8 +5,13 @@ import {
   type RequestUserInputBlock,
 } from '@wegent/chat-core/runtime-user-input'
 import { expect, test } from 'vitest'
-import { hideAnsweredQuestionSummaries } from './answeredQuestionPresentation'
+import { questionPresentationOverrides } from './answeredQuestionPresentation'
 import { splitProcessingBlocks } from './assistantMessagePresentation'
+
+function hideAnsweredQuestionSummaries(messages: WorkbenchMessage[]) {
+  const overrides = questionPresentationOverrides(messages, messages, true)
+  return messages.map((message, index) => overrides.get(index) ?? message)
+}
 
 function question(id: string, answered = true): RequestUserInputBlock {
   return {
@@ -70,6 +75,73 @@ test('hides only answered questions followed by a result in their own turn', () 
   expect(visible[1].blocks).toEqual([pending, approval])
   expect(visible[2]).toBe(result)
   expect(message.blocks).toEqual([answered, pending, approval])
+})
+
+test('ending an async form does not answer it or hide a blocking request in the same message', () => {
+  const form = question('form', false)
+  form.renderPayload.delivery = 'async'
+  const approval = question('approval', false)
+  const answered = question('answered')
+  answered.renderPayload.delivery = 'async'
+  const message = {
+    ...assistant('mixed', '', [form, approval, answered]),
+    runtimeDisplayItems: [form, approval, answered].map(({ id }) => ({
+      type: 'block' as const,
+      id,
+    })),
+  }
+
+  const reply: WorkbenchMessage = {
+    id: 'reply',
+    role: 'user',
+    status: 'done',
+    content: 'Continue',
+    createdAt: '',
+  }
+  const later = assistant('later', '', [form])
+  const messages = [message, reply, later]
+  const overrides = questionPresentationOverrides(messages, messages, false)
+  expect(overrides.has(2)).toBe(false)
+  const visible = overrides.get(0)!
+  expect(visible.blocks).toEqual([approval, answered])
+  expect(visible.runtimeDisplayItems).toEqual(message.runtimeDisplayItems.slice(1))
+  expect(message.blocks).toEqual([form, approval, answered])
+  expect(form.renderPayload.response).toBeUndefined()
+  for (const other of [
+    { ...reply, status: 'pending' as const },
+    { ...reply, status: 'failed' as const },
+    { ...reply, source: { source: 'connection_event' } },
+  ]) {
+    const history = [message, other]
+    expect(questionPresentationOverrides(history, history, true).size).toBe(0)
+  }
+})
+
+test('refreshes a linked answer alongside a superseded form after the user edits the reply', () => {
+  const forms = [question('old', false), question('current', false)]
+  for (const form of forms) form.renderPayload.delivery = 'async'
+  const original = assistant('forms', '', forms)
+  for (const answer of ['Local', 'Remote']) {
+    const history: WorkbenchMessage[] = [
+      original,
+      {
+        id: 'reply',
+        role: 'user',
+        status: 'done',
+        content: answer,
+        createdAt: '',
+        questionReplies: [{ questionItemId: 'current', questionId: 'scope', answer }],
+      },
+    ]
+    const resolved = resolveAsyncRequestUserInputAnswers(history)
+    const visible = questionPresentationOverrides(history, resolved, false).get(0)
+    expect(visible?.blocks).toMatchObject([
+      {
+        id: 'current',
+        renderPayload: { response: { answers: { scope: { answers: [answer] } } } },
+      },
+    ])
+  }
 })
 
 test('honors the order of text and questions in a single assistant message', () => {
