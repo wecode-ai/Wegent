@@ -1,3 +1,4 @@
+import { ensureProjectExpandedInActiveSidebar } from '../modules/project-sidebar.mjs'
 import { assertMovedProject, moveTaskToProject } from '../modules/task-project-move.mjs'
 import {
   LONG_HISTORY_ITEM_COUNT,
@@ -252,10 +253,12 @@ async function verifyMoveToProject(control, { taskId, executorHome, timeoutMs })
   const targetPath = join(executorHome, 'task-move-target')
   await mkdir(targetPath, { recursive: true })
   await createSingleRootLocalProject(control, targetPath, 'Task move target')
+  const { workbench } = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
   const row = '[data-testid="runtime-local-task-row-' + taskId + '"]'
   await control.command('click', row)
   const address = await waitForTaskAddress(control, taskId, timeoutMs)
-  return moveTaskToProject(control, 'Task move target', address, timeoutMs)
+  const moved = await moveTaskToProject(control, 'Task move target', address, timeoutMs)
+  return { ...moved, projectId: workbench.currentProject.id }
 }
 
 async function waitForTaskAddress(control, taskId, timeoutMs) {
@@ -587,6 +590,13 @@ export function createDesktopScenario({
         writeStoppedRunningHistoryFixtures(executorHome, [task], { cachedTask })
       })
       await control.command('waitFor', switchTaskRow, { timeoutMs: uiTimeoutMs })
+      // A restored sidebar can have the destination collapsed. Prepare the switch
+      // before starting the timed cancellation so the read is still in flight.
+      await ensureProjectExpandedInActiveSidebar(control, {
+        projectId: moved.projectId,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', taskRow, { visible: true, timeoutMs: uiTimeoutMs })
       await gates.arm({
         id: 'cancellation-initial-history',
         kind: 'response',
