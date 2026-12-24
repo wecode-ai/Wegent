@@ -309,6 +309,10 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         await click('project-working-methods')
         await control.command('waitFor', composer, { text: draft, visible: true })
         await selectE2EModel(control, undefined, undefined, panel)
+        await control.command('waitFor', panel + ' [data-testid="send-message-button"]:enabled', {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
         await capture('06-draft')
         review = reviewModel(story, target.id)
         await control.command('press', composer, { key: 'Enter' })
@@ -349,6 +353,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         await click('project-space-chat-close')
         await projectAgentAction(control, content, group.leader.id, 'working-methods')
         await control.command('waitFor', composer, { text: story.lead, visible: true })
+        await wait('project-space-chat-panel', `开始一个关于“${story.title}试点”的新会话。`)
         await capture('09-agent')
         await click('project-space-chat-close')
         review = undefined
