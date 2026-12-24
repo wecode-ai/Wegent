@@ -1,3 +1,6 @@
+import { conversationRunnerModels } from '@wegent/collaboration'
+import { useAntigravityBillingPicker } from './antigravityBillingPicker'
+import { conversationExecutionTools } from './runtimeModelSelection'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import {
@@ -45,6 +48,64 @@ function deferred<T>() {
 }
 
 describe('useConversationToolCatalog', () => {
+  test('updates send readiness when a subscription-only catalog arrives after the task', async () => {
+    const [sub] = providerInstances(false)
+    const models = conversationRunnerModels([
+      {
+        runtime: sub.runtime,
+        provider: sub.id,
+        provider_instance_id: sub.id,
+        account_label: sub.label,
+        model_id: 'example',
+        local_model_id: 'example',
+        label: 'Example',
+        is_default: true,
+      },
+    ])
+    const address = {
+      deviceId: 'device-a',
+      taskId: 'task',
+      runtimeHandle: { providerInstanceId: sub.id },
+    }
+    const controls = {
+      models,
+      selectedModel: models[0],
+      selectedModelOptions: {},
+      isModelSelectionReady: false,
+      setSelectedModelOption: vi.fn(),
+      onModelSelectorOpenChange: vi.fn(),
+    }
+    const first = deferred<{ models: []; provider_instances: (typeof sub)[] }>()
+    const read = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ models: [], errors: ['acp_provider_store_unavailable'] })
+      .mockResolvedValueOnce({ models: [], provider_instances: [sub] })
+    const { result } = renderHook(() => {
+      const catalog = useConversationToolCatalog(address.deviceId, read, true, false)
+      const tools = conversationExecutionTools(models, catalog.instances ?? [])
+      const picker = useAntigravityBillingPicker(
+        controls,
+        tools,
+        'acp:antigravity',
+        address,
+        address.runtimeHandle,
+        models,
+        catalog.useAppKey
+      )
+      return { catalog, ready: picker.isModelSelectionReady }
+    })
+    expect(result.current.ready).toBe(false)
+    await act(async () => first.resolve({ models: [], provider_instances: [sub] }))
+    expect(result.current.ready).toBe(true)
+    act(() => result.current.catalog.reload())
+    expect(result.current.ready).toBe(false)
+    await waitFor(() => expect(result.current.catalog.failed).toBe(true))
+    expect(result.current.ready).toBe(false)
+    act(() => result.current.catalog.reload())
+    await waitFor(() => expect(result.current.ready).toBe(true))
+  })
+
   test('keeps other tools visible without assuming subscription when the ACP store fails', async () => {
     const read = vi
       .fn()

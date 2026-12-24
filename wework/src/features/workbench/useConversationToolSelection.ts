@@ -142,14 +142,19 @@ function createToolCatalog(deviceId: string | null | undefined, read: ReadCatalo
 type ToolCatalog = ReturnType<typeof createToolCatalog>
 const liveCatalogs = new WeakMap<ReadCatalog, Map<string, ToolCatalog>>()
 
+// An active catalog must confirm billing before a bound conversation can send.
+// A successful read without an App Key descriptor confirms subscription billing.
+function catalogBilling(snapshot: ReturnType<ToolCatalog['getSnapshot']> | undefined) {
+  const data = snapshot?.status === 'ready' ? snapshot.data : undefined
+  return !data || data.failed || data.billingPending ? null : data.useAppKey === true
+}
+
 export function currentAntigravityBilling(
   read: ReadCatalog | undefined,
   device: string
 ): AntigravityBillingState {
-  const snapshot = read ? liveCatalogs.get(read)?.get(device)?.getSnapshot() : undefined
-  const data = snapshot?.status === 'ready' ? snapshot.data : undefined
-  if (!data || data.failed || data.billingPending) return { known: false, useAppKey: false }
-  return { known: true, useAppKey: data.useAppKey === true }
+  const mode = catalogBilling(read ? liveCatalogs.get(read)?.get(device)?.getSnapshot() : undefined)
+  return { known: mode !== null, useAppKey: mode === true }
 }
 
 function catalogForPane(device: string | null | undefined, read: ReadCatalog | undefined) {
@@ -175,7 +180,7 @@ function catalogForPane(device: string | null | undefined, read: ReadCatalog | u
 
 export interface ConversationToolCatalogState {
   instances: ConversationToolInstance[] | undefined
-  useAppKey: boolean | undefined
+  useAppKey: boolean | null | undefined
   failed: boolean
   reload: () => void
   refreshInventory: (() => void) | undefined
@@ -214,7 +219,7 @@ export function useConversationToolCatalog(
   }, [snapshot.data, forNewChat])
   return {
     instances,
-    useAppKey: snapshot.data?.useAppKey,
+    useAppKey: enabled && deviceId && readCatalog ? catalogBilling(snapshot) : undefined,
     failed: snapshot.status === 'error' || snapshot.data?.failed === true,
     reload,
     refreshInventory: enabled && snapshot.status !== 'loading' ? reload : undefined,
@@ -239,7 +244,7 @@ export interface UseConversationToolSelectionOptions {
 
 export interface ConversationToolSelectionResult {
   toolIndex: ReadonlyMap<string, ConversationExecutionTool>
-  useAppKey: boolean | undefined
+  useAppKey: boolean | null | undefined
   conversationTools: ConversationExecutionTool[]
   conversationTool: ConversationExecutionTool | undefined
   selectedToolId: string | undefined

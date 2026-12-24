@@ -144,7 +144,7 @@ export function withAntigravityBilling<T extends Picker>(
   handle = address?.runtimeHandle,
   catalog?: UnifiedModel[],
   open = true,
-  useAppKey = tools.get(appKey)?.use_for_new_chats
+  useAppKey: boolean | null | undefined = tools.get(appKey)?.use_for_new_chats
 ): T {
   if (
     !bound ||
@@ -158,6 +158,8 @@ export function withAntigravityBilling<T extends Picker>(
     )
   )
     return controls
+  // undefined delegates to the supplied tools. null means the local read is unsettled.
+  if (useAppKey === null) return { ...controls, isModelSelectionReady: false }
   const active = tools.get(useAppKey ? appKey : subscription)
   if (!active) return controls
   const original = active.id === bound
@@ -196,7 +198,7 @@ export function useAntigravityBillingPicker<
   address: RuntimeTaskAddress | null | undefined,
   handle: RuntimeTaskAddress['runtimeHandle'],
   catalog: UnifiedModel[],
-  useAppKey = tools.get(appKey)?.use_for_new_chats
+  useAppKey: boolean | null | undefined = tools.get(appKey)?.use_for_new_chats
 ): T {
   const [menu, setMenu] = useState<{ open: boolean; lastTool?: string }>({ open: false })
   return useMemo(() => {
