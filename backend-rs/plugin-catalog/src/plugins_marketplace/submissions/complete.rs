@@ -100,7 +100,9 @@ async fn complete_plugin_submission(
             let staging = current.scan_report_json.0.to_value();
             // A different device may have published during upload. Only the
             // access endpoint can replace an existing audience and revoke installs.
-            if staging["firstShare"] == true && plugin.status == "published" {
+            if plugin.status == "published"
+                && (staging["firstShare"] == true || staging.get("pendingAccess").is_some())
+            {
                 return Err(super::private_install::conflict());
             }
             let private = staging["privateFirstInstall"] == true;

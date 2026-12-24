@@ -184,12 +184,15 @@ async fn identity<T: MysqlTransaction>(
     }
     // Personal imports infer the type for creation only. A prior draft may
     // already have a different immutable type under the same owner and slug.
-    if input.reuse_existing_listing_type && p.visibility == "personal" {
-        if p.status == "published" {
-            return Err(super::private_install::conflict());
-        }
-    } else if p.listing_type != listing {
+    if p.listing_type != listing
+        && !(input.reuse_existing_listing_type && p.visibility == "personal")
+    {
         return Err(conflict("Plugin listing type cannot be changed"));
+    }
+    if p.status == "published"
+        && (input.reuse_existing_listing_type || !input.targets.is_empty() || input.allow_copy)
+    {
+        return Err(super::private_install::conflict());
     }
     if p.visibility != "personal" {
         if p.status == "published" {

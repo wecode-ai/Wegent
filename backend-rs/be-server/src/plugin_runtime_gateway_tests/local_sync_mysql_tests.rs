@@ -358,18 +358,30 @@ async fn verify_plugin_sharing(
         reply.json::<Value>().await?["detail"],
         "Plugin listing type cannot be changed"
     );
-    mismatch["reuseExistingListingType"] = json!(true);
-    mismatch["targets"] =
+    let mut legacy = mismatch.clone();
+    legacy["targets"] =
         json!([{"entityType":"org_department","entityId":"eng","displayName":"Engineering"}]);
-    let reply = client
-        .post(&init)?
-        .bearer_auth(&owner)
-        .json(&mismatch)
-        .send()
-        .await?;
-    assert_eq!(reply.status().as_u16(), 201);
-    let ticket = reply.json::<Value>().await?;
-    assert_eq!(ticket["pluginId"], 991002);
+    legacy["listingType"] = json!("skill");
+    legacy["version"] = json!("1.2.1");
+    mismatch["reuseExistingListingType"] = json!(true);
+    let mut requests = Vec::new();
+    for body in [&mismatch, &legacy] {
+        let reply = client
+            .post(&init)?
+            .bearer_auth(&owner)
+            .json(body)
+            .send()
+            .await?;
+        assert_eq!(reply.status().as_u16(), 201);
+        let ticket = reply.json::<Value>().await?;
+        assert_eq!(ticket["pluginId"], 991002);
+        let complete = format!(
+            "http://{address}/api/plugins/submissions/{}/complete",
+            ticket["submissionId"]
+        );
+        requests.push((complete, body));
+        requests.push((init.clone(), body));
+    }
     let (listing,): (String,) = mysql
         .fetch_one("SELECT listing_type FROM plugins WHERE id=991002", ())
         .await?;
@@ -378,17 +390,11 @@ async fn verify_plugin_sharing(
         .execute("UPDATE plugins SET status='published' WHERE id=991002", ())
         .await?;
     // A publication that wins during upload must keep its own audience.
-    for url in [
-        init,
-        format!(
-            "http://{address}/api/plugins/submissions/{}/complete",
-            ticket["submissionId"]
-        ),
-    ] {
+    for (url, body) in requests {
         let reply = client
             .post(url)?
             .bearer_auth(&owner)
-            .json(&mismatch)
+            .json(body)
             .send()
             .await?;
         assert_eq!(reply.status().as_u16(), 409);
