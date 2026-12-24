@@ -58,9 +58,11 @@ export function FilePreviewProvider({
   const path = targetSnapshot?.path
   const taskId = targetSnapshot?.taskId
   const workspaceSource = targetSnapshot?.workspaceSource
-  const attachmentDeviceId = deviceId ?? taskAddress?.deviceId
-  const attachmentTaskId = taskId ?? taskAddress?.taskId
-  const attachmentScopeKey = `${attachmentDeviceId ?? ''}:${attachmentTaskId ?? ''}`
+  // A task can run on a different device from its workspace storage.
+  const attachmentOwner = taskAddress ?? targetSnapshot
+  const attachmentDeviceId = attachmentOwner?.deviceId
+  const attachmentTaskId = attachmentOwner?.taskId
+  const attachmentScopeKey = JSON.stringify([attachmentDeviceId, attachmentTaskId])
   const target = useMemo<MobileWorkspaceFileTarget | null>(
     () =>
       deviceId !== undefined && path !== undefined

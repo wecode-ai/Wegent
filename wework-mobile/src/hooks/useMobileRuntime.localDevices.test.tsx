@@ -657,6 +657,36 @@ describe('native phone device inventory publication', () => {
     expect(state.loading).toBe(false)
   })
 
+  it('imports attachments on the phone when the selected computer only allows viewing', async () => {
+    const readOnly = {
+      ...cloud,
+      device_type: 'app',
+      execution_target_id: 'app-record-2',
+      runtime_features: {
+        schemaVersion: 4,
+        remoteTaskAccess: { version: 1, enabled: true, taskCreation: false },
+      },
+    }
+    mocks.devices.mockResolvedValue(new Response(JSON.stringify({ items: [readOnly] })))
+    await mount()
+    await publish('running')
+    await act(() => state.selectDevice(readOnly.execution_target_id))
+    expect(state.selectedDeviceId).toBe(readOnly.execution_target_id)
+    expect(mobileCreatableDevices(state.devices).map(device => device.device_id)).toEqual([phoneId])
+    const asset = { uri: 'file:///image.png', name: 'image.png', mimeType: 'image/png' }
+    fixture.native.importFileAsync.mockResolvedValue({ path: '/workspace/image.png', size: 8 })
+    await act(async () => {
+      const attachment = await state.uploadAttachment(asset)
+      expect(attachment.id).toBeLessThan(0)
+      expect(attachment.workspaceFile?.device_id).toBe(phoneId)
+    })
+    expect(fixture.native.importFileAsync).toHaveBeenCalledWith({
+      accountScope: scope,
+      uri: asset.uri,
+      name: asset.name,
+    })
+  })
+
   it('keeps a phone sandbox grant separate from the computer permission across device switches', async () => {
     await mount()
     await publish('running')

@@ -479,6 +479,39 @@ describe('FilePreviewProvider', () => {
         local_path: '/Users/example/../secret.png',
       })
     ).toBe(false)
+    const taskAddress = { deviceId: 'task-device', taskId: target.taskId }
+    await act(() =>
+      renderer.update(
+        <FilePreviewProvider
+          api={apiWithTaskAttachment as unknown as RuntimeApi}
+          apiBaseUrl="https://example.test/api"
+          target={{ ...target, workspaceSource: 'remote' }}
+          taskAddress={taskAddress}
+        >
+          <Chat />
+        </FilePreviewProvider>
+      )
+    )
+    await act(() => actions.openAttachment(draftAttachment))
+    expect(modal().props.location.request).toEqual({
+      kind: 'attachment',
+      attachment: draftAttachment,
+      ...taskAddress,
+    })
+    const workspaceImage = {
+      ...draftAttachment,
+      workspace_file: {
+        device_id: target.deviceId,
+        workspace_path: target.path,
+        path: '/repo/image.png',
+      },
+    }
+    await act(() => actions.openAttachment(workspaceImage))
+    expect(modal().props.location.request).toEqual({
+      kind: 'attachment',
+      attachment: workspaceImage,
+      taskId: target.taskId,
+    })
     const inside = { ...draftAttachment, local_path: '/repo/image.png' }
     await act(() =>
       renderer.update(

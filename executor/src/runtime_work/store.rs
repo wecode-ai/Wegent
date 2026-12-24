@@ -3249,10 +3249,9 @@ impl RuntimeWorkStore {
             .index
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
-        // These rows are removed before the metadata callback. Only append-only changes
-        // can reuse their indexed prefix after a successful commit.
-        let indexed_attachments = index.tasks.attachments.remove(task_id);
-        let Some(task) = index.tasks.get_mut(task_id) else {
+        // The callback cannot mutate the detached rows. Preserve the index on a
+        // rejected write, and check the single replaced row on successful commit.
+        let Some(task) = index.tasks.get_mut_preserving_attachments(task_id) else {
             return Ok(None);
         };
         if !guard(task) {
@@ -3397,6 +3396,14 @@ impl RuntimeWorkStore {
                 if let Some(snapshot) = native_snapshot.filter(|_| revision.is_none()) {
                     next.runtime_handle["transcriptSnapshotMessages"] = snapshot;
                 }
+                let preserve_attachments = !clear_messages
+                    && presentation_index.is_none_or(|i| {
+                        i >= presentation_count
+                            || presentations
+                                .as_ref()
+                                .and_then(|rows| rows[i].get("attachments"))
+                                == presentation.as_ref().and_then(|row| row.get("attachments"))
+                    });
                 if let Some(presentations) = presentations {
                     next.runtime_handle["userMessagePresentations"] = presentations;
                 }
@@ -3426,11 +3433,10 @@ impl RuntimeWorkStore {
                 let observation = lifecycle_changed
                     .then(|| super::stand_in_telemetry::snapshot(&next))
                     .flatten();
+                let cached = index.tasks.attachments.remove(task_id);
                 index.replace_task(next);
-                if !clear_messages && presentation_index.is_none_or(|i| i >= presentation_count) {
-                    if let Some(cached) = indexed_attachments {
-                        index.tasks.attachments.insert(task_id.to_owned(), cached);
-                    }
+                if let Some(cached) = cached.filter(|_| preserve_attachments) {
+                    index.tasks.attachments.insert(task_id.to_owned(), cached);
                 }
                 self.enqueue_stand_in(observation);
                 if let Some(committed) = committed.take() {

@@ -1614,6 +1614,7 @@ fn attachment_index_survives_interleaved_terminal_output() {
     messages.push(json!({"attachments":[{"id":1,"local_path":"image.png"}]}));
     task.runtime_handle = json!({
         "messages": messages,
+        "userMessagePresentations":[{"clientUserMessageId":"prompt","attachments":[{"id":2,"local_path":"note.txt"}]}],
         "completedTranscriptThreadId":"thread",
         "completedTranscriptMessages":[{"id":"cached","blocks":[{
             "id":"command","status":"running",
@@ -1655,6 +1656,41 @@ fn attachment_index_survives_interleaved_terminal_output() {
         .update_task_title("task", |title, _| *title = "renamed".into())
         .unwrap();
     assert_eq!(advance(), 0);
+    for turn in ["turn-a", "turn-b"] {
+        store
+            .update_native_prompt(
+                "task",
+                Some("prompt"),
+                |task| task.runtime_handle["userMessagePresentations"][0]["turnId"] = json!(turn),
+                |_| (),
+            )
+            .unwrap();
+        assert_eq!(
+            advance(),
+            0,
+            "binding a turn must retain the attachment index"
+        );
+    }
+    store
+        .update_native_prompt(
+            "task",
+            Some("prompt"),
+            |task| task.runtime_handle["userMessagePresentations"][0]["attachments"] = json!([]),
+            |_| (),
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .task_attachment_path(
+                "task",
+                Some(2),
+                Some("note.txt"),
+                std::time::Duration::from_secs(10)
+            )
+            .unwrap_err()
+            .code,
+        "workspace_access_denied"
+    );
     store
         .update_task("task", |task| task.running = true)
         .unwrap();

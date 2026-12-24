@@ -909,10 +909,9 @@ export function useMobileRuntime(
   const resources = useComposerResources(
     api,
     local,
-    currentAddressRef,
-    devicesRef,
+    currentAddress,
     selectedWorkspace,
-    selectedDeviceId,
+    target.deviceId,
     setError
   )
 
