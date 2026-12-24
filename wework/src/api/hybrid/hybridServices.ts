@@ -860,16 +860,18 @@ export function createHybridWorkbenchServices(
     signal?: AbortSignal,
     deletedDeviceIds?: readonly string[]
   ): Promise<DeviceInfo[]> => {
-    if (deletedDeviceIds && deletedDeviceIds.length > 0) {
-      return fetchCloudDevices(signal, deletedDeviceIds)
-    }
     if (signal) {
-      const existing = cloudDevicesRequestsBySignal.get(signal)
-      if (existing) return existing
-      const request = fetchCloudDevices(signal)
+      // Explicit deletion checks always read their requested IDs. The returned
+      // inventory also satisfies ordinary project discovery in the same refresh.
+      if (!deletedDeviceIds?.length) {
+        const existing = cloudDevicesRequestsBySignal.get(signal)
+        if (existing) return existing
+      }
+      const request = fetchCloudDevices(signal, deletedDeviceIds)
       cloudDevicesRequestsBySignal.set(signal, request)
       return request
     }
+    if (deletedDeviceIds?.length) return fetchCloudDevices(signal, deletedDeviceIds)
     if (unscopedCloudDevicesRequest) return unscopedCloudDevicesRequest
     const request = fetchCloudDevices().finally(() => {
       if (unscopedCloudDevicesRequest === request) {

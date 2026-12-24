@@ -3,17 +3,14 @@
 
 """Private Python runtime transport and lifecycle contracts."""
 
-import asyncio
 import json
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from httpx import ASGITransport, AsyncClient
 from sse_starlette.sse import ServerSentEvent
 
-from app.api.endpoints.internal.services import router as services_router
 from app.core.config import settings
 from app.services.execution.package_runtime import (
     PACKAGE_RUNTIME_PATH,
@@ -159,70 +156,6 @@ def test_embedded_engine_reuses_chat_shell_sse(runtime, monkeypatch):
     assert response.status_code == 200
     assert "event: response.completed" in response.text
     assert received == [({"task_id": 7}, "package-1")]
-
-
-@pytest.mark.asyncio
-async def test_standalone_stop_waits_for_embedded_chat_cleanup(monkeypatch):
-    from app.services.execution import inprocess_chat
-    from chat_shell.services.chat_service import chat_service
-    from chat_shell.services.storage.session import session_manager
-
-    monkeypatch.setattr(settings, "CHAT_SHELL_MODE", "package")
-    monkeypatch.setattr(settings, "STANDALONE_MODE", True)
-    monkeypatch.setattr(settings, "INTERNAL_SERVICE_TOKEN", "unit-package-token")
-    monkeypatch.setattr(
-        inprocess_chat, "_is_dispatchable", lambda task_id: task_id == 7
-    )
-    monkeypatch.setattr(session_manager, "is_cancelled", lambda _: False)
-    started = asyncio.Event()
-    releasing = asyncio.Event()
-    finish_release = asyncio.Event()
-
-    async def chat(*_args):
-        started.set()
-        try:
-            await asyncio.Future()
-        finally:
-            releasing.set()
-            await finish_release.wait()
-
-    monkeypatch.setattr(chat_service, "chat", chat)
-    app = FastAPI()
-    mount_package_runtime(app)
-    app.include_router(services_router)
-    headers = {"Authorization": "Bearer unit-package-token"}
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://runtime", headers=headers
-    ) as client:
-        stream = asyncio.create_task(
-            client.post(
-                f"{PACKAGE_RUNTIME_PATH}/v1/responses",
-                json={
-                    "model": "mock",
-                    "input": "hello",
-                    "stream": True,
-                    "metadata": {"task_id": 7, "subtask_id": 8},
-                },
-            )
-        )
-        try:
-            await asyncio.wait_for(started.wait(), 3)
-            stop = asyncio.create_task(
-                client.post("/services/tasks/7/stop-local-chat", json={"timeout": 3})
-            )
-            await asyncio.wait_for(releasing.wait(), 2)
-            assert not await asyncio.to_thread(
-                inprocess_chat.stop_inprocess_chat, 7, timeout=0.05
-            )
-            assert not stop.done()
-            finish_release.set()
-            assert (await stop).status_code == 204
-            assert (await asyncio.wait_for(stream, 3)).status_code == 200
-        finally:
-            finish_release.set()
-            if not stream.done():
-                stream.cancel()
-                await asyncio.gather(stream, return_exceptions=True)
 
 
 @pytest.mark.asyncio

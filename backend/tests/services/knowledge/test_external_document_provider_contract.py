@@ -594,7 +594,7 @@ class TestDingTalkProviderContract(ProviderContractSuite):
     def configure_user(self, monkeypatch: pytest.MonkeyPatch, user: User) -> None:
         monkeypatch.setattr(
             "app.services.dingtalk_doc_service.DingTalkDocService.is_configured",
-            lambda user: True,
+            lambda user, db, service_id="docs": True,
         )
         monkeypatch.setattr(
             "app.services.dingtalk_doc_service.DingTalkDocService"

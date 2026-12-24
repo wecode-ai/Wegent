@@ -4,6 +4,7 @@
 
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
     sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
@@ -12,6 +13,8 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+use flate2::read::GzDecoder;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, MutexGuard};
@@ -1320,7 +1323,7 @@ async fn app_runtime_search_excludes_archived_threads_by_default() {
 }
 
 #[tokio::test]
-async fn app_runtime_fork_loads_paginated_transcript_before_returning() {
+async fn app_runtime_fork_defers_transcript_to_v2_transport() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
@@ -1344,27 +1347,49 @@ async fn app_runtime_fork_loads_paginated_transcript_before_returning() {
             }
         }))
         .await
-        .expect("fork should load its canonical transcript");
+        .expect("fork should succeed without loading its transcript");
 
     assert_eq!(response["accepted"], true);
     assert_eq!(response["target"]["taskId"], "thread-1");
-    let messages = response["transcript"]["messages"].as_array().unwrap();
-    assert!(messages.iter().any(|message| message["content"] == "done"));
-    assert!(!response["transcript"]["turns"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(response.get("transcript").is_none());
+    assert!(response.get("setupError").is_none());
     let calls: Vec<Value> = fs::read_to_string(&log_path)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    for method in ["thread/fork", "thread/turns/list", "thread/timeline/list"] {
+    assert!(calls.iter().any(|call| call["method"] == "thread/fork"));
+    for method in ["thread/turns/list", "thread/timeline/list"] {
         assert!(
-            calls.iter().any(|call| call["method"] == method),
-            "{method}"
+            calls.iter().all(|call| call["method"] != method),
+            "fork must not load transcript through {method}"
         );
     }
+
+    let transcript = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.tasks.transcript",
+            "payload": {
+                "taskId": "thread-1",
+                "transcriptProtocolVersion": 2
+            }
+        }))
+        .await
+        .expect("forked transcript should load through the v2 transport");
+    assert_eq!(transcript["transcriptProtocolVersion"], 2);
+    assert_eq!(transcript["transfer"]["encoding"], "gzip+base64+json");
+    let compressed = BASE64_STANDARD
+        .decode(transcript["transfer"]["payload"].as_str().unwrap())
+        .unwrap();
+    let mut decoder = GzDecoder::new(compressed.as_slice());
+    let mut packed = String::new();
+    decoder.read_to_string(&mut packed).unwrap();
+    let packed: Value = serde_json::from_str(&packed).unwrap();
+    assert!(packed["transcript"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| message["content"] == "done"));
 }
 
 fn write_fake_codex(log_path: &Path) -> PathBuf {

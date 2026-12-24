@@ -31,6 +31,42 @@ use crate::task_token;
 use wegent_mcp_transport::protocol::{self, InboundMessage, RpcRequest};
 use wegent_mcp_transport::transport;
 
+#[brz_http_server::get("/mcp/connectors/sse", access = public)]
+async fn internal_connectors_sse_get(
+    #[header("accept")] accept: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+) -> Response {
+    connectors_sse_get(accept, protocol_version).await
+}
+
+#[brz_http_server::post("/mcp/connectors/sse", access = public)]
+// The route macro binds each optional protocol and connector header separately.
+#[allow(clippy::too_many_arguments)]
+async fn internal_connectors_sse_post(
+    #[inject(state)] state: &Arc<ConnectorState>,
+    #[header("accept")] accept: Option<&str>,
+    #[header("content-type")] content_type: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("authorization")] authorization: Option<&str>,
+    #[header("x-connector-app")] app_scope: Option<&str>,
+    #[header("x-connector-loading")] loading: Option<&str>,
+    #[header("x-request-id")] request_id: Option<crate::LogRequestId<'_>>,
+    body: &[u8],
+) -> Response {
+    connectors_sse_post(
+        state,
+        accept,
+        content_type,
+        protocol_version,
+        authorization,
+        app_scope,
+        loading,
+        request_id,
+        body,
+    )
+    .await
+}
+
 /// `build_connector_mcp_server`'s `Server` name.
 const SERVER_NAME: &str = "wegent-connectors-mcp";
 /// `GET /api/mcp/connectors/sse`: open the server-to-client SSE stream.

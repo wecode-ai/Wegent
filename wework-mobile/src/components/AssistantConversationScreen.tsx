@@ -197,6 +197,8 @@ export function AssistantConversationScreen(props: Props) {
             })
           }
           onSend={send}
+          conversationKey={JSON.stringify([assistant.deviceId, assistant.id, item?.address.taskId])}
+          followUp={active && activeTask && deviceAvailable ? runtime.followUp : undefined}
           onStop={() => (activeTask ? runtime.stop() : Promise.resolve(false))}
           onSetPlanMode={() =>
             model &&

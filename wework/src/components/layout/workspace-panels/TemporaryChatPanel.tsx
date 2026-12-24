@@ -216,6 +216,7 @@ export function TemporaryChatPanel({
   timelineItem,
   contentFooter,
   renderMessageGaps,
+  renderActivityResult,
   onRestoreConversation,
   onFillSelectionToAnswer,
   initialScrollPosition = 'restore',
@@ -1703,6 +1704,7 @@ export function TemporaryChatPanel({
           hasExpandedComposerOverlay ? 'pb-2' : 'pb-4'
         } pt-5 ${isAssistantView ? 'assistant-chat-transcript' : ''}`}
         scrollButtonClassName={expanded ? DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS : undefined}
+        renderActivityResult={renderActivityResult}
         renderGapAfterMessage={messageGaps && (message => messageGaps.get(message.id))}
         timelineItem={timelineItem}
         contentFooter={

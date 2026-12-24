@@ -100,7 +100,7 @@ def test_summary_model_fallback_dedupes_identical_refs() -> None:
 def test_summary_model_fallback_uses_resolved_kind_metadata() -> None:
     resolver = ProtectedModelResolver()
     db = MagicMock()
-    db.query.return_value.filter.return_value.all.side_effect = [
+    models = [
         [],
         [
             SimpleNamespace(
@@ -111,9 +111,15 @@ def test_summary_model_fallback_uses_resolved_kind_metadata() -> None:
         ],
     ]
 
-    with patch(
-        "app.services.knowledge.protected_model_resolver.extract_and_process_model_config",
-        return_value={"model_id": "gpt-summary"},
+    with (
+        patch(
+            "app.services.knowledge.protected_model_resolver.owned_models",
+            side_effect=models,
+        ) as lookup,
+        patch(
+            "app.services.knowledge.protected_model_resolver.extract_and_process_model_config",
+            return_value={"model_id": "gpt-summary"},
+        ),
     ):
         result = resolver._resolve_summary_or_system_fallback(
             db=db,
@@ -132,7 +138,7 @@ def test_summary_model_fallback_uses_resolved_kind_metadata() -> None:
             user_name="alice",
         )
 
-    assert db.query.return_value.filter.return_value.all.call_count == 2
+    assert lookup.call_count == 2
     assert result is not None
     assert result["model_id"] == "gpt-summary"
     assert result["model_name"] == "summary-model"
@@ -171,13 +177,17 @@ def test_lookup_model_kind_keeps_named_model_resolution_behavior() -> None:
 def test_lookup_model_kind_does_not_repeat_user_lookup_on_typed_miss() -> None:
     resolver = ProtectedModelResolver()
     db = MagicMock()
-    db.query.return_value.filter.return_value.first.return_value = None
-
-    with patch.object(
-        resolver,
-        "_get_user_scoped_model_kind",
-        return_value=None,
-    ) as mock_get_user_kind:
+    with (
+        patch(
+            "app.services.knowledge.protected_model_resolver.scoped_model",
+            return_value=None,
+        ),
+        patch.object(
+            resolver,
+            "_get_user_scoped_model_kind",
+            return_value=None,
+        ) as mock_get_user_kind,
+    ):
         model_kind, model_type = resolver._lookup_model_kind(
             db=db,
             model_name="summary-model",

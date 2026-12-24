@@ -51,6 +51,7 @@ fn runtime_work_handlers_are_registered_once() {
     const PUT: u16 = 1 << 6;
     for (method, bit, path) in [
         (Method::GET, GET, "/api/runtime-work"),
+        (Method::POST, POST, "/api/runtime-work/send"),
         (Method::POST, POST, "/api/runtime-work/transcript"),
         (Method::POST, POST, "/api/runtime-work/transcript/search"),
         (

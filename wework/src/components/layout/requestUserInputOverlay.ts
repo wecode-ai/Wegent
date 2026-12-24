@@ -11,7 +11,7 @@ import {
   requestUserInputPayloadKey,
 } from '@/components/chat/requestUserInputMessages'
 import type { WorkbenchMessage } from '@/types/workbench'
-import { isDeliveredRequestUserInputReply } from '@wegent/chat-core/runtime-user-input'
+import { isDeliveredHumanMessage } from '@wegent/chat-core/runtime-user-input'
 import { lastHistoryIndex } from '@wegent/chat-core/runtime-conversation-turns'
 
 type QuestionTarget = { payload: RequestUserInputPayload; questionId: string }
@@ -68,6 +68,33 @@ function groupedQuestionId(
   return JSON.stringify([key, questionId, questionIndex])
 }
 
+/** A grouped form uses synthetic field names. Send their original identities with the answers. */
+export function bindQuestionTargets(
+  payload: RequestUserInputPayload,
+  response: RequestUserInputResponse
+): RequestUserInputResponse {
+  const targets = (payload as GroupedInput).questionTargets
+  if (!targets) return response
+  const questionTargets = Object.fromEntries(
+    Object.keys(response.answers).flatMap(key => {
+      const target = targets[key]
+      const questionItemId = target?.payload.itemId ?? target?.payload.item_id
+      if (!questionItemId) return []
+      return [
+        [
+          key,
+          {
+            questionItemId,
+            interactionScope: target.payload.interactionScope,
+            questionId: target.questionId,
+          },
+        ],
+      ]
+    })
+  )
+  return { ...response, questionTargets }
+}
+
 /** Capture each request and its own answers before asynchronous delivery. */
 export function pendingRequestUserInputResponses(
   response: RequestUserInputResponse,
@@ -101,7 +128,7 @@ export function pendingRequestUserInputPayloads(
   let humanReplySeen = false
   const blocking: RequestUserInputPayload[] = []
   lastHistoryIndex(messages, message => {
-    if (isDeliveredRequestUserInputReply(message)) {
+    if (isDeliveredHumanMessage(message)) {
       if (message.runtimeGuidance === true) {
         // Steered guidance can answer async questions without settling a still-blocking approval.
         humanReplySeen = true

@@ -45,7 +45,6 @@ from app.mcp_server.auth import (
     TaskTokenInfo,
     authenticate_mcp_token,
     extract_token_from_header,
-    verify_task_token,
 )
 from app.mcp_server.connectors_app import (
     ConnectorMcpApp,
@@ -928,8 +927,8 @@ def _build_mcp_app(spec: McpAppSpec) -> Starlette:
         mcp_ctx_token = None
 
         if token:
-            auth_info = authenticate_mcp_token(
-                token, allow_user_token=spec.allow_user_token
+            auth_info = await run_in_threadpool(
+                authenticate_mcp_token, token, allow_user_token=spec.allow_user_token
             )
             if auth_info:
                 logger.debug(
@@ -941,7 +940,7 @@ def _build_mcp_app(spec: McpAppSpec) -> Starlette:
                     auth_info.user_name,
                 )
                 if auth_info.auth_type == "task":
-                    token_info = verify_task_token(token)
+                    token_info = auth_info.task_identity
                 # Set MCPRequestContext for decorator-based tools
                 if spec.name in MCP_CONTEXT_SERVER_NAMES:
                     automation_source = None

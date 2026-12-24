@@ -39,6 +39,22 @@ pub fn dependency(error: brz_mysql::MysqlError) -> FastApiError {
 }
 
 pub fn request_dependency(error: brz_mysql::MysqlError) -> FastApiError {
-    tracing::error!(%error, "build_execution_request dependency failure");
+    tracing::error!(
+        reason = mysql_failure_kind(&error),
+        mysql_code = error.database_code(),
+        "build_execution_request dependency failure"
+    );
     FastApiError::internal()
+}
+
+/// Classify a dependency failure without logging server messages or query data.
+pub fn mysql_failure_kind(error: &brz_mysql::MysqlError) -> &'static str {
+    use brz_mysql::MysqlError;
+    match error {
+        MysqlError::PoolTimedOut => "mysql_pool_timeout",
+        MysqlError::QueryTimedOut => "mysql_query_timeout",
+        MysqlError::Decode { .. } | MysqlError::UnexpectedNull { .. } => "mysql_decode",
+        MysqlError::Database { .. } | MysqlError::TransactionRollback { .. } => "mysql_database",
+        _ => "mysql_client",
+    }
 }

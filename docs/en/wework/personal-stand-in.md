@@ -28,6 +28,10 @@ Live and previously posted stand-in replies on an Issue show the owning user fol
 
 ## Stand-in chat and desktop notifications
 
+When the assistant flags a handoff, risk, uncertain outcome or failure, select a suggestion or **Ask assistant to continue** under the reply. Review or edit the instruction, then select **Send to assistant**. This continues the original task. Assistant responses on Issue tasks may be visible to other participants. Sign-in and native approvals still require their usual confirmation. Approval to run CI does not include merging a PR.
+
+Choose **Open original task** to handle it yourself. Issue, PR and MR links are available when provided. **Later** collapses the actions without scheduling reminders. Select **Resume** on the message or expand the work in **Work report**. The message shows the latest progress. If the task has changed, open it to check the current request.
+
 Select **Work report** in the upper right of the assistant chat to see a brief and task details for today, yesterday or the last seven days. Switch assistants to see their reports. Select **Back to chat** to continue the conversation.
 
 When work starts automatically from a collaboration project, DingTalk, email, GitHub, GitLab, another connection or a calendar schedule, successful runs appear in **Work report** and the original task. The assistant skips the extra completion message in chat. Replies in the original channel and approval flows stay the same. Reminders and reports you explicitly request still arrive in chat when due or when the requested condition is met. You still receive results for tasks you assign or run manually, along with alerts for failures, approvals and decisions that need your attention.

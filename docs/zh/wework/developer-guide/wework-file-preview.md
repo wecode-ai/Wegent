@@ -62,6 +62,8 @@ Markdown 代码块保持不换行时，必须显示不依赖操作系统覆盖�
 
 本机原生命令 `read_local_workspace_text_file` 会返回 `editable` 和 `revision`；远端设备对应使用 executor IPC 的 `workspace_read_text_file`。只有未截断且可按 UTF-8 解码的文本文件可以进入编辑模式；二进制、超出 256 KiB 的文本和解码失败的文件只能预览。
 
+`workspace_read_text_file` 始终优先按 UTF-8 解码。解码失败时，只有内容不含空字节、可完整按 GB18030 解码，并且编码检测判断为中文（或只有少量常用汉字）时，才按 GBK/GB18030 显示；其他编码保持 UTF-8 有损显示。GBK/GB18030 文件只读，因为保存只支持 UTF-8。文本在 256 KiB 处截断时，丢弃末尾不完整的字符。未知扩展名的内容探测和超过 256 KiB 的完整 HTML 预览仍只支持 UTF-8。
+
 保存仍由 Rust executor 通过 `workspace_write_text_file` 实现，因为写入需要沿用任务工作区的并发修改检查和原子替换语义。IPC 载荷携带文件内容、文件名和读取时得到的 `revision`。executor 在写入前重新读取磁盘文件并比对 SHA-256 revision；如果文件已被外部修改，保存会失败，前端必须阻止覆盖并提示用户重新加载。写入必须限制在同一工作区根目录内，并通过同目录临时文件原子替换目标文件。通过远端设备打开的文件仍然只能预览。
 
 ## 预览耗时诊断

@@ -107,6 +107,17 @@ async fn apply_user_message_identity(
     payload: &mut serde_json::Map<String, Value>,
     body: &Value,
 ) -> Result<(), FastApiError> {
+    if let Some(expected) = body.get("expectedStandInRun") {
+        if !expected.as_i64().is_some_and(|at| at > 0)
+            || !body["requestUserInputResponse"].is_null()
+            || !body["clientUserMessageId"]
+                .as_str()
+                .is_some_and(|id| !id.trim().is_empty())
+        {
+            return Err(invalid("expectedStandInRun"));
+        }
+        payload.insert("expectedStandInRun".into(), expected.clone());
+    }
     let Some(id) = body["clientUserMessageId"]
         .as_str()
         .map(str::trim)
@@ -117,6 +128,31 @@ async fn apply_user_message_identity(
     let created = chrono::Utc::now().timestamp_millis();
     payload.insert("clientUserMessageId".into(), json!(id));
     payload.insert("createdAt".into(), json!(created));
+    Ok(())
+}
+
+fn apply_send_options(
+    payload: &mut serde_json::Map<String, Value>,
+    body: &Value,
+) -> Result<(), FastApiError> {
+    let goal = &body["initialGoal"];
+    if !goal.is_null() {
+        if !body["requestUserInputResponse"].is_null()
+            || !goal["objective"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+            || (!goal["tokenBudget"].is_null()
+                && !goal["tokenBudget"].as_i64().is_some_and(|n| n > 0))
+            || (!goal["status"].is_null()
+                && crate::runtime_work_goal::GoalStatus::deserialize(&goal["status"]).is_err())
+        {
+            return Err(invalid("initialGoal"));
+        }
+        payload.insert("initialGoal".into(), goal.clone());
+    }
+    if body["queueIfBusy"] == true {
+        payload.insert("queueIfBusy".into(), json!(true));
+    }
     Ok(())
 }
 
@@ -184,12 +220,10 @@ async fn send(
             .interpreted_answer(owner, &body)
             .await;
     }
-    touch_workspace_mapping(state, owner, &address).await?;
     let mut payload = address.payload();
     payload.insert("message".into(), json!(message));
-    if body["queueIfBusy"] == true {
-        payload.insert("queueIfBusy".into(), json!(true));
-    }
+    apply_send_options(&mut payload, &body)?;
+    touch_workspace_mapping(state, owner, &address).await?;
     if !body["resourceEventKeys"].is_null() {
         payload.insert(
             "resourceEventKeys".into(),
@@ -424,6 +458,22 @@ mod tests {
             assert!(!is_cloud_board_task(&changed));
         }
     }
+    #[test]
+    fn continuation_preserves_goal_and_rejects_invalid_or_mixed_input() {
+        let mut payload = serde_json::Map::new();
+        let body = json!({"initialGoal":{"objective":"finish","status":"active","tokenBudget":null},"queueIfBusy":true});
+        apply_send_options(&mut payload, &body).unwrap();
+        assert_eq!(Value::Object(payload), body);
+        for invalid in [
+            json!({"initialGoal":{"objective":" "}}),
+            json!({"initialGoal":{"objective":"finish","tokenBudget":0}}),
+            json!({"initialGoal":{"objective":"finish","status":"unknown"}}),
+            json!({"initialGoal":{"objective":"finish"},"requestUserInputResponse":{}}),
+        ] {
+            assert!(apply_send_options(&mut serde_json::Map::new(), &invalid).is_err());
+        }
+    }
+
     #[tokio::test]
     async fn message_clock_requires_nonempty_client_identity() {
         let mut payload = serde_json::Map::new();
@@ -438,6 +488,35 @@ mod tests {
             .unwrap();
         assert_eq!(payload["clientUserMessageId"], "abc");
         assert!(payload["createdAt"].is_i64());
+    }
+
+    #[tokio::test]
+    async fn owner_handoff_preserves_the_reviewed_run_for_executor_validation() {
+        let mut payload = serde_json::Map::new();
+        let mut body =
+            json!({"clientUserMessageId":"choice","expectedStandInRun":1797966000123_i64});
+        apply_user_message_identity(&mut payload, &body)
+            .await
+            .unwrap();
+        assert_eq!(payload["expectedStandInRun"], body["expectedStandInRun"]);
+        body["requestUserInputResponse"] = json!({"answers":{}});
+        assert!(
+            apply_user_message_identity(&mut payload, &body)
+                .await
+                .is_err()
+        );
+        for invalid in [json!(0), json!("123"), Value::Null] {
+            assert!(
+                apply_user_message_identity(
+                    &mut payload,
+                    &json!({
+                        "clientUserMessageId":"choice","expectedStandInRun":invalid
+                    })
+                )
+                .await
+                .is_err()
+            );
+        }
     }
 
     #[test]

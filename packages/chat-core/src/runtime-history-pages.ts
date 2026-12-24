@@ -285,3 +285,50 @@ function historyView<T>(pages: Pages<T>, length: number): T[] {
   snapshots.set(view, pages)
   return view
 }
+
+/** Reuse immutable page selections when a streaming update replaces only the live tail. */
+export function createHistorySelection<T>(matches: (row: T) => boolean) {
+  const selected = new WeakMap<T[], number[]>()
+  const empty = new WeakSet<Chunk<T>>()
+
+  function indices(rows: T[]) {
+    const cached = selected.get(rows)
+    if (cached) return cached
+    const result: number[] = []
+    rows.forEach((row, index) => {
+      if (matches(row)) result.push(index)
+    })
+    selected.set(rows, result)
+    return result
+  }
+
+  return function visit<U extends T>(rows: U[], callback: (row: U, index: number) => void) {
+    const pages = snapshots.get(rows) as Pages<U> | undefined
+    const front = pages?.front ?? rows
+    for (const index of indices(front)) callback(front[index], index)
+    if (!pages) return
+
+    function visitChunk(chunk: Chunk<U>, offset: number): boolean {
+      if (empty.has(chunk)) return false
+      let found = false
+      if ('rows' in chunk) {
+        for (const index of indices(chunk.rows)) {
+          if (index < chunk.start || index >= chunk.start + chunk.size) continue
+          callback(chunk.rows[index], offset + index - chunk.start)
+          found = true
+        }
+      } else {
+        const left = visitChunk(chunk.left, offset)
+        found = visitChunk(chunk.right, offset + chunk.left.size) || left
+      }
+      if (!found) empty.add(chunk)
+      return found
+    }
+
+    let offset = front.length
+    for (let i = pages.suffix.length - 1; i >= 0; i--) {
+      visitChunk(pages.suffix[i], offset)
+      offset += pages.suffix[i].size
+    }
+  }
+}

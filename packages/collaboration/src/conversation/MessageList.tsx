@@ -42,10 +42,7 @@ import { stripPluginWorkspaceResultMarkers } from '@wegent/chat-core/plugin-work
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { AssistantThinkingIndicator } from './AssistantThinkingIndicator'
 import type { RequestUserInputPayload } from './RequestUserInputCard'
-import {
-  resolveAsyncRequestUserInputAnswers,
-  resolveAsyncRequestUserInputReplies,
-} from '@wegent/chat-core/runtime-user-input'
+import { projectAsyncQuestionReplies } from '@wegent/chat-core/runtime-user-input'
 import {
   getMessagePretextIntrinsicHeight,
   getMessageLayoutSignature,
@@ -140,6 +137,11 @@ export interface MessageListProps {
   hasReaderAnchor?: () => boolean
   onNativeScrollRange?: () => void
   timelineItem?: { createdAt: string; content: ReactNode }
+  renderActivityResult?: (
+    message: WorkbenchMessage,
+    activity: WorkbenchMessage,
+    original: ReactNode
+  ) => ReactNode
   renderGapAfterMessage?: (
     message: WorkbenchMessage,
     nextMessage: WorkbenchMessage | undefined
@@ -217,6 +219,7 @@ export const MessageList = memo(function MessageList({
   onNativeScrollRange,
   timelineItem,
   renderGapAfterMessage,
+  renderActivityResult,
 }: MessageListProps) {
   recordComponentRenderDiagnostic('message-list')
   const mainComposer = useContext(MainComposerActionContext)
@@ -252,9 +255,8 @@ export const MessageList = memo(function MessageList({
   }, [className, layout.fontEpoch, layout.typography, layoutWidth])
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const [submittingEditMessageId, setSubmittingEditMessageId] = useState<string | null>(null)
-  const resolvedMessages = useMemo(() => resolveAsyncRequestUserInputAnswers(messages), [messages])
-  const replyQuestionsByMessageId = useMemo(
-    () => resolveAsyncRequestUserInputReplies(messages),
+  const { messages: resolvedMessages, replies: replyQuestionsByMessageId } = useMemo(
+    () => projectAsyncQuestionReplies(messages),
     [messages]
   )
   const runtimeTurnsById = useMemo(() => {
@@ -264,24 +266,24 @@ export const MessageList = memo(function MessageList({
     })
     return byId
   }, [turns])
-  const visibleMessages = useMemo(() => {
+  const { visibleMessages, activityTurns } = useMemo(() => {
     const displayMessages =
       showProcessingStatus === false
         ? hideAnsweredQuestionSummaries(resolvedMessages)
         : resolvedMessages
     const activityMessages = new Set<WorkbenchMessage>()
-    const activityTurns = new Set<string>()
+    const activityTurns = new Map<string, WorkbenchMessage>()
     const userTurns = new Set<string>()
     resolvedMessages.forEach(message => {
       if (isStandInActivityMessage(message)) {
         activityMessages.add(message)
-        if (message.turnId) activityTurns.add(message.turnId)
+        if (message.turnId) activityTurns.set(message.turnId, message)
       } else if (message.role === 'user' && message.turnId) {
         userTurns.add(message.turnId)
       }
     })
     for (const turnId of userTurns) activityTurns.delete(turnId)
-    return displayMessages.filter((message, index) => {
+    const visibleMessages = displayMessages.filter((message, index) => {
       const original = displayMessages === resolvedMessages ? message : resolvedMessages[index]
       if (activityMessages.has(original)) return false
       const questionSummaryRemoved = message !== original
@@ -301,6 +303,7 @@ export const MessageList = memo(function MessageList({
       }
       return questionSummaryRemoved || shouldRenderMessage(message)
     })
+    return { visibleMessages, activityTurns }
   }, [resolvedMessages, runtimeTurnsById, showProcessingStatus])
   const itemTime = timelineItem && Date.parse(timelineItem.createdAt)
   const itemAnchor = useMemo(
@@ -773,10 +776,19 @@ export const MessageList = memo(function MessageList({
             />
           </article>
         )
+        const activity =
+          renderActivityResult &&
+          message.turnId &&
+          searchMessageId !== message.id &&
+          lastAssistantMessageIdByTurn.get(message.turnId) === message.id
+            ? activityTurns.get(message.turnId)
+            : undefined
         const searchableArticle = (
           <MarkdownWindowingDisabledContext.Provider value={searchMessageId === message.id}>
             {index === 0 && itemAnchor === -1 && timelineItem?.content}
-            {article}
+            {activity && renderActivityResult
+              ? renderActivityResult(message, activity, article)
+              : article}
             {index === itemAnchor && timelineItem?.content}
           </MarkdownWindowingDisabledContext.Provider>
         )

@@ -21,15 +21,6 @@ use super::repository::KindRow;
 use brz_mysql::{Mysql, MysqlResult};
 use brz_redis::Redis;
 
-/// The cached kind-reader failure mapping: a MySQL failure keeps the driver
-/// error (callers with their own mapping reuse it); the read itself has no
-/// other failure mode.
-fn kind_read_failed(error: ApiError) -> brz_mysql::MysqlError {
-    brz_mysql::MysqlError::InvalidQuery {
-        reason: format!("kind read failed: {}", error.detail()),
-    }
-}
-
 /// Cache TTL of the deployment's cached-reader contract.
 const CACHE_TTL_SECONDS: u64 = 300;
 
@@ -326,9 +317,8 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
         name: &str,
     ) -> MysqlResult<Option<KindRow>> {
         self.kind_store()
-            .get_by_name_and_namespace(user_id, kind, namespace, name)
+            .get_by_name_and_namespace_mysql(user_id, kind, namespace, name)
             .await
-            .map_err(kind_read_failed)
             .map(|record| record.map(kind_row))
     }
 
@@ -344,9 +334,8 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
         name: &str,
     ) -> MysqlResult<Option<KindRow>> {
         self.kind_store()
-            .get_by_name_and_namespace_on(sql, user_id, kind, namespace, name)
+            .get_by_name_and_namespace_mysql_on(sql, user_id, kind, namespace, name)
             .await
-            .map_err(kind_read_failed)
             .map(|record| record.map(kind_row))
     }
 

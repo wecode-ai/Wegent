@@ -50,6 +50,7 @@ export interface ScrollableMessageAreaProps extends Pick<
   | 'renderVisualization'
 > {
   messages: WorkbenchMessage[]
+  renderActivityResult?: MessageListProps['renderActivityResult']
   renderGapAfterMessage?: MessageListProps['renderGapAfterMessage']
   turns?: RuntimeConversationTurn[]
   loading?: boolean

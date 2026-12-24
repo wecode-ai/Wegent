@@ -185,7 +185,9 @@ export function usePluginWorkspaceInstallation({
               : connector.slug
           }
           try {
+            // The pre-install prompt only needs to know about an existing device login.
             const health = await localConnectorAuthHealth({
+              purpose: 'local',
               pluginKey: item.name,
               connectorSlug: connector.slug,
               localAuth: connector.localAuth ?? null,

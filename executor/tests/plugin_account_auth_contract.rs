@@ -503,9 +503,12 @@ def execute(value, args):
     assert value["password"] == SECRET
     if args[0] == "fail": raise RuntimeError(SECRET)
     if args[0] == "sleep":
-        Path("child.pid").write_text(str(os.getpid()))
         grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         Path("grandchild.pid").write_text(str(grandchild.pid))
+        # The broker test cancels the process as soon as child.pid appears.
+        pending_pid = Path("child.pid.tmp")
+        pending_pid.write_text(str(os.getpid()))
+        pending_pid.replace("child.pid")
         time.sleep(30)
     if args[0] == "large": print("x" * (1024 * 1024 + 1))
     else: print(json.dumps({"account":value["username"]}))

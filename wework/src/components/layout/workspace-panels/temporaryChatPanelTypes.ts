@@ -86,6 +86,7 @@ export interface TemporaryChatPanelProps {
   onValidSubmit?(): void
   timelineItem?: ScrollableMessageAreaProps['timelineItem']
   contentFooter?: ReactNode
+  renderActivityResult?: ScrollableMessageAreaProps['renderActivityResult']
   renderMessageGaps?: (messages: WorkbenchMessage[]) => ReadonlyMap<string, ReactNode>
   onRestoreConversation?: () => void
   onFillSelectionToAnswer?: (text: string) => void

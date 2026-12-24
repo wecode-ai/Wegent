@@ -12,12 +12,14 @@
 //! the shared transport framing and the per-server JSON-RPC behavior.
 
 pub(crate) mod cards;
+mod discovery;
 pub(crate) mod image;
 pub mod interactive_form_question;
 mod media_understanding;
 mod media_understanding_tool;
 mod prompt_optimization;
 mod system;
+mod video;
 mod wework_space;
 
 use wegent_mcp_transport::{protocol, tools, transport};

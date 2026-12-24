@@ -1108,7 +1108,11 @@ function RuntimeTaskPinProbe() {
   )
 }
 
-function RuntimeTaskForkProbe({ onForkSettled }: { onForkSettled: (created: boolean) => void }) {
+function RuntimeTaskForkProbe({
+  onForkSettled,
+}: {
+  onForkSettled: (created: boolean, code?: string) => void
+}) {
   const workbench = useWorkbench()
 
   return (
@@ -1159,7 +1163,11 @@ function RuntimeTaskForkProbe({ onForkSettled }: { onForkSettled: (created: bool
             })
             .then(
               () => onForkSettled(true),
-              () => onForkSettled(false)
+              error => {
+                const code =
+                  error && typeof error === 'object' && 'code' in error ? error.code : undefined
+                onForkSettled(false, typeof code === 'string' ? code : undefined)
+              }
             )
         }
       >
@@ -3544,6 +3552,34 @@ describe('WorkbenchProvider runtime tasks', () => {
       expect(runtimeWorkApi.forkRuntimeTask).toHaveBeenCalledTimes(1)
     }
   )
+
+  test('preserves the executor error code when a fork response is rejected', async () => {
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      forkRuntimeTask: vi.fn().mockResolvedValue({
+        success: false,
+        accepted: false,
+        code: 'runtime_rpc_response_too_large',
+        error: 'Response exceeded the transport payload limit',
+      }),
+    })
+    const services = createWorkbenchServices({
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    })
+
+    const onForkSettled = vi.fn()
+    renderWorkbench(<RuntimeTaskForkProbe onForkSettled={onForkSettled} />, services)
+
+    await userEvent.click(await screen.findByTestId('open-fork-source'))
+    await waitFor(() =>
+      expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent('runtime-a')
+    )
+    await userEvent.click(screen.getByTestId('fork-current-runtime-task-action'))
+
+    await waitFor(() =>
+      expect(onForkSettled).toHaveBeenCalledWith(false, 'runtime_rpc_response_too_large')
+    )
+    expect(runtimeWorkApi.forkRuntimeTask).toHaveBeenCalledTimes(1)
+  })
 
   test('keeps a project task globally pinned while executor refresh is stale', async () => {
     const pinRequest = deferred<void>()
@@ -21578,5 +21614,175 @@ describe('WorkbenchProvider runtime tasks', () => {
       modelId: localModel.name,
       modelOptions: expect.objectContaining(localOptions),
     })
+  })
+
+  test('keeps settled deviceInventory stable during background refreshes and only re-enters syncing from idle or unavailable', async () => {
+    let pendingListDevices = deferred<DeviceInfo[]>()
+    const listDevices = vi.fn().mockImplementation(() => pendingListDevices.promise)
+    const listTeams = vi.fn().mockResolvedValue([])
+    const listRuntimeWork = vi.fn().mockResolvedValue(createRuntimeWork({ projects: [] }))
+    const services = createWorkbenchServices({
+      deviceApi: {
+        listDevices: vi
+          .fn()
+          .mockResolvedValue([createDevice({ device_id: 'local-device', device_type: 'local' })]),
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      cloudBackgroundApi: { listTeams, listDevices, listRuntimeWork },
+    })
+
+    const observed: string[] = []
+    const statusRefs: unknown[] = []
+    function DeviceInventoryProbe() {
+      const { cloudWorkStatus, refreshDevices } = useWorkbench()
+      if (statusRefs.at(-1) !== cloudWorkStatus) {
+        statusRefs.push(cloudWorkStatus)
+      }
+      if (observed.at(-1) !== cloudWorkStatus.deviceInventory) {
+        observed.push(cloudWorkStatus.deviceInventory)
+      }
+      return (
+        <div>
+          <span data-testid="device-inventory-status">{cloudWorkStatus.deviceInventory}</span>
+          <span data-testid="inventory-cloud-status">{cloudWorkStatus.availability}</span>
+          <button type="button" onClick={() => void refreshDevices({ cloudOnly: true })}>
+            refresh cloud only
+          </button>
+          <button type="button" onClick={() => void refreshDevices()}>
+            refresh all devices
+          </button>
+        </div>
+      )
+    }
+
+    render(
+      <WorkbenchProvider user={{ id: 1, user_name: 'alice', email: 'a@b.c' }} services={services}>
+        <DeviceInventoryProbe />
+      </WorkbenchProvider>
+    )
+
+    // 1. Initial load enters syncing from idle, then settles to available.
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('syncing')
+    )
+    const cloudDevice = createDevice({
+      id: 101,
+      device_id: 'cloud-device-1',
+      name: 'Cloud Device 1',
+      status: 'online',
+      device_type: 'cloud',
+    })
+    await act(async () => {
+      pendingListDevices.resolve([cloudDevice])
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('available')
+    )
+
+    // 2. Subsequent cloud-only refresh keeps deviceInventory and cloudWorkStatus reference stable while unchanged.
+    observed.length = 0
+    const settledStatusRef = statusRefs.at(-1)
+    pendingListDevices = deferred<DeviceInfo[]>()
+    await userEvent.click(screen.getByText('refresh cloud only'))
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('available')
+    expect(observed).not.toContain('syncing')
+    expect(statusRefs.at(-1)).toBe(settledStatusRef)
+    await act(async () => {
+      pendingListDevices.resolve([cloudDevice])
+    })
+    expect(statusRefs.at(-1)).toBe(settledStatusRef)
+
+    // 3. Settling to an empty list transitions directly to empty, and a follow-up full refresh stays empty while in-flight.
+    pendingListDevices = deferred<DeviceInfo[]>()
+    await userEvent.click(screen.getByText('refresh cloud only'))
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(3))
+    await act(async () => {
+      pendingListDevices.resolve([])
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('empty')
+    )
+    observed.length = 0
+    pendingListDevices = deferred<DeviceInfo[]>()
+    expect(listRuntimeWork).toHaveBeenCalledTimes(1)
+    listTeams.mockRejectedValueOnce(new Error('gateway unavailable'))
+    listRuntimeWork.mockRejectedValueOnce(new Error('gateway unavailable'))
+    await userEvent.click(screen.getByText('refresh all devices'))
+    await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(4))
+    expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('empty')
+    expect(observed).not.toContain('syncing')
+
+    // 4. Failure transitions to unavailable, and retrying from unavailable enters syncing before recovering.
+    await act(async () => {
+      pendingListDevices.reject(new Error('gateway unavailable'))
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('unavailable')
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('inventory-cloud-status')).toHaveTextContent('unavailable')
+    )
+    pendingListDevices = deferred<DeviceInfo[]>()
+    await userEvent.click(screen.getByText('refresh cloud only'))
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('syncing')
+    )
+    await act(async () => {
+      pendingListDevices.resolve([cloudDevice])
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent(/^available$/)
+    )
+    // Device-only recovery must also clear the project and team failures from the outage.
+    await waitFor(() =>
+      expect(screen.getByTestId('inventory-cloud-status')).toHaveTextContent(/^available$/)
+    )
+    expect(listTeams).toHaveBeenCalledTimes(3)
+    expect(listRuntimeWork).toHaveBeenCalledTimes(3)
+    expect(listDevices).toHaveBeenCalledTimes(5)
+
+    // A project read started before the outage may fail after a successful device retry.
+    // Only the latest inventory can be used, even if the gateway goes offline again.
+    for (const disconnectAgain of [false, true]) {
+      const readsBefore = listRuntimeWork.mock.calls.length
+      const teamsBefore = listTeams.mock.calls.length
+      const delayedProjects = deferred<RuntimeWorkListResponse>()
+      listRuntimeWork.mockImplementationOnce(() => delayedProjects.promise)
+      pendingListDevices = deferred<DeviceInfo[]>()
+      await userEvent.click(screen.getByText('refresh all devices'))
+      await waitFor(() => expect(listRuntimeWork).toHaveBeenCalledTimes(readsBefore + 1))
+      await act(async () => pendingListDevices.reject(new Error('offline')))
+      await waitFor(() =>
+        expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('unavailable')
+      )
+      pendingListDevices = deferred<DeviceInfo[]>()
+      await userEvent.click(screen.getByText('refresh cloud only'))
+      await act(async () => pendingListDevices.resolve([cloudDevice]))
+      await waitFor(() =>
+        expect(screen.getByTestId('device-inventory-status')).toHaveTextContent(/^available$/)
+      )
+      if (disconnectAgain) {
+        pendingListDevices = deferred<DeviceInfo[]>()
+        await userEvent.click(screen.getByText('refresh cloud only'))
+        await act(async () => pendingListDevices.reject(new Error('offline again')))
+        expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('unavailable')
+      }
+      await act(async () => delayedProjects.reject(new Error('old gateway request failed')))
+      if (disconnectAgain) {
+        expect(listRuntimeWork).toHaveBeenCalledTimes(readsBefore + 1)
+        pendingListDevices = deferred<DeviceInfo[]>()
+        await userEvent.click(screen.getByText('refresh cloud only'))
+        await act(async () => pendingListDevices.resolve([cloudDevice]))
+      }
+      await waitFor(() =>
+        expect(screen.getByTestId('inventory-cloud-status')).toHaveTextContent(/^available$/)
+      )
+      expect(listRuntimeWork).toHaveBeenCalledTimes(readsBefore + 2)
+      expect(listTeams).toHaveBeenCalledTimes(teamsBefore + 1)
+      expect(listRuntimeWork.mock.calls.at(-1)?.[0].signal).toBe(
+        listDevices.mock.calls.at(-1)?.[0].signal
+      )
+    }
+    expect(listDevices).toHaveBeenCalledTimes(11)
   })
 })

@@ -128,6 +128,10 @@ async def test_missing_export_configuration_does_not_block_text_import(
 ) -> None:
     responses, _ = docs_mcp
     monkeypatch.setattr(
+        "app.services.dingtalk_doc_service.configured_services",
+        lambda db, user_id, provider, keys: {key: key != service_id for key in keys},
+    )
+    monkeypatch.setattr(
         "app.services.user_mcp_service.UserMCPService.get_provider_service_config",
         lambda *args, **kwargs: (
             config
@@ -666,6 +670,11 @@ def docs_mcp(monkeypatch: pytest.MonkeyPatch) -> McpFixture:
         session.urls.append(kwargs["url"])
         yield (None, None, None)
 
+    for service in ("dingtalk_doc_service", "dingtalk_wikispace_service"):
+        monkeypatch.setattr(
+            f"app.services.{service}.configured_services",
+            lambda db, user_id, provider, keys: dict.fromkeys(keys, True),
+        )
     monkeypatch.setattr("mcp.ClientSession", lambda *args, **kwargs: session)
     monkeypatch.setattr("mcp.client.streamable_http.streamablehttp_client", transport)
     monkeypatch.setattr(

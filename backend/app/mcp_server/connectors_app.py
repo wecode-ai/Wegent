@@ -27,8 +27,8 @@ from starlette.routing import Mount
 from starlette.types import Receive, Scope, Send
 
 from app.db.session import SessionLocal
+from app.ipc.auth import is_project_group_task
 from app.models.user import User
-from app.services.auth.task_token import is_project_group_task
 from app.services.connector_runtime import connector_runtime_service
 from shared.utils.connector_tools import split_connector_tool
 
