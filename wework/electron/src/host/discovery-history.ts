@@ -5,7 +5,8 @@ import { serializePathOperation } from '../runtime/path-operation-queue.js'
 import { atomicReleaseWrite } from '../runtime/release-store.js'
 
 const day = 86_400_000
-type History = { lastShown: number; sources: string[]; dismissed?: boolean }
+type Impression = { source: string; dismissedAt?: number }
+type History = { lastShown: number; impressions: Impression[] }
 type DiscoveryRecord = { lastShown?: number; tips: Record<string, History> }
 
 async function readHistory(path: string): Promise<DiscoveryRecord> {
@@ -32,16 +33,23 @@ export function updateDiscoveryHistory(
     const record = await readHistory(path)
     const key = 'tip:' + id
     const history = record.tips[key]
+    const impressions = history?.impressions ?? []
+    const existing = impressions.find(item => item.source === source)
     if (dismiss) {
-      if (history?.sources.at(-1) !== source || history.dismissed) return false
-      history.dismissed = true
+      if (!existing || existing.dismissedAt !== undefined) return false
+      existing.dismissedAt = now
     } else {
       if (record.lastShown !== undefined && now - record.lastShown < 7 * day) return false
-      const sources = history?.sources ?? []
-      if (sources.length >= 3 || sources.includes(source)) return false
-      if (history && now - history.lastShown < (history.dismissed ? 30 : 14) * day) return false
+      if (impressions.length >= 3 || existing) return false
+      if (history && now - history.lastShown < 14 * day) return false
+      if (
+        impressions.some(
+          item => item.dismissedAt !== undefined && now - item.dismissedAt < 30 * day
+        )
+      )
+        return false
       record.lastShown = now
-      record.tips[key] = { lastShown: now, sources: [...sources, source] }
+      record.tips[key] = { lastShown: now, impressions: [...impressions, { source }] }
     }
     await mkdir(dirname(path), { recursive: true, mode: 0o700 })
     await atomicReleaseWrite(path, JSON.stringify(record))

@@ -25,6 +25,14 @@ it('serializes simultaneous impressions and persists cooldowns per account and c
     expect(await update('third', 44)).toBe(false)
     expect(await update('third', 45)).toBe(true)
     expect(await update('fourth', 90)).toBe(false)
+
+    // A second window can show a tip while the first one is still open.
+    expect(await update('second', 15, false, 'bob')).toBe(true)
+    expect(await update('unknown', 16, true, 'bob')).toBe(false)
+    expect(await update('first', 17, true, 'bob')).toBe(true)
+    expect(await update('first', 18, true, 'bob')).toBe(false)
+    expect(await update('third', 46, false, 'bob')).toBe(false)
+    expect(await update('third', 47, false, 'bob')).toBe(true)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
