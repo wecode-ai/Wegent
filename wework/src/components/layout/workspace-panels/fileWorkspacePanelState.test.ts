@@ -4,6 +4,7 @@ import {
   createFileWorkspacePanelState,
   type FileWorkspaceCallbacks,
 } from './fileWorkspacePanelState'
+import { readUnsavedWorkspaceFile, saveClosingWorkspaceFile } from './unsavedWorkspaceFiles'
 
 const target: WorkspaceTarget = { deviceId: 'local', path: '/work', source: 'project' }
 const callbacks = { t: ((key: string) => key) as unknown as FileWorkspaceCallbacks['t'] }
@@ -11,7 +12,7 @@ const callbacks = { t: ((key: string) => key) as unknown as FileWorkspaceCallbac
 const WRITE_MS = 20
 
 /** A disk that enforces revisions the way the executor does. */
-function createDisk(name: string, initial: string) {
+function createDisk(name: string, initial: string, writeMs = WRITE_MS) {
   const path = `/work/${name}`
   let content = initial
   const file = () => ({
@@ -33,7 +34,7 @@ function createDisk(name: string, initial: string) {
       next: string,
       revision: string
     ) => {
-      await new Promise(resolve => setTimeout(resolve, WRITE_MS))
+      await new Promise(resolve => setTimeout(resolve, writeMs))
       if (revision !== `rev:${content}`) throw new Error('Workspace file has changed on disk')
       content = next
       return file()
@@ -137,4 +138,133 @@ it('identifies a conflict and lets the user keep their edits or load the other c
     dirty: false,
   })
   expect(disk.read()).toBe('theirs again')
+})
+
+it('keeps text typed in the current file while waiting for another editor to save', async () => {
+  const current = createDisk('current.txt', 'current')
+  const other = createDisk('other.txt', 'other')
+  const closing = await openEditor(other)
+  const { state } = await openEditor({
+    ...current,
+    api: {
+      ...current.api,
+      readWorkspaceTextFile: (device, path) =>
+        (path === other.path ? other : current).api.readWorkspaceTextFile(device, path),
+    },
+  })
+  closing.state.edit('mine')
+  other.changeElsewhere('theirs')
+  closing.leave()
+  await vi.advanceTimersByTimeAsync(0)
+
+  state.openFilePath(other.path, { isDirectory: false })
+  state.edit('current and typed')
+  await vi.advanceTimersByTimeAsync(WRITE_MS * 5)
+
+  expect(current.read()).toBe('current and typed')
+  expect(state.getSnapshot()).toMatchObject({ editedContent: 'mine', saveConflict: true })
+})
+
+it('restores edits of a file without an extension after it was deleted elsewhere', async () => {
+  const disk = createDisk('script', 'original')
+  const { writeWorkspaceTextFile } = disk.api
+  let deleted = false
+  const requireFile = () => {
+    if (deleted) throw new Error('Workspace file not found')
+  }
+  disk.api.readWorkspaceFileChunk = async () => {
+    requireFile()
+    return {
+      path: disk.path,
+      name: 'script',
+      contentBase64: btoa(disk.read()),
+      offset: 0,
+      size: disk.read().length,
+      eof: true,
+      modifiedAt: null,
+    }
+  }
+  disk.api.writeWorkspaceTextFile = async (...args) => {
+    requireFile()
+    return writeWorkspaceTextFile(...args)
+  }
+  const { state, leave } = await openEditor(disk)
+  state.edit('mine')
+  deleted = true
+  leave()
+
+  const reopened = await openEditor(disk)
+
+  expect(reopened.state.getSnapshot()).toMatchObject({ editedContent: 'mine', dirty: true })
+})
+
+it('resumes autosave when the panel was hidden during a save', async () => {
+  const disk = createDisk('hidden.txt', 'original')
+  const { state, leave } = await openEditor(disk)
+  state.edit('first')
+  void state.saveFile()
+  leave()
+  await vi.advanceTimersByTimeAsync(WRITE_MS * 3)
+
+  state.subscribe(() => undefined, callbacks)
+  await vi.advanceTimersByTimeAsync(WRITE_MS)
+  state.edit('first and second')
+  await vi.advanceTimersByTimeAsync(3_000 + WRITE_MS)
+
+  expect(disk.read()).toBe('first and second')
+  expect(state.getSnapshot()).toMatchObject({ saving: false, dirty: false })
+})
+
+it.each(['saved', 'conflicting'])(
+  'keeps typing after a hidden panel returns during a slow save that ends %s',
+  async outcome => {
+    const disk = createDisk(`slow-${outcome}.txt`, 'original', 10_000)
+    const { state, leave } = await openEditor(disk)
+    state.edit('first')
+    void state.saveFile()
+    leave()
+    await vi.advanceTimersByTimeAsync(WRITE_MS)
+    if (outcome === 'conflicting') disk.changeElsewhere('theirs')
+
+    state.subscribe(() => undefined, callbacks)
+    state.edit('first and second')
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    const conflict = outcome === 'conflicting'
+    expect(disk.read()).toBe(conflict ? 'theirs' : 'first and second')
+    expect(state.getSnapshot()).toMatchObject({
+      editedContent: 'first and second',
+      saveConflict: conflict,
+      dirty: conflict,
+      saving: false,
+    })
+    expect(await readUnsavedWorkspaceFile('local', disk.path)).toBeNull()
+  }
+)
+
+it('waits for every closing editor of a file before restoring its edits', async () => {
+  const disk = createDisk('twice.txt', 'original')
+  const file = await disk.api.readWorkspaceTextFile('local', disk.path)
+  const finishAfter = (ms: number) => async () => {
+    await new Promise(resolve => setTimeout(resolve, ms))
+    return file
+  }
+  saveClosingWorkspaceFile('local', file, 'first', null, finishAfter(WRITE_MS))
+  const restored = readUnsavedWorkspaceFile('local', disk.path)
+  saveClosingWorkspaceFile('local', file, 'second', null, finishAfter(WRITE_MS * 2))
+  await vi.advanceTimersByTimeAsync(WRITE_MS * 3)
+
+  expect(await restored).toBeNull()
+})
+
+it('never restores edits of a different file whose POSIX name contains a backslash', async () => {
+  const file = await createDisk('a\\b.txt', 'original').api.readWorkspaceTextFile('local', '')
+  saveClosingWorkspaceFile('local', file, 'mine', null, async () => {
+    throw new Error('Write failed')
+  })
+
+  expect(await readUnsavedWorkspaceFile('local', '/work/a/b.txt')).toBeNull()
+  expect(await readUnsavedWorkspaceFile('local', '/work/a\\b.txt')).toMatchObject({
+    content: 'mine',
+  })
 })

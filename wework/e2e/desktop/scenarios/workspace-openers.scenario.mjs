@@ -4,10 +4,13 @@ import { join } from 'node:path'
 
 import { invokeLocalHost } from '../modules/runtime-request.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
+import { verifyWorkspaceFileEditing } from '../modules/workspace-file-editing.mjs'
 
 const SETTINGS_PATH = '/settings/coding/openers'
 const RECOVERY_FILE_NAME = 'workspace-openers-recovery.txt'
 const RECOVERY_FILE_CONTENT = 'Workspace opener recovery target'
+const EDITING_FILE_NAME = 'workspace-file-editing.txt'
+const EDITING_FILE_CONTENT = 'Workspace file editing target'
 const MISSING_TARGET_FRAGMENTS = [
   'The file or folder no longer exists. Refresh the workspace and try again.',
   '文件或文件夹已不存在。请刷新工作区后重试。',
@@ -315,6 +318,20 @@ export function createDesktopScenario(options) {
         text: 'Preview version three',
         timeoutMs: options.uiTimeoutMs,
       })
+
+      const editingPath = join(workspacePath, EDITING_FILE_NAME)
+      await writeFile(editingPath, EDITING_FILE_CONTENT)
+      await control.command('clickWhenEnabled', '[data-testid="workspace-file-refresh-button"]', {
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', `[data-item-path="${EDITING_FILE_NAME}"]`, {
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await control.command('waitFor', '[data-testid="workspace-file-editor-content"]', {
+        text: EDITING_FILE_CONTENT,
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await verifyWorkspaceFileEditing(control, editingPath, options.uiTimeoutMs)
 
       const canReorderOpeners = catalog.filter(opener => opener.available).length > 1
 
