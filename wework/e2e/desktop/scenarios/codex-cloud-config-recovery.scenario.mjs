@@ -6,6 +6,7 @@ import { assertCloudConfigRecovery } from '../modules/cloud-config-recovery-evid
 import { restartCloudConfigDesktop } from '../modules/cloud-config-restart-readiness.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { restartCodexWhenIdle } from '../modules/executor-restart-readiness.mjs'
+import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
 import {
   ACTIVE_WORKBENCH_SELECTOR,
   DEFAULT_MODEL_ID,
@@ -17,6 +18,7 @@ import {
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 
 const PREFIX = 'WEWORK_CLOUD_CONFIG_RECOVERY'
+const PROJECT_NAME = 'cloud-config-recovery'
 const OFFICIAL_MODEL = 'gpt-6.1-sol'
 // Cold enterprise configuration retries and intentional desktop restarts are
 // slow operations; ordinary UI actions retain the shared ten-second timeout.
@@ -228,7 +230,7 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
         return taskId
       }
 
-      await createSingleRootLocalProject(control, workspacePath, 'cloud-config-recovery')
+      await createSingleRootLocalProject(control, workspacePath, PROJECT_NAME)
       await control.command('ensureLocalModelCatalogReady', 'body', {
         timeoutMs: RECOVERY_TIMEOUT_MS,
       })
@@ -406,8 +408,20 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
       // A second complete desktop restart must reconstruct the final reply and
       // stopped Goal from disk without starting another model continuation.
       const openGoalConversation = async () => {
-        await control.command('waitFor', `[data-testid="runtime-local-task-row-${goalTask}"]`)
-        await control.command('click', `[data-testid="runtime-local-task-row-${goalTask}"]`)
+        const { projectId } = await waitForSingleProjectByTitle(
+          control,
+          PROJECT_NAME,
+          'The recovered project must be present in the sidebar',
+          DEFAULT_STEP_TIMEOUT_MS
+        )
+        const button = `[data-testid="project-row-${projectId}"] [data-testid="project-item-button"]`
+        if ((await control.command('getAttribute', button, { value: 'aria-expanded' })) === 'false')
+          await control.command('click', button)
+        const panel = `[data-testid="project-local-tasks-panel-${projectId}"][aria-hidden="false"]`
+        await control.command(
+          'clickWhenEnabled',
+          `${panel} [data-testid="runtime-local-task-row-${goalTask}"]`
+        )
         await control.command('waitFor', ACTIVE_WORKBENCH_SELECTOR, {
           text: `${goalMarker}_COMPLETE`,
         })
