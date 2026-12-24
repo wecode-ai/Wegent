@@ -661,7 +661,7 @@ fn scoped_tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
             .as_ref()
             .is_some_and(|identity| identity.work.is_none())
     {
-        tools.push(json!({"name":"confirm_work_outcome","description":"Confirm the current unconfirmed result after reading the exact execution. Only use resolved for verified completion, waiting_reply for verified ongoing follow-up. No external actions.","inputSchema":{"type":"object","properties":{"taskId":{"type":"string"},"outcome":{"enum":["resolved","waiting_reply"],"type":"string"}},"required":["taskId","outcome"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":false}}));
+        tools.push(json!({"name":"confirm_work_outcome","description":"Confirm the current unconfirmed result after reading the exact execution. Use resolved for verified completion, delegated for pending AI work, waiting_person or waiting_event with a verified target display name for a participant or watcher, waiting_reply only for an unknown handoff target. No external actions.","inputSchema":{"type":"object","properties":{"taskId":{"type":"string"},"outcome":{"enum":["resolved","delegated","waiting_person","waiting_event","waiting_reply"],"type":"string"},"target":{"type":"string","maxLength":64}},"required":["taskId","outcome"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":false}}));
     }
     if super::stand_in_questions::available(context) {
         tools.push(super::stand_in_questions::tool());

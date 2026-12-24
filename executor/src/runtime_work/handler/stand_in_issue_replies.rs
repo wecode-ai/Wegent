@@ -316,6 +316,7 @@ impl RuntimeWorkRpcHandler {
         if text.trim().is_empty() {
             return;
         }
+        let public_body = super::stand_in_outcome::Outcome::public_body(text);
         let key = format!(
             "{:x}",
             Sha256::digest(json!([thread, turn, item_id]).to_string().as_bytes())
@@ -336,6 +337,14 @@ impl RuntimeWorkRpcHandler {
             let autonomous_collaboration = is_cloud_collaboration_issue_origin(origin)
                 && public_turn["triggerCommentId"].is_null();
             if autonomous_collaboration && item["phase"] == "commentary" {
+                return;
+            }
+            let text = if origin["initiatedBy"] == "stand_in" {
+                public_body
+            } else {
+                text
+            };
+            if text.is_empty() {
                 return;
             }
             let mut public_turn = public_turn.clone();

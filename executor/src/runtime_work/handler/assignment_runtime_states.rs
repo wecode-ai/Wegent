@@ -2,6 +2,13 @@
 use super::stand_in::settings_error;
 use super::*;
 
+fn delegation_in_progress(handle: &Value) -> bool {
+    let result = &handle["standInResult"];
+    result["businessOutcome"] == "delegated"
+        && result["turnId"].is_string()
+        && result["turnId"] == handle["lastTurnId"]
+}
+
 fn runtime_state(
     status: &str,
     running: bool,
@@ -11,7 +18,7 @@ fn runtime_state(
     if interaction {
         return ("waiting_user", "user_input_required", None);
     }
-    if running {
+    if running || (status == "done" && delegation_in_progress(handle)) {
         return ("running", "runtime_running", None);
     }
     match status {
@@ -74,7 +81,7 @@ fn observation(task: &RuntimeTaskLink) -> (&'static str, &'static str, Option<St
 
 pub(in crate::runtime_work) fn receipt_input(task: &RuntimeTaskLink) -> Value {
     let handle = &task.runtime_handle;
-    json!([
+    let mut input = json!([
         task.status,
         task.running,
         task.interaction_status.is_some(),
@@ -83,7 +90,11 @@ pub(in crate::runtime_work) fn receipt_input(task: &RuntimeTaskLink) -> Value {
         handle["standInPublicTurn"],
         handle["lastTurnId"],
         handle["assignmentPublicResultRevision"],
-    ])
+    ]);
+    if delegation_in_progress(handle) {
+        input.as_array_mut().unwrap().push(json!("delegated"));
+    }
+    input
 }
 
 pub(in crate::runtime_work) fn receipt_pending(task: &RuntimeTaskLink) -> bool {
@@ -229,6 +240,12 @@ mod tests {
         );
         assert_eq!(runtime_state("done", true, false, &handle).0, "running");
         assert_eq!(runtime_state("done", true, true, &handle).0, "waiting_user");
+        handle["standInResult"] = json!({"businessOutcome":"delegated","turnId":"current"});
+        assert_eq!(runtime_state("done", false, false, &handle).0, "running");
+        assert_eq!(
+            runtime_state("done", false, true, &handle).0,
+            "waiting_user"
+        );
         handle["lastTurnId"] = json!("next");
         assert_eq!(
             runtime_state("done", false, false, &handle).0,

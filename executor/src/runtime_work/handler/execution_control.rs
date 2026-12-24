@@ -248,6 +248,7 @@ impl RuntimeWorkRpcHandler {
     ) -> (u64, Option<RuntimeTaskLink>) {
         let execution_id = self.next_execution_id.fetch_add(1, Ordering::Relaxed);
         let control = ActiveLocalExecution {
+            delegation: None,
             platform_task,
             execution_id,
             request: None,
@@ -980,6 +981,9 @@ impl RuntimeWorkRpcHandler {
         mut update: impl FnMut(&mut RuntimeTaskLink) -> bool,
     ) -> bool {
         let mut completion = StandInCompletion::default();
+        let delegation = active
+            .get_mut(local_task_id)
+            .and_then(|turn| turn.delegation.take());
         if self
             .store
             .settle_task(
@@ -987,7 +991,12 @@ impl RuntimeWorkRpcHandler {
                 |link| {
                     let clear_messages = update(link);
                     (clear_messages, {
-                        completion = StandInCompletion::record(link, status, true, outcome);
+                        completion = StandInCompletion::record(
+                            link,
+                            status,
+                            true,
+                            outcome.with_receipt(link, delegation.as_deref()),
+                        );
                         completion.role_receipt()
                     })
                 },
