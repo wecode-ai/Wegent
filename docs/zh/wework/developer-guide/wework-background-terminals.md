@@ -29,7 +29,7 @@ Codex 命令可以在 AI 轮次结束后继续运行。会话的环境摘要在�
 
 ## 停止轮次
 
-Codex 的 `turn/interrupt` 会让超出等待时间的命令继续作为后台终端运行。因此用户停止任务时，如果当前轮次仍有 `inProgress` 命令，executor 会对该线程额外调用 `thread/backgroundTerminals/clean`，停止该线程的全部后台终端。当前轮次没有运行中命令时，停止不会影响之前启动的后台终端（例如开发服务器）。清理失败或超时时，取消响应返回 `cleanupPending: true`，不会报告为已停止。
+Codex 的 `turn/interrupt` 会让超出等待时间的命令继续作为后台终端运行。因此用户停止任务时，如果当前轮次仍有 `inProgress` 命令，executor 会对该线程额外调用 `thread/backgroundTerminals/clean`，停止该线程的全部后台终端。发出停止后、轮次真正结束前才启动的命令也会被清理。当前轮次没有运行中命令时，停止不会影响之前启动的后台终端（例如开发服务器）。清理失败或超时时，取消响应返回 `cleanupPending: true`，不会报告为已停止。
 
 ## 验证
 

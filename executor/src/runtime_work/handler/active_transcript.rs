@@ -200,6 +200,7 @@ impl RuntimeWorkRpcHandler {
                 unfinished_response_id: None,
                 user_input_requests: HashMap::new(),
                 guidance_references,
+                running_commands: Arc::default(),
             },
         );
         if let Some(active) = active_items.get(local_task_id) {
@@ -482,6 +483,7 @@ impl RuntimeWorkRpcHandler {
         if transcript.turn_id != turn_id {
             return;
         }
+        transcript.running_commands.record(message);
         if let Some(existing) = transcript.item_mut(&item_id) {
             let created_at = existing
                 .get("createdAt")

@@ -260,6 +260,7 @@ impl RuntimeWorkRpcHandler {
             codex_turn: None,
             native_turn_settled: false,
             settled: watch::channel(()).0,
+            running_commands: Arc::default(),
         };
         let previous = {
             let mut active = self

@@ -262,6 +262,7 @@ async fn persisted_binding_projection_recovers_and_rejects_stale_acknowledgement
             codex_turn: None,
             native_turn_settled: false,
             settled: watch::channel(()).0,
+            running_commands: Default::default(),
         },
     );
     handler.reconcile_bound_task_statuses().await;

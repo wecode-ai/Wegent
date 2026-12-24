@@ -6,6 +6,70 @@ use super::*;
 use crate::runtime_work::events::push_limited_tool_output;
 use crate::runtime_work::transcript::tool_update_from_notification;
 
+/// The commands the current turn has running, by item ID.
+///
+/// A stop holds it across the interrupt, so a command that starts in that
+/// window stays visible after the settling turn dropped its transcript.
+#[derive(Default)]
+pub(super) struct RunningCommands(Mutex<TurnCommands>);
+
+#[derive(Default)]
+struct TurnCommands {
+    turn_id: Option<String>,
+    item_ids: HashSet<String>,
+}
+
+impl RunningCommands {
+    /// Notifications must arrive in order: a later turn forgets the commands
+    /// of the one before, which outlive it on purpose.
+    pub(super) fn record(&self, message: &Value) {
+        let mut running = self
+            .0
+            .lock()
+            .expect("running commands lock should not be poisoned");
+        let turn_id = codex_notification_turn_id(message);
+        if turn_id.is_some() && running.turn_id != turn_id {
+            running.turn_id = turn_id;
+            running.item_ids.clear();
+        }
+        let notification = codex_notification(message);
+        if !matches!(
+            notification.method.as_str(),
+            "item/started" | "item/completed"
+        ) {
+            return;
+        }
+        let item = notification_item(notification.params);
+        if item_type(&item) != "commandexecution" {
+            return;
+        }
+        let Some(id) = string_field(&item, "id") else {
+            return;
+        };
+        // A yielded command completes its item while its process keeps running.
+        if item.get("status").and_then(Value::as_str) == Some("inProgress") {
+            running.item_ids.insert(id);
+        } else {
+            running.item_ids.remove(&id);
+        }
+    }
+
+    pub(super) fn any(&self) -> bool {
+        !self
+            .0
+            .lock()
+            .expect("running commands lock should not be poisoned")
+            .item_ids
+            .is_empty()
+    }
+}
+
+/// What a stop must clean, captured before its first stop signal.
+pub(super) struct StoppingTurnTerminals {
+    thread_id: Option<String>,
+    commands: Vec<Arc<RunningCommands>>,
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn background_terminal_count(&self) -> usize {
         self.store.background_terminal_count()
@@ -62,12 +126,9 @@ impl RuntimeWorkRpcHandler {
         let Ok(active_items) = self.active_codex_transcript_items.lock() else {
             return false;
         };
-        active_items.get(task_id).is_some_and(|turn| {
-            turn.items.values().any(|item| {
-                item_type(item) == "commandexecution"
-                    && item.get("status").and_then(Value::as_str) == Some("inProgress")
-            })
-        })
+        active_items
+            .get(task_id)
+            .is_some_and(|turn| turn.running_commands.any())
     }
 
     /// Stops the background terminals a cancelled turn left running.
@@ -108,6 +169,50 @@ impl RuntimeWorkRpcHandler {
         (self.active_turn_has_running_command(task_id)
             || pending_terminal_cleanup(&link, &thread_id))
         .then_some(thread_id)
+    }
+
+    /// Captures what stopping this task's running turn must clean. Take it
+    /// before the first stop signal: a settling turn drops its own records.
+    pub(super) fn stopping_turn_terminals(&self, task_id: &str) -> StoppingTurnTerminals {
+        let execution = self
+            .active_local_executions
+            .lock()
+            .expect("active local execution map lock should not be poisoned")
+            .get(task_id)
+            .map(|control| Arc::clone(&control.running_commands));
+        // A native turn can run without a local execution.
+        let turn = self
+            .active_codex_transcript_items
+            .lock()
+            .ok()
+            .and_then(|items| Some(Arc::clone(&items.get(task_id)?.running_commands)));
+        StoppingTurnTerminals {
+            thread_id: self.terminal_cleanup_thread(task_id),
+            commands: execution.into_iter().chain(turn).collect(),
+        }
+    }
+
+    /// Cleans what a stopped turn left running, including a command that
+    /// started after the stop began. Returns false while cleanup is pending.
+    pub(super) async fn finish_stopping_turn_terminals(
+        &self,
+        task_id: &str,
+        stopping: &StoppingTurnTerminals,
+        stop_timeout: Duration,
+    ) -> bool {
+        let thread_id = stopping
+            .thread_id
+            .clone()
+            .or_else(|| self.terminal_cleanup_thread(task_id))
+            .or_else(|| {
+                let link = self.local_task_link(task_id)?;
+                (link.runtime.eq_ignore_ascii_case("codex")
+                    && stopping.commands.iter().any(|commands| commands.any()))
+                .then(|| runtime_session_id_from_link(&link))
+                .flatten()
+            });
+        self.finish_cancelled_turn_terminals(task_id, thread_id.as_deref(), stop_timeout)
+            .await
     }
 
     /// The thread of a failed earlier cleanup this task still owes, if any.

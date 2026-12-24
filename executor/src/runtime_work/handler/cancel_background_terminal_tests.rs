@@ -5,6 +5,7 @@
 //! A stop must end the commands its turn started: Codex keeps a command that
 //! outlives its yield window alive across `turn/interrupt`.
 use super::*;
+use crate::runtime_work::handler::background_terminals::RunningCommands;
 use crate::runtime_work::handler::tests::{install_native_history, isolated_runtime_work_handler};
 
 const CLEAN: &str = "thread/backgroundTerminals/clean";
@@ -204,6 +205,195 @@ async fn cancelling_the_running_message_cleans_its_background_terminals() {
         .expect("cancel should return a successful IPC response");
 
     assert!(!handler.is_active_local_task("task-1"));
+    assert_eq!(response["cleanupPending"], false);
+    assert_eq!(clean_requests(&handler, root).await.len(), 1);
+}
+
+fn late_command(status: &str) -> CodexNotification {
+    let method = if status == "inProgress" {
+        "item/started"
+    } else {
+        "item/completed"
+    };
+    json!({"method": method, "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {
+        "id": "late-command", "type": "commandExecution", "status": status, "command": "loop",
+    }}})
+    .into()
+}
+
+/// A turn that runs no command when the stop is requested. Its worker then
+/// observes one with each of `statuses`, and settles the way the real one does:
+/// it clears the turn's active items before it acknowledges the stop.
+fn turn_with_late_command(
+    label: &str,
+    statuses: &'static [&'static str],
+) -> (RuntimeWorkRpcHandler, PathBuf) {
+    let (handler, root) = running_turn(label, "completed");
+    fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
+    let (cancel_tx, cancel_rx) = oneshot::channel();
+    let (stopped_tx, stopped_rx) = oneshot::channel();
+    let mut request = ExecutionRequest::default();
+    request
+        .extra
+        .insert("client_user_message_id".into(), json!("message-1"));
+    let execution_id =
+        handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
+    handler
+        .active_local_executions
+        .lock()
+        .unwrap()
+        .get_mut("task-1")
+        .unwrap()
+        .request = Some(request.clone());
+    let worker = handler.clone();
+    tokio::spawn(async move {
+        let _ = cancel_rx.await;
+        for status in statuses {
+            let turn = ActiveCodexTurn {
+                execution_id,
+                thread_id: "thread-1".into(),
+                turn_id: "turn-1".into(),
+            };
+            worker
+                .observe_execution_codex_notification(
+                    "task-1",
+                    execution_id,
+                    &request,
+                    Some(turn),
+                    late_command(status),
+                )
+                .await;
+        }
+        worker.persist_and_clear_active_codex_transcript("task-1", "cancelled", Some("turn-1"));
+        let _ = stopped_tx.send(());
+    });
+    (handler, root)
+}
+
+#[tokio::test]
+async fn a_command_that_starts_while_the_turn_is_stopping_is_cleaned() {
+    let (handler, root) = turn_with_late_command("cancel-terminal-late", &["inProgress"]);
+    assert!(!handler.active_turn_has_running_command("task-1"));
+
+    let response = cancel(&handler).await;
+
+    assert_eq!(response["cleanupPending"], false);
+    let cleans = clean_requests(&handler, root).await;
+    assert_eq!(cleans.len(), 1, "the stop must reach the late command");
+    assert_eq!(cleans[0]["params"]["threadId"], "thread-1");
+}
+
+#[tokio::test]
+async fn a_command_that_starts_while_its_message_is_stopping_is_cleaned() {
+    let (handler, root) = turn_with_late_command("cancel-terminal-late-message", &["inProgress"]);
+
+    let response = handler
+        .cancel_task_with_timeout(
+            json!({"taskId": "task-1", "workspacePath": "/tmp/project", "clientUserMessageId": "message-1"}),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("cancel should return a successful IPC response");
+
+    assert_eq!(response["cleanupPending"], false);
+    assert_eq!(clean_requests(&handler, root).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_command_that_ends_while_the_turn_is_stopping_keeps_other_terminals() {
+    let (handler, root) =
+        turn_with_late_command("cancel-terminal-late-ended", &["inProgress", "completed"]);
+
+    let response = cancel(&handler).await;
+
+    assert_eq!(response["cleanupPending"], false);
+    assert!(clean_requests(&handler, root).await.is_empty());
+}
+
+#[test]
+fn a_continuation_turn_forgets_the_previous_turns_commands() {
+    let commands = RunningCommands::default();
+    commands.record(&late_command("inProgress"));
+    assert!(commands.any());
+    // Another event of the same turn keeps them.
+    commands.record(&json!({"method": "turn/started", "params": {
+        "threadId": "thread-1", "turnId": "turn-1", "turn": {"id": "turn-1"},
+    }}));
+    assert!(commands.any());
+    commands.record(&json!({"method": "turn/started", "params": {
+        "threadId": "thread-1", "turn": {"id": "turn-2"},
+    }}));
+    assert!(!commands.any());
+}
+
+#[tokio::test]
+async fn a_late_command_of_a_turn_without_a_local_execution_is_cleaned() {
+    let (mut handler, root) = isolated_runtime_work_handler("cancel-terminal-late-native");
+    let mut link =
+        RuntimeTaskLink::new_pending("task-1".into(), "/tmp/project".into(), "Task".into());
+    link.thread_id = Some("thread-1".into());
+    handler.upsert_local_task(link);
+    install_native_history(&mut handler, &root, vec![], None);
+    fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
+    handler.begin_active_codex_transcript("task-1", "thread-1", "turn-1");
+
+    let stopping = handler.stopping_turn_terminals("task-1");
+    handler.record_active_codex_transcript_item("task-1", "turn-1", &late_command("inProgress"));
+    handler.persist_and_clear_active_codex_transcript("task-1", "cancelled", Some("turn-1"));
+
+    assert!(
+        handler
+            .finish_stopping_turn_terminals("task-1", &stopping, Duration::from_secs(5))
+            .await
+    );
+    assert_eq!(clean_requests(&handler, root).await.len(), 1);
+}
+
+#[tokio::test]
+async fn retrying_a_retained_cleanup_does_not_hold_the_queue_of_other_tasks() {
+    let (mut handler, root) = isolated_runtime_work_handler("cancel-terminal-queue-lock");
+    let mut link =
+        RuntimeTaskLink::new_pending("task-1".into(), "/tmp/project".into(), "Task".into());
+    link.thread_id = Some("thread-1".into());
+    link.runtime_handle = json!({"pendingTerminalCleanupThreadId": "thread-1"});
+    handler.upsert_local_task(link);
+    install_native_history(&mut handler, &root, vec![], None);
+    fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
+    // Keep the cleanup waiting, as a slow Codex would.
+    let gate = handler.terminal_cleanup_gate("thread-1");
+    let held = gate.lock().await;
+
+    let stopping = handler.clone();
+    let cancel = tokio::spawn(async move {
+        stopping
+            .cancel_task_with_timeout(
+                json!({"taskId": "task-1", "workspacePath": "/tmp/project", "clientUserMessageId": "gone"}),
+                Duration::from_secs(10),
+            )
+            .await
+    });
+    // The cancelled message is recorded right before the queue lock is taken.
+    while !handler
+        .cancelled_pending_sends
+        .lock()
+        .unwrap()
+        .contains_key("task-1")
+    {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let queue =
+        tokio::time::timeout(Duration::from_secs(2), handler.turn_queue_operation.lock()).await;
+    assert!(
+        queue.is_ok(),
+        "another task's queue must not wait for Codex"
+    );
+    assert!(!cancel.is_finished(), "the cleanup is still waiting");
+    drop(queue);
+    drop(held);
+
+    let response = cancel.await.unwrap().unwrap();
     assert_eq!(response["cleanupPending"], false);
     assert_eq!(clean_requests(&handler, root).await.len(), 1);
 }
