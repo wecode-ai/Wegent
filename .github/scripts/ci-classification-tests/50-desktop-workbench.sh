@@ -358,7 +358,7 @@ wework_desktop_other_e2e_matrix={"include":[]}' \
 assert_desktop_case "local and Cloud HTML preview files select their registered checkpoints" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=true
-wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"core-task-flow"}]}
+wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"core-task-flow"},{"id":"core-10","name":"Core / shard 10","segments":"spreadsheet-stale-preview"}]}
 wework_desktop_cloud_e2e=true
 wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-2","name":"Cloud / shard 2","segments":"core-task-flow"}]}
 wework_desktop_other_e2e=false
