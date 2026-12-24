@@ -8,6 +8,13 @@ pub(super) fn policy(target: &Value) -> Option<InitiativePolicy> {
         .filter(|policy| policy.mode != InitiativeMode::Reactive)
 }
 
+fn tracking_head(tx: &Connection, anchor: &str) -> Result<Option<String>, TaskRuntimeError> {
+    Ok(tx.query_row(
+        "SELECT receipt FROM project_router_receipts WHERE context_id=?1 AND snapshot_id='tracking'",
+        [format!("tracking:{anchor}")], |row| row.get(0)
+    ).optional()?)
+}
+
 // One indexed pointer per uninterrupted ownership period. An offline device
 // may miss multiple edits. Never inherit snapshots, batches or their authority.
 pub(super) fn inherit_work(tx: &Connection, state: &mut Value) -> Result<(), TaskRuntimeError> {
@@ -16,11 +23,7 @@ pub(super) fn inherit_work(tx: &Connection, state: &mut Value) -> Result<(), Tas
         return Ok(());
     };
     let anchor = generation_context(target, root);
-    let key = format!("tracking:{anchor}");
-    let latest: Option<String> = tx.query_row(
-        "SELECT receipt FROM project_router_receipts WHERE context_id=?1 AND snapshot_id='tracking'",
-        [&key], |row| row.get(0)
-    ).optional()?;
+    let latest = tracking_head(tx, &anchor)?;
     if let Some(mut previous) = get_item_from(tx, latest.as_ref().unwrap_or(&anchor), KIND)? {
         for key in ["activeWork", "outcomes"] {
             state[key] = previous.metadata[key].take();
@@ -29,9 +32,47 @@ pub(super) fn inherit_work(tx: &Connection, state: &mut Value) -> Result<(), Tas
     tx.execute(
         "INSERT INTO project_router_receipts(context_id,snapshot_id,receipt) VALUES(?1,'tracking',?2)
          ON CONFLICT(context_id,snapshot_id) DO UPDATE SET receipt=excluded.receipt",
-        params![key, state["id"].as_str()],
+        params![format!("tracking:{anchor}"), state["id"].as_str()],
     )?;
     Ok(())
+}
+
+// The dispatch belongs to its original batch, but a policy edit can move
+// work tracking while the command is being admitted.
+pub(super) fn track_dispatch(
+    tx: &Connection,
+    state: &mut Value,
+    issue: &str,
+    result: &Value,
+) -> Result<(), TaskRuntimeError> {
+    let target = &state["target"];
+    if policy(target).is_none() {
+        return Ok(());
+    }
+    let anchor = target["binding"]
+        .get("trackingGeneration")
+        .map(|root| generation_context(target, root))
+        .unwrap_or_else(|| context_id(target));
+    if let Some(id) = tracking_head(tx, &anchor)?.filter(|id| state["id"] != id.as_str()) {
+        let mut current = get_item_from(tx, &id, KIND)?
+            .ok_or(TaskRuntimeError::VersionConflict)?
+            .metadata;
+        record_work(&mut current, issue, result);
+        return save_on(tx, &mut current);
+    }
+    record_work(state, issue, result);
+    Ok(())
+}
+
+fn record_work(state: &mut Value, issue: &str, result: &Value) {
+    if state["nextReviewAt"].is_null() {
+        if let Some(policy) = policy(&state["target"]) {
+            let interval =
+                chrono::Duration::minutes(i64::from(policy.review_interval_minutes.get()));
+            state["nextReviewAt"] = json!((Utc::now() + interval).to_rfc3339());
+        }
+    }
+    state["activeWork"][issue] = json!({"startedAt":now(),"status":result["execution"]["status"]});
 }
 
 pub(super) fn forget_issue(state: &mut Value, id: &str) {
@@ -332,6 +373,49 @@ mod tests {
                 assert_eq!(current["outcomes"]["another"]["title"], "Later");
             }
         }
+    }
+
+    #[test]
+    fn late_receipt_uses_current_capacity_without_reviving_finished_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(dir.path().join("project.sqlite")).unwrap();
+        let mut target = json!({"projectStore":"local","projectId":"a","groupId":"g","userId":7,"deviceId":"d",
+            "binding":{"userId":7,"deviceId":"d","enabled":true,"generation":"first",
+                "initiative":state()["target"]["binding"]["initiative"]}});
+        store.register_project_router_target(&target).unwrap();
+        let original = target.clone();
+        {
+            let tx = store.connection().unwrap();
+            let mut dispatch = read_on(&tx, &original).unwrap();
+            dispatch["batch"] = json!({"id":"batch","status":"dispatching","effects":[
+                {"commandId":"send","issueId":"work","status":"pending","eventIds":[]}
+            ]});
+            save_on(&tx, &mut dispatch).unwrap();
+        }
+        let receipt = json!({"accepted":true,"execution":{"status":"queued"}});
+        target["binding"]["trackingGeneration"] = json!("first");
+        target["binding"]["generation"] = json!("second");
+        target["binding"]["initiative"]["reviewIntervalMinutes"] = json!(60);
+        store.register_project_router_target(&target).unwrap();
+        let record = || {
+            store
+                .record_project_router_effect(&original, "batch", "send", &receipt)
+                .unwrap()
+        };
+        record();
+        let mut current = store.project_router_state(&target).unwrap();
+        assert_eq!(capacity(&current), Some(0));
+        assert!(current["batch"].is_null());
+        assert_eq!(current["activeWork"]["work"]["status"], "queued");
+        observe(
+            &mut current,
+            &json!({"id":"work","executionState":"succeeded"}),
+        );
+        save_on(&store.connection().unwrap(), &mut current).unwrap();
+        record();
+        let finished = store.project_router_state(&target).unwrap();
+        assert_eq!(capacity(&finished), Some(1));
+        assert_eq!(finished["outcomes"]["work"]["executionState"], "succeeded");
     }
 
     #[test]

@@ -575,6 +575,9 @@ impl LocalTaskStore {
         if result["accepted"] != true {
             return Err(invalid("The project command was not accepted"));
         }
+        if effect["status"] == "accepted" {
+            return Ok(());
+        }
         effect["status"] = json!("accepted");
         effect["result"] = result.clone();
         let events = effect["eventIds"].clone();
@@ -582,15 +585,7 @@ impl LocalTaskStore {
             .as_str()
             .ok_or_else(|| invalid("Missing dispatched Issue"))?
             .to_owned();
-        if let Some(policy) = planning::policy(target) {
-            if state["nextReviewAt"].is_null() {
-                let interval =
-                    chrono::Duration::minutes(i64::from(policy.review_interval_minutes.get()));
-                state["nextReviewAt"] = json!((Utc::now() + interval).to_rfc3339());
-            }
-            state["activeWork"][&issue] =
-                json!({"startedAt":now(),"status":result["execution"]["status"]});
-        }
+        planning::track_dispatch(&tx, &mut state, &issue, result)?;
         feed::load_touched_rows(&tx, &mut state, &events, "")?;
         let events = events.as_array().unwrap();
         for event in state["events"]
