@@ -51,14 +51,18 @@ pub(super) fn track_dispatch(
         let mut current = get_item_from(tx, &id, KIND)?
             .ok_or(TaskRuntimeError::VersionConflict)?
             .metadata;
-        record_work(&mut current, issue, result);
+        record_work(tx, &mut current, issue, result)?;
         return save_on(tx, &mut current);
     }
-    record_work(state, issue, result);
-    Ok(())
+    record_work(tx, state, issue, result)
 }
 
-fn record_work(state: &mut Value, issue: &str, result: &Value) {
+fn record_work(
+    tx: &Connection,
+    state: &mut Value,
+    issue: &str,
+    result: &Value,
+) -> Result<(), TaskRuntimeError> {
     if state["nextReviewAt"].is_null() {
         if let Some(policy) = policy(&state["target"]) {
             let interval =
@@ -66,12 +70,27 @@ fn record_work(state: &mut Value, issue: &str, result: &Value) {
             state["nextReviewAt"] = json!((Utc::now() + interval).to_rfc3339());
         }
     }
-    // Recovered commands can already be terminal when their first receipt arrives.
+    let status = &result["execution"]["status"];
+    let mut view = json!({"id":issue,"executionState":status});
+    // Local feeds may already have passed the completion event. Cloud feeds
+    // refresh tracked Issues under the viewer's permissions before each review.
+    if state["target"]["projectStore"] == "local" && finished(status) {
+        let Some(item) = projections::get_item_fields(tx, issue, "task")?.filter(|item| {
+            item.cloud_project_id.as_deref() == state["target"]["projectId"].as_str()
+        }) else {
+            forget_issue(state, issue);
+            return Ok(());
+        };
+        view["title"] = json!(item.title);
+        view["status"] = json!(item.status);
+    }
     state["activeWork"][issue] = json!({"startedAt":now()});
-    observe(
-        state,
-        &json!({"id":issue,"executionState":result["execution"]["status"]}),
-    );
+    observe(state, &view);
+    Ok(())
+}
+
+fn finished(status: &Value) -> bool {
+    matches!(status.as_str(), Some("completed" | "succeeded" | "failed"))
 }
 
 pub(super) fn forget_issue(state: &mut Value, id: &str) {
@@ -161,8 +180,7 @@ pub(super) fn review(state: &mut Value, source: &Value, pending: &[Value]) -> Va
         .as_object_mut()
         .and_then(|map| map.remove("cloudReviewIds"));
     let Some(policy) = policy(&state["target"]) else {
-        // Reactive coordination tracks in-flight capacity but never queues reviews.
-        state["outcomes"] = Value::Null;
+        // Only a committed review consumes pending outcomes.
         return Value::Null;
     };
     // Only expose work authorized on this page. Capacity still uses every
@@ -306,22 +324,30 @@ pub(super) fn observe(state: &mut Value, issue: &Value) {
     let Some(id) = issue["id"].as_str() else {
         return;
     };
+    if let Some(outcome) = state["outcomes"]
+        .get_mut(id)
+        .filter(|_| issue.get("title").is_some())
+    {
+        outcome["title"] = issue["title"].clone();
+        outcome["status"] = issue["status"].clone();
+    }
     let Some(active) = state["activeWork"].as_object_mut() else {
         return;
     };
     let Some(work) = active.get_mut(id) else {
         return;
     };
-    let status = issue["executionState"].as_str().unwrap_or_default();
-    if issue["status"] == "completed"
-        || matches!(status, "completed" | "succeeded" | "failed" | "cancelled")
-    {
+    let status = &issue["executionState"];
+    if issue["status"] == "completed" || finished(status) || status == "cancelled" {
         active.remove(id);
-        if status != "cancelled" && issue["status"] != "completed" {
+        if status != "cancelled"
+            && issue["status"] != "completed"
+            && policy(&state["target"]).is_some()
+        {
             state["outcomes"][id] = json!({"issueId":id,"title":issue["title"],"status":issue["status"],"executionState":status});
         }
     } else {
-        work["status"] = json!(status);
+        work["status"] = status.clone();
         work["title"] = issue["title"].clone();
     }
 }
@@ -350,6 +376,7 @@ mod tests {
         let store = LocalTaskStore::open(dir.path().join("project.sqlite")).unwrap();
         let mut target = json!({"projectStore":"local","projectId":"a","groupId":"g","userId":7,"deviceId":"d",
             "binding":{"userId":7,"deviceId":"d","enabled":true,"generation":"first"}});
+        target["binding"]["initiative"] = state()["target"]["binding"]["initiative"].take();
         store.register_project_router_target(&target).unwrap();
         {
             let tx = store.connection().unwrap();
@@ -362,16 +389,31 @@ mod tests {
         target["binding"]["trackingGeneration"] = json!("first");
         for revision in ["second", "fourth"] {
             target["binding"]["generation"] = json!(revision);
+            target["binding"]["initiative"]["mode"] = json!(if revision == "second" {
+                "reactive"
+            } else {
+                "autonomous"
+            });
             store.register_project_router_target(&target).unwrap();
             let mut current = store.project_router_state(&target).unwrap();
             assert!(current["batch"].is_null());
             assert_eq!(current["activeWork"]["open"]["status"], "running");
             assert_eq!(current["outcomes"]["done"]["title"], "Result");
             if revision == "second" {
+                assert!(review(&mut current, &json!({}), &[]).is_null());
                 current["outcomes"]["another"] = json!({"title":"Later"});
+                current["activeWork"]["reactiveOnly"] = json!({"status":"running"});
+                observe(
+                    &mut current,
+                    &json!({"id":"reactiveOnly","executionState":"succeeded"}),
+                );
+                assert!(current["activeWork"]["reactiveOnly"].is_null());
                 save_on(&store.connection().unwrap(), &mut current).unwrap();
             } else {
-                assert_eq!(current["outcomes"]["another"]["title"], "Later");
+                let plan = review(&mut current, &json!({}), &[]);
+                assert_eq!(plan["outcomes"]["done"]["title"], "Result");
+                assert_eq!(plan["outcomes"]["another"]["title"], "Later");
+                assert!(plan["outcomes"]["reactiveOnly"].is_null());
             }
         }
     }
@@ -421,19 +463,41 @@ mod tests {
 
     #[test]
     fn terminal_first_receipts_do_not_consume_capacity_or_restart_cancelled_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(dir.path().join("project.sqlite")).unwrap();
+        let project = store
+            .create_project(serde_json::from_value(json!({"name":"Coordination"})).unwrap())
+            .unwrap();
+        let item = store
+            .create_task(
+                &project.id,
+                serde_json::from_value(json!({"title":"Shared work"})).unwrap(),
+            )
+            .unwrap();
         let mut state = state();
-        record_work(
+        state["target"]["projectStore"] = json!("local");
+        state["target"]["projectId"] = json!(project.id);
+        let tx = store.connection().unwrap();
+        track_dispatch(
+            &tx,
             &mut state,
-            "done",
+            &item.id,
             &json!({"execution":{"status":"succeeded"}}),
-        );
-        record_work(
+        )
+        .unwrap();
+        track_dispatch(
+            &tx,
             &mut state,
             "stopped",
             &json!({"execution":{"status":"cancelled"}}),
-        );
+        )
+        .unwrap();
+        let plan = review(&mut state, &json!({}), &[]);
+        let done = &plan["outcomes"][&item.id];
+        assert_eq!(done["title"], "Shared work");
+        assert_eq!(done["status"], json!(item.status));
         assert_eq!(capacity(&state), Some(1));
-        assert_eq!(state["outcomes"]["done"]["executionState"], "succeeded");
+        assert_eq!(done["executionState"], "succeeded");
         assert!(state["outcomes"]["stopped"].is_null());
     }
 

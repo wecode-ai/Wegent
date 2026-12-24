@@ -146,9 +146,6 @@ fn refresh_tracked(
         }
         let event = make_event(row)?.ok_or_else(|| invalid("Invalid cloud work state"))?;
         planning::observe(state, &event["issue"]);
-        if let Some(outcome) = state["outcomes"].get_mut(id.as_str()) {
-            outcome["title"] = event["issue"]["title"].clone();
-        }
     }
     state["cloudWorkOffset"] = json!(next);
     Ok(ids)
@@ -311,9 +308,16 @@ mod tests {
         ))
     }
 
+    fn planning_target() -> Value {
+        let mut target = target();
+        target["binding"]["initiative"] = json!({"mode":"autonomous","includeExistingIssues":true,
+            "allowCreateIssue":false,"reviewIntervalMinutes":60,"maxConcurrentWork":1});
+        target
+    }
+
     #[test]
     fn off_page_work_releases_capacity_and_revocation_clears_stale_details() {
-        let mut state = json!({"activeWork":{"issue-1":{"status":"running"},"removed":{"title":"restricted"}},
+        let mut state = json!({"target":planning_target(),"activeWork":{"issue-1":{"status":"running"},"removed":{"title":"restricted"}},
             "questions":{"removed":{"question":"restricted"}},"lastReview":{"issueId":"removed","title":"restricted"}});
         let mut done = change(2);
         done["issue"]["executionState"] = json!("succeeded");
@@ -336,9 +340,7 @@ mod tests {
 
     #[test]
     fn rotation_keeps_capacity_and_unreviewed_outcomes_private() {
-        let mut target = target();
-        target["binding"]["initiative"] = json!({"mode":"autonomous","includeExistingIssues":true,
-            "allowCreateIssue":false,"reviewIntervalMinutes":60,"maxConcurrentWork":1});
+        let target = planning_target();
         let mut state = json!({"target":target});
         for index in 0..PAGE {
             state["activeWork"][format!("active-{index}")] = json!({"title":"off-page"});
@@ -351,7 +353,7 @@ mod tests {
                 .iter()
                 .map(|id| {
                     json!({"kind":"issue","entityId":id,
-                "issue":{"id":id,"title":"current title"}})
+                "issue":{"id":id,"title":"current title","status":"in_progress"}})
                 })
                 .collect::<Vec<_>>();
             refresh_tracked(state, &json!({"tracked":rows,"trackedIds":ids}), event).unwrap()
@@ -369,6 +371,10 @@ mod tests {
         assert_eq!(
             snapshot["planning"]["outcomes"]["done-0"]["title"],
             "current title"
+        );
+        assert_eq!(
+            snapshot["planning"]["outcomes"]["done-0"]["status"],
+            "in_progress"
         );
         assert!(!snapshot.to_string().contains("not reviewed"));
         planning::record_review(
