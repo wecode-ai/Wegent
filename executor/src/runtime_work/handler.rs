@@ -743,6 +743,7 @@ struct WorktreeReconciliationState {
 }
 
 struct ActiveLocalExecution {
+    delegation: Option<Box<stand_in_outcome::AcceptedDelegation>>,
     platform_task: Option<(
         String,
         Arc<dyn wegent_execution_contracts::ipc::PlatformTurn>,

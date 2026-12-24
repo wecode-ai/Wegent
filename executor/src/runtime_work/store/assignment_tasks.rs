@@ -279,6 +279,10 @@ fn receipt_task(task: &RuntimeTaskLink) -> RuntimeTaskLink {
     task.with_runtime_handle(serde_json::json!({
         "origin": task.runtime_handle["origin"],
         "standInPublicTurn": task.runtime_handle["standInPublicTurn"],
+        "standInResult": {
+            "businessOutcome": task.runtime_handle["standInResult"]["businessOutcome"],
+            "turnId": task.runtime_handle["standInResult"]["turnId"],
+        },
         "lastTurnId": task.runtime_handle["lastTurnId"],
         "standInIssueReplies": task.runtime_handle["standInIssueReplies"],
         "assignmentReceiptState": task.runtime_handle["assignmentReceiptState"],

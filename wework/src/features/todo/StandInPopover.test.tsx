@@ -781,11 +781,13 @@ it('keeps the edited handoff if the original task cancels before admission', asy
 it('keeps chat mounted and reads earlier runs only for the requested report period', async () => {
   const user = userEvent.setup()
   const { props, reportRuns, services, items } = standInReportFixture()
+  const onOpenTask = vi.fn()
   renderConnected(
     <RuntimeTaskLifecycleProvider store={new RuntimeTaskLifecycleStore()}>
       <RuntimeTaskRemindersContext.Provider value={{ ...EMPTY_RUNTIME_TASK_REMINDERS, items }}>
         <StandInOverviewPage
           {...props}
+          onOpenTask={onOpenTask}
           services={services}
           devices={[makeDevice('device', 'local')]}
           initialDeviceId="device"
@@ -798,9 +800,15 @@ it('keeps chat mounted and reads earlier runs only for the requested report peri
   const toggle = await screen.findByTestId('stand-in-report-toggle')
   await user.click(toggle)
   expect(await screen.findByTestId('stand-in-report-row-issue')).toBeInTheDocument()
-  expect(screen.getByTestId('stand-in-report-carry')).toHaveTextContent('等待对方')
+  expect(screen.getByTestId('stand-in-report-carry')).toHaveTextContent('等待 sifang 回复')
   expect(screen.getByTestId('stand-in-report-filter-all')).toHaveTextContent('2')
   expect(reportRuns).not.toHaveBeenCalled()
+  const delegated = screen.getByTestId('stand-in-report-row-issue')
+  expect(delegated).toHaveTextContent('AI 处理中 · 代码审查专员')
+  await user.click(delegated)
+  await user.click(screen.getByTestId('stand-in-report-delegation'))
+  expect(onOpenTask).toHaveBeenCalledWith({ deviceId: 'device', taskId: 'review' })
+  await user.click(delegated)
   const pickSource = async (source: string) => {
     await user.click(screen.getByTestId('stand-in-report-source'))
     await user.click(await screen.findByTestId('stand-in-report-source-' + source))
@@ -816,7 +824,7 @@ it('keeps chat mounted and reads earlier runs only for the requested report peri
   expect(await screen.findByTestId('stand-in-report-empty')).toHaveTextContent('钉钉')
   await pickSource('collaboration')
   expect(await screen.findByTestId('stand-in-report-row-issue')).toBeInTheDocument()
-  expect(screen.getByTestId('stand-in-report-row-awaiting')).toHaveTextContent('等待对方')
+  expect(screen.getByTestId('stand-in-report-row-awaiting')).toHaveTextContent('等待 sifang 回复')
   expect(reportRuns).toHaveBeenCalledOnce()
   await user.click(toggle)
   expect(screen.queryByTestId('stand-in-report')).not.toBeInTheDocument()

@@ -257,7 +257,7 @@ struct GoalSetRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct TaskControlAddress {
+pub(super) struct TaskControlAddress {
     #[serde(alias = "device_id")]
     device_id: String,
     #[serde(alias = "workspace_path")]
@@ -269,7 +269,7 @@ struct TaskControlAddress {
 }
 
 impl TaskControlAddress {
-    fn normalize(self) -> Result<NormalizedAddress, FastApiError> {
+    pub(super) fn normalize(self) -> Result<NormalizedAddress, FastApiError> {
         if self.device_id.trim().is_empty() {
             return Err(validation_error(
                 &["body", "address", "deviceId"],
@@ -453,7 +453,9 @@ struct GoalClearResponse {
     cleared: bool,
 }
 
-fn decode_request<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, FastApiError> {
+pub(super) fn decode_request<T: serde::de::DeserializeOwned>(
+    body: Value,
+) -> Result<T, FastApiError> {
     serde_json::from_value(body).map_err(|error| validation_error(&["body"], &error.to_string()))
 }
 
@@ -464,7 +466,7 @@ fn decode_goal(body: Value) -> Result<RuntimeGoal, FastApiError> {
         .ok_or_else(|| gateway_error("Runtime goal response did not match the Goal contract"))
 }
 
-fn validation_error(location: &[&str], message: &str) -> FastApiError {
+pub(super) fn validation_error(location: &[&str], message: &str) -> FastApiError {
     FastApiError::request_validation([
         json!({"type": "value_error", "loc": location, "msg": message}),
     ])
