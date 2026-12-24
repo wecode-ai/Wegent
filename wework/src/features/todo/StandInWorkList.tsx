@@ -1,4 +1,4 @@
-import { activityOutcome, reportGroup } from './standInReportModel'
+import { activityLabel, activityOutcome, reportGroup } from './standInReportModel'
 import type { StandInExecutorApi, StandInInboxWork } from '@/api/standIn'
 import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteractionsContext'
 import { standInIssueLink, standInState } from '@/features/notifications/standInNotifications'
@@ -86,13 +86,10 @@ export function StandInWorkList({
     if (item.task.status === 'archived') return t('workbench.settings_category_archived')
     const work = workByTask.get(item.task.taskId)
     const outcome = activityOutcome(item)
-    return t(
-      work && work.status !== 'sent'
-        ? `standIn.workspace.inbox_${work.status}`
-        : outcome
-          ? `standIn.report.${outcome}`
-          : `standIn.personal.activity_${standInState(item).status}`
-    )
+    if (work && work.status !== 'sent') return t(`standIn.workspace.inbox_${work.status}`)
+    return outcome
+      ? activityLabel(t, item, outcome)
+      : t(`standIn.personal.activity_${standInState(item).status}`)
   }
   const filterStatus = (item: RuntimeTaskReminderItem) => {
     const work = workByTask.get(item.task.taskId)
@@ -285,7 +282,9 @@ export function StandInWorkList({
                     </span>
                   )}
                 </span>
-                <span className="text-right text-sm text-text-secondary">{statusLabel(item)}</span>
+                <span className="max-w-[45%] break-words text-right text-sm text-text-secondary">
+                  {statusLabel(item)}
+                </span>
                 <ChevronRight className="h-4 w-4 shrink-0 text-text-muted" />
               </ControlButton>
             )
