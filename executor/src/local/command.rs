@@ -14,7 +14,7 @@ use std::{
 use serde_json::Value;
 use tokio::{process::Command, time};
 
-use crate::{local::native_git::clear_local_git_env, process_environment};
+use crate::{local::native_git::apply_git_env, process_environment};
 
 pub(crate) const GIT_CURRENT_BRANCH_ARGV: &[&str] =
     &["git", "symbolic-ref", "--quiet", "--short", "HEAD"];
@@ -133,15 +133,17 @@ impl CommandHandler {
         }
 
         log_directory_command_phase(&request, "prepare_environment", started_at);
-        let mut command = process_command(&request);
-        command.env_clear();
-        command.envs(build_env(&request.env));
-        if request
-            .command_key
-            .as_deref()
-            .is_some_and(|key| key == "git_is_worktree" || is_git_workspace_inspection_command(key))
-        {
-            clear_local_git_env(command.as_std_mut());
+        let inspect_git = request.command_key.as_deref().is_some_and(|key| {
+            key == "git_is_worktree" || is_git_workspace_inspection_command(key)
+        });
+        let mut command = process_command(&request, inspect_git);
+        let environment = build_env(&request.env);
+        if inspect_git {
+            if let Err(error) = apply_git_env(command.as_std_mut(), &environment) {
+                return CommandResult::error(error.to_string(), elapsed_seconds(started_at), false);
+            }
+        } else {
+            command.env_clear().envs(environment);
         }
         log_directory_command_phase(&request, "environment_ready", started_at);
         if let Some(cwd) = request.cwd.as_deref() {
@@ -270,13 +272,14 @@ async fn execute_git_push_remote_url(
         crate::process::hide_windows_console(&mut command);
         command
             .args(args)
-            .env_clear()
-            .envs(&environment)
             .current_dir(request.cwd.as_deref().expect("validated workspace"))
             .stdin(Stdio::null())
             .kill_on_drop(true);
-        clear_local_git_env(command.as_std_mut());
-        async move { command.output().await }
+        let configured = apply_git_env(command.as_std_mut(), &environment);
+        async move {
+            configured?;
+            command.output().await
+        }
     };
     let read = async {
         let output = git(vec![
@@ -470,9 +473,14 @@ pub fn build_env(extra_env: &HashMap<String, String>) -> HashMap<String, String>
     )
 }
 
-fn process_command(request: &CommandRequest) -> Command {
-    if !request.argv.is_empty() {
-        let (program, prefix_args) = crate::process::spawn_program_parts(&request.argv[0]);
+fn process_command(request: &CommandRequest, inspect_git: bool) -> Command {
+    if let Some(program) = request.argv.first() {
+        let (program, prefix_args) = if inspect_git && program == "git" {
+            // Use the same filtered PATH as native Git instead of pre-resolving a Windows shim.
+            (program.into(), Vec::new())
+        } else {
+            crate::process::spawn_program_parts(program)
+        };
         let mut command = Command::new(program);
         crate::process::hide_windows_console(&mut command);
         command.args(prefix_args);

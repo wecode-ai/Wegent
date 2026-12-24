@@ -41,12 +41,31 @@ pub const LOCAL_GIT_ENV_KEYS: &[&str] = &[
     "GIT_DISCOVERY_ACROSS_FILESYSTEM",
 ];
 
-/// Remove git repository-selector variables from an async child environment.
-pub fn sanitize_git_env(env: &HashMap<String, String>) -> HashMap<String, String> {
-    env.iter()
-        .filter(|(key, _)| !LOCAL_GIT_ENV_KEYS.contains(&key.as_str()))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect()
+/// Use the device's Git search order without interpreting PATH relative to the workspace.
+pub fn apply_git_env(
+    command: &mut std::process::Command,
+    env: &HashMap<String, String>,
+) -> std::io::Result<()> {
+    command.env_clear();
+    for (key, value) in env {
+        if key == "PATH" || (cfg!(windows) && key.eq_ignore_ascii_case("PATH")) {
+            let paths = std::env::split_paths(value).filter(|path| path.is_absolute());
+            let path = std::env::join_paths(paths)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+            // An empty PATH entry also searches the working directory.
+            if path.is_empty() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Git requires an absolute directory in PATH",
+                ));
+            }
+            command.env("PATH", path);
+        } else {
+            command.env(key, value);
+        }
+    }
+    clear_local_git_env(command);
+    Ok(())
 }
 
 /// Remove git repository-selector variables from a synchronous child command.
@@ -220,7 +239,9 @@ async fn capture_git(
     };
     let mut command = Command::new("git");
     hide_windows_console(&mut command);
-    command.args(args).env_clear().envs(sanitize_git_env(env));
+    command.args(args);
+    apply_git_env(command.as_std_mut(), env)
+        .map_err(|error| git_error(error.to_string(), false))?;
     if let Some(path) = cwd {
         command.current_dir(path);
     }
@@ -446,6 +467,35 @@ fn truncate_bytes(bytes: &[u8], max_bytes: usize) -> (Vec<u8>, bool) {
 /// Convert an owned argument list into a slice-friendly owned vector.
 pub fn owned_args(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+#[cfg(test)]
+mod git_environment_tests {
+    use super::*;
+
+    #[test]
+    fn git_path_never_searches_relative_to_the_workspace() {
+        let first = std::env::temp_dir().join("first");
+        let second = std::env::temp_dir().join("second");
+        let mut command = std::process::Command::new("git");
+        let path = std::env::join_paths([
+            Path::new("."),
+            &first,
+            Path::new(""),
+            Path::new("bin"),
+            &second,
+        ])
+        .unwrap();
+        let mut env = HashMap::from([("PATH".to_owned(), path.into_string().unwrap())]);
+        apply_git_env(&mut command, &env).unwrap();
+        let expected = std::env::join_paths([first, second]).unwrap();
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "PATH" && value == Some(expected.as_os_str())));
+
+        env.insert("PATH".to_owned(), ".".to_owned());
+        assert!(apply_git_env(&mut command, &env).is_err());
+    }
 }
 
 #[cfg(test)]
