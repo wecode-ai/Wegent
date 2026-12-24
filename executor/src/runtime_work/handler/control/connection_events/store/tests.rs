@@ -639,16 +639,19 @@ fn fail_resuming_goal_operations_uses_operation_index_and_batches_projection() {
 #[test]
 fn issue_assignment_receipts_follow_ci_settlement() {
     let _lock = crate::test_env::lock();
-    for (terminal, expected) in [
-        ("delivered", "waiting_user"),
-        ("cancelled", "cancelled"),
-        ("needs_attention", "failed"),
+    for (terminal, expected, finish_at) in [
+        ("delivered", "waiting_user", "before"),
+        ("delivered", "waiting_user", "during"),
+        ("delivered", "waiting_user", "after"),
+        ("delivered", "waiting_user", "queued"),
+        ("cancelled", "cancelled", "before"),
+        ("needs_attention", "failed", "before"),
     ] {
-        verify_issue_ci_receipt(terminal, expected);
+        verify_issue_ci_receipt(terminal, expected, finish_at);
     }
 }
 
-fn verify_issue_ci_receipt(terminal: &str, expected: &str) {
+fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
     use crate::runtime_work::handler::{control::tests::EnvGuard, stand_in_outcome::Outcome};
     let root = tempfile::tempdir().unwrap();
     let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -682,15 +685,15 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str) {
     if terminal != "delivered" {
         handler.save_event_subscription(other, &wait).unwrap();
     }
-    let finish_turn = |handler: &RuntimeWorkRpcHandler| {
+    let finish_turn = |handler: &RuntimeWorkRpcHandler, outcome| {
         let turn = handler.start_local_task_execution(
             "caller".into(),
             tokio::sync::oneshot::channel().0,
             tokio::sync::oneshot::channel().1,
         );
-        assert!(handler.finish_local_shell_task("caller", turn, "done", Outcome::Risk));
+        assert!(handler.finish_local_shell_task("caller", turn, "done", outcome));
     };
-    finish_turn(&handler);
+    finish_turn(&handler, Outcome::Risk);
     let waiting = handler.store.get_task("caller").unwrap();
     assert!(handler.stand_in_result_delivery(&waiting).is_none());
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
@@ -732,8 +735,12 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str) {
                 link.runtime_handle["lastTurnId"] = json!("next-turn");
             })
             .unwrap();
+        handler.reconcile_ci_before_launch("caller").unwrap();
+        assert_eq!(handler.store.read_task("caller", ci::waiting), Some(false));
         handler.save_event_subscription("next", &wait).unwrap();
-        finish_turn(&handler);
+        if finish_at == "before" {
+            finish_turn(&handler, Outcome::Risk);
+        }
         wait["status"] = json!(terminal);
         wait["reused_operation_id"] = json!("next");
         sql.execute_batch(interrupt).unwrap();
@@ -745,12 +752,62 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str) {
             "control_storage_failed"
         );
         sql.execute_batch("DROP TRIGGER interrupt_write").unwrap();
+        if finish_at == "during" {
+            // The native turn ID becomes known after the terminal journal write
+            // but before the projection can clear the wait from the task.
+            handler
+                .store
+                .try_update_task("caller", |link| {
+                    link.runtime_handle["lastTurnId"] = json!("completed-turn");
+                })
+                .unwrap();
+            finish_turn(&handler, Outcome::Event("CI".into()));
+        }
         handler.save_event_subscription("checks", &cancel).unwrap();
         assert_eq!(
             handler.store.get_task("caller").unwrap().runtime_handle["standInResult"]["status"],
             "waiting_ci"
         );
         handler.save_event_subscription("next", &wait).unwrap();
+        if matches!(finish_at, "after" | "queued") {
+            read(
+                &handler.event_subscription_path(),
+                Scope::ActiveOperations,
+                |state| {
+                    assert_eq!(state["operations"]["checks"]["ci_settlement_pending"], true);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            if finish_at == "queued" {
+                handler
+                    .store
+                    .try_update_task("caller", |link| {
+                        let mut request = runtime_event_request_from_link(link);
+                        request
+                            .extra
+                            .insert("standInReportTo".into(), json!({"userId":7}));
+                        request
+                            .extra
+                            .insert("runtime_command_id".into(), json!("queued"));
+                        request
+                            .extra
+                            .insert("resource_event_keys".into(), json!(["a".repeat(64)]));
+                        store_runtime_execution_request(&mut link.runtime_handle, &request);
+                        assert!(link.runtime_handle["executionRequest"]
+                            .get("resource_event_keys")
+                            .is_none());
+                    })
+                    .unwrap();
+            }
+            finish_turn(&handler, Outcome::Event("CI".into()));
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(handler.dispatch_conversation_connection_events(true, false))
+                .unwrap();
+        }
     } else {
         // Both journal transactions commit, but neither task projection does.
         // Vary both the terminal status and the ordering of the operation keys.
@@ -823,11 +880,25 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str) {
             .block_on(handler.dispatch_conversation_connection_events(true, false))
             .unwrap();
     }
+    read(
+        &handler.event_subscription_path(),
+        Scope::ActiveOperations,
+        |state| {
+            assert!(state["operations"].as_object().unwrap().is_empty());
+            Ok(())
+        },
+    )
+    .unwrap();
     check_receipt(&handler, expected);
     let settled = handler.store.get_task("caller").unwrap();
     let result = &settled.runtime_handle["standInResult"];
     if terminal == "delivered" {
-        assert_eq!(result["businessOutcome"], "risk");
+        if finish_at != "before" {
+            assert_eq!(result["businessOutcome"], "unconfirmed");
+            assert_eq!(result["reportOnly"], false);
+        } else {
+            assert_eq!(result["businessOutcome"], "risk");
+        }
         assert_eq!(result["status"], "done");
     } else {
         // Earlier rejections remain visible with their reason even when a

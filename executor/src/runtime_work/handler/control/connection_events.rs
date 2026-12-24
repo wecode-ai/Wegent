@@ -357,17 +357,6 @@ impl RuntimeWorkRpcHandler {
         let task = record["task_id"].as_str().unwrap_or_default();
         mark_cloud_cancellation(&mut persisted);
         let projection = event_store::lock_projection(task)?;
-        // Snapshot before taking the event journal lock. Replays always use
-        // the original generation from the committed row.
-        let generation = ci::settlement_status(&persisted).and_then(|_| {
-            self.store
-                .read_task(task, ci::settlement_generation)
-                .or_else(|| {
-                    self.store
-                        .is_deleted_archived_task_id(task)
-                        .then(|| json!(false))
-                })
-        });
         let mut receipt = None;
         let scope = if superseded.is_empty() {
             event_store::Scope::Row("operations", id)
@@ -411,7 +400,7 @@ impl RuntimeWorkRpcHandler {
                     // that closed the scope can also settle the assignment.
                     let owner = if previous["ci_settlement_pending"] == true {
                         let stored = &previous["ci_settlement_owner"];
-                        if !stored.is_string() && stored != false {
+                        if stored != id && stored != false {
                             return Err(ci::projection_error());
                         }
                         Some(stored.clone())
@@ -419,7 +408,7 @@ impl RuntimeWorkRpcHandler {
                         if event_store::another_ci_wait(transaction, task, id, binding)? {
                             Some(json!(false))
                         } else {
-                            Some(generation.ok_or_else(ci::projection_error)?)
+                            Some(json!(id))
                         }
                     } else {
                         None
@@ -446,8 +435,12 @@ impl RuntimeWorkRpcHandler {
                     return Err(ci::projection_error());
                 }
                 if let Some((status, expected)) = receipt {
-                    if persisted && expected["ci_settlement_owner"].is_string() {
-                        self.settle_delegated_ci_wait(task, &expected, status)?;
+                    if persisted
+                        && expected["ci_settlement_owner"].is_string()
+                        && !self.settle_delegated_ci_wait(task, &expected, status)?
+                    {
+                        // Keep the journal entry active for the maintenance pass.
+                        return Ok(());
                     }
                     event_store::update(
                         &self.event_subscription_path(),
@@ -476,7 +469,7 @@ impl RuntimeWorkRpcHandler {
             unreachable!("event subscription projection always contains operations");
         };
         let mut waits = serde_json::Map::new();
-        for record in operations.values_mut() {
+        for (id, record) in &mut operations {
             if let Some(Value::String(scope)) = record
                 .as_object_mut()
                 .and_then(|fields| fields.remove("ci_binding"))
@@ -487,7 +480,9 @@ impl RuntimeWorkRpcHandler {
                         Some("preparing" | "armed" | "pending")
                     )
                 {
-                    waits.insert(scope, Value::Bool(true));
+                    // A native turn can finish while a journal write is in flight.
+                    // Bind its result to the immutable subscriptions it actually saw.
+                    waits.entry(scope).or_insert_with(|| json!({}))[id.as_str()] = json!(true);
                 }
             }
         }
@@ -496,6 +491,22 @@ impl RuntimeWorkRpcHandler {
         );
         let mut changed = false;
         let persisted = self.store.update_task_without_snapshot(task, |link| {
+            // Native completion may arrive after the projection removed the
+            // final wait. Only the command that saw that closure is affected.
+            if link
+                .runtime_handle
+                .get("delegatedCiWait")
+                .is_some_and(|previous| {
+                    ci::binding(link).is_some_and(|scope| {
+                        scope.as_str().is_some_and(|key| {
+                            previous[key].is_object() && !waits.contains_key(key)
+                        })
+                    })
+                })
+            {
+                link.runtime_handle["delegatedCiClosedCommand"] =
+                    link.runtime_handle["executionRequest"]["runtime_command_id"].clone();
+            }
             if !waits.is_empty() {
                 link.runtime_handle["delegatedCiWait"] = Value::Object(waits);
             } else if let Some(handle) = link.runtime_handle.as_object_mut() {
@@ -651,8 +662,18 @@ impl RuntimeWorkRpcHandler {
                 subscription["status"].as_str(),
                 Some("preparing" | "armed" | "pending")
             )
-            && self.store.read_loaded_task(task, ci::waiting) != Some(true)
         {
+            // A merge wait may have reused a different key from the request.
+            let key = subscription["subscription_key"]
+                .as_str()
+                .ok_or_else(ci::projection_error)?;
+            let returned_id = self.subscription_id(task, key);
+            let projected_wait = |task: &RuntimeTaskLink| {
+                ci::wait_ids(task).is_some_and(|ids| ids[returned_id.as_str()] == true)
+            };
+            if self.store.read_loaded_task(task, projected_wait) == Some(true) {
+                return Ok(json!({"subscription":subscription}));
+            }
             self.check_current_ci_binding(&link)?;
             let projection = event_store::lock_projection(task)?;
             let projected = event_store::read(
@@ -661,7 +682,7 @@ impl RuntimeWorkRpcHandler {
                 |state| Ok(state.clone()),
             )?;
             if !self.project_task_connection_subscriptions(&projection, projected)
-                || self.store.read_loaded_task(task, ci::waiting) != Some(true)
+                || self.store.read_loaded_task(task, projected_wait) != Some(true)
             {
                 return Err(ci::projection_error());
             }

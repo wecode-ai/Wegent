@@ -593,6 +593,20 @@ url = git@git.example:other/repo.git
         let mut checks = request.clone();
         checks["git_wait"] = json!("checks");
         checks["subscription_key"] = json!("checks-for-same-head");
+        if let Some(sql) = &sql {
+            sql.execute_batch(
+                "CREATE TRIGGER interrupt_sibling BEFORE UPDATE ON runtime_work_tasks
+                 WHEN NEW.task_id='caller' AND json_array_length(CAST(NEW.metadata AS TEXT),
+                    '$.runtime_handle.connectionEventSubscriptions')=2
+                 BEGIN SELECT RAISE(ABORT, 'sibling interrupted'); END;",
+            )
+            .unwrap();
+            let failed = handler
+                .control_operation(&control, "subscribe_connection_events", checks.clone())
+                .await;
+            assert_eq!(failed.unwrap_err().code, "control_storage_failed");
+            sql.execute_batch("DROP TRIGGER interrupt_sibling").unwrap();
+        }
         let other = handler
             .control_operation(&control, "subscribe_connection_events", checks)
             .await
@@ -630,6 +644,8 @@ url = git@git.example:other/repo.git
             "waiting_ci"
         );
         assert!(handler.stand_in_result_delivery(&waiting).is_none());
+        let id = handler.subscription_id("caller", "checks-for-same-head");
+        assert_eq!(waiting.runtime_handle["standInResult"]["ciWaits"][id], true);
         handler
             .set_stand_in_task_permissions(json!({
                 "taskId":"caller","userId":0,

@@ -2707,6 +2707,17 @@ impl RuntimeWorkRpcHandler {
         mut turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> AuthorizedLaunchAction {
+        if turn
+            .request
+            .extra
+            .get("origin")
+            .is_some_and(|origin| origin["initiatedBy"] == "stand_in")
+        {
+            if let Err(error) = self.reconcile_ci_before_launch(&turn.local_task_id) {
+                self.fail_session_shell_preparation(turn, error);
+                return AuthorizedLaunchAction::Finished(false);
+            }
+        }
         let refresh_credentials = if needs_restored_issue_credentials(&turn.request) {
             let previous = turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT).cloned();
             self.bind_saved_task_grant_account(&mut turn, false);

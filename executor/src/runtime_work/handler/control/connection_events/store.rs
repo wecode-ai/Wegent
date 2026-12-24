@@ -308,6 +308,21 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
     Ok(state)
 }
 
+// The active task index excludes historical deliveries. Do not load active
+// provider snapshots just to find out whether projection repair is needed.
+pub(super) fn has_pending_ci_settlement(path: &Path, task: &str) -> Result<bool, AppIpcError> {
+    open(path)?
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM records INDEXED BY records_task_active
+         WHERE section='operations' AND active=1 AND task=?1
+         AND status IN ('needs_attention','cancelled','delivered') AND expires IS NULL
+         AND json_extract(value,'$.ci_settlement_pending')=1)",
+            [task],
+            |row| row.get(0),
+        )
+        .map_err(storage)
+}
+
 pub(super) fn read<T>(
     path: &Path,
     scope: Scope<'_>,

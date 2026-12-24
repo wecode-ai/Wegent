@@ -83,25 +83,29 @@ pub(super) fn binding(link: &RuntimeTaskLink) -> Option<Value> {
     )))
 }
 
-pub(in crate::runtime_work::handler) fn waiting(link: &RuntimeTaskLink) -> bool {
-    link.runtime_handle
-        .get("delegatedCiWait")
-        .is_some_and(|waits| {
-            binding(link).is_some_and(|scope| scope.as_str().is_some_and(|key| waits[key] == true))
-        })
+pub(in crate::runtime_work::handler) fn wait_ids(link: &RuntimeTaskLink) -> Option<&Value> {
+    let waits = link.runtime_handle.get("delegatedCiWait")?;
+    let scope = binding(link)?;
+    waits
+        .get(scope.as_str()?)
+        .filter(|ids| ids.as_object().is_some_and(|map| !map.is_empty()))
 }
 
-// An assignment can start another turn before an interrupted write is repaired.
-// Store only a digest, not the request or its delegation metadata, in the journal.
-pub(super) fn settlement_generation(link: &RuntimeTaskLink) -> Value {
-    let generation =
-        crate::runtime_work::stand_in_result::completion_generation(&link.runtime_handle);
-    json!(format!(
-        "{:x}",
-        Sha256::digest(wegent_protocol::connection_events::canonical_json(
-            &generation
-        ))
-    ))
+pub(in crate::runtime_work::handler) fn waiting(link: &RuntimeTaskLink) -> bool {
+    wait_ids(link).is_some()
+}
+
+pub(in crate::runtime_work::handler) fn owns_result(
+    record: &Value,
+    link: &RuntimeTaskLink,
+) -> bool {
+    let result = &link.runtime_handle["standInResult"];
+    result["status"] == "waiting_ci"
+        && bound(record, link)
+        && (record["ci_settlement_pending"] != true
+            || record["ci_settlement_owner"]
+                .as_str()
+                .is_some_and(|id| result["ciWaits"][id] == true))
 }
 
 pub(in crate::runtime_work::handler) fn pending_result(
@@ -110,16 +114,12 @@ pub(in crate::runtime_work::handler) fn pending_result(
     require_command: bool,
 ) -> bool {
     let result = &link.runtime_handle["standInResult"];
-    result["status"] == "waiting_ci"
-        && (require_command
-            || record["ci_settlement_pending"] != true
-            || record["ci_settlement_owner"] == settlement_generation(link))
+    owns_result(record, link)
         && (!require_command
             || (record["operation_id"].is_string()
                 && result["generation"]["commandId"] == record["operation_id"]))
         && result["generation"]
             == crate::runtime_work::stand_in_result::completion_generation(&link.runtime_handle)
-        && bound(record, link)
 }
 
 pub(super) fn same_scope(record: &Value, link: &RuntimeTaskLink) -> bool {
@@ -312,6 +312,29 @@ impl RuntimeWorkRpcHandler {
         self.check_current_ci_binding(link)
     }
 
+    // A terminal journal write may have committed before its task projection.
+    // Do not let a later turn inherit a closed wait from that stale task.
+    pub(in crate::runtime_work::handler) fn reconcile_ci_before_launch(
+        &self,
+        task: &str,
+    ) -> Result<(), AppIpcError> {
+        if self.store.read_loaded_task(task, waiting) != Some(true) {
+            return Ok(());
+        }
+        let projection = event_store::lock_projection(task)?;
+        let path = self.event_subscription_path();
+        if event_store::has_pending_ci_settlement(&path, task)? {
+            let current =
+                event_store::read(&path, event_store::Scope::TaskProjection(task), |state| {
+                    Ok(state.clone())
+                })?;
+            if !self.project_task_connection_subscriptions(&projection, current) {
+                return Err(projection_error());
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::runtime_work::handler) async fn cancel_role_ci_waits(
         &self,
         link: &RuntimeTaskLink,
@@ -367,12 +390,14 @@ impl RuntimeWorkRpcHandler {
                 return Err(projection_error());
             }
             // The journal may have committed before an earlier task write failed.
-            if let Some((receipt, status)) = committed {
-                self.settle_delegated_ci_wait(task, &receipt, status)?;
-            } else {
-                let receipt =
-                    json!({"task_id":task, "device_id":self.device_id, "ci_binding":scope});
-                self.settle_delegated_ci_wait(task, &receipt, "cancelled")?;
+            let (receipt, status) = committed.unwrap_or_else(|| {
+                (
+                    json!({"task_id":task, "device_id":self.device_id, "ci_binding":scope}),
+                    "cancelled",
+                )
+            });
+            if !self.settle_delegated_ci_wait(task, &receipt, status)? {
+                return Err(projection_error());
             }
         }
         for record in cancelled {
