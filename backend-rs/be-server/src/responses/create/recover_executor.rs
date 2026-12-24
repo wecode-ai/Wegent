@@ -274,19 +274,7 @@ async fn recover_executor(
     prepare.executor_name = None;
     prepare.executor_namespace = None;
     let executor = state.executor_manager.prepare_executor(&prepare).await?;
-    let namespace = executor
-        .executor_namespace
-        .as_deref()
-        .map(str::trim)
-        .filter(|namespace| !namespace.is_empty())
-        .unwrap_or_else(|| {
-            let previous = subtask.executor_namespace.trim();
-            if previous.is_empty() {
-                "default"
-            } else {
-                previous
-            }
-        });
+    let namespace = executor.executor_namespace.as_str();
 
     let recovered = async {
         if restore_archive {

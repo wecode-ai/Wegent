@@ -90,7 +90,7 @@ pub enum ArchiveOutcome {
 #[derive(Debug, serde::Deserialize)]
 pub struct PreparedExecutor {
     pub executor_name: String,
-    pub executor_namespace: Option<String>,
+    pub executor_namespace: String,
 }
 
 /// `cleanup_sandbox_by_task_id`'s request body.

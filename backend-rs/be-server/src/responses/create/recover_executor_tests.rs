@@ -208,7 +208,7 @@ async fn recovery_fixture(task_json: Value) -> MysqlRows {
 
 #[tokio::test]
 async fn missing_executor_prepares_a_replacement_before_building_the_dispatch_payload() {
-    let (result, _, queries) = run_executor_recovery(false, false).await;
+    let (result, _, queries) = run_executor_recovery(false, false, "replacement-ns").await;
     result.unwrap();
     let writes: Vec<&str> = queries
         .iter()
@@ -235,7 +235,7 @@ async fn missing_executor_prepares_a_replacement_before_building_the_dispatch_pa
 
 #[tokio::test]
 async fn pipeline_executor_reaches_manager_when_replica_is_missing_the_stage() {
-    let (result, _, writer_queries) = run_executor_recovery(false, true).await;
+    let (result, _, writer_queries) = run_executor_recovery(false, true, "").await;
     result.unwrap();
     assert!(
         writer_queries
@@ -251,7 +251,7 @@ async fn pipeline_executor_reaches_manager_when_replica_is_missing_the_stage() {
 
 #[tokio::test]
 async fn a_failed_prepare_keeps_the_deleted_binding_and_reports_the_manager_error() {
-    let (result, request, queries) = run_executor_recovery(true, false).await;
+    let (result, request, queries) = run_executor_recovery(true, false, "replacement-ns").await;
     assert_eq!(result.unwrap_err().to_string(), "Pod preparation timed out");
     assert_eq!(request.executor_name.as_deref(), Some("old-executor"));
     assert!(
@@ -269,6 +269,7 @@ async fn a_failed_prepare_keeps_the_deleted_binding_and_reports_the_manager_erro
 async fn run_executor_recovery(
     prepare_fails: bool,
     pipeline: bool,
+    replacement_namespace: &'static str,
 ) -> (anyhow::Result<()>, ExecutionRequest, Vec<String>) {
     use std::sync::Arc;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -355,7 +356,10 @@ async fn run_executor_recovery(
                         "https://backend.example/api"
                     );
                     assert_eq!(body["metadata"]["executor_name"], "replacement");
-                    assert_eq!(body["metadata"]["executor_namespace"], "replacement-ns");
+                    assert_eq!(
+                        body["metadata"]["executor_namespace"],
+                        replacement_namespace
+                    );
                     ("200 OK", json!({"id": "resp_100", "status": "queued"}))
                 } else {
                     assert_eq!(body["task_id"], 100);
@@ -373,7 +377,7 @@ async fn run_executor_recovery(
                         tokio::time::sleep(Duration::from_millis(450)).await;
                         (
                             "200 OK",
-                            json!({"status": "success", "executor_name": "replacement", "executor_namespace": "replacement-ns"}),
+                            json!({"status": "success", "executor_name": "replacement", "executor_namespace": replacement_namespace}),
                         )
                     }
                 }
