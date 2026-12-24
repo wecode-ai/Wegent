@@ -1,3 +1,4 @@
+import { FollowUpPanel } from './FollowUpPanel'
 import { primaryComposerSubmitOptions } from '../../../packages/collaboration/src/composer/composerInputTypes'
 import { showErrorAlert } from '@/services/errorAlerts'
 import Ionicons from '@expo/vector-icons/Ionicons'
@@ -216,22 +217,29 @@ export function ChatComposer({
 
   const submit = async (
     override?: string,
-    mode: 'queue' | 'guide' | undefined = running ? primaryMode : undefined
+    mode: 'queue' | 'guide' | 'interrupt' | undefined = running ? primaryMode : undefined
   ) => {
     const value = composerMessage(override ?? message, selectedApps)
     if (!value || disabled || sendDisabled || uploading || submitting.current) return
-    const attachmentIds = attachments.map(attachment => attachment.id)
+    const files = attachments.map(({ previewUri: _previewUri, ...attachment }) => attachment)
     if (mode && canFollowUp) {
       const request = Symbol()
       submitting.current = request
       setPending(true)
       try {
-        const status = await followUp.submit(mode, value, attachmentIds)
+        const status = await followUp.submit(mode, value, files)
         if (submitting.current !== request) return
-        setReceipt(status + ' · ' + value)
+        setReceipt(mode === 'queue' ? '' : status + ' · ' + value)
       } catch (cause) {
         if (submitting.current !== request) return
-        showErrorAlert(cause, { title: mode === 'guide' ? '引导失败' : '加入队列失败' })
+        showErrorAlert(cause, {
+          title:
+            mode === 'guide'
+              ? '引导失败'
+              : mode === 'interrupt'
+                ? '打断并发送失败'
+                : '加入队列失败',
+        })
         return
       } finally {
         if (submitting.current === request) {
@@ -243,8 +251,8 @@ export function ChatComposer({
       mode ||
       running ||
       !(await onSend(value, {
-        attachmentIds,
-        attachments: attachments.map(({ previewUri: _previewUri, ...attachment }) => attachment),
+        attachmentIds: files.map(file => file.id),
+        attachments: files,
         pursueGoal: goalDraftActive,
       }))
     )
@@ -495,6 +503,15 @@ export function ChatComposer({
 
   return (
     <View collapsable={false} ref={wrapperRef}>
+      {active && followUp?.queue && (
+        <FollowUpPanel
+          key={conversationKey}
+          queue={followUp.queue}
+          canGuide={followUp.canGuide}
+          running={running}
+          stopping={stopping}
+        />
+      )}
       <LiquidGlassGroup spacing={8} style={styles.composerGlassGroup}>
         <LiquidGlassSurface
           colorScheme={glassColorScheme}
@@ -741,11 +758,17 @@ export function ChatComposer({
 
       {modeAnchor && chooseMode && canSend && (
         <Menu visible anchor={modeAnchor} onDismiss={() => setModeAnchor(null)}>
-          {(['queue', 'guide'] as const).map(mode => (
+          {(['queue', 'guide', 'interrupt'] as const).map(mode => (
             <Menu.Item
               key={mode}
               testID={`chat-${mode}`}
-              title={mode === 'queue' ? '回复结束后发送' : '引导当前回复'}
+              title={
+                mode === 'queue'
+                  ? '回复结束后发送'
+                  : mode === 'interrupt'
+                    ? '打断并发送'
+                    : '引导当前回复'
+              }
               onPress={() => {
                 setModeAnchor(null)
                 return submit(undefined, mode)

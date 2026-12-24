@@ -1,3 +1,4 @@
+import { userMessageIndices } from './editableGuidance'
 import {
   parseRecord,
   record,
@@ -50,6 +51,7 @@ export interface RuntimeStreamEvent {
 }
 
 export type ChatAction =
+  | { type: 'follow-up'; message: ChatMessage; correction?: boolean }
   | { type: 'replace'; messages: RuntimeTranscriptMessage[] }
   | { type: 'prepend'; messages: RuntimeTranscriptMessage[] }
   | { type: 'merge-latest'; messages: RuntimeTranscriptMessage[] }
@@ -104,6 +106,14 @@ function reduceChat(
   action: Exclude<ChatAction, { type: 'stream' }>
 ): ChatMessage[] {
   switch (action.type) {
+    case 'follow-up': {
+      const index = userMessageIndices.get(state)?.positions.get(action.message.id)
+      if (index === undefined) return action.correction ? state : [...state, action.message]
+      if (!action.correction) return state
+      const next = state.slice()
+      next[index] = { ...state[index]!, content: action.message.content }
+      return next
+    }
     case 'replace':
       return uniqueMessages(transcriptMessages(action.messages))
     case 'prepend':

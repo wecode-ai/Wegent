@@ -71,11 +71,7 @@ export interface MobileRuntimeState {
   selectWorkspace: (workspace: RuntimeDeviceWorkspace | null) => void
   selectModel: (model: UnifiedModel, options?: ModelOptions) => void
   selectPermissionMode: (mode: RuntimePermissionMode) => void
-  followUp?: {
-    behavior?: import('../../../packages/collaboration/src/composer/composerInputTypes').ComposerFollowUpBehavior
-    canGuide: boolean
-    submit: (mode: 'queue' | 'guide', message: string, attachmentIds: number[]) => Promise<string>
-  }
+  followUp?: import('./mobileFollowUp').MobileFollowUp
   send: (message: string, options?: NewConversationOptions) => Promise<boolean>
   stop: () => Promise<boolean>
   respondToUserInput: (response: RequestUserInputResponse) => Promise<boolean>

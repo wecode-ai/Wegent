@@ -18,18 +18,24 @@ export function remoteMessages(request: <T>(path: string, init: RequestInit) => 
       const { attachmentIds = [], queueIfBusy, initialGoal } = options
       if (attachmentIds.some(id => id <= 0))
         throw new Error('本机附件不能发送到其他设备，请重新添加附件')
-      return request('/runtime-work/send', {
-        method: 'POST',
-        body: JSON.stringify({
-          address,
-          message,
-          clientUserMessageId,
-          modelSelection,
-          ...(queueIfBusy ? { queueIfBusy } : {}),
-          ...(initialGoal ? { initialGoal } : {}),
-          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-        }),
-      })
+      return request(
+        options.interrupt ? '/runtime-work/interrupt-and-send' : '/runtime-work/send',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            address,
+            message,
+            clientUserMessageId,
+            modelSelection,
+            ...(options.guidanceCorrection
+              ? { guidanceCorrection: options.guidanceCorrection }
+              : {}),
+            ...(queueIfBusy ? { queueIfBusy } : {}),
+            ...(initialGoal ? { initialGoal } : {}),
+            ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+          }),
+        }
+      )
     },
     guideTask(
       address: RuntimeTaskAddress,

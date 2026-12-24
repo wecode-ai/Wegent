@@ -58,6 +58,13 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
     this.update((messages) => messages.filter((item) => item.id !== id));
     return message;
   }
+  revise(id: string, content: string) {
+    const message = this.messages.find((item) => item.id === id);
+    if (!message || message.status === "sending" || !content.trim()) return false;
+    this.blocked.delete(id);
+    this.patch(id, { content, status: "queued", error: undefined });
+    return true;
+  }
   cancel(id: string) {
     this.take(id);
   }

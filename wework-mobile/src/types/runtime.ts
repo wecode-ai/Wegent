@@ -208,6 +208,8 @@ export interface RuntimeCreateRequest {
 
 export interface RuntimeSendOptions {
   attachmentIds?: number[]
+  interrupt?: boolean
+  guidanceCorrection?: import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeGuidanceCorrection
   queueIfBusy?: boolean
   initialGoal?: RuntimeGoalCreateInput
 }

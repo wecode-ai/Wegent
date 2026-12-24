@@ -22,6 +22,7 @@ const noListRefresh = () => {}
 const readFailureRecorded = () => {}
 
 interface RuntimeLifecycleEventsOptions {
+  onIdle?: (address: RuntimeTaskAddress) => void
   stream: RuntimeStream
   lifecycle: RuntimeTaskLifecycleProjection
   currentAddressRef: RefObject<RuntimeTaskAddress | null>
@@ -33,6 +34,7 @@ interface RuntimeLifecycleEventsOptions {
 }
 
 export function useRuntimeLifecycleEvents({
+  onIdle,
   stream,
   lifecycle,
   currentAddressRef,
@@ -86,17 +88,16 @@ export function useRuntimeLifecycleEvents({
         }
         if (isTerminalRuntimeEvent(event.name)) {
           recordMobileTaskOutcome(address, event.name)
-          if (lifecycle.executorStopped(address)) publishTaskLifecycle()
-        }
-        if (
-          isTerminalRuntimeEvent(event.name) &&
-          current &&
-          runtimeTaskKey(current) === runtimeTaskKey(address)
-        ) {
-          void reloadTranscript(address).catch(readFailureRecorded)
+          const changed = lifecycle.executorStopped(address)
+          if (changed) publishTaskLifecycle()
+          // Capture the finished turn's observation before the queue starts another turn.
+          if (current && runtimeTaskKey(current) === runtimeTaskKey(address))
+            void reloadTranscript(address).catch(readFailureRecorded)
+          if (changed) onIdle?.(address)
         }
       }, noListRefresh),
     [
+      onIdle,
       commitDeviceWork,
       currentAddressRef,
       lifecycle,

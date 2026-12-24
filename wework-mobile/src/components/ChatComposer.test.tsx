@@ -82,6 +82,14 @@ vi.mock('react-native', () => ({
   View: 'View',
 }))
 vi.mock('react-native-paper', () => ({
+  Portal: 'Portal',
+  TextInput: 'Editor',
+  Button: 'Button',
+  Dialog: Object.assign(({ children }: React.PropsWithChildren) => children, {
+    Title: 'Title',
+    Content: 'Content',
+    Actions: 'Actions',
+  }),
   Menu: Object.assign(({ children }: React.PropsWithChildren) => children, { Item: 'MenuItem' }),
   ActivityIndicator: 'ActivityIndicator',
   Text: 'Text',
@@ -416,9 +424,36 @@ describe('ChatComposer', () => {
       ['queue', '继续检查', []],
     ])
     expect(element('chat-input').props.value).toBe('')
-    expect(element('chat-follow-up-receipt')).toBeDefined()
+    expect(element('chat-follow-up-receipt')).toBeUndefined()
     expect(element('chat-stop')).toBeDefined()
     expect(props.onStop).not.toHaveBeenCalled()
+  })
+
+  it('edits a queued row without overwriting the independent composer draft', async () => {
+    const items = [
+      { id: 'first', status: 'queued' as const, content: 'previous', createdAt: '2026-01-01' },
+    ]
+    const queue = {
+      subscribe: () => () => {},
+      getSnapshot: () => items,
+      startEdit: vi.fn(() => true),
+      finishEdit: vi.fn(),
+      cancel: vi.fn(),
+      expedite: vi.fn(),
+    }
+    await render({ running: true, followUp: { canGuide: true, submit: vi.fn(), queue } })
+    await act(() => element('chat-input').props.onChangeText('independent'))
+    await act(() =>
+      element('follow-up-more-first').props.onPress({ nativeEvent: { pageX: 22, pageY: 33 } })
+    )
+    expect(element('follow-up-guide')).toBeDefined()
+    expect(element('follow-up-interrupt')).toBeDefined()
+    await act(() => element('follow-up-edit').props.onPress())
+    expect(element('follow-up-edit-input').props.value).toBe('previous')
+    await act(() => element('follow-up-edit-input').props.onChangeText('updated'))
+    await act(() => element('follow-up-edit-save').props.onPress())
+    expect(queue.finishEdit).toHaveBeenCalledWith('first', 'updated')
+    expect(element('chat-input').props.value).toBe('independent')
   })
 
   it.each(['guide', 'send-only'] as const)(
@@ -430,6 +465,7 @@ describe('ChatComposer', () => {
       expect(Boolean(element('chat-send').props.onLongPress)).toBe(behavior === 'guide')
       await act(() => element('chat-send').props.onPress())
       expect(submit).toHaveBeenCalledWith('guide', '继续', [])
+      expect(element('chat-follow-up-receipt')).toBeDefined()
       expect(element('chat-stop')).toBeDefined()
     }
   )

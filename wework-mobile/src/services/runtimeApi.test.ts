@@ -129,6 +129,18 @@ describe('RuntimeApi', () => {
       { address, queueIfBusy: true, attachmentIds: [3], clientUserMessageId: 'q' },
       { address, attachmentIds: [4], clientGuidanceId: 'g' },
     ])
+    const selection = { modelName: 'model', options: {} }
+    await api.sendMessage(address, 'replace', 'interrupt', selection, {
+      interrupt: true,
+      attachmentIds: [3],
+    })
+    expect(fetchMock.mock.calls[2]![0]).toBe(`${config.apiBaseUrl}/runtime-work/interrupt-and-send`)
+    const guidanceCorrection = { clientGuidanceId: 'g', content: 'new' }
+    await api.sendMessage(address, 'correct', 'new', selection, { guidanceCorrection })
+    expect(JSON.parse(String(fetchMock.mock.calls[3]![1].body))).toMatchObject({
+      address,
+      guidanceCorrection,
+    })
     expect(() => api.guideTask(address, 'now', 'g', [-1])).toThrow('其他设备')
   })
 
