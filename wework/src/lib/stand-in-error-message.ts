@@ -74,6 +74,7 @@ const LEGACY_ERROR_CODES: Record<string, string> = {
   'Choose an available directory in the selected local project': 'workspace_unavailable',
   'Worktrees require a Git repository': 'workspace_not_git',
   'Invalid Stand-in execution mode': 'bad_request',
+  'The primary stand-in is paused': 'primary_stand_in_paused',
   'Current Executor identity is unavailable': 'stand_in_unavailable',
   'version conflict': 'version_conflict',
   'Device offline': 'device_offline',
@@ -203,12 +204,16 @@ export function getStandInErrorMessage(
     return i18n.t('common:standIn.errors.load_timeout')
   const statusCode =
     typeof status === 'number' ? TRANSPORT_ERROR_CODES[`http_${status}`] : undefined
-  const key = knownCode(code)
-    ? code
-    : (transportCode ??
-      statusCode ??
-      DEVICE_ERROR_CODES[message.split(':')[0]] ??
-      (knownCode(message) ? message : LEGACY_ERROR_CODES[message]))
+  const legacyCode = LEGACY_ERROR_CODES[message]
+  const key =
+    code === 'bad_request' && legacyCode
+      ? legacyCode
+      : knownCode(code)
+        ? code
+        : (transportCode ??
+          statusCode ??
+          DEVICE_ERROR_CODES[message.split(':')[0]] ??
+          (knownCode(message) ? message : legacyCode))
   if (key)
     return i18n.t(
       'common:standIn.errors.' +

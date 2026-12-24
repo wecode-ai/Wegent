@@ -1061,17 +1061,28 @@ impl RuntimeWorkRpcHandler {
                 .as_ref()
                 .filter(|link| !link.ephemeral && link.status != "archived")
             {
-                thread_id = self
-                    .resume_codex_thread_for_action(link, &thread_id)
-                    .await
-                    .map_err(|error| AppIpcError::new("codex_error", error))?;
-                log_executor_event(
-                    "runtime work transcript resumed before refresh",
-                    &[
-                        ("local_task_id", local_task_id.clone()),
-                        ("thread_id", thread_id.clone()),
-                    ],
-                );
+                match self.resume_codex_thread_for_action(link, &thread_id).await {
+                    Ok(resumed_id) => {
+                        thread_id = resumed_id;
+                        log_executor_event(
+                            "runtime work transcript resumed before refresh",
+                            &[
+                                ("local_task_id", local_task_id.clone()),
+                                ("thread_id", thread_id.clone()),
+                            ],
+                        );
+                    }
+                    Err(error) if codex_error_is_archived_thread(&error, &thread_id) => {
+                        log_executor_event(
+                            "runtime work transcript resume skipped archived thread",
+                            &[
+                                ("local_task_id", local_task_id.clone()),
+                                ("thread_id", thread_id.clone()),
+                            ],
+                        );
+                    }
+                    Err(error) => return Err(AppIpcError::new("codex_error", error)),
+                }
             }
         }
 

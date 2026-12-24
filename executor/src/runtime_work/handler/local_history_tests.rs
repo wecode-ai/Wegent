@@ -219,6 +219,21 @@ done
             assert!(!archived.continuable);
             assert_eq!(archived.thread_id.as_deref(), Some("archived-thread"));
 
+            let mut stale = RuntimeTaskLink::new_pending(
+                "stale-archived-task".into(), root.path().join("project").display().to_string(),
+                "Stale archived task".into(),
+            );
+            stale.thread_id = Some("archived-thread".into());
+            stale.status = "failed".into();
+            stale.running = false;
+            handler.upsert_local_task(stale);
+            let stale_response = handler.read_thread_transcript(json!({
+                "taskId":"stale-archived-task", "refresh":true,
+                "transcriptProtocolVersion":2,
+            }), None).await.unwrap();
+            assert!(stale_response["messages"].as_array().unwrap().iter()
+                .any(|message| message["content"] == "Saved native history"));
+
             let mut active = RuntimeTaskLink::new_pending(
                 "active-task".into(), root.path().join("project").display().to_string(),
                 "Active task".into(),
@@ -232,8 +247,9 @@ done
             let calls: Vec<Value> = fs::read_to_string(log).unwrap().lines()
                 .map(|line| serde_json::from_str(line).unwrap()).collect();
             let resumes: Vec<_> = calls.iter().filter(|call| call["method"] == "thread/resume").collect();
-            assert_eq!(resumes.len(), 1);
-            assert_eq!(resumes[0]["params"]["threadId"], "active-thread");
+            assert_eq!(resumes.len(), 2);
+            assert!(resumes.iter().any(|call| call["params"]["threadId"] == "archived-thread"));
+            assert!(resumes.iter().any(|call| call["params"]["threadId"] == "active-thread"));
             assert!(!calls.iter().any(|call|
                 matches!(call["method"].as_str(), Some("thread/unarchive" | "turn/start"))));
         });

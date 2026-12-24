@@ -7317,6 +7317,7 @@
       "version_conflict": "Assistant settings changed elsewhere. Refresh before editing again.",
       "stand_in_settings": "Could not read or save assistant settings. Refresh and try again.",
       "bad_request": "The stand-in request is invalid. Check its settings and try again.",
+      "primary_stand_in_paused": "The default assistant is paused and cannot run background checks.",
       "not_found": "The requested stand-in, task, or configuration was not found. Refresh and try again.",
       "agent_unavailable": "The selected agent is unavailable. Select an available agent.",
       "invalid_agent": "The agent configuration is invalid. Check it and try again.",

@@ -680,7 +680,7 @@ impl RuntimeWorkRpcHandler {
         let state = store
             .stand_in_processing_state(user)
             .map_err(settings_error)?;
-        if state["batchId"] != action["batchId"] || settings["primary"]["enabled"] != true {
+        if state["batchId"] != action["batchId"] || settings["primary"]["enabled"] == false {
             return Err(AppIpcError::new(
                 "stale_context",
                 "Assessment batch was revoked",

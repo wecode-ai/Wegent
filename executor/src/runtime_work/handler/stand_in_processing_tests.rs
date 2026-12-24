@@ -1429,3 +1429,31 @@ async fn private_personal_coordinator_routes_an_owned_event_and_denies_other_sco
         "permission_denied"
     );
 }
+
+#[test]
+fn paused_primary_hides_stale_coordinator_failure_from_processing_status() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut settings) = fixture(root.path());
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: task_id(7),
+        runtime: "codex".into(),
+        status: "failed".into(),
+        runtime_handle: json!({
+            "origin": {"type": "stand_in_coordinator", "userId": 7},
+            "lastError": "previous failure"
+        }),
+        ..Default::default()
+    });
+
+    let active = handler
+        .stand_in_processing_status(json!({"userId": 7}))
+        .unwrap();
+    assert_eq!(active["error"]["code"], "coordinator_failed");
+
+    settings["primary"]["enabled"] = json!(false);
+    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let paused = handler
+        .stand_in_processing_status(json!({"userId": 7}))
+        .unwrap();
+    assert!(paused["error"].is_null());
+}
