@@ -326,12 +326,38 @@ impl RuntimeWorkRpcHandler {
             .with_file_name("conversation-event-subscriptions.sqlite")
     }
 
-    async fn remove_queued_event_continuation(&self, record: &Value) -> Result<(), AppIpcError> {
+    async fn remove_queued_event_continuation(
+        &self,
+        id: &str,
+        record: &Value,
+    ) -> Result<(), AppIpcError> {
         if let (Some(task), Some(operation)) =
             (record["task_id"].as_str(), record["operation_id"].as_str())
         {
-            self.remove_queued_turn_for_command(task, Some(operation))
+            if !record["ci_binding"].is_string() {
+                self.remove_queued_turn_for_command(task, Some(operation))
+                    .await?;
+                return Ok(());
+            }
+            self.remove_queued_ci_command(task, operation, record)
                 .await?;
+            // Only acknowledge the cancelled command whose cleanup succeeded.
+            event_store::update(
+                &self.event_subscription_path(),
+                event_store::Scope::Row("operations", id),
+                |state| {
+                    let current = &mut state["operations"][id];
+                    if current["status"] != "cancelled"
+                        || ["task_id", "device_id", "ci_binding", "operation_id"]
+                            .iter()
+                            .any(|key| current[*key] != record[*key])
+                    {
+                        return Err(ci::projection_error());
+                    }
+                    current["ci_queue_cleaned"] = json!(operation);
+                    Ok(())
+                },
+            )?;
         }
         Ok(())
     }
@@ -428,6 +454,12 @@ impl RuntimeWorkRpcHandler {
                         .as_str()
                         .ok_or_else(ci::projection_error)?;
                     let prior_status = ci::settlement_status(previous);
+                    // Cloud acknowledgements can carry a pre-cleanup snapshot.
+                    if ci::queue_cleanup_pending(&persisted)
+                        && previous["ci_queue_cleaned"] == persisted["operation_id"]
+                    {
+                        persisted["ci_queue_cleaned"] = previous["ci_queue_cleaned"].clone();
+                    }
                     if status == "cancelled" && matches!(prior_status, Some("failed" | "done")) {
                         return Err(invalid("A completed CI delivery cannot be cancelled"));
                     }
@@ -681,7 +713,7 @@ impl RuntimeWorkRpcHandler {
             }
             record["status"] = json!("cancelled");
             self.save_event_subscription(&id, &record)?;
-            self.remove_queued_event_continuation(&record).await?;
+            self.remove_queued_event_continuation(&id, &record).await?;
             drop(goal_guard);
             // Local cancellation is durable even while the cloud is unavailable.
             let _ = self
@@ -907,6 +939,7 @@ impl RuntimeWorkRpcHandler {
         snapshot: Value,
     ) -> Result<(), AppIpcError> {
         let settling = snapshot["ci_settlement_pending"] == true;
+        let cleanup = ci::queue_cleanup_pending(&snapshot);
         let cancelling = snapshot["cloud_cancel_pending"] == true
             && (snapshot["status"] == "cancelled"
                 || ci::settlement_status(&snapshot) == Some("failed"));
@@ -917,6 +950,7 @@ impl RuntimeWorkRpcHandler {
             );
         if snapshot["cloud_subscription"].is_object()
             && !settling
+            && !cleanup
             && !cancelling
             && !refreshing
             && !matches!(
@@ -930,6 +964,7 @@ impl RuntimeWorkRpcHandler {
             snapshot["status"].as_str(),
             Some("preparing" | "armed" | "pending" | "resuming_goal")
         ) && !cancelling
+            && !cleanup
             && !settling
         {
             return Ok(());
@@ -972,7 +1007,15 @@ impl RuntimeWorkRpcHandler {
         if record != snapshot && !advanced {
             return Ok(());
         }
+        if cleanup {
+            self.remove_queued_event_continuation(id, &record).await?;
+            if !settling && !cancelling {
+                return Ok(());
+            }
+            record["ci_queue_cleaned"] = record["operation_id"].clone();
+        }
         if settling {
+            ci::settlement_status(&record).ok_or_else(ci::projection_error)?;
             // This receipt is already projected. The outstanding sibling will
             // project its own closure, including after an interrupted write.
             if !cancelling
@@ -984,11 +1027,7 @@ impl RuntimeWorkRpcHandler {
             {
                 return Ok(());
             }
-            ci::settlement_status(&record).ok_or_else(ci::projection_error)?;
             self.save_event_subscription(id, &record)?;
-            if record["status"] == "cancelled" {
-                self.remove_queued_event_continuation(&record).await?;
-            }
             if !cancelling {
                 return Ok(());
             }
@@ -1057,7 +1096,7 @@ impl RuntimeWorkRpcHandler {
             }
             self.save_event_subscription(id, &record)?;
             if revoked {
-                self.remove_queued_event_continuation(&record).await?;
+                self.remove_queued_event_continuation(id, &record).await?;
                 self.finish_cloud_connection_cancellation(id, &mut record)
                     .await?;
             }

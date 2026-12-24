@@ -1183,7 +1183,7 @@ impl RuntimeWorkRpcHandler {
         let legacy_owner_replays =
             command_journal::restore_interrupted_turns(&store, &mut persisted_turns, &device_id);
         let active_goal_turns = persisted_turns.active_goal_turns.clone();
-        let command_journal = persisted_turns.commands;
+        let mut command_journal = persisted_turns.commands;
         for turn in persisted_turns.active_goal_turns.values_mut() {
             turn.initial_thread_goal = None;
             turn.request.prompt = Value::String(String::new());
@@ -1236,8 +1236,11 @@ impl RuntimeWorkRpcHandler {
                 ],
             );
         }
-        let removed_worktree_turn_count =
-            turns::remove_worktree_turns_after_restart(&worktrees, &mut queued_turns);
+        let removed_worktree_turn_count = turns::remove_worktree_turns_after_restart(
+            &worktrees,
+            &mut queued_turns,
+            &mut command_journal,
+        );
         if removed_worktree_turn_count > 0 {
             log_executor_event(
                 "persisted worktree turns removed after executor restart",

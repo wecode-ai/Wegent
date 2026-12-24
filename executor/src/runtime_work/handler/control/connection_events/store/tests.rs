@@ -1,6 +1,8 @@
 use super::*;
 use rusqlite::StatementStatus;
 
+mod late_waits;
+
 #[test]
 fn due_observations_keep_temporary_provider_task_scopes() {
     let root = tempfile::tempdir().unwrap();
@@ -646,7 +648,12 @@ fn issue_assignment_receipts_follow_ci_settlement() {
         ("delivered", "waiting_user", "queued"),
         ("cancelled", "cancelled", "before"),
         ("cancelled", "cancelled", "late"),
+        ("cancelled", "cancelled", "late_queued"),
+        ("cancelled", "cancelled", "late_sole"),
+        ("cancelled", "cancelled", "late_worktree"),
+        ("cancelled", "cancelled", "visible"),
         ("cancelled", "cancelled", "replace"),
+        ("cancelled", "cancelled", "next_replace"),
         ("needs_attention", "failed", "before"),
         ("needs_attention", "failed", "late"),
     ] {
@@ -688,27 +695,6 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
     let interrupt = "CREATE TRIGGER interrupt_write BEFORE UPDATE ON runtime_work_tasks
                     BEGIN SELECT RAISE(ABORT, 'projection interrupted'); END;";
     let sql = rusqlite::Connection::open(&database).unwrap();
-    let late = matches!(finish_at, "late" | "replace");
-    if late {
-        // Commit the second wait to the journal, but let native completion
-        // observe only the first wait before the task projection catches up.
-        let superseded: &[&str] = if finish_at == "replace" {
-            &["checks"]
-        } else {
-            &[]
-        };
-        sql.execute_batch(interrupt).unwrap();
-        assert_eq!(
-            handler
-                .save_event_subscription_replacing(other, &wait, superseded)
-                .unwrap_err()
-                .code,
-            "control_storage_failed"
-        );
-        sql.execute_batch("DROP TRIGGER interrupt_write").unwrap();
-    } else if terminal != "delivered" {
-        handler.save_event_subscription(other, &wait).unwrap();
-    }
     let finish_turn = |handler: &RuntimeWorkRpcHandler, outcome| {
         let turn = handler.start_local_task_execution(
             "caller".into(),
@@ -717,6 +703,17 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
         );
         assert!(handler.finish_local_shell_task("caller", turn, "done", outcome));
     };
+    if finish_at == "next_replace" {
+        handler.save_event_subscription("trigger", &wait).unwrap();
+        finish_turn(&handler, Outcome::Risk);
+        late_waits::begin_next_turn(&handler, &wait);
+    }
+    let late = late_waits::interrupted(finish_at);
+    if late {
+        late_waits::interrupt_projection(&handler, &wait, other, finish_at, &sql, interrupt);
+    } else if terminal != "delivered" {
+        handler.save_event_subscription(other, &wait).unwrap();
+    }
     finish_turn(&handler, Outcome::Risk);
     let waiting = handler.store.get_task("caller").unwrap();
     assert!(handler.stand_in_result_delivery(&waiting).is_none());
@@ -734,52 +731,29 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
             .unwrap();
         assert!(store.pending_assignment_receipts().unwrap().is_empty());
     };
-    check_receipt(&handler, "running");
-    if late {
-        assert_eq!(
-            waiting.runtime_handle["standInResult"]["ciWaits"],
-            json!({"checks":true})
-        );
-        handler.save_event_subscription(other, &wait).unwrap();
-        if finish_at != "replace" {
-            let mut first = wait.clone();
-            first["status"] = json!(terminal);
-            if terminal == "needs_attention" {
-                first["delivery_rejected"] = json!(true);
-                first["error_code"] = json!("assignment_revoked");
-            }
-            handler.save_event_subscription("checks", &first).unwrap();
-        }
-        let pending = handler.store.get_task("caller").unwrap();
-        assert!(ci::waiting(&pending));
-        assert_eq!(
-            pending.runtime_handle["standInResult"]["status"],
-            "waiting_ci"
-        );
-        read(
-            &handler.event_subscription_path(),
-            Scope::ActiveOperations,
-            |state| {
-                let first = &state["operations"]["checks"];
-                assert_eq!(first["ci_settlement_pending"], true);
-                assert_eq!(first["ci_settlement_owner"], "checks");
-                Ok(())
-            },
-        )
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
         .unwrap();
-        wait["status"] = json!("cancelled");
-        handler.save_event_subscription(other, &wait).unwrap();
+    check_receipt(&handler, "running");
+    if late || finish_at == "visible" {
+        runtime.block_on(late_waits::close(
+            &handler,
+            wait,
+            other,
+            terminal,
+            finish_at,
+            open_handler,
+        ));
         drop(handler);
         handler = open_handler();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
+        runtime
             .block_on(handler.dispatch_conversation_connection_events(true, false))
             .unwrap();
         let settled = handler.store.get_task("caller").unwrap();
         assert!(!ci::waiting(&settled));
-        assert_eq!(settled.runtime_handle["standInResult"]["status"], expected);
+        let status = &settled.runtime_handle["standInResult"]["status"];
+        assert_eq!(status, expected, "{finish_at}");
     } else if terminal == "delivered" {
         // A cancellation from the first turn must not settle the next turn
         // even if both terminal writes are interrupted and replayed oldest first.
@@ -867,10 +841,7 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
                     .unwrap();
             }
             finish_turn(&handler, Outcome::Event("CI".into()));
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
+            runtime
                 .block_on(handler.dispatch_conversation_connection_events(true, false))
                 .unwrap();
         }
@@ -923,10 +894,6 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
         sql.execute_batch("DROP TRIGGER interrupt_write").unwrap();
         drop(handler);
         handler = open_handler();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
         if terminal == "needs_attention" {
             let interrupted = handler.store.get_task("caller").unwrap();
             runtime
@@ -955,7 +922,7 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
         },
     )
     .unwrap();
-    check_receipt(&handler, expected);
+    check_receipt(&handler, late_waits::receipt(finish_at, expected));
     let settled = handler.store.get_task("caller").unwrap();
     let result = &settled.runtime_handle["standInResult"];
     if terminal == "delivered" {
@@ -966,7 +933,7 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
             assert_eq!(result["businessOutcome"], "risk");
         }
         assert_eq!(result["status"], "done");
-    } else if terminal == "needs_attention" || !late {
+    } else if terminal == "needs_attention" || finish_at == "before" {
         // Earlier rejections remain visible with their reason even when a
         // different subscription closes the assignment.
         let subscriptions = settled.runtime_handle["connectionEventSubscriptions"]

@@ -7,6 +7,7 @@ use crate::agents::{CODEX_APP_SERVER_ACTIVE_GOAL_INTERRUPTED, CODEX_APP_SERVER_E
 use std::sync::atomic::Ordering;
 use wegent_protocol::chat_errors::error_info;
 
+mod ci_queue;
 #[path = "providers/codex/session.rs"]
 mod codex_session;
 mod issue_role_launch;
@@ -49,6 +50,7 @@ pub(super) enum ForceStartOutcome {
     NotStarted,
 }
 
+#[derive(Default)]
 struct AdmittedQueueDelta {
     admitted_seqs: Vec<i64>,
     starting: Vec<SpawnTurnRequest>,
@@ -199,6 +201,24 @@ impl AdmittedQueueDelta {
             remaining_quota_waits,
             full_replace: None,
         }))
+    }
+
+    // Keep the original reservations and queue order for unrelated work. Reuse
+    // the normal delta builder so a later storage failure can still roll back.
+    fn exclude_cancelled(
+        &mut self,
+        scheduler: &mut RuntimeTurnScheduler,
+        cancelled: &HashSet<usize>,
+    ) {
+        let seqs = self
+            .admitted_seqs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, seq)| (!cancelled.contains(&index)).then_some(*seq))
+            .collect();
+        let reconciled = self.full_replace.is_none();
+        std::mem::take(self).rollback(scheduler);
+        *self = Self::capture_seqs(scheduler, seqs, reconciled);
     }
 
     fn rollback(self, scheduler: &mut RuntimeTurnScheduler) {
@@ -390,6 +410,7 @@ pub(super) fn write_runtime_turn_state(
 pub(super) fn remove_worktree_turns_after_restart(
     worktrees: &WorktreeManager,
     turns: &mut VecDeque<SpawnTurnRequest>,
+    commands: &mut command_journal::CommandJournal,
 ) -> usize {
     let initial_count = turns.len();
     turns.retain(|turn| {
@@ -420,7 +441,21 @@ pub(super) fn remove_worktree_turns_after_restart(
                 .runtime_workspace_roots
                 .iter()
                 .any(|path| worktrees.is_managed_path_or_descendant(Path::new(path)));
-        !deferred_worktree && !managed_worktree
+        if !deferred_worktree && !managed_worktree {
+            return true;
+        }
+        if let Some(id) = turn
+            .request
+            .extra
+            .get("runtime_command_id")
+            .and_then(Value::as_str)
+        {
+            if let Some(command) = commands.get_mut(&command_journal::key(&turn.local_task_id, id))
+            {
+                command.release_unlaunched_ci_events();
+            }
+        }
+        false
     });
     initial_count - turns.len()
 }
@@ -4017,6 +4052,19 @@ impl RuntimeWorkRpcHandler {
         &self,
         delta: &mut AdmittedQueueDelta,
     ) -> Result<(), AppIpcError> {
+        // Recovery can reach admission before subscription maintenance. Reject
+        // the reservation before it replaces the previous completion generation.
+        let cancelled = self.cancelled_ci_inputs(&delta.starting)?;
+        if !cancelled.is_empty() {
+            if cancelled.len() == delta.starting.len() {
+                return Err(AppIpcError::new(
+                    "subscription_cancelled",
+                    "The queued CI wait was cancelled before admission",
+                ));
+            }
+            let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+            delta.exclude_cancelled(&mut scheduler, &cancelled);
+        }
         if let Some((previous, remaining_slot)) = delta.full_replace.as_mut() {
             let remaining = remaining_slot.take().unwrap_or_default();
             return self
@@ -5443,6 +5491,35 @@ mod tests {
     }
 
     #[test]
+    fn mixed_admission_keeps_unrelated_work_and_can_still_roll_back() {
+        for reconciled in [false, true] {
+            let tasks = ["first", "cancelled", "last"];
+            let mut scheduler = RuntimeTurnScheduler::new(
+                RuntimeSettings::uniform(3),
+                VecDeque::from(tasks.map(scheduled_turn)),
+            );
+            let seqs = scheduler.peek_available_seqs();
+            assert_eq!(seqs.len(), 3);
+            let mut delta =
+                AdmittedQueueDelta::capture_seqs(&mut scheduler, seqs.clone(), reconciled);
+            delta.exclude_cancelled(&mut scheduler, &HashSet::from([1]));
+            assert_eq!(
+                delta
+                    .starting
+                    .iter()
+                    .map(|turn| turn.local_task_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["first", "last"]
+            );
+            assert_eq!(scheduler.queued_position("cancelled"), Some(0));
+            assert_eq!(scheduler.active_task_ids.len(), 2);
+            delta.rollback(&mut scheduler);
+            assert!(scheduler.active_task_ids.is_empty());
+            assert_eq!(scheduler.peek_available_seqs(), seqs);
+        }
+    }
+
+    #[test]
     fn scheduler_queues_over_limit_and_starts_in_fifo_order() {
         let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(2), VecDeque::new());
 
@@ -6120,7 +6197,8 @@ mod tests {
         );
 
         let mut restored = VecDeque::from([normal, deferred, existing]);
-        let removed = remove_worktree_turns_after_restart(&worktrees, &mut restored);
+        let removed =
+            remove_worktree_turns_after_restart(&worktrees, &mut restored, &mut Default::default());
 
         assert_eq!(
             restored

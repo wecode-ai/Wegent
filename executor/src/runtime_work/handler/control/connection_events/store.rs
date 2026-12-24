@@ -194,12 +194,14 @@ fn save(
             record["status"].as_str(),
             Some("preparing" | "armed" | "pending" | "resuming_goal")
         );
+    let recover_ci = section == "operations"
+        && (record["ci_settlement_pending"] == true || ci::queue_cleanup_pending(record));
     let active = match section {
         "operations" => {
             matches!(
                 record["status"].as_str(),
                 Some("preparing" | "armed" | "pending" | "resuming_goal")
-            ) || record["ci_settlement_pending"] == true
+            ) || recover_ci
                 || record["cloud_cancel_pending"] == true
                 || record["cloud_refresh_pending"] == true
         }
@@ -237,7 +239,7 @@ fn save(
                 .flatten()
         });
     // Only armed timers can be excluded from dispatch until their deadline.
-    let expires = if section == "operations" && record["ci_settlement_pending"] == true {
+    let expires = if recover_ci {
         None
     } else if section == "operations"
         && record["status"] == "armed"
@@ -584,6 +586,48 @@ pub(in crate::runtime_work::handler) fn prepare_existing(path: &Path) -> Result<
     }
     let _writer = lock_writer();
     ensure_task_operation_indexes_locked(&mut open(path)?)
+}
+
+impl RuntimeWorkRpcHandler {
+    pub(in crate::runtime_work::handler) fn cancelled_ci_inputs(
+        &self,
+        turns: &[SpawnTurnRequest],
+    ) -> Result<HashSet<usize>, AppIpcError> {
+        let mut blocked = HashSet::new();
+        let mut inputs = turns
+            .iter()
+            .enumerate()
+            .filter(|(_, turn)| ci::is_ci_input(&turn.request))
+            .peekable();
+        if inputs.peek().is_none() {
+            return Ok(blocked);
+        }
+        let connection = open(&self.event_subscription_path())?;
+        let mut cancelled = connection
+            .prepare(
+                "SELECT EXISTS(SELECT 1 FROM records INDEXED BY records_task_operation
+             WHERE section='operations' AND task=?1 AND status='cancelled'
+               AND json_extract(value,'$.operation_id')=?2)",
+            )
+            .map_err(storage)?;
+        for (index, turn) in inputs {
+            let operation = turn
+                .request
+                .extra
+                .get("runtime_command_id")
+                .and_then(Value::as_str)
+                .ok_or_else(ci::projection_error)?;
+            if cancelled
+                .query_row(params![turn.local_task_id, operation], |row| {
+                    row.get::<_, bool>(0)
+                })
+                .map_err(storage)?
+            {
+                blocked.insert(index);
+            }
+        }
+        Ok(blocked)
+    }
 }
 
 fn query_resuming_goal_operations(

@@ -209,7 +209,7 @@ impl RuntimeWorkRpcHandler {
         }
         self.save_event_subscription_replacing(&id, &record, &superseded)?;
         for old_id in superseded {
-            self.remove_queued_event_continuation(&records[old_id])
+            self.remove_queued_event_continuation(old_id, &records[old_id])
                 .await?;
         }
         if record["status"] == "preparing" {

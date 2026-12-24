@@ -38,6 +38,15 @@ pub(in crate::runtime_work::handler) fn is_ci_input(request: &ExecutionRequest) 
         })
 }
 
+// The queue and the subscription journal commit separately. Keep a
+// cancellation discoverable even after its settlement receipt is consumed.
+pub(super) fn queue_cleanup_pending(record: &Value) -> bool {
+    record["status"] == "cancelled"
+        && record["ci_binding"].is_string()
+        && record["operation_id"].is_string()
+        && record["ci_queue_cleaned"] != record["operation_id"]
+}
+
 pub(super) fn clear_pending_settlement(record: &mut Value) -> Result<(), AppIpcError> {
     let fields = record.as_object_mut().ok_or_else(projection_error)?;
     fields.remove("ci_settlement_pending");
@@ -106,7 +115,11 @@ pub(super) fn observed_waits(
     }
     let result = &link.runtime_handle["standInResult"];
     let affected = |ids: &Value| closing.iter().any(|id| ids[*id] == true);
-    if result["status"] == "waiting_ci" && affected(&result["ciWaits"]) {
+    if result["status"] == "waiting_ci"
+        && affected(&result["ciWaits"])
+        && result["generation"]
+            == crate::runtime_work::stand_in_result::completion_generation(&link.runtime_handle)
+    {
         return Some(result["ciWaits"].clone());
     }
     // Completion can still arrive before the terminal projection commits.
@@ -372,11 +385,7 @@ impl RuntimeWorkRpcHandler {
                 &self.event_subscription_path(),
                 event_store::Scope::ActiveTaskWaits(task),
                 |_, state| {
-                    for record in state["operations"]
-                        .as_object_mut()
-                        .ok_or_else(denied)?
-                        .values_mut()
-                    {
+                    for (id, record) in state["operations"].as_object_mut().ok_or_else(denied)? {
                         if record["ci_settlement_pending"] == true {
                             // Never replace a committed result with a synthetic cancellation.
                             let first = record["status"] == "delivered"
@@ -399,8 +408,11 @@ impl RuntimeWorkRpcHandler {
                         {
                             record["status"] = json!("cancelled");
                             mark_cloud_cancellation(record);
-                            cancelled.push(json!({"task_id":task,"device_id":self.device_id,
-                            "ci_binding":scope,"operation_id":record["operation_id"]}));
+                            cancelled.push((
+                                id.clone(),
+                                json!({"task_id":task,"device_id":self.device_id,
+                            "ci_binding":scope,"operation_id":record["operation_id"]}),
+                            ));
                         }
                     }
                     Ok(())
@@ -421,8 +433,8 @@ impl RuntimeWorkRpcHandler {
                 return Err(projection_error());
             }
         }
-        for record in cancelled {
-            self.remove_queued_event_continuation(&record).await?;
+        for (id, record) in cancelled {
+            self.remove_queued_event_continuation(&id, &record).await?;
         }
         Ok(())
     }
