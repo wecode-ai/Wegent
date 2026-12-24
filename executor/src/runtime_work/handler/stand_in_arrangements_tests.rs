@@ -488,7 +488,7 @@ async fn terminal_run_with_unfinished_intent_still_has_a_recovery_consumer() {
         "arrangements:7"
     );
     handler
-        .execute_arrangement_actions(&store, 7, &settings)
+        .execute_arrangement_actions(&store, 7, &settings, ArrangementScope::All)
         .await
         .unwrap();
     assert_eq!(store.stand_in_actions(7).unwrap()[0]["status"], "succeeded");
@@ -512,7 +512,7 @@ async fn unfinished_intent_for_a_missing_run_is_cancelled_without_dispatch() {
         "arrangements:7"
     );
     handler
-        .execute_arrangement_actions(&store, 7, &settings)
+        .execute_arrangement_actions(&store, 7, &settings, ArrangementScope::All)
         .await
         .unwrap();
     assert_eq!(store.stand_in_actions(7).unwrap()[0]["status"], "cancelled");
@@ -1025,3 +1025,6 @@ fn a_calendar_enqueue_failure_does_not_block_other_calendar_runs() {
         AutomationRunStatus::Pending
     );
 }
+
+#[path = "stand_in_remote_review_tests.rs"]
+mod remote_review;

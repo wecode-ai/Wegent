@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { CollaborationCollapsedSidebarControl } from "../platform/CollaborationSidebarControl";
+
 export function ProjectLoadingSkeleton({
   label,
   layout = "board",
@@ -18,10 +20,13 @@ export function ProjectLoadingSkeleton({
       aria-label={label}
       role="status"
     >
-      <div aria-hidden="true" className="collaboration-loading-skeleton-header">
-        <span className="collaboration-skeleton-block collaboration-skeleton-title" />
-        <span className="collaboration-skeleton-block collaboration-skeleton-tab" />
-        <span className="collaboration-skeleton-block collaboration-skeleton-action" />
+      <div className="collaboration-loading-skeleton-header">
+        <CollaborationCollapsedSidebarControl />
+        <div aria-hidden="true" className="flex min-w-0 flex-1 items-center gap-5">
+          <span className="collaboration-skeleton-block collaboration-skeleton-title" />
+          <span className="collaboration-skeleton-block collaboration-skeleton-tab" />
+          <span className="collaboration-skeleton-block collaboration-skeleton-action" />
+        </div>
       </div>
       <div
         aria-hidden="true"
