@@ -245,9 +245,15 @@ export function createDesktopScenario({
       security('delete-generic-password', ...item)
       const before = model.requestCount
       await submit('Unavailable key must not use the subscription')
-      await control.command('waitFor', 'body', {
-        text: 'Antigravity App Key is unavailable',
+      await control.command('setExpanded', testId('assistant-error-details-toggle'), {
+        value: 'true',
+        visible: true,
         timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', testId('assistant-error-details'), {
+        text: 'Antigravity App Key is unavailable',
+        visible: true,
+        timeoutMs: uiTimeoutMs,
       })
       assert.equal(readTask().status, 'failed', 'Missing Keychain item must fail the turn')
       assert.equal(model.requestCount, before)
