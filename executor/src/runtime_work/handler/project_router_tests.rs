@@ -476,10 +476,37 @@ async fn router_retains_decisions_and_recovers_actual_queue_receipts_without_dup
         .await
         .unwrap();
     assert_eq!(receipt["accepted"], true);
+    // The same owner enables planning while the old reactive command is in flight.
+    let gate = handler.task_send_gate_for_canonical_id(&context_id(&target));
+    let dispatch = gate.lock().await;
+    let binding = store
+        .set_project_coordination_binding(
+            target["projectId"].as_str().unwrap(),
+            "group",
+            7,
+            "runner-a",
+            &json!({"enabled":true,"expectedGeneration":target["binding"]["generation"],
+            "initiative":{"mode":"autonomous","includeExistingIssues":true,
+                "reviewIntervalMinutes":60,"allowCreateIssue":false,"maxConcurrentWork":1}}),
+        )
+        .unwrap();
+    let contexts = handler.project_router_contexts(&store).await;
+    let current = &contexts["contexts"][0];
+    assert_eq!(current["revision"], binding["generation"]);
+    let payload = json!({"contextId":current["id"],"revision":current["revision"]});
+    let next = handler.project_router_rpc(&store, "runtime.coordination.snapshot", &payload);
+    tokio::pin!(next);
+    tokio::select! {
+        biased;
+        result = &mut next => panic!("snapshot raced ahead of receipt: {result:?}"),
+        _ = std::future::ready(()) => {}
+    }
     handler
         .advance_project_router_batch(&store, &target)
         .await
         .unwrap();
+    drop(dispatch);
+    assert_eq!(next.await.unwrap()["available"], 0);
     assert!(store.project_router_state(&target).unwrap()["batch"].is_null());
     assert_eq!(
         handler

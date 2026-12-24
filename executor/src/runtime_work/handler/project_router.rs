@@ -2,7 +2,8 @@
 use super::stand_in::settings_error;
 use super::*;
 use crate::task_runtime::{
-    project_router_store::context_id, LocalComment, LoopItem, TaskRuntimeError,
+    project_router_store::{context_id, tracking_context_id},
+    LocalComment, LoopItem, TaskRuntimeError,
 };
 
 #[path = "project_router_assessment.rs"]
@@ -56,7 +57,7 @@ impl RuntimeWorkRpcHandler {
         );
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let id = context_id(&target);
-        let gate = self.task_send_gate(&id);
+        let gate = self.task_send_gate_for_canonical_id(&tracking_context_id(&target));
         let _guard = gate.lock().await;
         self.current_project_router_context(&target).await?;
         store
@@ -453,7 +454,7 @@ impl RuntimeWorkRpcHandler {
             AppIpcError::new("bad_request", "Missing project coordination context")
         })?;
         let target = store.project_router_target(id).map_err(settings_error)?;
-        let gate = self.task_send_gate(id);
+        let gate = self.task_send_gate_for_canonical_id(&tracking_context_id(&target));
         let _guard = gate.lock().await;
         match method {
             "runtime.coordination.status" => {

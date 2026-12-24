@@ -19,10 +19,10 @@ fn tracking_head(tx: &Connection, anchor: &str) -> Result<Option<String>, TaskRu
 // may miss multiple edits. Never inherit snapshots, batches or their authority.
 pub(super) fn inherit_work(tx: &Connection, state: &mut Value) -> Result<(), TaskRuntimeError> {
     let target = &state["target"];
-    let Some(root) = target["binding"].get("trackingGeneration") else {
+    if target["binding"].get("trackingGeneration").is_none() {
         return Ok(());
-    };
-    let anchor = generation_context(target, root);
+    }
+    let anchor = tracking_context_id(target);
     let latest = tracking_head(tx, &anchor)?;
     if let Some(mut previous) = get_item_from(tx, latest.as_ref().unwrap_or(&anchor), KIND)? {
         for key in ["activeWork", "outcomes"] {
@@ -45,14 +45,8 @@ pub(super) fn track_dispatch(
     issue: &str,
     result: &Value,
 ) -> Result<(), TaskRuntimeError> {
-    let target = &state["target"];
-    if policy(target).is_none() {
-        return Ok(());
-    }
-    let anchor = target["binding"]
-        .get("trackingGeneration")
-        .map(|root| generation_context(target, root))
-        .unwrap_or_else(|| context_id(target));
+    // A reactive dispatch can still be running when this owner enables planning.
+    let anchor = tracking_context_id(&state["target"]);
     if let Some(id) = tracking_head(tx, &anchor)?.filter(|id| state["id"] != id.as_str()) {
         let mut current = get_item_from(tx, &id, KIND)?
             .ok_or(TaskRuntimeError::VersionConflict)?
@@ -72,7 +66,12 @@ fn record_work(state: &mut Value, issue: &str, result: &Value) {
             state["nextReviewAt"] = json!((Utc::now() + interval).to_rfc3339());
         }
     }
-    state["activeWork"][issue] = json!({"startedAt":now(),"status":result["execution"]["status"]});
+    // Recovered commands can already be terminal when their first receipt arrives.
+    state["activeWork"][issue] = json!({"startedAt":now()});
+    observe(
+        state,
+        &json!({"id":issue,"executionState":result["execution"]["status"]}),
+    );
 }
 
 pub(super) fn forget_issue(state: &mut Value, id: &str) {
@@ -162,6 +161,8 @@ pub(super) fn review(state: &mut Value, source: &Value, pending: &[Value]) -> Va
         .as_object_mut()
         .and_then(|map| map.remove("cloudReviewIds"));
     let Some(policy) = policy(&state["target"]) else {
+        // Reactive coordination tracks in-flight capacity but never queues reviews.
+        state["outcomes"] = Value::Null;
         return Value::Null;
     };
     // Only expose work authorized on this page. Capacity still uses every
@@ -416,6 +417,48 @@ mod tests {
         let finished = store.project_router_state(&target).unwrap();
         assert_eq!(capacity(&finished), Some(1));
         assert_eq!(finished["outcomes"]["work"]["executionState"], "succeeded");
+    }
+
+    #[test]
+    fn terminal_first_receipts_do_not_consume_capacity_or_restart_cancelled_work() {
+        let mut state = state();
+        record_work(
+            &mut state,
+            "done",
+            &json!({"execution":{"status":"succeeded"}}),
+        );
+        record_work(
+            &mut state,
+            "stopped",
+            &json!({"execution":{"status":"cancelled"}}),
+        );
+        assert_eq!(capacity(&state), Some(1));
+        assert_eq!(state["outcomes"]["done"]["executionState"], "succeeded");
+        assert!(state["outcomes"]["stopped"].is_null());
+    }
+
+    #[test]
+    fn full_board_releases_finished_and_inaccessible_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(dir.path().join("project.sqlite")).unwrap();
+        let target = json!({"projectStore":"cloud","projectId":"a","groupId":"g","userId":7,"deviceId":"d",
+            "binding":{"userId":7,"deviceId":"d","enabled":true,"generation":"first",
+                "sourceCutoff":"2020-01-01T00:00:00Z","initiative":state()["target"]["binding"]["initiative"]}});
+        store.register_project_router_target(&target).unwrap();
+        let mut current = store.project_router_state(&target).unwrap();
+        current["activeWork"] = json!({"removed":{"title":"restricted"},"done":{}});
+        current["lastReview"] = json!({"issueId":"removed","title":"restricted"});
+        save_on(&store.connection().unwrap(), &mut current).unwrap();
+        let source = json!({"issues":[{"id":"done","executionState":"succeeded"},{"id":"other","executionState":"running"}]});
+        let snapshot = store
+            .project_router_snapshot(&target, &source, &[])
+            .unwrap();
+        assert_eq!(snapshot["available"], 1);
+        assert_eq!(
+            snapshot["planning"]["outcomes"]["done"]["executionState"],
+            "succeeded"
+        );
+        assert!(!snapshot.to_string().contains("restricted"));
     }
 
     #[test]

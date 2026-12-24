@@ -34,6 +34,18 @@ pub fn context_id(target: &Value) -> String {
     generation_context(target, &target["binding"]["generation"])
 }
 
+/// Serialize intake and dispatch across edits by the same member on the same device.
+/// Snapshots and command authority still belong to their individual generations.
+pub fn tracking_context_id(target: &Value) -> String {
+    let binding = &target["binding"];
+    generation_context(
+        target,
+        binding
+            .get("trackingGeneration")
+            .unwrap_or(&binding["generation"]),
+    )
+}
+
 fn generation_context(target: &Value, generation: &Value) -> String {
     format!(
         "project:{}",
@@ -179,9 +191,19 @@ impl LocalTaskStore {
             0
         };
         let by_id = first_rows_by_id(issues);
-        if state["activeWork"].is_object() {
-            for item in issues {
-                planning::observe(&mut state, item);
+        // This path consumes the complete visible board. Incremental feeds use
+        // project_router_cloud_snapshot and project_router_feed_snapshot instead.
+        let tracked: Vec<_> = ["activeWork", "outcomes"]
+            .into_iter()
+            .filter_map(|key| state[key].as_object())
+            .flat_map(|rows| rows.keys().cloned())
+            .chain(state["lastReview"]["issueId"].as_str().map(str::to_owned))
+            .collect();
+        for id in tracked {
+            if let Some(issue) = by_id.get(id.as_str()) {
+                planning::observe(&mut state, issue);
+            } else {
+                planning::forget_issue(&mut state, &id);
             }
         }
         state["events"].as_array_mut().unwrap().retain_mut(|event| {
