@@ -316,7 +316,7 @@ async fn verify_plugin_sharing(
         )
     };
     let owner = token(81002)?;
-    let source = format!("http://{address}/api/plugins/submissions/source?slug=one-skill");
+    let init = format!("http://{address}/api/plugins/submissions/init");
     let access = format!("http://{address}/api/plugins/marketplace/991002/access");
     let read = async |url: &str| -> anyhow::Result<Value> {
         let reply = client.get(url)?.bearer_auth(&owner).send().await?;
@@ -335,19 +335,10 @@ async fn verify_plugin_sharing(
         assert_eq!(actual, status, "{value}");
         Ok(value)
     };
-    assert_eq!(
-        read(&source).await?,
-        json!({"listingType":null,"access":null})
-    );
     mysql.execute("INSERT INTO plugins (id,catalog_namespace,slug,listing_type,owner_user_id,visibility,keywords_json,interface_json,created_at,updated_at) VALUES (991002,'personal/81002','one-skill','skill',81002,'personal',JSON_ARRAY(),JSON_OBJECT(),NOW(),NOW())",()).await?;
     assert_eq!(
-        read(&source).await?,
-        json!({"listingType":"skill","access":null})
-    );
-    let linked = format!("{source}&plugin_id=991002");
-    assert_eq!(
         client
-            .get(&linked)?
+            .get(&access)?
             .bearer_auth(token(81001)?)
             .send()
             .await?
@@ -355,9 +346,9 @@ async fn verify_plugin_sharing(
             .as_u16(),
         404
     );
-    let mismatch = json!({"slug":"one-skill","displayName":"One","version":"1.2.0","filename":"fixture.zip","sha256":"a".repeat(64),"sizeBytes":100,"listingType":"plugin"});
+    let mut mismatch = json!({"slug":"one-skill","displayName":"One","version":"1.2.0","filename":"fixture.zip","sha256":"a".repeat(64),"sizeBytes":100,"listingType":"plugin"});
     let reply = client
-        .post(format!("http://{address}/api/plugins/submissions/init"))?
+        .post(&init)?
         .bearer_auth(&owner)
         .json(&mismatch)
         .send()
@@ -367,9 +358,46 @@ async fn verify_plugin_sharing(
         reply.json::<Value>().await?["detail"],
         "Plugin listing type cannot be changed"
     );
+    mismatch["reuseExistingListingType"] = json!(true);
+    mismatch["targets"] =
+        json!([{"entityType":"org_department","entityId":"eng","displayName":"Engineering"}]);
+    let reply = client
+        .post(&init)?
+        .bearer_auth(&owner)
+        .json(&mismatch)
+        .send()
+        .await?;
+    assert_eq!(reply.status().as_u16(), 201);
+    let ticket = reply.json::<Value>().await?;
+    assert_eq!(ticket["pluginId"], 991002);
+    let (listing,): (String,) = mysql
+        .fetch_one("SELECT listing_type FROM plugins WHERE id=991002", ())
+        .await?;
+    assert_eq!(listing, "skill");
     mysql
         .execute("UPDATE plugins SET status='published' WHERE id=991002", ())
         .await?;
+    // A publication that wins during upload must keep its own audience.
+    for url in [
+        init,
+        format!(
+            "http://{address}/api/plugins/submissions/{}/complete",
+            ticket["submissionId"]
+        ),
+    ] {
+        let reply = client
+            .post(url)?
+            .bearer_auth(&owner)
+            .json(&mismatch)
+            .send()
+            .await?;
+        assert_eq!(reply.status().as_u16(), 409);
+        assert_eq!(
+            reply.json::<Value>().await?["detail"]["code"],
+            "PRIVATE_FIRST_INSTALL_CONFLICT"
+        );
+    }
+    assert_eq!(read(&access).await?["scope"], "private");
     // A canonical install can also match the old direct grant. Retire it once,
     // alongside the string-ID alias, without touching the owner's or another plugin's install.
     save(
@@ -407,11 +435,7 @@ async fn verify_plugin_sharing(
         200,
     )
     .await?;
-    assert_eq!(
-        read(&source).await?,
-        json!({"listingType":"skill","access":direct})
-    );
-    assert_eq!(read(&linked).await?, read(&source).await?);
+    assert_eq!(read(&access).await?, direct);
     mysql.execute("INSERT INTO namespace (id,name,display_name,owner_user_id,visibility,description,is_active) VALUES (21,'team','Team',81002,'private','',1),(22,'team/sub','Child',81001,'private','',1)",()).await?;
     mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,requested_at,created_at,updated_at) VALUES ('Namespace',22,'user','81001','approved',NOW(),NOW(),NOW())",()).await?;
     mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES (81001,'InstalledPlugin','default','legacy-alias',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",()).await?;

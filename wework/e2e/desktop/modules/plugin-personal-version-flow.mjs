@@ -549,11 +549,10 @@ export async function verifyPersonalPluginVersionSubmission({
   await control.command('waitFor', testId(`plugin-share-target-remove-user-${recipient.id}`))
   await control.command('clickWhenEnabled', testId('plugin-share-save-scope'))
   await control.command('waitFor', testId('plugin-share-dialog'), { visible: false })
-  assert.equal((await request(pluginPath)).latestReleaseId, before.latestReleaseId)
-  assert.deepEqual(await request(`/plugins/submissions/source?slug=${slug}`), {
-    listingType: 'plugin',
-    access: accessBefore,
-  })
+  const afterShare = await request(pluginPath)
+  assert.equal(afterShare.latestReleaseId, before.latestReleaseId)
+  assert.equal(afterShare.listingType, 'plugin')
+  assert.deepEqual(await request(`${pluginPath}/access`), accessBefore)
   await control.command('click', testId('plugin-detail-back-button'))
   await control.command('clickWhenEnabled', testId('plugins-manage-button'))
   const managedSourceRow = `[data-testid^="installed-plugin-row-"] > button[aria-label*="${updatedDisplayName}"]`

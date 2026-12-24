@@ -31,6 +31,7 @@ use wegent_plugin_store::coalesce_plugin_device_rows_resolved;
 #[derive(Debug, Default, Clone, serde::Deserialize)]
 pub struct MarketplaceQuery {
     pub q: Option<String>,
+    pub owned_slug: Option<String>,
     pub source: Option<String>,
     pub listing_type: Option<String>,
     pub device_id: Option<String>,
@@ -530,7 +531,24 @@ where
     let external_entity_types: HashSet<String> =
         resolvers.external_types().map(ToOwned::to_owned).collect();
 
-    let rows = UserRepository::list_published_plugins(mysql).await?;
+    // A local personal package may have no cloud ID yet. Narrow the catalog
+    // before loading releases and grants, using the owner's unique slug.
+    let rows = if let Some(slug) = &query.owned_slug {
+        let Some(owner) = user_id else {
+            return Ok(MarketplaceListResponse { items: Vec::new() });
+        };
+        let rows: Vec<PluginRow> = mysql.fetch_all(
+            format!("SELECT {} FROM plugins WHERE catalog_namespace=? AND slug=? AND owner_user_id=? \
+                     AND visibility='personal' AND status='published' AND latest_release_id<>0", super::db::PLUGIN_COLUMNS),
+            (format!("personal/{owner}"), slug.as_str(), owner),
+        ).await?;
+        if rows.is_empty() {
+            return Ok(MarketplaceListResponse { items: Vec::new() });
+        }
+        rows
+    } else {
+        UserRepository::list_published_plugins(mysql).await?
+    };
 
     let normalized_query = query
         .q
@@ -578,7 +596,7 @@ where
     let grants_by_plugin_id = UserRepository::list_plugin_grants(mysql, &plugin_ids).await?;
 
     let access_context = match user_id {
-        Some(user_id) => Some(
+        Some(user_id) if query.owned_slug.is_none() => Some(
             load_access_context(
                 mysql,
                 redis,
@@ -589,7 +607,7 @@ where
             )
             .await?,
         ),
-        None => None,
+        _ => None,
     };
 
     let catalog_loaded = started.elapsed();

@@ -178,10 +178,11 @@ export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
       return uninstallCloudPlugin(client, id, `?${query}`)
     },
     listMarketplacePlugins(
-      params: { q?: string; source?: string; deviceId?: string } = {}
+      params: { q?: string; source?: string; deviceId?: string; ownedSlug?: string } = {}
     ): Promise<PluginMarketplaceListResponse> {
       const query = new URLSearchParams()
       if (params.q?.trim()) query.set('q', params.q.trim())
+      if (params.ownedSlug) query.set('owned_slug', params.ownedSlug)
       if (params.source) query.set('source', params.source)
       if (params.deviceId?.trim()) query.set('device_id', params.deviceId.trim())
       const suffix = query.toString() ? `?${query.toString()}` : ''
@@ -274,17 +275,6 @@ export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
     getPublicationRequest(id: number, revision?: number): Promise<PluginPublicationRequestItem> {
       const suffix = revision === undefined ? '' : '?revision=' + encodeURIComponent(revision)
       return client.get('/plugins/publication-requests/' + id + suffix)
-    },
-    getSubmissionSource(
-      slug: string,
-      pluginId: number | null
-    ): Promise<{
-      listingType: 'plugin' | 'skill' | null
-      access: PluginAccessResponse | null
-    }> {
-      const query = new URLSearchParams({ slug })
-      if (pluginId !== null) query.set('plugin_id', String(pluginId))
-      return client.get(`/plugins/submissions/source?${query}`)
     },
     initSubmission,
     completeSubmission(id: number): Promise<PluginSubmissionCompleteResponse> {
@@ -394,6 +384,7 @@ export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
         | 'allowCopy'
         | 'releaseNotes'
         | 'privateFirstInstall'
+        | 'reuseExistingListingType'
         | 'restoreDeleted'
       >,
       requireCurrent?: () => void

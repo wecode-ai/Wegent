@@ -26,6 +26,8 @@ struct Init {
     size_bytes: i64,
     release_notes: Option<String>,
     listing_type: Option<String>,
+    #[serde(default)]
+    reuse_existing_listing_type: bool,
     purpose: Option<String>,
     visibility: Option<String>,
     #[serde(default)]
@@ -180,7 +182,13 @@ async fn identity<T: MysqlTransaction>(
             ));
         }
     }
-    if p.listing_type != listing {
+    // Personal imports infer the type for creation only. A prior draft may
+    // already have a different immutable type under the same owner and slug.
+    if input.reuse_existing_listing_type && p.visibility == "personal" {
+        if p.status == "published" {
+            return Err(super::private_install::conflict());
+        }
+    } else if p.listing_type != listing {
         return Err(conflict("Plugin listing type cannot be changed"));
     }
     if p.visibility != "personal" {
@@ -208,6 +216,8 @@ async fn create<T: MysqlTransaction>(
         serde_json::json!({"filename":input.filename,"requestedVisibility":"personal"});
     if input.private_first_install {
         report["privateFirstInstall"] = true.into();
+    } else if input.reuse_existing_listing_type {
+        report["firstShare"] = true.into();
     }
     if !input.targets.is_empty() || input.allow_copy {
         report["pendingAccess"] = serde_json::json!(

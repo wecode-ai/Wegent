@@ -36,7 +36,15 @@ async fn marketplace_missing_device_has_constant_reads() {
                     }
                 }
             }
+            mysql.execute("UPDATE plugins SET catalog_namespace='personal/7',visibility='personal' WHERE id=1",()).await.unwrap();
+            let owned = MarketplaceQuery { owned_slug: Some("plugin-1".into()), ..Default::default() };
+            let result = list_plugins(&observed, None, &resolvers, Some(&user), &owned).await.unwrap();
+            assert_eq!(result.items.len(), 1);
+            assert_eq!(result.items[0].id, 1);
+            assert_eq!(observed.take_reads().len(), 5);
             mysql.execute("UPDATE plugins SET visibility='personal',owner_user_id=8 WHERE id=1",()).await.unwrap();
+            assert!(list_plugins(&observed, None, &resolvers, Some(&user), &owned).await.unwrap().items.is_empty());
+            assert_eq!(observed.take_reads().len(), 1);
             let result=list_plugins(&observed,None,&resolvers,Some(&user),&MarketplaceQuery { device_id:Some("unknown".into()),q:Some("plugin-1".into()),..Default::default() }).await.unwrap();
             assert!(result.items.iter().all(|item| item.id != 1));
         }).await;

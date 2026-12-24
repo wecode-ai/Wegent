@@ -443,7 +443,11 @@ test.each([false, true])(
     } else {
       expect(mocks.publish).toHaveBeenCalledWith(
         expect.any(File),
-        expect.objectContaining({ privateFirstInstall: true, restoreDeleted: true }),
+        expect.objectContaining({
+          privateFirstInstall: true,
+          restoreDeleted: true,
+          reuseExistingListingType: true,
+        }),
         expect.any(Function)
       )
     }
@@ -470,7 +474,7 @@ test('a pending or failed account install cannot delay another personal plugin',
   expect(local.packageCreatedPlugin).not.toHaveBeenCalled()
 
   // Sharing can read the cloud release before the account installation finishes.
-  await shareReady
+  expect(await shareReady).toBe(17)
   failing.reject(new ApiError('Account install failed', 503))
   await vi.waitFor(() => expect(console.warn).toHaveBeenCalled())
   expect(await firstAttempt).toBe(false)

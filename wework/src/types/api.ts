@@ -1598,6 +1598,7 @@ export interface PluginSubmissionInitRequest {
   sha256: string
   sizeBytes: number
   listingType?: 'plugin' | 'skill'
+  reuseExistingListingType?: boolean
   purpose?: 'marketplace_publish' | 'restricted_share'
   visibility?: 'personal' | 'workspace' | 'public'
   targets?: PluginAccessTarget[]

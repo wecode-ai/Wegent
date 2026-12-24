@@ -1,13 +1,3 @@
-import type { PluginAccessTarget } from '@/types/api'
-
-export function pluginGrantCounts(targets: readonly PluginAccessTarget[]) {
-  const grantUserCount = targets.reduce(
-    (count, target) => count + (target.entityType === 'user' ? 1 : 0),
-    0
-  )
-  return { grantUserCount, grantNamespaceCount: targets.length - grantUserCount }
-}
-
 export interface PluginOwnerListingRef {
   accessRole?: 'catalog' | 'owner' | 'recipient' | null
   visibility?: 'personal' | 'workspace' | 'public' | null

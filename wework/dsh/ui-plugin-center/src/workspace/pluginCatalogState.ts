@@ -26,7 +26,6 @@ import type { PluginOperationNoticeState } from '../PluginOperationNotice'
 import { pluginOperationNoticeAutoDismissDelay } from '../pluginOperationNoticePolicy'
 import type { InstalledPluginItem } from '@/components/plugins/PluginManagementRows'
 import { derivePluginMarketplaceCatalog } from '../pluginMarketplaceCatalog'
-import { pluginGrantCounts } from '../pluginOwnerActions'
 import { mergeMarketplaceCatalog } from '@/components/plugins/marketplaceCatalogMerge'
 import {
   mergeWarmMarketplaceItems,
@@ -484,17 +483,20 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
       })
     },
     acceptLocalMarketplaces: context.applyLocalMarketplaceState,
-    applyMarketplaceAccess(access: PluginAccessResponse) {
-      const pluginId = String(access.pluginId)
+    applyMarketplaceAccess(id: string | number, access: PluginAccessResponse) {
+      const pluginId = String(id)
       publish({
         marketplaceCatalogState: {
           ...state.marketplaceCatalogState,
           items: state.marketplaceCatalogState.items.map(item =>
-            item.id === access.pluginId || item.id === pluginId
+            item.id === id || item.id === pluginId
               ? {
                   ...item,
                   allowCopy: access.allowCopy,
-                  ...pluginGrantCounts(access.targets),
+                  grantUserCount: access.targets.filter(target => target.entityType === 'user')
+                    .length,
+                  grantNamespaceCount: access.targets.filter(target => target.entityType !== 'user')
+                    .length,
                 }
               : item
           ),

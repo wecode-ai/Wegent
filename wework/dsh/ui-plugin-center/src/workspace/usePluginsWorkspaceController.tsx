@@ -233,6 +233,7 @@ export function usePluginsWorkspaceController({
     pluginPublishTarget,
     setPluginPublishTarget,
     pluginPublishAccess,
+    setPluginPublishAccess,
     pluginPublishPreparing,
     publications,
     publicationRequests,
@@ -717,11 +718,16 @@ export function usePluginsWorkspaceController({
     [marketplaceViewport, marketplaceFilterKey]
   )
 
+  const pluginPublishOwnedListing = pluginPublishTarget
+    ? findOwnedMarketplacePlugin(pluginPublishTarget)
+    : null
   const pluginPublishPublication = pluginPublishTarget
     ? selectPrimaryPublication(
         matchingPublicationRequests(
           publicationRequests,
-          pluginPublishAccess?.pluginId ?? null,
+          pluginPublishOwnedListing?.visibility === 'personal'
+            ? Number(pluginPublishOwnedListing.id)
+            : null,
           createdPluginSlug(pluginPublishTarget)
         )
       )
@@ -982,6 +988,7 @@ export function usePluginsWorkspaceController({
     pluginPublishAccess,
     pluginPublishPublication,
     setPluginPublishTarget,
+    setPluginPublishAccess,
     pluginPublishShareRecovery,
     recoverPublishToShare,
     setPluginPublishError,

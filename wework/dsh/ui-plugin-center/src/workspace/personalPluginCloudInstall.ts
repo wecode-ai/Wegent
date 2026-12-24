@@ -39,7 +39,7 @@ class PersonalPluginInstallError extends Error {}
 interface BackgroundInstall {
   cancelled: boolean
   isCurrent(): boolean
-  publication: Promise<void>
+  publication: Promise<number | undefined>
   settled?: Promise<void>
   completed?: boolean
   listingId?: number
@@ -76,7 +76,7 @@ export async function waitForPersonalPluginPublication(pluginKey: string) {
   const device = getKnownLocalExecutorDeviceId()
   if (!device) return
   const job = pending.get(workKey(device, pluginKey))
-  if (job && !job.cancelled && job.isCurrent()) await job.publication
+  if (job && !job.cancelled && job.isCurrent()) return job.publication
 }
 
 function sourceKey(source: LocalPluginSource): string | undefined {
@@ -91,7 +91,7 @@ export async function readOwnedPersonalPluginRelease(
   api: Pick<AccountApi, 'listMarketplacePlugins'>,
   slug: string
 ) {
-  const { items } = await api.listMarketplacePlugins()
+  const { items } = await api.listMarketplacePlugins({ ownedSlug: slug })
   const matches = items.filter(
     item => item.visibility === 'personal' && item.accessRole === 'owner' && item.name === slug
   )
@@ -137,6 +137,7 @@ async function publishFirstRelease(
       displayName: plugin.spec.displayName || plugin.spec.source.pluginKey,
       version,
       listingType: personalPluginListingType(detailed),
+      reuseExistingListingType: true,
       purpose: 'restricted_share',
       visibility: 'personal',
       targets: [],
@@ -262,7 +263,7 @@ async function syncPersonalInstall(
   source: LocalPluginSource,
   pluginKey: string,
   job: BackgroundInstall,
-  publicationSettled: () => void,
+  publicationSettled: (pluginId?: number) => void,
   selectedListing?: PersonalPluginSyncListing
 ) {
   const requireCurrent = () => {
@@ -306,14 +307,14 @@ async function syncPersonalInstall(
     requireCurrent()
     if (restored.spec.pluginId !== plan.pluginId || !restored.spec.releaseId)
       throw new PersonalPluginInstallError('Restored private plugin identity was not confirmed')
-    publicationSettled()
+    publicationSettled(plan.pluginId)
     await local.linkPersonalPluginRelease(plugin, plan.pluginId, restored.spec.releaseId, {
       isCurrent: () => !job.cancelled && job.isCurrent(),
       accountInstall: 'updateRelease',
     })
     return
   }
-  publicationSettled()
+  publicationSettled(plan.pluginId)
   await local.linkPersonalPluginRelease(plugin, plan.pluginId, plan.releaseId, {
     isCurrent: () => !job.cancelled && job.isCurrent(),
     accountInstall: plan.firstRelease ? 'updateRelease' : 'keepRelease',
@@ -365,11 +366,11 @@ export function capturePersonalPluginCloudInstall(
       if (previous.completed !== true || previous.cancelled || !isCurrent()) return false
       if (!selectedListing || previous.listingId === Number(selectedListing.id)) return true
     }
-    let publicationSettled!: () => void
+    let publicationSettled!: (pluginId?: number) => void
     const job: BackgroundInstall = {
       cancelled: false,
       isCurrent,
-      publication: new Promise<void>(resolve => {
+      publication: new Promise<number | undefined>(resolve => {
         publicationSettled = resolve
       }),
       listingId: selectedListing ? Number(selectedListing.id) : undefined,
