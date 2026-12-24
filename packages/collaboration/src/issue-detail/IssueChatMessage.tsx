@@ -306,7 +306,7 @@ export function IssueChatMessage({
   executionTestId?: string
   executionAliasTestId?: string
   message: ProjectChatMessage
-  memberNames?: ReadonlyMap<string, string>
+  memberNames?: Pick<ReadonlyMap<string, string>, 'get'>
   mentionTargets?: readonly CommentMentionTarget[]
   mine: boolean
   compact?: boolean

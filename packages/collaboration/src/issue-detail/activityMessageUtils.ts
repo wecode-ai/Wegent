@@ -4,7 +4,7 @@ import type { ProjectChatMessage } from "@wegent/chat-core";
 export function issueActivitySender(
   message: ProjectChatMessage,
   delegatedLabel: string,
-  members?: ReadonlyMap<string, string>,
+  members?: Pick<ReadonlyMap<string, string>, "get">,
   viewerUserId?: string | number | null,
 ) {
   const { sender, actorUserId } = message;

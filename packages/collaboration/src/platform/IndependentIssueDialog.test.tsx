@@ -219,8 +219,22 @@ it.each([false, true])(
           updatedAt: '2026-11-24T00:01:00.000000+00:00',
         },
         {
-          messageId: 'thread-reply',
+          messageId: 'private-assistant-reply',
           sequenceNumber: 3,
+          projectId: '',
+          taskId: issue.id,
+          sender: { type: 'agent', id: 'stand-in:1', name: 'Review helper' },
+          actorUserId: '1',
+          type: 'text',
+          content: 'I verified the delivery.',
+          metadata: { execution_dispatch: 'comment_only' },
+          status: 'completed',
+          createdAt: '2026-11-24T00:01:30.000000+00:00',
+          updatedAt: '2026-11-24T00:01:30.000000+00:00',
+        },
+        {
+          messageId: 'thread-reply',
+          sequenceNumber: 4,
           projectId: '',
           taskId: issue.id,
           rootMessageId: 'comment-1',
@@ -284,6 +298,9 @@ it.each([false, true])(
         'Release assistant'
       )
       expect(reply?.textContent).toContain('The checklist is complete.')
+      expect(find('cloud-task-activity-message-private-assistant-reply')?.textContent).toContain(
+        'Owner (Review helper)'
+      )
       expect(find('cloud-task-activity-execution-badge-assistant-reply')).toBeNull()
       expect(find('cloud-task-status-event-0')?.textContent).toContain('Initial')
       expect(find('cloud-task-assignment-event-0')?.textContent).toContain('Release group')

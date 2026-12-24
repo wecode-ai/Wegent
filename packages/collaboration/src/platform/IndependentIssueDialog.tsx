@@ -303,6 +303,11 @@ function IndependentIssueDialogContent({
       : id === userId
         ? t('personalHome.me')
         : (issue?.people[id] ?? `#${id}`)
+  const people = issue?.people
+  const memberNames = useMemo(
+    () => ({ get: (id: string) => (people && Object.hasOwn(people, id) ? people[id] : undefined) }),
+    [people]
+  )
   const panelActions = (
     <div className="flex shrink-0 gap-1">
       <ControlButton
@@ -762,6 +767,8 @@ function IndependentIssueDialogContent({
                               <IssueChatMessage
                                 key={message.messageId}
                                 message={message}
+                                viewerUserId={userId}
+                                memberNames={memberNames}
                                 mine={
                                   message.sender.type === 'user' &&
                                   message.sender.id === String(userId)
