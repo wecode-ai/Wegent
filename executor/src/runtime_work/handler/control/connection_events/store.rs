@@ -449,21 +449,49 @@ pub(super) fn update<T>(
     Ok(result)
 }
 
-// Only the last wait for this assignment can settle it. Decide in the
-// journal transaction so replay order cannot change the assignment result.
+// A single live sibling observed by the turn rules out settlement immediately.
 pub(super) fn another_ci_wait(
     transaction: &Transaction<'_>,
     task: &str,
     id: &str,
     binding: &str,
-) -> Result<bool, AppIpcError> {
+) -> Result<Option<String>, AppIpcError> {
+    use rusqlite::OptionalExtension;
     transaction
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM records WHERE section='operations' AND task=?1
+            "SELECT id FROM records WHERE section='operations' AND task=?1
             AND status IN ('preparing','armed','pending') AND id<>?2
             AND json_extract(metadata,'$.ci_binding')=?3
-            AND json_extract(metadata,'$.wait_for_event')=1)",
+            AND json_extract(metadata,'$.wait_for_event')=1 LIMIT 1",
             params![task, id, binding],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage)
+}
+
+// Only inspect IDs observed by the completed turn. A later registration
+// must neither displace its last receipt nor settle the earlier result.
+pub(super) fn closes_observed_waits(
+    transaction: &Transaction<'_>,
+    observed: &Value,
+    closing: &[&str],
+) -> Result<bool, AppIpcError> {
+    let waits = observed.as_object().ok_or_else(ci::projection_error)?;
+    if waits.len() == 1 {
+        return Ok(true);
+    }
+    let closing: std::collections::BTreeSet<_> = closing.iter().copied().collect();
+    let remaining: Vec<_> = waits
+        .keys()
+        .filter(|id| !closing.contains(id.as_str()))
+        .collect();
+    transaction
+        .query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM json_each(?1) AS observed
+         CROSS JOIN records AS r WHERE r.section='operations' AND r.id=observed.value
+         AND r.status IN ('preparing','armed','pending'))",
+            [serde_json::to_string(&remaining).map_err(storage)?],
             |row| row.get(0),
         )
         .map_err(storage)

@@ -42,6 +42,7 @@ pub(super) fn clear_pending_settlement(record: &mut Value) -> Result<(), AppIpcE
     let fields = record.as_object_mut().ok_or_else(projection_error)?;
     fields.remove("ci_settlement_pending");
     fields.remove("ci_settlement_owner");
+    fields.remove("ci_settlement_waits");
     Ok(())
 }
 
@@ -95,6 +96,23 @@ pub(in crate::runtime_work::handler) fn waiting(link: &RuntimeTaskLink) -> bool 
     wait_ids(link).is_some()
 }
 
+pub(super) fn observed_waits(
+    link: &RuntimeTaskLink,
+    record: &Value,
+    closing: &[&str],
+) -> Option<Value> {
+    if !bound(record, link) {
+        return None;
+    }
+    let result = &link.runtime_handle["standInResult"];
+    let affected = |ids: &Value| closing.iter().any(|id| ids[*id] == true);
+    if result["status"] == "waiting_ci" && affected(&result["ciWaits"]) {
+        return Some(result["ciWaits"].clone());
+    }
+    // Completion can still arrive before the terminal projection commits.
+    wait_ids(link).filter(|ids| affected(ids)).cloned()
+}
+
 pub(in crate::runtime_work::handler) fn owns_result(
     record: &Value,
     link: &RuntimeTaskLink,
@@ -105,7 +123,10 @@ pub(in crate::runtime_work::handler) fn owns_result(
         && (record["ci_settlement_pending"] != true
             || record["ci_settlement_owner"]
                 .as_str()
-                .is_some_and(|id| result["ciWaits"][id] == true))
+                .is_some_and(|id| result["ciWaits"][id] == true)
+                && record
+                    .get("ci_settlement_waits")
+                    .is_none_or(|waits| *waits == result["ciWaits"]))
 }
 
 pub(in crate::runtime_work::handler) fn pending_result(
