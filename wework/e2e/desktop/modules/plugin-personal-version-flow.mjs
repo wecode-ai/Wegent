@@ -25,6 +25,7 @@ import { holdInstalledPluginRow } from './plugin-write-lease.mjs'
 import { verifyPersonalRecipientManagedInstall } from './plugin-personal-recipient-install.mjs'
 import {
   prepareAuthorAccountInstall,
+  assertAuthorMenuWithoutRepair,
   assertPersonalSourceUnchanged,
   disconnectPersonalPluginRuntime,
   resetPersonalRecipientAccount,
@@ -301,6 +302,7 @@ async function verifyAuthorCloudInstall({ cloud, control, request, recipient, ro
       await assertPersonalSourceUnchanged(source)
       const afterRefresh = await startChat(name)
       assert.ok(afterRefresh.testIds.includes('plugin-detail-actions-bar'))
+      await assertAuthorMenuWithoutRepair(control)
     }
     if (!alreadyShared) {
       await control.command('clickWhenEnabled', testId('plugin-delete-confirm-button'))
@@ -855,6 +857,15 @@ export async function verifyPersonalPluginVersionSubmission({
     expectedPlugin: after,
     expectedAccess: accessBefore,
   })
+  // Only the device socket is offline. HTTP revalidation must retire the
+  // recipient's open catalog without a reload or a device removal receipt.
+  await control.command('navigate', 'body', { value: '/plugins' })
+  await control.command('waitFor', testId('plugins-search-input'))
+  await control.command('fill', testId('plugins-search-input'), { value: after.name })
+  const stripId = `plugins-installed-strip-item-${managedRecipient.installedId}`
+  const rowId = `plugin-marketplace-row-${after.id}`
+  await control.command('waitFor', testId(rowId))
+  await control.command('waitFor', testId(stripId))
   const revokedAccess = await verifyRevocationDuringSubmission({
     cloudEnvironment,
     root,
@@ -862,6 +873,14 @@ export async function verifyPersonalPluginVersionSubmission({
     request,
     recipientToken: login.access_token,
   })
+  await waitForSnapshot(
+    control,
+    snapshot =>
+      snapshot.testIds.includes('plugins-search-input') &&
+      !snapshot.testIds.includes(rowId) &&
+      !snapshot.testIds.includes(stripId),
+    'Revocation left a stale marketplace row or installed shortcut in the recipient catalog'
+  )
   recordPhase('http-contracts')
   assert.equal(
     runtimeCost.processRestarts.length,

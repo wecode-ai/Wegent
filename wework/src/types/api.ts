@@ -1443,6 +1443,8 @@ export interface PluginMarketplaceItem {
   version?: string | null
   /** Cloud release version when an owner card displays its editable local version. */
   sharedVersion?: string | null
+  /** Renderer only. The owner's local source can override the displayed install state. */
+  accountInstalled?: boolean
   author?: string | null
   visibility: 'personal' | 'workspace' | 'public'
   featured: boolean

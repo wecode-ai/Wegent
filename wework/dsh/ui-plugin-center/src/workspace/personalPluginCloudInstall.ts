@@ -13,7 +13,10 @@ import { isPersonalMarketplaceId } from '@/features/plugins/builtinPlugins'
 import { readStoredCloudConnection } from '@/features/cloud-connection/cloudConnectionStorage'
 import { beginOperation } from '@/telemetry/operationBus'
 import type { InstalledPlugin, PluginMarketplaceItem } from '@/types/api'
-import { linkedCloudPluginId } from '@/components/plugins/installedPluginMerge'
+import {
+  hasLocalCodexMaterialization,
+  linkedCloudPluginId,
+} from '@/components/plugins/installedPluginMerge'
 import { toInstalledPluginItem } from '@/components/plugins/installedPluginPresentation'
 import { installedPluginMarketplaceId } from '@/components/plugins/pluginDistribution'
 import {
@@ -58,6 +61,29 @@ export function isLocalPersonalPlugin(plugin: InstalledPlugin): boolean {
     isPersonalMarketplaceId(installedPluginMarketplaceId(plugin) ?? '') &&
     isPackableCreatedPlugin(toInstalledPluginItem(plugin))
   )
+}
+
+/** A retained source survives uninstall. Only an installed author copy can be repaired. */
+export function personalPluginRepairSource(
+  listing: PluginMarketplaceItem | null,
+  created: InstalledPlugin | undefined,
+  installed: InstalledPlugin | undefined
+): LocalPluginSource | undefined {
+  if (listing?.accessRole !== 'owner' || listing.visibility !== 'personal') return
+  if (created && isLocalPersonalPlugin(created)) {
+    const linked = linkedCloudPluginId(created)
+    if (
+      created.spec.installState !== 'installed' ||
+      (linked !== null && linked !== Number(listing.id))
+    )
+      return
+    if (linked === null || listing.accountInstalled === false) return created
+    return
+  }
+  // Legacy unscoped links leave a materialized account row whose device state
+  // can still be not_installed. findImportedInstall verifies the author source.
+  if (installed?.spec.pluginId === Number(listing.id) && hasLocalCodexMaterialization(installed))
+    return listing.localPersonalSource ?? undefined
 }
 
 export function ownedPersonalPluginSourceKey(item: PluginMarketplaceItem | null | undefined) {

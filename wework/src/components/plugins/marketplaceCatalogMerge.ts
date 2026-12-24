@@ -143,6 +143,9 @@ export function mergeMarketplaceCatalog(
     const cloudKey = `cloud:${item.id}`
     merged.set(cloudKey, {
       ...item,
+      ...(localInstall && item.accessRole === 'owner' && item.visibility === 'personal'
+        ? { accountInstalled: item.accountInstalled ?? item.installed }
+        : {}),
       ...(matchedInstall
         ? {
             installed: true,

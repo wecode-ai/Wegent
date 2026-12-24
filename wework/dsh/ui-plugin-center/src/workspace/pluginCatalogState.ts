@@ -46,8 +46,12 @@ import { applyLivePluginCatalog } from './pluginCatalogApplyLive'
 import {
   readPersonalMarketplaceForCloudRefresh,
   mergeCloudMarketplaceRefresh,
+  reconcileMissingInstallations,
 } from './pluginCatalogRefresh'
-import { pluginInventoryReadIsCurrent } from '@/features/plugins/pluginInventory'
+import {
+  pluginInstallationReadIsCurrent,
+  pluginInventoryReadIsCurrent,
+} from '@/features/plugins/pluginInventory'
 import { recordPluginCatalogRevalidation } from '@/features/plugins/pluginRefreshDiagnostics'
 
 export interface PluginCatalogInput {
@@ -167,6 +171,7 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
   let stopLocal: (() => void) | undefined
   let localRequestKey = ''
   let cloudTimer: ReturnType<typeof setInterval> | undefined
+  let cloudRead = 0
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
   let scheduled = false
   let requestedTick = -1
@@ -303,6 +308,7 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
   }
   const refresh = (manual: boolean, reloadLocal = true) => {
     if (!listeners.size) return
+    cloudRead++
     if (manual) {
       const prefix = `${key}:${state.currentDeviceId}:`
       for (const attempt of context.ledger.autoUpdateAttemptKeys)
@@ -326,23 +332,45 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
   }
   const revalidateCloud = () => {
     if (!input.cloudMarketplaceAvailable || !listeners.size) return
-    const isCurrent = captureScope()
+    const generation = ++cloudRead
+    const inScope = captureScope()
     const inventory = getPluginMarketplaceCache(key)
-    void Promise.all([
+    const isCurrent = () =>
+      generation === cloudRead && inScope() && pluginInventoryReadIsCurrent(key, inventory)
+    return Promise.all([
       input.pluginApi.listMarketplacePlugins({ deviceId: state.currentDeviceId || undefined }),
       readPersonalMarketplaceForCloudRefresh(),
     ])
-      .then(([response, personal]) => {
-        if (!isCurrent() || !pluginInventoryReadIsCurrent(key, inventory)) return
+      .then(async ([response, personal]) => {
+        if (!isCurrent()) return
+        const previous = state.installedPlugins.map(item => item.raw)
+        const busy = () => input.pluginMutationInFlight || input.isReconcilingPlugins
+        const installed =
+          !inventory || busy()
+            ? previous
+            : await reconcileMissingInstallations(previous, response, () =>
+                input.pluginApi.listInstalledPlugins(state.currentDeviceId)
+              )
+        const removed = installed !== previous
+        if (!isCurrent()) return
+        if (removed && (busy() || !pluginInstallationReadIsCurrent(key, inventory))) return
         const items = mergeCloudMarketplaceRefresh(
           state.pluginMarketplaceState.items,
           response.items,
-          state.installedPlugins.map(item => item.raw),
+          installed,
           personal
         )
         const cached = getPluginMarketplaceCache(key)
         if (cached)
-          setPluginMarketplaceCache({ ...cached, marketplaceItems: items, fetchedAt: Date.now() })
+          setPluginMarketplaceCache(
+            {
+              ...cached,
+              marketplaceItems: items,
+              fetchedAt: Date.now(),
+              ...(removed ? { installedPlugins: installed } : {}),
+            },
+            { mutation: removed }
+          )
         if (!sameMarketplaceItems(state.marketplaceCatalogState.items, items))
           publish({
             marketplaceCatalogState: { ...state.marketplaceCatalogState, items, error: null },

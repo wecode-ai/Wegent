@@ -181,7 +181,7 @@ Synchronization and marketplace refresh preserve the author's personal source, u
 
 ## Sync a personal plugin to the current account
 
-Open **Left sidebar → Plugins → Personal creations → your plugin → More actions → Sync to current account**. **Manage plugins → Codex plugins → plugin name** opens the same details. This action appears when an account is connected, the current account owns the personal cloud listing, and the corresponding original source is available locally.
+Wework syncs personal plugins automatically after installation or import. If your installed personal plugin is missing its account association, connect your account and open **Left sidebar → Plugins → Personal creations → your plugin → More actions → Resync to current account**. **Manage plugins → Codex plugins → plugin name** opens the same details. This action is hidden when the association is healthy or the plugin is uninstalled.
 
 Use this action when an older local association cannot finish syncing after an upgrade. It confirms the association with the current account, retains an existing account installation, preserves the local original and unpublished edits, and keeps sharing permissions. The app then checks local installation state and reports success only after verification. On failure, the source remains available; check your connection and retry.
 

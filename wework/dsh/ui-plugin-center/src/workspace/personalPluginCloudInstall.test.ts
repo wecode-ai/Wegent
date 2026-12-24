@@ -17,9 +17,11 @@ import {
   requiresPluginInstallWarning,
 } from '@/components/plugins/pluginSourcePresentation'
 import { mergeInstalledPlugins } from '@/components/plugins/installedPluginMerge'
+import { sameMarketplaceItems } from '@/features/plugins/pluginMarketplaceCache'
 import {
   cancelPersonalPluginCloudInstall,
   capturePersonalPluginCloudInstall,
+  personalPluginRepairSource,
   waitForPersonalPluginPublication,
 } from './personalPluginCloudInstall'
 import { createPluginCatalogState, type PluginCatalogInput } from './pluginCatalogState'
@@ -592,6 +594,34 @@ test.each([
     expect(mocks.install).not.toHaveBeenCalled()
     expect(onInstalled).not.toHaveBeenCalled()
   }
+})
+
+test('account repair updates an otherwise unchanged author install and preserves legacy recovery', () => {
+  const local = installedItem('local-first', 'wework-personal', 'first')
+  local.raw.spec.sourcePayload = { cloudPluginId: 17 }
+  const listing = cloudRelease('first', 17)
+  listing.localPersonalSource = { marketplacePath: '/personal', pluginName: 'first' }
+  const account = installedItem('80', 'default', 'first').raw
+  account.spec.pluginId = 17
+  account.spec.releaseId = 117
+  account.spec.source.type = 'marketplace'
+  const [missing] = mergeMarketplaceCatalog([listing], [], [local.raw])
+  const [healthy] = mergeMarketplaceCatalog(
+    [{ ...listing, installed: true, installedPluginId: 80 }],
+    [],
+    [local.raw]
+  )
+  expect(missing.installed).toBe(true)
+  expect(personalPluginRepairSource(missing, local.raw, local.raw)).toBe(local.raw)
+  expect(sameMarketplaceItems([missing], [healthy])).toBe(false)
+  expect(personalPluginRepairSource(healthy, local.raw, local.raw)).toBeUndefined()
+
+  account.spec.installState = 'not_installed'
+  expect(personalPluginRepairSource(listing, undefined, account)).toBeUndefined()
+  account.spec.sourcePayload = { localPresent: true }
+  expect(personalPluginRepairSource(listing, undefined, account)).toBe(listing.localPersonalSource)
+  listing.accessRole = 'recipient'
+  expect(personalPluginRepairSource(listing, undefined, account)).toBeUndefined()
 })
 
 test.each(['author_source', 'package'])(

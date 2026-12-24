@@ -341,6 +341,8 @@ export function PluginDetailView({
 
   const actionMenu = showActionMenu ? (
     <ActionMenu
+      triggerClassName="electron-titlebar-interactive-region"
+      itemClassName="electron-titlebar-interactive-region"
       ariaLabel={t('workbench.plugins_actions', '插件操作')}
       testId={`plugin-detail-actions-${plugin.id}`}
       menuTestId={`plugin-detail-actions-menu-${plugin.id}`}
@@ -358,7 +360,7 @@ export function PluginDetailView({
           ? [
               {
                 testId: `plugin-detail-sync-account-${plugin.id}`,
-                label: t('workbench.plugins_sync_to_current_account', '同步到当前账号'),
+                label: t('workbench.plugins_sync_to_current_account', '重新同步到当前账号'),
                 disabled: syncToAccountDisabled,
                 onSelect: onSyncToAccount,
               },

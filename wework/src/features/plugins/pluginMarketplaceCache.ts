@@ -806,6 +806,7 @@ export function marketplaceItemsSignature(items: PluginMarketplaceItem[]): strin
         item.installedLocally ? '1' : '0',
         item.installedVersion ?? '',
         item.installedPluginId ?? '',
+        item.accountInstalled,
         item.updateAvailable ? '1' : '0',
         item.enabled ? '1' : '0',
         item.grantUserCount ?? 0,
@@ -849,6 +850,7 @@ export function installedPluginsSignature(items: InstalledPluginItem[]): string 
         JSON.stringify(item.raw.spec.interface),
         JSON.stringify(item.raw.spec.componentStates),
         item.raw.spec.sourcePayload?.localPresent,
+        item.raw.spec.sourcePayload?.cloudPluginId,
         JSON.stringify(item.raw.status.devices),
         pluginComponentsSignature(item.raw.spec.components),
       ].join(':')

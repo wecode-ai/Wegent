@@ -337,6 +337,26 @@ async function openPersonalPlugin(control, plugin, { refresh = false, expectedVe
   }
 }
 
+export async function assertAuthorMenuWithoutRepair(control) {
+  await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-actions-"]')
+  const edit = '[role="menuitem"][data-testid^="plugin-detail-edit-"]'
+  await control.command('waitFor', edit)
+  assert.equal(
+    Number(
+      await control.command('getElementCount', '[data-testid^="plugin-detail-sync-account-"]')
+    ),
+    0,
+    'A healthy or uninstalled author source must not offer manual account sync'
+  )
+  assert.equal(
+    await control.command('getComputedStyleValue', edit, { value: '-webkit-app-region' }),
+    'no-drag',
+    'The edit action must remain clickable over the native title bar'
+  )
+  await control.command('press', edit, { key: 'Escape' })
+  await control.command('waitFor', edit, { visible: false })
+}
+
 async function openPersonalPluginDetail(control, plugin) {
   await control.command('clickWhenEnabled', testId(`plugin-marketplace-row-${plugin.id}`))
   await control.command('waitFor', 'button[data-testid^="plugin-detail-actions-"]')
@@ -600,6 +620,7 @@ export async function verifyAuthorSourceUninstall({
   await assertSharedRelease(cloudEnvironment, plugin, access)
   await assertAccountIdentity(recipientCloud, plugin, recipient)
   await openPersonalPlugin(control, plugin, { refresh: true })
+  await assertAuthorMenuWithoutRepair(control)
   assert.equal(
     await pathExists(cache),
     false,

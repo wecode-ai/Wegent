@@ -4772,7 +4772,7 @@
     "plugin_connector_optional": "可选应用连接",
     "plugin_connector_chat_login": "此连接尚未提供页面登录入口，请在插件对话中按提示完成本机登录。",
     "plugin_connector_required": "安装和使用此插件需要授权",
-    "plugins_sync_to_current_account": "同步到当前账号",
+    "plugins_sync_to_current_account": "重新同步到当前账号",
     "plugins_sync_to_account_pending": "正在同步到当前账号…",
     "plugins_sync_to_account_failed": "同步到当前账号失败，请检查连接后重试",
     "plugins_reconciliation_complete": "插件安装状态已核对并同步",

@@ -336,6 +336,9 @@ export function createLocalFirstPluginApi(
       )
       return {
         ...response,
+        // The catalog can reuse this account read to confirm a missing installation.
+        // null means the read failed, so a partial refresh cannot retire anything.
+        accountInstallations: inventory?.items ?? null,
         items: response.items.map(item => {
           if (!item.installedPluginId || !completed.has(String(item.installedPluginId))) return item
           return {
