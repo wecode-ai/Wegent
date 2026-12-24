@@ -443,7 +443,7 @@ pub(super) async fn prepare_claude_runtime(
         })?;
     }
     let member_skills = if shared_role_skills {
-        claude_skills::Selection::prepare(request, &skills_dir)?
+        claude_skills::Selection::prepare(request, &skills_dir, &task_dir.join(".claude/skills"))?
     } else {
         claude_skills::Selection::default()
     };

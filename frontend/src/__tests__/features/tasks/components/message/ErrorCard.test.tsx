@@ -29,7 +29,7 @@ jest.mock('@/features/common/UserContext', () => ({
 }))
 
 jest.mock('@/features/tasks/hooks/useErrorRecommendations', () => ({
-  useErrorRecommendations: () => mockUseErrorRecommendations(),
+  useErrorRecommendations: (enabled?: boolean) => mockUseErrorRecommendations(enabled),
 }))
 
 function getRecommendedModel() {
@@ -120,6 +120,7 @@ describe('ErrorCard', () => {
       )
       expect(screen.getByText('errors.team_tool_permissions_conflict')).toBeInTheDocument()
       expect(screen.getByText('errors.' + hint)).toBeInTheDocument()
+      expect(mockUseErrorRecommendations).toHaveBeenCalledWith(false)
       expect(screen.queryByTestId('error-card-retry')).not.toBeInTheDocument()
       expect(
         screen.queryByTestId('error-card-model-recommend-gemini-2.5-pro')

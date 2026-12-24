@@ -31,7 +31,11 @@ pub(super) struct Selection {
 }
 
 impl Selection {
-    pub(super) fn prepare(request: &ExecutionRequest, destination: &Path) -> Result<Self, String> {
+    pub(super) fn prepare(
+        request: &ExecutionRequest,
+        destination: &Path,
+        workspace_skills: &Path,
+    ) -> Result<Self, String> {
         let stage = tempfile::tempdir().map_err(|e| e.to_string())?;
         let options = SkillDeploymentOptions {
             skills_dir: stage.path().to_owned(),
@@ -49,6 +53,11 @@ impl Selection {
             _stage: Some(stage),
             ..Default::default()
         };
+        let roots = if destination == workspace_skills {
+            &[destination][..]
+        } else {
+            &[destination, workspace_skills][..]
+        };
         for bot in request.bot.as_array().into_iter().flatten().skip(1) {
             if !nonempty_grant(bot.get("skills")) {
                 continue;
@@ -58,7 +67,7 @@ impl Selection {
                 build_skill_deployment_plan(bot, &member, options.clone()).ok_or_else(|| {
                     format!("Missing shared Skill download credentials for member {role}")
                 })?;
-            selection.add(role, Arc::new(plan), &mut occupied, destination)?;
+            selection.add(role, Arc::new(plan), &mut occupied, roots)?;
         }
         Ok(selection)
     }
@@ -68,7 +77,7 @@ impl Selection {
         role: String,
         plan: Arc<SkillDeploymentPlan>,
         occupied: &mut BTreeSet<String>,
-        destination: &Path,
+        roots: &[&Path],
     ) -> Result<(), String> {
         let mut names = BTreeMap::new();
         for name in &plan.skills {
@@ -80,7 +89,7 @@ impl Selection {
                 reference.map(|r| (r.skill_id, &r.namespace, &r.content_hash))
             ]);
             let digest = format!("{:x}", Sha256::digest(input.to_string().as_bytes()));
-            let alias = reserve_alias(&digest, occupied, destination)?;
+            let alias = reserve_alias(&digest, occupied, roots)?;
             let grant = Grant {
                 name: name.clone(),
                 reference: reference.map(|r| {
@@ -157,37 +166,42 @@ impl Selection {
 fn reserve_alias(
     digest: &str,
     occupied: &mut BTreeSet<String>,
-    destination: &Path,
+    roots: &[&Path],
 ) -> Result<String, String> {
-    for length in (24..=digest.len()).step_by(8) {
+    'candidate: for length in (24..=digest.len()).step_by(8) {
         let alias = format!("wegent-role-{}", &digest[..length]);
         if occupied.contains(&alias) {
             continue;
         }
-        match fs::symlink_metadata(destination.join(&alias)) {
-            Ok(_) => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                occupied.insert(alias.clone());
-                return Ok(alias);
+        for root in roots {
+            match fs::symlink_metadata(root.join(&alias)) {
+                Ok(_) => continue 'candidate,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("failed to check member Skill alias: {error}")),
             }
-            Err(error) => return Err(format!("failed to check member Skill alias: {error}")),
         }
+        occupied.insert(alias.clone());
+        return Ok(alias);
     }
     Err("member Skill alias conflicts with existing Skills".into())
 }
 
 #[cfg(test)]
 #[test]
-fn alias_preserves_a_primary_grant_and_an_existing_skill_entry() {
-    let directory = tempfile::tempdir().unwrap();
+fn alias_preserves_primary_home_and_workspace_skill_entries() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
     let digest = "0123456789abcdef".repeat(4);
     let primary = format!("wegent-role-{}", &digest[..24]);
     let existing = format!("wegent-role-{}", &digest[..32]);
-    fs::create_dir(directory.path().join(&existing)).unwrap();
+    let workspace_alias = format!("wegent-role-{}", &digest[..40]);
+    fs::create_dir(home.path().join(&existing)).unwrap();
+    fs::create_dir(workspace.path().join(&workspace_alias)).unwrap();
     let mut occupied = BTreeSet::from([primary]);
     assert_eq!(
-        reserve_alias(&digest, &mut occupied, directory.path()).unwrap(),
-        format!("wegent-role-{}", &digest[..40])
+        reserve_alias(&digest, &mut occupied, &[home.path(), workspace.path()]).unwrap(),
+        format!("wegent-role-{}", &digest[..48])
     );
-    assert!(directory.path().join(existing).is_dir());
+    assert!(home.path().join(existing).is_dir());
+    assert!(workspace.path().join(workspace_alias).is_dir());
 }

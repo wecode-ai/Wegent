@@ -2368,6 +2368,7 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
       const audit = coordinateAuditPath(name)
       const deviceId = target === 'local' ? TRADITIONAL_DEVICE_ID : undefined
       let subscriptionId: number | undefined
+      let completedExecutionId: number | undefined
       let taskId: number | undefined
       try {
         const { teamId, leader, worker } = await createClaudeCoordinateTeam(
@@ -2419,7 +2420,10 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
               },
             ],
           },
-          { responseContent: final },
+          {
+            toolCalls: [{ toolName: 'StructuredOutput', arguments: { final_report: final } }],
+          },
+          { responseContent: 'Structured report submitted.' },
         ])
         const created = await api.post<{ id: number }>('/api/subscriptions', {
           display_name: name,
@@ -2459,7 +2463,6 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
             }
           )
           .toBeGreaterThan(0)
-        createdTaskIds.add(taskId!)
         await waitForBackendTerminal(request, taskId!, 45_000)
         await expect
           .poll(
@@ -2473,6 +2476,7 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
             { timeout: 10_000, message: 'The scheduler records the completed subscription run' }
           )
           .toBe('COMPLETED')
+        completedExecutionId = executionId
         const detail = await api.get('/api/tasks/' + taskId)
         expect(detail.data).toMatchObject({
           status: 'COMPLETED',
@@ -2483,7 +2487,10 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
                 ? 'device-' + deviceId
                 : expect.stringMatching(/^wegent-task-/),
               status: 'COMPLETED',
-              result: expect.objectContaining({ value: expect.stringContaining(final) }),
+              result: expect.objectContaining({
+                final_report: final,
+                value: expect.stringContaining(final),
+              }),
             }),
           ]),
         })
@@ -2511,6 +2518,11 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
           { tool: worker.tool, receipt: 'MCP_RECEIPT:' + workerReceipt },
         ])
       } finally {
+        if (completedExecutionId) {
+          // Subscription tasks are outside the normal conversation deletion API.
+          const removed = await api.delete('/api/subscriptions/executions/' + completedExecutionId)
+          expect.soft(removed.status).toBe(204)
+        }
         if (subscriptionId) {
           const removed = await api.delete('/api/subscriptions/' + subscriptionId)
           expect.soft([204, 404]).toContain(removed.status)
