@@ -381,7 +381,7 @@ This controls reply confirmation independently of when processing starts. Codex 
 
 Codex tasks triggered by custom connections use the assistant’s saved task permissions and tool review settings under **Runtime environment**. This also applies to existing subscriptions without resaving them. If the assistant has full access, external events can trigger tasks with full access. Review the assistant’s permissions and receive scopes before enabling a subscription.
 
-Automatic work stops if launch-time identity verification fails, the account does not match, or the permission service rejects the credential. Missing role permissions, an unavailable permission service or a lookup exceeding two seconds cause read-only access and manual review, even for assistants with full access.
+Automatic work stops if launch-time identity verification fails, the account does not match, or the permission service rejects the credential. Signed-out local assistants use their saved runtime permissions, which can include full access. For signed-in assistants, missing role permissions, an unavailable permission service or a lookup exceeding two seconds cause read-only access and manual review, even for assistants with full access.
 
 Only automatic turns that initially obtained a cloud grant refresh it once after waiting in the queue. A turn stays read-only if the first lookup yielded no grant or if it must wait again after the refresh.
 
