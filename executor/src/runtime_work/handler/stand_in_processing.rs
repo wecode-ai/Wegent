@@ -187,10 +187,16 @@ impl RuntimeWorkRpcHandler {
             .recent_stand_in_actions(user, 30)
             .map_err(settings_error)?;
         if state["error"].is_null() {
-            let primary_enabled = store
-                .personal_stand_in(user, &self.device_id)
-                .map_err(settings_error)?["primary"]["enabled"]
-                != false;
+            let primary_enabled = match store.personal_stand_in(user, &self.device_id) {
+                Ok(settings) => settings["primary"]["enabled"] != false,
+                Err(error) => {
+                    log_executor_event(
+                        "Stand-in processing status skipped settings check",
+                        &[("user_id", user.to_string()), ("error", error.to_string())],
+                    );
+                    true
+                }
+            };
             if primary_enabled {
                 if let Some(action) = actions
                     .iter()

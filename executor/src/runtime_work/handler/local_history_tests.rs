@@ -175,6 +175,36 @@ fn archived_transcript_refresh_reads_history_without_resuming() {
             }).collect();
             let binary = root.path().join("codex-archive-reader.sh");
             let log = root.path().join("requests.jsonl");
+            let rollout = root.path().join("archived-history.jsonl");
+            let records = [
+                json!({"type":"task_started","turn_id":"turn-1","started_at":1780000000}),
+                json!({"type":"item_completed","turn_id":"turn-1","item":{
+                    "id":"user-1","type":"userMessage","content":[{"type":"text","text":"Question"}]
+                }}),
+                json!({"type":"item_completed","turn_id":"turn-1","item":{
+                    "id":"answer-1","type":"agentMessage","text":"Saved native history","phase":"final_answer"
+                }}),
+                json!({"type":"task_complete","turn_id":"turn-1","completed_at":1780000001}),
+            ];
+            fs::write(
+                &rollout,
+                records
+                    .iter()
+                    .map(|payload| json!({"type":"event_msg","payload":payload}).to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    + "\n",
+            )
+            .unwrap();
+            let archived_thread_read = json!({
+                "thread": {
+                    "id": "archived-thread",
+                    "cwd": root.path().join("project").display().to_string(),
+                    "historyMode": "paginated",
+                    "path": rollout,
+                }
+            })
+            .to_string();
             fs::write(&binary, crate::test_env::with_codex_bundled_catalog(&format!(r#"#!/bin/sh
 while IFS= read -r line; do
   printf '%s\n' "$line" >> '{}'
@@ -183,14 +213,18 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"thread/resume"'*'"threadId":"archived-thread"'*)
       printf '{{"id":%s,"error":{{"code":-32600,"message":"thread archived-thread is archived"}}}}\n' "$id" ;;
+    *'"method":"thread/timeline/list"'*'"threadId":"archived-thread"'*)
+      printf '{{"id":%s,"error":{{"code":-32600,"message":"thread archived-thread is archived"}}}}\n' "$id" ;;
+    *'"method":"thread/read"'*'"threadId":"archived-thread"'*)
+      printf '{{"id":%s,"result":%s}}\n' "$id" '{}' ;;
     *'"method":"thread/turns/list"'*)
       printf '{{"id":%s,"result":{{"data":[{{"id":"turn-1","status":"completed","items":[{{"id":"answer-1","type":"agentMessage","text":"Saved native history","phase":"final_answer"}}]}}],"nextCursor":null}}}}\n' "$id" ;;
     *)
-      printf '{{"id":%s,"result":{{"thread":{{"id":"archived-thread","turns":[]}}}}}}\n' "$id" ;;
+      printf '{{"id":%s,"result":{{"thread":{{"id":"active-thread","turns":[]}}}}}}\n' "$id" ;;
   esac
   case "$line" in *'"method":"test/stop"'*) exit 0;; esac
 done
-"#, log.display()))).unwrap();
+"#, log.display(), archived_thread_read))).unwrap();
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
             let mut handler = RuntimeWorkRpcHandler::new("device-1", binary.to_str().unwrap());
             handler.store = RuntimeWorkStore::new(root.path().join("index.json"));
@@ -227,12 +261,14 @@ done
             stale.status = "failed".into();
             stale.running = false;
             handler.upsert_local_task(stale);
-            let stale_response = handler.read_thread_transcript(json!({
-                "taskId":"stale-archived-task", "refresh":true,
-                "transcriptProtocolVersion":2,
-            }), None).await.unwrap();
-            assert!(stale_response["messages"].as_array().unwrap().iter()
-                .any(|message| message["content"] == "Saved native history"));
+            for version in [1, 2] {
+                let stale_response = handler.read_thread_transcript(json!({
+                    "taskId":"stale-archived-task", "refresh":true,
+                    "transcriptProtocolVersion":version,
+                }), None).await.unwrap();
+                assert!(stale_response["messages"].as_array().unwrap().iter()
+                    .any(|message| message["content"] == "Saved native history"));
+            }
 
             let mut active = RuntimeTaskLink::new_pending(
                 "active-task".into(), root.path().join("project").display().to_string(),
@@ -247,9 +283,13 @@ done
             let calls: Vec<Value> = fs::read_to_string(log).unwrap().lines()
                 .map(|line| serde_json::from_str(line).unwrap()).collect();
             let resumes: Vec<_> = calls.iter().filter(|call| call["method"] == "thread/resume").collect();
-            assert_eq!(resumes.len(), 2);
-            assert!(resumes.iter().any(|call| call["params"]["threadId"] == "archived-thread"));
+            assert_eq!(resumes.len(), 3);
+            assert_eq!(
+                resumes.iter().filter(|call| call["params"]["threadId"] == "archived-thread").count(),
+                2
+            );
             assert!(resumes.iter().any(|call| call["params"]["threadId"] == "active-thread"));
+            assert!(!calls.iter().any(|call| call["method"] == "thread/timeline/list"));
             assert!(!calls.iter().any(|call|
                 matches!(call["method"].as_str(), Some("thread/unarchive" | "turn/start"))));
         });

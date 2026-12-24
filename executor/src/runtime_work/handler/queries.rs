@@ -1052,6 +1052,7 @@ impl RuntimeWorkRpcHandler {
 
         // Archived sessions are readable without resuming them. Named Homes
         // also stay read-only here: a resume would retain their writer lock.
+        let mut archived_thread = false;
         if refresh
             && !local_execution_running
             && !direct_thread_override
@@ -1072,7 +1073,12 @@ impl RuntimeWorkRpcHandler {
                             ],
                         );
                     }
-                    Err(error) if codex_error_is_archived_thread(&error, &thread_id) => {
+                    Err(error)
+                        if crate::runtime_work::codex_transcript_page::codex_error_is_archived_thread(
+                            &error, &thread_id,
+                        ) =>
+                    {
+                        archived_thread = true;
                         log_executor_event(
                             "runtime work transcript resume skipped archived thread",
                             &[
@@ -1102,7 +1108,8 @@ impl RuntimeWorkRpcHandler {
                 },
                 full_content: include_full_content,
                 bounded_items: payload["transcriptProtocolVersion"] == 2,
-                prefer_rollout_history: local_link.as_ref().is_some_and(uses_rollout_history),
+                prefer_rollout_history: archived_thread
+                    || local_link.as_ref().is_some_and(uses_rollout_history),
                 include_context_usage: payload["interactionHistoryOnly"] != true,
             },
         )

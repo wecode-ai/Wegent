@@ -257,12 +257,43 @@ export function createDesktopScenario({
         })
         await control.command('waitFor', '[data-testid="stand-in-processing-open-task"]')
         await captureScreenshot(control, 'router-04-assessment-failure-recovery-entry.png')
+        const language = await control.command('getAttribute', 'html', { value: 'lang' })
+        const pausedNotice = language?.startsWith('en')
+          ? 'The default assistant is paused and cannot run background checks.'
+          : '默认助理已暂停接收，无法执行后台检查。'
+        const beforePause = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
+        await rpc(control, 'runtime.stand_in.personal.save', {
+          userId: USER,
+          settings: { ...beforePause, primary: { ...beforePause.primary, enabled: false } },
+        })
+        const pausedStatus = await rpc(control, 'runtime.stand_in.processing.status', {
+          userId: USER,
+        })
+        assert.equal(
+          pausedStatus.error,
+          null,
+          'Pausing the primary stand-in must hide stale coordinator failures from processing status'
+        )
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-processing-check"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', '[data-testid="stand-in-processing-notice"]', {
+          text: pausedNotice,
+          timeoutMs: uiTimeoutMs,
+        })
+        const pausedSettings = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
+        await rpc(control, 'runtime.stand_in.personal.save', {
+          userId: USER,
+          settings: { ...pausedSettings, primary: { ...pausedSettings.primary, enabled: true } },
+        })
+        const resumedStatus = await rpc(control, 'runtime.stand_in.processing.status', {
+          userId: USER,
+        })
+        assert.equal(resumedStatus.error?.code, 'coordination_stopped')
         failAssessment = false
         await control.command('click', '[data-testid="stand-in-processing-check"]')
         const isRecoveredAssessment = action =>
-          action.kind === 'assess' &&
-          action.id !== failedAction.id &&
-          action.status === 'succeeded'
+          action.kind === 'assess' && action.id !== failedAction.id && action.status === 'succeeded'
         const settled = await until(
           () => rpc(control, 'runtime.stand_in.processing.status', { userId: USER }),
           state =>

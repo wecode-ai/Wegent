@@ -458,12 +458,6 @@ fn codex_error_is_missing_rollout(error: &str, thread_id: &str) -> bool {
         && error.contains(&thread_id.to_ascii_lowercase())
 }
 
-fn codex_error_is_archived_thread(error: &str, thread_id: &str) -> bool {
-    let error = error.to_ascii_lowercase();
-    let thread = thread_id.to_ascii_lowercase();
-    error.contains("is archived") && (thread.is_empty() || error.contains(&thread))
-}
-
 fn task_goal_missing_session(link: &RuntimeTaskLink) -> Value {
     json!({
         "success": false,

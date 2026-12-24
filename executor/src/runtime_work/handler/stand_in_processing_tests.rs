@@ -1457,3 +1457,83 @@ fn paused_primary_hides_stale_coordinator_failure_from_processing_status() {
         .unwrap();
     assert!(paused["error"].is_null());
 }
+
+#[test]
+fn processing_status_isolates_invalid_personal_settings_and_preserves_diagnostics() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, _settings) = fixture(root.path());
+    store
+        .enqueue_stand_in_event(7, json!("isolated"), connection_event())
+        .unwrap();
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: task_id(7),
+        runtime: "codex".into(),
+        status: "failed".into(),
+        runtime_handle: json!({
+            "origin": {"type": "stand_in_coordinator", "userId": 7},
+            "lastError": "previous failure"
+        }),
+        ..Default::default()
+    });
+    let connection = rusqlite::Connection::open(handler.task_store_path.as_ref()).unwrap();
+    connection
+        .execute(
+            "UPDATE loop_items SET metadata = ?1 WHERE id = 'personal-stand-in:7'",
+            rusqlite::params![json!({
+                "userId": 7,
+                "executionDeviceId": "mac",
+                "primary": {
+                    "enabled": true,
+                    "teamRef": 123,
+                    "dingtalk": [],
+                    "connections": []
+                },
+                "roles": []
+            })
+            .to_string()],
+        )
+        .unwrap();
+    assert!(store.personal_stand_in(7, &handler.device_id).is_err());
+
+    let status = handler
+        .stand_in_processing_status(json!({"userId": 7}))
+        .unwrap();
+    assert_eq!(status["pendingCount"], 1);
+    assert_eq!(status["taskId"], task_id(7));
+    assert!(status["actions"].is_array());
+    assert!(status["feedbackAttention"].is_object());
+    assert_eq!(status["error"]["code"], "coordinator_failed");
+}
+
+#[tokio::test]
+async fn implicit_primary_is_not_revoked_during_coordination_assessment() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut settings) = fixture(root.path());
+    let mut state = store.stand_in_processing_state(7).unwrap();
+    state["batchId"] = json!("batch-implicit");
+    store.save_stand_in_processing_state(7, &state).unwrap();
+    let action = json!({
+        "id": "assess-implicit",
+        "kind": "assess",
+        "batchId": "batch-implicit",
+        "arguments": {"instructions": "Assess batch"}
+    });
+
+    settings["primary"]["enabled"] = json!(false);
+    let paused_error = handler
+        .execute_coordination_assessment(&store, 7, &settings, &action)
+        .await
+        .unwrap_err();
+    assert_eq!(paused_error.code, "stale_context");
+
+    settings.as_object_mut().unwrap().remove("primary");
+    let implicit_result = handler
+        .execute_coordination_assessment(&store, 7, &settings, &action)
+        .await;
+    if let Err(error) = implicit_result {
+        assert_ne!(
+            error.code, "stale_context",
+            "Implicit primary must not be revoked before preparing background execution"
+        );
+    }
+}
