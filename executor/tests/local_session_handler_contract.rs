@@ -192,6 +192,8 @@ async fn running_session_gateway_proxies_http_and_websocket_to_code_server() {
     let _gateway_host = EnvGuard::set("DEVICE_SESSION_GATEWAY_HOST", "127.0.0.1");
     let _gateway_port = EnvGuard::set("DEVICE_SESSION_GATEWAY_PORT", "0");
     let _password = EnvGuard::set("CODE_SERVER_PASSWORD", "configured-secret");
+    let _proxy = EnvGuard::set("DEVICE_IDE_PROXY_ORIGIN", "https://proxy.example.org");
+    let _web = EnvGuard::set("DEVICE_IDE_WEB_ORIGIN", "https://app.example.org");
     let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_addr = upstream_listener.local_addr().unwrap();
     let upstream = Router::new()
@@ -234,10 +236,7 @@ async fn running_session_gateway_proxies_http_and_websocket_to_code_server() {
         format!("http://127.0.0.1:{}", gateway.local_addr.port())
     );
     let http_base = format!("http://{}", gateway.local_addr);
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = gateway_client();
 
     let unauthorized = client
         .get(format!("{http_base}/s/code-http/health?token=invalid"))
@@ -314,8 +313,194 @@ async fn running_session_gateway_proxies_http_and_websocket_to_code_server() {
     );
     websocket.close(None).await.unwrap();
 
+    assert_proxied_ide_recovery(&handler, &client, gateway.local_addr, upstream_addr.port()).await;
     drop(gateway);
     upstream_task.abort();
+}
+
+fn gateway_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+async fn assert_proxied_ide_recovery(
+    handler: &Arc<Mutex<LocalSessionHandler>>,
+    client: &reqwest::Client,
+    gateway_addr: std::net::SocketAddr,
+    upstream_port: u16,
+) {
+    let http_base = format!("http://{gateway_addr}");
+    // The proxy strips the logical device prefix before forwarding to the gateway.
+    let proxied = |path: &str| {
+        client
+            .get(format!("{http_base}{path}"))
+            .header("X-Forwarded-Host", "proxy.example.org")
+            .header("X-Forwarded-Proto", "https")
+            .header("X-Forwarded-Prefix", "/cloud-1")
+    };
+    let navigate = |path: &str| proxied(path).header("Sec-Fetch-Dest", "document");
+    let untrusted = navigate("/ide/")
+        .header("X-Forwarded-Host", "other.example.org")
+        .send()
+        .await
+        .unwrap();
+    assert!(!untrusted.headers().contains_key(header::LOCATION));
+    let id = "code-0-fresh";
+    handler.lock().unwrap().sessions.insert(
+        id.to_owned(),
+        LocalSession::code_server(
+            id,
+            "launch",
+            0,
+            "/workspace".into(),
+            upstream_port,
+            9999999999,
+        ),
+    );
+    let launch = "/s/code-0-fresh/?token=launch&folder=%2Fworkspace";
+    let response = navigate(launch).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "/ide/?folder=%2Fworkspace"
+    );
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.contains("Path=/ide/; Secure; HttpOnly"));
+    assert!(!cookie.contains("=code-0-fresh.launch;"));
+    let cookie = cookie.split(';').next().unwrap();
+    let health = proxied("/ide/health?folder=%2Fworkspace")
+        .header(header::COOKIE, cookie)
+        .send()
+        .await
+        .unwrap();
+    let health_status = health.status();
+    let health_body = health.text().await.unwrap();
+    assert_eq!(
+        health_status,
+        StatusCode::OK,
+        "proxied IDE health: {health_body}"
+    );
+    assert!(health_body.contains("uri=/health?folder=%2Fworkspace"));
+    let mut stable_ws = format!("ws://{gateway_addr}/ide/ws")
+        .into_client_request()
+        .unwrap();
+    for (name, value) in [
+        ("origin", "https://proxy.example.org"),
+        ("forwarded", "host=proxy.example.org;proto=https"),
+        ("x-forwarded-host", "proxy.example.org"),
+        ("x-forwarded-proto", "https"),
+        ("x-forwarded-prefix", "/cloud-1"),
+        ("sec-websocket-protocol", "vscode"),
+        ("cookie", cookie),
+    ] {
+        stable_ws.headers_mut().insert(name, value.parse().unwrap());
+    }
+    let mut foreign = stable_ws.clone();
+    foreign
+        .headers_mut()
+        .insert(header::ORIGIN, "https://other.example.org".parse().unwrap());
+    let error = tokio_tungstenite::connect_async(foreign).await.unwrap_err();
+    assert!(
+        matches!(error, tokio_tungstenite::tungstenite::Error::Http(response) if response.status() == StatusCode::FORBIDDEN)
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(stable_ws).await.unwrap();
+    assert_eq!(
+        socket.next().await.unwrap().unwrap(),
+        TungsteniteMessage::Text("cookie=code-server-session=fake".to_owned())
+    );
+    socket.close(None).await.unwrap();
+
+    let authorize = "https://app.example.org/ide/authorize?device=cloud-1&folder=L3dvcmtzcGFjZQ";
+    let replay = navigate(launch).send().await.unwrap();
+    assert_eq!(replay.headers()[header::LOCATION], authorize);
+    assert!(!replay.headers().contains_key(header::SET_COOKIE));
+    handler
+        .lock()
+        .unwrap()
+        .sessions
+        .get_mut(id)
+        .unwrap()
+        .expires_at = 0;
+    let expired = navigate("/ide/?folder=%2Fworkspace")
+        .header(header::COOKIE, cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(expired.headers()[header::LOCATION], authorize);
+    for path in ["/ide/", "/ide/health", "/ide/?__wegent_probe=1"] {
+        let response = proxied(path)
+            .header(header::COOKIE, cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(!response.headers().contains_key(header::LOCATION));
+    }
+    for path in [
+        "/s/code-42-removed/?token=expired&folder=/ignored",
+        "/ide/project/42/",
+    ] {
+        let response = navigate(path)
+            .header(header::COOKIE, cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            "https://app.example.org/ide/authorize?device=cloud-1&project=42"
+        );
+    }
+
+    let project_id = "code-42-fresh";
+    handler.lock().unwrap().sessions.insert(
+        project_id.to_owned(),
+        LocalSession::code_server(
+            project_id,
+            "project",
+            42,
+            "/repo".into(),
+            upstream_port,
+            9999999999,
+        ),
+    );
+    let project = navigate("/s/code-42-fresh/?token=project&folder=%2Frepo&__wegent_reauth=1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(project.status(), StatusCode::FOUND);
+    let check = project.headers()[header::LOCATION].to_str().unwrap();
+    assert_eq!(check, "/ide/project/42/?folder=%2Frepo&__wegent_reauth=1");
+    let rejected = navigate(check).send().await.unwrap();
+    assert_eq!(
+        rejected.headers()[header::LOCATION],
+        "https://app.example.org/ide/authorize?device=cloud-1&project=42&failed=1"
+    );
+    let project_cookie = project.headers()[header::SET_COOKIE].to_str().unwrap();
+    let confirmed = navigate(check)
+        .header(header::COOKIE, project_cookie.split(';').next().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        confirmed.headers()[header::LOCATION],
+        "/ide/project/42/?folder=%2Frepo"
+    );
+    assert!(project_cookie.contains("Path=/ide/project/42/;"));
+    let mismatched = project_cookie
+        .split(';')
+        .next()
+        .unwrap()
+        .replace("wegent_ide_42=", "wegent_ide_0=");
+    let denied = proxied("/ide/health")
+        .header(header::COOKIE, mismatched)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -360,12 +545,14 @@ async fn running_session_gateway_supports_code_server_without_auth_cookie() {
         .unwrap()
         .unwrap();
 
-    let response = reqwest::get(format!(
-        "http://{}/s/code-none/health?token=secret&embed=1",
-        gateway.local_addr
-    ))
-    .await
-    .unwrap();
+    let response = gateway_client()
+        .get(format!(
+            "http://{}/s/code-none/health?token=secret&embed=1",
+            gateway.local_addr
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 
     drop(gateway);
@@ -1768,6 +1955,16 @@ async fn fake_code_server_websocket(
     headers: HeaderMap,
     websocket_upgrade: WebSocketUpgrade,
 ) -> Response {
+    // Match code-server's origin check, including precedence of forwarded hosts.
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let host = &headers[header::HOST];
+        if headers.contains_key("forwarded")
+            || headers.contains_key("x-forwarded-host")
+            || origin != format!("http://{}", host.to_str().unwrap()).as_str()
+        {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
     let cookie = headers
         .get(header::COOKIE)
         .and_then(|value| value.to_str().ok())

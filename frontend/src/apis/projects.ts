@@ -76,6 +76,10 @@ async function readDeletionData<T>(
 
 // Project API Services
 export const projectApis = {
+  startWeworkCodeServer(projectId: number): Promise<{ url: string }> {
+    return apiClient.post(`/projects/${projectId}/code-server?client_origin=wework`)
+  },
+
   /**
    * Get all projects for the current user
    * @param includeTasks - Whether to include tasks in the response
