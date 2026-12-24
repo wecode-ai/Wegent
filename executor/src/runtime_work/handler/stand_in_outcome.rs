@@ -575,8 +575,10 @@ mod tests {
             Outcome::public_body("    code\n[Suggested action] Approve | Private draft"),
             "    code"
         );
-        let mut task = RuntimeTaskLink::default();
-        task.runtime_handle = json!({"executionRequest":{"runtime_command_id":"now"}});
+        let mut task = RuntimeTaskLink {
+            runtime_handle: json!({"executionRequest":{"runtime_command_id":"now"}}),
+            ..Default::default()
+        };
         let target = json!({"name":"Reviewer","taskId":"trusted","deviceId":"mac"});
         let mut receipt = AcceptedDelegation {
             command: "now".into(),
