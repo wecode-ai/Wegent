@@ -41,6 +41,10 @@ describe('browser device model catalog', () => {
       'device-1',
       expect.objectContaining({ command_key: 'runtime_auth_status' })
     )
+    expect(apiClient.get).toHaveBeenCalledWith(
+      '/models/unified?include_config=true&scope=all&model_category_type=llm&client_origin=frontend',
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
     expect(models).toEqual([
       expect.objectContaining({
         name: 'gpt-5.6-sol',

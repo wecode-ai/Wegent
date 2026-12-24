@@ -18,7 +18,7 @@ import { collaborationLocationPath } from './routes'
 
 export const webProjectAgentConfigurationHost: ProjectAgentConfigurationHost = {
   async listTemplateCloudAgentModels(runtime) {
-    const { data } = await createModelApi(apiClient).listModels()
+    const { data } = await createModelApi(apiClient).listModels({ clientOrigin: 'frontend' })
     return cloudRunnerModels(data).filter(model => model.runtime === runtime)
   },
   listTemplateAgentEnvironments: listWebTemplateAgentEnvironments,

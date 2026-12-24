@@ -7,7 +7,7 @@ import { apiClient } from '@/apis/client'
 
 export async function listRuntimeModels(ipc: CloudRuntimeIpcClient, deviceId: string) {
   const [cloud, result, auth] = await Promise.all([
-    createModelApi(apiClient).listModels(),
+    createModelApi(apiClient).listModels({ clientOrigin: 'frontend' }),
     ipc.request<unknown>('runtime.codex.models.list', { includeHidden: true }, deviceId),
     deviceApis.executeCommand<unknown>(deviceId, {
       command_key: 'runtime_auth_status',

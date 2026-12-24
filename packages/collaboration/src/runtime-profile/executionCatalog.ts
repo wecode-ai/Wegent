@@ -145,10 +145,13 @@ function mapAutomationPlugins(response: unknown): WorkspaceAutomationPlugin[] {
   }));
 }
 
-export function createAutomationExecutionCatalogApi(client: {
-  get<T>(path: string): Promise<T>;
-  getCacheScope?(): unknown;
-}): SharedWorkspaceAutomationExecutionCatalogApi {
+export function createAutomationExecutionCatalogApi(
+  client: {
+    get<T>(path: string): Promise<T>;
+    getCacheScope?(): unknown;
+  },
+  clientOrigin = "wework",
+): SharedWorkspaceAutomationExecutionCatalogApi {
   const modelApi = createModelApi(client);
   return {
     async load(projectId) {
@@ -156,7 +159,7 @@ export function createAutomationExecutionCatalogApi(client: {
         client.get(
           `/v1/cloud-projects/${encodeURIComponent(projectId)}/execution-environments`,
         ),
-        modelApi.listModels(),
+        modelApi.listModels({ clientOrigin }),
         client.get("/v1/runtime-profiles"),
       ]);
       return mapAutomationExecutionCatalog(devices, models, runtimeProfiles);
