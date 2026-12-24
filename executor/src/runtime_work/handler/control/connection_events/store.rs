@@ -12,11 +12,22 @@ const TASK_PROJECTION_SQL: &str = "SELECT section,id,metadata FROM records
       AND status IN ('preparing','armed','pending','resuming_goal','needs_attention','error','delivered')
       AND metadata<>'null'";
 
+// A cancelled or delivered operation is relevant to a role stop only while
+// the journal is still waiting for the task write.
+const ACTIVE_TASK_WAITS_SQL: &str =
+    "SELECT section,id,value FROM records INDEXED BY records_task_active
+    WHERE section='operations' AND active=1 AND task=?1
+    AND (status IN ('preparing','armed','pending')
+         OR (expires IS NULL AND status IN ('needs_attention','cancelled','delivered')
+             AND json_extract(value,'$.ci_settlement_pending')=1))";
+
 // Keep receipts without public metadata outside the projection index.
 const TASK_OPERATION_INDEXES: &str = "
     CREATE INDEX IF NOT EXISTS records_task_operation
         ON records(section,task,status,json_extract(value,'$.operation_id'))
         WHERE section='operations';
+    CREATE INDEX IF NOT EXISTS records_task_active
+        ON records(task,status) WHERE section='operations' AND active=1;
     CREATE INDEX IF NOT EXISTS records_task_projection
         ON records(section,task,status)
         WHERE section='operations' AND metadata<>'null';";
@@ -47,6 +58,26 @@ pub(super) enum Scope<'a> {
 
 fn storage(error: impl std::fmt::Display) -> AppIpcError {
     AppIpcError::new("control_storage_failed", error.to_string())
+}
+
+// Goal notifications are synchronous and do not take the async send gate.
+// Lock before reading the journal and through the task write. Fixed stripes
+// bound memory without holding the global SQLite writer over task I/O.
+pub(super) struct ProjectionGuard<'a> {
+    pub(super) task: &'a str,
+    _lock: MutexGuard<'static, ()>,
+}
+
+pub(super) fn lock_projection(task: &str) -> Result<ProjectionGuard<'_>, AppIpcError> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    static LOCKS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+    let mut hash = DefaultHasher::new();
+    task.hash(&mut hash);
+    let lock = &LOCKS[hash.finish() as usize % LOCKS.len()];
+    Ok(ProjectionGuard {
+        task,
+        _lock: lock.lock().map_err(storage)?,
+    })
 }
 
 fn lock_writer() -> MutexGuard<'static, ()> {
@@ -234,7 +265,7 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
         Scope::Row(section, id) => ("SELECT section,id,value FROM records WHERE section=?1 AND id=?2", vec![section,id]),
         Scope::Task(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1", vec![task]),
         Scope::AwaitingEvent(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed')", vec![task]),
-        Scope::ActiveTaskWaits(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed','pending')", vec![task]),
+        Scope::ActiveTaskWaits(task) => (ACTIVE_TASK_WAITS_SQL, vec![task]),
         Scope::TaskProjection(task) => (TASK_PROJECTION_SQL, vec![task]),
         Scope::Waiting(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND waiting=1", vec![task]),
         Scope::TaskEvents(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 UNION ALL SELECT section,id,value FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section='operations' AND task=?1)", vec![task]),
@@ -483,9 +514,9 @@ fn has_task_operation_indexes(connection: &Connection) -> Result<bool, AppIpcErr
     connection
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='index'
-               AND name IN ('records_task_operation', 'records_task_projection')",
+               AND name IN ('records_task_operation', 'records_task_projection', 'records_task_active')",
             [],
-            |row| row.get::<_, i64>(0).map(|count| count == 2),
+            |row| row.get::<_, i64>(0).map(|count| count == 3),
         )
         .map_err(storage)
 }

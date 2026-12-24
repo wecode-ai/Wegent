@@ -321,38 +321,60 @@ impl RuntimeWorkRpcHandler {
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
         let mut cancelled = Vec::new();
-        let projected = event_store::update_and_read(
-            &self.event_subscription_path(),
-            event_store::Scope::ActiveTaskWaits(task),
-            |_, state| {
-                for record in state["operations"]
-                    .as_object_mut()
-                    .ok_or_else(denied)?
-                    .values_mut()
-                {
-                    if record["ci_binding"] == scope
-                        && record["device_id"] == self.device_id
-                        && matches!(
-                            record["status"].as_str(),
-                            Some("preparing" | "armed" | "pending")
-                        )
+        {
+            let projection = event_store::lock_projection(task)?;
+            let mut committed = None;
+            let projected = event_store::update_and_read(
+                &self.event_subscription_path(),
+                event_store::Scope::ActiveTaskWaits(task),
+                |_, state| {
+                    for record in state["operations"]
+                        .as_object_mut()
+                        .ok_or_else(denied)?
+                        .values_mut()
                     {
-                        record["status"] = json!("cancelled");
-                        mark_cloud_cancellation(record);
-                        cancelled.push(json!({"task_id":task,"device_id":self.device_id,
+                        if record["ci_settlement_pending"] == true {
+                            // Never replace a committed result with a synthetic cancellation.
+                            let first = record["status"] == "delivered"
+                                && !record["reused_operation_id"].is_string();
+                            if record["ci_settlement_owner"].is_string()
+                                && pending_result(record, link, first)
+                            {
+                                let status =
+                                    settlement_status(record).ok_or_else(projection_error)?;
+                                if committed.replace((record.clone(), status)).is_some() {
+                                    return Err(projection_error());
+                                }
+                            }
+                        } else if record["ci_binding"] == scope
+                            && record["device_id"] == self.device_id
+                            && matches!(
+                                record["status"].as_str(),
+                                Some("preparing" | "armed" | "pending")
+                            )
+                        {
+                            record["status"] = json!("cancelled");
+                            mark_cloud_cancellation(record);
+                            cancelled.push(json!({"task_id":task,"device_id":self.device_id,
                             "ci_binding":scope,"operation_id":record["operation_id"]}));
+                        }
                     }
-                }
-                Ok(())
-            },
-            event_store::Scope::TaskProjection(task),
-        )?;
-        if !self.project_task_connection_subscriptions(task, projected) {
-            return Err(projection_error());
+                    Ok(())
+                },
+                event_store::Scope::TaskProjection(task),
+            )?;
+            if !self.project_task_connection_subscriptions(&projection, projected) {
+                return Err(projection_error());
+            }
+            // The journal may have committed before an earlier task write failed.
+            if let Some((receipt, status)) = committed {
+                self.settle_delegated_ci_wait(task, &receipt, status)?;
+            } else {
+                let receipt =
+                    json!({"task_id":task, "device_id":self.device_id, "ci_binding":scope});
+                self.settle_delegated_ci_wait(task, &receipt, "cancelled")?;
+            }
         }
-        // The journal may have committed before an earlier task write failed.
-        let receipt = json!({"task_id":task, "device_id":self.device_id, "ci_binding":scope});
-        self.settle_delegated_ci_wait(task, &receipt, "cancelled")?;
         for record in cancelled {
             self.remove_queued_event_continuation(&record).await?;
         }

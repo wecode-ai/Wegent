@@ -356,6 +356,7 @@ impl RuntimeWorkRpcHandler {
         let mut persisted = record.clone();
         let task = record["task_id"].as_str().unwrap_or_default();
         mark_cloud_cancellation(&mut persisted);
+        let projection = event_store::lock_projection(task)?;
         // Snapshot before taking the event journal lock. Replays always use
         // the original generation from the committed row.
         let generation = ci::settlement_status(&persisted).and_then(|_| {
@@ -437,7 +438,7 @@ impl RuntimeWorkRpcHandler {
             event_store::Scope::TaskProjection(task),
         )?;
         if let Some(task) = record["task_id"].as_str() {
-            let persisted = self.project_task_connection_subscriptions(task, projected);
+            let persisted = self.project_task_connection_subscriptions(&projection, projected);
             if record["ci_binding"].is_string() {
                 // A confirmed deletion has no local result to settle. Keep any
                 // cloud cancellation independent of this local acknowledgement.
@@ -465,11 +466,12 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
-    pub(super) fn project_task_connection_subscriptions(
+    fn project_task_connection_subscriptions(
         &self,
-        task: &str,
+        projection: &event_store::ProjectionGuard<'_>,
         mut projected: Value,
     ) -> bool {
+        let task = projection.task;
         let Value::Object(mut operations) = projected["operations"].take() else {
             unreachable!("event subscription projection always contains operations");
         };
@@ -652,12 +654,13 @@ impl RuntimeWorkRpcHandler {
             && self.store.read_loaded_task(task, ci::waiting) != Some(true)
         {
             self.check_current_ci_binding(&link)?;
+            let projection = event_store::lock_projection(task)?;
             let projected = event_store::read(
                 &self.event_subscription_path(),
                 event_store::Scope::TaskProjection(task),
                 |state| Ok(state.clone()),
             )?;
-            if !self.project_task_connection_subscriptions(task, projected)
+            if !self.project_task_connection_subscriptions(&projection, projected)
                 || self.store.read_loaded_task(task, ci::waiting) != Some(true)
             {
                 return Err(ci::projection_error());

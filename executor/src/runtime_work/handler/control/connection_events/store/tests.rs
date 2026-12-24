@@ -466,6 +466,7 @@ fn task_projection_releases_delivered_snapshots_without_deleting_receipts() {
     connection
         .execute_batch(
             "DROP INDEX records_task_projection;
+             DROP INDEX records_task_active;
              WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<2000)
              INSERT INTO records
              SELECT section, 'receipt-' || n, value, task, source, status, expires, cloud,
@@ -477,6 +478,12 @@ fn task_projection_releases_delivered_snapshots_without_deleting_receipts() {
     prepare_existing(&path).unwrap();
 
     let connection = open(&path).unwrap();
+    let mut active = connection.prepare(ACTIVE_TASK_WAITS_SQL).unwrap();
+    assert!(!active.exists(["task"]).unwrap());
+    assert!(
+        active.get_status(StatementStatus::VmStep) < 200,
+        "role cancellation must not scan completed delivery receipts"
+    );
     let mut projection = connection.prepare(TASK_PROJECTION_SQL).unwrap();
     assert_eq!(
         projection
@@ -756,6 +763,11 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str) {
         for (id, status) in [(other, first), ("checks", terminal)] {
             wait["status"] = json!(status);
             wait["delivery_rejected"] = json!(status == "needs_attention");
+            if status == "needs_attention" {
+                wait["error_code"] = json!("assignment_revoked");
+            } else {
+                wait["error_code"] = Value::Null;
+            }
             assert_eq!(
                 handler.save_event_subscription(id, &wait).unwrap_err().code,
                 "control_storage_failed"
@@ -788,10 +800,26 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str) {
         sql.execute_batch("DROP TRIGGER interrupt_write").unwrap();
         drop(handler);
         handler = open_handler();
-        tokio::runtime::Builder::new_current_thread()
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .unwrap()
+            .unwrap();
+        if terminal == "needs_attention" {
+            let interrupted = handler.store.get_task("caller").unwrap();
+            runtime
+                .block_on(handler.cancel_role_ci_waits(&interrupted))
+                .unwrap();
+            let recovered = handler.store.get_task("caller").unwrap();
+            assert_eq!(
+                recovered.runtime_handle["standInResult"]["status"],
+                "failed"
+            );
+            assert_eq!(
+                recovered.runtime_handle["standInResult"]["errorCode"],
+                "assignment_revoked"
+            );
+        }
+        runtime
             .block_on(handler.dispatch_conversation_connection_events(true, false))
             .unwrap();
     }
@@ -801,6 +829,68 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str) {
     if terminal == "delivered" {
         assert_eq!(result["businessOutcome"], "risk");
         assert_eq!(result["status"], "done");
+    } else {
+        // Earlier rejections remain visible with their reason even when a
+        // different subscription closes the assignment.
+        let subscriptions = settled.runtime_handle["connectionEventSubscriptions"]
+            .as_array()
+            .unwrap();
+        assert!(subscriptions
+            .iter()
+            .any(|item| item["status"] == "needs_attention"
+                && item["error_code"] == "assignment_revoked"));
+        if expected == "failed" {
+            assert_eq!(result["ciDeliveryRejected"], true);
+            assert_eq!(result["errorCode"], "assignment_revoked");
+        }
     }
     assert!(result.get("ciOutcome").is_none());
+}
+
+#[test]
+fn goal_cancellation_cannot_be_overwritten_by_an_earlier_ci_projection() {
+    use crate::runtime_work::handler::control::tests::EnvGuard;
+    let _env_lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::home(root.path().to_str().unwrap());
+    let handler = RuntimeWorkRpcHandler::new("test-device", "/bin/false");
+    let task = "assigned";
+    let mut link = RuntimeTaskLink::new_pending(
+        task.into(),
+        root.path().to_string_lossy().into_owned(),
+        "Issue".into(),
+    );
+    link.runtime_handle = json!({"origin":{"type":"stand_in_task","deviceId":handler.device_id}});
+    let wait = json!({"task_id":task,"device_id":handler.device_id,"status":"armed",
+        "ci_binding":ci::binding(&link).unwrap(),"wait_for_event":true,
+        "waiting_goal":{"objective":"Check build"}});
+    handler.store.upsert_task(link);
+    handler.save_event_subscription("checks", &wait).unwrap();
+    assert_eq!(handler.store.read_task(task, ci::waiting), Some(true));
+
+    std::thread::scope(|threads| {
+        let projection = lock_projection(task).unwrap();
+        let snapshot = read(
+            &handler.event_subscription_path(),
+            Scope::TaskProjection(task),
+            |state| Ok(state.clone()),
+        )
+        .unwrap();
+        let (started, cancelling) = std::sync::mpsc::sync_channel(0);
+        let runtime = &handler;
+        let cancel = threads.spawn(move || {
+            started.send(()).unwrap();
+            runtime.cancel_connection_goal_waits(task, Some("paused"), None);
+        });
+        cancelling.recv().unwrap();
+        assert!(handler.project_task_connection_subscriptions(&projection, snapshot));
+        drop(projection);
+        cancel.join().unwrap();
+    });
+    let current = handler.store.get_task(task).unwrap();
+    assert!(!ci::waiting(&current));
+    assert_eq!(
+        current.runtime_handle["connectionEventSubscriptions"],
+        json!([])
+    );
 }
