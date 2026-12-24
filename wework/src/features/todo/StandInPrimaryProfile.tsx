@@ -469,6 +469,15 @@ function StandInPrimaryProfileEditor({
               />
             </label>
           )}
+          <div className="mb-4">
+            <AssistantInitiative
+              identity={draft}
+              prompt={teamPrompt.linked ? teamPrompt.prompt : draft.prompt}
+              planning={planning?.['@primary']}
+              disabled={blocked}
+              onChange={initiative => setDraft(current => ({ ...current, initiative }))}
+            />
+          </div>
           <label className="grid gap-2">
             <span>
               {t(
@@ -498,15 +507,6 @@ function StandInPrimaryProfileEditor({
               )}
             </span>
           </label>
-          <div className="mt-4">
-            <AssistantInitiative
-              identity={draft}
-              prompt={teamPrompt.linked ? teamPrompt.prompt : draft.prompt}
-              planning={planning?.['@primary']}
-              disabled={blocked}
-              onChange={initiative => setDraft(current => ({ ...current, initiative }))}
-            />
-          </div>
           <div className="mt-6">
             <StandInSettingsEntry
               label={t('standIn.workspace.connections')}

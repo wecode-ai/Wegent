@@ -19,20 +19,17 @@ const WORK = '核对本周交付清单并汇总依赖。'
 const OUTCOME = '已整理本周交付清单，尚待确认测试环境的使用时间。'
 const PRIMARY = '@primary'
 
-/** The owner sets a standing responsibility once. No handoff, check-now or schedule is sent. */
-export function createPlanningStory({ captureScreenshot, modelResponseTimeoutMs }) {
-  let active = false
+// Profile edits can also wake the coordinator. Only the planning story has actionable work.
+export function createPlanningAssessment(onCreate) {
   let round = 0
-  let actionId
-  let executions = 0
-
-  function assess(body) {
+  return function assess(body) {
     const read = `planning-read-${round}`
     const action = `planning-action-${round}`
     if (requestContainsToolOutput(body, action)) {
       const intent = storyToolOutput(body, action)
       assert.equal(intent.status, 'pending')
-      if (intent.kind === 'create_work') actionId = intent.id
+      if (intent.kind === 'create_work') onCreate(intent.id)
+      else assert.equal(intent.kind, 'ignore_events')
       round++
       return [assistantMessage('本轮检查完成。')]
     }
@@ -40,7 +37,8 @@ export function createPlanningStory({ captureScreenshot, modelResponseTimeoutMs 
       return standInToolCall(body, read, 'read_intake', {})
     const { snapshot } = storyToolOutput(body, read)
     const plan = snapshot.events.find(event => event.kind === 'assistant_planning')
-    if (!plan) {
+    if (!onCreate) assert.ok(plan, 'A planning request must carry an authorized planning event')
+    if (!plan || !onCreate) {
       return standInToolCall(body, action, 'ignore_events', {
         eventIds: snapshot.events.map(event => event.id),
         reason: '无需额外跟进。',
@@ -58,7 +56,16 @@ export function createPlanningStory({ captureScreenshot, modelResponseTimeoutMs 
       message: WORK,
     })
   }
+}
 
+/** The owner sets a standing responsibility once. No handoff, check-now or schedule is sent. */
+export function createPlanningStory({ captureScreenshot, modelResponseTimeoutMs }) {
+  let active = false
+  let actionId
+  let executions = 0
+  const assess = createPlanningAssessment(id => {
+    actionId = id
+  })
   return {
     handleModel(body, response) {
       if (!active || isReplyPredictionRequest(body)) return false
