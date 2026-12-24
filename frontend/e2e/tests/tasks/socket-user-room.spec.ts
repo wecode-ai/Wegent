@@ -95,8 +95,15 @@ test('invited group members can send and recover messages until their membership
     const memberSocket = memberClient.getRawSocket()!
     const initial = await stored()
     const cursor = Math.max(...initial.map(row => row.message_id))
-    const send = async (socket: typeof ownerSocket, message: string) =>
-      (await socket.timeout(8_000).emitWithAck('chat:send', { ...taskPayload, message })) as Sent
+    const send = async (socket: typeof ownerSocket, message: string, model?: string) =>
+      (await socket.timeout(8_000).emitWithAck('chat:send', {
+        ...taskPayload,
+        message,
+        ...(model && {
+          force_override_bot_model: model,
+          force_override_bot_model_type: 'user',
+        }),
+      })) as Sent
     const join = async (socket: typeof ownerSocket) =>
       socket.timeout(8_000).emitWithAck('task:join', { task_id: task.id, after_message_id: cursor })
 
@@ -176,7 +183,12 @@ test('invited group members can send and recover messages until their membership
 
     await test.step('Keep the mention flow and deny new sends after removal', async () => {
       const socket = reconnectingClient.getRawSocket()!
-      const mention = await send(socket, `@${team.name} Reply to the invited member`)
+      // The owner's private model is outside the invited member's model scope.
+      const mention = await send(
+        socket,
+        `@${team.name} Reply to the invited member`,
+        member.modelName
+      )
       expect(mention.error).toBeUndefined()
       await expect
         .poll(

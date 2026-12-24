@@ -36,8 +36,12 @@ export class HistoryAccount {
     readonly prefix: string
   ) {}
 
+  get modelName(): string {
+    return `${this.prefix}-model`
+  }
+
   async initialize(): Promise<void> {
-    const modelName = `${this.prefix}-model`
+    const modelName = this.modelName
     checked(
       await this.api.post('/api/v1/namespaces/default/models', {
         kind: 'Model',
