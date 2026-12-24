@@ -80,15 +80,18 @@ fn secure(url: &Url) -> bool {
             || url.scheme() == "http" && matches!(host, Some("localhost" | "127.0.0.1" | "[::1]")))
 }
 
+fn parse_secure_url(raw: &str, field: &str) -> Result<Url, FastApiError> {
+    Url::parse(raw.trim()).ok().filter(secure).ok_or_else(|| {
+        detail(
+            StatusCode::BAD_REQUEST,
+            format!("Connector OAuth {field} must use https"),
+        )
+    })
+}
+
 fn secure_url(raw: &str, field: &str) -> Result<String, FastApiError> {
-    let raw = raw.trim();
-    if Url::parse(raw).is_ok_and(|url| secure(&url)) {
-        return Ok(raw.to_owned());
-    }
-    Err(detail(
-        StatusCode::BAD_REQUEST,
-        format!("Connector OAuth {field} must use https"),
-    ))
+    parse_secure_url(raw, field)?;
+    Ok(raw.trim().to_owned())
 }
 
 fn client(follow: bool) -> Result<Client, FastApiError> {
@@ -214,8 +217,30 @@ fn issuer_metadata_urls(issuer: &str) -> Result<Vec<String>, FastApiError> {
     Ok(urls)
 }
 
-pub(super) async fn discover(resource: &str, custom: bool) -> Result<Metadata, FastApiError> {
-    let resource = secure_url(resource, "resource URL")?;
+/// Registration and session creation share the same personal discovery budget.
+pub(super) async fn discover(
+    resource: &str,
+    personal: Option<(&crate::ConnectorState, i64)>,
+) -> Result<Metadata, FastApiError> {
+    let url = parse_secure_url(resource, "resource URL")?;
+    let fetch = fetch_metadata(resource.trim().to_owned(), personal.is_some());
+    let Some((state, user)) = personal else {
+        return fetch.await;
+    };
+    let origin = url.origin().ascii_serialization();
+    crate::apps_installed::coordination::scope(
+        state,
+        crate::apps_installed::admission::with_capacity(&origin, user, true, async {
+            tokio::time::timeout(Duration::from_secs(30), fetch)
+                .await
+                .map_err(|_| detail(StatusCode::GATEWAY_TIMEOUT, "MCP discovery timed out"))?
+        }),
+    )
+    .await
+    .map_err(|_| detail(StatusCode::SERVICE_UNAVAILABLE, "MCP discovery busy"))?
+}
+
+async fn fetch_metadata(resource: String, custom: bool) -> Result<Metadata, FastApiError> {
     let client = if custom {
         super::personal::client(&resource)
             .await

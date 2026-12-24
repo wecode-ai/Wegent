@@ -94,20 +94,7 @@ async fn register(
     {
         return Err(invalid());
     }
-    let origin = url.origin().ascii_serialization();
-    let metadata = crate::apps_installed::coordination::scope(
-        services.state,
-        crate::apps_installed::admission::with_capacity(&origin, user.users_id, true, async {
-            tokio::time::timeout(
-                Duration::from_secs(30),
-                provider::discover(url.as_str(), true),
-            )
-            .await
-            .map_err(|_| detail(StatusCode::GATEWAY_TIMEOUT, "MCP discovery timed out"))?
-        }),
-    )
-    .await
-    .map_err(|_| detail(StatusCode::SERVICE_UNAVAILABLE, "MCP discovery busy"))??;
+    let metadata = provider::discover(url.as_str(), Some((services.state, user.users_id))).await?;
     if metadata.registration_endpoint.is_none() {
         return Err(detail(
             StatusCode::UNPROCESSABLE_ENTITY,

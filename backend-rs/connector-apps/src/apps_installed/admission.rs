@@ -200,3 +200,21 @@ async fn server_failures_open_only_one_origin_and_backoff_expires() {
     tokio::time::advance(Duration::from_secs(10)).await;
     assert!(!failures.blocked("a", 5));
 }
+
+#[tokio::test(start_paused = true)]
+async fn saturated_caller_cannot_start_discovery_for_another_origin() {
+    let user = 912345;
+    let caller = Limit::get(format!("user:{user}"), 8);
+    let permits = caller.permits.acquire_many(8).await.unwrap();
+    let blocked = with_capacity("https://other.example", user, true, async {
+        panic!("discovery started without a user permit");
+    })
+    .await;
+    assert!(matches!(blocked, Err(McpError::Busy)));
+    drop(permits);
+    assert!(
+        with_capacity("https://other.example", user, true, async {})
+            .await
+            .is_ok()
+    );
+}

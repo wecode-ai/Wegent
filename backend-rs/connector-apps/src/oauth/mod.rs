@@ -115,7 +115,8 @@ async fn begin_session(
     let dynamic = if slug == "github" {
         None
     } else {
-        let metadata = provider::discover(&app.mcp_url, personal::custom(&app.slug)).await?;
+        let caller = personal::custom(&app.slug).then_some((services.state, user_id));
+        let metadata = provider::discover(&app.mcp_url, caller).await?;
         let redirect = config::env_or_dotenv("CONNECTOR_OAUTH_REDIRECT_URI")
             .unwrap_or_else(|| DEFAULT_CALLBACK.to_owned());
         let registration = dynamic_client(services, &app, &metadata, &redirect, preferred).await?;
