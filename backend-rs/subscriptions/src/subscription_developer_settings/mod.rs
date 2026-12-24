@@ -66,6 +66,9 @@ use crate::subscriptions_list::KindRow;
 use crate::user_reader::USER_BY_ID_QUERY;
 
 mod body;
+mod confirmation;
+
+pub use confirmation::{BindingConfirmation, ConfirmedBinding, confirm_developer_binding};
 
 use body::{BindingInput, UpdateRequest};
 
