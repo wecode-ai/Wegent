@@ -255,7 +255,11 @@ export function createDesktopScenario({
         visible: true,
         timeoutMs: uiTimeoutMs,
       })
-      assert.equal(readTask().status, 'failed', 'Missing Keychain item must fail the turn')
+      assert.equal(
+        readTask().local_execution?.status,
+        'failed',
+        'Missing Keychain item must fail the turn'
+      )
       assert.equal(model.requestCount, before)
 
       await settings('app')
