@@ -18,6 +18,7 @@ import {
   TERMINAL_HISTORY_SEARCH_CASES,
   TERMINAL_HISTORY_TURN_COUNT as TURN_COUNT,
   assertAsyncHistoryUnloaded,
+  historyReplyPresentations,
   seedNativeTerminalHistory,
   terminalHistoryAssistantEvents,
   terminalHistoryCompletion,
@@ -201,7 +202,13 @@ async function seedHistory(cloud, taskId, nativeTaskId) {
     const assistantEvents = terminalHistoryAssistantEvents(index, text, turnId)
     for (const payload of [
       { type: 'task_started', turn_id: turnId, model_context_window: null },
-      { type: 'user_message', message: prompt(index), text_elements: [], local_images: [] },
+      {
+        type: 'user_message',
+        client_id: turnId + '-user',
+        message: prompt(index),
+        text_elements: [],
+        local_images: [],
+      },
       ...assistantEvents,
       terminalHistoryCompletion(turnId, assistantEvents.at(-1).message, terminal),
     ]) {
@@ -220,6 +227,10 @@ async function seedHistory(cloud, taskId, nativeTaskId) {
   }
   delete task.runtime_handle?.completedTranscriptMessages
   delete task.runtime_handle?.completedTranscriptThreadId
+  task.runtime_handle.userMessagePresentations = [
+    ...(task.runtime_handle.userMessagePresentations ?? []),
+    ...historyReplyPresentations(records),
+  ]
   const cachedTask = createCachedHistoryTask(task)
   index.tasks[cachedTask.local_task_id] = cachedTask
   const inventoryTask = {
@@ -233,6 +244,10 @@ async function seedHistory(cloud, taskId, nativeTaskId) {
   const nativeTask = Object.values(index.tasks).find(value => value.local_task_id === nativeTaskId)
   assert.ok(nativeTask?.thread_id, 'The native cloud fixture has no completed Codex thread')
   seedNativeTerminalHistory(cloud.remoteCodexHome, nativeTask.thread_id)
+  nativeTask.runtime_handle.userMessagePresentations = [
+    ...(nativeTask.runtime_handle.userMessagePresentations ?? []),
+    ...historyReplyPresentations(),
+  ]
   delete nativeTask.runtime_handle?.completedTranscriptMessages
   delete nativeTask.runtime_handle?.completedTranscriptThreadId
   await writeFile(indexPath, `${JSON.stringify(index)}\n`)

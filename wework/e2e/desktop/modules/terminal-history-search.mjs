@@ -252,6 +252,46 @@ export const terminalHistoryUserText = (index, fallbackText) => {
   return fallbackText
 }
 
+// Persist the same explicit question identities as a submitted async answer.
+// Legacy Codex numbers text items across the rollout, starting at item-1.
+// Native history already has stable item IDs in the seeded thread.
+export function historyReplyPresentations(rollout) {
+  const prefix = rollout ? 'cloud-search-turn-' : 'native-search-turn-'
+  const questionIds = new Map()
+  if (rollout) {
+    let ordinal = 0
+    let turnId
+    for (const { type, payload } of rollout) {
+      if (type !== 'event_msg') continue
+      if (payload.type === 'task_started') turnId = payload.turn_id
+      if (
+        payload.type === 'user_message' ||
+        (payload.type === 'agent_message' && payload.message)
+      ) {
+        ordinal++
+        if (payload.questions?.length) questionIds.set(turnId, `item-${ordinal}`)
+      }
+    }
+  }
+  return [
+    [ASYNC_QUESTION_TURN, ASYNC_REPLY_TURN, ASYNC_ANSWER],
+    [COMMENT_QUESTION_TURN, COMMENT_REPLY_TURN, 'yes'],
+  ].map(([questionTurn, replyTurn, answer]) => {
+    const turnId = prefix + replyTurn
+    const interactionScope = prefix + questionTurn
+    const questionItemId = rollout
+      ? questionIds.get(interactionScope)
+      : interactionScope + '-assistant-0'
+    assert.ok(questionItemId, 'The history fixture is missing its async question')
+    return {
+      turnId,
+      clientUserMessageId: turnId + '-user',
+      content: terminalHistoryUserText(replyTurn, ''),
+      questionReplies: [{ questionItemId, interactionScope, questionId: 'question_1', answer }],
+    }
+  })
+}
+
 export async function assertAsyncHistoryUnloaded(control) {
   assert.equal(Number(await control.command('getElementCount', QUESTION_REPLIES)), 0)
   const initialText = await control.command('getText', HISTORY_TRANSCRIPT_CONTENT_SELECTOR)
