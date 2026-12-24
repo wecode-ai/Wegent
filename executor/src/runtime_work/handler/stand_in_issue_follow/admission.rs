@@ -224,7 +224,12 @@ impl RuntimeWorkRpcHandler {
                 if self.close_terminal_issue_follow(store, subscription, &issue["status"])? {
                     continue;
                 }
-                if origin.is_null() || subscription["taskId"] != feedback["taskId"] {
+                if origin.is_null()
+                    || subscription["taskId"] != feedback["taskId"]
+                    || !self
+                        .authorized_agent_result(user, subscription, feedback)
+                        .await?
+                {
                     continue;
                 }
                 if matches!(

@@ -14,6 +14,8 @@ struct Request {
     user_id: Option<i32>,
     agent: Option<Agent>,
     title: Option<String>,
+    parent_issue_id: Option<String>,
+    due_at: Option<String>,
     issue_id: Option<String>,
 }
 
@@ -41,6 +43,16 @@ impl Request {
             || request.user_id.is_some() == request.agent.is_some()
             || request.user_id.is_some_and(|id| id <= 0)
             || request.title.is_some() == request.issue_id.is_some()
+            || (request.issue_id.is_some()
+                && (request.parent_issue_id.is_some() || request.due_at.is_some()))
+            || request
+                .parent_issue_id
+                .as_ref()
+                .is_some_and(|id| id.trim().is_empty() || id.len() > 64)
+            || request
+                .due_at
+                .as_ref()
+                .is_some_and(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err())
             || request
                 .title
                 .as_ref()
@@ -48,7 +60,7 @@ impl Request {
             || request
                 .issue_id
                 .as_ref()
-                .is_some_and(|s| s.trim().is_empty() || s.len() > 128)
+                .is_some_and(|s| s.trim().is_empty() || s.len() > 64)
         {
             return Err(invalid(
                 "Choose one recipient and either a new title or the existing Issue",
@@ -56,7 +68,7 @@ impl Request {
         }
         if let Some(agent) = &request.agent {
             if agent.team <= 0
-                || agent.instance.trim().is_empty()
+                || !receipts::valid_key(&agent.instance)
                 || agent.device_id.is_some() == agent.device_grant_id.is_some()
                 || agent.model.is_some() == agent.model_grant_id.is_some()
             {
@@ -69,10 +81,18 @@ impl Request {
     }
 
     fn receipt(&self, owner: i64) -> String {
+        self.receipt_for(owner, self.issue_id.as_deref())
+    }
+
+    fn receipt_for(&self, owner: i64, issue: Option<&str>) -> String {
         let address = self.agent.as_ref().map(|a| (a.team, &a.instance));
+        // A child belongs to one parent. Once created its own ID is the
+        // canonical scope, including when the caller resumes without the parent.
+        let parent = self.parent_issue_id.as_deref().filter(|_| issue.is_none());
         let key = json!([
             owner,
-            self.issue_id,
+            issue,
+            parent,
             self.intent_key.trim(),
             self.user_id,
             address
@@ -82,6 +102,12 @@ impl Request {
 
     fn create_body(&self, key: &str) -> Value {
         let mut body = json!({"request_id":key,"title":self.title,"description":self.message});
+        if let Some(parent) = &self.parent_issue_id {
+            body["parent_id"] = json!(parent);
+        }
+        if let Some(date) = &self.due_at {
+            body["due_at"] = json!(date);
+        }
         if let Some(person) = self.user_id {
             body["participants"] = json!([person]);
             body["assignee_id"] = json!(person);
@@ -196,6 +222,7 @@ impl RuntimeWorkRpcHandler {
                 return Err(denied("The selected instance is no longer active"));
             }
         }
+        let mut assignment = Value::Null;
         let id = if let Some(existing) = &request.issue_id {
             existing.clone()
         } else {
@@ -207,6 +234,15 @@ impl RuntimeWorkRpcHandler {
                 Some(&request.create_body(&key)),
             )
             .await?;
+            if request
+                .user_id
+                .is_some_and(|user| issue["assignee_id"] != user)
+            {
+                return Err(denied(
+                    "The original Issue was reassigned. Review its current owner.",
+                ));
+            }
+            assignment = issue["metadata"]["assignment_id"].clone();
             issue["id"]
                 .as_str()
                 .ok_or_else(|| invalid("Missing Issue receipt"))?
@@ -214,7 +250,9 @@ impl RuntimeWorkRpcHandler {
         };
         let source = json!({"projectStore":"independent","issueId":id});
         let mut result = json!({"issueId":id,"userId":request.user_id});
-        if let Some(agent) = request.agent {
+        if let Some(agent) = &request.agent {
+            // A retry after an uncertain POST already knows the canonical Issue.
+            let key = request.receipt_for(identity.user, Some(&id));
             let path = issue_path(&[
                 "v1",
                 "personal-issues",
@@ -226,28 +264,27 @@ impl RuntimeWorkRpcHandler {
             let body = json!({"request_id":key,"instance_id":agent.instance,"message":request.message,
                 "device_id":agent.device_id,"model":agent.model,"model_grant_id":agent.model_grant_id,
                 "device_grant_id":agent.device_grant_id});
-            self.issue_follow_context(&store, identity, command).await?;
-            let receipt =
-                match Self::runtime_http_on(&connection, Method::POST, &path, Some(&body)).await {
-                    Ok(value) => value,
-                    Err(error) => return Ok(unconfirmed(result, error)),
-                };
-            let run = receipt["run_id"]
-                .as_str()
-                .ok_or_else(|| invalid("Missing run receipt"))?;
             let mut target = source_from_args(&source)?;
-            target["run"] = json!({"issue_id":id,"team_id":agent.team,"run_id":run});
+            target["run"] = json!({"issue_id":id,"team_id":agent.team,"request_id":key,"instance_id":agent.instance});
             target["instance"] = json!(agent.instance);
-            result["receipt"] = receipt;
             let follow = self
                 .follow_created_issue(&store, identity, command, target)
-                .await;
-            return Ok(with_tracking(result, follow));
+                .await?;
+            result["followId"] = follow["follow"]["id"].clone();
+            self.issue_follow_context(&store, identity, command).await?;
+            match Self::runtime_http_on(&connection, Method::POST, &path, Some(&body)).await {
+                Ok(receipt) => result["receipt"] = receipt,
+                Err(error) => return Ok(unconfirmed(result, error)),
+            }
+            return Ok(result);
         }
         if request.issue_id.is_none() {
             result["assigned"] = json!(true);
+            let mut target = source_from_args(&source)?;
+            target["assignmentId"] = assignment;
+            target["recipient"] = json!(request.user_id);
             let follow = self
-                .follow_created_issue(&store, identity, command, source_from_args(&source)?)
+                .follow_created_issue(&store, identity, command, target)
                 .await;
             return Ok(with_tracking(result, follow));
         }
@@ -276,7 +313,14 @@ impl RuntimeWorkRpcHandler {
         let (role, _) = self.issue_follow_context(store, identity, command).await?;
         // A new Issue is empty before this command. Include replies committed
         // before the create response arrived, including after a lost receipt.
-        let spec = json!({"userId":identity.user,"deviceId":self.device_id,"roleId":role["id"],
+        let mut source = source;
+        let assignment = source
+            .as_object_mut()
+            .and_then(|obj| obj.remove("assignmentId"));
+        let recipient = source
+            .as_object_mut()
+            .and_then(|obj| obj.remove("recipient"));
+        let spec = json!({"recipient":recipient,"assignmentId":assignment,"userId":identity.user,"deviceId":self.device_id,"roleId":role["id"],
             "taskId":identity.task_id,"scope":"explicit","source":source,
             "activation":chrono::Utc::now().to_rfc3339(),"cursor":0,"managed":true});
         let id = LocalTaskStore::issue_comment_subscription_id(&spec);
@@ -321,6 +365,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_retry_with_the_returned_issue_uses_the_same_instance_receipt() {
+        let mut args = json!({"title":"Review","agent":{"teamId":7,"instanceId":"service",
+            "model_grant_id":"m","device_grant_id":"d"},"intentKey":"f17","message":"reproduce"});
+        let first = Request::parse(&args).unwrap();
+        args.as_object_mut().unwrap().remove("title");
+        args["issueId"] = json!("issue");
+        let retry = Request::parse(&args).unwrap();
+        assert_eq!(first.receipt_for(5, Some("issue")), retry.receipt(5));
+        assert_ne!(first.receipt(5), retry.receipt(5));
+    }
+
+    #[test]
     fn retries_share_a_receipt_but_other_scopes_do_not() {
         let mut args =
             json!({"userId":5,"title":"Review","intentKey":"ticket-5","message":"Review report"});
@@ -329,6 +385,18 @@ mod tests {
         assert_eq!(request.create_body(&key)["participants"], json!([5]));
         assert_eq!(Request::parse(&args).unwrap().receipt(4), key);
         assert_ne!(request.receipt(3), key);
+        let mut child = args.clone();
+        child["parentIssueId"] = json!("quarter");
+        child["dueAt"] = json!("2027-01-05");
+        let scoped = Request::parse(&child).unwrap();
+        assert_ne!(scoped.receipt(4), key);
+        let body = scoped.create_body(&scoped.receipt(4));
+        assert_eq!(body["parent_id"], "quarter");
+        assert_eq!(body["participants"], json!([5]));
+        assert_eq!(body["due_at"], "2027-01-05");
+        child.as_object_mut().unwrap().remove("title");
+        child["issueId"] = json!("another");
+        assert!(Request::parse(&child).is_err());
         args["userId"] = json!(6);
         assert_ne!(Request::parse(&args).unwrap().receipt(4), key);
         args["issueId"] = json!("issue");

@@ -129,3 +129,22 @@ fn receipt_survives_restart_and_only_closes_the_matching_activation() {
         "closed"
     );
 }
+
+#[test]
+fn an_assignee_can_reply_through_their_assistant_only_for_the_live_assignment() {
+    let sub = json!({"userId":7,"roleId":"owner","taskId":"origin","recipient":9,
+        "managed":true,"assignmentId":"delivery"});
+    let role = json!({"id":"owner","enabled":true});
+    let mut answer = json!({"issueId":"i","commentId":"c","projectStore":"independent",
+        "generationSource":"ai","publicationSource":"ai","automationDepth":1,
+        "standIn":{"userId":"9"},"answerToAssignment":"delivery"});
+    assert_eq!(
+        explicit_delivery(&sub, &role, &answer).unwrap()["reason"],
+        "reply"
+    );
+    answer["answerToAssignment"] = json!("other");
+    assert!(explicit_delivery(&sub, &role, &answer).is_none());
+    answer["answerToAssignment"] = json!("delivery");
+    answer["automationDepth"] = json!(4);
+    assert!(explicit_delivery(&sub, &role, &answer).is_none());
+}

@@ -144,11 +144,14 @@ fn event_mentions(event: &Value, user: i64) -> bool {
     })
 }
 
-fn event_actor_matches(actor: &Value, user: i64, role: &str, task: Option<&str>) -> bool {
-    let owner = actor["userId"]
+fn event_actor_id(actor: &Value) -> Option<i64> {
+    actor["userId"]
         .as_i64()
-        .or_else(|| actor["userId"].as_str().and_then(|id| id.parse().ok()));
-    owner == Some(user)
+        .or_else(|| actor["userId"].as_str().and_then(|id| id.parse().ok()))
+}
+
+fn event_actor_matches(actor: &Value, user: i64, role: &str, task: Option<&str>) -> bool {
+    event_actor_id(actor) == Some(user)
         && match (actor["taskId"].as_str(), task) {
             (Some(origin), Some(task)) => {
                 origin == task && actor["roleId"].as_str().is_none_or(|value| value == role)
@@ -342,6 +345,10 @@ fn terminal_delivery(subscription: &Value, status: &Value) -> Option<Value> {
     }))
 }
 
+fn witness_key(value: &Value) -> Option<(&str, &str)> {
+    Some((value["id"].as_str()?, value["activation"].as_str()?))
+}
+
 fn current_outcome(feedback: &Value, issue: &Value) -> bool {
     feedback["reason"] != "outcome" || feedback["event"]["outcome"] == issue["status"]
 }
@@ -350,7 +357,13 @@ fn explicit_delivery(subscription: &Value, role: &Value, event: &Value) -> Optio
     let user = subscription["userId"].as_i64()?;
     let role_id = subscription["roleId"].as_str()?;
     let task = subscription["taskId"].as_str()?;
-    let reply = event_reply_to(event, user, role_id, Some(task));
+    let delegated_answer = subscription["managed"] == true
+        && subscription["assignmentId"].is_string()
+        && subscription["assignmentId"] == event["answerToAssignment"]
+        && subscription["recipient"]
+            .as_i64()
+            .is_some_and(|owner| owner != user && event_actor_id(&event["standIn"]) == Some(owner));
+    let reply = delegated_answer || event_reply_to(event, user, role_id, Some(task));
     let mention = event_mentions(event, user);
     if !passive::comment_can_wake(event, user, role_id, task, reply || mention) {
         return None;
@@ -703,7 +716,11 @@ impl RuntimeWorkRpcHandler {
                 .any(|role| role["id"] == item["roleId"] && role["enabled"] == true)
             {
                 if item["source"]["run"].is_object() {
-                    if item["queuedReceipt"] != true {
+                    if !receipts::valid_reference(&item["source"]) {
+                        store
+                            .settle_issue_comment_subscription(&item, "unavailable")
+                            .map_err(settings_error)?;
+                    } else if item["queuedReceipt"] != true {
                         runs.push(item);
                     }
                 } else {
@@ -794,13 +811,6 @@ impl RuntimeWorkRpcHandler {
                             )? {
                                 continue;
                             }
-                            if let Some(delivery) =
-                                terminal_delivery(subscription, &page["issueStatus"])
-                            {
-                                store
-                                    .queue_issue_feedback(subscription, &delivery)
-                                    .map_err(settings_error)?;
-                            }
                             if self.close_terminal_issue_follow(
                                 store,
                                 subscription,
@@ -822,6 +832,14 @@ impl RuntimeWorkRpcHandler {
                                     "Issue comment page commit deferred",
                                     &[("code", error.code)],
                                 );
+                            } else if page["hasMore"] != true {
+                                if let Some(delivery) =
+                                    terminal_delivery(subscription, &page["issueStatus"])
+                                {
+                                    store
+                                        .queue_issue_feedback(subscription, &delivery)
+                                        .map_err(settings_error)?;
+                                }
                             }
                         }
                     }
@@ -897,8 +915,33 @@ impl RuntimeWorkRpcHandler {
             .into_iter()
             .filter_map(|item| Some((item["id"].as_str()?.to_owned(), item)))
             .collect();
+        // Do not close a managed subscription before a real answer on the
+        // same page (possibly batched or queued on a busy task) is delivered.
+        let mut blocked = std::collections::HashSet::new();
+        if local_only != Some(true) && pending.iter().any(|f| f["reason"] == "outcome") {
+            blocked.extend(
+                pending
+                    .iter()
+                    .filter(|f| {
+                        f["reason"] != "outcome" && f["event"]["projectStore"] == "independent"
+                    })
+                    .flat_map(|f| f["subscriptions"].as_array().into_iter().flatten())
+                    .filter_map(witness_key),
+            );
+        }
         let mut dispatched = std::collections::HashSet::new();
-        for feedback in &pending {
+        let mut results = HashMap::new();
+        for (index, feedback) in pending.iter().enumerate() {
+            if feedback["reason"] == "outcome"
+                && feedback["subscriptions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(witness_key)
+                    .any(|k| blocked.contains(&k))
+            {
+                continue;
+            }
             if let Some(local) = local_only {
                 if (feedback["event"]["projectStore"] == "local") != local {
                     continue;
@@ -986,6 +1029,23 @@ impl RuntimeWorkRpcHandler {
                     .settle_issue_feedback(id, "cancelled")
                     .map_err(settings_error)?;
                 continue;
+            }
+            if feedback["reason"] == "agent_result" {
+                if !results.contains_key(id) {
+                    results = self
+                        .check_pending_results(user, &pending[index..], &subscriptions)
+                        .await;
+                }
+                match results.remove(id).flatten() {
+                    Some(true) => {}
+                    Some(false) => {
+                        store
+                            .settle_issue_feedback(id, "unavailable")
+                            .map_err(settings_error)?;
+                        continue;
+                    }
+                    None => continue,
+                }
             }
             let mut result = Err(denied("Issue comment source is no longer enabled"));
             for witness in witnesses {
