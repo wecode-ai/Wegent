@@ -109,6 +109,8 @@ Backend 将 `deviceId + localTaskId` 转发给对应设备的 `runtime.tasks.tra
 
 云端和远程设备通过两段 Socket.IO ACK 返回 runtime RPC 结果：executor → Backend，以及 Backend → Wework。executor 对超过 512 KiB 的第一段 ACK 使用 `gzip+base64+json` envelope 压缩，Backend 解压并完成设备 ID 投影等服务处理；如果浏览器侧结果仍超过 512 KiB，Backend 会用同一 envelope 再压缩第二段 ACK，Wework 在交给调用方前解压。本地 App IPC 始终返回原始 JSON。每段压缩 envelope 都必须保留在 Socket.IO 1 MB 限制以内，无法满足时返回小型 `runtime_rpc_response_too_large` 错误，不能发送超限数据导致设备连接和心跳一起断开。executor 的耗时能力同步回调在独立任务中运行，避免阻塞 Socket.IO 收包循环和连接保活。
 
+Wework 通过云端 Socket.IO 请求 `runtime.tasks.list` 时携带 `taskListProtocolVersion: 1`。普通列表沿用单次响应。压缩封装超过 980,000 字节时，支持该版本的 Executor 暂存本次查询的 gzip 数据，每次返回最多 360 KiB。客户端使用同一设备和 `taskListTransfer` 中的快照 ID、偏移量续取，完成校验和解压后再发布完整列表。分块列表解压后上限为 64 MiB。每个设备连接最多保留 32 MiB 在途压缩数据，取完即释放，未取完的快照在 30 秒后过期。未协商分块的调用仍受原单包大小限制。
+
 ### Codex 会话读取路径与性能
 
 Wework 的 Codex 本机会话只使用一条主读取路径，避免列表、打开、刷新各自实现一套 transcript 逻辑：

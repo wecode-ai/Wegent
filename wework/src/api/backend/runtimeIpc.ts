@@ -20,11 +20,18 @@ export function createCloudRuntimeIpcClient(options: RuntimeIpcClientOptions) {
       method: string,
       params: Record<string, unknown> = {},
       deviceId?: string,
-      timeoutMs?: number
+      timeoutMs?: number,
+      signal?: AbortSignal
     ): Promise<T> {
       await gateRuntimeRequest(method, params, deviceId)
       // Hold only the delivery to the renderer after the real cloud operation completes.
-      const result = await client.request<T>(method, params, deviceId, timeoutMs)
+      const result = await client.request<T>(
+        method,
+        params,
+        deviceId,
+        timeoutMs,
+        ...(signal ? [signal] : [])
+      )
       return gateRuntimeResponse(method, params, result, () => new Error(`${method} timed out`), {
         deviceId,
       })

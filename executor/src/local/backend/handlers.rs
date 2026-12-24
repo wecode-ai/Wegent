@@ -358,6 +358,16 @@ where
                         return Some(runtime_error_response(error));
                     }
                 }
+                let transfer = (method == "runtime.tasks.list"
+                    && payload["payload"]["taskListProtocolVersion"] == 1)
+                    .then(super::socket_transport::inbound_task_lists)
+                    .flatten();
+                if let (Some(store), Some(cursor)) = (
+                    transfer.as_ref(),
+                    payload["payload"].get("taskListTransfer"),
+                ) {
+                    return Some(store.resume(cursor));
+                }
                 let request_id = payload
                     .get("request_id")
                     .and_then(Value::as_str)
@@ -454,7 +464,7 @@ where
                     .unwrap_or(true);
                 let logical_error = response.get("error").cloned();
                 let logical_error_code = response.get("code").cloned();
-                let response = encode_runtime_rpc_response(&method, response);
+                let response = encode_runtime_rpc_response(&method, response, transfer.as_ref());
                 write_executor_log_line(&format_executor_log(
                     "runtime:rpc responded",
                     &[

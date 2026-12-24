@@ -2568,7 +2568,8 @@ export function createRuntimeWorkApiFromIpc(
               ? { localIssueUserIds: options.localIssueUserIds }
               : {}),
           },
-          localDeviceId
+          localDeviceId,
+          requestOptions?.signal ? { signal: requestOptions.signal } : undefined
         )
         const responseReceivedAt = nowMs()
         if (identity) {

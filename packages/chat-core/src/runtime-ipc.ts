@@ -1,5 +1,5 @@
 import { createSocketClient, type AuthenticatedSocketClient, type SocketAccount } from "./socket";
-import { readRuntimeTranscript } from "./runtime-transcript-transport";
+import { readRuntimeTaskList, readRuntimeTranscript } from "./runtime-transcript-transport";
 
 export interface RuntimeEvent {
   event: string;
@@ -47,6 +47,7 @@ export interface CloudRuntimeIpcClient {
     params?: Record<string, unknown>,
     deviceId?: string,
     timeoutMs?: number,
+    signal?: AbortSignal,
   ) => Promise<T>;
   subscribe: (handler: (event: RuntimeEvent) => void) => Promise<() => void>;
   reconnect: () => Promise<void>;
@@ -77,7 +78,15 @@ export function createCloudRuntimeIpcClient(
       timeoutMs = method === "runtime.tasks.transcript.search"
         ? TRANSCRIPT_SEARCH_TIMEOUT_MS
         : ACK_TIMEOUT_MS,
+      signal?: AbortSignal,
     ): Promise<T> {
+      if (method === 'runtime.tasks.list') {
+        return readRuntimeTaskList<T>(
+          params,
+          query => emitRuntimeRequest(client, method, query, deviceId, timeoutMs),
+          signal
+        )
+      }
       if (
         method === "runtime.tasks.transcript" &&
         params.transcriptProtocolVersion === undefined

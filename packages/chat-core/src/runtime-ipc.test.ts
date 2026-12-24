@@ -229,6 +229,61 @@ describe("createCloudRuntimeIpcClient", () => {
     client.dispose();
   });
 
+  it('keeps cloud task list filters and rejects a changed snapshot before publishing', async () => {
+    const content = Array.from({ length: 26000 }, (_, i) =>
+      createHash('sha256').update(String(i)).digest('hex')
+    ).join('')
+    const expected = { success: true, workspaces: [{ tasks: [{ title: content }] }] }
+    const bytes = gzipSync(JSON.stringify(expected))
+    const chunk = 360 * 1024
+    expect(bytes.length).toBeGreaterThan(2 * chunk)
+    let changed = false
+    let abortAfterFirst: AbortController | undefined
+    socket.emit.mockImplementation((_event, request, acknowledge) => {
+      expect(request.device_id).toBe('cloud-device')
+      expect(request.params).toMatchObject({ pendingOnly: true, taskListProtocolVersion: 1 })
+      const cursor = request.params.taskListTransfer
+      abortAfterFirst?.abort()
+      const offset = cursor?.offset ?? 0
+      if (cursor) expect(cursor.snapshotId).toBe('a'.repeat(32))
+      const end = Math.min(offset + chunk, bytes.length)
+      acknowledge({
+        ok: true,
+        result: {
+          success: true,
+          taskListProtocolVersion: 1,
+          transfer: {
+            snapshotId: (changed && offset ? 'b' : 'a').repeat(32),
+            offset,
+            totalBytes: bytes.length,
+            encoding: 'gzip+base64+json',
+            nextOffset: end < bytes.length ? end : null,
+            payload: bytes.subarray(offset, end).toString('base64'),
+          },
+        },
+      })
+    })
+    const client = createCloudRuntimeIpcClient({
+      socketBaseUrl: 'https://cloud.example.com',
+      socketPath: '/socket.io',
+      getToken: () => 'token',
+    })
+    const list = () => client.request('runtime.tasks.list', { pendingOnly: true }, 'cloud-device')
+    await expect(list()).resolves.toEqual(expected)
+    changed = true
+    await expect(list()).rejects.toThrow('incomplete cloud task list')
+    const controller = new AbortController()
+    abortAfterFirst = controller
+    const pending = client.request(
+      'runtime.tasks.list',
+      { pendingOnly: true },
+      'cloud-device',
+      undefined,
+      controller.signal
+    )
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
   it("assembles transcript chunks through the owning cloud device", async () => {
     const content = Array.from({ length: 18_000 }, (_, index) =>
       createHash("sha256").update(String(index)).digest("hex"),

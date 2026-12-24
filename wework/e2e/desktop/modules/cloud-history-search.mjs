@@ -1,3 +1,6 @@
+import { randomBytes } from 'node:crypto'
+import { readRuntimeTaskList } from '../../../../packages/chat-core/src/runtime-transcript-transport.ts'
+import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
 import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 import assert from 'node:assert/strict'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
@@ -72,7 +75,10 @@ async function bindLateCloudIssue(request, task, projectId, issue) {
   return { address, projectId, issue, readThreadId, threadId }
 }
 
-async function verifyLateCloudIssue(control, { address, projectId, issue, readThreadId, threadId }) {
+async function verifyLateCloudIssue(
+  control,
+  { address, projectId, issue, readThreadId, threadId }
+) {
   const rowTestId = `runtime-local-task-row-${address.taskId}`
   await ensureTaskRowVisible(control, rowTestId)
   await control.command('clickWhenEnabled', `[data-testid="${rowTestId}"]`, {
@@ -151,6 +157,26 @@ async function findRollout(directory, threadId) {
   return null
 }
 
+// Exercise both real Socket.IO hops during the existing cloud history restart.
+// A single incompressible item cannot be fixed by lowering the task count per page.
+async function verifyLargeCloudList(cloud, fixture) {
+  await withCloudRuntimeRequest(cloud, async request => {
+    const rpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
+    let chunks = 0
+    const result = await readRuntimeTaskList({}, params => {
+      chunks++
+      return rpc('runtime.tasks.list', params)
+    })
+    const task = result.workspaces
+      .flatMap(workspace => workspace.tasks)
+      .find(item => item.taskId === fixture.local_task_id)
+    assert.ok(chunks > 1, 'Expected multiple cloud inventory packets')
+    assert.ok(task?.title === fixture.title, 'Cloud inventory lost or truncated the large task')
+    const archived = await rpc('runtime.tasks.archive', { taskId: fixture.local_task_id })
+    assert.equal(archived.accepted, true, 'The inventory fixture was not archived')
+  })
+}
+
 async function seedHistory(cloud, taskId, nativeTaskId) {
   // Stop the real Executor before editing its isolated persisted fixture.
   await stopProcessGroup(cloud.remoteExecutor)
@@ -196,6 +222,14 @@ async function seedHistory(cloud, taskId, nativeTaskId) {
   delete task.runtime_handle?.completedTranscriptThreadId
   const cachedTask = createCachedHistoryTask(task)
   index.tasks[cachedTask.local_task_id] = cachedTask
+  const inventoryTask = {
+    ...cachedTask,
+    local_task_id: taskId + '-large-inventory',
+    thread_id: null,
+    title: randomBytes(800 * 1024).toString('base64'),
+    runtime_handle: {},
+  }
+  index.tasks[inventoryTask.local_task_id] = inventoryTask
   const nativeTask = Object.values(index.tasks).find(value => value.local_task_id === nativeTaskId)
   assert.ok(nativeTask?.thread_id, 'The native cloud fixture has no completed Codex thread')
   seedNativeTerminalHistory(cloud.remoteCodexHome, nativeTask.thread_id)
@@ -203,6 +237,7 @@ async function seedHistory(cloud, taskId, nativeTaskId) {
   delete nativeTask.runtime_handle?.completedTranscriptThreadId
   await writeFile(indexPath, `${JSON.stringify(index)}\n`)
   await cloud.restartCloudExecutor()
+  await verifyLargeCloudList(cloud, inventoryTask)
   return { cachedTask, legacyThreadId: task.thread_id, nativeThreadId: nativeTask.thread_id }
 }
 
@@ -223,11 +258,9 @@ async function openBoundTaskConversation(control, projectId, issueId, bindingId)
   })
   // Scheme delivery is asynchronous; retained tabs must not satisfy these clicks.
   const activeTab = '[data-workspace-tab-content][aria-hidden="false"]'
-  await control.command(
-    'waitFor',
-    `${activeTab} [data-testid="cloud-task-activity-${issueId}"]`,
-    { timeoutMs: WORKBENCH_READY_TIMEOUT_MS }
-  )
+  await control.command('waitFor', `${activeTab} [data-testid="cloud-task-activity-${issueId}"]`, {
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
   await openIssueLinkedTasks(control, selector => `${activeTab} ${selector}`)
   await control.command(
     'clickWhenEnabled',
@@ -275,7 +308,13 @@ export function createCloudHistorySearchVerification() {
         return selected.action
       }
     },
-    async verify({ cloudEnvironment: cloud, control, restartDesktopApp, workspacePath, lateBound }) {
+    async verify({
+      cloudEnvironment: cloud,
+      control,
+      restartDesktopApp,
+      workspacePath,
+      lateBound,
+    }) {
       const request = async (path, body, token = cloud.authToken, expectedStatus) => {
         const response = await fetch(`${cloud.backendUrl}${path}`, {
           ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
