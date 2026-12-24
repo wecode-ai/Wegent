@@ -35,6 +35,7 @@ import {
   forgetUnsavedWorkspaceFile,
   readUnsavedWorkspaceFile,
   saveClosingWorkspaceFile,
+  type UnsavedWorkspaceFile,
 } from './unsavedWorkspaceFiles'
 
 // Keep the retained preview observable across slower Windows IPC control round trips.
@@ -165,7 +166,7 @@ export function createFileWorkspacePanelState(
   let lifetime = 0
   let saving = false
   let activeSave: Promise<WorkspaceTextFileResponse> | null = null
-  let closedWithEdits = false
+  let closedEdits: UnsavedWorkspaceFile | null = null
   let pendingNavigation: (() => void) | null = null
   let autosaveTimer: ReturnType<typeof setTimeout> | undefined
   let autosaveKey = ''
@@ -366,6 +367,23 @@ export function createFileWorkspacePanelState(
     logFilePreviewDiagnostic(traceId, 'preview_loading_set', { requestId })
     scheduleFilePreviewMainThreadProbe(traceId, 'preview_loading_set')
     try {
+      // Look for retained edits first: the file on disk may be gone or no longer be text.
+      const unsaved = await readUnsavedWorkspaceFile(stableTarget.deviceId, entry.path)
+      if (fileRequestSequence !== requestId || !listeners.size) return
+      if (unsaved) {
+        if (deferIfEdited()) return
+        forgetUnsavedWorkspaceFile(unsaved)
+        publish({
+          binaryPreview: null,
+          preview: unsaved.file,
+          editedContent: unsaved.content,
+          loadVersion: requestId,
+          previewMode: 'source',
+          editing: true,
+          ...saveFailure(unsaved.error, t),
+        })
+        return
+      }
       const previewKind = workspaceFilePreviewKind(entry.path)
       let firstChunk: WorkspaceFileChunkResponse | null = null
       let firstChunkBytes: Uint8Array | null = null
@@ -385,21 +403,6 @@ export function createFileWorkspacePanelState(
         readAsText = isLikelyTextContent(firstChunkBytes)
       }
       if (readAsText) {
-        const unsaved = await readUnsavedWorkspaceFile(stableTarget.deviceId, entry.path)
-        if (fileRequestSequence !== requestId || !listeners.size) return
-        if (unsaved) {
-          forgetUnsavedWorkspaceFile(stableTarget.deviceId, entry.path)
-          publish({
-            binaryPreview: null,
-            preview: unsaved.file,
-            editedContent: unsaved.content,
-            loadVersion: requestId,
-            previewMode: 'source',
-            editing: true,
-            ...saveFailure(unsaved.error, t),
-          })
-          return
-        }
         const file = await readWorkspaceTextFile(
           stableTarget.deviceId,
           entry.path,
@@ -711,14 +714,49 @@ export function createFileWorkspacePanelState(
   function saveEditsOnClose() {
     const { preview, editedContent } = snapshot
     if (!stableTarget || !writeWorkspaceTextFile || !preview || !isDirty()) return
-    closedWithEdits = true
-    saveClosingWorkspaceFile(
+    closedEdits = saveClosingWorkspaceFile(
       stableTarget.deviceId,
       preview,
       editedContent,
       activeSave,
       (content, revision) =>
         writeWorkspaceTextFile(stableTarget.deviceId, preview.path, content, revision)
+    )
+  }
+  /** Continues in a panel that was hidden with edits, once the save from hiding it finishes. */
+  async function resumeClosedEdits(closed: UnsavedWorkspaceFile): Promise<void> {
+    const { preview, loadVersion } = snapshot
+    if (!callbacks || !preview) return
+    const t = callbacks.t
+    const owner = lifetime
+    // Another save would use the old revision and conflict with the one still running.
+    saving = true
+    setSaving(true)
+    activeSave = closed.settled.then(() => closed.file)
+    const file = await activeSave
+    if (!listeners.size || owner !== lifetime) return
+    saving = false
+    activeSave = null
+    if (closed.error) {
+      // This editor still holds these edits, together with anything typed since.
+      forgetUnsavedWorkspaceFile(closed)
+      publish({
+        preview: file,
+        saving: false,
+        previewLoading: false,
+        ...saveFailure(closed.error, t),
+      })
+      return
+    }
+    setSaving(false)
+    acceptSave(preview.path, loadVersion, file, closed.content)
+    navigate(
+      pendingNavigation ??
+        (() =>
+          openFilePath(snapshot.selectedFilePath ?? file.path, {
+            isDirectory: false,
+            preserveView: true,
+          }))
     )
   }
   function selectFile(entry: WorkspaceFileEntry) {
@@ -811,10 +849,10 @@ export function createFileWorkspacePanelState(
         )
       }
       synchronize()
-      if (closedWithEdits && snapshot.selectedFilePath) {
-        // A hidden panel can come back with this state, whose revision is now out of date.
-        closedWithEdits = false
-        openFilePath(snapshot.selectedFilePath, { isDirectory: false, preserveView: true })
+      if (closedEdits) {
+        const closed = closedEdits
+        closedEdits = null
+        void resumeClosedEdits(closed)
       }
       processInputs()
       return () => {
@@ -826,6 +864,8 @@ export function createFileWorkspacePanelState(
           saveEditsOnClose()
           saving = false
           activeSave = null
+          // The running save no longer reports here, and autosave waits while this is set.
+          snapshot = { ...snapshot, saving: false }
           lifetime += 1
           fileRequestSequence += 1
           inputVersion += 1

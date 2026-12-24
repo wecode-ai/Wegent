@@ -510,6 +510,7 @@ export function DesktopWorkbenchPaneView({
                 currentProject={workspaceProject}
                 canBrowseFiles={canBrowseFiles}
                 currentRuntimeTask={currentRuntimeConversationSource}
+                projectChatOverride={model.paneProjectChat}
                 devices={devices}
                 workspaceTarget={workspacePanelTarget}
                 fileWorkspaceTarget={fileWorkspaceTarget}

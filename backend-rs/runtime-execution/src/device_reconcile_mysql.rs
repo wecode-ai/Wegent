@@ -446,7 +446,13 @@ async fn verify_accept_before_completion(
         assert_eq!(before.id, id);
         ack.with_transaction(async |writer| {
             writer.execute("UPDATE loop_item_executions SET observed_state='accepted', sync_state='in_sync', start_requested_at=NOW(), version=version+1 WHERE id=?", (id,)).await?;
-            runtime_projection::open_accepted_activity(writer, id, false).await?;
+            let before_ack = Utc::now().timestamp_micros();
+            let accepted = runtime_projection::open_accepted_activity(writer, id, false).await?
+                .expect("acceptance must publish the pending execution");
+            let at = accepted["metadata"]["activity_at"].as_str().expect("precise activity time");
+            assert!(chrono::DateTime::parse_from_rfc3339(at).unwrap().timestamp_micros() >= before_ack);
+            let replay = runtime_projection::open_accepted_activity(writer, id, false).await?.unwrap();
+            assert_eq!(replay["metadata"]["activity_at"], at);
             Ok(())
         }).await?;
         runtime_projection::handle_runtime_event(tx, activities, &before, &identity, &mut Vec::new()).await

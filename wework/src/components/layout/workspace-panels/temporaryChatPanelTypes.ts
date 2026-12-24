@@ -7,11 +7,13 @@ import type { ConversationModelControls } from './conversationModelControls'
 import { type ReactNode } from 'react'
 import { type RequestUserInputPayload } from '@/components/chat/RequestUserInputCard'
 import type { ProjectWorkControls } from '@/components/chat/ChatInput'
+import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { ProjectWithTasks, RuntimeSendRequest, RuntimeTaskAddress } from '@/types/api'
 import type { RuntimeTaskComposerCreateOptions } from '@/types/workbench'
 import type { AssistantMessageMotion } from './assistantMessageMotion'
 export interface TemporaryChatPanelProps {
   currentProject: ProjectWithTasks | null
+  projectChatOverride?: WorkbenchPaneContextValue['projectChat']
   source: RuntimeTaskAddress | null
   catalogWorkspace?: Pick<RuntimeTaskAddress, 'deviceId' | 'workspacePath'> | null
   instanceId: string

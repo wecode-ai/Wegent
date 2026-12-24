@@ -32,6 +32,7 @@ jobs:
       backend_rs: ${{ steps.classify.outputs.backend_rs }}
       executor: ${{ steps.classify.outputs.executor }}
       macos_executor: ${{ steps.classify.outputs.macos_executor }}
+      antigravity_app: ${{ steps.classify.outputs.antigravity_app }}
       executor_manager: ${{ steps.classify.outputs.executor_manager }}
       shared: ${{ steps.classify.outputs.shared }}
       knowledge_engine: ${{ steps.classify.outputs.knowledge_engine }}
@@ -64,9 +65,19 @@ jobs:
             # ci:all is the explicit full-regression path.
             .github/scripts/classify-ci-changes.sh --all
             echo "macos_executor=true" >> "$GITHUB_OUTPUT"
+            echo "antigravity_app=true" >> "$GITHUB_OUTPUT"
           else
             git diff --name-only "$BASE_SHA...$HEAD_SHA" |
               .github/scripts/classify-ci-changes.sh
+            if ! git diff --quiet "$BASE_SHA...$HEAD_SHA" -- \
+              .github/scripts/run-executor-platform-tests.sh .github/scripts/prepare-antigravity-macos.sh \
+              executor/src/runtime_work/handler/providers/antigravity/app_key{.rs,/} \
+              executor/src/runtime_work/handler/providers/acp/{acp_providers.rs,acp_turns.rs,acp_turns/launch.rs} \
+              executor/crates/acp-harness/src/lib.rs \
+              executor/crates/acp-harness/src/providers/antigravity \
+              executor/crates/model-proxy/src/local_model_proxy/turn_listener{.rs,/}; then
+              echo "antigravity_app=true" >> "$GITHUB_OUTPUT"
+            fi
             # Codex releases its auth lease after a platform-specific process
             # exit check. Linux /proc cannot verify the macOS libproc path.
             if ! git diff --quiet "$BASE_SHA...$HEAD_SHA" -- \
@@ -806,6 +817,7 @@ jobs:
         shell: bash
         env:
           MACOS_EXECUTOR: ${{ needs.changes.outputs.macos_executor == 'true' }}
+          ANTIGRAVITY_APP: ${{ needs.changes.outputs.antigravity_app == 'true' }}
         run: ../.github/scripts/run-executor-platform-tests.sh
 
       - name: Run native filesystem regressions

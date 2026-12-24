@@ -403,6 +403,7 @@ export function useWorkbenchModels({
     selectionRevision: snapshot.selectionRevision,
     isLoading: enabled && (snapshot.isLoading || snapshot.deviceCatalogLoading),
     error: enabled ? snapshot.error : null,
+    catalogDeviceId: deviceId,
     providerInstances: enabled ? snapshot.providerInstances : undefined,
     deviceCatalogLoading: enabled && snapshot.deviceCatalogLoading,
     deviceCatalogError: enabled ? snapshot.deviceCatalogError : null,

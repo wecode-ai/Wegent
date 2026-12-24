@@ -20,6 +20,7 @@ import type { BrowserAnnotationCommand, BrowserAnnotationScope } from '@/types/b
 
 import { type EmbeddedBrowserOpenRequest } from '@/lib/embedded-browser'
 
+import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { DeviceInfo, ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import type { GitPatchAction } from '@/api/environment'
 import type { DesktopReviewState } from '../desktopWorkbenchPaneTypes'
@@ -102,6 +103,7 @@ export interface RightWorkspacePanelProps {
   openTabs: RightWorkspacePanelTab[]
   currentProject: ProjectWithTasks | null
   canBrowseFiles: boolean
+  projectChatOverride?: WorkbenchPaneContextValue['projectChat']
   currentRuntimeTask: RuntimeTaskAddress | null
   devices: DeviceInfo[]
   workspaceTarget: WorkspaceTarget | null
