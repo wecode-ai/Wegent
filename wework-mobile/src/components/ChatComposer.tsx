@@ -229,6 +229,7 @@ export function ChatComposer({
       } catch (cause) {
         if (submitting.current !== request) return
         showErrorAlert(cause, {
+          copyMessage: true,
           title:
             mode === 'guide'
               ? '引导失败'

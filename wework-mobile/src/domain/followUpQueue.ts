@@ -22,6 +22,13 @@ function busyRejection(mode: Mode, error: string | null) {
   return mode === 'queue' && isRuntimeQueueBusyError(error, '当前任务正在运行')
 }
 
+// The shared queue retains only Error.message. Keep the busy sentinel intact for its retry policy.
+function deliveryError(mode: Mode, reason: string, code?: string | null) {
+  if (!code || busyRejection(mode, reason)) return new Error(reason)
+  const operation = mode === 'queue' ? 'send' : mode
+  return new Error(`${reason}\n${operation} · ${code}`)
+}
+
 export class FollowUpRegistry extends Map<string, FollowUpQueue> {
   active = true
 }
@@ -169,14 +176,18 @@ export class FollowUpQueue {
   private async deliver(message: RuntimePaneQueuedMessage, mode: Mode) {
     if (!this.registry.active) throw new Error('会话已切换')
     if (this.inFlight) throw new Error('正在发送，请稍后重试')
+    const delivery =
+      mode === 'guide' && !this.host.lifecycle.canGuideTurn(this.key, this.busy, this.task)
+        ? 'queue'
+        : mode
     this.inFlight = true
     try {
-      const delivery =
-        mode === 'guide' && !this.host.lifecycle.canGuideTurn(this.key, this.busy, this.task)
-          ? 'queue'
-          : mode
       await this.send(message, delivery)
       return { sent: true, guided: delivery === 'guide' }
+    } catch (cause) {
+      if (cause instanceof Error && 'status' in cause && typeof cause.status === 'number')
+        throw deliveryError(delivery, cause.message, `HTTP ${cause.status}`)
+      throw cause
     } finally {
       this.inFlight = false
     }
@@ -190,7 +201,7 @@ export class FollowUpQueue {
     if (mode === 'guide') {
       const result = await api.guideTask(address, message.content, message.id, attachmentIds)
       if (result.accepted === false || result.success === false)
-        throw new Error(result.error || '引导未被执行器接受')
+        throw deliveryError(mode, result.error || '引导未被执行器接受', result.code)
     } else {
       if (!message.modelId) throw new Error('请选择可用模型')
       const selection = {
@@ -209,7 +220,8 @@ export class FollowUpQueue {
           ...(mode === 'interrupt' ? { interrupt: true } : {}),
           ...(correction ? { guidanceCorrection: correction } : {}),
         })
-        if (!result.accepted) throw new Error(result.error || '发送未被执行器接受')
+        if (!result.accepted)
+          throw deliveryError(mode, result.error || '发送未被执行器接受', result.code)
         if (this.revision === revision) this.revision++
       } catch (cause) {
         // A busy rejection confirms that another turn owns the task. Its terminal

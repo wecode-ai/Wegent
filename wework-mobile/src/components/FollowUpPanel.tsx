@@ -6,7 +6,7 @@ import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
 import type { RuntimePaneQueuedMessage as Message } from '../../../packages/chat-core/src/conversation-queue'
 import type { MobileFollowUp } from '@/hooks/mobileFollowUp'
 import { confirmNativeAction, showErrorAlert } from '@/services/errorAlerts'
-import { describeMobileError } from '@/domain/errorPresentation'
+import { ErrorNotice } from './errors/ErrorNotice'
 
 // Bound layout and VoiceOver work until the user asks for the complete message.
 function preview(content: string) {
@@ -91,7 +91,7 @@ export const FollowUpPanel = memo(function FollowUpPanel({
   const send = (item: Message, mode: 'interrupt' | 'queue' | 'guide') => {
     const submit = () =>
       queue.expedite(item.id, mode).catch(cause => {
-        showErrorAlert(cause, { title: '发送失败' })
+        showErrorAlert(cause, { title: '发送失败', copyMessage: true })
       })
     if (mode === 'interrupt') {
       confirmNativeAction('打断并发送？', '将停止当前回复，立即发送这条待发消息。', {
@@ -115,7 +115,7 @@ export const FollowUpPanel = memo(function FollowUpPanel({
           accessibilityRole="button"
           accessibilityLabel={[
             `管理待发消息，${text}`,
-            failed ? describeMobileError(item.error).message : status(item),
+            status(item),
             attachments && `含 ${attachments} 个附件`,
           ]
             .filter(Boolean)
@@ -132,11 +132,6 @@ export const FollowUpPanel = memo(function FollowUpPanel({
             <Text style={styles.body} numberOfLines={expanded ? undefined : 2}>
               {text}
             </Text>
-            {failed && (
-              <Text style={{ color: colors.error }}>
-                发送失败 · {describeMobileError(item.error).message}
-              </Text>
-            )}
             {!!attachments && (
               <Text style={{ color: colors.secondary }}>含 {attachments} 个附件</Text>
             )}
@@ -151,6 +146,14 @@ export const FollowUpPanel = memo(function FollowUpPanel({
             />
           )}
         </Pressable>
+        {failed && (
+          <ErrorNotice
+            testID={'follow-up-error-' + item.id}
+            title="发送失败"
+            error={item.error}
+            copyMessage
+          />
+        )}
         {expanded && snippet !== item.content && (
           <Pressable
             testID="follow-up-full-text"

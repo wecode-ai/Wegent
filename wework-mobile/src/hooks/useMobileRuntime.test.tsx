@@ -138,11 +138,15 @@ describe('creating a conversation on the only computer', () => {
     expect(queue.getSnapshot()).toEqual([])
     await actions.submit('queue', 'now', [attachment])
     const id = queue.getSnapshot()[0]!.id
-    mocks.guideTask.mockResolvedValueOnce({ success: false })
+    mocks.guideTask.mockResolvedValueOnce({ success: false, code: 'turn_not_active' })
     await act(async () => {
       await queue.expedite(id, 'guide')
     })
-    expect(queue.getSnapshot()[0]).toMatchObject({ status: 'failed', content: 'now' })
+    expect(queue.getSnapshot()[0]).toMatchObject({
+      status: 'failed',
+      content: 'now',
+      error: expect.stringContaining('guide · turn_not_active'),
+    })
     expect(state.messages).toEqual([])
     await queue.expedite(id, 'queue')
     expect(queue.getSnapshot()[0]).toMatchObject({ status: 'queued', content: 'now', id })
@@ -199,6 +203,23 @@ describe('creating a conversation on the only computer', () => {
       expect.any(String),
       []
     )
+    expect(mocks.sendMessage).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the failed interrupt status with its original queue item', async () => {
+    const { actions } = await openRunning()
+    await actions.submit('queue', 'replace', [attachment])
+    const queue = actions.queue!
+    const id = queue.getSnapshot()[0]!.id
+    mocks.sendMessage.mockRejectedValueOnce(Object.assign(new Error('denied'), { status: 403 }))
+    await act(async () => {
+      await queue.expedite(id, 'interrupt')
+    })
+    expect(queue.getSnapshot()[0]).toMatchObject({
+      id,
+      status: 'failed',
+      error: 'denied\ninterrupt · HTTP 403',
+    })
     expect(mocks.sendMessage).toHaveBeenCalledOnce()
   })
 

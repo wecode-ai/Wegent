@@ -61,6 +61,8 @@ vi.mock('react-native-reanimated', () => {
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'prediction-id' }))
 vi.mock('expo-document-picker', () => ({ getDocumentAsync: vi.fn() }))
+const copyDetails = vi.hoisted(() => vi.fn().mockResolvedValue(true))
+vi.mock('expo-clipboard', () => ({ setStringAsync: copyDetails }))
 vi.mock('expo-image-picker', () => ({}))
 vi.mock('react-native', () => ({
   Alert: { alert: vi.fn() },
@@ -448,6 +450,42 @@ describe('ChatComposer', () => {
     expect(element('chat-follow-up-receipt')).toBeUndefined()
     expect(element('chat-stop')).toBeDefined()
     expect(props.onStop).not.toHaveBeenCalled()
+  })
+
+  it('copies only the selected failure details without resending or editing the message', async () => {
+    const items = [
+      { id: 'first', status: 'queued' as const, content: 'draft', createdAt: '2026-01-01' },
+      {
+        id: 'second',
+        status: 'failed' as const,
+        content: 'private message',
+        error: 'denied Bearer private-secret\ninterrupt · HTTP 403',
+        createdAt: '2026-01-01',
+      },
+    ]
+    const queue = {
+      subscribe: () => () => {},
+      getSnapshot: () => items,
+      startEdit: vi.fn(),
+      finishEdit: vi.fn(),
+      cancel: vi.fn(),
+      expedite: vi.fn(),
+    }
+    await render({ running: true, followUp: { canGuide: true, submit: vi.fn(), queue } })
+    await act(() => element('follow-up-row-first').props.onPress())
+    expect(element('follow-up-error-first-copy-details')).toBeUndefined()
+    const copy = () => element('follow-up-error-second-copy-details')
+    expect(copy().props.accessibilityLabel).toBe('复制错误详情')
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('private-secret')
+    expect(copyDetails).not.toHaveBeenCalled()
+    await act(() => copy().props.onPress())
+    expect(copyDetails).toHaveBeenCalledExactlyOnceWith(
+      'denied Bearer [已隐藏]\ninterrupt · HTTP 403'
+    )
+    expect(copy().props.accessibilityLabel).toContain('已复制')
+    expect(queue.expedite).not.toHaveBeenCalled()
+    expect(queue.cancel).not.toHaveBeenCalled()
+    expect(queue.startEdit).not.toHaveBeenCalled()
   })
 
   it.each(['save', 'cancel', 'switch'] as const)(
