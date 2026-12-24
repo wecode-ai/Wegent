@@ -11,6 +11,7 @@ import type {
   ChatMessage,
   ModelSelectionConfig,
   RuntimeTaskAddress,
+  RuntimeTaskSummary,
 } from '@/types/runtime'
 import type { ChatAction } from '@/domain/chatReducer'
 import { runtimeTaskKey, type RuntimeTaskLifecycleProjection } from './runtimeTaskLifecycle'
@@ -67,6 +68,7 @@ export class FollowUpQueue {
   private revision = 0
   private editing?: string
   private busy = true
+  private task?: RuntimeTaskSummary
   private inFlight = false
   private readonly key: string
   constructor(
@@ -81,7 +83,8 @@ export class FollowUpQueue {
     })
   }
 
-  observe(running: boolean) {
+  observe(running: boolean, task?: RuntimeTaskSummary) {
+    this.task = task
     if (this.busy !== running) this.revision++
     this.busy = running
     this.pump()
@@ -106,8 +109,9 @@ export class FollowUpQueue {
       this.enqueue(message)
       return '已加入队列'
     }
-    await this.direct(message, mode)
-    return mode === 'guide' ? '已发送引导' : '已打断并发送'
+    const result = await this.direct(message, mode)
+    if (mode === 'interrupt') return '已打断并发送'
+    return result.guided ? '已发送引导' : '已发送'
   }
 
   private enqueue(message: RuntimePaneQueuedMessage) {
@@ -157,7 +161,7 @@ export class FollowUpQueue {
 
   async direct(message: RuntimePaneQueuedMessage, mode: Mode) {
     try {
-      await this.deliver(message, mode)
+      return await this.deliver(message, mode)
     } finally {
       this.pump()
     }
@@ -168,8 +172,12 @@ export class FollowUpQueue {
     if (this.inFlight) throw new Error('正在发送，请稍后重试')
     this.inFlight = true
     try {
-      await this.send(message, mode)
-      return { sent: true, guided: mode === 'guide' }
+      const delivery =
+        mode === 'guide' && !this.host.lifecycle.canGuideTurn(this.key, this.busy, this.task)
+          ? 'queue'
+          : mode
+      await this.send(message, delivery)
+      return { sent: true, guided: delivery === 'guide' }
     } finally {
       this.inFlight = false
     }
@@ -195,7 +203,7 @@ export class FollowUpQueue {
       this.busy = true
       const revision = this.revision
       const transition = lifecycle.sendRequested(address)
-      publish()
+      if (transition.previousRunning !== true) publish()
       try {
         const result = await api.sendMessage(address, message.content, message.id, selection, {
           attachmentIds,
@@ -209,7 +217,7 @@ export class FollowUpQueue {
         // event must still transition the lifecycle to idle and release this item.
         if (cause instanceof Error && busyRejection(mode, cause.message)) throw cause
         if (this.revision === revision) this.busy = previous
-        if (lifecycle.sendRejected(transition)) publish()
+        if (lifecycle.sendRejected(transition) && transition.previousRunning !== true) publish()
         throw cause
       }
     }

@@ -57,8 +57,8 @@ describe('creating a conversation on the only computer', () => {
     file_extension: 'txt',
     created_at: '2026-11-14T10:00:00Z',
   }
-  async function openRunning() {
-    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+  async function openRunning(work = workFor('app-record-11')) {
+    mocks.listWork.mockResolvedValue(work)
     await mount()
     mocks.transcript.mockResolvedValue({ taskId: 'task', running: true, messages: [] })
     await act(() => state.openConversation(state.conversations[0]!))
@@ -155,6 +155,51 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.sendMessage).not.toHaveBeenCalled()
   })
 
+  it('sends between goal turns and guides a live turn even before the work list updates', async () => {
+    const work = workFor('app-record-11')
+    const task = work.chats[0]!.tasks[0]!
+    task.running = true
+    task.goalStatus = 'active'
+    task.executionState = {
+      phase: 'recovering',
+      revision: '7',
+      turnId: null,
+      latestTurnId: 'last',
+      outcome: null,
+    }
+    const { actions, address } = await openRunning(work)
+    await act(async () => {
+      expect(await actions.submit('guide', 'next', [attachment])).toBe('已发送')
+    })
+    expect(mocks.guideTask).not.toHaveBeenCalled()
+    expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      address,
+      'next',
+      expect.any(String),
+      expect.anything(),
+      { attachmentIds: [42] }
+    )
+    expect(state.messages.at(-1)?.runtimeGuidance).toBe(false)
+    await act(() =>
+      mocks.lifecycleSubscribe.mock.lastCall![0](address, {
+        name: 'response.created',
+        payload: {},
+      })
+    )
+    await act(async () => {
+      await actions.submit('queue', 'steer', [])
+      const queue = actions.queue!
+      await queue.expedite(queue.getSnapshot()[0]!.id, 'guide')
+    })
+    expect(mocks.guideTask).toHaveBeenCalledExactlyOnceWith(
+      address,
+      'steer',
+      expect.any(String),
+      []
+    )
+    expect(mocks.sendMessage).toHaveBeenCalledOnce()
+  })
+
   it('atomically interrupts with the selected queued content and preserves the id', async () => {
     const { actions, address } = await openRunning()
     await actions.submit('queue', 'replace', [attachment])
@@ -171,6 +216,16 @@ describe('creating a conversation on the only computer', () => {
       { attachmentIds: [42], interrupt: true }
     )
     expect(queue.getSnapshot()).toEqual([])
+    const emit = (name: string, subtaskId: string) =>
+      mocks.lifecycleSubscribe.mock.lastCall![0](address, { name, payload: { subtaskId } })
+    await act(() => emit('response.created', 'replacement'))
+    await actions.submit('queue', 'next', [])
+    await act(() => emit('response.completed', 'previous'))
+    expect(state.running).toBe(true)
+    expect(mocks.sendMessage).toHaveBeenCalledOnce()
+    expect(queue.getSnapshot()[0]?.content).toBe('next')
+    await act(() => emit('response.completed', 'replacement'))
+    expect(mocks.sendMessage.mock.calls.map(call => call[1])).toEqual(['replace', 'next'])
   })
 
   it.each([true, false])(

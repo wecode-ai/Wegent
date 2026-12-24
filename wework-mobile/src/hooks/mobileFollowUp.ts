@@ -66,8 +66,8 @@ export function useMobileFollowUp(options: Options) {
     [registry, key, api, lifecycle, publish, dispatch]
   )
   useLayoutEffect(() => {
-    queue?.observe(running)
-  }, [queue, running])
+    queue?.observe(running, task)
+  }, [queue, running, task])
   const onIdle = useMemo(
     () => (target: RuntimeTaskAddress) => {
       const id = runtimeTaskKey(target)

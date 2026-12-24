@@ -135,6 +135,15 @@ describe('RuntimeApi', () => {
       attachmentIds: [3],
     })
     expect(fetchMock.mock.calls[2]![0]).toBe(`${config.apiBaseUrl}/runtime-work/interrupt-and-send`)
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1].body))).toEqual({
+      address,
+      message: 'replace',
+      clientUserMessageId: 'interrupt',
+      attachmentIds: [3],
+      modelId: 'model',
+      modelOptions: {},
+      modelSelection: selection,
+    })
     const guidanceCorrection = { clientGuidanceId: 'g', content: 'new' }
     await api.sendMessage(address, 'correct', 'new', selection, { guidanceCorrection })
     expect(JSON.parse(String(fetchMock.mock.calls[3]![1].body))).toMatchObject({
@@ -413,6 +422,9 @@ describe('RuntimeApi', () => {
       },
       message: '继续',
       clientUserMessageId: 'message-1',
+      modelId: 'wework-gpt-5.6-sol',
+      modelType: 'public',
+      modelOptions: { reasoning: 'high' },
       modelSelection: {
         modelName: 'wework-gpt-5.6-sol',
         modelType: 'public',
@@ -611,6 +623,9 @@ describe('RuntimeApi', () => {
       message: initialGoal.objective,
       clientUserMessageId: 'id',
       modelSelection,
+      modelId: 'model',
+      modelType: 'public',
+      modelOptions: {},
     })
   })
 
