@@ -368,6 +368,24 @@ export function terminalHistoryCompletion(turnId, text, terminal) {
       }
 }
 
+export function terminalReplyPresentation(index, turnId, createdAt, question) {
+  if (index !== ASYNC_REPLY_TURN && index !== COMMENT_REPLY_TURN) return
+  assert.ok(question, 'The reply must follow its persisted question')
+  return {
+    turnId,
+    clientUserMessageId: `${turnId}-user`,
+    content: terminalHistoryUserText(index),
+    createdAt,
+    questionReplies: [
+      {
+        ...question,
+        questionId: 'question_1',
+        answer: index === ASYNC_REPLY_TURN ? ASYNC_ANSWER : 'yes',
+      },
+    ],
+  }
+}
+
 // Reuse the completed thread's real item schema without changing a running turn's ordinals.
 export function seedNativeTerminalHistory(sqliteHome, threadId) {
   const database = new DatabaseSync(join(sqliteHome, 'thread_history_1.sqlite'))
@@ -398,6 +416,8 @@ export function seedNativeTerminalHistory(sqliteHome, threadId) {
     const insertItem = database.prepare(`INSERT INTO thread_items
       (thread_id, turn_id, item_id, rollout_ordinal, created_at_ms, item_json, item_type)
       VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    let previousQuestion
+    const presentations = []
     const startedAt = Date.now()
     database.exec('BEGIN IMMEDIATE')
     let ordinal = maximum + 1
@@ -406,6 +426,11 @@ export function seedNativeTerminalHistory(sqliteHome, threadId) {
       const terminal = terminalHistoryTurn(index)
       const parts = terminalHistoryAssistantParts(index, `Native search answer ${index}`)
       const timestamp = startedAt + index * 1000
+      const reply = terminalReplyPresentation(index, turnId, timestamp, previousQuestion)
+      if (reply) presentations.push(reply)
+      previousQuestion = parts[0].questions
+        ? { interactionScope: turnId, questionItemId: `${turnId}-assistant-0` }
+        : undefined
       const endOrdinal = ordinal + parts.length + 2
       insertTurn.run(
         threadId,
@@ -474,6 +499,7 @@ export function seedNativeTerminalHistory(sqliteHome, threadId) {
       ordinal = endOrdinal + 1
     }
     database.exec('COMMIT')
+    return presentations
   } finally {
     database.close()
   }

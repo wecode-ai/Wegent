@@ -586,8 +586,11 @@ export function createDesktopScenario({
         const task = readPersistedRuntimeWorkTask(executorHome, switchTaskId)
         assert.ok(task?.thread_id, 'The completed native search task was missing')
         const cachedTask = createCachedHistoryTask(task)
-        seedNativeTerminalHistory(codexSqliteHome, task.thread_id)
-        writeStoppedRunningHistoryFixtures(executorHome, [task], { cachedTask })
+        const replies = seedNativeTerminalHistory(codexSqliteHome, task.thread_id)
+        writeStoppedRunningHistoryFixtures(executorHome, [task], {
+          cachedTask,
+          presentations: replies.map(presentation => ({ taskId: switchTaskId, presentation })),
+        })
       })
       await control.command('waitFor', switchTaskRow, { timeoutMs: uiTimeoutMs })
       // A restored sidebar can have the destination collapsed. Prepare the switch
@@ -697,7 +700,7 @@ export function createDesktopScenario({
             legacyTask
           )
           writeStoppedRunningHistoryFixtures(executorHome, [task, legacyTask], {
-            legacyPresentation: { taskId: switchTaskId, presentation },
+            presentations: [{ taskId: switchTaskId, presentation }],
           })
         },
       })
