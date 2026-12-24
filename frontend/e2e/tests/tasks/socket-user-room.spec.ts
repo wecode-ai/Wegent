@@ -69,7 +69,8 @@ test('invited group members can send and recover messages until their membership
 }) => {
   const member = await createHistoryAccount()
   const { id: memberId } = checked(await member.api.get<{ id: number }>('/api/users/me'))
-  const team = await history.teamWithModes('group-member', ['chat'])
+  // The group invitation grants task access. Pipeline execution has its own Team grant.
+  const team = await history.teamWithModes('group-member', ['chat'], 'solo')
   const task = await history.seed(team)
   const taskPath = `/api/tasks/${task.id}`
   const taskPayload = { task_id: task.id, team_id: team.id }

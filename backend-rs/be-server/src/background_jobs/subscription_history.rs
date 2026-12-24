@@ -95,11 +95,12 @@ async fn write_rebuilt_history<R: Redis>(
     let value = serde_json::to_string(messages)?;
     let ttl = super::model::setting("CHAT_HISTORY_EXPIRE_SECONDS", 7200);
     if let Some(cached) = cached {
-        // Repair empty or malformed data only if it is still the value we read.
+        // Repair the observed value or an expired key, preserving any newer writer.
         let seconds = ttl.to_string();
         let _: i64 = redis
             .eval(
-                "if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end \
+                "local current = redis.call('GET', KEYS[1]); \
+                 if current and current ~= ARGV[1] then return 0 end \
                  redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) \
                  return 1",
                 [key],
