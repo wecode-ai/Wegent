@@ -34,7 +34,7 @@ async fn group_callback_commits_and_confirms_only_the_current_binding() -> Resul
             "http://127.0.0.1:1".into(),
         );
         let inbox = CardActionInbox::new(redis.clone(), CHANNEL);
-        let mut events = redis.subscribe("socketio").await?;
+        let delivery_id = wegent_database_migrations::test_support::uuid();
         for (channel, session, fail_snapshot) in [
             (CHANNEL + 1, "current", false),
             (CHANNEL, "old", false),
@@ -55,7 +55,29 @@ async fn group_callback_commits_and_confirms_only_the_current_binding() -> Resul
                     )
                     .await?;
             }
-            callback(&runtime, &inbox).await?;
+            let should_commit = channel == CHANNEL && session == "current" && !fail_snapshot;
+            mysql
+                .execute("UPDATE users SET preferences='{}' WHERE id=?", (USER,))
+                .await?;
+            let id = if should_commit {
+                delivery_id.clone()
+            } else {
+                wegent_database_migrations::test_support::uuid()
+            };
+            let ack = callback(&runtime, &inbox, &id).await?;
+            if should_commit || fail_snapshot {
+                assert_retry_binding(ack);
+            } else {
+                assert_no_webhook(ack);
+            }
+            let preferences: String = mysql
+                .fetch_one("SELECT preferences FROM users WHERE id=?", (USER,))
+                .await?;
+            let preferences: Value = serde_json::from_str(&preferences)?;
+            assert_eq!(
+                preferences["im_channels"][CHANNEL.to_string()]["last_conversation_id"],
+                "fixture-group"
+            );
             if fail_snapshot {
                 mysql
                     .execute(
@@ -86,17 +108,41 @@ async fn group_callback_commits_and_confirms_only_the_current_binding() -> Resul
             assert_eq!(binding["bind_private"], true);
             assert!(binding.get("binding_session_id").is_none());
             assert_eq!(*revision, 5);
-            assert!(redis.get::<_, String>(key.as_str()).await?.is_none());
-            assert!(redis.get::<_, String>(index.as_str()).await?.is_none());
+            // The database was committed even though publication was unavailable.
+            assert_eq!(
+                redis.get::<_, String>(key.as_str()).await?,
+                Some(pending.to_string())
+            );
+            assert_eq!(
+                redis.get::<_, String>(index.as_str()).await?,
+                Some(key.clone())
+            );
         }
-        // A second delivery with no pending session must not repeat the confirmation.
-        callback(&runtime, &inbox).await?;
+        let mut events = redis.subscribe("socketio").await?;
+        assert_no_webhook(callback(&runtime, &inbox, &delivery_id).await?);
+        assert!(redis.get::<_, String>(key.as_str()).await?.is_none());
+        assert!(redis.get::<_, String>(index.as_str()).await?.is_none());
+        // Another delivery after confirmation must not publish it again.
+        assert_no_webhook(callback(&runtime, &inbox, &delivery_id).await?);
         let draft = json!({
             "user_id":USER,"channel_id":CHANNEL,"session_id":"draft","bind_group":true,
         });
         redis.set_ex(key.as_str(), 600, draft.to_string()).await?;
         redis.set_ex(index.as_str(), 600, key.as_str()).await?;
-        callback(&runtime, &inbox).await?;
+        // A delayed retry for the committed subscription cannot take the draft.
+        assert_no_webhook(callback(&runtime, &inbox, &delivery_id).await?);
+        assert_eq!(
+            redis.get::<_, String>(key.as_str()).await?,
+            Some(draft.to_string())
+        );
+        assert_no_webhook(
+            callback(
+                &runtime,
+                &inbox,
+                &wegent_database_migrations::test_support::uuid(),
+            )
+            .await?,
+        );
         let Json(document): Json<Value> = mysql
             .fetch_one("SELECT json FROM kinds WHERE id=?", (SUBSCRIPTION,))
             .await?;
@@ -164,8 +210,8 @@ async fn group_callback_commits_and_confirms_only_the_current_binding() -> Resul
 async fn callback(
     runtime: &NativeDingTalkChat<DefaultStaffMapper>,
     inbox: &CardActionInbox,
-) -> Result<()> {
-    let id = wegent_database_migrations::test_support::uuid();
+    id: &str,
+) -> Result<CallbackOutcome> {
     let data = json!({
         "msgId": id, "msgtype":"text", "text":{"content":""},
         "senderId":"fixture-sender", "conversationType":"2",
@@ -176,10 +222,29 @@ async fn callback(
         "data": data.to_string(),
     });
     let event = StreamEvent::from_test_frame(CHANNEL, frame.to_string().as_bytes())?;
-    // Binding is complete before chat handling. An empty message without a
-    // webhook exercises that boundary without contacting DingTalk or a model.
-    let _ = runtime.handle_callback(CHANNEL, inbox, event).await;
-    Ok(())
+    Ok(runtime.handle_callback(CHANNEL, inbox, event).await)
+}
+
+fn assert_no_webhook(outcome: CallbackOutcome) {
+    // An empty message reaches chat handling after binding. Without a webhook
+    // the empty-message reply fails locally instead of using an external bot.
+    assert_ack(outcome, 500, "DingTalk chat could not be accepted");
+}
+
+fn assert_retry_binding(outcome: CallbackOutcome) {
+    assert_ack(
+        outcome,
+        503,
+        "DingTalk subscription confirmation temporarily unavailable",
+    );
+}
+
+fn assert_ack(outcome: CallbackOutcome, code: u16, response: &str) {
+    let CallbackOutcome::Acknowledge(ack) = outcome else {
+        panic!("expected DingTalk callback acknowledgment");
+    };
+    assert_eq!(ack.code, code);
+    assert_eq!(ack.response, response);
 }
 
 async fn seed(mysql: &MysqlService) -> Result<()> {

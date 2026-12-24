@@ -24,6 +24,7 @@ pub struct BindingConfirmation<'a> {
 pub struct ConfirmedBinding {
     pub snapshot: BindingSettingsSnapshot,
     pub cache_identity: Option<(String, String)>,
+    pub group_name: Option<String>,
 }
 
 pub struct BindingSettingsSnapshot {
@@ -66,17 +67,22 @@ pub async fn confirm_developer_binding<T: MysqlTransaction>(
         )
         .await?;
     let channel_key = confirmation.channel_id.to_string();
-    let Some(row) = row.filter(|row| {
-        i64::from(row.user_id) == confirmation.user_id
-            && row.json.0["_internal"]["notification_channel_bindings"][&channel_key]
-                ["binding_session_id"]
-                .as_str()
-                == Some(confirmation.session_id)
-    }) else {
+    let Some(row) = row.filter(|row| i64::from(row.user_id) == confirmation.user_id) else {
         return Ok(None);
     };
     let mut document = row.json.0;
-    let cache_identity = if confirmation.completed {
+    let binding = &document["_internal"]["notification_channel_bindings"][&channel_key];
+    let active_session = binding["binding_session_id"].as_str();
+    let retry = active_session.is_none()
+        && confirmation.completed
+        && binding["completed_binding_session_id"].as_str() == Some(confirmation.session_id)
+        && confirmation.group.is_none_or(|(id, _)| {
+            binding["bind_group"] == true && binding["group_conversation_id"].as_str() == Some(id)
+        });
+    if active_session != Some(confirmation.session_id) && !retry {
+        return Ok(None);
+    }
+    if confirmation.completed && !retry {
         let now = Utc::now();
         let binding = &mut document["_internal"]["notification_channel_bindings"][&channel_key];
         if let Some((conversation_id, name)) = confirmation.group {
@@ -87,6 +93,10 @@ pub async fn confirm_developer_binding<T: MysqlTransaction>(
         binding["updated_at"] = json!(iso_binding_time(now));
         if let Some(binding) = binding.as_object_mut() {
             binding.remove("binding_session_id");
+            binding.insert(
+                "completed_binding_session_id".into(),
+                json!(confirmation.session_id),
+            );
         }
         document = updated_bindings(document, None);
         tx.execute(
@@ -98,10 +108,12 @@ pub async fn confirm_developer_binding<T: MysqlTransaction>(
             ),
         )
         .await?;
-        Some((row.namespace, row.name))
-    } else {
-        None
-    };
+    }
+    let group_name = confirmation.group.and_then(|_| {
+        document["_internal"]["notification_channel_bindings"][&channel_key]["group_name"]
+            .as_str()
+            .map(str::to_owned)
+    });
     let follow: Option<SubscriptionFollowRow> = tx
         .fetch_optional(
             FIND_FOLLOW_QUERY,
@@ -127,6 +139,7 @@ pub async fn confirm_developer_binding<T: MysqlTransaction>(
             channel_binding_configs: bindings,
             channel_binding_revision: binding_revision(&document),
         },
-        cache_identity,
+        cache_identity: confirmation.completed.then_some((row.namespace, row.name)),
+        group_name,
     }))
 }

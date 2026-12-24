@@ -468,17 +468,29 @@ fn updated_bindings(mut document: Value, bindings: Option<&[BindingInput]>) -> V
             );
         }
         for (channel, binding) in &mut binding_map {
-            if let Some(session) =
-                internal["notification_channel_bindings"][channel]["binding_session_id"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
+            let previous = &internal["notification_channel_bindings"][channel];
+            if let Some(session) = previous["binding_session_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
             {
                 binding["binding_session_id"] = json!(session);
+            }
+            if let Some(session) = previous["completed_binding_session_id"].as_str()
+                && same_binding_target(previous, binding)
+            {
+                binding["completed_binding_session_id"] = json!(session);
             }
         }
         internal["notification_channel_bindings"] = Value::Object(binding_map);
     }
     document
+}
+
+fn same_binding_target(previous: &Value, binding: &Value) -> bool {
+    previous.get("bind_private").is_none_or(truthy) == truthy(&binding["bind_private"])
+        && truthy(&previous["bind_group"]) == truthy(&binding["bind_group"])
+        && previous["group_conversation_id"] == binding["group_conversation_id"]
+        && previous["group_name"] == binding["group_name"]
 }
 
 /// `get_available_channels`: active global Messager channels annotated with the
@@ -913,5 +925,34 @@ mod tests {
             next["_internal"]["notification_channel_bindings"]["3"]["binding_session_id"],
             "active"
         );
+    }
+
+    #[test]
+    fn saving_the_same_binding_preserves_its_retry_but_changing_target_invalidates_it() {
+        let doc = json!({"_internal":{"notification_channel_bindings":{"3":{
+            "bind_group":true,"group_conversation_id":"original","group_name":"Group",
+            "completed_binding_session_id":"completed"
+        }}}});
+        let save = |target| {
+            UpdateRequest::from_value(json!({
+                "notification_level":"notify","expected_channel_binding_revision":0,
+                "channel_binding_configs":[{
+                    "channel_id":3,"bind_private":true,"bind_group":true,
+                    "group_conversation_id":target,"group_name":"Group"
+                }]
+            }))
+            .unwrap()
+        };
+        let same = updated_bindings(
+            doc.clone(),
+            save("original").channel_binding_configs.as_deref(),
+        );
+        let replaced =
+            updated_bindings(doc, save("replacement").channel_binding_configs.as_deref());
+        assert_eq!(
+            same["_internal"]["notification_channel_bindings"]["3"]["completed_binding_session_id"],
+            "completed"
+        );
+        assert!(replaced["_internal"]["notification_channel_bindings"]["3"]["completed_binding_session_id"].is_null());
     }
 }
