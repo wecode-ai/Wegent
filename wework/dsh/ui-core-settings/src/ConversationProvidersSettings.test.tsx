@@ -235,10 +235,7 @@ test('one Antigravity row switches billing directly and remembers the configured
     })
   )
   expect(writes).toHaveLength(0)
-  const catalog = vi.fn<StandInExecutorApi['catalog']>(async (deviceId, options) => {
-    if (options?.billingOnly) return { models: [], antigravity_app_key: app.use_for_new_chats }
-    const data = inventory()
-    const providers = deviceId === 'local' ? data.provider_instances : original.provider_instances
+  const providerCatalog = (providers: Catalog['provider_instances']): Catalog => {
     return {
       provider_instances: providers,
       models: (providers ?? [])
@@ -254,10 +251,15 @@ test('one Antigravity row switches billing directly and remembers the configured
           is_default: true,
         })),
     }
+  }
+  const catalog = vi.fn<StandInExecutorApi['catalog']>(async (deviceId, options) => {
+    if (options?.billingOnly) return { models: [], antigravity_app_key: app.use_for_new_chats }
+    return providerCatalog((deviceId === 'local' ? inventory() : original).provider_instances)
   })
+  const listModels = vi.fn(async () => ({ data: [] }))
   const services = {
     standInApi: { catalog },
-    modelApi: { listModels: async () => ({ data: [] }) },
+    modelApi: { listModels },
   } as unknown as WorkbenchServices
   const settings = { executionDeviceId: 'local', prompt: '', enabled: true, version: 0 }
   const draft = renderHook(() =>
@@ -438,15 +440,73 @@ test('one Antigravity row switches billing directly and remembers the configured
     ['local', { inventoryOnly: true, billingOnly: true }],
     ['local', { inventoryOnly: true, billingOnly: true }],
   ])
-  catalog.mockResolvedValueOnce({ models: [], errors: ['acp_provider_store_unavailable'] })
-  act(() => {
+  const notifyBillingChange = () =>
     conversationProviderEvents.dispatchEvent(
       new CustomEvent('change', { detail: { deviceId: 'local', billingOnly: true } })
     )
+  let finishBilling!: (value: Catalog) => void
+  const billing = new Promise<Catalog>(resolve => {
+    finishBilling = resolve
+  })
+  catalog.mockReturnValueOnce(billing).mockRejectedValueOnce(new Error('Catalog unavailable'))
+  act(() => {
+    notifyBillingChange()
+    assistants.result.current[0].onModelSelectorOpenChange(true)
+  })
+  expect(assistants.result.current[0].selectedIdentity).toBeNull()
+  await waitFor(() => expect(assistants.result.current[0].error).toBeTruthy())
+  expect(assistants.result.current[0].selectedIdentity).toBeNull()
+  expect(assistants.result.current[1].selectedIdentity?.provider).toBe(sub.id)
+  catalog.mockResolvedValueOnce({
+    models: [
+      {
+        runtime: 'codex',
+        provider: 'codex',
+        model_id: 'local',
+        local_model_id: 'local',
+        account_label: 'Local',
+        label: 'Local',
+        is_default: false,
+      },
+    ],
+    runtimes: ['codex'],
+    provider_instances: [],
+    errors: ['acp_provider_store_unavailable'],
+  })
+  await act(async () => assistants.result.current[0].retryCatalog())
+  expect(assistants.result.current[0].error).toBeTruthy()
+  expect(assistants.result.current[0].selectedIdentity).toBeNull()
+  expect(assistants.result.current[0].models.map(model => model.runtime?.family)).toEqual(['codex'])
+  const invalid = {
+    ...app,
+    available: false,
+    error: 'invalid_billing',
+    use_for_new_chats: undefined,
+  }
+  catalog.mockResolvedValueOnce(providerCatalog([sub, invalid]))
+  await act(async () => assistants.result.current[0].retryCatalog())
+  expect(assistants.result.current[0].error).toBeTruthy()
+  expect(assistants.result.current[0].selectedIdentity).toBeNull()
+  act(() => assistants.result.current[0].retryCatalog())
+  await waitFor(() => expect(assistants.result.current[0].selectedIdentity?.provider).toBe(sub.id))
+  await act(async () => {
+    finishBilling({ models: [], antigravity_app_key: true })
+    await billing
+  })
+  expect(assistants.result.current[0].selectedIdentity?.provider).toBe(sub.id)
+  listModels.mockRejectedValueOnce(new Error('Cloud unavailable'))
+  await act(async () => assistants.result.current[1].refreshModelCatalog())
+  expect(assistants.result.current[1].error).toBeTruthy()
+  catalog.mockResolvedValueOnce({ models: [], errors: ['acp_provider_store_unavailable'] })
+  act(() => {
+    notifyBillingChange()
   })
   await waitFor(() => expect(assistants.result.current[0].error).toBeTruthy())
   expect(assistants.result.current[0].selectedIdentity).toBeNull()
   expect(assistants.result.current[1].selectedIdentity?.provider).toBe(sub.id)
+  const readsBeforeRetry = catalog.mock.calls.length
+  await act(async () => assistants.result.current[1].retryCatalog())
+  expect(catalog.mock.calls).toHaveLength(readsBeforeRetry)
   expect(assistants.result.current[1].error).toBeNull()
   expect(assistants.result.current[2].selectedIdentity?.provider).toBe(sub.id)
   expectFixedProviders()

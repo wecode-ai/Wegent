@@ -45,6 +45,7 @@ interface SourceState {
 interface CatalogResult {
   nativeModels?: RunnerModel[]
   useAppKey?: boolean
+  billingError?: { code: string }
   error?: unknown
   runtimes?: Set<RunnerModelIdentity['runtime']>
   cloudModels?: UnifiedModel[]
@@ -87,8 +88,10 @@ function isAuthorizationFailure(error: unknown): boolean {
 function publishedSource(previous: SourceState, result: CatalogResult): SourceState {
   const baseline = isAuthorizationFailure(result.error) ? emptySource() : previous
   const nativeModels = result.error && baseline.valid ? baseline.nativeModels : undefined
+  const error = result.error ?? result.billingError
   return {
     useAppKey: result.useAppKey ?? baseline.useAppKey,
+    billingFailed: Boolean(result.billingError || (previous.billingPending && result.error)),
     nativeModels:
       nativeModels && result.nativeModels?.length
         ? [
@@ -101,7 +104,7 @@ function publishedSource(previous: SourceState, result: CatalogResult): SourceSt
     pending: false,
     runtimes: result.runtimes ?? baseline.runtimes,
     cloudModels: result.cloudModels ?? baseline.cloudModels,
-    error: result.error ? getStandInErrorMessage(result.error) : null,
+    error: error ? getStandInErrorMessage(error) : null,
   }
 }
 
@@ -127,10 +130,12 @@ function createStandInModelCatalog(
     invalidate: boolean | 'billing' = false
   ) => {
     const revision = ++revisions[source]
+    const previous = snapshot[source]
     publish(source, {
-      ...(invalidate === true ? emptySource() : snapshot[source]),
+      ...(invalidate === true ? emptySource() : previous),
       pending: invalidate !== 'billing',
-      billingPending: invalidate === 'billing',
+      // A picker refresh supersedes the billing read, but cannot validate the old selection.
+      billingPending: invalidate === 'billing' || previous.billingPending || previous.billingFailed,
       error: null,
     })
     let result: CatalogResult
@@ -168,11 +173,16 @@ function createStandInModelCatalog(
           (response.models.length ? response.models.map(model => model.runtime) : undefined)
         const runtimes = reportedRuntimes && new Set(reportedRuntimes)
         const code = !runtimes?.size ? response.errors?.[0] : undefined
+        const app = response.provider_instances?.find(item => item.id === 'antigravity_app')
+        // An absent App Key means subscription. An unreadable billing choice does not.
+        const billingUnavailable =
+          response.errors?.includes('acp_provider_store_unavailable') ||
+          (snapshot.native.billingPending && !response.provider_instances) ||
+          (app && typeof app.use_for_new_chats !== 'boolean')
         return {
           nativeModels: response.models,
-          useAppKey:
-            response.provider_instances?.find(item => item.id === 'antigravity_app')
-              ?.use_for_new_chats === true,
+          useAppKey: billingUnavailable ? undefined : app?.use_for_new_chats === true,
+          billingError: billingUnavailable ? { code: 'acp_provider_store_unavailable' } : undefined,
           runtimes,
           error: code ? { code } : undefined,
         }
@@ -235,9 +245,9 @@ function createStandInModelCatalog(
       loadNative()
       loadCloud(true)
     },
-    retry(missing?: CatalogSource) {
-      if (!snapshot.native.pending && (missing === 'native' || snapshot.native.error)) loadNative()
-      if (!snapshot.cloud.pending && (missing === 'cloud' || snapshot.cloud.error)) loadCloud(true)
+    retry(errors: Record<CatalogSource, string | null>, missing?: CatalogSource) {
+      if (!snapshot.native.pending && (missing === 'native' || errors.native)) loadNative()
+      if (!snapshot.cloud.pending && (missing === 'cloud' || errors.cloud)) loadCloud(true)
     },
     openPicker(revalidateCloud: boolean) {
       includeDefaultNative = true
@@ -506,7 +516,7 @@ export function useStandInModels(
     retryCatalog: () => {
       if (!active) return
       const missing = identity && !selectedEntry
-      store.retry(missing ? (identity.source === 'cloud' ? 'cloud' : 'native') : undefined)
+      store.retry(errors, missing ? (identity.source === 'cloud' ? 'cloud' : 'native') : undefined)
     },
     cloudCatalog: {
       models: cloudValid ? cloudModels : undefined,

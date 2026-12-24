@@ -179,10 +179,10 @@ export function createDesktopScenario({
         const matches = turn.requests.filter(request => text.includes(request.reply))
         assert.equal(matches.length, 1, 'Expected one rendered billing reply for this prompt')
         const [request] = matches
-        assert.equal(request.mode, mode)
         if (previousReply)
           assert.ok(request.history.includes(previousReply), 'Missing previous assistant reply')
         await control.command('waitFor', testId('pause-response-button'), { visible: false })
+        for (const entry of turn.requests) assert.equal(entry.mode, mode)
         previousReply = request.reply
       }
       await send('subscription')
