@@ -2705,7 +2705,7 @@ export class EmbeddedBrowserManager {
     this.agentCursorStates.delete(label)
     this.agentCursorArrivals.delete(label)
     this.cancelAgentCursorArrivalWaiters(label)
-    this.agentApprovals.cancelLabel(label)
+    this.agentApprovals.cancelLabel(label, { closing: true })
     this.expiredAgentOperations.delete(label)
     if (closed) closed.push(label)
     else this.emitAgentApprovalClosed(label)

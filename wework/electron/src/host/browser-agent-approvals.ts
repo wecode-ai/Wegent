@@ -52,7 +52,7 @@ interface PendingApproval {
   payload: BrowserAgentApproval
   createdAtUnixMs: number
   decision: Promise<BrowserApprovalDecision>
-  finish: (decision: BrowserApprovalDecision) => void
+  finish: (decision: BrowserApprovalDecision, notify?: boolean) => void
 }
 
 export class BrowserAgentApprovals {
@@ -103,7 +103,7 @@ export class BrowserAgentApprovals {
       payload,
       createdAtUnixMs,
       decision,
-      finish: outcome => {
+      finish: (outcome, notify = true) => {
         if (!this.pending.delete(payload.approvalId)) return
         clearTimeout(timer)
         if (entry.previous) entry.previous.next = entry.next
@@ -112,7 +112,7 @@ export class BrowserAgentApprovals {
         else this.newest.delete(label)
         entry.previous = entry.next = undefined
         resolve(outcome)
-        this.onChange(entry.label)
+        if (notify) this.onChange(entry.label)
       },
     }
     if (entry.previous) entry.previous.next = entry
@@ -170,11 +170,12 @@ export class BrowserAgentApprovals {
     entry.finish(approved ? 'approved' : 'rejected')
   }
 
-  cancelLabel(label: string): void {
+  cancelLabel(label: string, options?: { closing: boolean }): void {
     let entry = this.newest.get(label)
     while (entry) {
       const previous = entry.previous
-      entry.finish('cancelled')
+      // Closing a tab publishes its final closed state after every decision has settled.
+      entry.finish('cancelled', !options?.closing)
       entry = previous
     }
   }

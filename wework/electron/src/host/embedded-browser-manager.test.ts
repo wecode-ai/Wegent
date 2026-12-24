@@ -2013,21 +2013,33 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       })
       targets.push({ label, nativeLabel: state.nativeLabel })
     }
+    const decisions = targets.map(({ label }) => {
+      const approval = manager.registerAgentApproval(label, 'fill', {
+        error: { code: 'approval_required' },
+      })!
+      return manager.waitForAgentApproval(label, approval.approvalId, new AbortController().signal)
+    })
     const beforeClose = events.length
     manager.closeMany(targets)
     manager.closeMany(targets)
+    await expect(Promise.all(decisions.slice(1))).resolves.toEqual(['cancelled', 'cancelled'])
     for (const sibling of siblings) expect(sibling.close).toHaveBeenCalledOnce()
     expect(events.slice(beforeClose)).toMatchObject([
       { type: 'agent-state', payload: { status: 'closed', labels: ['sibling-0', 'sibling-1'] } },
     ])
     expect(currentContents.close).not.toHaveBeenCalled()
     manager.close('smart-app:test', previousState.nativeLabel)
+    expect(manager.agentApprovalStates()).toMatchObject([
+      { label: 'smart-app:test', status: 'needs_user' },
+    ])
     expect(manager.state('smart-app:test')).toMatchObject({
       nativeLabel: currentState.nativeLabel,
       url: 'https://current.example/',
     })
 
     manager.close('smart-app:test', currentState.nativeLabel)
+    await expect(decisions[0]).resolves.toBe('cancelled')
+    expect(manager.agentApprovalStates()).toEqual([])
     expect(currentContents.close).toHaveBeenCalledOnce()
     await rm(directory, { recursive: true, force: true })
   })
