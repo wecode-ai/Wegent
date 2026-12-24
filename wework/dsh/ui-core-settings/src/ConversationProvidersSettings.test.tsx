@@ -359,21 +359,27 @@ test('one Antigravity row switches billing directly and remembers the configured
         setSelectedModelOption: vi.fn(),
         onModelSelectorOpenChange: vi.fn(),
       }
-      const side = renderHook(() =>
-        useAntigravityBillingPicker(
-          controls,
-          tools,
-          draft.tool,
-          draft.source,
-          draft.handle,
-          models,
-          bound.result.current.useAppKey
-        )
+      const side = renderHook(
+        (billing: boolean | null | undefined) =>
+          useAntigravityBillingPicker(
+            controls,
+            tools,
+            draft.tool,
+            draft.source,
+            draft.handle,
+            models,
+            billing
+          ),
+        { initialProps: bound.result.current.useAppKey }
       )
       act(() => side.result.current.onModelSelectorOpenChange(true))
       const visible = side.result.current.models
       expect(visible[0].modelId).toBe(onlyOnApp)
+      side.rerender(null)
+      expect(side.result.current.models).toBe(visible)
       act(() => side.result.current.onModelSelectorOpenChange(false))
+      expect(side.result.current.models).toBe(visible)
+      side.rerender(bound.result.current.useAppKey)
       expect(side.result.current.models).toBe(visible)
       expect(
         selectedModelExecutionFields(

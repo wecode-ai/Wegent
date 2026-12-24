@@ -213,16 +213,21 @@ export function useAntigravityBillingPicker<
       useAppKey
     )
     if (resolved === controls) return controls
-    // Keep the last displayed list while closed. Repeated opens then reuse the
-    // selector's grouping without retaining an obsolete catalog or rebuilding it.
+    // Retain the displayed list during refresh or while closed. Only reuse a
+    // mapping that still belongs to the current catalog.
     const last =
-      !menu.open && menu.lastTool && menu.lastTool !== bound ? tools.get(menu.lastTool) : undefined
+      (!menu.open || useAppKey === null) && menu.lastTool && menu.lastTool !== bound
+        ? tools.get(menu.lastTool)
+        : undefined
     const models = (last && remapped.get(last.models)) ?? resolved.models
     const onModelSelectorOpenChange: ProjectChatControls['onModelSelectorOpenChange'] = (
       next,
       reason
     ) => {
-      setMenu({ open: next, lastTool: useAppKey ? appKey : subscription })
+      setMenu(previous => ({
+        open: next,
+        lastTool: useAppKey === null ? previous.lastTool : useAppKey ? appKey : subscription,
+      }))
       controls.onModelSelectorOpenChange?.(next, reason)
     }
     return { ...resolved, models, onModelSelectorOpenChange }
