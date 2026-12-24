@@ -4,10 +4,10 @@ import { cn } from '@/lib/utils'
 import { ProjectFolderIcon } from '@/components/projects/ProjectFolderIcon'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Popover, PopoverContent } from '@wegent/collaboration/controls/Popover'
+import { useCommitFocusRequest } from '@wegent/collaboration/dom-events'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { Check } from 'lucide-react'
 import {
-  useCallback,
   useRef,
   useState,
   type CSSProperties,
@@ -139,10 +139,7 @@ export function ProjectAppearancePicker({
   const rootRef = useRef<HTMLDivElement>(null)
   // Focus while the popup commits so the closing menu sees focus moved into
   // the picker and skips restoring focus to the page.
-  const setRoot = useCallback((node: HTMLDivElement | null) => {
-    rootRef.current = node
-    node?.focus({ preventScroll: true })
-  }, [])
+  useCommitFocusRequest(rootRef, anchor, { preventScroll: true })
   useEscapeKey(onClose, Boolean(anchor), rootRef)
 
   const options = FAN_OPTIONS.map((option, index) => {
@@ -238,7 +235,7 @@ export function ProjectAppearancePicker({
     >
       <PopoverContent
         {...theme}
-        ref={setRoot}
+        ref={rootRef}
         anchor={anchor}
         container={container ?? undefined}
         side="right"
