@@ -580,3 +580,43 @@ async fn streamable_http_status_classes_match_the_grant_contract() {
         McpError::Transport(_)
     ));
 }
+
+/// A legacy HTTP+SSE MCP server that answers one discovery per stream.
+pub(crate) async fn spawn_sse_server() -> String {
+    use tokio::io::AsyncWriteExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            read_request_head(&mut stream).await;
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n\
+                  event: endpoint\r\ndata: /messages\r\n\r\n",
+                )
+                .await
+                .unwrap();
+
+            // Drain each POST before closing it. The initialized notification has no reply.
+            for reply in [
+                Some(json!({"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2024-11-05"}})),
+                None,
+                Some(json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"read_doc"}]}})),
+            ] {
+                let (mut post, _) = listener.accept().await.unwrap();
+                read_request_head(&mut post).await;
+                post.write_all(
+                    b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+                if let Some(reply) = reply {
+                    let frame = format!("event: message\r\ndata: {reply}\r\n\r\n");
+                    stream.write_all(frame.as_bytes()).await.unwrap();
+                }
+            }
+        }
+    });
+    format!("http://{address}/sse")
+}

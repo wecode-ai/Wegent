@@ -234,11 +234,9 @@ where
     }
     // `_server_config`: provider headers plus the caller's credential and user
     // context. For `auth_type == "none"` this performs no connection read.
-    let (headers, attempted_access, connection) =
-        match apps::session_for_call(mysql, &app, user).await {
-            Ok(session) => session,
-            Err(error) => return Err(session_error(&app.slug, error)),
-        };
+    let session = apps::session_for_call(mysql, &app, user)
+        .await
+        .map_err(|error| session_error(&app.slug, error))?;
     if app.transport == "http" {
         call_http_tool(
             mysql,
@@ -246,22 +244,12 @@ where
             user,
             upstream_name,
             arguments,
-            &headers,
-            attempted_access.as_deref(),
+            &session.headers,
+            session.attempted_access.as_deref(),
         )
         .await
     } else {
-        call_mcp_tool(
-            connection.as_ref(),
-            mysql,
-            &app,
-            user,
-            upstream_name,
-            arguments,
-            &headers,
-            attempted_access.as_deref(),
-        )
-        .await
+        call_mcp_tool(mysql, &app, user, upstream_name, arguments, &session).await
     }
 }
 
@@ -322,15 +310,16 @@ where
 }
 
 async fn call_mcp_tool<M: Mysql>(
-    connection: Option<&apps::Grant>,
     mysql: &M,
     app: &ConnectorApp,
     user: &UserRow,
     upstream_name: &str,
     arguments: &Map<String, Value>,
-    headers: &[(String, String)],
-    attempted_access: Option<&str>,
+    session: &apps::CallSession,
 ) -> Result<ConnectorToolCallResponse, FastApiError> {
+    let headers = &session.headers;
+    let attempted_access = session.attempted_access.as_deref();
+    let connection = session.grant.as_ref();
     let cached = connection
         .filter(|c| c.fresh_for(app))
         .and_then(|c| {
@@ -638,6 +627,34 @@ fn database_error(error: impl std::fmt::Display) -> FastApiError {
     FastApiError::unhandled()
 }
 
+/// Missing metadata in older summaries requires fresh discovery. Never guess risk hints.
+fn cached_runtime_tools(
+    app: &ConnectorApp,
+    grant: &ConnectorConnection,
+) -> Option<Vec<ConnectorTool>> {
+    let mut result = Vec::new();
+    for summary in &grant.tool_summaries {
+        let raw = summary.raw_tool_name.as_ref()?;
+        if !app.tool_allowlist.is_empty() && !app.tool_allowlist.contains(raw) {
+            continue;
+        }
+        let metadata = summary.runtime_metadata.as_ref()?.to_value();
+        let annotations = metadata.get("annotations")?;
+        result.push(tool_from_upstream(
+            app,
+            &UpstreamTool {
+                output_schema: None,
+                name: raw.clone(),
+                title: summary.title.clone(),
+                description: Some(summary.description.clone()),
+                input_schema: summary.input_schema.clone(),
+                annotations: (!annotations.is_null()).then(|| annotations.clone().into()),
+            },
+        ));
+    }
+    Some(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -858,32 +875,4 @@ mod tests {
         assert!(allowlist.contains(&"list_sites".to_string()));
         assert!(!allowlist.contains(&"create_site".to_string()));
     }
-}
-
-/// Missing metadata in older summaries requires fresh discovery. Never guess risk hints.
-fn cached_runtime_tools(
-    app: &ConnectorApp,
-    grant: &ConnectorConnection,
-) -> Option<Vec<ConnectorTool>> {
-    let mut result = Vec::new();
-    for summary in &grant.tool_summaries {
-        let raw = summary.raw_tool_name.as_ref()?;
-        if !app.tool_allowlist.is_empty() && !app.tool_allowlist.contains(raw) {
-            continue;
-        }
-        let metadata = summary.runtime_metadata.as_ref()?.to_value();
-        let annotations = metadata.get("annotations")?;
-        result.push(tool_from_upstream(
-            app,
-            &UpstreamTool {
-                output_schema: None,
-                name: raw.clone(),
-                title: summary.title.clone(),
-                description: Some(summary.description.clone()),
-                input_schema: summary.input_schema.clone(),
-                annotations: (!annotations.is_null()).then(|| annotations.clone().into()),
-            },
-        ));
-    }
-    Some(result)
 }

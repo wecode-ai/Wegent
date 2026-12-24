@@ -506,14 +506,20 @@ where
 {
     session_for_call(mysql, app, user)
         .await
-        .map(|(headers, access, _)| (headers, access))
+        .map(|session| (session.headers, session.attempted_access))
+}
+
+pub(crate) struct CallSession {
+    pub headers: Vec<(String, String)>,
+    pub attempted_access: Option<String>,
+    pub grant: Option<Grant>,
 }
 
 pub(crate) async fn session_for_call<M, U>(
     mysql: &M,
     app: &ConnectorApp,
     user: &U,
-) -> Result<(Vec<(String, String)>, Option<String>, Option<Grant>), SessionError>
+) -> Result<CallSession, SessionError>
 where
     M: Mysql,
     U: AppUser + Sync + ?Sized,
@@ -599,7 +605,11 @@ where
         );
         insert_header(&mut headers, "X-Wegent-User-Id", user.user_id().to_string());
     }
-    Ok((headers, attempted_access, authenticated))
+    Ok(CallSession {
+        headers,
+        attempted_access,
+        grant: authenticated,
+    })
 }
 
 /// `_decrypt_json(app.provider_headers_encrypted)`: the decrypted JSON object's
@@ -683,7 +693,11 @@ async fn list_tools<M: Mysql, U: AppUser + Sync + ?Sized>(
             return None;
         }
         let row = grants.get(&app.slug).map(|g| &g.row);
-        let (headers, attempted_access, _) = match session_for_call(mysql, app, user).await {
+        let CallSession {
+            headers,
+            attempted_access,
+            ..
+        } = match session_for_call(mysql, app, user).await {
             Ok(headers) => headers,
             // `_upstream_tools` wraps configuration failures in its 502
             // `HTTPException`, which `list_tools` skips.
@@ -725,7 +739,7 @@ async fn list_tools<M: Mysql, U: AppUser + Sync + ?Sized>(
                 raw_tool_name: tool.name.clone(),
             });
         }
-        return Some((app.slug.clone(), app_tools));
+        Some((app.slug.clone(), app_tools))
     })
     .await;
     Ok(batches.into_iter().flatten().collect())

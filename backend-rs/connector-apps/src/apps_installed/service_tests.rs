@@ -469,69 +469,10 @@ async fn session_headers_carry_the_user_context() {
     assert!(mysql.queries().is_empty());
 }
 
-/// A legacy HTTP+SSE MCP server that answers with one tool.
-async fn spawn_sse_server() -> String {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                return;
-            };
-            tokio::spawn(async move {
-                let mut buffer = Vec::new();
-                let mut chunk = [0_u8; 2048];
-                let head = loop {
-                    let read = stream.read(&mut chunk).await.unwrap_or(0);
-                    if read == 0 {
-                        return;
-                    }
-                    buffer.extend_from_slice(&chunk[..read]);
-                    let text = String::from_utf8_lossy(&buffer).to_string();
-                    if text.contains("\r\n\r\n") {
-                        break text;
-                    }
-                };
-                if head.starts_with("GET ") {
-                    let _ = stream
-                        .write_all(
-                            b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n\
-                              event: endpoint\r\ndata: /messages\r\n\r\n",
-                        )
-                        .await;
-                    let _ = stream.flush().await;
-                    // Serve the JSON-RPC replies on this same stream.
-                    let replies = [
-                        "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"protocolVersion\":\"2024-11-05\"}}",
-                        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"read_doc\"}]}}",
-                    ]
-                    .into_iter();
-                    for reply in replies {
-                        let frame = format!("event: message\r\ndata: {reply}\r\n\r\n");
-                        if stream.write_all(frame.as_bytes()).await.is_err() {
-                            return;
-                        }
-                        let _ = stream.flush().await;
-                        // Wait for the next posted message before replying.
-                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                    }
-                    return;
-                }
-                let _ = stream
-                    .write_all(b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\n\r\n")
-                    .await;
-            });
-        }
-    });
-    format!("http://{address}/sse")
-}
-
 #[tokio::test]
 async fn concurrent_discovery_shares_results_for_the_same_identity() {
     use crate::apps_installed::directory::discover;
-    let url = spawn_sse_server().await;
+    let url = mcp::spawn_sse_server().await;
     let app = row_to_app(&app_row(
         11,
         "legacy_sse",
@@ -552,7 +493,7 @@ async fn concurrent_discovery_shares_results_for_the_same_identity() {
 /// no tools for a legacy SSE server.
 #[tokio::test]
 async fn sse_transport_apps_publish_the_same_tools_as_the_mcp_entry() {
-    let url = spawn_sse_server().await;
+    let url = mcp::spawn_sse_server().await;
     let row = app_row(
         11,
         "legacy_sse",
@@ -630,7 +571,7 @@ async fn http_transport_apps_publish_their_configured_tools() {
 
 #[tokio::test]
 async fn successful_discovery_keeps_an_explicit_empty_app_entry() {
-    let url = spawn_sse_server().await;
+    let url = mcp::spawn_sse_server().await;
     let app = row_to_app(&app_row(
         12,
         "erp",

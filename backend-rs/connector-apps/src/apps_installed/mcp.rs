@@ -607,5 +607,8 @@ where
 }
 
 #[cfg(test)]
+pub(super) use tests::spawn_sse_server;
+
+#[cfg(test)]
 #[path = "mcp_tests.rs"]
 mod tests;

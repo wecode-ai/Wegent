@@ -543,6 +543,43 @@ pub(crate) async fn connector_history<M: Mysql>(
         quote_sql_literal(slug)),()).await
 }
 
+async fn personal_app(mysql: &impl Mysql, slug: &str) -> MysqlResult<Option<KindRow>> {
+    mysql
+        .fetch_optional(
+            format!(
+                "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.name = ? \
+                 AND kinds.kind = 'PersonalConnectorApp' AND kinds.user_id = 0 \
+                 AND kinds.namespace = 'system' AND kinds.is_active = 1 LIMIT 1"
+            ),
+            (slug,),
+        )
+        .await
+}
+
+/// Only the caller's own registrations and accepted shares enter their full catalog.
+/// Deduplicate identifiers before reading the application documents.
+pub(crate) async fn user_catalog(mysql: &impl Mysql, user_id: i64) -> MysqlResult<Vec<KindRow>> {
+    let sql = format!(
+        "SELECT {KIND_COLUMNS} FROM kinds \
+         WHERE kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
+           AND kinds.user_id = 0 AND kinds.is_active = 1 \
+         UNION ALL SELECT {KIND_COLUMNS} FROM (\
+           SELECT /*+ INDEX(link ix_kinds_user_kind_ns_active) */ \
+             CAST(JSON_UNQUOTE(JSON_EXTRACT(link.json,'$.spec.appId')) AS UNSIGNED) AS app_id \
+           FROM kinds AS link WHERE link.user_id = ? AND link.kind = 'PersonalConnectorLink' \
+             AND link.namespace = 'system' AND link.is_active = 1 \
+           UNION SELECT /*+ INDEX(c ix_kinds_user_kind_ns_active) INDEX(a idx_kinds_name_kind_ns_active) */ a.id \
+           FROM kinds AS c STRAIGHT_JOIN kinds AS a ON a.name = c.name AND a.kind = 'PersonalConnectorApp' \
+             AND a.user_id = 0 AND a.namespace = 'system' AND a.is_active = 1 \
+           WHERE c.user_id = ? AND c.kind = 'ConnectorConnection' AND c.namespace = 'system' \
+             AND c.name LIKE 'umcp-%' AND c.is_active = 1 \
+         ) AS refs STRAIGHT_JOIN kinds ON kinds.id = refs.app_id \
+         WHERE kinds.user_id = 0 AND kinds.kind = 'PersonalConnectorApp' \
+           AND kinds.namespace = 'system' AND kinds.is_active = 1 ORDER BY kinds_name,kinds_id"
+    );
+    mysql.fetch_all(sql, (user_id, user_id)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,41 +619,4 @@ mod tests {
         assert_eq!(queries[3].args, 1);
         assert!(queries[3].sql.contains("users.user_name = ?"));
     }
-}
-
-async fn personal_app(mysql: &impl Mysql, slug: &str) -> MysqlResult<Option<KindRow>> {
-    mysql
-        .fetch_optional(
-            format!(
-                "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.name = ? \
-                 AND kinds.kind = 'PersonalConnectorApp' AND kinds.user_id = 0 \
-                 AND kinds.namespace = 'system' AND kinds.is_active = 1 LIMIT 1"
-            ),
-            (slug,),
-        )
-        .await
-}
-
-/// Only the caller's own registrations and accepted shares enter their full catalog.
-/// Deduplicate identifiers before reading the application documents.
-pub(crate) async fn user_catalog(mysql: &impl Mysql, user_id: i64) -> MysqlResult<Vec<KindRow>> {
-    let sql = format!(
-        "SELECT {KIND_COLUMNS} FROM kinds \
-         WHERE kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
-           AND kinds.user_id = 0 AND kinds.is_active = 1 \
-         UNION ALL SELECT {KIND_COLUMNS} FROM (\
-           SELECT /*+ INDEX(link ix_kinds_user_kind_ns_active) */ \
-             CAST(JSON_UNQUOTE(JSON_EXTRACT(link.json,'$.spec.appId')) AS UNSIGNED) AS app_id \
-           FROM kinds AS link WHERE link.user_id = ? AND link.kind = 'PersonalConnectorLink' \
-             AND link.namespace = 'system' AND link.is_active = 1 \
-           UNION SELECT /*+ INDEX(c ix_kinds_user_kind_ns_active) INDEX(a idx_kinds_name_kind_ns_active) */ a.id \
-           FROM kinds AS c STRAIGHT_JOIN kinds AS a ON a.name = c.name AND a.kind = 'PersonalConnectorApp' \
-             AND a.user_id = 0 AND a.namespace = 'system' AND a.is_active = 1 \
-           WHERE c.user_id = ? AND c.kind = 'ConnectorConnection' AND c.namespace = 'system' \
-             AND c.name LIKE 'umcp-%' AND c.is_active = 1 \
-         ) AS refs STRAIGHT_JOIN kinds ON kinds.id = refs.app_id \
-         WHERE kinds.user_id = 0 AND kinds.kind = 'PersonalConnectorApp' \
-           AND kinds.namespace = 'system' AND kinds.is_active = 1 ORDER BY kinds_name,kinds_id"
-    );
-    mysql.fetch_all(sql, (user_id, user_id)).await
 }
