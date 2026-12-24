@@ -124,6 +124,7 @@ pub(crate) struct ConnectorConnection {
     pub tools_discovered_at: Option<NaiveDateTime>,
     /// `ConnectorConnection.last_error`: the extracted failure message.
     pub last_error: Option<String>,
+    pub last_error_at: Option<NaiveDateTime>,
 }
 
 pub enum ConnectorCredentialError {
@@ -172,6 +173,7 @@ impl ConnectorConnection {
             .project::<ConnectionDocument>()
             .and_then(|document| document.spec)
             .unwrap_or_default();
+        let (last_error, last_error_at) = parse_last_error(spec.last_error.as_ref());
         Self {
             slug: row.kinds_name.clone(),
             status: if spec.status.is_empty() {
@@ -212,7 +214,8 @@ impl ConnectorConnection {
                 .tools_discovered_at
                 .as_deref()
                 .and_then(parse_expires_at),
-            last_error: parse_last_error(spec.last_error.as_ref()),
+            last_error,
+            last_error_at,
         }
     }
 
@@ -332,19 +335,28 @@ fn is_expired(connection: &ConnectorConnection) -> bool {
 }
 
 /// `_parse_last_error`: an object's non-empty `message`, or a non-empty string.
-fn parse_last_error(value: Option<&brz_json::OpaqueJson>) -> Option<String> {
-    let value = value?;
+fn parse_last_error(
+    value: Option<&brz_json::OpaqueJson>,
+) -> (Option<String>, Option<NaiveDateTime>) {
+    let Some(value) = value else {
+        return (None, None);
+    };
     if let Some(message) = value.project::<String>() {
-        return (!message.is_empty()).then_some(message);
+        return ((!message.is_empty()).then_some(message), None);
     }
-    let object = value.project::<LastErrorMessage>()?;
-    object.message.filter(|message| !message.is_empty())
+    let Some(object) = value.project::<LastErrorMessage>() else {
+        return (None, None);
+    };
+    (
+        object.message.filter(|message| !message.is_empty()),
+        object.at.as_deref().and_then(parse_expires_at),
+    )
 }
 
-/// The `record_tool_error` payload (`{"message": ..., "at": ...}`).
 #[derive(Debug, serde::Deserialize)]
 struct LastErrorMessage {
     message: Option<String>,
+    at: Option<String>,
 }
 
 /// Normalize timezone-aware stored timestamps to naive UTC, as in _parse_timestamp.

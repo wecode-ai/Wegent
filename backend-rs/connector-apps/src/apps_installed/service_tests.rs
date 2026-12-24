@@ -196,6 +196,7 @@ fn expired_connection_stays_visible_with_cached_tools() {
             input_schema: None,
         }],
         tools_discovered_at: None,
+        last_error_at: None,
         last_error: None,
     };
 
@@ -333,6 +334,7 @@ fn live_tools_win_over_the_connection_cache() {
             input_schema: None,
         }],
         tools_discovered_at: None,
+        last_error_at: None,
         last_error: None,
     };
     let live = vec![ToolSummary {

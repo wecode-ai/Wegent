@@ -124,7 +124,15 @@ async fn connectors_sse_post(
                     let tools = if loading == Some("lazy") {
                         list_deferred_tools(state, authorization, app_scope).await
                     } else {
-                        list_tools(state, authorization, app_scope).await
+                        match list_tools(state, authorization, app_scope).await {
+                            Ok(tools) => tools,
+                            Err(error) => {
+                                return transport::json_response(
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    protocol::error_body(&request.id, -32000, &error.to_string()),
+                                );
+                            }
+                        }
                     };
                     transport::json_response(
                         StatusCode::OK,
@@ -271,7 +279,10 @@ async fn call_deferred_tool(
                 other => failure(other.to_string()),
             };
         }
-        let mut tools = list_tools(state, authorization, Some(slug)).await;
+        let mut tools = match list_tools(state, authorization, Some(slug)).await {
+            Ok(tools) => tools,
+            Err(error) => return failure(error.to_string()),
+        };
         add_upstream_names(&mut tools);
         if tools.is_empty() {
             return failure("Connector discovery returned no available tools");
@@ -344,20 +355,20 @@ async fn list_tools(
     state: &ConnectorState,
     authorization: Option<&str>,
     app_scope: Option<&str>,
-) -> Vec<Value> {
+) -> Result<Vec<Value>, mcp::McpError> {
     let Some(user) = resolve_user(state, authorization).await else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Ok(rows) = db::scoped_catalog(&state.mysql, app_scope, user.users_id).await else {
         tracing::error!("connector MCP listing could not read the app catalog");
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let apps: Vec<ConnectorApp> = rows.iter().map(service::row_to_app).collect();
     let scoped: Vec<ConnectorApp> = apps
         .into_iter()
         .filter(|app| in_surface(app, app_scope))
         .collect();
-    list_tools_for_user(&state.mysql, &scoped, &user).await
+    list_tools_for_user(&state.mysql, &scoped, &user, app_scope.is_some()).await
 }
 
 /// Discover one authenticated user's connector surface. This is the production
@@ -367,14 +378,15 @@ pub(crate) async fn list_tools_for_user<M>(
     mysql: &M,
     scoped: &[ConnectorApp],
     user: &UserRow,
-) -> Vec<Value>
+    strict: bool,
+) -> Result<Vec<Value>, mcp::McpError>
 where
     M: brz_mysql::Mysql,
 {
     let visible = service::list_visible_apps(scoped, user);
     let Ok(grants) = service::grants(mysql, visible.iter().copied(), user.users_id).await else {
         tracing::error!("connector MCP listing could not read connections");
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let grants = &grants;
     let available: Vec<_> = visible
@@ -399,7 +411,7 @@ where
                     tracing::warn!(connector = %app.slug, %error, "skipping invalid HTTP connector");
                 }
             }
-            return tools;
+            return Ok(tools);
         }
         let grant = grants.get(&app.slug);
         let row = grant.map(|g| &g.row);
@@ -408,14 +420,14 @@ where
                 .cached_tool_entries(&app.slug, &app.tool_allowlist)
         }) {
             tools.extend(cached);
-            return tools;
+            return Ok(tools);
         }
         let (headers, attempted_access) = match service::session_headers(mysql, app, user).await {
             Ok(headers) => headers,
             Err(error) => {
                 refresh::record_session_error(mysql, row, &error).await;
                 tracing::warn!(connector = %app.slug, %error, "skipping unavailable connector");
-                return tools;
+                return Ok(tools);
             }
         };
         let upstream = match crate::apps_installed::directory::discover(
@@ -429,9 +441,10 @@ where
         .await
         {
             Ok(upstream) => upstream,
+            Err(mcp::McpError::Busy) if strict => return Err(mcp::McpError::Busy),
             Err(error) => {
                 tracing::warn!(connector=%app.slug,%error,"skipping unavailable connector");
-                return tools;
+                return Ok(tools);
             }
         };
         let summaries = crate::apps_installed::refresh_endpoint::tool_summaries(app, &upstream);
@@ -444,9 +457,13 @@ where
             }
             listing_entry(entry)
         }));
-        tools
+        Ok(tools)
     }).await;
-    batches.into_iter().flatten().collect()
+    let mut tools = Vec::new();
+    for batch in batches {
+        tools.extend(batch?);
+    }
+    Ok(tools)
 }
 
 /// Drop the cache-only members the tool listing does not expose.

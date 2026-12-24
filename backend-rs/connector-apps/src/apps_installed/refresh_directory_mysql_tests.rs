@@ -419,6 +419,9 @@ async fn installed_directory_rejection_expires_the_used_grant() {
             seed_current_grant(&mysql).await;
             let (url, attempted, release) = rejecting_mcp_server(401).await;
             let apps = [bind_current_app(&mysql, &url).await];
+            let grants = service::grants(&mysql, apps.iter(), USER_ID).await.unwrap();
+            let previous = &grants[SLUG].connection;
+            let app = apps[0].clone();
             let listing = tokio::spawn({
                 let mysql = mysql.clone();
                 async move {
@@ -431,6 +434,17 @@ async fn installed_directory_rejection_expires_the_used_grant() {
             assert_eq!(response.apps.len(), 1);
             assert_eq!(response.apps[0].connection.status, "expired");
 
+            assert!(matches!(
+                crate::apps_installed::coordination::published(
+                    &mysql,
+                    &app,
+                    USER_ID,
+                    &previous.access_token_encrypted,
+                    previous
+                )
+                .await,
+                Err(crate::apps_installed::mcp::McpError::Unauthorized(_))
+            ));
             let spec = read_spec(&mysql).await;
             assert_eq!(spec["status"], json!("expired"));
             assert_eq!(
@@ -461,7 +475,11 @@ async fn mcp_directory_late_rejection_keeps_a_newer_grant() {
             let apps = [bind_current_app(&mysql, &url).await];
             let listing = tokio::spawn({
                 let mysql = mysql.clone();
-                async move { crate::mcp_server::list_tools_for_user(&mysql, &apps, &user()).await }
+                async move {
+                    crate::mcp_server::list_tools_for_user(&mysql, &apps, &user(), false)
+                        .await
+                        .unwrap()
+                }
             });
             attempted.await.unwrap();
             rotate_to_a1(&mysql).await;
@@ -501,6 +519,9 @@ async fn directory_transport_failure_keeps_the_grant_connected() {
             seed_current_grant(&mysql).await;
             let (url, attempted, release) = rejecting_mcp_server(500).await;
             let apps = [bind_current_app(&mysql, &url).await];
+            let grants = service::grants(&mysql, apps.iter(), USER_ID).await.unwrap();
+            let previous = &grants[SLUG].connection;
+            let app = apps[0].clone();
             let listing = tokio::spawn({
                 let mysql = mysql.clone();
                 async move {
@@ -512,12 +533,60 @@ async fn directory_transport_failure_keeps_the_grant_connected() {
             let response = listing.await.unwrap().unwrap();
             assert_eq!(response.apps[0].connection.status, "connected");
 
+            assert!(matches!(
+                crate::apps_installed::coordination::published(
+                    &mysql,
+                    &app,
+                    USER_ID,
+                    &previous.access_token_encrypted,
+                    previous
+                )
+                .await,
+                Err(crate::apps_installed::mcp::McpError::Transport(_))
+            ));
             let spec = read_spec(&mysql).await;
             assert_eq!(spec["status"], json!("connected"));
             assert_eq!(
                 spec["lastError"]["message"],
                 json!("MCP server returned status 500")
             );
+        }
+    })
+    .await;
+    disconnect(admin, mysql, &name).await;
+    result.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL 8; explicitly run by the backend Rust CI job"]
+async fn scoped_mcp_listing_reports_busy_while_inventory_remains_available() {
+    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")
+        .expect("set WEGENT_TEST_MYSQL_ADDRESS to the disposable MySQL fixture");
+    assert!(address.starts_with("127.0.0.1:"), "use a loopback fixture");
+    let (admin, mysql, name) = connect(&address).await;
+    let result = tokio::spawn({
+        let mysql = mysql.clone();
+        async move {
+            seed_current_grant(&mysql).await;
+            // An upstream rate limit blocks only scoped discovery, not inventory.
+            let (url, attempted, release) = rejecting_mcp_server(429).await;
+            let apps = [bind_current_app(&mysql, &url).await];
+            let viewer = user();
+            let list =
+                |strict| crate::mcp_server::list_tools_for_user(&mysql, &apps, &viewer, strict);
+            let (result, ()) = tokio::join!(list(false), async {
+                tokio::time::timeout(std::time::Duration::from_secs(3), attempted)
+                    .await
+                    .expect("expected discovery request")
+                    .unwrap();
+                release.send(()).unwrap();
+            });
+            assert!(result.unwrap().is_empty());
+            assert!(matches!(
+                list(true).await,
+                Err(crate::apps_installed::mcp::McpError::Busy)
+            ));
+            assert!(list(false).await.unwrap().is_empty());
         }
     })
     .await;

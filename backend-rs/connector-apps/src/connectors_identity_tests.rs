@@ -104,7 +104,9 @@ async fn listing_and_real_http_calls_route_colliding_identities_and_enforce_scop
             .iter()
             .map(service::row_to_app)
             .collect();
-        let tools = list_tools_for_user(&fixture.mysql, &catalog, &user).await;
+        let tools = list_tools_for_user(&fixture.mysql, &catalog, &user, false)
+            .await
+            .unwrap();
         assert_eq!(tools.len(), targets.len());
         for (slug, raw) in &targets {
             let name = wegent_protocol::connector::qualify_tool(slug, raw);

@@ -153,14 +153,25 @@ pub(super) async fn published(
         .await
         .map_err(|_| super::admission::busy())?;
     let current = ConnectorConnection::from_row(&row);
-    if current.access_token_encrypted != access
-        || super::connection::response(Some(&current)).status != "connected"
-    {
+    if current.access_token_encrypted != access {
+        return Err(super::admission::busy());
+    }
+    if let Some(message) = current.last_error {
+        if current.last_error_at <= previous.last_error_at {
+            return Err(super::admission::busy());
+        }
+        return Err(match current.status.as_str() {
+            "expired" => McpError::Unauthorized(message),
+            "connected" => McpError::Transport(message),
+            _ => super::admission::busy(),
+        });
+    }
+    if super::connection::response(Some(&current)).status != "connected" {
         return Err(super::admission::busy());
     }
     // Cancellation also releases the lease. A fresh but unchanged directory
     // does not establish that discovery completed.
-    if current.last_error.is_some() || current.tools_discovered_at <= previous.tools_discovered_at {
+    if current.tools_discovered_at <= previous.tools_discovered_at {
         return Err(super::admission::busy());
     }
     if current.tool_summaries.is_empty() {

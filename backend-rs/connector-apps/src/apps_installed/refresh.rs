@@ -779,7 +779,11 @@ where
                     (discovered_at.to_string(), summaries.as_str(), row.kinds_id, expected_access),
                 )
                 .await
-                .map(|_| ())
+                .map(|outcome| {
+                    if outcome.rows_affected == 0 {
+                        tracing::warn!(connection_id=row.kinds_id,"connector directory publication matched no current grant");
+                    }
+                })
                 .map_err(RefreshError::Database)
         }
         (None, None, Some(message)) => {

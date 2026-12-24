@@ -157,7 +157,7 @@ pub(crate) async fn save<M: brz_mysql::Mysql>(
     let summaries = super::refresh_endpoint::tool_summaries(app, tools);
 
     let at = chrono::Utc::now().to_rfc3339();
-    let _ = super::refresh::write_discovery_state(
+    if let Err(error) = super::refresh::write_discovery_state(
         mysql,
         row,
         access,
@@ -168,7 +168,10 @@ pub(crate) async fn save<M: brz_mysql::Mysql>(
             expired: false,
         },
     )
-    .await;
+    .await
+    {
+        tracing::warn!(connector=%app.slug, error_kind=error.kind(), "connector directory publication failed");
+    }
 }
 
 pub(crate) async fn parallel<'a, T, F: Future<Output = T>>(
