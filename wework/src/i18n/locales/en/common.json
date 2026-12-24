@@ -1,4 +1,13 @@
 {
+  "discovery": {
+    "learn": "How to connect",
+    "collapse": "Show less",
+    "dismiss": "Dismiss tip",
+    "multi_device": {
+      "label": "I can send tasks to your other computers.",
+      "instructions": "Sign in to Wework with the same account on the other computer. In Settings → Personal → Cloud connection, turn on “Allow remote access to tasks on this computer”. Keep it online, then ask me to run tests on that computer."
+    }
+  },
   "operation_errors": {
     "sign_in": "Your account could not be verified. Check your account details and sign in again.",
     "authorize": "This connector needs authorization. Reconnect your account in connector settings and try again.",

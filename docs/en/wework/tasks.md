@@ -4,6 +4,14 @@ sidebar_position: 4
 
 # Working with AI
 
+<a id="delegate-to-another-computer"></a>
+
+## Delegate to another computer
+
+When AI checks devices in a desktop task and only this computer is connected, **How to connect** may appear below the reply. Sign in to Wework with the same account on the other computer and [enable remote access](./devices.md). Keep it online, then ask AI to run a task there, for example “Run the tests on my office computer.” Expanding or dismissing the tip does not send tasks or change permissions.
+
+The tip appears once per task. Tasks and assistant setup share a limit of three impressions per account on this computer, at least 14 days apart or 30 days after dismissal.
+
 <a id="task-controls"></a>
 
 <a id="device-overview"></a>
