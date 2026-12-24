@@ -92,7 +92,7 @@ export function createPlanningStory({ captureScreenshot, modelResponseTimeoutMs 
       await control.command('fill', interval, { value: '120' })
       await control.command('fill', testId('assistant-initiative-limit'), { value: '2' })
       await control.command('fill', testId('stand-in-primary-ghost-prompt'), { value: DUTY })
-      await control.command('scrollIntoView', mode)
+      await control.command('scrollIntoView', testId('stand-in-primary-ghost-prompt'))
       await captureScreenshot(control, 'assistant-planning-01-standing-responsibility.png')
       active = true
       await control.command('clickWhenEnabled', testId('stand-in-primary-save'))
@@ -141,7 +141,7 @@ export function createPlanningStory({ captureScreenshot, modelResponseTimeoutMs 
       await control.command('waitFor', mode + '[data-checked]')
       assert.equal(await control.command('getValue', interval), '120')
       assert.equal(await control.command('getValue', testId('stand-in-primary-ghost-prompt')), DUTY)
-      await control.command('scrollIntoView', status)
+      await control.command('scrollIntoView', testId('stand-in-primary-ghost-prompt'))
       await captureScreenshot(control, 'assistant-planning-03-next-review.png')
     },
   }

@@ -46,6 +46,8 @@ export function createDesktopScenario({
     assert.fail(`${label}: ${JSON.stringify(latest)}`)
   }
   return {
+    // Both stories select the local Executor catalog, without public model fixtures.
+    requiresCloudModels: false,
     async handleHttp(req, response, url) {
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
