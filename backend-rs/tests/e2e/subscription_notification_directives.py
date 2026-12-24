@@ -13,9 +13,9 @@ through product code and the real hybrid gateway.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
+import subprocess
 import threading
 import time
 import unittest
@@ -24,26 +24,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
-from dingtalk_stream import AckMessage, CallbackMessage
 from redis import Redis
+from sqlalchemy import text as sql
 
 from app.core.config import settings
 from app.core.security import create_access_token, get_password_hash
 from app.db.session import SessionLocal
 from app.models.kind import Kind
 from app.models.subscription import BackgroundExecution
-from app.models.subscription_follow import InvitationStatus, SubscriptionFollow
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.task import TaskResource
 from app.models.user import User
-from app.services.channels.dingtalk.handler import WegentChatbotHandler
-from app.services.channels.messager_config import get_channel_user_mapping_config
-from app.services.subscription.notification_service import (
-    subscription_notification_service,
-)
 from shared.utils.crypto import encrypt_sensitive_data
 
-COMMAND = "uv run --no-sync python tests/e2e/subscription_notification_directives.py"
+COMMAND = "uv run --no-sync python ../backend-rs/tests/e2e/subscription_notification_directives.py"
 
 CAPTURED: list[dict] = []
 CAPTURE_LOCK = threading.Lock()
@@ -276,20 +270,29 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
             db.add(team)
             db.commit()
             self.team_id = team.id
-            db.add(
-                SubscriptionFollow(
-                    subscription_id=subscription.id,
-                    follower_user_id=user.id,
-                    follow_type="direct",
-                    invited_by_user_id=0,
-                    invitation_status=InvitationStatus.ACCEPTED.value,
-                    config=json.dumps(
+            # Seed an accepted follow with historical settings before the
+            # first callback. Binding via the API rewrites the legacy payload.
+            db.execute(
+                sql(
+                    """
+                    INSERT INTO subscription_follows
+                        (subscription_id, follower_user_id, follow_type,
+                         invited_by_user_id, invitation_status, config,
+                         invited_at, responded_at, created_at, updated_at)
+                    VALUES (:subscription, :user, 'direct', 0, 'accepted', :config,
+                            UTC_TIMESTAMP(), UTC_TIMESTAMP(), UTC_TIMESTAMP(), UTC_TIMESTAMP())
+                    """
+                ),
+                {
+                    "subscription": subscription.id,
+                    "user": user.id,
+                    "config": json.dumps(
                         {
                             "notification_level": "notify",
                             "notification_channel_ids": [channel.id],
                         }
                     ),
-                )
+                },
             )
             db.commit()
 
@@ -300,9 +303,10 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
                 f"subscription:binding:pending:index:{self.user_id}",
             )
         with SessionLocal() as db:
-            db.query(SubscriptionFollow).filter(
-                SubscriptionFollow.follower_user_id == self.user_id
-            ).delete(synchronize_session=False)
+            db.execute(
+                sql("DELETE FROM subscription_follows WHERE follower_user_id = :user"),
+                {"user": self.user_id},
+            )
             for model in (BackgroundExecution, Subtask, TaskResource, Kind):
                 db.query(model).filter(model.user_id == self.user_id).delete(
                     synchronize_session=False
@@ -471,6 +475,19 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
                 .get(str(channel_id), {})
             )
 
+    def _start_binding(self, *, bind_group: bool) -> dict:
+        response = self.client.post(
+            f"/api/subscriptions/{self.subscription_id}/developer/binding/start",
+            headers=self.auth_headers,
+            json={
+                "channel_id": self.channel_id,
+                "bind_private": True,
+                "bind_group": bind_group,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
     def _stream_binding_message(
         self,
         *,
@@ -483,9 +500,7 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
         This is protocol integration coverage. Session webhook delivery is local;
         compatibility with a real DingTalk tenant remains unverified.
         """
-        callback = CallbackMessage()
-        callback.headers.extensions = {}
-        callback.data = {
+        payload = {
             "msgId": f"binding-{uuid.uuid4().hex}",
             "msgtype": "text",
             "text": {"content": ""},
@@ -498,15 +513,19 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
             "conversationTitle": group_name or "",
             "sessionWebhook": f"{self.stub_url}/session-webhook",
         }
-        handler = WegentChatbotHandler(
-            use_ai_card=False,
-            get_user_mapping_config=lambda: get_channel_user_mapping_config(
-                self.channel_id
-            ),
-            channel_id=self.channel_id,
+        # Only the protocol injection needs the frozen Stream handler.
+        # Keep API requests and persisted state checks in the test process.
+        subprocess.run(
+            [
+                "bash",
+                str(Path(__file__).with_name("run_legacy_whitebox.sh")),
+                "subscription_stream_binding.py",
+                str(self.channel_id),
+                json.dumps(payload),
+            ],
+            check=True,
+            timeout=45,
         )
-        status, message = asyncio.run(handler.process(callback))
-        self.assertEqual(status, AckMessage.STATUS_OK, message)
 
     def _create_subscription_via_api(self) -> int:
         response = self.client.post(
@@ -545,15 +564,7 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
             self._channel_binding(self.channel_id)["group_conversation_id"], old_group
         )
 
-        with SessionLocal() as db:
-            started = subscription_notification_service.start_developer_binding_session(
-                db,
-                subscription_id=self.subscription_id,
-                user_id=self.user_id,
-                channel_id=self.channel_id,
-                bind_private=True,
-                bind_group=True,
-            )
+        started = self._start_binding(bind_group=True)
         waiting_binding = self._channel_binding(self.channel_id)
         self.assertFalse(waiting_binding["bind_group"])
         self.assertIsNone(waiting_binding.get("group_conversation_id"))
@@ -582,17 +593,13 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
             "the old group must not receive a card after rebinding",
         )
 
-        with SessionLocal() as db:
-            cancelled = (
-                subscription_notification_service.cancel_developer_binding_session(
-                    db,
-                    subscription_id=self.subscription_id,
-                    user_id=self.user_id,
-                    channel_id=self.channel_id,
-                    clear_group_binding=True,
-                )
-            )
-            self.assertTrue(cancelled["applied"])
+        cancelled = self.client.post(
+            f"/api/subscriptions/{self.subscription_id}/developer/binding/cancel",
+            headers=self.auth_headers,
+            json={"channel_id": self.channel_id, "clear_group_binding": True},
+        )
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        self.assertTrue(cancelled.json()["applied"])
 
         unbound_binding = self._channel_binding(self.channel_id)
         self.assertFalse(unbound_binding["bind_group"])
@@ -604,15 +611,7 @@ class SubscriptionNotificationDirectives(unittest.TestCase):
     def test_private_rebind_preserves_the_existing_group(self) -> None:
         suffix = self.marker.removeprefix("directives-e2e-")
         original_group = f"cid-e2e-{suffix}"
-        with SessionLocal() as db:
-            subscription_notification_service.start_developer_binding_session(
-                db,
-                subscription_id=self.subscription_id,
-                user_id=self.user_id,
-                channel_id=self.channel_id,
-                bind_private=True,
-                bind_group=False,
-            )
+        self._start_binding(bind_group=False)
         self._stream_binding_message(
             conversation_type="1",
             conversation_id=f"private-{self.user_id}",

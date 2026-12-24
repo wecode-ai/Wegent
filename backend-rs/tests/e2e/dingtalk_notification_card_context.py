@@ -68,11 +68,11 @@ from app.services.notification_copy import WEB_LINK_LABEL, WEWORK_LINK_LABEL
 from app.services.wework_notifications import send_wework_notification
 from app.services.workspaces.service import workspace_service
 from shared.utils.crypto import encrypt_sensitive_data
-from tests.e2e._dingtalk_card_server import (
+from e2e._dingtalk_card_server import (
     RecordingDingTalkServer,
     RecordingGitLabServer,
 )
-from tests.utils.collaboration import authorize_project, authorize_project_agent
+from e2e._legacy_collaboration import authorize_project, authorize_project_agent
 
 CHANNEL_ID = 770002
 OTHER_CHANNEL_ID = 770003

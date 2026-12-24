@@ -25,7 +25,7 @@ import httpx
 from jose import jwt
 
 from app.core.config import settings
-from tests.e2e.cloud_gateway_goal_recovery import Executor, bearer, checked, wait_for
+from e2e.cloud_gateway_goal_recovery import Executor, bearer, checked, wait_for
 
 TASK_TOKEN_ENDPOINT = "/api/users/me/wegent-runtime"
 USER_ENDPOINT = "/api/users/me"
