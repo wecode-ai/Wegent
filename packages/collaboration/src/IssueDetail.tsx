@@ -1,4 +1,4 @@
-import { BrowserIssueWeworkLink } from './web-adapter/BrowserIssueWeworkLink'
+import { ProjectLinkActions } from './WebLinkActions'
 import { BrowserTaskDrafts } from './issue-detail/BrowserTaskDrafts'
 import type { BoardIssueCreateDefaults } from './project-board/projectBoardViews'
 import { isIssueVersionConflict } from './issue-detail/issueVersionConflict'
@@ -321,10 +321,11 @@ function BrowserIssueDetail({
             headerActions={
               <>
                 {project && (
-                  <BrowserIssueWeworkLink
+                  <ProjectLinkActions
                     project={project}
                     issueId={issue.id}
-                    label={messages.openInWework}
+                    translate={editorTranslate}
+                    openInWework={messages.openInWework}
                   />
                 )}
                 {headerActions}

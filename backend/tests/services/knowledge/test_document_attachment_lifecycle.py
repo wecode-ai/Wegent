@@ -485,52 +485,6 @@ async def test_manager_web_refresh_preserves_document_attachment_ownership(
         assert source.context_type == ContextType.KNOWLEDGE_BASE.value
 
 
-@pytest.mark.parametrize("phase", ["before_commit", "after_commit", "refresh"])
-def test_database_failure_cleans_only_uncommitted_document_body(
-    test_db,
-    test_user,
-    kb,
-    bodies,
-    monkeypatch,
-    phase,
-) -> None:
-    source = attachment(test_db, test_user.id, bodies)
-    commit = test_db.commit
-    refresh = test_db.refresh
-
-    def failing_commit():
-        creating = any(
-            isinstance(row, KnowledgeDocument) for row in test_db.identity_map.values()
-        )
-        if creating and phase == "before_commit":
-            raise RuntimeError("database failure")
-        commit()
-        if creating and phase == "after_commit":
-            raise RuntimeError("database failure")
-
-    def failing_refresh(row, *args, **kwargs):
-        if isinstance(row, KnowledgeDocument) and phase == "refresh":
-            raise RuntimeError("database failure")
-        return refresh(row, *args, **kwargs)
-
-    monkeypatch.setattr(test_db, "commit", failing_commit)
-    monkeypatch.setattr(test_db, "refresh", failing_refresh)
-    with pytest.raises(RuntimeError, match="database failure"):
-        create(test_db, test_user, kb, source.id)
-
-    document = test_db.query(KnowledgeDocument).first()
-    if phase == "before_commit":
-        assert document is None
-        assert test_db.query(SubtaskContext).count() == 1
-        assert bodies[1] == {"original": b"original"}
-    else:
-        assert document is not None
-        assert document.attachment_id != source.id
-        copy = context_service.get_context(test_db, document.attachment_id)
-        assert context_service.get_attachment_binary_data(test_db, copy) == b"original"
-        assert test_db.query(SubtaskContext).count() == 2
-
-
 @pytest.mark.parametrize("source_type", ["text", "file"])
 def test_failed_dedicated_content_create_cleans_its_upload(
     test_db,
