@@ -149,24 +149,58 @@ impl RuntimeWorkRpcHandler {
         (gate.lock().await, None)
     }
 
+    // Verify the owner before fetching a role. A device-owner request can
+    // suspend long enough for the user to revoke the assistant's permissions.
+    pub(super) async fn automatic_source_admission<'a>(
+        &self,
+        turn: &SpawnTurnRequest,
+        gate: &'a tokio::sync::Mutex<()>,
+    ) -> Result<(tokio::sync::MutexGuard<'a, ()>, Option<ConnectionGrant>), AppIpcError> {
+        if self.custom_connection_role(turn).is_none() {
+            let guard = gate.lock().await;
+            self.validate_automatic_turn(turn).await?;
+            return Ok((guard, None));
+        }
+        let before = self.backend_connection_snapshot()?;
+        let user = self.validate_automatic_owner(turn).await?;
+        let grant = self.connection_grant(turn).await;
+        let (guard, grant) = self.lock_automatic_source(turn, gate, grant).await;
+        // Owner verification can populate account metadata, but the credential
+        // and the selected account must still match at handoff.
+        match (before, self.backend_connection_snapshot()?) {
+            (None, None) => {}
+            (Some(old), Some(current))
+                if old.backend_url == current.backend_url
+                    && old.auth_token == current.auth_token
+                    && current.authenticated_user_id.is_none_or(|id| id == user) => {}
+            _ => return Err(super::stand_in_role_delegation::denied()),
+        }
+        self.validate_automatic_input(turn, user).await?;
+        Ok((guard, grant))
+    }
+
     pub(super) async fn start_automatic_turn(
         &self,
         mut turn: SpawnTurnRequest,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> bool {
-        let connection = self.connection_grant(&turn).await;
         let user = turn.request.extra.get("user_id").and_then(Value::as_i64);
         let gate = self.task_send_gate(&format!("stand-in-processing:{}", user.unwrap_or(-1)));
-        let (guard, connection) = self.lock_automatic_source(&turn, &gate, connection).await;
-        if let Err(error) = self.validate_automatic_turn(&turn).await {
-            let _ =
-                self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
-                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
-                });
-            self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
-                .await;
-            return false;
-        }
+        let (guard, connection) = match self.automatic_source_admission(&turn, &gate).await {
+            Ok(admission) => admission,
+            Err(error) => {
+                let _ = self.with_reservation_owner(
+                    &turn.local_task_id,
+                    turn.reservation_owner(),
+                    || {
+                        self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                    },
+                );
+                self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
+                    .await;
+                return false;
+            }
+        };
         let connection = match self.refresh_source_policy(&turn.local_task_id, &mut turn.request) {
             Ok(true) => connection,
             Ok(false) => None,
@@ -209,6 +243,11 @@ impl RuntimeWorkRpcHandler {
         &self,
         turn: &SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {
+        let user = self.validate_automatic_owner(turn).await?;
+        self.validate_automatic_input(turn, user).await
+    }
+
+    async fn validate_automatic_owner(&self, turn: &SpawnTurnRequest) -> Result<i64, AppIpcError> {
         let user = turn
             .request
             .extra
@@ -239,6 +278,14 @@ impl RuntimeWorkRpcHandler {
                 self.verify_runtime_user(&json!({"userId":user})).await?;
             }
         }
+        Ok(user)
+    }
+
+    async fn validate_automatic_input(
+        &self,
+        turn: &SpawnTurnRequest,
+        user: i64,
+    ) -> Result<(), AppIpcError> {
         if turn.request.extra.get("issueFeedbackId").is_some()
             || turn.request.extra.get("dingtalkInquiryFeedback").is_some()
         {

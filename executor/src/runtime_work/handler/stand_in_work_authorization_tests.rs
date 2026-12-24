@@ -215,6 +215,84 @@ fn source_fixture_for_provider(
 }
 
 #[tokio::test]
+async fn custom_automatic_source_reads_the_role_after_owner_validation() {
+    use crate::protocol::StandInPermissionMode;
+    use axum::{routing::get, Json, Router};
+    let (_root, handler, store, mut settings, mut request) =
+        source_fixture_for_provider("default", "example/mr");
+    settings["primary"] = json!({"enabled":true,"prompt":"","preferences":""});
+    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    request.extra.get_mut("origin").unwrap()["sourceProvider"] = json!("example/mr");
+    request.extra.insert(
+        "standInAutomaticVersion".into(),
+        json!(LocalTaskStore::coordination_configuration_version(
+            &settings
+        )),
+    );
+    handler.upsert_local_task(original_source_task(&mut request));
+    let mut turn = SpawnTurnRequest::new(request.task_id.clone(), "codex".into(), request);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let connection = ConnectionConfig {
+        backend_url: format!("http://{}", listener.local_addr().unwrap()),
+        auth_token: "wg-test-device".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    };
+    // Grant verification can reuse a cached owner. Launch-time device validation cannot.
+    *handler.verified_connection_owner.lock().unwrap() = Some((
+        super::super::runtime_owner::connection_owner_key(&connection),
+        Some(7),
+    ));
+    *handler.backend_connection.lock().unwrap() = Some(connection);
+    let mode = Arc::new(std::sync::Mutex::new("full-access"));
+    let role = mode.clone();
+    let owner = Arc::new(std::sync::atomic::AtomicI64::new(7));
+    let identity = owner.clone();
+    let app = Router::new()
+        .route(
+            "/api/devices/runtime-owner",
+            get(move || {
+                // Downgrade while the owner response is outstanding.
+                *mode.lock().unwrap() = "read-only";
+                let id = identity.load(std::sync::atomic::Ordering::SeqCst);
+                async move { Json(json!({"id":id})) }
+            }),
+        )
+        .route(
+            "/api/v1/personal-assistant",
+            get(move || {
+                let permission = *role.lock().unwrap();
+                async move {
+                    Json(
+                        json!({"roleId":"default","taskPermissions":{"permissionMode":permission}}),
+                    )
+                }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let gate = tokio::sync::Mutex::new(());
+    let (guard, grant) = handler
+        .automatic_source_admission(&turn, &gate)
+        .await
+        .unwrap();
+    handler.apply_connection_grant(&mut turn, grant.as_ref());
+    assert_eq!(
+        turn.request
+            .stand_in_task_permissions
+            .unwrap()
+            .permission_mode,
+        StandInPermissionMode::ReadOnly
+    );
+    drop(guard);
+    owner.store(8, std::sync::atomic::Ordering::SeqCst);
+    assert!(handler
+        .automatic_source_admission(&turn, &gate)
+        .await
+        .is_err());
+    server.abort();
+}
+
+#[tokio::test]
 async fn custom_connection_uses_current_environment_independently_of_reply_confirmation() {
     use crate::protocol::StandInPermissionMode;
     let (_root, handler, store, mut settings, mut request) =

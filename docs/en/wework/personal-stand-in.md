@@ -381,7 +381,9 @@ This controls reply confirmation independently of when processing starts. Codex 
 
 Codex tasks triggered by custom connections use the assistant’s saved task permissions and tool review settings under **Runtime environment**. This also applies to existing subscriptions without resaving them. If the assistant has full access, external events can trigger tasks with full access. Review the assistant’s permissions and receive scopes before enabling a subscription.
 
-Each turn checks current permissions. Missing permissions, failed account lookups or a lookup exceeding two seconds cause read-only access and manual review, even for assistants with full access. Automatic turns that queue behind other work refresh the cloud grant after waiting. If the gate is busy again, the turn falls back to read-only.
+Automatic work stops if launch-time identity verification fails or the account does not match. After identity verification, missing role permissions, a failed permission lookup or a lookup exceeding two seconds cause read-only access and manual review, even for assistants with full access.
+
+Only automatic turns that initially obtained a cloud grant refresh it once after waiting in the queue. A turn stays read-only if the first lookup yielded no grant or if it must wait again after the refresh.
 
 Open **My assistants → Assistant details → Manage assistant → Connections → source details → Processing**. A DingTalk scope with one policy shows its settings directly. For sources with a collapsed policy summary, select **Configure** to reveal the settings or **Collapse** to hide them. Save the stand-in settings to apply changes:
 

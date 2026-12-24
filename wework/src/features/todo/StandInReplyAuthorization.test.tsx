@@ -56,6 +56,8 @@ describe('source reply authorization', () => {
   it('keeps tool approvals separate from a scoped custom connector grant', async () => {
     const { toggle, user, onChange, policy } = fixture(true, false, 'custom')
     const notice = screen.getByText(/任务沿用助理「运行环境」中的权限/)
+    expect(notice).toBeVisible()
+    expect(notice).toHaveTextContent('启动时身份验证失败会停止任务')
     expect(notice).toHaveTextContent('需审批的工具调用也由你审核')
     expect(notice).toHaveTextContent('超过 2 秒时，改为只读并由你审核')
     expect(screen.getAllByRole('switch')).toEqual([toggle])
