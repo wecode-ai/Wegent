@@ -14,7 +14,11 @@ mod inquiries;
 pub(in crate::runtime_work::handler) use inquiries::InquiryIntake;
 mod observations;
 mod observers;
+mod operations;
 mod poll_schedule;
+mod project;
+#[cfg(test)]
+mod project_tests;
 pub(in crate::runtime_work::handler) use poll_schedule::INTERVAL_MS as CONNECTION_POLL_INTERVAL_MS;
 mod refresh;
 mod resource_delivery;
@@ -408,191 +412,6 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    pub(super) async fn control_connection_events(
-        &self,
-        context: &ControlContext,
-        operation: &str,
-        args: Value,
-    ) -> Result<Value, AppIpcError> {
-        if operation == "validate_connection_manifest" {
-            return self
-                .connection_call("validateManifest", None, args["manifest"].clone())
-                .await;
-        }
-        let scope = task_scope(&context.task_id);
-        if operation == "list_connection_event_providers" {
-            let provider = args["provider_id"].as_str();
-            if provider == Some(timer::ID) {
-                return Ok(json!({"items":[timer::provider()]}));
-            }
-            let mut catalog = call_scoped(
-                "catalog",
-                None,
-                json!({"providerId":provider}),
-                Some(&scope),
-            )
-            .await?;
-            if provider.is_none() {
-                if let Some(items) = catalog["items"].as_array_mut() {
-                    items.push(timer::provider());
-                }
-            }
-            return connection_event_provider_catalog(catalog, provider);
-        }
-        if operation == "list_connection_event_resources" {
-            if args["provider_id"] == timer::ID {
-                return timer::resources(&args);
-            }
-            let input = json!({"kind":args["kind"],"query":args["query"],"cursor":args["cursor"]});
-            return call_scoped(
-                "listResources",
-                args["provider_id"].as_str(),
-                input,
-                Some(&scope),
-            )
-            .await;
-        }
-        let task = &context.task_id;
-        let link = self
-            .store
-            .get_task(task)
-            .ok_or_else(|| invalid("Conversation not found"))?;
-        self.authorize_control_target(context, &link).await?;
-        if operation == "start_temporary_connection" {
-            return self
-                .start_temporary_connection(
-                    task,
-                    &link.workspace_path,
-                    args["package_path"].as_str().unwrap(),
-                    &scope,
-                )
-                .await;
-        }
-        let gate = self.task_send_gate(&format!("connection-events:{task}"));
-        let _guard = gate.lock().await;
-        if operation == "list_connection_event_subscriptions" {
-            return event_store::read(
-                &self.event_subscription_path(),
-                event_store::Scope::Task(task),
-                |state| {
-                    Ok(
-                        json!({"items":state["operations"].as_object().unwrap().values().map(public_subscription).collect::<Vec<_>>()}),
-                    )
-                },
-            );
-        }
-        let key = args["subscription_key"].as_str().unwrap();
-        if key.len() > 256 {
-            return Err(invalid("subscription_key exceeds 256 bytes"));
-        }
-        let id = self.subscription_id(task, key);
-        if operation == "cancel_connection_event_subscription" {
-            let goal_gate = self.task_send_gate(&format!("goal-status:{task}"));
-            let goal_guard = goal_gate.lock().await;
-            let mut record = event_store::read(
-                &self.event_subscription_path(),
-                event_store::Scope::Row("operations", &id),
-                |state| {
-                    state["operations"]
-                        .get(&id)
-                        .cloned()
-                        .ok_or_else(|| invalid("Subscription not found in this conversation"))
-                },
-            )?;
-            record["status"] = json!("cancelled");
-            self.save_event_subscription(&id, &record)?;
-            self.remove_queued_event_continuation(&record).await?;
-            drop(goal_guard);
-            // Local cancellation is durable even while the cloud is unavailable.
-            let _ = self
-                .finish_cloud_connection_cancellation(&id, &mut record)
-                .await;
-            self.stop_unbound_temporary_provider(&record).await?;
-            return Ok(json!({"subscription":public_subscription(&record)}));
-        }
-        let filter = conditions::resolve(&args)?;
-        let scope = if args["git_wait"] == "merge" {
-            event_store::Scope::Task(task)
-        } else {
-            event_store::Scope::Row("operations", &id)
-        };
-        let records = event_store::read(&self.event_subscription_path(), scope, |state| {
-            Ok(state["operations"].as_object().unwrap().clone())
-        })?;
-        let subscription = self
-            .arm_event_subscription(&link, &records, &args, key, filter)
-            .await?;
-        Ok(json!({"subscription":subscription}))
-    }
-
-    async fn stop_unbound_temporary_provider(&self, record: &Value) -> Result<(), AppIpcError> {
-        let Some(provider) = record["source"]["providerId"]
-            .as_str()
-            .filter(|id| is_temporary_provider(id))
-        else {
-            return Ok(());
-        };
-        let Some((package, _)) = provider.split_once('/') else {
-            return Ok(());
-        };
-        let Some(task) = record["task_id"].as_str() else {
-            return Ok(());
-        };
-        let in_use = event_store::read(
-            &self.event_subscription_path(),
-            event_store::Scope::Task(task),
-            |state| {
-                Ok(state["operations"]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|items| items.values())
-                    .any(|other| {
-                        matches!(
-                            other["status"].as_str(),
-                            Some("preparing" | "armed" | "pending" | "resuming_goal")
-                        ) && other["source"]["providerId"]
-                            .as_str()
-                            .and_then(|id| id.split_once('/'))
-                            .is_some_and(|(id, _)| id == package)
-                    }))
-            },
-        )?;
-        if !in_use {
-            call_scoped(
-                "stopTemporary",
-                Some(provider),
-                Value::Null,
-                Some(&task_scope(task)),
-            )
-            .await?;
-        }
-        Ok(())
-    }
-
-    async fn prepare_event_subscription(
-        &self,
-        id: &str,
-        record: &mut Value,
-    ) -> Result<(), AppIpcError> {
-        if record["cloud_registration"].is_object() && record["cloud_subscription"].is_null() {
-            self.register_cloud_connection_subscription(id, record)
-                .await?;
-        }
-        if record["status"] != "preparing" {
-            return Ok(());
-        }
-        if record["cloud_refresh_pending"] == true && record["cloud_subscription"].is_object() {
-            self.submit_cloud_observation_refresh(record).await?;
-            self.save_event_subscription(id, record)?;
-        }
-        if !record["waiting_goal"].is_null() {
-            return self.prepare_event_goal_wait(id, record).await;
-        }
-        record["status"] = json!("armed");
-        record["error_code"] = Value::Null;
-        self.save_event_subscription(id, record)
-    }
-
     #[cfg(test)]
     async fn poll_conversation_connection_events(
         &self,
@@ -829,9 +648,17 @@ impl RuntimeWorkRpcHandler {
             &self.device_id,
             &task,
         );
-        let context = ControlContext::from_request(&request)
-            .ok_or_else(|| invalid("Conversation no longer permits personal control"))?;
-        self.validate_control_context(&context)?;
+        let context = if record["session"]["issue"].is_object() {
+            let caller = ControlContext::for_issue_events(&request)
+                .ok_or_else(|| invalid("Issue execution no longer available"))?;
+            self.validate_issue_event(&caller)?;
+            caller
+        } else {
+            let caller = ControlContext::from_request(&request)
+                .ok_or_else(|| invalid("Conversation no longer permits personal control"))?;
+            self.validate_control_context(&caller)?;
+            caller
+        };
         if record["status"] == "preparing" {
             self.prepare_event_subscription(id, &mut record).await?;
             if record["status"] == "cancelled" {
@@ -908,6 +735,21 @@ impl RuntimeWorkRpcHandler {
         }
         if record["status"] != "pending" || link.interaction_status.is_some() {
             return Ok(());
+        }
+        if record["session"]["issue"].is_object() {
+            if let Err(error) = self
+                .authorize_issue_subscription(&context, &record["intent"]["source"], false)
+                .await
+            {
+                if error.code != "permission_denied" {
+                    return Err(error);
+                }
+                record["status"] = json!("cancelled");
+                record["error_code"] = json!(error.code);
+                self.save_event_subscription(id, &record)?;
+                self.stop_unbound_temporary_provider(&record).await?;
+                return Ok(());
+            }
         }
         // Serialize the final Goal check and durable send acceptance with user
         // pause/clear actions. Events accepted first may run; a pause accepted

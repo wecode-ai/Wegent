@@ -15,6 +15,29 @@ pub async fn get_with_headers(
     redirects: usize,
     headers: Option<&serde_json::Value>,
 ) -> Result<Vec<u8>> {
+    download(raw, maximum, redirects, headers, None, None, false).await
+}
+
+/// A source POST is never replayed at a redirect destination.
+pub async fn source(
+    raw: &str,
+    maximum: usize,
+    headers: Option<&serde_json::Value>,
+    post: Option<&serde_json::Value>,
+    private_address: Option<std::net::Ipv4Addr>,
+) -> Result<Vec<u8>> {
+    download(raw, maximum, 0, headers, post, private_address, true).await
+}
+
+async fn download(
+    raw: &str,
+    maximum: usize,
+    redirects: usize,
+    headers: Option<&serde_json::Value>,
+    post: Option<&serde_json::Value>,
+    private_address: Option<std::net::Ipv4Addr>,
+    is_source: bool,
+) -> Result<Vec<u8>> {
     let mut current =
         url::Url::parse(raw).map_err(|_| anyhow::anyhow!("Invalid public download URL"))?;
     for hop in 0..=redirects {
@@ -34,27 +57,49 @@ pub async fn get_with_headers(
             bail!("Download host is not public")
         }
         let port = current.port_or_known_default().unwrap_or(443);
-        let addresses = match current.host().expect("host checked") {
-            url::Host::Ipv4(ip) => vec![std::net::SocketAddr::new(IpAddr::V4(ip), port)],
-            url::Host::Ipv6(ip) => vec![std::net::SocketAddr::new(IpAddr::V6(ip), port)],
-            url::Host::Domain(_) => tokio::net::lookup_host((host, port))
-                .await
-                .map_err(|_| anyhow::anyhow!("Download host could not be resolved"))?
-                .collect::<Vec<_>>(),
+        let addresses = if let Some(ip) = private_address {
+            // Only an operator-bound source endpoint may use a pinned private address.
+            // Preserve the original domain for TLS name checks and forbid IP URL overrides.
+            if !ip.is_private() || current.domain().is_none() || redirects != 0 {
+                bail!("Invalid private source grant")
+            }
+            vec![std::net::SocketAddr::new(IpAddr::V4(ip), port)]
+        } else {
+            let addresses = match current.host().expect("host checked") {
+                url::Host::Ipv4(ip) => vec![std::net::SocketAddr::new(IpAddr::V4(ip), port)],
+                url::Host::Ipv6(ip) => vec![std::net::SocketAddr::new(IpAddr::V6(ip), port)],
+                url::Host::Domain(_) => tokio::net::lookup_host((host, port))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("Download host could not be resolved"))?
+                    .collect::<Vec<_>>(),
+            };
+            if addresses.is_empty() || addresses.iter().any(|address| !public(address.ip())) {
+                bail!("Download host is not public")
+            }
+            addresses
         };
-        if addresses.is_empty() || addresses.iter().any(|address| !public(address.ip())) {
-            bail!("Download host is not public")
-        }
         let http = brz_http::Client::builder()
             .connect_timeout(Duration::from_secs(60))
             .read_timeout(Duration::from_secs(60))
             .configure(|builder| {
+                let builder = if is_source {
+                    builder.no_proxy()
+                } else {
+                    builder
+                };
                 builder
                     .redirect(brz_http::reqwest::redirect::Policy::none())
                     .resolve_to_addrs(host, &addresses)
             })
             .build()?;
-        let mut request = http.as_reqwest().get(current.clone());
+        let mut request = if let Some(value) = post {
+            http.as_reqwest()
+                .post(current.clone())
+                .header("content-type", "application/json")
+                .body(serde_json::to_vec(value)?)
+        } else {
+            http.as_reqwest().get(current.clone())
+        };
         if let Some(headers) = headers.filter(|value| !value.is_null()) {
             for (name, value) in headers
                 .as_object()

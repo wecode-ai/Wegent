@@ -33,3 +33,37 @@ fn registration_cannot_supply_another_execution_or_collector_identity() {
         assert!(Target::registration(&changed).is_err());
     }
 }
+
+#[test]
+fn project_wait_retains_the_grant_without_changing_the_collector() {
+    let mut input = super::super::tests::attach("task", "wait");
+    let sub = &mut input["subscription"];
+    sub["session"]["issue"] = json!({"project":"100","issue":"item","execution":3});
+    let identity = wegent_protocol::connection_events::observation_identity(&sub["source"]);
+    let mut selected = identity.clone();
+    selected["projectConnectionId"] = json!("123");
+    selected["allowSend"] = json!(false);
+    sub["request_intent"] = json!({"source":selected,"match":sub["match"],"continuation":sub["continuation"],"wait_for_event":false,"timeout_seconds":345600});
+    let mut state = super::super::state::empty();
+    let attached = super::super::tests::run(&mut state, input.clone(), 0);
+    assert_eq!(attached["subscription"]["intent"]["source"], identity);
+    assert_eq!(
+        attached["subscription"]["intent"]["target"]["session"],
+        input["subscription"]["session"]
+    );
+    assert_eq!(
+        attached["subscription"]["requestIntent"]["source"],
+        selected
+    );
+    let mut changed = input.clone();
+    changed["subscription"]["session"]["issue"]["execution"] = json!(4);
+    assert!(super::super::state::apply(&mut state, &changed, 1).is_err());
+    for bad in [
+        json!({"execution":1}),
+        json!({"project":"100","issue":"item","execution":0}),
+        json!({"project":"100","issue":"item","execution":3,"extra":1}),
+    ] {
+        input["subscription"]["session"]["issue"] = bad;
+        assert!(Target::registration(&input["subscription"]).is_err());
+    }
+}

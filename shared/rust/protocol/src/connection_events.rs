@@ -88,13 +88,28 @@ pub fn timeout_event(subscription_id: &str, deadline: i64) -> Value {
 
 /// Keep the exact tool request while checking it describes the durable consumer.
 pub fn matches_subscription_request(request: &Value, intent: &Value, wait: &Value) -> bool {
+    let mut source = observation_identity(&request["source"]);
+    // Grant metadata belongs to the consumer. It must never partition shared observations.
+    if intent["target"]["session"]["issue"].is_object() {
+        let Some(fields) = source.as_object_mut() else {
+            return false;
+        };
+        if fields
+            .remove("projectConnectionId")
+            .and_then(|key| key.as_str().map(|v| !v.is_empty() && v.len() <= 64))
+            != Some(true)
+            || !fields.remove("allowSend").is_some_and(|v| v.is_boolean())
+        {
+            return false;
+        }
+    }
     request.as_object().is_some_and(|fields| {
         fields.len() == 4 + usize::from(request.get("timeout_seconds").is_some())
     }) && request.get("match").is_some()
         && wait_seconds(request).is_some()
         && request["timeout_seconds"] == intent["timeout_seconds"]
         && request["source"].is_object()
-        && observation_identity(&request["source"]) == intent["source"]
+        && source == intent["source"]
         && request["match"] == intent["match"]
         && request["continuation"]
             .as_str()

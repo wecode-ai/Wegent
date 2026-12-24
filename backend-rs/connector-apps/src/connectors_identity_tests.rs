@@ -77,13 +77,42 @@ async fn listing_and_real_http_calls_route_colliding_identities_and_enforce_scop
                 )
             })
             .collect();
+        let slugs: Vec<_> = targets.iter().map(|(slug, _)| *slug).collect();
         let fixture = MysqlRows::start_results(move |sql| {
+            if sql.contains("FROM users") {
+                let row: Row = vec![
+                    ("users_id", SqlValue::I32(7)),
+                    ("users_user_name", SqlValue::Text("cloud-user".into())),
+                    ("users_password_hash", SqlValue::Text(String::new())),
+                    ("users_email", SqlValue::Null),
+                    ("users_git_info", SqlValue::Text("{}".into())),
+                    ("users_is_active", SqlValue::I8(1)),
+                    ("users_role", SqlValue::Text("user".into())),
+                    ("users_auth_source", SqlValue::Text("oidc".into())),
+                    ("users_preferences", SqlValue::Text("{}".into())),
+                    ("users_created_at", SqlValue::DateTime),
+                    ("users_updated_at", SqlValue::DateTime),
+                ];
+                return (row.clone(), vec![row]);
+            }
             assert!(
                 sql.contains("'ConnectorApp'")
                     && sql.contains("user_id = 0")
                     && sql.contains("namespace = 'system'")
             );
-            (rows[0].clone(), rows.clone())
+            // Model the same catalog for listing and for a single active app lookup.
+            let selected = if sql.contains("kinds.name =") {
+                assert!(sql.contains("kinds.is_active = 1"));
+                slugs
+                    .iter()
+                    .zip(&rows)
+                    .filter(|(slug, _)| sql.contains(&format!("kinds.name = '{slug}'")))
+                    .map(|(_, row)| row.clone())
+                    .collect()
+            } else {
+                rows.clone()
+            };
+            (rows[0].clone(), selected)
         })
         .await;
         let user = user();
@@ -106,6 +135,14 @@ async fn listing_and_real_http_calls_route_colliding_identities_and_enforce_scop
             )
             .await;
             assert_eq!(result["isError"], false, "{result}");
+            assert_eq!(
+                requests_rx.recv().await.unwrap(),
+                format!("GET /{slug}/{raw} HTTP/1.1")
+            );
+            let data = read_project_tool(&fixture.mysql, 7, &name, &json!({}))
+                .await
+                .unwrap();
+            assert_eq!(data["data"]["ok"], true);
             assert_eq!(
                 requests_rx.recv().await.unwrap(),
                 format!("GET /{slug}/{raw} HTTP/1.1")
@@ -169,4 +206,25 @@ fn discovery_keeps_the_raw_name_even_when_it_resembles_a_qualified_name() {
         vec![json!({"name": wegent_protocol::connector::qualify_tool("reports__archive", raw)})];
     add_upstream_names(&mut tools);
     assert_eq!(tools[0]["rawToolName"], raw);
+}
+
+#[tokio::test]
+async fn background_reads_require_explicit_safe_operations() {
+    assert!(declared_read_only(&json!({"readOnlyHint":true})));
+    for hints in [
+        json!({}),
+        json!({"readOnlyHint":false}),
+        json!({"readOnlyHint":true,"openWorldHint":true}),
+        json!({"readOnlyHint":true,"destructiveHint":true}),
+    ] {
+        assert!(!declared_read_only(&hints));
+    }
+    let mut app = super::tests::app("items", "static");
+    app.http_tools = vec![json!({"name":"submit","method":"POST","path":"/items"}).into()];
+    let HttpToolOutcome::Result(body) =
+        call_http_tool(&app, "submit", &json!({}), &[], Invocation::ProjectRead).await
+    else {
+        panic!("expected refusal before transport")
+    };
+    assert_eq!(body, failure("Project sources require HTTP GET tools"));
 }

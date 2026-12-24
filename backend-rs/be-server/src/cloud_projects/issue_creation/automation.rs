@@ -344,7 +344,7 @@ pub(super) async fn enqueue(
     Ok(Some(id))
 }
 
-pub(super) async fn dispatch(state: &AppState, event: Option<String>) {
+pub(in crate::cloud_projects) async fn dispatch(state: &AppState, event: Option<String>) {
     if let Some(id) = event
         && let Err(error) = state.process_issue_automation(&id).await
     {

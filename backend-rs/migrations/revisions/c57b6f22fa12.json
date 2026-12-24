@@ -1,0 +1,57 @@
+{
+  "revision": "c57b6f22fa12",
+  "parents": [
+    "b16e317dcf92"
+  ],
+  "source": "project_connections",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE TABLE IF NOT EXISTS project_connections (id VARCHAR(64) PRIMARY KEY, project_id BIGINT NOT NULL, actor INT NOT NULL, device VARCHAR(128) NOT NULL, provider VARCHAR(256) NOT NULL, fingerprint CHAR(64) NOT NULL, resource JSON NOT NULL, allow_send TINYINT NOT NULL DEFAULT 0, UNIQUE KEY connection_identity (project_id, actor, device, fingerprint), INDEX project_grants (project_id, id), INDEX send_grants (project_id, actor, device, allow_send), INDEX runtime_grants (project_id, actor, device, provider, id)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "sql": [
+        "ALTER TABLE loop_items ADD INDEX idx_loop_items_runtime_task (task_user_id, task_id, resource_type, device_id, unlinked_at, deleted_at, linked_at, id), ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT IF(COUNT(*)=0,1,0) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND INDEX_NAME='idx_loop_items_runtime_task'",
+        "nonzero": true
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE loop_item_executions ADD INDEX idx_exec_item_project_latest (loop_item_id, cloud_project_id, id), ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT IF(COUNT(*)=0,1,0) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_item_executions' AND INDEX_NAME='idx_exec_item_project_latest'",
+        "nonzero": true
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE loop_item_executions DROP INDEX idx_exec_item_project_latest, ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_item_executions' AND INDEX_NAME='idx_exec_item_project_latest'",
+        "nonzero": true
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE loop_items DROP INDEX idx_loop_items_runtime_task, ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND INDEX_NAME='idx_loop_items_runtime_task'",
+        "nonzero": true
+      }
+    },
+    {
+      "sql": [
+        "DROP TABLE IF EXISTS project_connections"
+      ]
+    }
+  ]
+}

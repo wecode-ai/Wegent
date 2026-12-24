@@ -16,6 +16,10 @@ use crate::{
 };
 
 pub(crate) mod apps;
+mod issue_events;
+pub(crate) use issue_events::{
+    issue_event_binding, issue_event_operation, issue_event_tools, project_message_review,
+};
 mod catalog;
 mod creation_schema;
 pub(crate) mod journal;
@@ -350,7 +354,7 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
     let mut operation = name.to_owned();
     let result = async {
         catalog::validate_tool_arguments(name, &arguments)?;
-        if !context.matches_request() {
+        if !context.matches_request() && !context.issue_event_call(name) {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Personal Wework control is unavailable to delegated runs",

@@ -224,6 +224,7 @@ function CloudWorkbench(
   return (
     <IssueWorkbenchScope
       value={{
+        api,
         client,
         locale,
         theme,

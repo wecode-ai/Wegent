@@ -1,3 +1,4 @@
+import { IssueLessons } from '../data-sources/IssueLessons'
 import { IssueWorkbenchPanel } from '../project-workbench/IssueWorkbenchPanel'
 import { useContext } from 'react'
 import { IssueDescriptionLoadContext, IssueDescriptionLoadNotice } from './IssueDescriptionLoad'
@@ -588,7 +589,10 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
           descriptionSectionBody
         )}
         {item?.cloud_project_id && item.can_view_detail !== false && !item.invited_only && (
-          <IssueWorkbenchPanel issueId={item.id} projectId={String(item.cloud_project_id)} />
+          <>
+            <IssueWorkbenchPanel issueId={item.id} projectId={String(item.cloud_project_id)} />
+            {project && <IssueLessons issue={item} project={project} />}
+          </>
         )}
         {draftForm?.propertiesDisclosure ? (
           <CollapsibleRoot className="min-w-0">

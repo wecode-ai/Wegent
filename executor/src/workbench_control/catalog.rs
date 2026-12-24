@@ -122,6 +122,13 @@ fn build_capabilities() -> Vec<Value> {
 }
 
 pub(crate) fn validate_arguments(name: &str, arguments: &Value) -> Result<(), AppIpcError> {
+    if name == "send_project_message" {
+        let definition = super::issue_event_tools()
+            .iter()
+            .find(|op| op["name"] == name)
+            .expect("project send tool");
+        return validate_schema(&definition["inputSchema"], arguments);
+    }
     let definition = capabilities()
         .iter()
         .find(|op| op["name"] == name)

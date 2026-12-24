@@ -1185,7 +1185,24 @@ export function createDesktopScenario({
         'Stopping work with a cloud definition must preserve the source memory'
       )
       await restorePrimaryComposerDevice(control, CLOUD_DEVICE_ID)
+      const cloudRequest = (path, body) =>
+        fetchJson(`${cloud.backendUrl}/api/v1/${path}`, {
+          headers: {
+            Authorization: `Bearer ${cloud.authToken}`,
+            'Content-Type': 'application/json',
+          },
+          signal: AbortSignal.timeout(uiTimeoutMs),
+          ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+        })
+      const workspace = await cloudRequest('workspaces', { name: 'Assistant retirement E2E' })
+      const project = await cloudRequest('cloud-projects', {
+        name: 'Assistant retirement E2E',
+        workspace_id: workspace.id,
+        task_provider: 'local',
+      })
       const cloudEmailEvidence = await cloudEmail.verify(control, {
+        device: CLOUD_DEVICE_ID,
+        connections: body => cloudRequest(`cloud-projects/${project.id}/connections`, body),
         cloud,
         remoteClient,
         localRpc,
@@ -1490,21 +1507,6 @@ export function createDesktopScenario({
         )
       }
       await verifyUnreachableSourceInitialization(control, readInitialAssistant)
-      const cloudRequest = (path, body) =>
-        fetchJson(`${cloud.backendUrl}/api/v1/${path}`, {
-          headers: {
-            Authorization: `Bearer ${cloud.authToken}`,
-            'Content-Type': 'application/json',
-          },
-          signal: AbortSignal.timeout(uiTimeoutMs),
-          ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
-        })
-      const workspace = await cloudRequest('workspaces', { name: 'Assistant retirement E2E' })
-      const project = await cloudRequest('cloud-projects', {
-        name: 'Assistant retirement E2E',
-        workspace_id: workspace.id,
-        task_provider: 'local',
-      })
       const rosterPath = `cloud-projects/${project.id}/assistant-roster`
       const enrollment = {
         userId: USER,

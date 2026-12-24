@@ -9,6 +9,8 @@ import { promisify } from 'node:util'
 import JSZip from 'jszip'
 import type { WorkbenchState } from '@wegent/collaboration/project-workbench'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
+import { REGULAR_USER } from '../../config/test-users'
+import { createApiClient } from '../../utils/api-client'
 import { waitForIssueDrawerToSettle, webApi } from '../../utils/collaboration-test-support'
 import { projectTest } from '../../utils/collaboration-project-fixture'
 
@@ -339,3 +341,139 @@ test('an author can publish and withdraw a Web release without a project', async
   expect((await withdrawn).ok(), 'Withdraw the temporary release').toBe(true)
   await expect(publisher.getByTestId(`workbench-withdraw-${id}`)).toHaveCount(0)
 })
+
+projectTest(
+  'uses backend sources without a device and blocks private network previews',
+  async ({ page, scheduledProject: { path } }) => {
+    const endpoint = `/api/v1/cloud-projects/${path.split('/').at(-1)}/data-sources`
+    const action = (name: string) =>
+      page.waitForResponse(
+        response =>
+          new URL(response.url()).pathname === endpoint &&
+          response.request().method() === 'POST' &&
+          response.request().postDataJSON().action === name,
+        { timeout: 8000 }
+      )
+    const listed = action('list')
+    await page.goto(`${path}?view=manage&section=data-sources`)
+    expect((await listed).ok()).toBe(true)
+    await page.getByTestId('sources-add').click()
+    await expect(page.getByTestId('source-import')).not.toBeChecked()
+    await page.getByTestId('source-import').click()
+    await expect(page.getByTestId('source-import')).toBeChecked()
+    await page.getByTestId('source-name').fill('Review')
+    await page.getByTestId('source-url').fill('https://127.0.0.1/blocked')
+    const preview = action('preview')
+    await page.getByTestId('source-preview').click()
+    expect((await preview).status()).toBe(422)
+    await expect(page.getByTestId('project-data-sources').getByRole('alert')).toBeVisible()
+    await expect(page.getByTestId('source-save')).toHaveCount(0)
+    await page.getByTestId('collaboration-project-settings-connections').click({ timeout: 5000 })
+    await expect(page.getByTestId('project-connections-empty')).toBeVisible({ timeout: 5000 })
+    await page.getByTestId('project-connection-add').click({ timeout: 5000 })
+    await expect(page.getByTestId('connection-device')).toBeVisible({ timeout: 5000 })
+    await expect(page.getByTestId('connection-grant')).toBeDisabled()
+    await page.getByTestId('connection-cancel').click({ timeout: 5000 })
+    await expect(page.getByTestId('project-connection-editor')).toHaveCount(0)
+  }
+)
+
+projectTest(
+  'routes imported issues through an existing project rule and replays only the repaired record',
+  async ({ page, request, scheduledProject: { path } }) => {
+    const project = '/api/v1/cloud-projects/' + path.split('/').at(-1)
+    const endpoint = project + '/data-sources'
+    const post = <T>(body: unknown) => webApi<T>(page, endpoint, { method: 'POST', body })
+    await page.goto(path + '?view=manage')
+    await page.getByTestId('collaboration-project-settings-automatic-processing').click()
+    await page.getByTestId('automatic-processing-create').click()
+    await expect(page.getByTestId('automatic-processing-trigger-created')).toBeChecked()
+    const saved = page.waitForResponse(
+      r =>
+        r.request().method() === 'POST' && new URL(r.url()).pathname === project + '/automations',
+      { timeout: 8000 }
+    )
+    await page.getByTestId('automatic-processing-save').click()
+    const response = await saved
+    expect(response.ok(), 'Create the project rule').toBe(true)
+    const rule = (await response.json()) as { id: string }
+    await expect(page.getByTestId('automatic-processing-rule-' + rule.id)).toBeVisible()
+    await page.getByTestId('collaboration-project-settings-data-sources').click()
+    await page.getByTestId('sources-add').click()
+    await page.getByTestId('source-name').fill('Incoming tickets')
+    await page.getByTestId('source-method').click()
+    await page.getByTestId('source-method-option-PUSH').click()
+    await page.getByTestId('source-rule-choose').click()
+    await page.getByTestId('source-rule').click()
+    await page.getByTestId('source-rule-option-' + rule.id).click()
+    const payload = [{ id: 'one', title: 'Ready' }, { id: 'two' }]
+    await page.getByTestId('source-body').fill(JSON.stringify(payload))
+    const preview = await projectAction<{ count: number; rejected: number }>(
+      page,
+      endpoint,
+      'source-preview',
+      'preview'
+    )
+    expect(preview).toMatchObject({ count: 1, rejected: 1 })
+    const { id } = await projectAction<{ id: string }>(page, endpoint, 'source-save', 'save')
+    const source = await post<{ config: { automationRuleId: string } }>({ action: 'get', id })
+    expect(source.config.automationRuleId).toBe(rule.id)
+    const member = createApiClient(request)
+    expect((await member.login(REGULAR_USER.username, REGULAR_USER.password, 1)).status).toBe(200)
+    expect((await member.post(endpoint, { action: 'deliver', id, payload })).status).toBe(403)
+    type RecordLink = { issueId: string; version: number }
+    const lookup = async (key: string) =>
+      (await post<{ record: RecordLink | null }>({ action: 'lookup', id, key })).record
+    const linked = async (key: string) => {
+      await expect
+        .poll(async () => (await lookup(key))?.issueId, {
+          message: 'Automatic issue creation for ' + key,
+          timeout: 10000,
+        })
+        .toBeTruthy()
+      return (await lookup(key))!
+    }
+    expect(await lookup('one')).toBeNull()
+    await post({ action: 'deliver', id, payload })
+    const first = await linked('one')
+    await expect
+      .poll(
+        async () => {
+          const rules = await webApi<Array<{ id: string; lastRunStatus: string | null }>>(
+            page,
+            project + '/automations'
+          )
+          return rules.find(candidate => candidate.id === rule.id)?.lastRunStatus
+        },
+        {
+          message:
+            'The existing project rule should complete its assignment for the imported issue',
+          timeout: 10000,
+        }
+      )
+      .toBe('succeeded')
+    const { items: failed } = await post<{ items: { id: string }[] }>({ action: 'failures', id })
+    expect(failed).toHaveLength(1)
+    const failure = failed[0].id
+    const detail = await post<{ row: { key: string }; revision: number }>({
+      action: 'failure',
+      id,
+      failure,
+    })
+    await post({
+      action: 'retry',
+      id,
+      failure,
+      revision: detail.revision,
+      row: { ...detail.row, title: 'Fixed' },
+    })
+    const second = await linked('two')
+    expect(second.issueId).not.toBe(first.issueId)
+    await post({ action: 'deliver', id, payload })
+    expect((await lookup('one'))?.issueId).toBe(first.issueId)
+    expect((await lookup('two'))?.issueId).toBe(second.issueId)
+    expect((await post<{ items: unknown[] }>({ action: 'failures', id })).items).toEqual([])
+    await page.goto(path + '/issues/' + second.issueId)
+    await waitForIssueDrawerToSettle(page)
+  }
+)

@@ -413,6 +413,24 @@ async function verifyProjectProgram(control, { scoped, project, endpoint, instal
   await verifyCollectorStudio(control, scoped, click)
   await verifyBrowserCrawler(control, scoped, click)
   await verifyProjectAction(control, scoped, click)
+  await click('collaboration-project-settings-data-sources')
+  await click('sources-add')
+  await control.command('waitFor', scoped(selector('source-import')), {
+    visible: true,
+    timeoutMs: 5000,
+  })
+  await click('source-cancel')
+  await click('collaboration-project-settings-connections')
+  await control.command('waitFor', scoped(selector('project-connections-empty')), {
+    visible: true,
+    timeoutMs: 5000,
+  })
+  await click('project-connection-add')
+  await control.command('waitFor', scoped(selector('connection-device')), {
+    visible: true,
+    timeoutMs: 5000,
+  })
+  await click('connection-cancel')
   await click('collaboration-tab-board')
   await control.command('waitFor', scoped(selector('collaboration-empty-project')), {
     visible: true,

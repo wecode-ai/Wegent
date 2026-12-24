@@ -6840,6 +6840,14 @@ fn configure_managed_mcp_server(
         }
     }
     append_managed_mcp_config(server_name, config, &mut launch.config_overrides);
+    if server_name == crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME
+        && crate::workbench_control::project_message_review(request)
+    {
+        launch.config_overrides.push(
+            "mcp_servers.wework_space.tools.send_project_message.approval_mode=\"prompt\""
+                .to_owned(),
+        );
+    }
     if stand_in_approval::uses_source_reviewer(request) && !external_work::applies(request) {
         let mode = stand_in_approval::managed_server_approval_mode(
             server_name,
@@ -7643,7 +7651,10 @@ impl McpToolApproval {
 }
 
 fn codex_mcp_tool_approval(request: &ExecutionRequest) -> McpToolApproval {
-    if !codex_has_full_access(request) || stand_in_approval::uses_source_reviewer(request) {
+    if crate::workbench_control::project_message_review(request)
+        || !codex_has_full_access(request)
+        || stand_in_approval::uses_source_reviewer(request)
+    {
         McpToolApproval::Native
     } else {
         McpToolApproval::Automatic

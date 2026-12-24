@@ -858,6 +858,27 @@ In Issue details, the action row beneath each top-level comment places **Create 
 
 The action row beneath an assistant reply provides **Copy** in the same row as **Create child Issue** and other comment actions. It copies the reply's original Markdown before rendering, preserving headings, lists, code blocks, and links for pasting into another task, conversation, or AI agent. The action briefly shows **Copied** after success. If copying fails, it shows **Copy failed**, and clicking again retries. User comments and execution events do not show this action.
 
+<a id="project-data-sources"></a>
+
+## Backend data sources and project agents
+
+Web and Wework share **Project settings → Data sources** for cloud projects with Wegent-managed issues. Owners and Maintainers can add sources.
+
+1. Choose HTTPS GET, a read-only POST query, a read-only connector or a webhook. Connectors use the saving user's authorization. Webhooks preview a sample and accept deliveries after saving.
+2. Map fields or use JavaScript to return an array. Each record needs a stable `key` and a `title`. Include the reference and context the agent needs in `description`. Only share data suitable for project members. Preview shows up to three rows.
+3. In project automation, create an issue creation rule, choose an existing agent and describe the decision criteria, permitted tools and when to involve a person. Rules match automatically. When multiple rules apply, use **Choose an existing rule**. With no selected or matching rule, the import only creates an issue.
+4. Save the source. The first pull records existing IDs by default. You can import existing records instead. Duplicate IDs leave existing issues intact. Server collection and issue creation continue when clients close. Inspect, correct and replay failed records individually.
+
+<a id="project-connections"></a>
+
+## Project connections and temporary subscriptions
+
+Under **Project settings → Connections**, an Owner or Maintainer chooses their own execution device and grants a specific resource, such as a mailbox or DingTalk conversation. Credentials stay on the device. Only single-agent tasks in this project running under that account on that device may use the resource. Reusing an agent in another project requires a separate grant.
+
+Grants allow subscriptions by default. To send email or DingTalk messages, enable sending before launching a Codex task. Confirm each outgoing message. For example, instruct the agent to listen for a specific contact for four days before sending a question, check any reply, and report a timeout in the issue. The first match or timeout resumes the original task once. Delivery requires the original device online and a resumable session. A timeout does not establish success.
+
+For completed issues with human participation, managers can preview de-identified suggestions based on handoff states and confirm a prompt or knowledge base update.
+
 <a id="project-integrations"></a>
 
 ## System integrations

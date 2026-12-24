@@ -607,6 +607,8 @@ export type ProjectSettingsSectionId =
   | "members"
   | "environments"
   | "workbenches"
+  | "data-sources"
+  | "connections"
   | "integrations"
   | "automatic-processing";
 

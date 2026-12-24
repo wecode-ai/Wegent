@@ -221,6 +221,7 @@ fn issue_user_input(
     let mut parts = vec![
         format!("project_id: {project}\ntask_id: {issue}\nexecution_id: {execution_id}"),
         context,
+        "如需等待外部事件，使用当前任务已授权的事件订阅。通过 list_connection_event_providers 和 list_connection_event_resources 发现项目授权的资源。预计需要回复时先按对象和期限（timeout_seconds）订阅再发送，外发使用 send_project_message 并遵守原生确认。订阅时调用 subscribe_connection_events（wait_for_event=true），核对一次最新状态，仍需等待就结束本轮。唤醒后先核实事项和外部结果，避免重复操作。超时或缺少证据不代表成功或授权。需要人工判断时使用事项已有的人工参与能力。".into(),
     ];
     let instruction = if !stage_instruction.trim().is_empty() {
         stage_instruction.trim()
@@ -262,6 +263,18 @@ async fn environment_config(mysql: &MysqlService, project: &Node) -> Result<Valu
     Ok(
         json!({"repositories":repositories,"workspace_policy":selected["workspace_policy"].as_str().unwrap_or("git_worktree"),"setup_steps":steps,"fingerprint":selected["fingerprint"],"devices":devices}),
     )
+}
+
+pub async fn allows_project_send(
+    mysql: &MysqlService,
+    project: &str,
+    owner: i64,
+    device: &str,
+) -> Result<bool> {
+    let granted: Option<(i32,)> = mysql.fetch_optional(
+        "SELECT 1 FROM project_connections WHERE project_id=? AND actor=? AND device=? AND allow_send=1 LIMIT 1",
+        (project,owner,device)).await?;
+    Ok(granted.is_some())
 }
 
 pub async fn build(
@@ -374,6 +387,20 @@ pub async fn build(
         execution.insert("environment".into(),json!({"environmentId":format!("project-{}",project.id),"repositories":environment["repositories"],"setupSteps":environment["setup_steps"],"fingerprint":environment["fingerprint"],"workspacePath":if path.is_empty(){Value::Null}else{json!(path)}}));
     }
     let mut origin = origin_context.clone();
+    // A native reviewer is chosen at launch. This flag never grants resource access.
+    origin
+        .as_object_mut()
+        .context("Missing dispatch origin")?
+        .remove("projectConnectionSend");
+    if !authority::truthy(&origin["comment_trigger_message_id"])
+        && runtime == "codex"
+        && origin["dispatch_role"] == "executor"
+        && origin["dispatch_id"].is_null()
+        && !input.device_id.is_empty()
+        && allows_project_send(mysql, &project.id, input.owner, &input.device_id).await?
+    {
+        origin["projectConnectionSend"] = json!(true);
+    }
     origin["type"] = json!(
         if authority::truthy(&origin_context["comment_trigger_message_id"]) {
             "board_comment"

@@ -381,7 +381,7 @@ pub(crate) async fn list_tools_session(
 ) -> Result<Vec<UpstreamTool>, McpError> {
     let mut tools: Vec<UpstreamTool> = Vec::new();
     let mut cursor: Option<String> = None;
-    let mut seen_cursors: Vec<String> = Vec::new();
+    let mut seen_cursors = std::collections::HashSet::new();
     loop {
         let params = cursor.as_deref().map(|cursor| json!({ "cursor": cursor }));
         let result: ToolsListResult =
@@ -394,12 +394,11 @@ pub(crate) async fn list_tools_session(
         match cursor.as_deref() {
             None => return Ok(tools),
             Some(next) => {
-                if seen_cursors.iter().any(|seen| seen == next) {
+                if !seen_cursors.insert(next.to_owned()) {
                     return Err(McpError::Transport(
                         "MCP tools/list returned a repeated cursor".into(),
                     ));
                 }
-                seen_cursors.push(next.to_string());
             }
         }
     }
@@ -423,31 +422,8 @@ pub async fn list_tools_with_headers(
     url: &str,
     headers: &[(String, String)],
 ) -> Result<Vec<UpstreamTool>, McpError> {
-    let mut session = StreamableSession::open(url, headers).await?;
-    let mut tools: Vec<UpstreamTool> = Vec::new();
-    let mut cursor: Option<String> = None;
-    let mut seen_cursors: Vec<String> = Vec::new();
-    loop {
-        let params = cursor.as_deref().map(|cursor| json!({ "cursor": cursor }));
-        let result: ToolsListResult =
-            serde_json::from_value(session.request("tools/list", params).await?)
-                .map_err(|error| McpError::Transport(error.to_string()))?;
-        for tool in result.tools {
-            tools.push(tool.into_upstream_tool());
-        }
-        cursor = result.next_cursor;
-        match cursor.as_deref() {
-            None => return Ok(tools),
-            Some(next) => {
-                if seen_cursors.iter().any(|seen| seen == next) {
-                    return Err(McpError::Transport(
-                        "MCP tools/list returned a repeated cursor".into(),
-                    ));
-                }
-                seen_cursors.push(next.to_string());
-            }
-        }
-    }
+    let mut session = McpSession::Streamable(StreamableSession::open(url, headers).await?);
+    list_tools_session(&mut session).await
 }
 
 /// Build one JSON-RPC POST request of an MCP session: the source's `httpx`

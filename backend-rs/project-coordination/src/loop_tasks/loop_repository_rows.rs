@@ -196,9 +196,32 @@ pub fn cloud_context_binding_statement(
     device_ids: &[String],
     task_id: &str,
 ) -> (String, Vec<StatementArg>) {
+    binding_statement(user_id, device_ids, task_id, CLOUD_CONTEXT_COLUMNS)
+}
+
+/// Connection checks need the active binding identity, without any task content or history.
+pub fn task_binding_identity_statement(
+    user_id: i32,
+    device_ids: &[String],
+    task_id: &str,
+) -> (String, Vec<StatementArg>) {
+    binding_statement(
+        user_id,
+        device_ids,
+        task_id,
+        "cloud_project_id,loop_item_id,task_user_id,task_id",
+    )
+}
+
+fn binding_statement(
+    user_id: i32,
+    device_ids: &[String],
+    task_id: &str,
+    columns: &str,
+) -> (String, Vec<StatementArg>) {
     let placeholders = vec!["?"; device_ids.len()].join(", ");
     let sql = include_str!("cloud_context_binding.sql")
-        .replace("{columns}", CLOUD_CONTEXT_COLUMNS)
+        .replace("{columns}", columns)
         .replace("{device_ids}", &placeholders);
     let mut args = vec![StatementArg::Int(i64::from(user_id))];
     args.extend(device_ids.iter().cloned().map(StatementArg::Str));

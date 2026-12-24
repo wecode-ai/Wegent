@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { canManageBackendSources } from './data-sources/types'
 import { lazy, Suspense } from 'react'
 import { canManageSources } from './project-integrations/contract'
 import type {
@@ -28,6 +29,8 @@ import {
   ProjectSettingsShell,
 } from './project-manage'
 
+const ProjectConnections = lazy(() => import('./project-connections/ProjectConnections'))
+const DataSources = lazy(() => import('./data-sources/DataSources'))
 const IntegrationSettings = lazy(() => import('./project-integrations/IntegrationSettings'))
 
 interface SettingsInput {
@@ -59,6 +62,7 @@ export function renderCollaborationAppSettings({
   settingsSectionId,
   setSettingsSectionId,
 }: SettingsInput) {
+  const automations = host.capabilities.automation ? api.automations : undefined
   function navigateToSettings(id: string) {
     const section = id as ProjectSettingsSectionId
     setSettingsSectionId(section)
@@ -93,6 +97,48 @@ export function renderCollaborationAppSettings({
             />
           ),
         },
+        ...(api.dataSources && canManageBackendSources(project)
+          ? [
+              {
+                id: 'data-sources',
+                testId: 'collaboration-project-settings-data-sources',
+                label: locale === 'en' ? 'Data sources' : '数据源',
+                content: (
+                  <Suspense fallback={null}>
+                    <DataSources
+                      key={project.id}
+                      projectId={String(project.id)}
+                      request={api.dataSources}
+                      loadRules={
+                        automations ? () => automations.list(String(project.id)) : undefined
+                      }
+                      zh={locale !== 'en'}
+                    />
+                  </Suspense>
+                ),
+              },
+            ]
+          : []),
+        ...(api.projectConnections && api.connectionDirectory && canManageBackendSources(project)
+          ? [
+              {
+                id: 'connections',
+                testId: 'collaboration-project-settings-connections',
+                label: locale === 'en' ? 'Connections' : '连接',
+                content: (
+                  <Suspense fallback={null}>
+                    <ProjectConnections
+                      key={String(project.id)}
+                      projectId={String(project.id)}
+                      manage={api.projectConnections}
+                      directory={api.connectionDirectory}
+                      zh={locale !== 'en'}
+                    />
+                  </Suspense>
+                ),
+              },
+            ]
+          : []),
         ...(host.integrationDevice && canManageSources(project)
           ? [
               {
@@ -108,7 +154,11 @@ export function renderCollaborationAppSettings({
                       locale={locale}
                       changed={commands.mergeIssues}
                       openIssue={issueId =>
-                        host.navigate({ projectId: project.id, issueId, view: 'board' })
+                        host.navigate({
+                          projectId: project.id,
+                          issueId,
+                          view: 'board',
+                        })
                       }
                     />
                   </Suspense>

@@ -66,6 +66,7 @@ pub(crate) fn register_public_jobs(
     )?;
     device::register(registry, state.clone())?;
     project::register(registry, state.clone())?;
+    crate::cloud_projects::data_sources::register(registry, state.clone())?;
     robot::register(registry, state.clone())?;
     subscription::register(registry, state.clone())?;
     plugins::register(registry, state.clone())?;
@@ -125,6 +126,8 @@ async fn cutover_keeps_queue_refresh_and_migrated_jobs_only() -> anyhow::Result<
         "device_heartbeat_monitor",
         "executor.stalled_sweep",
         "executor_cleanup",
+        "project_data_sources",
+        "project_source_queue",
         "repository_update",
         "robot_queue.refresh_ready",
         "video.recover_jobs",

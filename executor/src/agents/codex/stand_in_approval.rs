@@ -31,6 +31,9 @@ fn source_requires_send_confirmation(origin: &Value) -> bool {
 }
 
 pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
+    if crate::workbench_control::project_message_review(request) {
+        return Some("user");
+    }
     if uses_source_reviewer(request) {
         let origin = request.extra.get("origin").unwrap_or(&Value::Null);
         let manual = super::external_work::git_work(request)
@@ -48,7 +51,8 @@ pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str
 }
 
 pub(super) fn requires_single_approval(request: &ExecutionRequest) -> bool {
-    crate::runtime_work::stand_in_requires_confirmation(request)
+    crate::workbench_control::project_message_review(request)
+        || crate::runtime_work::stand_in_requires_confirmation(request)
         || (uses_source_reviewer(request) && native_reviewer(request) == Some("user"))
 }
 

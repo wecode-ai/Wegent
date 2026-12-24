@@ -174,9 +174,16 @@ export function WeworkSharedProject({
   if (location.issueId && pinnedProgressIssueId !== null) setPinnedProgressIssueId(null)
   const workspaceId = workspace?.id ?? null
   const hasFullWorkspaceAccess = workspace !== null && 'access_role' in workspace
+  const connectionApi = services.standInApi
   const scopedApi = useMemo<SharedWorkspaceApi>(
     () => ({
       ...api,
+      connectionDirectory: connectionApi && {
+        devices: async () => services.deviceApi.listDevices(),
+        providers: device => connectionApi.connectionProviders(device, { checkAccounts: false }),
+        resources: (device, providerId, kind, query, cursor) =>
+          connectionApi.searchConnectionResources(device, providerId, kind, query, cursor),
+      },
       projects: {
         ...api.projects,
         list: async () => {
@@ -204,7 +211,15 @@ export function WeworkSharedProject({
         },
       },
     }),
-    [api, project.id, workspaceId, hasFullWorkspaceAccess, session]
+    [
+      api,
+      project.id,
+      workspaceId,
+      hasFullWorkspaceAccess,
+      session,
+      services.deviceApi,
+      services.standInApi,
+    ]
   )
   const projectAgentConfiguration = useMemo(
     () =>

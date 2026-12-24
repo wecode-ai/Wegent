@@ -53,6 +53,9 @@ export interface SharedWorkspaceHttpTransport {
 }
 
 export interface SharedWorkspaceHttpApi {
+  projectConnections: import("../project-connections/types").Manage;
+  dataSources: import("../data-sources/types").SourcesApi;
+  lessonLibrary: import("../data-sources/types").LessonLibrary;
   milestones: import("../milestones/types").MilestonesApi;
   metrics: import("../metrics/types").CollaborationMetricsApi;
   workspaces: SharedCollaborationWorkspacesApi;
@@ -279,6 +282,23 @@ export function createSharedWorkspaceHttpApi(
     cache.invalidate("/v1/resources");
   };
   return {
+    lessonLibrary: {
+      list: (offset) =>
+        transport.get("/knowledge-bases?scope=all&limit=30&offset=" + offset),
+      publish: (id, name, content) =>
+        transport.post("/knowledge/documents", {
+          knowledge_base_id: id,
+          source_type: "text",
+          file_extension: "md",
+          folder_id: 0,
+          name,
+          content,
+        }),
+    },
+    projectConnections: (projectId, input) =>
+      transport.post(`/v1/cloud-projects/${encoded(projectId)}/connections`, input),
+    dataSources: (projectId, input) =>
+      transport.post(`/v1/cloud-projects/${encoded(projectId)}/data-sources`, input),
     metrics: {
       project: (projectId) =>
         transport.get(

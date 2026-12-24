@@ -17,6 +17,16 @@ pub(super) struct Target {
 struct NativeSession {
     engine: Engine,
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issue: Option<IssueBinding>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct IssueBinding {
+    project: String,
+    issue: String,
+    execution: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -36,6 +46,9 @@ impl Target {
         if !valid_text(&target.device_id)
             || !valid_text(&target.task_id)
             || !valid_text(&target.session.id)
+            || target.session.issue.as_ref().is_some_and(|i| {
+                !valid_text(&i.project) || !valid_text(&i.issue) || i.execution <= 0
+            })
         {
             return Err("invalid_observation_target");
         }

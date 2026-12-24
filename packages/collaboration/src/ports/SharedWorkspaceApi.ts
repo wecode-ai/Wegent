@@ -1271,6 +1271,10 @@ export interface WorkspaceStandInSettings {
 }
 
 export interface SharedWorkspaceApi {
+  projectConnections?: import("../project-connections/types").Manage;
+  connectionDirectory?: import("../project-connections/types").Directory;
+  dataSources?: import("../data-sources/types").SourcesApi;
+  lessonLibrary?: import("../data-sources/types").LessonLibrary;
   metrics?: import("../metrics/types").CollaborationMetricsApi;
   milestones?: import("../milestones/types").MilestonesApi;
   standIn?: {
