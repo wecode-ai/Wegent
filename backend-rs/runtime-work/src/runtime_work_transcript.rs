@@ -482,13 +482,13 @@ fn workspace_mapping_refresh(kind_id: i64) -> String {
 ///
 /// The Source sends PyMySQL text statements with every value inlined, so the
 /// lookup and update render their literals instead of binding parameters.
-pub(crate) async fn update_workspace_mapping(
+pub(crate) async fn touch_workspace_mapping(
     state: &RuntimeWorkState,
     user_id: i64,
     address: &NormalizedAddress,
-) -> Result<Option<i64>, FastApiError> {
+) -> Result<(), FastApiError> {
     let Some(workspace_path) = address.workspace_path.as_deref() else {
-        return Ok(None);
+        return Ok(());
     };
     let path_hash = hex_sha256(workspace_path.as_bytes());
     let kind_name = device_workspace_kind_name(&address.device_id, &path_hash);
@@ -502,7 +502,7 @@ pub(crate) async fn update_workspace_mapping(
             FastApiError::unhandled()
         })?;
     let Some(WorkspaceMappingRow { id: kind_id, json }) = row else {
-        return Ok(None);
+        return Ok(());
     };
     let mut resource = match json {
         Value::Object(object) => object,
@@ -532,17 +532,6 @@ pub(crate) async fn update_workspace_mapping(
             tracing::error!(%error, user_id, "device workspace mapping update failed");
             FastApiError::unhandled()
         })?;
-    Ok(Some(kind_id))
-}
-
-pub(crate) async fn touch_workspace_mapping(
-    state: &RuntimeWorkState,
-    user_id: i64,
-    address: &NormalizedAddress,
-) -> Result<(), FastApiError> {
-    let Some(kind_id) = update_workspace_mapping(state, user_id, address).await? else {
-        return Ok(());
-    };
     // `db.refresh(row)` reloads the updated entity before the response.
     let _: Option<WorkspaceMappingRow> = state
         .devices

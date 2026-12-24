@@ -30,7 +30,6 @@ mod runtime_settings;
 mod runtime_transcript_search;
 mod runtime_work;
 mod runtime_work_goal;
-mod runtime_work_guidance;
 mod runtime_work_http;
 pub use runtime_work_http::ContinuationContext;
 mod runtime_work_im_notification_sessions;

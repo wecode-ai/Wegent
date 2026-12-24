@@ -52,8 +52,6 @@ fn runtime_work_handlers_are_registered_once() {
     for (method, bit, path) in [
         (Method::GET, GET, "/api/runtime-work"),
         (Method::POST, POST, "/api/runtime-work/send"),
-        (Method::POST, POST, "/api/runtime-work/interrupt-and-send"),
-        (Method::POST, POST, "/api/runtime-work/guidance"),
         (Method::POST, POST, "/api/runtime-work/transcript"),
         (Method::POST, POST, "/api/runtime-work/transcript/search"),
         (

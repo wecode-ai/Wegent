@@ -328,42 +328,12 @@ pub(super) async fn call_with_device_read(
     compiled_continuation: bool,
     via_control_task: bool,
 ) -> Result<Value, CallFailure> {
+    let normalized_timeout = normalize_timeout(timeout_seconds);
     let subscription_control =
         wegent_devices::device_command::ObservationCommand::is_subscription_method(method);
     let route = resolve_route_with_control(app, user_id, submitted_device_id, subscription_control)
         .await
         .map_err(|error| *error)?;
-    call_routed(
-        app,
-        user_id,
-        route,
-        method,
-        payload,
-        timeout_seconds,
-        scope,
-        authenticated_login,
-        personal_device_read,
-        compiled_continuation,
-        via_control_task,
-    )
-    .await
-}
-
-#[allow(clippy::result_large_err, clippy::too_many_arguments)]
-pub(super) async fn call_routed(
-    app: &RuntimeRequestServices<'_>,
-    user_id: i64,
-    route: Route,
-    method: &str,
-    payload: Value,
-    timeout_seconds: i64,
-    scope: TaskScope,
-    authenticated_login: Option<(&str, i64)>,
-    personal_device_read: Option<i64>,
-    compiled_continuation: bool,
-    via_control_task: bool,
-) -> Result<Value, CallFailure> {
-    let normalized_timeout = normalize_timeout(timeout_seconds);
     if method == "runtime.tasks.permissions.set" && payload["userId"].as_i64() != Some(user_id) {
         return Err(CallFailure::Rpc(rpc_error(
             "permission_denied",
@@ -371,8 +341,7 @@ pub(super) async fn call_routed(
         )));
     }
 
-    let consent = scope.consent_method(method, compiled_continuation);
-    let grant = scope.authorize(&route, consent, &payload).ok_or_else(|| {
+    let grant = scope.authorize(&route, method, &payload).ok_or_else(|| {
         CallFailure::Rpc(rpc_route_error(
             "remote_control_disabled",
             REMOTE_CONTROL_DISABLED_MESSAGE,
