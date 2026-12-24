@@ -172,6 +172,7 @@ async fn apply_update(
     }
     let mut doc = bot.json.0.to_value();
     doc["metadata"]["name"] = json!(name);
+    let mut shell_changed = false;
     if let Some(next) = &update.shell_name {
         let existing = if next == &shell_name {
             let ns = if shell_ns.is_empty() {
@@ -179,8 +180,8 @@ async fn apply_update(
             } else {
                 &shell_ns
             };
-            resolve_shell(state, bot.user_id, next, ns)
-                .await?
+            shell
+                .take()
                 .filter(|row| ns == "default" || row.user_id != 0 || row.namespace != "default")
         } else {
             None
@@ -206,14 +207,25 @@ async fn apply_update(
                     ));
                 }
             }
+            shell_changed = next != &shell_name || ns != shell_ns;
             doc["spec"]["shellRef"] = json!({"name":next,"namespace":ns});
             resolve_shell(state, bot.user_id, next, &ns).await?
         };
     }
+    let routed = policies::apply(
+        state,
+        editor,
+        &bot,
+        shell.as_ref(),
+        shell_changed,
+        body,
+        &mut doc["spec"],
+    )
+    .await?;
     let mut obsolete = None;
     let mut custom = None;
     if let Some(config) = &update.agent_config
-        && body["execution_policy"].is_null()
+        && !routed
     {
         let fields = config
             .as_object()
@@ -303,16 +315,7 @@ async fn apply_update(
         };
         doc["spec"]["secondaryModelRef"] = reference;
     }
-    if policies::apply(
-        state.bot_policies.as_ref(),
-        editor,
-        &bot,
-        shell.as_ref(),
-        body,
-        &mut doc["spec"],
-    )
-    .await?
-    {
+    if routed && doc["spec"]["modelRef"].is_null() {
         model = None;
     }
     let enable_inheritance = update.inherit_base_capabilities == Some(true) && ghost.is_some();
@@ -426,7 +429,7 @@ async fn apply_update(
         });
         None
     } else {
-        update.agent_config
+        update.agent_config.filter(|_| !routed)
     };
     let ids = BotIds {
         bot: bot.id,

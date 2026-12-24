@@ -92,6 +92,8 @@ export interface KnowledgeBaseDefaultRef {
 }
 
 export interface Bot {
+  execution_policy?: import('@wegent/collaboration').AgentExecutionPolicy | null
+  model_policy?: import('@wegent/collaboration').AgentModelPolicy | null
   id: number
   name: string
   namespace?: string // Namespace for group bots (default: 'default')

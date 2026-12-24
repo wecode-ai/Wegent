@@ -292,7 +292,15 @@ where
                 ),
             )
         };
-        let model_ref = bot.json.0.get("spec").and_then(|spec| spec.get("modelRef"));
+        let spec = &bot.json.0["spec"];
+        if super::resolution::fixed_cloud_binding(spec).is_some() {
+            // Execution resolves the exact identity and rechecks LLM availability and grants.
+            if index == 0 {
+                model_type = Some("llm".into());
+            }
+            continue;
+        }
+        let model_ref = spec.get("modelRef");
         let reference = match model_ref {
             None | Some(Value::Null) => return Err(invalid_model()),
             Some(Value::Object(reference)) => reference,

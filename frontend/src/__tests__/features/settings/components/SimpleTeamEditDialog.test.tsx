@@ -689,6 +689,61 @@ describe('Simple TeamEditDialog', () => {
     })
   })
 
+  it('preserves a conflicting fixed route on a simple edit without reselecting a model', async () => {
+    const team = makeTeam()
+    const bot = makeBot({
+      shell_name: 'ClaudeCode',
+      shell_type: 'ClaudeCode',
+      agent_config: { bind_model: 'legacy-model', bind_model_type: 'public' },
+      execution_policy: { mode: 'fixed', environment_id: '7' },
+      model_policy: {
+        mode: 'fixed',
+        model: {
+          runtime: 'claude_code',
+          source: 'cloud',
+          provider: 'claude',
+          model_id: 'retired-id',
+          cloud_model: {
+            name: 'saved-model',
+            namespace: 'default',
+            type: 'public',
+            resource_user_id: 0,
+          },
+        },
+      },
+    })
+    render(
+      <TeamEditDialog
+        open
+        onClose={jest.fn()}
+        teams={[team]}
+        setTeams={jest.fn()}
+        editingTeamId={team.id}
+        bots={[bot]}
+        setBots={jest.fn()}
+        toast={jest.fn()}
+      />
+    )
+    expect(await screen.findByText('saved-model')).toBeVisible()
+    fireEvent.change(screen.getByTestId('simple-prompt-textarea'), {
+      target: { value: 'Edited prompt' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(mockedUpdateBot).toHaveBeenCalled())
+    const [id, payload] = mockedUpdateBot.mock.calls[0]
+    expect(id).toBe(bot.id)
+    expect(payload.system_prompt).toBe('Edited prompt')
+    for (const field of [
+      'agent_config',
+      'model_id',
+      'model_policy',
+      'execution_policy',
+      'shell_name',
+    ]) {
+      expect(payload).not.toHaveProperty(field)
+    }
+  })
+
   it('shows an unavailable existing model but blocks saving its binding', async () => {
     const toast = jest.fn()
     const team = makeTeam()
