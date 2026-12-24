@@ -17,7 +17,7 @@ class BotCreate(BaseModel):
 
     name: str
     shell_name: str  # Shell name (e.g., 'ClaudeCode', 'Agno', 'my-custom-shell')
-    agent_config: dict[str, Any]
+    agent_config: dict[str, Any] = Field(default_factory=dict)
     model_id: Optional[int] = None
     system_prompt: Optional[str] = None
     mcp_servers: Optional[dict[str, Any]] = None
