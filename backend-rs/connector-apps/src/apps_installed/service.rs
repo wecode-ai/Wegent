@@ -692,7 +692,8 @@ async fn list_tools<M: Mysql, U: AppUser + Sync + ?Sized>(
             }
             return None;
         }
-        let row = grants.get(&app.slug).map(|g| &g.row);
+        let grant = grants.get(&app.slug);
+        let row = grant.map(|g| &g.row);
         let CallSession {
             headers,
             attempted_access,
@@ -713,7 +714,7 @@ async fn list_tools<M: Mysql, U: AppUser + Sync + ?Sized>(
         };
         let upstream = match crate::apps_installed::directory::discover(
             mysql,
-            row,
+            grant,
             attempted_access.as_deref(),
             user.user_id(),
             app,

@@ -292,6 +292,7 @@ let nextLocalExecutorRequestFailure: {
 } | null = null
 
 type LocalExecutorRequestHold = {
+  matches?: (params: Record<string, unknown>) => boolean
   method: string
   phase: 'before-dispatch' | 'after-response'
   maxHeldCount: number
@@ -324,12 +325,14 @@ export function failNextLocalExecutorRequestForE2E(method: string, message: stri
 export function holdLocalExecutorRequestsForE2E(
   method: string,
   phase: LocalExecutorRequestHold['phase'] = 'after-response',
-  maxHeldCount = Number.POSITIVE_INFINITY
+  maxHeldCount = Number.POSITIVE_INFINITY,
+  matches?: LocalExecutorRequestHold['matches']
 ): void {
   if (!isLocalExecutorE2EMode()) {
     throw new Error('Local executor request holds are only available in E2E mode')
   }
   localExecutorRequestHold = {
+    matches,
     method,
     phase,
     maxHeldCount,
@@ -928,7 +931,13 @@ export function requestLocalExecutor<T = unknown>(
     })
   }
   const hold = localExecutorRequestHold
-  if (!hold || hold.method !== method || hold.released || hold.heldCount >= hold.maxHeldCount) {
+  if (
+    !hold ||
+    hold.method !== method ||
+    hold.released ||
+    hold.heldCount >= hold.maxHeldCount ||
+    (hold.matches && !hold.matches(params))
+  ) {
     return dispatch()
   }
   const enterHold = () => {

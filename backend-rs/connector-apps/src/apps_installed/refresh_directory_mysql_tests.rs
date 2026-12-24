@@ -556,7 +556,7 @@ async fn compact_installed_and_runtime_reuse_one_directory_across_database_time_
                 .execute(
                     "UPDATE kinds SET json = JSON_SET(json, '$.spec.toolsDiscoveredAt', ?, \
                  '$.spec.toolSummaries', CAST(? AS JSON)) WHERE kind = 'ConnectorConnection'",
-                    (now.to_rfc3339(), json!(summaries).to_string()),
+                    ((now - chrono::TimeDelta::seconds(1)).to_rfc3339(), json!(summaries).to_string()),
                 )
                 .await
                 .unwrap();
@@ -568,6 +568,16 @@ async fn compact_installed_and_runtime_reuse_one_directory_across_database_time_
                 assert!(installed.apps[0].callable);
             }
             let grants = service::grants(&mysql, apps.iter(), USER_ID).await.unwrap();
+            let previous = &grants[SLUG];
+            let published = || crate::apps_installed::coordination::published(
+                &mysql, &app, USER_ID, &previous.connection.access_token_encrypted, &previous.connection,
+            );
+            assert!(matches!(published().await, Err(crate::apps_installed::mcp::McpError::Busy)));
+            mysql.execute(
+                "UPDATE kinds SET json = JSON_SET(json, '$.spec.toolsDiscoveredAt', ?) WHERE kind = 'ConnectorConnection'",
+                (now.to_rfc3339(),),
+            ).await.unwrap();
+            assert_eq!(published().await.unwrap()[0].name, "lookup");
             let tools = crate::connector_runtime::list_connected_tools(
                 &mysql,
                 apps.iter(),

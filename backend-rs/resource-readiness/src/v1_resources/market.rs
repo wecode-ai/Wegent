@@ -119,6 +119,18 @@ async fn read(state: &ResourceReadinessState, user: i64, activity: bool) -> Mysq
             a.model |= row.get_at::<Option<i64>>(4)?.unwrap_or_default() != 0;
         }
     }
+    // Only delegated recipients need the internal leader reference. Workspace
+    // visibility alone must not trigger a Bot or Ghost lookup.
+    let delegated_filter = if delegated.is_empty() {
+        String::new()
+    } else {
+        let ids = delegated
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(" OR kinds.id IN ({ids})")
+    };
     // Python: grants.keys() | roles.keys()
     let ids = bindings
         .into_iter()
@@ -137,6 +149,7 @@ async fn read(state: &ResourceReadinessState, user: i64, activity: bool) -> Mysq
     let sql = format!(
         include_str!("market/teams.sql"),
         user = user,
+        delegated = delegated_filter,
         shared = shared
     );
     let teams: Vec<MysqlRow> = db.fetch_all(sql.trim_end(), ()).await?;

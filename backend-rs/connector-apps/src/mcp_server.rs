@@ -420,7 +420,7 @@ where
         };
         let upstream = match crate::apps_installed::directory::discover(
             mysql,
-            row,
+            grant,
             attempted_access.as_deref(),
             user.users_id,
             app,

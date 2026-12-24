@@ -124,7 +124,7 @@ where
             };
             let upstream = match crate::apps_installed::directory::discover(
                 mysql,
-                row,
+                grant,
                 attempted_access.as_deref(),
                 user.users_id,
                 app,
@@ -352,7 +352,7 @@ async fn call_mcp_tool<M: Mysql>(
     {
         let tools = crate::apps_installed::directory::discover(
             mysql,
-            Some(&grant.row),
+            Some(grant),
             attempted_access,
             user.users_id,
             app,

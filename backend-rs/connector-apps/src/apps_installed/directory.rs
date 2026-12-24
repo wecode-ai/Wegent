@@ -66,25 +66,32 @@ fn discovery_key(user_id: i64, app: &ConnectorApp, headers: &[(String, String)])
 
 pub(crate) async fn discover<M: brz_mysql::Mysql>(
     mysql: &M,
-    row: Option<&super::db::KindRow>,
+    grant: Option<&super::service::Grant>,
     access: Option<&str>,
     user_id: i64,
     app: &ConnectorApp,
     headers: &[(String, String)],
 ) -> ResultSet {
+    let row = grant.map(|g| &g.row);
     let discovery = Discovery::join(discovery_key(user_id, app, headers));
     let result = discovery
         .tools
         .get_or_init(|| async {
             use super::coordination::{self, Turn};
-            let lease = if let (Some(previous), Some(access)) = (row, access) {
+            let lease = if let (Some(previous), Some(access)) = (grant, access) {
                 match coordination::turn(&discovery.key).await? {
                     Turn::Leader(lease) => Some(lease),
                     Turn::Follower => {
                         let _ = discovery.saved.set(());
-                        return coordination::published(mysql, app, user_id, access, previous)
-                            .await
-                            .map(Arc::from);
+                        return coordination::published(
+                            mysql,
+                            app,
+                            user_id,
+                            access,
+                            &previous.connection,
+                        )
+                        .await
+                        .map(Arc::from);
                     }
                     Turn::Local => None,
                 }

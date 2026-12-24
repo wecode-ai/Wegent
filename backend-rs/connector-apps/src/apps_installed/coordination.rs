@@ -145,7 +145,7 @@ pub(super) async fn published(
     app: &service::ConnectorApp,
     user: i64,
     access: &str,
-    previous: &super::db::KindRow,
+    previous: &ConnectorConnection,
 ) -> Result<Vec<UpstreamTool>, McpError> {
     // The follower observes publication immediately after the writer releases the lease.
     // Read the bound grant on the writer to avoid a stale replica.
@@ -158,10 +158,12 @@ pub(super) async fn published(
     {
         return Err(super::admission::busy());
     }
-    if current.tool_summaries.is_empty()
-        && current.last_error.is_none()
-        && current.tools_discovered_at > ConnectorConnection::from_row(previous).tools_discovered_at
-    {
+    // Cancellation also releases the lease. A fresh but unchanged directory
+    // does not establish that discovery completed.
+    if current.last_error.is_some() || current.tools_discovered_at <= previous.tools_discovered_at {
+        return Err(super::admission::busy());
+    }
+    if current.tool_summaries.is_empty() {
         return Ok(Vec::new());
     }
     if !service::fresh_surface(&current, app) {
