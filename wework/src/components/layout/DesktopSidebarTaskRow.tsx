@@ -4,8 +4,10 @@ import { preferredEventSubscription } from '@/lib/sidebar-event-state'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   dismissPendingRuntimeTaskArchiveNotice,
-  getPendingRuntimeTaskArchive,
+  getRuntimeTaskArchiveState,
   schedulePendingRuntimeTaskArchive,
+  setRuntimeTaskArchiveConfirmationActive,
+  setRuntimeTaskArchiveInFlight,
   subscribePendingRuntimeTaskArchive,
   undoPendingRuntimeTaskArchive,
 } from './pendingRuntimeTaskArchives'
@@ -32,7 +34,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
-import type { MouseEvent as ReactMouseEvent } from 'react'
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import {
   memo,
   useCallback,
@@ -160,6 +162,11 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   priorityLayout = false,
   statusInIndent = false,
   splitGroup,
+  leadingAccessory,
+  trailingAccessory,
+  onAfterOpen,
+  delegatedChild = false,
+  delegatedParentTaskId,
 }: {
   nowMs?: number
   workspace: RuntimeDeviceWorkspace
@@ -189,6 +196,11 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   priorityLayout?: boolean
   statusInIndent?: boolean
   splitGroup?: WorkbenchSplitGroupMembership
+  leadingAccessory?: ReactNode
+  trailingAccessory?: ReactNode
+  onAfterOpen?: () => void
+  delegatedChild?: boolean
+  delegatedParentTaskId?: string
 }) {
   const { t } = useTranslation('common')
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
@@ -196,8 +208,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
     base: boolean
     value: boolean
   } | null>(null)
-  const [archiving, setArchiving] = useState(false)
-  const [forceArchiveConfirmOpen, setForceArchiveConfirmOpen] = useState(false)
   const [renameOpen, setRenameOpen] = useState(false)
   const [forceStarting, setForceStarting] = useState(false)
   const [queueReordering, setQueueReordering] = useState(false)
@@ -226,9 +236,11 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
       })
     : null
   const taskAddress = useMemo(() => getRuntimeTaskAddress(workspace, task), [workspace, task])
+  const lifecycleOwner = useRuntimeTaskLifecycleStore()
+  const archiveKey = `${lifecycleOwner.notificationScope}:${getRuntimeTaskLifecycleKey(taskAddress)}`
   const runArchive = useCallback(
     async (options?: ArchiveRuntimeTaskOptions) => {
-      setArchiving(true)
+      setRuntimeTaskArchiveInFlight(archiveKey, true)
       try {
         const result = await Promise.resolve(
           options
@@ -236,30 +248,27 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
             : onArchiveRuntimeTask?.(taskAddress)
         )
         if (result?.status === 'dirty_worktree') {
-          setForceArchiveConfirmOpen(true)
+          setRuntimeTaskArchiveConfirmationActive(archiveKey, true)
+        } else {
+          setRuntimeTaskArchiveConfirmationActive(archiveKey, false)
         }
       } finally {
-        setArchiving(false)
+        setRuntimeTaskArchiveInFlight(archiveKey, false)
       }
     },
-    [onArchiveRuntimeTask, taskAddress]
+    [archiveKey, onArchiveRuntimeTask, taskAddress]
   )
 
-  const lifecycleOwner = useRuntimeTaskLifecycleStore()
-  const archiveKey = `${lifecycleOwner.notificationScope}:${getRuntimeTaskLifecycleKey(taskAddress)}`
   const subscribeArchive = useCallback(
     (listener: () => void) => subscribePendingRuntimeTaskArchive(archiveKey, listener, runArchive),
     [archiveKey, runArchive]
   )
-  const getArchiveSnapshot = useCallback(
-    () => getPendingRuntimeTaskArchive(archiveKey),
-    [archiveKey]
-  )
-  const pendingArchive = useSyncExternalStore(
-    subscribeArchive,
-    getArchiveSnapshot,
-    getArchiveSnapshot
-  )
+  const getArchiveSnapshot = useCallback(() => getRuntimeTaskArchiveState(archiveKey), [archiveKey])
+  const {
+    pending: pendingArchive,
+    confirmationActive: forceArchiveConfirmOpen,
+    inFlight: archiving,
+  } = useSyncExternalStore(subscribeArchive, getArchiveSnapshot, getArchiveSnapshot)
   const archivePending = pendingArchive !== null
   const archiveNoticeOpen = pendingArchive?.noticeOpen === true
   const archiveDisabled =
@@ -302,6 +311,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
     if (disabled) return
     onMarkRuntimeTaskRead?.(taskAddress)
     void onOpenRuntimeTask?.(taskAddress)
+    onAfterOpen?.()
   }
   const toggleTaskPinned = async () => {
     if (!workspace.available || !threadId || !onSetRuntimeTaskPinned) return
@@ -324,9 +334,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   }
   const scheduleArchive = () => {
     if (archiveDisabled) return
-    schedulePendingRuntimeTaskArchive(archiveKey, () => {
-      void runArchive()
-    })
+    schedulePendingRuntimeTaskArchive(archiveKey, () => runArchive())
   }
   const handleArchive = (event: ReactMouseEvent<HTMLButtonElement>) => {
     event.stopPropagation()
@@ -341,12 +349,12 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   }
   const handleCloseForceArchiveConfirm = () => {
     if (!archiving) {
-      setForceArchiveConfirmOpen(false)
+      setRuntimeTaskArchiveConfirmationActive(archiveKey, false)
     }
   }
   const handleConfirmForceArchive = async () => {
     await runArchive({ force: true })
-    setForceArchiveConfirmOpen(false)
+    setRuntimeTaskArchiveConfirmationActive(archiveKey, false)
   }
   const handleToggleNotification = (event: ReactMouseEvent<HTMLButtonElement>) => {
     event.stopPropagation()
@@ -433,6 +441,8 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
           data-testid={`runtime-local-task-row-${task.taskId}`}
           data-sidebar-task-row
           data-marked={marked ? 'true' : undefined}
+          data-delegated-child={delegatedChild ? 'true' : undefined}
+          data-delegated-parent-task-id={delegatedParentTaskId}
           aria-disabled={disabled}
           aria-label={
             worktreeTask ? `${task.title} · ${t('workbench.git_worktree_session')}` : undefined
@@ -457,31 +467,45 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
             setTaskMenuPosition({ left: event.clientX, top: event.clientY })
           }}
           onDoubleClick={event => {
+            const interactive = (event.target as Element).closest(
+              'button, a, input, [role="button"]'
+            )
+            if (interactive && !interactive.hasAttribute('data-sidebar-task-open')) return
             event.stopPropagation()
             if (!disabled && onRenameRuntimeTask) {
               setRenameOpen(true)
             }
           }}
           className={cn(
-            'runtime-task-row relative flex min-w-0 items-center rounded-[10px] pr-2 text-base leading-5',
+            'runtime-task-row relative flex min-w-0 items-center rounded-[10px] pr-2 leading-5',
+            delegatedChild ? 'text-sm' : 'text-base',
             priorityLayout ? 'min-h-[48px] py-1.5' : 'h-[30px]',
             indentClassName,
             disabled ? 'cursor-not-allowed opacity-55' : 'cursor-default',
             selected
               ? 'bg-[rgb(var(--color-sidebar-active))] text-text-primary'
-              : 'text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))]',
+              : delegatedChild
+                ? 'text-[rgb(var(--color-sidebar-text-secondary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))]'
+                : 'text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))]',
             splitGroup?.focused && 'shadow-[inset_2px_0_0_hsl(var(--primary))]',
             (archivePending || archiving) && 'hidden'
           )}
         >
+          {leadingAccessory}
           <DshContributionSlotSurface
             attachedClassName="contents"
-            props={{ priorityLayout, statusInIndent, task, workspace }}
+            props={{
+              priorityLayout,
+              statusInIndent: leadingAccessory || delegatedChild ? false : statusInIndent,
+              task,
+              workspace,
+            }}
             slot={WEWORK_DSH_SLOTS.taskStatus}
           />
           <ControlButton
             variant="unstyled"
             type="button"
+            data-sidebar-task-open=""
             data-sidebar-shortcut-task={(!disabled && !archivePending && !archiving) || undefined}
             data-testid={`runtime-local-task-open-${task.taskId}`}
             disabled={disabled}
@@ -548,6 +572,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
               data-testid={`runtime-local-task-time-${task.taskId}`}
               className="runtime-task-row-metadata flex items-center gap-1 text-xs text-[rgb(var(--color-sidebar-text-muted))]"
             >
+              {trailingAccessory}
               {experimentalFeaturesEnabled &&
                 notificationsSubscribed &&
                 renderNotificationButton(
