@@ -4,7 +4,15 @@ import { showErrorAlert } from '@/services/errorAlerts'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import * as DocumentPicker from 'expo-document-picker'
 import * as ImagePicker from 'expo-image-picker'
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import { Image, Keyboard, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native'
 import { ActivityIndicator, Menu, Text, useTheme } from 'react-native-paper'
 
@@ -50,6 +58,7 @@ interface ChatComposerProps {
   onUploadAttachment: (asset: RuntimeUploadAsset) => Promise<RuntimeAttachment>
   planModeActive: boolean
   conversationKey?: string
+  attachmentScopeKey?: string
   followUp?: import('@/hooks/mobileRuntimeTypes').MobileRuntimeState['followUp']
   running: boolean
   secondaryLeadingAction?: ReactNode
@@ -112,6 +121,7 @@ export function ChatComposer({
   onFocusRequestHandled,
   disabled: sending,
   conversationKey,
+  attachmentScopeKey = conversationKey,
   followUp,
   emptyContextPlaceholder = '跟进',
   modelLabel,
@@ -156,6 +166,17 @@ export function ChatComposer({
   )
   const [selectedApps, setSelectedApps] = useState<RuntimeComposerApp[]>([])
   const [uploading, setUploading] = useState(false)
+  // A picker can finish after leaving and reopening the same conversation.
+  const draft = useMemo(() => ({ active: false }), [attachmentScopeKey])
+  useLayoutEffect(() => {
+    draft.active = true
+    setAttachments(current => (current.length ? [] : current))
+    setReorderingAttachmentId(null)
+    setUploading(false)
+    return () => {
+      draft.active = false
+    }
+  }, [draft])
   const [menuVisible, setMenuVisible] = useState(false)
   const [menuAnchor, setMenuAnchor] = useState(emptyMenuAnchor)
   const wrapperRef = useRef<View>(null)
@@ -265,6 +286,7 @@ export function ChatComposer({
       }))
     )
       return
+    if (!draft.active) return
     setMessage('')
     setAttachments([])
     setReorderingAttachmentId(null)
@@ -331,10 +353,11 @@ export function ChatComposer({
   }
 
   const uploadAssets = async (assets: RuntimeUploadAsset[]) => {
-    if (!assets.length) return
+    if (!draft.active || !assets.length) return
     setUploading(true)
     try {
       const uploaded = await Promise.all(assets.map(onUploadAttachment))
+      if (!draft.active) return
       const composerAttachments = uploaded.map<ComposerAttachmentItem>((attachment, index) => ({
         id: attachment.id,
         filename: assets[index]?.name || attachment.filename,
@@ -354,9 +377,9 @@ export function ChatComposer({
         ...composerAttachments.filter(item => !current.some(existing => existing.id === item.id)),
       ])
     } catch (cause) {
-      showErrorAlert(cause, { title: '无法添加附件' })
+      if (draft.active) showErrorAlert(cause, { title: '无法添加附件' })
     } finally {
-      setUploading(false)
+      if (draft.active) setUploading(false)
     }
   }
 

@@ -645,6 +645,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
             onSend={sendMessage}
             followUp={props.followUp}
             conversationKey={conversationKey}
+            attachmentScopeKey={JSON.stringify([props.entryRevision, permissionDeviceId])}
             onStop={props.onStop}
             onSetPlanMode={() =>
               selectModelOptions({ ...props.modelOptions, collaborationMode: 'plan' })

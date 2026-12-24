@@ -480,6 +480,50 @@ describe('ChatComposer', () => {
     )
   })
 
+  it('isolates pending and completed attachments across repeated draft switches', async () => {
+    const file = {
+      uri: 'file:///a.png',
+      name: 'a.png',
+      mimeType: 'image/png',
+      size: 2,
+      lastModified: 1,
+    }
+    vi.mocked(getDocumentAsync).mockResolvedValue({ canceled: false, assets: [file] })
+    const image = { id: 12, filename: file.name, mimeType: file.mimeType, fileSize: file.size }
+    const upload = vi.fn().mockResolvedValue(image)
+    const props = await render({ conversationKey: 'a', onUploadAttachment: upload })
+    const pick = () =>
+      renderer.root.findByType('ComposerContextMenu' as never).props.onPickDocument()
+    const switchTo = (key: string) =>
+      act(() => renderer.update(<ChatComposer {...props} conversationKey={key} />))
+    for (const id of [10, 11]) {
+      let finish!: () => void
+      upload.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finish = () => resolve({ ...image, id })
+          })
+      )
+      let pending!: Promise<void>
+      await act(async () => {
+        pending = pick()
+      })
+      await switchTo('b')
+      expect(element('composer-attachment').props.disabled).toBe(false)
+      await act(() => pick())
+      await switchTo('a')
+      await act(async () => {
+        finish()
+        await pending
+      })
+      expect(element('chat-send')).toBeUndefined()
+      expect(element('composer-attachment-preview-12')).toBeUndefined()
+    }
+    await act(() => pick())
+    await act(() => element('chat-send').props.onPress())
+    expect(props.onSend).toHaveBeenCalledWith('', expect.objectContaining({ attachmentIds: [12] }))
+  })
+
   it('shows the send button and submits attachment-only messages without text', async () => {
     vi.mocked(getDocumentAsync).mockResolvedValueOnce({
       canceled: false,

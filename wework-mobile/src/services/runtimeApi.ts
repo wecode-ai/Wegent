@@ -1003,15 +1003,18 @@ export class RuntimeApi {
     deviceId: string,
     roleId: string,
     message: string,
-    options: Record<string, unknown>
+    { attachmentIds, ...options }: Record<string, unknown> & { attachmentIds: number[] }
   ) {
+    if (attachmentIds.length && !this.local?.runtime.ownsDevice(deviceId))
+      throw new Error('该执行器的助理首条消息不支持云端附件，请先发送文字创建会话。')
+    const attachments = this.local?.resolveAttachments(attachmentIds) ?? []
     return this.requestRuntime<RuntimeTaskAddress>(
       'runtime.stand_in.conversation',
       {
         userId: ownerId,
         ...(roleId !== '@primary' ? { roleId } : {}),
         message,
-        options,
+        options: { ...options, attachments },
       },
       deviceId
     )

@@ -7,6 +7,7 @@ import {
 } from './localRuntime'
 import { LocalRuntimeApi } from './localRuntimeApi'
 import { RuntimeApi } from './runtimeApi'
+import { RuntimeStream } from './runtimeStream'
 import { LocalCodexLogin } from './localCodexLogin'
 import { setDiagnosticRecording } from './mobileDiagnostics'
 
@@ -638,11 +639,40 @@ describe('phone-local PC protocol adapter', () => {
   )
 
   it('imports attachments into the guest filesystem and refuses cross-device attachment IDs', async () => {
-    const { api, native } = await setup()
+    const { api, local, runtime, native } = await setup()
     const attachment = await api.uploadAttachment(
       { uri: 'file:///phone/note.txt', name: 'note.txt', mimeType: 'text/plain' },
       deviceId
     )
+    const stream = new RuntimeStream(null, undefined, runtime)
+    try {
+      const assistant = new RuntimeApi(null, undefined, undefined, stream, local)
+      const start = (device: string, id: number) =>
+        assistant.startAssistantConversation(7, device, '@primary', 'See note', {
+          attachmentIds: [id],
+        })
+      expect(() => start('remote', attachment.id)).toThrow('不支持云端附件')
+      expect(() => start(deviceId, 42)).toThrow('另一台设备')
+      expect(native.requestAsync).not.toHaveBeenCalled()
+      await start(deviceId, attachment.id)
+      expect(native.requestAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: 'runtime.stand_in.conversation',
+          params: expect.objectContaining({
+            options: {
+              attachments: [
+                expect.objectContaining({
+                  id: attachment.id,
+                  local_path: '/root/attachments/1/note.txt',
+                }),
+              ],
+            },
+          }),
+        })
+      )
+    } finally {
+      stream.dispose()
+    }
     await api.guideTask({ deviceId, taskId: 'task' }, 'See note', 'guide', [attachment.id])
     expect(native.requestAsync).toHaveBeenCalledWith(
       expect.objectContaining({
