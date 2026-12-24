@@ -711,6 +711,8 @@ export function OwnedWorkbenchProvider({
 
   const openStandaloneWorkspace = useOpenStandaloneWorkspace({
     getSnapshot: stateSource.getSnapshot,
+    draftStore,
+    attachmentModel: attachmentSelection.model,
     workspaceTabId,
     projectSelectionStartedRef,
     state,

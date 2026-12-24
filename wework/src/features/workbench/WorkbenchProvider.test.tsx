@@ -15020,6 +15020,38 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('composer-input')).toHaveTextContent('修复 CI')
   })
 
+  test.each([
+    ['adding a local project', 'create named local project', 'Product'],
+    ['opening a workspace', 'open standalone workspace', 'direct-codex'],
+  ])('keeps blank chat draft written while %s', async (_name, action, projectName) => {
+    const registration = deferred<void>()
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      upsertLocalRuntimeProject: vi.fn(async (data: RuntimeLocalProjectUpsertRequest) => {
+        await registration.promise
+        return { ...data, accepted: true, runtime: 'codex' }
+      }),
+      openRuntimeWorkspace: vi.fn(async data => {
+        await registration.promise
+        return { ...data, accepted: true }
+      }),
+    })
+    const services = createWorkbenchServices({
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    })
+    renderWorkbench(<ProjectSendProbe />, services)
+
+    await userEvent.click(await screen.findByText(action))
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('add image attachment'))
+    await act(async () => registration.resolve())
+
+    await waitFor(() =>
+      expect(screen.getByTestId('current-project-name')).toHaveTextContent(projectName)
+    )
+    expect(screen.getByTestId('composer-input')).toHaveTextContent('修复 CI')
+    expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
+  })
+
   test('starts standalone chat with a fresh blank draft scope', async () => {
     renderWorkbench(<ProjectSendProbe />)
 

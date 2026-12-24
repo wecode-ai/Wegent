@@ -592,7 +592,7 @@ fn public_issue_replies_are_distinct_durable_messages_not_turn_aggregates() {
     });
     handler.persist_public_issue_reply(
         "issue-chat",
-        &notification("Late", "parent", "agentMessage", "final_answer"),
+        &notification("【AI处理中】Late", "parent", "agentMessage", "final_answer"),
     );
     let reopened = RuntimeWorkStore::new(path);
     let link = reopened.get_task("issue-chat").unwrap();
