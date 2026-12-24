@@ -607,6 +607,9 @@ impl RuntimeWorkRpcHandler {
                     return Ok(self.runner_catalog_available_runtimes().await);
                 }
                 if payload["inventoryOnly"] == true {
+                    if payload["billingOnly"] == true {
+                        return super::acp_providers::app_key::billing_snapshot().await;
+                    }
                     return self.runner_catalog_inventory().await;
                 }
                 if payload["backendReport"] == true {

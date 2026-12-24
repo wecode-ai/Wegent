@@ -488,7 +488,7 @@ class DingTalkExternalDocumentProvider(DirectExternalDocumentImportProvider):
         title = _live_title(info)
         if not title:
             raise ExternalDocumentImportError("DingTalk document has no readable title")
-        self._check_spreadsheet_service(user, info)
+        self._check_spreadsheet_service(db, user, info)
         return {
             "provider": self.provider_id,
             "resource_id": node_id,
@@ -497,7 +497,9 @@ class DingTalkExternalDocumentProvider(DirectExternalDocumentImportProvider):
         }
 
     @staticmethod
-    def _check_spreadsheet_service(user: User, info: dict[str, Any]) -> None:
+    def _check_spreadsheet_service(
+        db: Session, user: User, info: dict[str, Any]
+    ) -> None:
         from app.services.dingtalk_doc_service import DingTalkDocService
 
         extension = str(info.get("extension") or "").strip().lower()
@@ -506,7 +508,7 @@ class DingTalkExternalDocumentProvider(DirectExternalDocumentImportProvider):
             and extension in _SPREADSHEET_MCP_SERVICES
         ):
             service, label = _SPREADSHEET_MCP_SERVICES[extension]
-            if not DingTalkDocService.get_user_dingtalk_mcp_url(user, service):
+            if not DingTalkDocService.is_configured(user, db, service):
                 raise ExternalDocumentImportError(
                     f"DingTalk {label} MCP is not configured or not enabled. Configure it in Settings > Integrations."
                 )
@@ -543,12 +545,12 @@ class DingTalkExternalDocumentProvider(DirectExternalDocumentImportProvider):
             raise ExternalDocumentImportError(
                 "This DingTalk file type cannot be imported"
             )
-        if not DingTalkDocService.is_configured(user):
+        if not DingTalkDocService.is_configured(user, db):
             raise ExternalDocumentImportError(
                 "DingTalk Docs is not configured for this account"
             )
         self._check_spreadsheet_service(
-            user, {"contentType": node.content_type, "extension": node.extension}
+            db, user, {"contentType": node.content_type, "extension": node.extension}
         )
         return {
             "provider": self.provider_id,

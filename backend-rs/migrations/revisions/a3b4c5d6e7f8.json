@@ -19,7 +19,11 @@
     {
       "sql": [
         "ALTER TABLE loop_items ADD CONSTRAINT fk_loop_items_assignee_team_id_kinds FOREIGN KEY(assignee_team_id) REFERENCES kinds (id) ON DELETE SET NULL"
-      ]
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME=k.CONSTRAINT_NAME AND r.TABLE_NAME=k.TABLE_NAME WHERE k.TABLE_SCHEMA=DATABASE() AND k.TABLE_NAME='loop_items' AND k.COLUMN_NAME='assignee_team_id' AND k.CONSTRAINT_NAME='fk_loop_items_assignee_team_id_kinds' AND k.REFERENCED_TABLE_SCHEMA=DATABASE() AND k.REFERENCED_TABLE_NAME='kinds' AND k.REFERENCED_COLUMN_NAME='id' AND r.DELETE_RULE='SET NULL'",
+        "nonzero": false
+      }
     },
     {
       "sql": [

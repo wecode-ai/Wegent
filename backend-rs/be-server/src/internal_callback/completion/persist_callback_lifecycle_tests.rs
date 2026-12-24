@@ -547,6 +547,51 @@ async fn verify_cancel_callback_order(
     writer: &MysqlService,
     app: &crate::state::AppState,
 ) -> anyhow::Result<()> {
+    let redis = app.redis.as_ref().expect("Redis fixture");
+    for latest in ["RUNNING", "PENDING"] {
+        reset_callback_state(writer, "CANCELLING").await?;
+        writer
+            .execute("UPDATE subtasks SET status = ? WHERE id = 43", (latest,))
+            .await?;
+        writer
+            .execute("UPDATE subtasks SET status = 'RUNNING' WHERE id = 42", ())
+            .await?;
+        crate::internal_callback::session::set_task_streaming_status(redis, 12, 43, 7, "owner")
+            .await?;
+        crate::internal_callback::session::add_text_content(redis, 42, "older partial").await?;
+        crate::internal_callback::handle_callback(
+            app,
+            serde_json::json!({
+                "task_id": 12, "subtask_id": 42, "event_type": "response.incomplete", "data": {}
+            }),
+        )
+        .await
+        .expect("cancel the older assistant while the latest is still active");
+        let older: String = writer
+            .fetch_one("SELECT status FROM subtasks WHERE id = 42", ())
+            .await?;
+        assert_eq!(older, "CANCELLED");
+        assert_eq!(
+            callback_statuses(writer).await?,
+            ("CANCELLING".into(), latest.into())
+        );
+        let marker: Option<String> = redis.get("chat:task_streaming:12").await?;
+        let marker: serde_json::Value =
+            serde_json::from_str(&marker.expect("newer turn marker")).expect("marker json");
+        assert_eq!(
+            marker["subtask_id"].as_i64(),
+            Some(43),
+            "the older turn must keep the newer turn's marker"
+        );
+        assert!(
+            crate::internal_callback::session::get_streaming_content(redis, 42)
+                .await
+                .is_none(),
+            "the settled turn's own streaming keys are cleaned"
+        );
+        crate::internal_callback::session::clear_task_streaming_status(redis, 12).await?;
+    }
+
     for (first, second, status) in [
         ("done", "cancelled", "COMPLETED"),
         ("error", "cancelled", "FAILED"),

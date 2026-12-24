@@ -1,6 +1,12 @@
 //! Fixed connection commands for the authenticated device command endpoint.
 
-use super::{DeviceCommandRequest, DevicesState, FastApiError, Value, device_command_error};
+use super::{
+    DeviceCommandRequest, DeviceCommandResponse, DevicesState, FastApiError, Value,
+    device_command_error,
+};
+
+const CANCEL: &str = "runtime.connections.subscriptions.cancel";
+const REFRESH: &str = "runtime.connections.observations.refresh";
 
 #[async_trait::async_trait]
 pub trait ObservationRpc: Send + Sync {
@@ -21,21 +27,59 @@ pub struct ObservationCommand {
 }
 
 impl ObservationCommand {
+    pub fn is_subscription_method(method: &str) -> bool {
+        matches!(method, CANCEL | REFRESH)
+    }
+
     pub fn into_rpc(self) -> (&'static str, Value, i64) {
         (self.method, self.payload, self.timeout)
     }
 
+    pub(super) async fn execute(
+        self,
+        state: &DevicesState,
+        owner: i64,
+        device: &str,
+    ) -> Result<DeviceCommandResponse, FastApiError> {
+        let method = self.method;
+        let key = if Self::is_subscription_method(method) {
+            Some(
+                self.payload["subscriptionKey"]
+                    .as_str()
+                    .ok_or_else(|| device_command_error("A subscription is required"))?
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
+        let started = std::time::Instant::now();
+        let receipt = state
+            .observation_rpc
+            .call(state, owner, device, self)
+            .await?;
+        match key {
+            Some(key) => confirmed_receipt(method, &key, receipt, started.elapsed()),
+            None => Ok(DeviceCommandResponse::observation(
+                receipt,
+                started.elapsed(),
+            )),
+        }
+    }
+
     pub(super) fn parse(request: &DeviceCommandRequest) -> Result<Option<Self>, FastApiError> {
-        let (method, task_bound) = match request.command_key.as_str() {
-            "connection_subscription_cancel" => ("runtime.connections.subscriptions.cancel", true),
-            "connection_observation_refresh" => ("runtime.connections.observations.refresh", true),
-            "connection_observer_start" => ("runtime.connections.observers.start", false),
-            "connection_observer_renew" => ("runtime.connections.observers.renew", false),
-            "connection_observer_refresh" => ("runtime.connections.observers.refresh", false),
-            "connection_observer_stop" => ("runtime.connections.observers.stop", false),
+        let method = match request.command_key.as_str() {
+            "connection_subscription_cancel" => CANCEL,
+            "connection_observation_refresh" => REFRESH,
+            "connection_observer_start" => "runtime.connections.observers.start",
+            "connection_observer_renew" => "runtime.connections.observers.renew",
+            "connection_observer_refresh" => "runtime.connections.observers.refresh",
+            "connection_observer_stop" => "runtime.connections.observers.stop",
             _ => return Ok(None),
         };
-        let payload = match (task_bound, request.args.as_slice()) {
+        let payload = match (
+            Self::is_subscription_method(method),
+            request.args.as_slice(),
+        ) {
             (true, [task, key]) if !task.trim().is_empty() && !key.trim().is_empty() => {
                 serde_json::json!({"taskId": task, "subscriptionKey": key})
             }
@@ -58,6 +102,24 @@ impl ObservationCommand {
     }
 }
 
+fn confirmed_receipt(
+    method: &str,
+    key: &str,
+    receipt: Value,
+    elapsed: std::time::Duration,
+) -> Result<DeviceCommandResponse, FastApiError> {
+    let subscription = &receipt["subscription"];
+    if receipt["success"] == false
+        || subscription["subscription_key"] != key
+        || (method == CANCEL && subscription["status"] != "cancelled")
+    {
+        return Err(device_command_error(
+            "Runtime did not confirm the subscription command",
+        ));
+    }
+    Ok(DeviceCommandResponse::observation(receipt, elapsed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +128,7 @@ mod tests {
     fn parse(key: &str, args: Value) -> Result<Option<ObservationCommand>, FastApiError> {
         let request = DeviceCommandRequest::validated(&json!({
             "command_key":key, "args":args, "timeout_seconds":45,
+            "method":"runtime.tasks.send", "env":{"OTHER":"value"},
         }))?;
         ObservationCommand::parse(&request)
     }
@@ -73,6 +136,7 @@ mod tests {
     #[test]
     fn subscription_commands_require_an_exact_task_and_subscription() {
         assert!(crate::registered_routes().contains(&("/api/devices/:device_id/commands", 1 << 5)));
+        assert!(parse("git_status", json!([])).unwrap().is_none());
         for (key, method) in [
             (
                 "connection_subscription_cancel",
@@ -83,12 +147,12 @@ mod tests {
                 "runtime.connections.observations.refresh",
             ),
         ] {
-            let command = parse(key, json!(["task", "watch"])).unwrap().unwrap();
+            let command = parse(key, json!(["task", " watch "])).unwrap().unwrap();
             assert_eq!(
                 command.into_rpc(),
                 (
                     method,
-                    json!({"taskId":"task","subscriptionKey":"watch"}),
+                    json!({"taskId":"task","subscriptionKey":" watch "}),
                     45
                 )
             );
@@ -124,5 +188,23 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn cancellation_needs_a_matching_confirmed_receipt() {
+        let confirm =
+            |receipt| confirmed_receipt(CANCEL, "watch", receipt, std::time::Duration::ZERO);
+        let receipt = json!({"subscription":{"subscription_key":"watch","status":"cancelled"}});
+        let response = serde_json::to_value(confirm(receipt.clone()).unwrap()).unwrap();
+        assert_eq!(response["success"], true);
+        assert_eq!(response["stdout"], receipt);
+        for invalid in [
+            json!({"success":false, "subscription":receipt["subscription"]}),
+            json!({"subscription":{"subscription_key":"other","status":"cancelled"}}),
+            json!({"subscription":{"subscription_key":"watch","status":"armed"}}),
+            json!({}),
+        ] {
+            assert!(confirm(invalid).is_err());
+        }
     }
 }

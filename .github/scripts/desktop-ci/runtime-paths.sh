@@ -288,7 +288,7 @@ classify_path() {
       backend/tests/services/test_cloud_project* | \
       backend/tests/services/test_loop_item_assignment.py | \
       backend/tests/test_collaboration_permission_guard.py | \
-      backend/integration_checks/test_rust_collaboration_permissions_mysql.py | \
+      backend-rs/tests/integration/test_rust_collaboration_permissions_mysql.py | \
       packages/collaboration/src/project-manage/* | \
       packages/collaboration/src/CollaborationApp* | \
       packages/collaboration/src/http-api/createSharedWorkspaceHttpApi* | \

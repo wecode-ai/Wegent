@@ -17,12 +17,14 @@ vi.mock('@/services/errorAlerts', () => ({
   copyErrorDetails: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('react-native', () => ({
+  Platform: { OS: 'android' },
   Pressable: 'Pressable',
   View: 'View',
   Alert: { alert: vi.fn() },
   Linking: { openURL: vi.fn().mockResolvedValue(undefined) },
   StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1 },
 }))
+vi.mock('react-native-webview', () => ({ WebView: 'WebView' }))
 vi.mock('react-native-enriched-markdown', () => ({
   EnrichedMarkdownText: (props: Record<string, unknown>) => {
     nativeRender(props)
@@ -31,6 +33,7 @@ vi.mock('react-native-enriched-markdown', () => ({
 }))
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('react-native-paper', () => ({
+  ActivityIndicator: 'Spinner',
   Text: 'Text',
   useTheme: () => appearance,
 }))
@@ -251,6 +254,48 @@ describe('AssistantMarkdown preview links', () => {
       expect(blocks).toHaveLength(1)
       expect(blocks[0]!.props.markdown).toBe(content)
     }
+  })
+
+  it('only renders complete diagrams, preserves surrounding links and copies original code', async () => {
+    const code = 'flowchart LR\n A[运行中的会话] --> B[加入队列]\n A --> D[引导]'
+    const fence = ['~~~Mermaid', code, '~~~'].join('\n')
+    const partial = '前文\n~~~Mermaid\n' + code
+    const original = await render(null, partial, undefined, true)
+    expect(original.props.markdown).toBe(partial)
+    const message = ['[详情][ref]', fence, '后文', '', '[ref]: https://example.test'].join('\n')
+    await act(() => renderer!.update(<AssistantMarkdown>{message}</AssistantMarkdown>))
+    const native = () =>
+      renderer!.root.findAllByType('Markdown' as never).map(node => node.props.markdown)
+    expect(native()).toEqual([
+      expect.stringContaining('[ref]: https://example.test'),
+      expect.stringContaining('后文'),
+    ])
+    const viewer = () => renderer!.root.findByType('WebView' as never)
+    expect(viewer().props.source.uri).toMatch(/wework-preview\/diagram.html$/)
+    await act(() =>
+      viewer().props.onMessage({
+        nativeEvent: { data: 'data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E' },
+      })
+    )
+    expect(viewer().props.javaScriptEnabled).toBe(false)
+    await act(() => renderer!.root.findByProps({ testID: 'mermaid-copy' }).props.onPress())
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(code)
+    await act(() => renderer!.root.findByProps({ testID: 'mermaid-toggle-source' }).props.onPress())
+    expect(native()).toContain(fence)
+    expect(renderer!.root.findAllByType('WebView' as never)).toHaveLength(0)
+  })
+
+  it('serializes multiple diagrams and keeps rejected source available without interpreting nested examples', async () => {
+    const example = ['~~~~md', '~~~mermaid', 'graph LR', '~~~', '~~~~'].join('\n')
+    const invalid = '~~~mmd\nbad input\n~~~'
+    await render(null, [example, invalid, '~~~mermaid\ngraph LR\nA-->B\n~~~'].join('\n'))
+    const views = () => renderer!.root.findAllByType('WebView' as never)
+    expect(views()).toHaveLength(1)
+    await act(() => views()[0]!.props.onMessage({ nativeEvent: { data: 'error' } }))
+    expect(views()).toHaveLength(1)
+    expect(
+      renderer!.root.findAllByType('Markdown' as never).map(node => node.props.markdown.trim())
+    ).toEqual([example, invalid])
   })
 
   it('reports a clipboard failure through the existing native error boundary', async () => {

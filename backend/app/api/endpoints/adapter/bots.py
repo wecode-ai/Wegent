@@ -24,3 +24,60 @@ def create_bot(
         db=db, obj_in=bot_create, user_id=current_user.id
     )
     return bot_dict
+
+
+def get_bot(
+    bot_id: int,
+    current_user: User = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Get specified Bot details with related user"""
+    bot_dict = bot_kinds_service.get_bot_detail(
+        db=db, bot_id=bot_id, user_id=current_user.id
+    )
+    return bot_dict
+
+
+def update_bot(
+    bot_id: int,
+    bot_update: BotUpdate,
+    current_user: User = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Update Bot information"""
+    import logging
+
+    logger = logging.getLogger(__name__)
+    logger.info(f"[DEBUG] update_bot called with bot_id={bot_id}")
+
+    bot_dict = bot_kinds_service.update_with_user(
+        db=db, bot_id=bot_id, obj_in=bot_update, user_id=current_user.id
+    )
+    return bot_dict
+
+
+def delete_bot(
+    bot_id: int,
+    force: bool = Query(
+        False, description="Force delete even if bot has running tasks"
+    ),
+    current_user: User = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Delete Bot or deactivate if used in teams"""
+    bot_kinds_service.delete_with_user(
+        db=db, bot_id=bot_id, user_id=current_user.id, force=force
+    )
+    return {"message": "Bot deleted successfully"}
+
+
+def check_bot_running_tasks(
+    bot_id: int,
+    current_user: User = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Check if bot has any running tasks"""
+    result = bot_kinds_service.check_running_tasks(
+        db=db, bot_id=bot_id, user_id=current_user.id
+    )
+    return result

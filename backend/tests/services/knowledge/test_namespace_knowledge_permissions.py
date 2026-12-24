@@ -338,7 +338,7 @@ def test_single_and_paginated_direct_access_policies_match(
 
 
 @pytest.mark.unit
-def test_task_binding_is_scoped_to_the_task(test_db: Session) -> None:
+def test_task_binding_is_scoped_to_the_task(test_db: Session, monkeypatch) -> None:
     owner = _create_user(test_db, "task-binding-owner")
     member = _create_user(test_db, "task-binding-member")
     outsider = _create_user(test_db, "task-binding-outsider")
@@ -397,6 +397,16 @@ def test_task_binding_is_scoped_to_the_task(test_db: Session) -> None:
         ResourceScope.PERSONAL,
     )
     grouped = KnowledgeService.get_all_knowledge_bases_grouped(test_db, member.id)
+    monkeypatch.setattr(
+        "app.ipc.tasks.snapshot",
+        lambda task_id, scope: (
+            task.json if task_id == task.id and scope == "regular" else None
+        ),
+    )
+    monkeypatch.setattr(
+        "app.ipc.tasks.is_member",
+        lambda task_id, user_id: task_id == task.id and user_id == member.id,
+    )
     task_service = TaskKnowledgeBaseService()
     member_task_ids = task_service.get_bound_knowledge_base_ids(
         test_db,

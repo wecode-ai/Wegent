@@ -36,6 +36,10 @@ def client(context: Context, monkeypatch: pytest.MonkeyPatch):
     with context.sessions() as db:
         username = db.query(User.user_name).filter(User.id == context.user_id).scalar()
     token = create_access_token({"sub": username})
+    # This test app has no Rust listener. Validate the JWT against the test database.
+    from tests.ipc_auth import install_session
+
+    install_session(monkeypatch)
     app = FastAPI()
     # Exercise the archived HTTP handlers without registering production routes.
     routes = APIRouter(dependencies=plugin_connections.router.dependencies)

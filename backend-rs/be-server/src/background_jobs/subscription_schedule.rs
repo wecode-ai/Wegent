@@ -312,6 +312,45 @@ async fn scan_inner(app: &AppState) -> Result<Value> {
         "cleaned_running": cleaned,
     }))
 }
+/// The knowledge worker computes the next local-calendar slot. Serialize claims
+/// on the writer so a lost reply or a second scanner cannot create a duplicate.
+pub(crate) async fn claim_wiki_slot(
+    app: &AppState,
+    id: i64,
+    expected: &str,
+    next: &str,
+) -> Result<Option<i64>> {
+    transaction_outcome::run(
+        &app.mysql,
+        async |tx| -> Result<_> {
+            let sql = format!("{} FOR UPDATE", model::subscription_statement(true));
+            let Some(mut row) = tx.fetch_optional::<_, _, Subscription>(sql, (id,)).await? else {
+                return Ok(Completion::Commit(None));
+            };
+            let internal = &row.json.0["_internal"];
+            let now = Utc::now().naive_utc();
+            if model::code_wiki_id(&row).is_none()
+                || internal["enabled"] != true
+                || internal["next_execution_time"] != expected
+                || !model::datetime(&internal["next_execution_time"])
+                    .is_some_and(|time| time <= now)
+            {
+                return Ok(Completion::Commit(None));
+            }
+            anyhow::ensure!(
+                model::datetime(&json!(next)).is_some_and(|time| time > now),
+                "invalid next execution time"
+            );
+            let execution = create_due(tx, &row).await?;
+            row.json.0["_internal"]["next_execution_time"] = json!(next);
+            save_schedule(tx, &row, app.kind_cache_redis.as_ref()).await?;
+            Ok(Completion::Commit(Some(execution)))
+        },
+        || anyhow::anyhow!("claim subscription slot failed"),
+    )
+    .await
+}
+
 async fn create_due(tx: &mut impl MysqlTransaction, snapshot: &Subscription) -> Result<i64> {
     create_execution(tx, snapshot, Trigger::Scheduled).await
 }

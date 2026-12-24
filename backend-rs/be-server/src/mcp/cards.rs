@@ -93,6 +93,27 @@ impl Default for CardTools {
     }
 }
 
+#[brz_http_server::get("/mcp/cards/sse", access = public)]
+async fn internal_cards_sse_get(
+    #[header("accept")] accept: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+) -> Response {
+    cards_sse_get(accept, protocol_version, origin).await
+}
+
+#[brz_http_server::post("/mcp/cards/sse", access = public)]
+async fn internal_cards_sse_post(
+    #[inject(state)] state: &std::sync::Arc<crate::AppState>,
+    #[header("accept")] accept: Option<&str>,
+    #[header("content-type")] content_type: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+    body: &[u8],
+) -> Response {
+    cards_sse_post(state, accept, content_type, protocol_version, origin, body).await
+}
+
 /// `GET /api/mcp/cards/sse`: open the server-to-client SSE stream.
 #[brz_http_server::get("/api/mcp/cards/sse", access = public)]
 async fn cards_sse_get(

@@ -148,3 +148,36 @@ fn method_call_anon_send_forgot_email_is_registered() {
             .any(|route| route.path == PATH && route.methods & POST != 0);
     assert!(registered, "POST {PATH} must be registered by the router");
 }
+
+#[test]
+fn mcp_aliases_register_one_get_and_post_per_path() {
+    let mut routes = wegent_connector_apps::registered_routes();
+    routes.extend(
+        brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
+            .into_iter()
+            .flat_map(|entry| (entry.0.routes)())
+            .map(|route| (route.path, route.methods)),
+    );
+    for transport in [
+        "system",
+        "cards/sse",
+        "image/sse",
+        "media-understanding/sse",
+        "prompt-optimization/sse",
+        "connectors/sse",
+    ] {
+        for prefix in ["", "/api"] {
+            let path = format!("{prefix}/mcp/{transport}");
+            for (method, mask) in [(Method::GET, 1 << 1), (Method::POST, 1 << 5)] {
+                assert_eq!(
+                    routes
+                        .iter()
+                        .filter(|(route, methods)| *route == path && methods & mask != 0)
+                        .count(),
+                    1,
+                    "{method} {path}",
+                );
+            }
+        }
+    }
+}

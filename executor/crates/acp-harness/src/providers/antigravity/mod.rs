@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::{ApprovalMetadata, ApprovalMode, SessionProfile};
 use crate::models::{select_config, Choices, Models};
 use crate::modes::SessionModes;
-use crate::Launch;
+use crate::{complete_request, transport::Transport, AcpError, Launch};
 
 pub use login::AntigravityLogin;
 pub use model_families::{
@@ -31,6 +31,41 @@ impl Launch {
     pub fn is_antigravity(&self) -> bool {
         matches!(self.profile, SessionProfile::Antigravity)
     }
+
+    pub fn uses_gemini_proxy(&self) -> bool {
+        self.gemini_proxy
+    }
+
+    /// Only a per-turn loopback URL and a placeholder reach agy and its children.
+    pub fn use_gemini_proxy(&mut self, url: &str) {
+        self.gemini_proxy = true;
+        self.env
+            .insert("GEMINI_API_KEY".into(), "local-proxy".into());
+        self.env.insert("GOOGLE_GEMINI_BASE_URL".into(), url.into());
+    }
+}
+
+pub(crate) async fn authenticate_gemini(
+    transport: &mut Transport,
+    initialization: &Value,
+) -> Result<(), AcpError> {
+    const METHOD: &str = "gemini-api-key";
+    if !initialization["authMethods"]
+        .as_array()
+        .is_some_and(|methods| methods.iter().any(|method| method["id"] == METHOD))
+    {
+        return Err(AcpError::InvalidResponse(
+            "Gemini API key authentication is unavailable",
+        ));
+    }
+    complete_request(
+        transport,
+        "authenticate",
+        serde_json::json!({"methodId": METHOD}),
+        |_| {},
+    )
+    .await?;
+    Ok(())
 }
 
 pub(super) fn models(metadata: &Value) -> Models {

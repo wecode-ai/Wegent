@@ -651,6 +651,39 @@ export function createDesktopScenario({
       assert.equal(readHandle(taskId)?.executorSession?.sessionId, handle.executorSession.sessionId)
       await assert.rejects(access(artifact), { code: 'ENOENT' })
       await capture('antigravity-03-native-session-resumed.png')
+      const sidePanel = testId('right-workspace-chat-panel')
+      const sideInput = sidePanel + ' ' + testId('chat-message-input')
+      const sideReply = `ANTIGRAVITY_SIDE_CHAT_${nonce}`
+      await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, {
+        key: process.platform === 'darwin' ? 'Meta+Alt+S' : 'Control+Alt+S',
+      })
+      await control.command('waitFor', sideInput, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command(
+        'waitFor',
+        `${sidePanel} ${MODEL_PICKER}[data-model-provider-id="${PROVIDER}"]`,
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('fill', sideInput, { value: replyPrompt(sideReply) })
+      await control.command('press', sideInput, { key: 'Enter' })
+      await control.command('waitFor', sidePanel + ' ' + ASSISTANT, {
+        text: sideReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', sidePanel + ' ' + STOP, {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.ok(modelFixture.receivedModel(sideReply, model.model_id))
+      const mainAfterSideChat = currentRuntimeTaskFromDebugSnapshot(
+        JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+      )
+      assert.equal(mainAfterSideChat?.taskId, taskId)
+      assert.equal(readHandle(taskId)?.executorSession?.sessionId, handle.executorSession.sessionId)
+      await control.command('clickWhenEnabled', testId('toggle-right-workspace-panel-button'))
+      await control.command('waitFor', sidePanel, { visible: false, timeoutMs: uiTimeoutMs })
       const row = testId('runtime-local-task-row-' + taskId)
       await control.command('hover', row)
       await control.command('clickWhenEnabled', testId('runtime-local-task-archive-' + taskId))

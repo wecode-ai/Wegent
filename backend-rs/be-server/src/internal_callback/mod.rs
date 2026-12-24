@@ -15,6 +15,7 @@
 //! that subsystem; the wrapped emitter's `chat:done` and `task:status` frames
 //! are emitted from here, in the source's order.
 pub(crate) use wegent_channel_streaming::channel;
+mod batch;
 pub(crate) mod completion;
 mod device_dispatch;
 pub(crate) mod dingtalk_card;
@@ -88,8 +89,23 @@ async fn handle_callback(
     #[inject(state)] state: &AppState,
     body: serde_json::Value,
 ) -> Result<CallbackResponse, FastApiError> {
-    let request = parse_request(&body)?;
+    let request = parse_request(&body).map_err(validation_error)?;
+    match apply_request(state, request).await? {
+        Outcome::Lifecycle => Ok(CallbackResponse::skipped()),
+        Outcome::Delivered | Outcome::Stale => Ok(CallbackResponse::ok()),
+    }
+}
 
+enum Outcome {
+    Delivered,
+    Lifecycle,
+    Stale,
+}
+
+async fn apply_request(
+    state: &AppState,
+    request: CallbackRequest,
+) -> Result<Outcome, FastApiError> {
     let parser = parser::shared();
     let Some(event) = parser
         .parse(
@@ -101,17 +117,14 @@ async fn handle_callback(
         )
         .map_err(|error| FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.0))?
     else {
-        return Ok(CallbackResponse::skipped());
+        return Ok(Outcome::Lifecycle);
     };
 
-    process_execution_event(
-        state,
-        event,
+    let executor = (
         request.executor_name.as_deref(),
         request.executor_namespace.as_deref(),
-    )
-    .await?;
-    Ok(CallbackResponse::ok())
+    );
+    process_event(state, event, executor, CallbackMode::Immediate).await
 }
 
 /// Apply one executor event through the shared persistence and notification path.
@@ -128,6 +141,7 @@ pub(crate) async fn process_execution_event(
         CallbackMode::Immediate,
     )
     .await
+    .map(|_| ())
 }
 
 pub(crate) async fn process_background_shell_event(
@@ -146,6 +160,7 @@ pub(crate) async fn process_background_shell_event(
         },
     )
     .await
+    .map(|_| ())
 }
 
 /// Queue a locally generated failure so a worker can retry its terminal write.
@@ -153,7 +168,9 @@ pub(crate) async fn process_dispatch_failure(
     state: &AppState,
     event: event::ExecutionEvent,
 ) -> Result<(), FastApiError> {
-    process_event(state, event, (None, None), CallbackMode::Deferred).await
+    process_event(state, event, (None, None), CallbackMode::Deferred)
+        .await
+        .map(|_| ())
 }
 
 /// Record a device dispatch failure before consulting MySQL so recovery can
@@ -187,7 +204,7 @@ async fn process_event(
     mut event: event::ExecutionEvent,
     executor: (Option<&str>, Option<&str>),
     mode: CallbackMode,
-) -> Result<(), FastApiError> {
+) -> Result<Outcome, FastApiError> {
     let terminal_status = completion::terminal_status(&event.event_type);
     let Some(redis) = state.redis.as_ref() else {
         if terminal_status.is_some() {
@@ -198,7 +215,7 @@ async fn process_event(
             );
             return Err(FastApiError::internal());
         }
-        return Ok(());
+        return Ok(Outcome::Delivered);
     };
 
     prepare_interactive_form_event(&state.interactive_form, &mut event).await;
@@ -221,14 +238,20 @@ async fn process_event(
             )),
         )
         .await
-        .map(|_| ());
+        .map(|published| {
+            if published {
+                Outcome::Delivered
+            } else {
+                Outcome::Stale
+            }
+        });
     }
 
     if let Err(error) = session::publish_callback_event(redis, event.subtask_id, &event).await {
         tracing::warn!(%error, "callback channel publish failed");
     }
     dingtalk_card::forward_execution_event(&state.mysql, redis, &event).await;
-    Ok(())
+    Ok(Outcome::Delivered)
 }
 
 async fn deliver_terminal_callback(
@@ -472,14 +495,14 @@ pub(crate) fn tables(state: &AppState) -> completion::Tables {
 }
 
 /// Validate the request like the source's `CallbackRequest` pydantic model.
-fn parse_request(body: &Value) -> Result<CallbackRequest, FastApiError> {
+fn parse_request(body: &Value) -> Result<CallbackRequest, Vec<Value>> {
     let Some(object) = body.as_object() else {
-        return Err(validation_error(vec![json!({
+        return Err(vec![json!({
             "type": "model_attributes_type",
             "loc": ["body"],
             "msg": "Input should be a valid dictionary or object to extract fields from",
             "input": body,
-        })]));
+        })]);
     };
 
     let mut errors: Vec<Value> = Vec::new();
@@ -490,17 +513,17 @@ fn parse_request(body: &Value) -> Result<CallbackRequest, FastApiError> {
     let executor_name = optional_string(object, "executor_name", &mut errors);
     let executor_namespace = optional_string(object, "executor_namespace", &mut errors);
     if !errors.is_empty() {
-        return Err(validation_error(errors));
+        return Err(errors);
     }
     let data = match object.get("data") {
         Some(Value::Object(_)) | None => object.get("data").cloned().unwrap_or_else(|| json!({})),
         Some(other) => {
-            return Err(validation_error(vec![json!({
+            return Err(vec![json!({
                 "type": "dict_type",
                 "loc": ["body", "data"],
                 "msg": "Input should be a valid dictionary",
                 "input": other,
-            })]));
+            })]);
         }
     };
 

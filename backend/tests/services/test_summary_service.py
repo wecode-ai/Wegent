@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.models.kind import Kind
 from app.models.knowledge import KnowledgeDocument
 from app.models.user import User
-from app.services.background_chat_executor import BackgroundTaskResult
+from app.schemas.background_task import BackgroundTaskResult
 from app.services.knowledge import SummaryService, get_summary_service
 from app.services.knowledge.summary_service import DocumentAggregation
 
@@ -134,10 +134,9 @@ class TestTriggerKbSummaryClearIfEmpty:
 
         # Trigger with clear_if_empty=True
         # Since document exists with completed summary, it should try to regenerate
-        # But we don't have BackgroundChatExecutor mocked, so it will fail
         # The important thing is that summary should NOT be cleared
         with patch(
-            "app.services.knowledge.summary_service.BackgroundChatExecutor"
+            "app.services.knowledge.summary_service.SummaryExecutor"
         ) as mock_executor:
             mock_instance = MagicMock()
             mock_instance.execute = AsyncMock(
@@ -151,7 +150,7 @@ class TestTriggerKbSummaryClearIfEmpty:
                     task_id=123,
                 )
             )
-            mock_executor.with_managed_sessions.return_value = mock_instance
+            mock_executor.return_value = mock_instance
 
             await summary_service.trigger_kb_summary(
                 test_knowledge_base.id,
@@ -388,7 +387,7 @@ class TestManualKnowledgeBaseSummary:
         test_db.commit()
 
         with patch(
-            "app.services.knowledge.summary_service.BackgroundChatExecutor"
+            "app.services.knowledge.summary_service.SummaryExecutor"
         ) as mock_executor:
             mock_instance = MagicMock()
             mock_instance.execute = AsyncMock(
@@ -402,7 +401,7 @@ class TestManualKnowledgeBaseSummary:
                     task_id=456,
                 )
             )
-            mock_executor.with_managed_sessions.return_value = mock_instance
+            mock_executor.return_value = mock_instance
             with patch.object(
                 summary_service,
                 "_get_model_config_from_kb",
@@ -449,7 +448,7 @@ class TestManualKnowledgeBaseSummary:
             )
 
         monkeypatch.setattr(
-            "app.services.knowledge.summary_service.BackgroundChatExecutor.execute",
+            "app.services.knowledge.summary_service.SummaryExecutor.execute",
             fake_execute,
         )
         monkeypatch.setattr(
@@ -499,7 +498,7 @@ class TestManualKnowledgeBaseSummary:
             )
         )
         executor_cls = MagicMock()
-        executor_cls.with_managed_sessions.return_value = executor_instance
+        executor_cls.return_value = executor_instance
 
         monkeypatch.setattr(
             summary_service,
@@ -516,7 +515,7 @@ class TestManualKnowledgeBaseSummary:
         )
 
         with patch(
-            "app.services.knowledge.summary_service.BackgroundChatExecutor",
+            "app.services.knowledge.summary_service.SummaryExecutor",
             executor_cls,
         ):
             await summary_service.trigger_kb_summary(
@@ -526,7 +525,7 @@ class TestManualKnowledgeBaseSummary:
                 force=True,
             )
 
-        executor_cls.with_managed_sessions.assert_called_once_with(test_user.id)
+        executor_cls.assert_called_once_with(test_user.id)
         test_db.rollback.assert_not_called()
 
     @pytest.mark.asyncio
@@ -1084,14 +1083,14 @@ class TestTriggerDocumentSummaryDeletionRace:
                 AsyncMock(),
             ) as mock_check_and_trigger_kb_summary,
             patch(
-                "app.services.knowledge.summary_service.BackgroundChatExecutor"
+                "app.services.knowledge.summary_service.SummaryExecutor"
             ) as mock_executor,
         ):
             mock_instance = MagicMock()
             mock_instance.execute = AsyncMock(
                 side_effect=delete_document_and_return_result
             )
-            mock_executor.with_managed_sessions.return_value = mock_instance
+            mock_executor.return_value = mock_instance
 
             result = await summary_service.trigger_document_summary(
                 document_id,
@@ -1144,12 +1143,12 @@ class TestTriggerDocumentSummaryDeletionRace:
                 AsyncMock(return_value="document content"),
             ),
             patch(
-                "app.services.knowledge.summary_service.BackgroundChatExecutor"
+                "app.services.knowledge.summary_service.SummaryExecutor"
             ) as mock_executor,
         ):
             mock_instance = MagicMock()
             mock_instance.execute = AsyncMock(side_effect=delete_document_and_raise)
-            mock_executor.with_managed_sessions.return_value = mock_instance
+            mock_executor.return_value = mock_instance
 
             result = await summary_service.trigger_document_summary(
                 document_id,
@@ -1206,7 +1205,7 @@ class TestTriggerDocumentSummaryDeletionRace:
                 side_effect=persist_and_delete,
             ),
             patch(
-                "app.services.knowledge.summary_service.BackgroundChatExecutor"
+                "app.services.knowledge.summary_service.SummaryExecutor"
             ) as mock_executor,
         ):
             result = await summary_service.trigger_document_summary(

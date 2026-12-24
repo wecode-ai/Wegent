@@ -157,6 +157,8 @@ export function useDesktopPaneContext({
     [lifecycleStore, runtimeWork]
   )
   const splitPaneRuntimeTaskModels = useRuntimeTaskModelSelection({
+    devices: state.devices,
+    readCatalog: services.standInApi?.catalog,
     userId: state.user?.id ?? 0,
     resolveTask: resolvePaneTask,
     modelStore: splitPaneModels,
@@ -214,6 +216,9 @@ export function useDesktopPaneContext({
       modelDeviceCatalogError: splitDeviceCatalogError,
       activeModelDeviceId: paneModelDeviceId,
       refreshModels: splitRefreshModels,
+      onModelSelectorOpenChange(open: boolean) {
+        if (open) splitRefreshModels()
+      },
       setSelectedModel: splitSetSelectedModel,
       setSelectedModelAndOptions: splitSetSelectedModelAndOptions,
       setSelectedModelOption: splitSetSelectedModelOption,
@@ -391,6 +396,7 @@ export function useDesktopPaneContext({
     )
     return {
       ...paneProjectChat,
+      hasConversationContext: true,
       ...runtimeTaskModelControlOverrides(
         paneProjectChat,
         currentRuntimeTask,
@@ -678,7 +684,6 @@ export function useDesktopPaneContext({
     paneModelChat,
     paneProjectChat,
     paneModelDeviceId,
-    usesWorkbenchModelCatalog,
     currentRuntimeProjectWork,
     defaultProjectSpace,
     paneKey,

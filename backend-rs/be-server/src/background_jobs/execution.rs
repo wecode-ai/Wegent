@@ -77,6 +77,7 @@ pub async fn execute(state: &AppState, input: BackgroundChat<'_>) -> Result<Chat
         Ok(())
     }).await?;
     Ok(ChatResult {
+        subtask_id: ids.assistant_subtask_id,
         task_id: ids.task_id,
         content,
         parsed,

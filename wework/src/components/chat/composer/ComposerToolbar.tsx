@@ -45,6 +45,7 @@ interface ComposerToolbarProps extends Pick<
   models: UnifiedModel[]
   selectedModel: UnifiedModel | null
   activeModel?: UnifiedModel | null
+  hasConversationContext?: boolean
   selectedModelOptions: ModelOptions
   parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
@@ -126,6 +127,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
         renderModelSelector={modelProps => (
           <ModelSelector
             {...modelProps}
+            hasConversationContext={props.hasConversationContext}
             emptyState={props.modelSelectorEmptyState}
             catalogNotice={props.modelSelectorCatalogNotice}
           />

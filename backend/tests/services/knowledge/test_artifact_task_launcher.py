@@ -5,7 +5,7 @@
 """Tests for Artifact agent execution scheduling."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -27,26 +27,23 @@ async def test_launch_schedules_execution():
         task=MagicMock(),
         task_id=31,
         user_subtask=SimpleNamespace(id=40),
-        assistant_subtask=SimpleNamespace(id=41),
+        assistant_subtask_id=41,
     )
     request = SimpleNamespace(task_id=31, subtask_id=41)
     prepared_team = MagicMock()
 
     with (
         patch(
-            "app.services.knowledge.artifact_task_launcher.prepare_execution_session",
+            "app.ipc.launch.knowledge_session",
             return_value=session,
         ) as prepare_session,
-        patch.object(launcher, "_mark_task_as_artifact") as mark_artifact,
         patch(
-            "app.services.knowledge.artifact_task_launcher.link_selected_documents_to_subtask"
-        ),
+            "app.ipc.launch.execution_request", return_value=request
+        ) as prepare_request,
         patch(
-            "app.services.knowledge.artifact_task_launcher.build_execution_request",
-            new_callable=AsyncMock,
-            return_value=request,
-        ),
-        patch.object(launcher, "_schedule_execution") as schedule_execution,
+            "app.services.knowledge.artifact_task_launcher.enrich_artifact_request"
+        ) as enrich,
+        patch("app.ipc.launch.dispatch") as schedule_execution,
     ):
         result = await launcher.launch(
             artifact_id="artifact-1",
@@ -59,47 +56,16 @@ async def test_launch_schedules_execution():
             prepared_team=prepared_team,
         )
 
+    assert prepare_session.call_args.args[3].client_origin == CLIENT_ORIGIN_FRONTEND
+    assert prepare_session.call_args.args[3].title == "简报"
+    enrich.assert_called_once_with(launcher.db, request, 12, [101])
     assert (
-        prepare_session.call_args.kwargs["task_params"].client_origin
-        == CLIENT_ORIGIN_FRONTEND
+        prepare_session.call_args.args[3].task_name == "knowledge-artifact-artifact-1-2"
     )
-    assert prepare_session.call_args.kwargs["task_params"].title == "简报"
-    mark_artifact.assert_called_once_with(session.task, "artifact-1", 2)
-    schedule_execution.assert_called_once_with(request)
+    prepare_request.assert_awaited_once()
+    schedule_execution.assert_awaited_once_with(request)
     assert result.task_id == 31
     assert result.assistant_subtask_id == 41
-
-
-def test_mark_task_as_artifact_keeps_task_visible():
-    db = MagicMock()
-    launcher = ArtifactTaskLauncher(db, SimpleNamespace(id=7))
-    task = SimpleNamespace(
-        json={
-            "apiVersion": "agent.wecode.io/v1",
-            "kind": "Task",
-            "metadata": {"name": "task-31", "namespace": "default"},
-            "spec": {
-                "title": "简报",
-                "prompt": "生成简报",
-                "teamRef": {"name": "team", "namespace": "default"},
-                "workspaceRef": {"name": "workspace-31", "namespace": "default"},
-            },
-        }
-    )
-
-    with patch(
-        "app.services.knowledge.artifact_task_launcher.task_store.update_json"
-    ) as update_json:
-        launcher._mark_task_as_artifact(task, "artifact-1", 2)
-
-    labels = update_json.call_args.kwargs["payload"]["metadata"]["labels"]
-    assert "type" not in labels
-    assert labels == {
-        "taskType": "knowledge",
-        "source": "knowledge_artifact",
-        "artifactId": "artifact-1",
-        "artifactAttempt": "2",
-    }
 
 
 @pytest.mark.asyncio
@@ -108,39 +74,16 @@ async def test_preflight_rejects_missing_model_before_session_creation():
         MagicMock(),
         SimpleNamespace(id=7),
     )
-    team = SimpleNamespace(
-        name="wegent-notebook",
-        namespace="default",
-        user_id=0,
-        json={
-            "apiVersion": "agent.wecode.io/v1",
-            "kind": "Team",
-            "metadata": {"name": "wegent-notebook", "namespace": "default"},
-            "spec": {
-                "members": [
-                    {
-                        "botRef": {
-                            "name": "wegent-knowledge-bot",
-                            "namespace": "default",
-                        }
-                    }
-                ],
-                "collaborationModel": "coordinate",
-            },
-        },
-    )
-    bot = SimpleNamespace(name="wegent-knowledge-bot")
-
     with (
-        patch.object(launcher, "_resolve_team", return_value=team),
-        patch.object(launcher, "_resolve_first_bot", return_value=bot),
         patch(
-            "app.services.knowledge.artifact_task_launcher.get_model_config_for_bot",
-            side_effect=ValueError("Bot wegent-knowledge-bot has no model configured"),
+            "app.services.knowledge.artifact_task_launcher.settings.DEFAULT_TEAM_KNOWLEDGE",
+            "team#default",
         ),
         patch(
-            "app.services.knowledge.artifact_task_launcher.prepare_execution_session"
-        ) as prepare_session,
+            "app.ipc.launch.knowledge_preflight",
+            side_effect=ValueError("Bot wegent-knowledge-bot has no model configured"),
+        ),
+        patch("app.ipc.launch.knowledge_session") as prepare_session,
         pytest.raises(
             ArtifactTaskConfigurationError,
             match="has no model configured",
@@ -159,50 +102,6 @@ async def test_preflight_rejects_missing_model_before_session_creation():
     prepare_session.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_dispatch_drains_emitter_when_execution_finishes():
-    request = SimpleNamespace(task_id=31, subtask_id=41)
-    emitter = MagicMock()
-    emitter.collect = AsyncMock(return_value=("", None))
-
-    with (
-        patch(
-            "app.services.knowledge.artifact_task_launcher.SSEResultEmitter",
-            return_value=emitter,
-        ),
-        patch(
-            "app.services.knowledge.artifact_task_launcher.execution_dispatcher.dispatch",
-            new_callable=AsyncMock,
-        ),
-    ):
-        await ArtifactTaskLauncher._dispatch_and_drain(request)
-
-    emitter.collect.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_dispatch_logs_collector_failure(caplog):
-    request = SimpleNamespace(task_id=31, subtask_id=41)
-    emitter = MagicMock()
-    emitter.collect = AsyncMock(side_effect=RuntimeError("collector failed"))
-
-    with (
-        patch(
-            "app.services.knowledge.artifact_task_launcher.SSEResultEmitter",
-            return_value=emitter,
-        ),
-        patch(
-            "app.services.knowledge.artifact_task_launcher.execution_dispatcher.dispatch",
-            new_callable=AsyncMock,
-        ),
-    ):
-        await ArtifactTaskLauncher._dispatch_and_drain(request)
-
-    assert "Artifact result collection failed" in caplog.text
-    assert "task_id=31" in caplog.text
-    assert "subtask_id=41" in caplog.text
-
-
 def test_mind_map_prompt_requires_structured_json():
     prompt = ArtifactTaskLauncher._build_prompt(
         KnowledgeArtifactType.MIND_MAP,
@@ -212,3 +111,33 @@ def test_mind_map_prompt_requires_structured_json():
     assert '"schema_version":1' in prompt
     assert "不要使用 Markdown 代码围栏" in prompt
     assert "mermaid" not in prompt.lower()
+
+
+def test_selected_documents_narrow_only_the_bound_knowledge_base():
+    from app.services.knowledge.selected_documents import enrich_artifact_request
+    from shared.models.execution import ExecutionRequest
+    from shared.models.knowledge import KnowledgeBaseScope
+
+    request = ExecutionRequest(
+        user_id=7,
+        user_subtask_id=40,
+        model_config={"context_window": 16384},
+        knowledge_base_ids=[8, 12],
+        knowledge_base_scopes=[KnowledgeBaseScope(8), KnowledgeBaseScope(12)],
+        prompt="question",
+        system_prompt="instructions",
+    )
+    with patch(
+        "app.services.knowledge.selected_documents.process_selected_documents_contexts",
+        return_value=("selected text", "updated instructions", []),
+    ) as inject:
+        enrich_artifact_request(MagicMock(), request, 12, [102, 101])
+    assert request.prompt == "selected text"
+    assert request.system_prompt == "updated instructions"
+    assert request.knowledge_base_ids == [8, 12]
+    assert request.knowledge_base_scopes == [
+        KnowledgeBaseScope(8),
+        KnowledgeBaseScope(12, True, [102, 101]),
+    ]
+    assert inject.call_args.kwargs["context_window"] == 16384
+    assert inject.call_args.kwargs["user_subtask_id"] == 40

@@ -196,7 +196,15 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
         });
     };
     let previous_status = status_object.get("status").and_then(Value::as_str);
-    let preserve_parent = !recalculate || matches!(previous_status, Some("CANCELLED" | "DELETE"));
+    // An older assistant can settle while the latest one is still running or
+    // pending. Commit its terminal state without undoing the parent's
+    // cancellation.
+    let preserve_parent = !recalculate
+        || matches!(previous_status, Some("CANCELLED" | "DELETE"))
+        || (terminal
+            && !is_latest
+            && previous_status == Some("CANCELLING")
+            && matches!(last_status.as_str(), "RUNNING" | "PENDING"));
     let mut decision = if preserve_parent {
         CollaborationStatus {
             status: previous_status.unwrap_or(&last_status).to_owned(),
