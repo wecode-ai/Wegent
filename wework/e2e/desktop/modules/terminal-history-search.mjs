@@ -368,7 +368,46 @@ export function terminalHistoryCompletion(turnId, text, terminal) {
       }
 }
 
-export function terminalReplyPresentation(index, turnId, createdAt, question) {
+export function appendLegacyHistory(records, turnPrefix, prompt, answer, attachment) {
+  // Legacy replay assigns sequential item IDs to user and assistant messages.
+  const isMessage = payload =>
+    payload.type === 'user_message' || (payload.type === 'agent_message' && payload.message)
+  let messageCount = records.filter(row => row.type === 'event_msg' && isMessage(row.payload)).length
+  let previousQuestion
+  const timestamp = '2026-10-20T00:00:00Z'
+  const presentations = []
+  for (let index = 0; index < TERMINAL_HISTORY_TURN_COUNT; index += 1) {
+    const turnId = `${turnPrefix}-${index}`
+    const terminal = terminalHistoryTurn(index)
+    const text = terminal?.text ?? answer(index)
+    const assistantEvents = terminalHistoryAssistantEvents(index, text, turnId)
+    const reply = terminalReplyPresentation(index, turnId, Date.parse(timestamp), previousQuestion)
+    if (reply) presentations.push(reply)
+    previousQuestion = undefined
+    const file = attachment?.turnId === turnId ? attachment : undefined
+    for (const payload of [
+      { type: 'task_started', turn_id: turnId, model_context_window: null },
+      {
+        type: 'user_message',
+        message: file?.message ?? prompt(index),
+        client_id: file?.clientUserMessageId ?? reply?.clientUserMessageId,
+        text_elements: [],
+        local_images: [],
+      },
+      ...assistantEvents,
+      terminalHistoryCompletion(turnId, assistantEvents.at(-1).message, terminal),
+    ]) {
+      if (isMessage(payload)) messageCount++
+      if (payload.questions) {
+        previousQuestion = { interactionScope: turnId, questionItemId: `item-${messageCount}` }
+      }
+      records.push({ timestamp, type: 'event_msg', payload })
+    }
+  }
+  return presentations
+}
+
+function terminalReplyPresentation(index, turnId, createdAt, question) {
   if (index !== ASYNC_REPLY_TURN && index !== COMMENT_REPLY_TURN) return
   assert.ok(question, 'The reply must follow its persisted question')
   return {

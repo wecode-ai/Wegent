@@ -15,12 +15,9 @@ import {
   TERMINAL_HISTORY_SEARCH_CASES,
   TERMINAL_HISTORY_TURN_COUNT as TURN_COUNT,
   assertAsyncHistoryUnloaded,
+  appendLegacyHistory,
   seedNativeTerminalHistory,
-  terminalHistoryAssistantEvents,
-  terminalHistoryCompletion,
-  terminalHistoryTurn,
   terminalHistoryUserText,
-  terminalReplyPresentation,
   verifyNativeTerminalHistorySearch,
   verifyTerminalHistorySearch,
   waitForHighlightedHistoryMatch,
@@ -169,40 +166,8 @@ async function seedHistory(cloud, taskId, nativeTaskId) {
   const metadata = records.find(record => record.type === 'session_meta')
   assert.ok(metadata?.payload, 'The cloud rollout has no session metadata')
   metadata.payload.history_mode = 'legacy'
-  // Legacy replay assigns sequential item IDs to user and assistant messages.
-  const isMessage = payload =>
-    payload.type === 'user_message' || (payload.type === 'agent_message' && payload.message)
-  let messageCount = records.filter(row => row.type === 'event_msg' && isMessage(row.payload)).length
-  let previousQuestion
-  const timestamp = '2026-10-20T00:00:00Z'
   const presentations = (task.runtime_handle.userMessagePresentations ??= [])
-  for (let index = 0; index < TURN_COUNT; index += 1) {
-    const turnId = `cloud-search-turn-${index}`
-    const terminal = terminalHistoryTurn(index)
-    const text = terminal?.text ?? answer(index)
-    const assistantEvents = terminalHistoryAssistantEvents(index, text, turnId)
-    const reply = terminalReplyPresentation(index, turnId, Date.parse(timestamp), previousQuestion)
-    if (reply) presentations.push(reply)
-    previousQuestion = undefined
-    for (const payload of [
-      { type: 'task_started', turn_id: turnId, model_context_window: null },
-      {
-        type: 'user_message',
-        message: prompt(index),
-        client_id: reply?.clientUserMessageId,
-        text_elements: [],
-        local_images: [],
-      },
-      ...assistantEvents,
-      terminalHistoryCompletion(turnId, assistantEvents.at(-1).message, terminal),
-    ]) {
-      if (isMessage(payload)) messageCount++
-      if (payload.questions) {
-        previousQuestion = { interactionScope: turnId, questionItemId: `item-${messageCount}` }
-      }
-      records.push({ timestamp, type: 'event_msg', payload })
-    }
-  }
+  presentations.push(...appendLegacyHistory(records, 'cloud-search-turn', prompt, answer))
   await writeFile(path, `${records.map(value => JSON.stringify(value)).join('\n')}\n`)
   const database = new DatabaseSync(join(cloud.remoteCodexHome, 'state_5.sqlite'))
   try {
