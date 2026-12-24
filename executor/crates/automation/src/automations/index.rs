@@ -40,6 +40,8 @@ impl CalendarTimeline {
 #[derive(Clone, Default)]
 pub(super) struct CalendarIndex {
     entries: CalendarTimeline,
+    // Rebuilt on load. Durable event IDs make replay after a restart idempotent.
+    intake: BTreeSet<(i64, DateTime<Utc>, String)>,
     active_by_calendar: BTreeMap<String, OrderedIds>,
     // Onboarding and recovery clone the state but never modify run membership.
     runs: Arc<HashMap<String, CalendarTimeline>>,
@@ -88,9 +90,19 @@ impl CalendarIndex {
         }
     }
 
-    pub(super) fn insert_run(&mut self, run: &AutomationRun) {
+    pub(super) fn insert_run(&mut self, run: &AutomationRun, item: Option<&Automation>) {
         self.update_active_run(run);
         if let Some(binding) = &run.coordination {
+            if run.status == AutomationRunStatus::Pending
+                && run.trigger != "manual"
+                && item.is_some_and(|a| {
+                    calendar_owner(a).is_some()
+                        && a.task_request["standInCalendar"]["template"] != MEMORY_REVIEW_TEMPLATE
+                })
+            {
+                self.intake
+                    .insert((binding.user_id, run.created_at, run.id.clone()));
+            }
             Arc::make_mut(&mut self.runs)
                 .entry(run.automation_id.clone())
                 .or_default()
@@ -102,6 +114,8 @@ impl CalendarIndex {
         let Some(binding) = &run.coordination else {
             return;
         };
+        self.intake
+            .remove(&(binding.user_id, run.created_at, run.id.clone()));
         let runs = Arc::make_mut(&mut self.runs);
         if let Some(timeline) = runs.get_mut(&run.automation_id) {
             timeline.remove(binding.user_id, &binding.role_id, run.created_at, &run.id);
@@ -128,7 +142,8 @@ impl AutomationState {
     }
 
     pub(super) fn push_run(&mut self, run: AutomationRun) {
-        self.calendar_index.insert_run(&run);
+        self.calendar_index
+            .insert_run(&run, self.automations.get(&run.automation_id));
         let position = self.runs.len();
         self.run_positions.insert(run.id.clone(), position);
         self.runs.push(StoredRun { run, position });
@@ -141,6 +156,54 @@ impl AutomationState {
 }
 
 impl AutomationStore {
+    /// Bound discovery work per poll, including stale candidates.
+    pub fn calendar_intake_batch(&self) -> Result<Vec<AutomationRun>, String> {
+        const LIMIT: usize = 4;
+        let ScheduleScope::Calendar(owner) = self.scope else {
+            return Err("Calendar owner required".into());
+        };
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "Automation store unavailable")?;
+        let keys: Vec<_> = state
+            .calendar_index
+            .intake
+            .range((owner, DateTime::<Utc>::MIN_UTC, String::new())..)
+            .take_while(|key| key.0 == owner)
+            .take(LIMIT)
+            .cloned()
+            .collect();
+        let mut batch = Vec::new();
+        for key in keys {
+            if let Some(run) = state.run(&key.2).filter(|run| {
+                run.status == AutomationRunStatus::Pending
+                    && state
+                        .automations
+                        .get(&run.automation_id)
+                        .is_some_and(|item| self.permits(item))
+            }) {
+                batch.push(run.clone());
+            } else {
+                state.calendar_index.intake.remove(&key);
+            }
+        }
+        Ok(batch)
+    }
+
+    pub fn acknowledge_calendar_intake(&self, run: &AutomationRun) -> Result<(), String> {
+        let ScheduleScope::Calendar(owner) = self.scope else {
+            return Err("Calendar owner required".into());
+        };
+        self.state
+            .lock()
+            .map_err(|_| "Automation store unavailable")?
+            .calendar_index
+            .intake
+            .remove(&(owner, run.created_at, run.id.clone()));
+        Ok(())
+    }
+
     pub fn list(&self) -> Vec<Automation> {
         if matches!(self.scope, ScheduleScope::Calendar(_)) {
             return self.calendar_entries(None);

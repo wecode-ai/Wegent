@@ -49,6 +49,43 @@ fn arrangement_error(message: impl Into<String>) -> AppIpcError {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn discover_personal_calendar(
+        &self,
+        store: &LocalTaskStore,
+        owner: i64,
+    ) -> Result<(), AppIpcError> {
+        let calendar = self.automation_store.for_assistant_calendar(owner);
+        for run in calendar
+            .calendar_intake_batch()
+            .map_err(arrangement_error)?
+        {
+            if let Some(automation) = calendar
+                .get(&run.automation_id)
+                .filter(|a| !memory_review(a))
+            {
+                self.enqueue_scheduled_calendar(store, &automation, &run)?;
+            }
+            calendar
+                .acknowledge_calendar_intake(&run)
+                .map_err(arrangement_error)?;
+        }
+        Ok(())
+    }
+
+    fn enqueue_scheduled_calendar(
+        &self,
+        store: &LocalTaskStore,
+        automation: &Automation,
+        run: &AutomationRun,
+    ) -> Result<(), AppIpcError> {
+        if let Err(error) = self.queue_calendar_run(store, automation, run) {
+            self.automation_store
+                .mark_needs_attention(&run.id, error.message)
+                .map_err(|error| AppIpcError::new("calendar_store_error", error))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn arrangement_contexts(
         &self,
         store: &LocalTaskStore,
@@ -74,11 +111,7 @@ impl RuntimeWorkRpcHandler {
                     && run.status == AutomationRunStatus::Pending
                     && run.trigger != "manual"
                 {
-                    if let Err(error) = self.queue_calendar_run(store, &automation, run) {
-                        self.automation_store
-                            .mark_needs_attention(&run.id, error.message)
-                            .map_err(|error| AppIpcError::new("calendar_store_error", error))?;
-                    }
+                    self.enqueue_scheduled_calendar(store, &automation, run)?;
                     continue;
                 }
             }
