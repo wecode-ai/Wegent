@@ -17,7 +17,8 @@ import {
   reopenRuntimeConversation,
 } from '../modules/workspace-flows.mjs'
 
-const modelId = 'gemini-4-argon-medium'
+const upstreamModel = 'gemini-4-argon'
+const modelId = upstreamModel + '-medium'
 const fixtureKey = 'desktop-fixture'
 const toggle = mode => testId('antigravity-billing-' + mode)
 
@@ -27,14 +28,15 @@ function billingModel() {
     turns,
     async handleHttp(request, response, url) {
       if (request.method !== 'POST') return false
-      const app = url.pathname === '/v1beta/models/gemini-4-argon:streamGenerateContent'
+      const app = url.pathname === '/v1beta/models/' + upstreamModel + ':streamGenerateContent'
       if (!app && url.pathname !== '/billing/v1/chat/completions') return false
       const body = await readRequestBody(request)
       const history = JSON.stringify(app ? body.contents : body.messages)
       const reply = 'reply-' + randomUUID()
       turns.push({ mode: app ? 'app' : 'subscription', history, reply })
       if (!app) {
-        assert.equal(body.model, modelId)
+        // The CLI sends the base model to the OpenAI gateway, not the ACP effort variant.
+        assert.equal(body.model, upstreamModel)
         writeCompletion(response, body, { content: reply }, 'stop')
         return true
       }
@@ -180,7 +182,15 @@ export function createDesktopScenario({
         JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       )
       const readTask = () => readPersistedRuntimeWorkTask(executorHome, taskId)
-      const session = readTask().runtime_handle.executorSession.sessionId
+      const readSession = () => {
+        const handle = readTask().runtime_handle
+        assert.equal(
+          handle.modelSelection.modelName,
+          'acp:' + JSON.stringify(['antigravity', modelId])
+        )
+        return handle.executorSession.sessionId
+      }
+      const session = readSession()
       assert.ok(session)
       const settings = async mode => {
         await control.command('navigate', 'body', { value: '/settings/harnesses' })
@@ -221,7 +231,7 @@ export function createDesktopScenario({
       for (const mode of ['app', 'subscription']) {
         await switchTo(mode, true)
         await send(mode)
-        assert.equal(readTask().runtime_handle.executorSession.sessionId, session)
+        assert.equal(readSession(), session)
       }
       await switchTo('app', false)
       security('delete-generic-password', ...item)
@@ -248,7 +258,7 @@ export function createDesktopScenario({
       )
       await reopenWithBilling('subscription')
       await send('subscription')
-      assert.equal(readTask().runtime_handle.executorSession.sessionId, session)
+      assert.equal(readSession(), session)
     },
   }
 }
