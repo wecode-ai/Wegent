@@ -115,6 +115,7 @@ export function AssistantConversationScreen(props: Props) {
   return (
     <View style={[styles.page, { paddingBottom: bottom }]}>
       <MessageList
+        followUp={active && activeTask && deviceAvailable ? runtime.followUp : undefined}
         dataKey={item?.address.taskId ?? `assistant-new-${assistant.id}`}
         contentInsetEndAdjustment={contentInsetEndAdjustment}
         keyboardOffset={bottom}

@@ -1,4 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
+import { useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 import { describeMobileError } from '@/domain/errorPresentation'
@@ -10,6 +11,7 @@ export function ErrorNotice({
   testID = 'error-notice',
   retryTestID = `${testID}-retry`,
   detailsTestID = `${testID}-copy-details`,
+  copyMessage,
   onRetry,
 }: {
   error: unknown
@@ -17,10 +19,13 @@ export function ErrorNotice({
   testID?: string
   retryTestID?: string
   detailsTestID?: string
+  copyMessage?: boolean
   onRetry?: () => void | Promise<unknown>
 }) {
   const theme = useTheme()
-  const presentation = describeMobileError(error, title)
+  const presentation = describeMobileError(error, title, copyMessage)
+  const [copied, setCopied] = useState<string>()
+  const details = presentation.details
   return (
     <View testID={testID} style={[styles.notice, { backgroundColor: theme.colors.surfaceVariant }]}>
       <Ionicons
@@ -39,7 +44,7 @@ export function ErrorNotice({
             {presentation.message}
           </Text>
         </View>
-        {(onRetry || presentation.details) && (
+        {(onRetry || details) && (
           <View style={styles.actions}>
             {onRetry && (
               <Pressable
@@ -59,16 +64,21 @@ export function ErrorNotice({
                 </Text>
               </Pressable>
             )}
-            {presentation.details && (
+            {details && (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="复制错误详情"
+                accessibilityLabel={
+                  copied === details ? '已复制错误详情，再次复制' : '复制错误详情'
+                }
+                accessibilityLiveRegion="polite"
                 testID={detailsTestID}
                 style={styles.action}
-                onPress={() => copyErrorDetails(presentation.details!)}
+                onPress={async () =>
+                  setCopied((await copyErrorDetails(details)) ? details : undefined)
+                }
               >
                 <Text variant="labelLarge" style={{ color: theme.colors.primary }}>
-                  复制详情
+                  {copied === details ? '已复制' : '复制详情'}
                 </Text>
               </Pressable>
             )}

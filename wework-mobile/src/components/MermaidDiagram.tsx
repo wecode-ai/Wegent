@@ -1,8 +1,8 @@
+import type { WebViewMessageEvent } from 'react-native-webview'
 import { scheduleDiagram } from './diagramQueue'
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Platform, Pressable, StyleSheet, View } from 'react-native'
 import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
-import type { WebView } from 'react-native-webview'
 import * as Clipboard from 'expo-clipboard'
 import { showErrorAlert } from '@/services/errorAlerts'
 import { ErrorNotice } from './errors/ErrorNotice'
@@ -34,7 +34,6 @@ export const MermaidDiagram = memo(function MermaidDiagram({
   onCopied?: () => void
 }) {
   const { dark, colors } = useTheme()
-  const webview = useRef<WebView>(null)
   const [viewer, setViewer] = useState<Awaited<ReturnType<typeof loadViewer>>>()
   const [error, setError] = useState<Error>()
   const [image, setImage] = useState('')
@@ -69,10 +68,10 @@ export const MermaidDiagram = memo(function MermaidDiagram({
     return scheduleDiagram(() => setCompiling(true))
   }, [viewer, image, error, source])
   useEffect(() => {
-    if (!compiling || image || error || source) return
+    if (image || error || source || (viewer && !compiling)) return
     const timer = setTimeout(() => setError(new Error('图表加载超时')), 20000)
     return () => clearTimeout(timer)
-  }, [compiling, image, error, source])
+  }, [viewer, compiling, image, error, source])
   const copy = async () => {
     try {
       if (await Clipboard.setStringAsync(code)) onCopied?.()
@@ -132,7 +131,6 @@ export const MermaidDiagram = memo(function MermaidDiagram({
             {viewer && (preview || compiling) && (
               <viewer.WebView
                 key={preview ? 'image' : 'compiler'}
-                ref={webview}
                 testID="mermaid-preview"
                 source={preview ?? viewer.source}
                 javaScriptEnabled={!preview}
@@ -147,18 +145,15 @@ export const MermaidDiagram = memo(function MermaidDiagram({
                 onShouldStartLoadWithRequest={request =>
                   request.url === viewer.source.uri || request.url === 'about:blank'
                 }
-                onLoad={
+                injectedJavaScript={
                   preview
                     ? undefined
-                    : () =>
-                        webview.current?.injectJavaScript(
-                          `window.dispatchEvent(new CustomEvent('diagram',{detail:${JSON.stringify({ code, dark })}}));true;`
-                        )
+                    : `window.dispatchEvent(new CustomEvent('diagram',{detail:${JSON.stringify({ code, dark })}}));true;`
                 }
                 onMessage={
                   preview
                     ? undefined
-                    : ({ nativeEvent: { data } }) => {
+                    : ({ nativeEvent: { data } }: WebViewMessageEvent) => {
                         if (
                           data.startsWith('data:image/svg+xml;charset=utf-8,') &&
                           !/["<>]/.test(data)

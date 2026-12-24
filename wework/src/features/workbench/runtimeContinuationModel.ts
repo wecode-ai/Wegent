@@ -1,3 +1,4 @@
+import { runtimeContinuationModelFields } from '@wegent/chat-core/runtime-conversation-api'
 import i18n from '@/i18n'
 import { withoutPersistentMode } from '@/lib/model-ui'
 import type { RuntimeSendRequest, RuntimeWorkListResponse } from '@/types/api'
@@ -64,13 +65,7 @@ export async function prepareRuntimeContinuationModel(
   }
 
   return applyPersistentModePreference(
-    {
-      ...request,
-      modelId: selection.modelName,
-      modelType: selection.modelType,
-      modelOptions: selection.options,
-      modelSelection: selection,
-    },
+    { ...request, ...runtimeContinuationModelFields(selection) },
     persistentModeEnabled
   )
 }

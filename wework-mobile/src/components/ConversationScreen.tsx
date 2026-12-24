@@ -361,6 +361,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
         textInputNativeID="chat-input"
       >
         <MessageList
+          followUp={props.followUp}
           dataKey={`${conversationKey}:${props.entryRevision}`}
           contentInsetEndAdjustment={contentInsetEndAdjustment}
           keyboardOffset={insets.bottom}

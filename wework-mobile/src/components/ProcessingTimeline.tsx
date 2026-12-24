@@ -641,7 +641,7 @@ function toolStatusLabel(block: ChatToolBlock, kind: ToolActivityKind): string {
   if (kind === 'command') return failed ? '运行命令失败' : running ? '正在运行命令' : '已运行命令'
   if (kind === 'edit') return failed ? '编辑文件失败' : running ? '正在编辑文件' : '已编辑文件'
   if (kind === 'create') return failed ? '新增文件失败' : running ? '正在新增文件' : '已新增文件'
-  if (kind === 'guidance') return failed ? '引导对话失败' : running ? '正在引导对话' : '已引导对话'
+  if (kind === 'guidance') return failed ? '引导未确认' : running ? '正在引导对话' : '已引导对话'
   const name = readableToolName(block.toolName)
   return failed ? `调用 ${name} 失败` : running ? `正在调用 ${name}` : `已调用 ${name}`
 }
