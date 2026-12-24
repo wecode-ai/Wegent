@@ -68,7 +68,6 @@ class WebDocumentRefreshResponse(BaseModel):
     error_message: Optional[str] = Field(None, description="Error message if failed")
 
 
-@router.post("/scrape", response_model=WebScrapeResponse)
 async def scrape_web_page(
     request: WebScrapeRequest,
     current_user: User = Depends(get_current_user),

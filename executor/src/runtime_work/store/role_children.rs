@@ -172,6 +172,33 @@ impl RuntimeWorkStore {
             .collect()
     }
 
+    /// All parents in a bounded delegation group are adjacent in the existing child index.
+    pub(in crate::runtime_work) fn role_group_summaries(
+        &self,
+        user: i64,
+        device: &str,
+        root: &str,
+    ) -> Vec<RuntimeTaskLink> {
+        self.refresh_index_from_disk_if_changed();
+        let Ok(index) = self.index.lock() else {
+            return Vec::new();
+        };
+        let start = RoleChildKey::new(user, device, root, "");
+        let mut tasks: Vec<_> = index
+            .role_children
+            .ids_starting_at(start, |key| {
+                key.user == user && key.device == device && key.root == root
+            })
+            .filter_map(|id| index.tasks.get(id))
+            .filter(|task| task.status != "archived")
+            .collect();
+        tasks.sort_by_key(|task| Reverse(task.updated_at));
+        tasks
+            .into_iter()
+            .map(RuntimeTaskLink::list_summary)
+            .collect()
+    }
+
     /// Project only the unarchived children of the requested role parent.
     pub(in crate::runtime_work) fn role_child_task_values<T>(
         &self,
@@ -312,6 +339,16 @@ mod tests {
         let mut archived = child("archived", 7, "desktop", "root", "parent");
         archived.status = "archived".into();
         store.upsert_task(archived);
+        let group = || {
+            let mut ids: Vec<_> = store
+                .role_group_summaries(7, "desktop", "root")
+                .into_iter()
+                .map(|task| task.local_task_id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(group(), ["child", "other-parent"]);
         assert_eq!(ids(&store, 7, "desktop", "root", "parent"), ["child"]);
         store.update_task("child", |task| task.status = "archived".into());
         assert!(ids(&store, 7, "desktop", "root", "parent").is_empty());
@@ -334,6 +371,7 @@ mod tests {
 
         let reopened = RuntimeWorkStore::new(path);
         assert_eq!(ids(&reopened, 7, "desktop", "new-root", "moved"), ["child"]);
+        assert_eq!(group(), ["other-parent"]);
         reopened
             .rekey_task_when("child", "renamed", |_| true, |_| {})
             .unwrap();

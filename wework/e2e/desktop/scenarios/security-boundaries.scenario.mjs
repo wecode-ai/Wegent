@@ -1,8 +1,10 @@
+import { verifyManagedPluginGrants } from '../modules/managed-plugin-grants.mjs'
 import {
   verifyRealCloudCredentials,
   verifyNativePluginAdmission,
 } from '../modules/security-credential-flows.mjs'
 import assert from 'node:assert/strict'
+import { pluginApi } from '../modules/plugin-regression-fixture.mjs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
 import { createLinkedDocumentFixture } from '../modules/office-preview-fixtures.mjs'
@@ -45,7 +47,10 @@ export function createDesktopScenario({
   }
   return {
     requiresCloudEnvironment: true,
+    backendEnv: { WEGENT_MANAGED_PLUGIN_DIR: join(resultDir, 'managed-releases') },
     requiresRemoteExecutor: false,
+    // Login and plugin grants use the real backend. Model probes use the local provider.
+    requiresCloudModels: false,
     appEnvironment,
     setCloudEnvironment(environment) {
       cloud = environment
@@ -105,6 +110,18 @@ export function createDesktopScenario({
         restartDesktopApp,
         resultDir,
       })
+      assert.equal(
+        proxy.requests.some(request => request.path === '/api/users/me/managed-plugins'),
+        false,
+        'A default desktop account must not download managed plugins on login or restart'
+      )
+      const manifest = await pluginApi(cloud, '/users/me/managed-plugins')
+      assert.deepEqual(
+        manifest.plugins,
+        [],
+        'Default accounts cannot fetch plugin sources directly'
+      )
+      await verifyManagedPluginGrants(cloud, join(resultDir, 'managed-releases'))
       await verifyNativePluginAdmission({
         control,
         electronUserDataDirectory,

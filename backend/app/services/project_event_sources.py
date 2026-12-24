@@ -49,6 +49,7 @@ _SOURCES = {
         resource_types=("repository",),
         event_types=(
             "change_request.checks_failed",
+            "change_request.checks_completed",
             "change_request.merge_conflict",
             "change_request.review_submitted",
             "change_request.comment_created",
@@ -175,12 +176,22 @@ def normalize_observed_resource(
     }
 
 
+def github_repository(value: object) -> str:
+    """Use one owner/repository identity for GitHub rules and delivery."""
+    return _text(value).strip("/").lower().removesuffix(".git")
+
+
 def resource_matches(
     configured: Mapping[str, Any],
     observed: Mapping[str, Any],
 ) -> bool:
     if _text(configured.get("resource_type")) != _text(observed.get("resource_type")):
         return False
+    path = (
+        github_repository
+        if configured.get("resource_type") == "repository"
+        else _normalized_path
+    )
     configured_instance = _normalized_instance_url(configured.get("instance_url"))
     observed_instance = _normalized_instance_url(observed.get("instance_url"))
     if (
@@ -194,14 +205,12 @@ def resource_matches(
         if _is_private_instance_url(configured_instance) and _is_private_instance_url(
             observed_instance
         ):
-            return _normalized_path(configured.get("path")) == _normalized_path(
-                observed.get("path")
-            )
+            return path(configured.get("path")) == path(observed.get("path"))
         return False
     configured_id = _text(configured.get("external_id"))
     observed_id = _text(observed.get("external_id"))
-    configured_path = _normalized_path(configured.get("path"))
-    observed_path = _normalized_path(observed.get("path"))
+    configured_path = path(configured.get("path"))
+    observed_path = path(observed.get("path"))
     if configured_path and configured_path == observed_path:
         return True
     if configured_id and observed_id:

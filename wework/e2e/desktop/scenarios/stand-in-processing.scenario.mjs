@@ -105,6 +105,7 @@ export function createDesktopScenario({
   let round = 1
   let coordinatorCalls = 0
   let workCalls = 0
+  const delegatedResultsRead = []
   let ordinaryTaskId
   let createdTaskId
   let originalRoleTaskId
@@ -197,7 +198,9 @@ export function createDesktopScenario({
         messages.findLast(item => item?.role === 'user')?.content ?? []
       )
       const issueProbe = ISSUE_OWNER_PROBES.find(probe => latestUserInput.includes(probe.input))
-      let events = delegatedTaskResultEvents(body)
+      let events = delegatedTaskResultEvents(body, {
+        onReadResult: result => delegatedResultsRead.push(result),
+      })
       if (events) {
         // A result wake is a new host turn, even when its history quotes the original request.
       } else if (latestUserInput.includes(ONBOARDING_FIRST_MESSAGE)) {
@@ -697,6 +700,15 @@ export function createDesktopScenario({
           'The restricted background turn must settle before the owner opens a new session'
         )
         assert.equal(continued.task.runtimeHandle.threadId, threadId)
+        await waitFor(
+          async () => delegatedResultsRead,
+          results =>
+            results.some(
+              entry => entry.taskId === taskId && entry.answer?.includes('SILENT_FOLLOWUP_DONE')
+            ),
+          modelResponseTimeoutMs,
+          'The coordinator must read the completed follow-up result before the owner starts a new session'
+        )
         const newThread = await verifyOwnerCommand(freshSession, 'runtime.tasks.send', {
           startNewSession: true,
           expectedThreadId: threadId,

@@ -6,6 +6,7 @@ import {
   selectE2EModel,
 } from '../modules/shared.mjs'
 import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
+import { projectIterationSteps } from '../modules/project-iteration-tools.mjs'
 import { requestJson } from '../modules/collaboration-cloud-story-checks.mjs'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
@@ -133,9 +134,47 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
         },
         { name: 'get_current_context', args: () => ({}), verify: assertUnbound },
       ]
+      steps.push(...projectIterationSteps(() => space))
       if (target.member) {
         let memberId
         steps.push(
+          {
+            name: 'search_board_item_collaborator_candidates',
+            args: () => ({ ...args(), query: target.member.user_name }),
+            verify: value => {
+              const matches = value.users.filter(user => user.user_name === target.member.user_name)
+              assert.deepEqual(
+                matches.map(user => user.id),
+                [target.member.id]
+              )
+              memberId = matches[0].id
+            },
+          },
+          {
+            name: 'add_board_item_collaborator',
+            args: () => ({ ...args(), user_id: memberId }),
+            verify: value => assert.equal(value.user_id, memberId),
+          },
+          {
+            name: 'list_board_item_collaborators',
+            args,
+            verify: value => assert.ok(value.some(user => user.user_id === memberId)),
+          },
+          {
+            name: 'list_space_members',
+            args: () => ({ space }),
+            verify: value => assert.ok(!value.members.some(user => user.user_id === memberId)),
+          },
+          {
+            name: 'remove_board_item_collaborator',
+            args: () => ({ ...args(), user_id: memberId }),
+            verify: value => assert.deepEqual(value, {}),
+          },
+          {
+            name: 'list_board_item_collaborators',
+            args,
+            verify: value => assert.ok(!value.some(user => user.user_id === memberId)),
+          },
           {
             name: 'search_space_member_candidates',
             args: () => ({ space, query: target.member.user_name }),
@@ -186,7 +225,7 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
       }
       await openProject()
       const prompt = target.member
-        ? `${PROMPT} Add ${target.member.user_name} to that project and verify their role.`
+        ? `${PROMPT} Invite ${target.member.user_name} to the Issue only, verify and revoke that invitation, then add them to the project and verify their role.`
         : PROMPT
       await sendAndWait(prompt, COMPLETE)
       assert.equal(stepIndex, steps.length)

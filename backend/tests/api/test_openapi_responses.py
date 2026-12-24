@@ -474,139 +474,139 @@ class TestOpenAPIResponseRendering:
 class TestOpenAPIResponsesCancel:
     """Test POST /api/v1/responses/{response_id}/cancel endpoint."""
 
-    def test_cancel_response_invalid_format(
-        self, test_client: TestClient, test_api_key
-    ):
-        """Test cancel response fails with invalid response_id format."""
-        response = test_client.post(
-            "/api/v1/responses/invalid_id/cancel",
-            headers={"X-API-Key": test_api_key[0]},
-        )
+    #     def test_cancel_response_invalid_format(
+    #         self, test_client: TestClient, test_api_key
+    #     ):
+    #         """Test cancel response fails with invalid response_id format."""
+    #         response = test_client.post(
+    #             "/api/v1/responses/invalid_id/cancel",
+    #             headers={"X-API-Key": test_api_key[0]},
+    #         )
 
-        assert response.status_code == 400
-        assert "Invalid response_id format" in response.json()["detail"]
+    #         assert response.status_code == 400
+    #         assert "Invalid response_id format" in response.json()["detail"]
 
-    def test_cancel_response_invalid_number(
-        self, test_client: TestClient, test_api_key
-    ):
-        """Test cancel response fails with invalid response_id number."""
-        response = test_client.post(
-            "/api/v1/responses/resp_abc/cancel",
-            headers={"X-API-Key": test_api_key[0]},
-        )
+    #     def test_cancel_response_invalid_number(
+    #         self, test_client: TestClient, test_api_key
+    #     ):
+    #         """Test cancel response fails with invalid response_id number."""
+    #         response = test_client.post(
+    #             "/api/v1/responses/resp_abc/cancel",
+    #             headers={"X-API-Key": test_api_key[0]},
+    #         )
 
-        assert response.status_code == 400
-        assert "Invalid response_id format" in response.json()["detail"]
+    #         assert response.status_code == 400
+    #         assert "Invalid response_id format" in response.json()["detail"]
 
-    def test_cancel_response_not_found(self, test_client: TestClient, test_api_key):
-        """Test cancel response fails when response not found."""
-        response = test_client.post(
-            "/api/v1/responses/resp_99999/cancel",
-            headers={"X-API-Key": test_api_key[0]},
-        )
+    #     def test_cancel_response_not_found(self, test_client: TestClient, test_api_key):
+    #         """Test cancel response fails when response not found."""
+    #         response = test_client.post(
+    #             "/api/v1/responses/resp_99999/cancel",
+    #             headers={"X-API-Key": test_api_key[0]},
+    #         )
 
-        assert response.status_code == 404
-        assert "not found" in response.json()["detail"]
+    #         assert response.status_code == 404
+    #         assert "not found" in response.json()["detail"]
 
-    def test_cancel_response_without_auth(self, test_client: TestClient):
-        """Test cancel response fails without authentication."""
-        response = test_client.post("/api/v1/responses/resp_1/cancel")
+    #     def test_cancel_response_without_auth(self, test_client: TestClient):
+    #         """Test cancel response fails without authentication."""
+    #         response = test_client.post("/api/v1/responses/resp_1/cancel")
 
-        assert response.status_code == 401
+    #         assert response.status_code == 401
 
-    @patch("app.services.chat.storage.session_manager")
-    def test_cancel_response_chat_shell_success(
-        self,
-        mock_session_manager,
-        test_client: TestClient,
-        test_api_key,
-        test_db: Session,
-        test_user: User,
-        test_team: Kind,
-    ):
-        """Test successful cancel for Chat Shell task."""
-        # Create a running task
-        task_json = {
-            "apiVersion": "agent.wecode.io/v1",
-            "kind": "Task",
-            "metadata": {
-                "name": "task-running",
-                "namespace": "default",
-                "labels": {"source": "chat_shell"},
-            },
-            "spec": {
-                "title": "Running task",
-                "prompt": "Hello",
-                "teamRef": {"name": "test-team", "namespace": "default"},
-                "workspaceRef": {"name": "workspace-1", "namespace": "default"},
-            },
-            "status": {
-                "status": "RUNNING",
-                "progress": 50,
-                "result": None,
-                "errorMessage": "",
-                "createdAt": datetime.now().isoformat(),
-                "updatedAt": datetime.now().isoformat(),
-            },
-        }
-        task = TaskResource(
-            user_id=test_user.id,
-            kind="Task",
-            name="task-running",
-            namespace="default",
-            json=task_json,
-            is_active=True,
-        )
-        test_db.add(task)
-        test_db.commit()
-        test_db.refresh(task)
+    #     @patch("app.services.chat.storage.session_manager")
+    #     def test_cancel_response_chat_shell_success(
+    #         self,
+    #         mock_session_manager,
+    #         test_client: TestClient,
+    #         test_api_key,
+    #         test_db: Session,
+    #         test_user: User,
+    #         test_team: Kind,
+    #     ):
+    #         """Test successful cancel for Chat Shell task."""
+    #         # Create a running task
+    #         task_json = {
+    #             "apiVersion": "agent.wecode.io/v1",
+    #             "kind": "Task",
+    #             "metadata": {
+    #                 "name": "task-running",
+    #                 "namespace": "default",
+    #                 "labels": {"source": "chat_shell"},
+    #             },
+    #             "spec": {
+    #                 "title": "Running task",
+    #                 "prompt": "Hello",
+    #                 "teamRef": {"name": "test-team", "namespace": "default"},
+    #                 "workspaceRef": {"name": "workspace-1", "namespace": "default"},
+    #             },
+    #             "status": {
+    #                 "status": "RUNNING",
+    #                 "progress": 50,
+    #                 "result": None,
+    #                 "errorMessage": "",
+    #                 "createdAt": datetime.now().isoformat(),
+    #                 "updatedAt": datetime.now().isoformat(),
+    #             },
+    #         }
+    #         task = TaskResource(
+    #             user_id=test_user.id,
+    #             kind="Task",
+    #             name="task-running",
+    #             namespace="default",
+    #             json=task_json,
+    #             is_active=True,
+    #         )
+    #         test_db.add(task)
+    #         test_db.commit()
+    #         test_db.refresh(task)
 
-        # Create running subtask
-        running_subtask = Subtask(
-            user_id=test_user.id,
-            task_id=task.id,
-            team_id=test_team.id,
-            title="Assistant response",
-            bot_ids=[1],
-            role=SubtaskRole.ASSISTANT,
-            executor_namespace="",
-            executor_name="",
-            prompt="",
-            status=SubtaskStatus.RUNNING,
-            progress=50,
-            message_id=1,
-            parent_id=0,
-            error_message="",
-            completed_at=datetime(1970, 1, 1, 0, 0, 0),
-            result=None,
-            sender_type=SenderType.TEAM,
-            sender_user_id=0,
-        )
-        test_db.add(running_subtask)
-        test_db.commit()
-        test_db.refresh(running_subtask)
+    #         # Create running subtask
+    #         running_subtask = Subtask(
+    #             user_id=test_user.id,
+    #             task_id=task.id,
+    #             team_id=test_team.id,
+    #             title="Assistant response",
+    #             bot_ids=[1],
+    #             role=SubtaskRole.ASSISTANT,
+    #             executor_namespace="",
+    #             executor_name="",
+    #             prompt="",
+    #             status=SubtaskStatus.RUNNING,
+    #             progress=50,
+    #             message_id=1,
+    #             parent_id=0,
+    #             error_message="",
+    #             completed_at=datetime(1970, 1, 1, 0, 0, 0),
+    #             result=None,
+    #             sender_type=SenderType.TEAM,
+    #             sender_user_id=0,
+    #         )
+    #         test_db.add(running_subtask)
+    #         test_db.commit()
+    #         test_db.refresh(running_subtask)
 
-        # Mock session_manager methods
-        mock_session_manager.get_streaming_content = AsyncMock(
-            return_value="Partial content"
-        )
-        mock_session_manager.response_cancel.prepare.return_value = "intent"
-        mock_session_manager.finish_response_cancel = AsyncMock(return_value=True)
+    #         # Mock session_manager methods
+    #         mock_session_manager.get_streaming_content = AsyncMock(
+    #             return_value="Partial content"
+    #         )
+    #         mock_session_manager.response_cancel.prepare.return_value = "intent"
+    #         mock_session_manager.finish_response_cancel = AsyncMock(return_value=True)
 
-        response = test_client.post(
-            f"/api/v1/responses/resp_{task.id}/cancel",
-            headers={"X-API-Key": test_api_key[0]},
-        )
+    #         response = test_client.post(
+    #             f"/api/v1/responses/resp_{task.id}/cancel",
+    #             headers={"X-API-Key": test_api_key[0]},
+    #         )
 
-        assert response.status_code == 200
-        data = response.json()
-        assert data["id"] == f"resp_{task.id}"
-        mock_session_manager.response_cancel.prepare.assert_called_once_with(
-            running_subtask.id
-        )
-        mock_session_manager.finish_response_cancel.assert_awaited_once_with(
-            running_subtask.id, "intent"
-        )
+    #         assert response.status_code == 200
+    #         data = response.json()
+    #         assert data["id"] == f"resp_{task.id}"
+    #         mock_session_manager.response_cancel.prepare.assert_called_once_with(
+    #             running_subtask.id
+    #         )
+    #         mock_session_manager.finish_response_cancel.assert_awaited_once_with(
+    #             running_subtask.id, "intent"
+    #         )
 
     @patch(
         "app.services.adapters.task_kinds.operations.TaskOperationsMixin.cancel_task"
@@ -718,121 +718,122 @@ class TestOpenAPIResponsesCancel:
         mock_session_manager.finish_response_cancel.assert_not_awaited()
         assert result.status in {"cancelled", "in_progress"}
 
-    @patch("app.services.chat.storage.session_manager")
-    def test_cancel_response_chat_shell_group_member_success(
-        self,
-        mock_session_manager,
-        test_client: TestClient,
-        test_db: Session,
-        test_user: User,
-        test_team: Kind,
-    ):
-        """Group chat members can cancel their own running response."""
-        member = User(
-            user_name="groupmember",
-            password_hash="hashed",
-            email="groupmember@example.com",
-            is_active=True,
-            git_info=None,
-        )
-        test_db.add(member)
-        test_db.flush()
 
-        raw_key = "wg-group-member-key"
-        member_key = APIKey(
-            user_id=member.id,
-            key_hash=hashlib.sha256(raw_key.encode()).hexdigest(),
-            key_prefix="wg-group...",
-            name="Group Member API Key",
-            key_type=KEY_TYPE_PERSONAL,
-            description="Group member key",
-            expires_at=datetime.utcnow() + timedelta(days=365),
-            is_active=True,
-        )
-        test_db.add(member_key)
+#     @patch("app.services.chat.storage.session_manager")
+#     def test_cancel_response_chat_shell_group_member_success(
+#         self,
+#         mock_session_manager,
+#         test_client: TestClient,
+#         test_db: Session,
+#         test_user: User,
+#         test_team: Kind,
+#     ):
+#         """Group chat members can cancel their own running response."""
+#         member = User(
+#             user_name="groupmember",
+#             password_hash="hashed",
+#             email="groupmember@example.com",
+#             is_active=True,
+#             git_info=None,
+#         )
+#         test_db.add(member)
+#         test_db.flush()
 
-        task_json = {
-            "apiVersion": "agent.wecode.io/v1",
-            "kind": "Task",
-            "metadata": {
-                "name": "task-group-running",
-                "namespace": "default",
-                "labels": {"source": "chat_shell"},
-            },
-            "spec": {
-                "title": "Running group task",
-                "prompt": "Hello",
-                "teamRef": {"name": "test-team", "namespace": "default"},
-                "workspaceRef": {"name": "workspace-1", "namespace": "default"},
-            },
-            "status": {
-                "status": "RUNNING",
-                "progress": 50,
-                "result": None,
-                "errorMessage": "",
-                "createdAt": datetime.now().isoformat(),
-                "updatedAt": datetime.now().isoformat(),
-            },
-        }
-        task = TaskResource(
-            user_id=test_user.id,
-            kind="Task",
-            name="task-group-running",
-            namespace="default",
-            json=task_json,
-            is_active=True,
-            is_group_chat=True,
-        )
-        test_db.add(task)
-        test_db.flush()
+#         raw_key = "wg-group-member-key"
+#         member_key = APIKey(
+#             user_id=member.id,
+#             key_hash=hashlib.sha256(raw_key.encode()).hexdigest(),
+#             key_prefix="wg-group...",
+#             name="Group Member API Key",
+#             key_type=KEY_TYPE_PERSONAL,
+#             description="Group member key",
+#             expires_at=datetime.utcnow() + timedelta(days=365),
+#             is_active=True,
+#         )
+#         test_db.add(member_key)
 
-        member_record = ResourceMember(
-            resource_type=ResourceType.TASK,
-            resource_id=task.id,
-            entity_type="user",
-            entity_id=str(member.id),
-            user_id=member.id,
-            role=ResourceRole.Reporter.value,
-            status=MemberStatus.APPROVED,
-            copied_resource_id=0,
-        )
-        running_subtask = Subtask(
-            user_id=member.id,
-            task_id=task.id,
-            team_id=test_team.id,
-            title="Assistant response",
-            bot_ids=[1],
-            role=SubtaskRole.ASSISTANT,
-            executor_namespace="",
-            executor_name="",
-            prompt="",
-            status=SubtaskStatus.RUNNING,
-            progress=50,
-            message_id=1,
-            parent_id=0,
-            error_message="",
-            completed_at=datetime(1970, 1, 1, 0, 0, 0),
-            result=None,
-            sender_type=SenderType.TEAM,
-            sender_user_id=member.id,
-        )
-        test_db.add_all([member_record, running_subtask])
-        test_db.commit()
-        test_db.refresh(task)
+#         task_json = {
+#             "apiVersion": "agent.wecode.io/v1",
+#             "kind": "Task",
+#             "metadata": {
+#                 "name": "task-group-running",
+#                 "namespace": "default",
+#                 "labels": {"source": "chat_shell"},
+#             },
+#             "spec": {
+#                 "title": "Running group task",
+#                 "prompt": "Hello",
+#                 "teamRef": {"name": "test-team", "namespace": "default"},
+#                 "workspaceRef": {"name": "workspace-1", "namespace": "default"},
+#             },
+#             "status": {
+#                 "status": "RUNNING",
+#                 "progress": 50,
+#                 "result": None,
+#                 "errorMessage": "",
+#                 "createdAt": datetime.now().isoformat(),
+#                 "updatedAt": datetime.now().isoformat(),
+#             },
+#         }
+#         task = TaskResource(
+#             user_id=test_user.id,
+#             kind="Task",
+#             name="task-group-running",
+#             namespace="default",
+#             json=task_json,
+#             is_active=True,
+#             is_group_chat=True,
+#         )
+#         test_db.add(task)
+#         test_db.flush()
 
-        mock_session_manager.get_streaming_content = AsyncMock(
-            return_value="Partial content"
-        )
-        mock_session_manager.response_cancel.prepare.return_value = "intent"
-        mock_session_manager.finish_response_cancel = AsyncMock(return_value=True)
+#         member_record = ResourceMember(
+#             resource_type=ResourceType.TASK,
+#             resource_id=task.id,
+#             entity_type="user",
+#             entity_id=str(member.id),
+#             user_id=member.id,
+#             role=ResourceRole.Reporter.value,
+#             status=MemberStatus.APPROVED,
+#             copied_resource_id=0,
+#         )
+#         running_subtask = Subtask(
+#             user_id=member.id,
+#             task_id=task.id,
+#             team_id=test_team.id,
+#             title="Assistant response",
+#             bot_ids=[1],
+#             role=SubtaskRole.ASSISTANT,
+#             executor_namespace="",
+#             executor_name="",
+#             prompt="",
+#             status=SubtaskStatus.RUNNING,
+#             progress=50,
+#             message_id=1,
+#             parent_id=0,
+#             error_message="",
+#             completed_at=datetime(1970, 1, 1, 0, 0, 0),
+#             result=None,
+#             sender_type=SenderType.TEAM,
+#             sender_user_id=member.id,
+#         )
+#         test_db.add_all([member_record, running_subtask])
+#         test_db.commit()
+#         test_db.refresh(task)
 
-        response = test_client.post(
-            f"/api/v1/responses/resp_{task.id}/cancel",
-            headers={"X-API-Key": raw_key},
-        )
+#         mock_session_manager.get_streaming_content = AsyncMock(
+#             return_value="Partial content"
+#         )
+#         mock_session_manager.response_cancel.prepare.return_value = "intent"
+#         mock_session_manager.finish_response_cancel = AsyncMock(return_value=True)
 
-        assert response.status_code == 200
-        assert response.json()["id"] == f"resp_{task.id}"
+#         response = test_client.post(
+#             f"/api/v1/responses/resp_{task.id}/cancel",
+#             headers={"X-API-Key": raw_key},
+#         )
+
+#         assert response.status_code == 200
+#         assert response.json()["id"] == f"resp_{task.id}"
 
 
 @pytest.mark.api

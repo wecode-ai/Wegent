@@ -1,5 +1,6 @@
 export {
   restrictedRuntimePermissionModes,
+  runtimeCommandApprovalAiHelp,
   supportedRuntimeCommandApprovals,
 } from "./providers/acp/permissions";
 

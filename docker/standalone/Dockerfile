@@ -188,10 +188,14 @@ COPY sdk/plugin-auth /app/sdk/plugin-auth
 COPY sdk/plugin-creator /app/sdk/plugin-creator
 COPY shared/assets /app/shared/assets
 COPY shared/protocol /app/shared/protocol
+COPY shared/data/collaboration-templates.json /app/shared/data/collaboration-templates.json
+COPY shared/data/collaboration-templates.en.json /app/shared/data/collaboration-templates.en.json
 RUN cd /app/executor && APP_VERSION="${APP_VERSION}" cargo build --release --locked
 
 COPY backend-rs /app/backend-rs
 COPY shared/data/builtin-connector-apps.json /app/shared/data/builtin-connector-apps.json
+COPY shared/data/collaboration-team.sql /app/shared/data/collaboration-team.sql
+COPY packages/smart-app-sdk/wegent.js /app/packages/smart-app-sdk/wegent.js
 COPY wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json /app/wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json
 RUN cd /app/backend-rs && cargo build --release --locked --bin wegent-backend-rs
 
@@ -239,9 +243,7 @@ RUN cd /app/backend && uv pip install --system --no-cache -r pyproject.toml
 
 # Copy backend application code
 COPY backend/app /app/backend/app
-COPY backend/alembic /app/backend/alembic
 COPY backend-rs/migrations/reference/versions /app/backend-rs/migrations/reference/versions
-COPY backend/alembic.ini /app/backend/alembic.ini
 
 # Copy frontend build (standalone output)
 COPY --from=frontend-builder /app/frontend/.next/standalone /app
@@ -286,7 +288,6 @@ ENV MYSQL_PORT=3306
 ENV MYSQL_DATA_DIR=/app/data/mysql
 
 # Hybrid Backend configuration
-ENV WEGENT_RS_ROUTES_FILE=/app/backend-rs/config/routes.toml
 ENV WEGENT_BACKEND_RS_ENV_FILE=/app/backend/.env.example
 ENV WEGENT_PYTHON_UPSTREAM_PORT=8004
 ENV LOG_DIR=/app/data/logs/backend

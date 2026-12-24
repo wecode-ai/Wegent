@@ -62,6 +62,8 @@ export interface AppPreferences {
   detailedTelemetryEnabled: boolean
   telemetryEnabled: boolean
   performanceRecordingEnabled: boolean
+  runtimeTokenMetricsEnabled: boolean
+  windowActivationDiagnosticsEnabled: boolean
   supervisorPrinciples: string
   supervisorModelSelection: ModelSelectionConfig | null
   projectAiModelSelection: ModelSelectionConfig | null
@@ -152,6 +154,8 @@ export interface AppPreferencesPatch {
   detailedTelemetryDestination?: { host: string; projectKey: string } | null
   telemetryEnabled?: boolean
   performanceRecordingEnabled?: boolean
+  runtimeTokenMetricsEnabled?: boolean
+  windowActivationDiagnosticsEnabled?: boolean
   supervisorPrinciples?: string
   supervisorModelSelection?: ModelSelectionConfig | null
   projectAiModelSelection?: ModelSelectionConfig | null
@@ -207,6 +211,8 @@ export const defaultAppPreferences: AppPreferences = {
   detailedTelemetryEnabled: false,
   telemetryEnabled: false,
   performanceRecordingEnabled: false,
+  runtimeTokenMetricsEnabled: true,
+  windowActivationDiagnosticsEnabled: false,
   supervisorPrinciples: '',
   supervisorModelSelection: null,
   projectAiModelSelection: null,
@@ -394,6 +400,11 @@ export function mergeAppPreferences(value: unknown): AppPreferences {
       typeof record.performanceRecordingEnabled === 'boolean'
         ? record.performanceRecordingEnabled
         : defaultAppPreferences.performanceRecordingEnabled,
+    runtimeTokenMetricsEnabled:
+      typeof record.runtimeTokenMetricsEnabled === 'boolean'
+        ? record.runtimeTokenMetricsEnabled
+        : defaultAppPreferences.runtimeTokenMetricsEnabled,
+    windowActivationDiagnosticsEnabled: record.windowActivationDiagnosticsEnabled === true,
     supervisorPrinciples:
       typeof record.supervisorPrinciples === 'string'
         ? record.supervisorPrinciples
@@ -584,22 +595,25 @@ export function emitAppPreferencesChanged(preferences: AppPreferences) {
 }
 
 export function getAppPreferences(): Promise<AppPreferences> {
-  return readAppPreferences(false)
+  return readAppPreferences()
+}
+
+export function getCloudLoginPreferences(): Promise<AppPreferences> {
+  return readAppPreferences({ restoreCloudLogin: true })
 }
 
 export function getReadableAppPreferences(): Promise<AppPreferences> {
-  return readAppPreferences(true)
+  return readAppPreferences({ requireReadable: true })
 }
 
-async function readAppPreferences(requireReadable: boolean): Promise<AppPreferences> {
+async function readAppPreferences(
+  options?: { requireReadable: true } | { restoreCloudLogin: true }
+): Promise<AppPreferences> {
   if (typeof window === 'undefined') {
     return defaultAppPreferences
   }
   return mergeAppPreferences(
-    await invokeDesktopHost<Record<string, unknown>>(
-      'preferences.get',
-      requireReadable ? { requireReadable: true } : undefined
-    )
+    await invokeDesktopHost<Record<string, unknown>>('preferences.get', options)
   )
 }
 

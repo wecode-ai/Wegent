@@ -650,7 +650,11 @@ def test_collaboration_round_owner_records_assignment_without_new_execution(
     assert test_db.query(LoopItem).filter(LoopItem.parent_id == item.id).count() == 0
 
 
+@pytest.mark.parametrize(
+    "omitted", [(), ("model",), ("execution_policy",), ("execution_policy", "model")]
+)
 def test_server_round_replays_human_receipt_and_rejects_changed_list(
+    omitted: tuple[str, ...],
     test_db: Session,
     test_user: User,
     collaboration_dispatch: SimpleNamespace,
@@ -702,6 +706,18 @@ def test_server_round_replays_human_receipt_and_rejects_changed_list(
         "execution_policy": {"mode": "fixed", "environment_id": str(device.id)},
         "model": model,
     }
+    if omitted:
+        choices = intent["origin_context"]["runner_selection"]
+        for key in omitted:
+            del choices[key]
+        intent["origin_context"]["runner_selection"] = choices or None
+        intent["runtime_selection"].update(
+            resolved_environment_id=str(device.id),
+            runner_routing={
+                "execution_policy": {"mode": "project_pool"},
+                "model": model,
+            },
+        )
     intent["origin_context"]["dispatch_protocol_version"] = 2
     scenario.execution.execution_payload = json.dumps(intent)
     test_db.commit()
@@ -1038,6 +1054,20 @@ def test_human_leader_submits_and_finishes_round_from_issue(
     receipt = loop_item_executions.enqueue_execution_batch(
         project.id, values, test_db, test_user, request
     )
+    with pytest.raises(HTTPException) as changed:
+        loop_item_executions.enqueue_execution_batch(
+            project.id,
+            LoopItemExecutionBatchCreate.model_validate(
+                {
+                    **values.model_dump(),
+                    "runner_selection": {"execution_policy": {"mode": "project_pool"}},
+                }
+            ),
+            test_db,
+            test_user,
+            request,
+        )
+    assert changed.value.status_code == 409
     execution = test_db.get(
         LoopItemExecution, receipt["agent_assignments"][0]["execution_id"]
     )

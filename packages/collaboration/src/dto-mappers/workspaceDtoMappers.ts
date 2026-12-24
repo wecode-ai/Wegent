@@ -412,11 +412,13 @@ export function mapCollaborationOwnedAgentDto(
     (row.owner_type ?? row.ownerType) === "workspace" ? "workspace" : "user";
   return {
     id: String(resourceId ?? teamId ?? row.id),
+    ...(row.technical_name ? { technicalName: String(row.technical_name) } : {}),
     can_edit: (row.can_edit ?? row.canEdit) === true,
     ...(row.capability_description ? { capabilityDescription: String(row.capability_description) } : {}),
     ...(row.category ? { category: String(row.category) } : {}),
     ...(typeof row.example === "string" ? { example: row.example } : {}),
     ...(typeof row.runtime === "string" ? { runtime: row.runtime } : {}),
+    ...(typeof row.completed_tasks_30d === "number" ? { completedTasks30d: row.completed_tasks_30d } : {}),
     ...(row.has_fixed_device === true ? { hasFixedDevice: true } : {}),
     ...(row.has_fixed_model === true ? { hasFixedModel: true } : {}),
     ...(row.can_delegate === true ? { canDelegate: true } : {}),

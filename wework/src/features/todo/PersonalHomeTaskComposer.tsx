@@ -1,11 +1,25 @@
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
 import { LOCAL_USER } from '@/api/local/localSession'
 import type { ChatInputHandle, ProjectWorkControls } from '@/components/chat/ChatInput'
+import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
+import { RemoteDeviceModelEmptyState } from '@/components/chat/composer/RemoteDeviceModelEmptyState'
+import { WorkbenchHarnessSelector } from '@/components/layout/WorkbenchHarnessSelector'
+import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { toWorkspaceRuntimeTaskAddress } from '@/features/workbench/projectTaskTracking'
+import { useConversationToolSelection } from '@/features/workbench/useConversationToolSelection'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttachments'
+import { useWorkbenchModels } from '@/features/workbench/useWorkbenchModels'
+import { toSelectionConfig } from '@/features/workbench/workbenchModelSelection'
+import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
+import {
+  findWorkbenchDevice,
+  resolveLocalWorkbenchDeviceId,
+  resolveRemoteModelDeviceId,
+} from '@/lib/workbench-device'
 import { codeWorkspaceLabels } from './codeWorkspaceLabels'
 import { useTranslation } from '@/hooks/useTranslation'
 import { resolveProjectRuntimeWorkspaceTarget } from '@/lib/workspace-target'
@@ -18,6 +32,7 @@ import {
   useCallback,
   useId,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -169,6 +184,105 @@ function ProjectTaskComposer({
           source: 'runtime' as const,
         }
       : null)
+  const targetModelDeviceId = useMemo(
+    () =>
+      resolveRemoteModelDeviceId(
+        state.devices,
+        workspaceTarget?.deviceId ?? state.standaloneDeviceId
+      ),
+    [state.devices, state.standaloneDeviceId, workspaceTarget?.deviceId]
+  )
+  const usesSharedModelCatalog = targetModelDeviceId === (projectChat.activeModelDeviceId ?? null)
+  const deviceModels = useWorkbenchModels({
+    api: services.modelApi,
+    locked: false,
+    enabled: !usesSharedModelCatalog,
+    deviceId: targetModelDeviceId,
+    scopeKey: `personal-home-task:${scopeKey}`,
+    persistSelection: false,
+  })
+  const activeModels = usesSharedModelCatalog ? projectChat.models : deviceModels.models
+  const activeSelectedModel = usesSharedModelCatalog
+    ? projectChat.selectedModel
+    : deviceModels.selectedModel
+  const activeSelectedModelOptions = usesSharedModelCatalog
+    ? projectChat.selectedModelOptions
+    : deviceModels.selectedModelOptions
+  const activeSetSelectedModel = usesSharedModelCatalog
+    ? projectChat.setSelectedModel
+    : deviceModels.setSelectedModel
+  const activeModelSelectionReady = usesSharedModelCatalog
+    ? projectChat.isModelSelectionReady
+    : deviceModels.isSelectionReady && deviceModels.selectedModelAvailable
+  const remoteCatalogLoading = usesSharedModelCatalog
+    ? Boolean(projectChat.modelDeviceCatalogLoading)
+    : deviceModels.deviceCatalogLoading
+  const remoteCatalogError = usesSharedModelCatalog
+    ? (projectChat.modelDeviceCatalogError ?? null)
+    : deviceModels.deviceCatalogError
+  const refreshRemoteCatalog = usesSharedModelCatalog
+    ? projectChat.refreshModels
+    : deviceModels.refreshModels
+  const remoteEmptyState = useMemo(
+    () =>
+      targetModelDeviceId ? (
+        <RemoteDeviceModelEmptyState
+          loading={remoteCatalogLoading}
+          error={remoteCatalogError}
+          onRetry={refreshRemoteCatalog}
+        />
+      ) : undefined,
+    [refreshRemoteCatalog, remoteCatalogError, remoteCatalogLoading, targetModelDeviceId]
+  )
+  const remoteCatalogNotice = useMemo(
+    () =>
+      targetModelDeviceId && remoteCatalogError && !remoteCatalogLoading ? (
+        <RemoteDeviceModelEmptyState
+          compact
+          loading={false}
+          error={remoteCatalogError}
+          onRetry={refreshRemoteCatalog}
+        />
+      ) : undefined,
+    [refreshRemoteCatalog, remoteCatalogError, remoteCatalogLoading, targetModelDeviceId]
+  )
+  const cloudConnection = useOptionalCloudConnection()
+  const ownershipKey = resolveWorkbenchOwnership(cloudConnection, state.user).key
+  const requestedToolDeviceId =
+    workspaceTarget?.deviceId ??
+    getPreferredStandaloneDeviceId(state.devices, state.standaloneDeviceId)
+  const toolDeviceId =
+    findWorkbenchDevice(state.devices, requestedToolDeviceId)?.device_id ??
+    resolveLocalWorkbenchDeviceId(state.devices, requestedToolDeviceId) ??
+    requestedToolDeviceId
+  const toolSelectionScopeKey = `${scopeKey}:${state.currentProject?.id ?? ''}:${state.selectedDeviceWorkspaceId ?? ''}:${state.standaloneDeviceId ?? ''}:${workspaceTarget?.path ?? ''}`
+  const activeProviderInstances = usesSharedModelCatalog
+    ? projectChat.modelProviderInstances
+    : deviceModels.providerInstances
+  const toolSelection = useConversationToolSelection({
+    enabled: true,
+    catalogEnabled: draft.active !== false && !targetModelDeviceId && !activeProviderInstances,
+    canSwitchTools: true,
+    scopeKey: toolSelectionScopeKey,
+    ownershipKey,
+    deviceId: toolDeviceId,
+    readCatalog: services.standInApi?.catalog,
+    providerInstances: activeProviderInstances,
+    models: activeModels,
+    selectedModel: activeSelectedModel,
+    onSelectModel: activeSetSelectedModel,
+  })
+  const conversationToolSelector = (
+    <WorkbenchHarnessSelector
+      conversationToolLabel={toolSelection.conversationToolLabel}
+      conversationTools={toolSelection.conversationTools}
+      selectedToolId={toolSelection.selectedToolId}
+      catalogError={toolSelection.catalogError}
+      onRetryCatalog={toolSelection.retryCatalog}
+      onConversationToolChange={toolSelection.chooseConversationTool}
+      onOpenChange={toolSelection.setToolMenuOpen}
+    />
+  )
   const removeTaskAttachment = async (id: number) => {
     const source = attachments.getSourceFile(id)
     if (!source) return attachments.removeAttachment(id)
@@ -185,7 +299,8 @@ function ProjectTaskComposer({
       draft.active === false ||
       !port ||
       submittingRef.current ||
-      !projectChat.isModelSelectionReady ||
+      !activeModelSelectionReady ||
+      toolSelection.requiresToolSelection ||
       !attachments.isAttachmentReadyToSend ||
       attachments.errors.size
     )
@@ -241,9 +356,24 @@ function ProjectTaskComposer({
         project as unknown as CloudProject,
         issue as unknown as CloudLoopItem
       )
+      const chosenModel = toolSelection.selectedToolId
+        ? toolSelection.selectedModel
+        : activeSelectedModel
+      const explicitModelSelection =
+        !usesSharedModelCatalog && chosenModel
+          ? (() => {
+              const selection = toSelectionConfig(chosenModel, activeSelectedModelOptions)
+              return {
+                modelName: selection.modelName,
+                modelType: selection.modelType ?? null,
+                options: selection.options ?? {},
+              }
+            })()
+          : undefined
       const address = await workbench.createProjectRuntimeTask(content, {
         project: state.currentProject,
         deviceWorkspaceId: state.selectedDeviceWorkspaceId,
+        ...(explicitModelSelection ? { modelSelection: explicitModelSelection } : {}),
         attachments: selectedAttachments,
         ...(goalDraftActive
           ? { initialGoal: { objective: content, status: 'active' as const } }
@@ -323,7 +453,8 @@ function ProjectTaskComposer({
         onSubmit={submit}
         disabled={submitting || draft.active === false}
         submitDisabled={
-          !projectChat.isModelSelectionReady ||
+          !activeModelSelectionReady ||
+          toolSelection.requiresToolSelection ||
           !attachments.isAttachmentReadyToSend ||
           attachments.errors.size > 0
         }
@@ -334,6 +465,33 @@ function ProjectTaskComposer({
         submitButtonTestId="personal-home-start-task"
         projectChat={{
           ...projectChat,
+          models: activeModels,
+          selectedModel: activeSelectedModel,
+          selectedModelOptions: activeSelectedModelOptions,
+          isModelSelectionReady: activeModelSelectionReady,
+          setSelectedModel: activeSetSelectedModel,
+          setSelectedModelAndOptions: usesSharedModelCatalog
+            ? projectChat.setSelectedModelAndOptions
+            : deviceModels.setSelectedModelAndOptions,
+          setSelectedModelOption: usesSharedModelCatalog
+            ? projectChat.setSelectedModelOption
+            : deviceModels.setSelectedModelOption,
+          onModelSelectorOpenChange: open => {
+            if (usesSharedModelCatalog) {
+              projectChat.onModelSelectorOpenChange?.(open)
+            } else if (open) {
+              deviceModels.refreshModels()
+            }
+          },
+          modelSelectorEmptyState: remoteEmptyState,
+          modelSelectorCatalogNotice: remoteCatalogNotice,
+          ...(toolSelection.selectedToolId
+            ? {
+                models: toolSelection.models,
+                selectedModel: toolSelection.selectedModel,
+                getSelectedModel: () => toolSelection.selectedModel,
+              }
+            : {}),
           ...attachments,
           attachments: taskDraft.attachments.attachments,
           uploadingFiles: taskDraft.attachments.uploadingFiles,
@@ -344,6 +502,20 @@ function ProjectTaskComposer({
         }}
         projectWork={projectWork}
         projectWorkBarMiddleContext={draft.projectControl}
+        projectWorkBarTrailingContext={conversationToolSelector}
+        modelSelectorOverride={
+          toolSelection.showToolRequiredModelOverride ? (
+            <ModelSelector
+              models={[]}
+              selectedModel={null}
+              selectedModelOptions={{}}
+              disabled
+              emptyTriggerLabel={t('workbench.conversation_tool_selection_required')}
+              onSelectModel={() => undefined}
+              onSelectModelOption={() => undefined}
+            />
+          ) : undefined
+        }
         workspaceTarget={workspaceTarget}
         workspaceFileApi={workbench.workspaceFileApi}
         goalDraftActive={goalDraftActive}

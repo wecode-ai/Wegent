@@ -195,6 +195,34 @@ impl ChatSendPayload {
         Some(Value::Object(generation))
     }
 
+    fn echoes_user_message(&self, echo_task: Option<i64>) -> bool {
+        echo_task.is_some() && echo_task == self.task_id
+    }
+
+    fn trigger_reply(
+        &self,
+        task: &Value,
+        team: &str,
+        echo_task: Option<i64>,
+    ) -> Result<bool, Value> {
+        let trigger = should_trigger_ai_response(task, &self.message, team, self.is_group_chat);
+        // A handoff is displayed by the assistant turn. Reject before writing
+        // a silent group message that cannot produce that turn.
+        if !trigger && self.echoes_user_message(echo_task) {
+            return Err(error_ack("Group handoff requires an @team mention"));
+        }
+        Ok(trigger)
+    }
+
+    // The REST endpoint opts an existing task into echoing. Keep the same
+    // attribution on the user row so a restart cannot turn it into a human reply.
+    fn user_result(&self, generation: Option<&Value>, echo_task: Option<i64>) -> Option<Value> {
+        if self.echoes_user_message(echo_task) {
+            return Some(json!({"source":{"source":"wework_control"}}));
+        }
+        self.image_result(generation)
+    }
+
     /// Match the user subtask's image_config written by Python chat.
     fn image_result(&self, generation: Option<&Value>) -> Option<Value> {
         if self.effective_task_type() != "image" {
@@ -508,34 +536,31 @@ async fn is_deep_research_protocol(
         == Some(DEEP_RESEARCH_PROTOCOL))
 }
 
-/// `prepare_execution_session`'s independently resolved first available Bot
-/// (`app/services/chat/trigger/lifecycle.py:256-277`).
-///
-/// With a `bot_ids_override` the Source skips the id collection but still
-/// walks `team_crd.spec.members` in member order and resolves each member Bot
-/// through the cached reader (`kindReader.get_by_name_and_namespace`, so the
-/// `kind:v2:idx` -> `kind:v2:data` reads), keeping the first that resolves.
-/// The pair becomes the execution session's `bot_name`/`bot_namespace`; no
-/// later consumer reads it on the `chat:send` path, so the observable
-/// behavior is this member-order resolution and the Source's
-/// `400 "No valid bots found in team"` when no member resolves.
+/// Session preparation independently resolves the first available member.
+/// Device REST reuses the creation transaction for cache misses.
 async fn resolve_first_available_bot<M: brz_mysql::Mysql, R: brz_redis::Redis>(
     cache: &crate::task_skills::kinds::KindCacheStore<'_, M, R>,
     team_owner_user_id: i64,
     team_json: &Value,
-) -> Result<Option<resolution::BotRef>, brz_mysql::MysqlError> {
+    mut sql: Option<&mut dyn RequestSql>,
+) -> Result<Option<resolution::KindRow>, brz_mysql::MysqlError> {
     for reference in resolution::bot_refs(team_json) {
-        if cache
-            .get_by_name_and_namespace_row(
-                team_owner_user_id,
-                "Bot",
-                &reference.namespace,
-                &reference.name,
-            )
-            .await?
-            .is_some()
-        {
-            return Ok(Some(reference));
+        let owner = team_owner_user_id;
+        let (namespace, name) = (&reference.namespace, &reference.name);
+        let row = match sql.as_deref_mut() {
+            Some(tx) => {
+                cache
+                    .get_by_name_and_namespace_row_on(tx, owner, "Bot", namespace, name)
+                    .await?
+            }
+            None => {
+                cache
+                    .get_by_name_and_namespace_row(owner, "Bot", namespace, name)
+                    .await?
+            }
+        };
+        if let Some(row) = row {
+            return Ok(Some(resolution::kinds_row(row)));
         }
     }
     Ok(None)
@@ -982,7 +1007,7 @@ pub(super) async fn refresh_task_from_writer(
         .await
 }
 
-async fn refresh_subtask_from_writer(
+pub(super) async fn refresh_subtask_from_writer(
     state: &AppState,
     task_id: i64,
     subtask_id: i64,
@@ -998,6 +1023,7 @@ async fn refresh_subtask_from_writer(
         .await
 }
 
+mod device_rest;
 mod handle;
 pub use handle::handle;
 #[cfg(test)]

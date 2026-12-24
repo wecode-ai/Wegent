@@ -6,7 +6,7 @@
 //!
 //! Mirrors the source pipeline:
 //! `authenticate_user` (`app.core.security`) — the full-column `users` row
-//! selected by `user_name` (SQLAlchemy-labeled projection), the
+//! selected by `user_name` (SQLAlchemy scalar select), the
 //! inactive-user 400, and bcrypt password verification against
 //! `users.password_hash` (passlib `CryptContext(schemes=["bcrypt"])`);
 //! the `auth_source == "unknown"` -> `"password"` UPDATE + COMMIT;
@@ -20,13 +20,14 @@
 //! `405 {"detail":"Method Not Allowed"}` plus `Allow: POST`, which the
 //! composed router's `FastApiFallback` renders once the route is
 //! registered.
-use brz_mysql::Mysql;
+mod setup;
+use brz_mysql::{Mysql, MysqlTransaction};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::auth::UserRow;
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
+use wegent_identity::sql_support::quote_sql_literal;
 
 /// `validation_exception_handler`'s fixed `detail` marker
 /// (`app/core/exceptions.py`).
@@ -143,27 +144,61 @@ async fn login_value(state: &AppState, login: &LoginRequest) -> Result<Token, Fa
     // (`db.commit()`); the value is a fixed literal, so no generated value
     // participates and the write is source-observable behavior.
     if user.auth_source == "unknown" {
-        if let Err(error) = state
+        state
             .mysql
-            .execute(
-                "UPDATE users SET auth_source='password' WHERE users.id = ?",
-                (user.id,),
-            )
+            .with_transaction(async |tx| {
+                tx.execute(
+                    format!(
+                        "UPDATE users SET auth_source='password' WHERE users.id = {}",
+                        user.id
+                    ),
+                    (),
+                )
+                .await?;
+                Ok(())
+            })
             .await
-        {
-            tracing::warn!(%error, "[login] auth_source update failed");
-        }
-        if let Err(error) = state.mysql.execute("COMMIT", ()).await {
-            tracing::warn!(%error, "[login] auth_source commit failed");
-        }
+            .map_err(|error| {
+                tracing::error!(%error, "[login] auth_source transaction failed");
+                FastApiError::unhandled()
+            })?;
     }
 
-    let access_token = create_access_token(&state.auth, &user.user_name, user.id)?;
+    let access_token = password_token(&state.auth, &user.user_name, user.id, chrono::Utc::now())?;
 
     Ok(Token {
         access_token,
         token_type: "bearer",
     })
+}
+
+// PyJWT sorts header keys and uses compact ASCII JSON for the ordered claims.
+fn password_token(
+    config: &crate::config::AuthConfig,
+    sub: &str,
+    user_id: i32,
+    issued: chrono::DateTime<chrono::Utc>,
+) -> Result<String, FastApiError> {
+    let exp = (issued
+        + chrono::Duration::minutes(crate::config::env_access_token_expire_minutes()))
+    .timestamp();
+    let payload = wegent_python_compat::json_compat::python_json_compact(
+        &json!({"sub":sub,"user_id":user_id,"exp":exp}),
+    );
+    wegent_identity::wework_auth_tokens::sign_ordered_jwt(
+        &config.jwt_key,
+        &config.algorithm,
+        &payload,
+    )
+}
+
+#[derive(brz_mysql::FromMysqlRow)]
+struct PasswordLoginUser {
+    id: i32,
+    user_name: String,
+    password_hash: String,
+    is_active: i8,
+    auth_source: String,
 }
 
 /// `authenticate_user`: missing credentials or an unknown user render the
@@ -173,15 +208,17 @@ async fn authenticate_user<M>(
     mysql: &M,
     username: &str,
     password: &str,
-) -> Result<UserRow, FastApiError>
+) -> Result<PasswordLoginUser, FastApiError>
 where
     M: Mysql,
 {
     if username.is_empty() || password.is_empty() {
         return Err(invalid_credentials());
     }
-    let user: Option<UserRow> = mysql
-        .fetch_optional(crate::auth::USER_BY_NAME_QUERY, (username,))
+    let user: Option<PasswordLoginUser> = mysql
+        .fetch_optional(format!("SELECT users.id, users.user_name, users.password_hash, users.email, users.git_info, \
+            users.is_active, users.`role`, users.auth_source, users.preferences, users.created_at, users.updated_at \
+            FROM users WHERE users.user_name = {}",quote_sql_literal(username)), ())
         .await
         .map_err(|_| FastApiError::internal())?;
     let Some(user) = user else {
@@ -195,7 +232,7 @@ where
         ));
     }
     // passlib bcrypt verify: CPU-heavy work, bounded on the blocking pool.
-    let hash = user.users_password_hash.clone();
+    let hash = user.password_hash.clone();
     let password = password.to_string();
     let verified =
         tokio::task::spawn_blocking(move || bcrypt::verify(password, &hash).unwrap_or(false))
@@ -216,14 +253,13 @@ fn invalid_credentials() -> FastApiError {
     )
 }
 
-use wegent_identity::access_token::create_access_token;
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::AuthConfig;
     use brz_http_server::StatusCode;
     use jsonwebtoken::Algorithm;
+    use wegent_identity::access_token::create_access_token;
 
     // A dedicated test group (separate from the crate's real `http_apis`
     // group) that registers the POST /api/auth/login route shape so the
@@ -262,6 +298,24 @@ mod tests {
         assert_eq!(data.claims["sub"], "example-user");
         assert_eq!(data.claims["user_id"], 101);
         assert!(data.claims["exp"].is_u64());
+    }
+
+    #[test]
+    fn token_expiry_uses_the_observed_issue_instant() {
+        let issued = chrono::DateTime::from_timestamp_micros(1_600_000_000_123_456)
+            .expect("valid timestamp");
+        let token = password_token(&config(), "example-user", 101, issued).unwrap();
+        let key = jsonwebtoken::DecodingKey::from_secret(b"test-key");
+        let mut validation = jsonwebtoken::Validation::new(Algorithm::HS256);
+        validation.validate_aud = false;
+        assert!(token.starts_with("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."));
+        validation.validate_exp = false;
+        validation.required_spec_claims.clear();
+        let data = jsonwebtoken::decode::<serde_json::Value>(&token, &key, &validation).unwrap();
+        assert_eq!(
+            data.claims["exp"],
+            issued.timestamp() + crate::config::env_access_token_expire_minutes() * 60
+        );
     }
 
     #[test]

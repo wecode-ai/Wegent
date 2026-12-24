@@ -240,9 +240,7 @@ async fn failed_capability_ack_requests_reconnect_but_cannot_close_a_new_generat
         close_count.fetch_add(1, Ordering::AcqRel);
     }));
     for (ack_generation, current_generation, expected_closes) in [(1, 1, 1), (1, 2, 1)] {
-        transport
-            .generation
-            .store(current_generation, Ordering::Release);
+        *transport.generation.lock().unwrap() = current_generation;
         transport
             .acknowledge(
                 ack_generation,

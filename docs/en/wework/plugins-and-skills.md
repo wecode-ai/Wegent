@@ -113,13 +113,17 @@ Selecting a plugin and sending a message do not check login in advance. When act
 
 ### Local authentication and cloud recovery
 
-Local authentication and managed cloud authorization are checked independently. Timeouts, network failures and unavailable services show a failed check with a retry action instead of requesting another login; cloud refresh and recovery show their actual progress. If a local PAT remains usable but cloud OAuth is missing, the detail displays **Available locally; cloud authorization is not connected**. Open **Left sidebar → Plugins → plugin details → App authorizations → Connect to cloud** to start browser authorization. Cancellation or failure preserves the usable local credential. Wework switches to the matching account connection only after activation; disconnecting managed authorization does not remove an independent terminal PAT.
+Open **Left sidebar → Plugins → plugin details → App authorization** for an installed plugin. For grouped apps, choose **Manage connection** and select the site. Choose **Log in** and follow the prompts. Once signed in locally, the app shows **Connected** and offers **Log out**. Plugins that support automatic sync register cloud authorization in the background. If sync fails, retries run in the background and **Log out** remains available.
 
-The executing device refreshes cloud authorization when needed, without requiring the original computer online. When a refresh cannot safely be retried, recovery checks the recorded local source for eligible new credentials. An offline source remains pending until it returns; missing exportable authorization produces an explicit reauthorization entry. Recovery does not re-enable disabled synchronization, restore revoked device grants, or repeat business writes whose outcome is unknown.
+When login status is pending, choose **Check again**. After a failed check, **Retry** only checks the status again. To authorize again, choose **Log in**. Locally installed plugins use local login. If authorization is pending during installation, synchronization is disabled, or the authentication environment is unavailable, the installation remains saved. You can finish authorization later from plugin details.
 
-During cloud refresh or recovery, **App authorizations** still offers **Log out**. For grouped apps, open **Manage connections** and select the app first. Logging out disables that app's cloud synchronization and revokes all its managed accounts. Locally installed plugins use local login. If authorization required during installation is still waiting, synchronization is disabled, or the authentication environment is unavailable, the installation remains saved with an authorization reminder. Managed authorization succeeds only after the cloud confirms registration.
+With an independent local credential, checking login status and signing in on this device do not wait for the Wework cloud. Operations bound to a particular managed account still require that account's authorization. External services such as GitLab must be reachable to use them.
 
-Browser and QR login both use the selected local or cloud scope. Local login does not register managed authorization; cloud login succeeds only after registration is confirmed. If local authorization finishes while the cloud connection is still unavailable, the current wait ends with a retry action. In the detail page, **Retry** on a failed check only checks authorization again and preserves the current connection.
+Choose **Log out** in plugin details and confirm. Wework disables access on this device, clears the plugin login, and requests revocation of all managed accounts for the app in the background. Other devices may retain access until the cloud confirms revocation. Plugins with an isolated authorization directory preserve independent terminal access tokens. Cancel to stay signed in.
+
+Pending sync and revocation records are stored on this device per account and contain no credentials. After temporary failures, Wework retries after approximately 30 seconds, then 1 minute, then every 5 minutes. After a restart, processing resumes under the same account without reopening plugin details. Reauthorization and account selection still require your confirmation.
+
+Cloud authorization requires confirmed registration. The executing device refreshes authorization when needed, without requiring the original computer to be online. When a refresh cannot safely be retried, recovery checks the recorded local source for eligible new credentials and waits for an offline source to return. Recovery does not re-enable disabled synchronization, restore revoked device grants, or repeat business writes whose outcome is unknown.
 
 For cloud-managed plugins, uninstall completes when the account removal is committed; local cleanup synchronizes asynchronously. The backend retains pending cleanup for disconnected devices or failed cleanup and resumes it on later connections, rather than keeping the marketplace button waiting for a device response. Update the backend, desktop, and executor together for these behaviors; no new database migration is required.
 
@@ -264,6 +268,14 @@ owner can switch among submissions to inspect each revision's checks, evidence,
 events, and GitLab state; a newer request never hides the link to an earlier
 published enterprise edition.
 
+<a id="project-releases"></a>
+
+## Publish a project workbench
+
+With experimental features enabled and the cloud connected, open **Applications → Smart apps → Marketplace** or **My creations** and choose **Project releases**. Authors do not need project administrator rights. Choose an existing app you own or match by name to create an app if none exists. Import a folder or ZIP containing `project-app.json` and `dist/`, check the app name and version, then choose **Publish**. Existing DSH packages and personal sharing permissions are preserved.
+
+Choose **Project access** next to a Web release and enter the project invitation from its administrator. Grants cover all versions of the app. The administrator still selects and enables the installation. Revocation affects that project. Withdrawing a version stops installations of that version across all projects.
+
 ## Install a Smart app
 
 Smart apps are currently experimental. First enable **Settings → General → Experimental features**. The top-tab **+ → Smart apps** entry and the **Smart apps** tab beside **Sites** and **Mini Programs** in **Applications** then become available. Disabling the toggle hides those entries, closes Smart app tabs, and stops running Smart apps.
@@ -309,7 +321,13 @@ The Wegent cloud marketplace publishes `wegent-sites` and `weibo-miniapp-h5-deve
 
 Built-in application plugins use `visibility=workspace`, so Sites use `plugin://wegent-sites@wegent`; Mini Programs use `plugin://weibo-miniapp-h5-develop-agent@wegent`, which also supplies its plugin-provided creation prompt. The Applications page shows an installation notice while that preparation is running. Repeated clicks reuse the plugin already installed on the current device instead of creating duplicate installation records or sending another install request.
 
-The Sites list contains both Sites you own and Sites where you are a collaborator. A Site owner can use **… → Manage collaborators** to search valid accounts, select a member to add, or remove an existing collaborator. A username that does not appear in the search results cannot be submitted. Collaborators can continue development, edit, publish, delete, configure environment variables, and update internal Site access, but cannot manage collaborators. For an internal Site, use **… → Access permissions** to allow anonymous users, signed-in users, project members only, or project members plus specified users; project owners and collaborators always retain access. Clicking a Site URL in the list opens it in the system browser. **Continue developing** makes sure `wegent-sites` is installed on the selected device and inserts both the plugin reference and Site reference into a fresh task composer so the AI receives the Site workflow and target-project context together.
+The Sites list contains both Sites you own and Sites where you are a collaborator. A Site owner can use **… → Manage collaborators** to search valid accounts, select a member to add, or remove an existing collaborator. A username that does not appear in the search results cannot be submitted. Collaborators can continue development, edit, publish, delete, configure environment variables, and update internal Site access, but cannot manage collaborators. For an internal Site, use **… → Access permissions** to allow anonymous users, signed-in users, project members only, or selected members or departments; project owners and collaborators always retain access. Clicking a Site URL in the list opens it in the system browser. **Continue developing** makes sure `wegent-sites` is installed on the selected device and inserts both the plugin reference and Site reference into a fresh task composer so the AI receives the Site workflow and target-project context together.
+
+<a id="site-access-permissions"></a>
+
+#### Site access permissions
+
+In **Applications → Sites → Site row … → Access permissions**, select the fourth option. Type in the search field that appears below it and choose a member. When the directory is available, you can also select departments. Check the path and ID to distinguish departments with the same name. Remove a selection using its tag and save to revoke that grant. Select at least one target to save, or switch to Project members only. Department grants include all subdepartments and future members.
 
 Access and collaborator dialogs read only the current Site. Switching Sites or account connections reloads data and clears the old draft. Failed access reads prevent saving and offer Retry. Failed collaborator reads show an error and Retry rather than an empty member list. The collaborator dialog stays within a moderate height while keeping its title, search area, and close control visible. A long collaborator list scrolls independently. The search term filters existing collaborators and also requests addable accounts for the current query. The dialog reports loading, no matches, an existing collaborator, or a failed search, and failed searches offer Retry. Keyboard users can move through results with the arrow keys, press Enter to select one, then press Enter again to add it. A collaborator added while the initial list is loading remains visible when that older read completes.
 
@@ -323,7 +341,7 @@ Local mode must be connected to Wegent cloud first. Click a plugin badge in the 
 
 ## Use plugins in local harnesses
 
-The experimental OpenCode, Claude Code, and Kimi Code harnesses consume the Wework plugins selected
+The OpenCode, Claude Code, and Kimi Code harnesses consume the Wework plugins selected
 for the task. Wework prefers the [Agent Plugins](https://agent-plugins.org/) `plugin.json`,
 `skills/`, and `mcp.json` standard while remaining compatible with existing Codex and Claude
 plugin manifests. At session launch, Wework creates an isolated adapter for the selected harness

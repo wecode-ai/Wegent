@@ -21,7 +21,15 @@ export async function verifyProjectSettingsNavigation(control, scoped, timeoutMs
   await control.command('waitFor', settings, { visible: true, timeoutMs })
   const count = async selector => Number(await control.command('getElementCount', selector))
   assert.equal(await count(scoped('[data-testid="project-settings-shell-group-ai-team"]')), 0)
-  const sections = ['project', 'sharing', 'members', 'environments', 'automatic-processing']
+  const sections = [
+    'project',
+    'integrations',
+    'workbenches',
+    'sharing',
+    'members',
+    'environments',
+    'automatic-processing',
+  ]
   assert.equal(await count(`${settings} button`), sections.length)
   for (const section of sections) {
     assert.equal(

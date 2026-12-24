@@ -29,25 +29,21 @@ flowchart TD
 
 The project settings sidebar groups basic information, execution environments, and automatic processing under Project settings. AI team provides separate Agents, Members, and Collaboration teams pages. Project pages no longer nest participant tabs. Add member and Add agent actions during Issue creation open the corresponding sidebar page directly. Cloud and local projects share this navigation.
 
-Wework creation and editing use Basic information and Runtime settings tabs. Basic information opens first with the name, save location, and prompt. New agents default to a fixed environment policy. Among authorized environments supporting the runtime, creation prefers the personal default, then the current desktop Executor. If neither matches and only one eligible environment exists, it selects that environment; multiple candidates require a choice. Device transport aliases match the catalog's `device_key`; the saved policy uses the environment ID. Models prefer the environment's reported default for the runtime, or the sole selectable model when no default exists. Other cases require a choice. Existing agents retain their saved environment and model policies. A clickable environment and model summary appears in the footer. Switching tabs preserves the draft and advanced configuration.
+Web and Wework use the shared `AgentResourceCreator` to create reusable collaboration agents. Choose the destination and runtime, then enter the profile and instructions. Tools follow the execution device by default. You can also pin plugins, Skills and MCP services. References in the instructions are saved with the agent.
 
-Creation initializes these values once and saves explicit fixed rules. Late catalog responses never overwrite manual choices, and changing environments never replaces a selected model. Incomplete historical configurations and execution-selection dialogs do not apply creation defaults.
+Creation loads neither the device nor the model catalog. `agentDefinitionRouting()` sets both policies to `user_select` and the lead Bot has no model binding. Editing preserves existing routing policies. Template imports can still supply explicit runtime settings.
 
-Runtime settings use one environment selector, grouping devices by personal or workspace ownership and placing automatic project allocation and selection at run time under Other allocation rules. The model selector stays mounted and is disabled until an allocation rule and, for a fixed policy, a specific device are selected. Concrete models and selection at run time share one selector. Options show the model name and cloud/native source. Native selections show the environment account source. Public cloud models do not show a "public account" hint: gateway calls use the signed-in user's identity. Changing environments never replaces a selected model. Invalid environments and models stay visible, and confirmed conflicts also appear on the basic tab and prevent saving.
-
-Advanced settings retain both following the execution environment and fixing agent capabilities. Fixed capabilities keep the full plugin, Skill, and MCP configuration, including capabilities referenced by the prompt. Tabs and disclosure change presentation without reducing these rules to one checkbox or changing the saved contract.
+At delegation, the server resolves requirements using authorized resources, the Issue binding and defaults. Both clients use the same dialog for missing choices. Confirmation resubmits the original request once with its version and `runner_selection`. Cancellation starts no execution. A human leader can select resources for a round. An agent leader reuses the saved dispatch selection.
 
 ```mermaid
 flowchart TD
-    A[Basic: name, save location, prompt] -. Optional .-> B[Advanced: capability source, plugins, Skills, MCP]
-    A <-->|Switch tabs or footer summary; preserve draft| C[Runtime: environment, model]
-    C --> D[Specific device / project allocation / selection at run time]
-    D --> E[Choose model or selection at run time]
-    A --> F{Complete and compatible?}
-    B --> F
-    E --> F
-    F -->|Yes| G[Create or save Agent]
-    F -->|No| H[Show reason; preserve configuration for repair]
+    A[Create agent] --> B[Save instructions and capabilities]
+    B --> C[Delegate Issue]
+    C --> D{Runtime settings complete?}
+    D -->|Yes| E[Check access and compatibility]
+    D -->|No| F[Choose device and model]
+    F -->|Confirm| E
+    F -->|Cancel| G[No execution]
 ```
 
 `execution_policy` supports `project_pool`, `fixed`, and `user_select`. Backend fixed policies reference a Device Kind ID; local projects use the local environment ID. Ownership is independent of deployment location. `model_policy` supports `fixed` and `user_select`. Models store `(runtime, provider, model_id)` and `source`; cloud models additionally store a `cloud_model` reference containing name, type, namespace, and resource owner ID. Rules never contain model configs or credentials. Historical identities without a source retain native catalog matching and are never silently reinterpreted as cloud models.
@@ -81,9 +77,11 @@ flowchart TD
     H --> I
 ```
 
-At execution time, `preferences.default_execution_target` applies only to unbound Issues manually invoking a `user_select` Agent without an explicit environment. Automations must persist all deferred choices in `runnerSelection` before being enabled. A collaboration group requires one runner satisfying every member's requirements, while members may use different fixed models.
+For manual delegation to a `user_select` Agent, existing session and Issue bindings constrain the device. On a new Issue without an explicit selection or an offered device, use the authorized project pool. A personal default cannot expand project access. A device alone can supply its default model. A cloud model alone narrows the eligible devices. For cloud projects with neither choice specified and no inherited model, the picker defaults to the project pool and asks for a cloud model. Device defaults use native accounts and require a specific environment. Automations must persist all deferred choices in `runnerSelection` before being enabled. A collaboration group requires one runner satisfying every member's requirements, while members may use different fixed models.
 
-Manual execution on the triggering user's specifically selected, active device uses current device ownership and requires no workspace sharing or project Device grant. This includes a fixed Agent policy and a fixed choice resolved from `user_select` or the personal default. Configuration does not share the device. Queue admission, notifications, claims and running permission checks retain the same owner-only boundary. Ownership changes, device deactivation and Issue execution permission revocation invalidate this authority; a saved routing snapshot grants nothing by itself.
+After claim, both batch delegation and direct handoffs within the group retain explicit choices and fill missing fields from the claimed environment and resolved model identity. Fixed member policies still win. Each member must pass authorization and model compatibility checks.
+
+Manual execution on the triggering user's specifically selected, active device uses current device ownership and requires no workspace sharing or project Device grant. This includes a fixed Agent policy and an explicit device choice at delegation. Configuration does not share the device. Queue admission, notifications, claims and running permission checks retain the same owner-only boundary. Ownership changes, device deactivation and Issue execution permission revocation invalidate this authority; a saved routing snapshot grants nothing by itself.
 
 Device addresses written during a claim establish runtime affinity, not the caller's fixed selection. Unrouted legacy executions retain existing shared or valid legacy installation authorization.
 

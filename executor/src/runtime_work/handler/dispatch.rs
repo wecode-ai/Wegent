@@ -15,6 +15,32 @@ where
     Box::pin(operation())
 }
 
+struct AbortDispatch(tokio::task::AbortHandle);
+
+impl Drop for AbortDispatch {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+// Poll native admission on its own stack, outside the coordinator or MCP
+// request. Dropping the caller must also cancel the pending admission.
+pub(super) async fn isolated_admission<Fut>(
+    admission: impl FnOnce() -> Fut + Send,
+) -> Result<Value, AppIpcError>
+where
+    Fut: Future<Output = Result<Value, AppIpcError>> + Send + 'static,
+{
+    let dispatch = tokio::spawn(boxed_rpc(admission));
+    let _abort_on_drop = AbortDispatch(dispatch.abort_handle());
+    dispatch.await.map_err(|error| {
+        AppIpcError::new(
+            "dispatch_rejected",
+            format!("Assistant turn admission: {error}"),
+        )
+    })?
+}
+
 impl RuntimeWorkRpcHandler {
     // Separate poll functions keep unrelated RPC branches off each worker's stack.
     pub(super) fn dispatch_method<'a>(
@@ -230,6 +256,9 @@ impl RuntimeWorkRpcHandler {
                     .await
                 }
             }),
+            "runtime.project_programs.manage" => {
+                boxed_rpc(move || async move { self.project_program_command(payload).await })
+            }
             "runtime.connections.email.accounts" => boxed_rpc(move || async move {
                 let mut payload = payload;
                 if !matches!(payload["action"].as_str(), Some("list" | "save" | "remove")) {
@@ -575,6 +604,9 @@ impl RuntimeWorkRpcHandler {
                     return Ok(self.runner_catalog_available_runtimes().await);
                 }
                 if payload["inventoryOnly"] == true {
+                    if payload["billingOnly"] == true {
+                        return super::acp_providers::app_key::billing_snapshot().await;
+                    }
                     return self.runner_catalog_inventory().await;
                 }
                 if payload["backendReport"] == true {

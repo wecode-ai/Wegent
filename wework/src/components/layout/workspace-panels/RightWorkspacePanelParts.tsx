@@ -32,6 +32,7 @@ import { workspaceFileTabLabel } from './workspaceFileTabs'
 
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'
 
+import { BrowserAddressBar } from './BrowserAddressBar'
 import { BrowserAgentCursorIcon } from './BrowserAgentCursorIcon'
 import {
   resolveRightWorkspaceExtensionDescriptor,
@@ -55,6 +56,7 @@ import {
 export function RightWorkspaceBrowserPanelSlot({
   tab,
   active,
+  expanded,
   state,
   transferFromLabel,
   codeCommentCount,
@@ -97,6 +99,7 @@ export function RightWorkspaceBrowserPanelSlot({
   return (
     <WorkspaceBrowserPanel
       active={active}
+      expanded={expanded}
       hideToolbar={Boolean(state.developmentPreview)}
       label={state.label}
       transferFromLabel={transferFromLabel}
@@ -426,7 +429,7 @@ export function RightWorkspaceLauncher({
   extensionTabs: readonly WeworkWorkspaceSidebarTabDescriptor[]
   onSelectReview: () => void
   onSelectTerminal: () => void
-  onSelectBrowser: () => void
+  onSelectBrowser: (url?: string) => void
   onSelectFiles: () => void
   onSelectChat: () => void
   showWorkbenchBackground: boolean
@@ -437,9 +440,10 @@ export function RightWorkspaceLauncher({
   return (
     <div
       data-testid="right-workspace-launcher"
-      className="flex min-h-0 flex-1 items-center justify-center px-8"
+      className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-8 py-3"
     >
-      <div className="flex w-full max-w-xl flex-col gap-1.5">
+      <div className="my-auto flex w-full max-w-xl flex-col gap-1.5">
+        <LauncherAddressBar onOpen={onSelectBrowser} />
         {[...extensionTabs]
           .sort((left, right) => (left.order ?? 100) - (right.order ?? 100))
           .map(descriptor => (
@@ -480,14 +484,6 @@ export function RightWorkspaceLauncher({
           onClick={onSelectTerminal}
           showWorkbenchBackground={showWorkbenchBackground}
         />
-        <RightWorkspaceLauncherItem
-          data-testid="right-workspace-browser-option"
-          icon={Globe2}
-          label={t('workbench.browser')}
-          shortcut={getRightWorkspaceShortcuts(platform).browser}
-          onClick={onSelectBrowser}
-          showWorkbenchBackground={showWorkbenchBackground}
-        />
         {allowTemporaryChat && (
           <RightWorkspaceLauncherItem
             data-testid="right-workspace-chat-option"
@@ -509,6 +505,37 @@ export function RightWorkspaceLauncher({
           />
         )}
       </div>
+    </div>
+  )
+}
+
+function LauncherAddressBar({ onOpen }: { onOpen: (url?: string) => void }) {
+  const { t } = useTranslation('common')
+  const [address, setAddress] = useState('')
+  return (
+    <div className="mb-1.5 flex h-11 items-center gap-1 rounded-xl border border-border bg-background px-3 keyboard:focus-within:border-primary keyboard:focus-within:ring-2 keyboard:focus-within:ring-primary/10">
+      <Globe2 aria-hidden className="h-4 w-4 shrink-0 text-text-secondary" />
+      <BrowserAddressBar
+        active
+        inputTestId="right-workspace-launcher-url-input"
+        address={address}
+        historyAvailable={false}
+        onChange={setAddress}
+        onNavigate={url => {
+          if (url) onOpen(url)
+        }}
+      />
+      <ControlButton
+        variant="unstyled"
+        type="button"
+        data-testid="right-workspace-browser-option"
+        aria-label={t('workbench.browser')}
+        tooltip={t('workbench.browser')}
+        onClick={() => onOpen()}
+        className="shrink-0 rounded-lg bg-surface px-1.5 py-0.5 text-xs text-text-muted hover:bg-muted hover:text-text-primary"
+      >
+        {getRightWorkspaceShortcuts(getPlatform()).browser}
+      </ControlButton>
     </div>
   )
 }

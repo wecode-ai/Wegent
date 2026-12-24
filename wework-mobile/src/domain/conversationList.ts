@@ -3,6 +3,7 @@ import type { ConversationItem, RuntimeDeviceWorkspace, RuntimeProjectWork } fro
 export interface ConversationProjectGroup {
   key: string
   name: string
+  hasTasks: boolean
   detail: string | null
   projectWork?: RuntimeProjectWork
   workspace: RuntimeDeviceWorkspace | undefined
@@ -44,6 +45,7 @@ export function buildConversationList(
     const group: ConversationProjectGroup = {
       key,
       name: projectName,
+      hasTasks: Boolean(projectWork?.deviceWorkspaces.some(root => root.tasks.length > 0)),
       detail: workspaceDetail(projectName, workspace.workspacePath, workspace.label),
       workspace,
       projectWork,
@@ -70,6 +72,7 @@ export function buildConversationList(
       group = {
         key,
         name: conversation.projectName,
+        hasTasks: true,
         detail: workspaceDetail(conversation.projectName, conversation.sourceWorkspacePath),
         workspace: undefined,
         conversations: [],
@@ -96,7 +99,7 @@ export function buildConversationList(
   }
 }
 
-function workspaceKey(deviceId: string, workspacePath: string): string {
+export function workspaceKey(deviceId: string, workspacePath: string): string {
   return JSON.stringify([deviceId, workspacePath])
 }
 

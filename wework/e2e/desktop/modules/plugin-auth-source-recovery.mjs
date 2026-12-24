@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict'
-import { open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
+import {
+  expectPluginLog,
+  observePluginLog,
+  pathExists,
+  requestPluginExecutor,
+  until,
+} from './plugin-regression-fixture.mjs'
 import { CLOUD_DEVICE_ID } from './shared.mjs'
 import { holdPluginWriteLease } from './plugin-write-lease.mjs'
+import { assertLocalLoginComplete } from './plugin-auth-conversation-checks.mjs'
 
 // Reuse the account checkpoint's Electron, provider, source Executor, cloud
 // Executor and database. Only the external provider's accepted password changes.
@@ -165,7 +172,7 @@ export async function verifyPluginAuthSourceRecovery({
       ordinaryCredential,
       'A preempted local export wrote remote credentials'
     )
-    await verifyIsolatedBrowserRecovery({
+    const isolated = await verifyIsolatedBrowserRecovery({
       cloud,
       control,
       slug,
@@ -254,7 +261,9 @@ export async function verifyPluginAuthSourceRecovery({
       `[data-testid="plugins-installed-strip-item-${installedId}"]`
     )
     await control.command('click', '[data-testid="plugin-connection-manage-group:sites"]')
-    await control.command('waitFor', '[data-testid="plugin-connector-source-disconnect"]', {
+    // The independent CLI is still signed in during managed recovery.
+    await control.command('waitFor', '[data-testid="plugin-connector-source-continue"]', {
+      text: '退出登录',
       enabled: true,
     })
     await control.command('click', '[data-testid="plugin-connector-source-cancel"]')
@@ -472,6 +481,18 @@ export async function verifyPluginAuthSourceRecovery({
       )
     }
     assert.equal((await lifecycle({ action: 'status' })).managedState, 'disabled')
+    // The previous OAuth revocation can run alongside the mail recovery checks.
+    await verifyIndependentBrowserLogin({
+      cloud,
+      control,
+      slug,
+      homePath,
+      installedId,
+      connectionFor,
+      isolated,
+      executorLog: join(resultDir, 'executor.log'),
+      signalAutomaticRetry,
+    })
     await writeFile(
       join(resultDir, 'plugin-auth-source-recovery.json'),
       JSON.stringify(
@@ -481,6 +502,8 @@ export async function verifyPluginAuthSourceRecovery({
           lateForeignResultsRejected: true,
           expiredSourceEnrollmentRejected: true,
           expiredSameSourceReceiptRejected: true,
+          localBrowserLoginSurvivedBlockedCloudWrite: true,
+          localBrowserCredentialTransferredWithoutSecondLogin: true,
           firstManagedBrowserOpenedWithoutProjection: true,
           uncommittedExpiredSourceReauthorized: true,
           foregroundQrPreemptedOrdinaryExport: true,
@@ -507,6 +530,123 @@ export async function verifyPluginAuthSourceRecovery({
     await rm(expected, { force: true })
     await rm(join(homePath, 'account-auth-export-rejected'), { force: true })
   }
+}
+
+async function waitForIsolatedDisconnect(control, manage, homePath, connectionFor) {
+  await until(
+    () => control.command('getText', manage),
+    text => text.trim() === '登录',
+    'The isolated connector did not offer login after disconnect',
+    5_000
+  )
+  // The provider worker runs every 15s. Wait locally before checking the committed result.
+  const revoked = join(homePath, 'isolated-revoked')
+  await until(
+    () => pathExists(revoked),
+    Boolean,
+    'The isolated OAuth provider did not receive revocation',
+    20_000
+  )
+  const disconnected = await until(
+    () => connectionFor('isolated'),
+    value => value?.status === 'disconnected' && value.provider_revocation === 'revoked',
+    'The previous isolated OAuth grant was not revoked before reconnect',
+    3_000
+  )
+  await rm(revoked)
+  return disconnected
+}
+
+async function assertBrowserLoginComplete(control, manage) {
+  const button = await control.command('waitFor', manage, { enabled: true, text: '退出登录' })
+  assert.equal(button.trim(), '退出登录')
+  await control.command('waitFor', '[data-testid="plugin-connector-section"]', {
+    text: '已连接 · isolated',
+  })
+  await assertLocalLoginComplete(control)
+}
+
+async function assertLocalCredentialTransferred(cloud, profile, before, connectionFor) {
+  const receipt = join(profile, 'credential.detached')
+  await until(
+    () => pathExists(receipt),
+    Boolean,
+    'Background OAuth enrollment did not detach the CLI credential after staging it'
+  )
+  const connected = await until(
+    () => connectionFor('isolated'),
+    value => value?.status === 'connected' && value.device_ids.includes(CLOUD_DEVICE_ID),
+    'Background OAuth enrollment did not grant the cloud device after the write lock was released'
+  )
+  assert.equal(connected.id, before.id)
+  assert.ok(connected.revision > before.revision)
+  assert.equal(await pathExists(join(profile, 'credential.json')), false)
+  const [transfer] = await cloud.queryDatabase(
+    `SELECT JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.state')) AS state,
+            JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.connection_id')) AS connection_id
+       FROM kinds WHERE user_id=1 AND namespace='plugin-auth' AND kind='ConnectorTransfer' AND name=%s`,
+    [await readFile(receipt, 'utf8')]
+  )
+  assert.equal(transfer?.state, 'completed')
+  assert.equal(transfer.connection_id, connected.id)
+}
+
+async function verifyIndependentBrowserLogin({
+  cloud,
+  control,
+  slug,
+  homePath,
+  installedId,
+  connectionFor,
+  isolated,
+  executorLog,
+  signalAutomaticRetry,
+}) {
+  const { auth, manage, readEvents, attempts } = isolated
+  const before = await waitForIsolatedDisconnect(control, manage, homePath, connectionFor)
+  const profile = join(homePath, 'isolated-local')
+  await mkdir(profile)
+  const lease = await holdPluginWriteLease(cloud, installedId)
+  try {
+    await expectPluginLog(
+      executorLog,
+      'plugin auth background login failed code=plugin_write_busy',
+      () => control.command('clickWhenEnabled', manage)
+    )
+    await assertBrowserLoginComplete(control, manage)
+    await control.command('click', '[data-testid="plugin-detail-back-button"]')
+    await control.command(
+      'clickWhenEnabled',
+      `[data-testid="plugins-installed-strip-item-${installedId}"]`
+    )
+    await assertBrowserLoginComplete(control, manage)
+    const local = await auth('health', undefined, 'local')
+    assert.equal(local.status, 'ok')
+    assert.equal(local.actionScope, 'local')
+    assert.equal(local.localAvailable, true)
+    const passive = await requestPluginExecutor(control, 'runtime.local_connector_auth.health', {
+      pluginKey: slug,
+      connectorSlug: 'isolated',
+      purpose: 'managed_recovery',
+      actionScope: 'managed',
+    })
+    assert.equal(passive.payload.result?.localSyncPending, true)
+    assert.equal(passive.payload.result.actionScope, 'local')
+    assert.equal(passive.payload.result.status, 'ok')
+    assert.equal((await connectionFor('isolated')).status, 'disconnected')
+  } finally {
+    await lease.release()
+  }
+  // Wake the existing retry timer without another login, browser or adapter RPC.
+  await signalAutomaticRetry()
+  await assertLocalCredentialTransferred(cloud, profile, before, connectionFor)
+  assert.equal((await auth('health')).managedState, 'ready')
+  await assertBrowserLoginComplete(control, manage)
+  assert.equal(await readFile(join(profile, 'starts'), 'utf8'), 'start\n', 'Local login ran twice')
+  assert.equal((await readEvents()).length, attempts, 'Sync opened a second OAuth browser')
+  assert.equal((await auth('logout')).status, 'ok')
+  assert.equal((await auth('health', undefined, 'local')).status, 'need_login')
+  await rm(profile, { recursive: true })
 }
 
 async function verifyIsolatedBrowserRecovery({
@@ -550,6 +690,7 @@ async function verifyIsolatedBrowserRecovery({
       value => ['ok', 'error'].includes(value.status),
       'Isolated browser registration did not reach a retryable or ready result'
     )
+  const manage = '[data-testid="plugin-connection-manage-connector:isolated"]'
   const ordinaryToken = 'hold ordinary export during first isolated browser'
   await writeFile(`${gate}.next`, ordinaryToken)
   await rename(`${gate}.next`, gate)
@@ -585,6 +726,17 @@ async function verifyIsolatedBrowserRecovery({
     assert.ok(removed > 0, 'The target routing projection was not removed')
     await writeFile(browserGate, 'hold first browser')
     await writeFile(exportGate, 'hold source before staging')
+    const stale = await requestPluginExecutor(control, 'runtime.local_connector_auth.start', {
+      pluginKey: slug,
+      connectorSlug: 'isolated',
+      actionScope: 'managed',
+      purpose: 'local_with_sync',
+    })
+    assert.equal(
+      stale.payload.error?.code,
+      'plugin_auth_invalid_request',
+      'A stale connector descriptor must not route isolated OAuth through ordinary local login'
+    )
     const first = await auth('start')
     const [opened] = await until(
       readEvents,
@@ -611,6 +763,7 @@ async function verifyIsolatedBrowserRecovery({
     const rejected = await finish(first)
     assert.equal(rejected.status, 'error', 'The held write lease did not reject staging')
     assert.equal(rejected.retryable, true, 'The rejected stage did not expose a retry')
+    assert.equal(rejected.localAvailable, null, 'Isolated OAuth claimed independent local login')
     assert.equal(JSON.parse(await readFile(attemptPath, 'utf8')).phase, 'transferring')
     const [transfers] = await cloud.queryDatabase(
       `SELECT COUNT(*) AS count FROM kinds WHERE user_id=1 AND kind='ConnectorTransfer'
@@ -638,6 +791,18 @@ async function verifyIsolatedBrowserRecovery({
       'Fresh isolated authorization did not persist a managed connection'
     )
     assert.equal((await auth('logout')).status, 'ok')
+
+    // The detail button must reopen the isolated OAuth source even after a disconnect.
+    await waitForIsolatedDisconnect(control, manage, homePath, connectionFor)
+    await control.command('clickWhenEnabled', manage)
+    await control.command('waitFor', manage, { enabled: true, text: '退出登录', timeoutMs: 10_000 })
+    await assertLocalLoginComplete(control)
+    const reconnected = await readEvents()
+    assert.equal(reconnected.length, attempts.length + 1, 'Detail login skipped isolated OAuth')
+    assert.notEqual(reconnected.at(-1).attemptId, attempts[1].attemptId)
+    assert.equal((await auth('health')).managedState, 'ready')
+    assert.equal((await auth('logout')).status, 'ok')
+    return { auth, manage, readEvents, attempts: reconnected.length }
   } finally {
     if (lease) await lease.release()
     await rm(browserGate, { force: true })
@@ -646,18 +811,11 @@ async function verifyIsolatedBrowserRecovery({
 }
 
 export async function observeSourceNotification(path) {
-  let file = await open(path, 'r')
-  let offset = (await file.stat()).size
-  let remainder = ''
-  const buffer = Buffer.alloc(64 * 1024)
+  const log = await observePluginLog(path)
   const observed = new Set()
   return {
     async received(requestId, event = 'plugin auth source recovery notification received', code) {
-      const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
-      offset += bytesRead
-      const lines = (remainder + buffer.toString('utf8', 0, bytesRead)).split('\n')
-      remainder = lines.pop().slice(-512)
-      for (const line of lines) {
+      for (const line of await log.read()) {
         const id = line.match(/request_id=([a-f0-9]{64})/)?.[1]
         if (
           id &&
@@ -674,20 +832,10 @@ export async function observeSourceNotification(path) {
           if (reason) remember(`${kind}:${id}:${reason}`)
         }
       }
-      if (bytesRead < buffer.length) {
-        const current = await stat(path)
-        const opened = await file.stat()
-        if (current.ino !== opened.ino || current.dev !== opened.dev) {
-          await file.close()
-          file = await open(path, 'r')
-          offset = 0
-          remainder = ''
-        }
-      }
       return observed.has(
         `${event.includes('notification received') ? 'notification' : 'deferred'}:${requestId}${code ? `:${code}` : ''}`
       )
     },
-    close: () => file.close(),
+    close: log.close,
   }
 }

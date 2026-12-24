@@ -25,7 +25,7 @@ fn readable_workspace_statement_matches_the_recorded_rendering() {
     assert_eq!(
         normalize(&readable_workspace_ids_sql(2065)),
         normalize(
-            "SELECT kinds.id FROM kinds LEFT OUTER JOIN (SELECT resource_members.resource_id AS resource_id, CASE resource_members.`role` WHEN 'Owner' THEN 'Maintainer' WHEN 'Reporter' THEN 'Viewer' ELSE resource_members.`role` END AS `role` FROM resource_members WHERE resource_members.resource_type = 'Workspace' AND resource_members.entity_type = 'user' AND resource_members.entity_id = '2065' AND resource_members.status = 'approved' AND resource_members.`role` IN ('Owner', 'Maintainer', 'Developer', 'Viewer', 'Reporter')) AS anon_1 ON anon_1.resource_id = kinds.id WHERE kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true AND (kinds.user_id = 2065 OR anon_1.resource_id IS NOT NULL)"
+            "SELECT anon_1.id FROM (SELECT kinds.id AS id FROM kinds WHERE kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true AND kinds.user_id = 2065 UNION ALL SELECT kinds.id AS id FROM kinds INNER JOIN (SELECT resource_members.resource_id AS resource_id, CASE resource_members.`role` WHEN 'Owner' THEN 'Maintainer' WHEN 'Reporter' THEN 'Viewer' ELSE resource_members.`role` END AS `role` FROM resource_members WHERE resource_members.resource_type = 'Workspace' AND resource_members.entity_type = 'user' AND resource_members.entity_id = '2065' AND resource_members.status = 'approved' AND resource_members.`role` IN ('Owner', 'Maintainer', 'Developer', 'Viewer', 'Reporter')) AS anon_2 ON anon_2.resource_id = kinds.id WHERE kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true AND kinds.user_id != 2065) AS anon_1"
         )
     );
 }
@@ -234,6 +234,10 @@ struct Presence(HashMap<String, Value>);
 
 #[async_trait::async_trait]
 impl DevicePresence for Presence {
+    async fn refresh_catalog(&self, owner: i32, route: &str) -> Result<Value, String> {
+        assert_eq!((owner, route), (2065, "app-record-7"));
+        Ok(json!({"errors":[],"runtimes":["codex"],"models":[]}))
+    }
     async fn online_info(&self, devices: &[(i32, String)]) -> Vec<Option<Value>> {
         devices
             .iter()
@@ -262,6 +266,35 @@ impl ProjectEnvironments for NoProjects {
 
 /// The endpoint's required statement chain ends with the row lock read and
 /// its transaction commit; the response renders the locked document.
+#[tokio::test]
+async fn manual_picker_excludes_workspace_devices_registered_by_the_actor() {
+    let database = MysqlRows::start_results(|sql: &str| {
+        assert_eq!(normalize(sql), normalize(&owned_devices_sql(2065)));
+        let row = |id, spec: Value| {
+            vec![
+                ("kinds_id", MysqlValue::I64(id)),
+                ("kinds_user_id", MysqlValue::I32(2065)),
+                ("kinds_name", MysqlValue::Text(format!("device-{id}"))),
+                (
+                    "kinds_json",
+                    MysqlValue::Text(json!({"spec":spec}).to_string()),
+                ),
+            ]
+        };
+        (
+            row(7, json!({})),
+            vec![row(7, json!({})), row(8, json!({"workspaceOwnerId":"99"}))],
+        )
+    })
+    .await;
+    let choices = personal_selection_environments(&database.mysql, 2065)
+        .await
+        .unwrap();
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0]["id"], "7");
+    assert_eq!(choices[0]["project_authorized"], false);
+}
+
 #[tokio::test]
 async fn catalog_reads_the_locked_report_and_renders_the_arrays() {
     let online = json!({
@@ -294,8 +327,19 @@ async fn catalog_reads_the_locked_report_and_renders_the_arrays() {
                         row(vec![("kinds_id", MysqlValue::I64(8))]),
                     ],
                 )
-            } else if sql.contains("LEFT OUTER JOIN") {
-                (row(vec![("kinds_id", MysqlValue::I64(7))]), Vec::new())
+            } else if sql.starts_with("SELECT anon_1.id FROM (SELECT kinds.id AS id") {
+                (
+                    row(vec![("id", MysqlValue::I64(7))]),
+                    vec![
+                        row(vec![("id", MysqlValue::I64(7))]),
+                        row(vec![("id", MysqlValue::I64(10))]),
+                    ],
+                )
+            } else if sql.contains("resource_members.entity_type = 'workspace'") {
+                (
+                    row(vec![("resource_members_resource_id", MysqlValue::I64(7))]),
+                    Vec::new(),
+                )
             } else if sql.contains("kinds.id IN") {
                 (
                     row(vec![
@@ -339,8 +383,9 @@ async fn catalog_reads_the_locked_report_and_renders_the_arrays() {
     database
         .mysql
         .with_transaction(async |transaction| {
-            captured =
-                Some(runner_catalog_rows(transaction, &presence, &NoProjects, 2065, None).await);
+            captured = Some(
+                runner_catalog_rows(transaction, &presence, &NoProjects, 2065, None, None).await,
+            );
             Ok::<(), brz_mysql::MysqlError>(())
         })
         .await
@@ -376,6 +421,13 @@ async fn catalog_reads_the_locked_report_and_renders_the_arrays() {
         ])
     );
     let statements = database.queries();
+    let grants: Vec<_> = statements
+        .iter()
+        .filter(|s| s.contains("resource_members.entity_type = 'workspace'"))
+        .collect();
+    assert_eq!(grants.len(), 2);
+    assert!(grants[0].contains("entity_id = '10'"));
+    assert!(grants[1].contains("entity_id = '7'"));
     // The row lock read is the last device statement before the
     // transaction's commit (`with_transaction` sends `COMMIT`, which the
     // fixture answers without recording).
@@ -416,7 +468,7 @@ async fn project_ids_extend_visibility_and_mark_the_rows() {
         move |sql: &str| {
             let row = |columns: Vec<(&'static str, MysqlValue)>| columns;
             if sql.contains("kinds.user_id = 2065 AND kinds.namespace = 'default'")
-                || sql.contains("LEFT OUTER JOIN")
+                || sql.starts_with("SELECT anon_1.id FROM (SELECT kinds.id AS id")
             {
                 (row(vec![("kinds_id", MysqlValue::I64(7))]), Vec::new())
             } else if sql.contains("kinds.id IN") {
@@ -446,7 +498,8 @@ async fn project_ids_extend_visibility_and_mark_the_rows() {
         .mysql
         .with_transaction(async |transaction| {
             captured = Some(
-                runner_catalog_rows(transaction, &presence, &OneProject, 2065, Some("42")).await,
+                runner_catalog_rows(transaction, &presence, &OneProject, 2065, Some("42"), None)
+                    .await,
             );
             Ok::<(), brz_mysql::MysqlError>(())
         })
@@ -467,7 +520,8 @@ async fn unreadable_project_returns_not_found_before_any_device_read() {
         .mysql
         .with_transaction(async |transaction| {
             captured = Some(
-                runner_catalog_rows(transaction, &presence, &NoProjects, 2065, Some("42")).await,
+                runner_catalog_rows(transaction, &presence, &NoProjects, 2065, Some("42"), None)
+                    .await,
             );
             Ok::<(), brz_mysql::MysqlError>(())
         })

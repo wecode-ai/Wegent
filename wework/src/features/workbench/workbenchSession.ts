@@ -43,6 +43,7 @@ import { publishPluginInvocationCatalog } from '@/features/plugins/pluginInvocat
 import { consumeWorkbenchNewChatRequest } from '@/lib/workbenchComposerFocus'
 import { beginPluginRefreshDiagnostics } from '@/lib/plugin-refresh-diagnostics'
 import type { LocalDeviceApp, UnifiedModel } from '@/types/api'
+import type { RemoteHostRetentionPlan } from './workbenchCloudStatus'
 
 export interface WorkbenchSessionInput extends WorkbenchStreamInput {
   appshotReceiver?: { onOpenWework(): void }
@@ -57,6 +58,8 @@ export interface WorkbenchSessionInput extends WorkbenchStreamInput {
   telemetry: Omit<AiGenerationTelemetryInput, 'contextUsageByRuntimeTask'>
   executorClient: ExecutorClient
   getRemoteProjectRegistrations: ReturnType<typeof useGetRemoteProjectRegistrations>
+  getRemoteHostRetention?: () => RemoteHostRetentionPlan | undefined
+  getRemoteAccountScope?: () => string | undefined
   enqueueRemoteProjectStateMutation: ReturnType<typeof useEnqueueRemoteProjectStateMutation>
   isWorkspaceTabActive: WorkspaceTabActivity | null
   syncRuntimeTaskLifecycle: boolean
@@ -245,16 +248,17 @@ export function createWorkbenchSession(
         notifyComposerAppsListeners()
       })
     } else streams?.update()
+    const active = canNavigate()
     if (observers) {
-      ownerObservations.observe(input.services, input.cloudConnected)
+      ownerObservations.observe(input.services, input.cloudConnected, active)
       workbenchTelemetry.activate()
       coreDshModels.update(input.coreDshModels, input.services.localHarnessModelApi)
     } else {
+      ownerObservations.suspend()
       workbenchTelemetry.deactivate()
       coreDshModels.suspend()
     }
     harnessLauncher.observe(input.harnessAppLaunch)
-    const active = canNavigate()
     const desiredApps = active && input.composerAppsSourceActive ? input.marketplaceCacheKey : ''
     if (desiredApps !== appsKey) {
       unbindApps?.()
@@ -354,6 +358,7 @@ export function createWorkbenchSession(
           diagnostics.suspend()
           notifications.release()
           suspendAppshots()
+          ownerObservations.suspend()
           workbenchTelemetry.deactivate()
           coreDshModels.suspend()
           if (!tabs || !tabId || !isHeld()) {

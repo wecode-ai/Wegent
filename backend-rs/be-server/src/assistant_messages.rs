@@ -5,11 +5,11 @@
 use std::time::Duration;
 
 use brz_http_server::{Query, Response, StatusCode};
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_responses_api::auth::ResponsesUser;
 
 use crate::{
@@ -489,7 +489,7 @@ fn event_id(user: i64, target: &str, client_message_id: &str) -> String {
 }
 
 async fn read_event_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     user: i64,
     target: &str,
     client_message_id: &str,
@@ -605,7 +605,7 @@ fn device_inbox_id(user: i64, device: &str) -> String {
 }
 
 async fn read_inbox_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     user: i64,
     after: i64,
     device: Option<&str>,
@@ -656,7 +656,7 @@ fn page(rows: Vec<StoredEvent>, after: i64) -> Value {
 }
 
 async fn mark_delivered_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     user: i64,
     sequence: i64,
     device: Option<&str>,
@@ -727,16 +727,6 @@ mod tests {
         assert!(EVENT_KIND.len() <= 24);
         assert!(DEVICE_INBOX_KIND.len() <= 24);
         assert!(DELIVERY_REF_KIND.len() <= 24);
-    }
-
-    #[test]
-    fn route_table_owns_create_poll_and_ack() {
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let table =
-            crate::RouteTable::compile(crate::hybrid::load_routes_config(&file).unwrap()).unwrap();
-        assert!(table.matches(&http::Method::GET, "/api/v1/assistant-messages"));
-        assert!(table.matches(&http::Method::POST, "/api/v1/assistant-messages"));
-        assert!(table.matches(&http::Method::POST, "/api/v1/assistant-messages/ack"));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -15,11 +16,13 @@ use super::{
     },
     transcript_search_projection::search_ranges,
     transcript_search_text::{
-        codex_turn_search_regions, AsyncReplySearchProjection, SearchUserPresentations,
+        codex_turn_search_regions_with_mode, AsyncReplySearchProjection, SearchUserPresentations,
     },
     util::{item_type, string_field},
 };
 
+#[cfg(test)]
+use super::transcript_search_text::codex_turn_search_regions;
 #[cfg(all(test, unix))]
 use super::transcript_search_text::codex_turn_search_sources;
 
@@ -143,6 +146,7 @@ fn search_cursor(cursor: &CodexSearchCursor) -> Result<String, String> {
         .map_err(|error| format!("failed to encode Codex transcript search cursor: {error}"))
 }
 
+#[cfg(test)]
 pub(super) async fn search_codex_transcript(
     client: &CodexAppServerClient,
     thread_id: &str,
@@ -150,6 +154,27 @@ pub(super) async fn search_codex_transcript(
     limit: usize,
     excluded_turn_ids: &HashSet<String>,
     presentations: &SearchUserPresentations,
+) -> Result<Value, String> {
+    search_codex_transcript_with_mode(
+        client,
+        thread_id,
+        query,
+        limit,
+        excluded_turn_ids,
+        Arc::new(presentations.clone()),
+        false,
+    )
+    .await
+}
+
+pub(super) async fn search_codex_transcript_with_mode(
+    client: &CodexAppServerClient,
+    thread_id: &str,
+    query: &str,
+    limit: usize,
+    excluded_turn_ids: &HashSet<String>,
+    presentations: Arc<SearchUserPresentations>,
+    outcome_only: bool,
 ) -> Result<Value, String> {
     if limit == 0 {
         return Ok(search_result(Vec::new(), true));
@@ -166,12 +191,13 @@ pub(super) async fn search_codex_transcript(
     if !super::codex_transcript_page::thread_uses_paginated_history(thread) {
         let path = string_field(thread, "path")
             .ok_or_else(|| "Legacy Codex thread metadata is missing rollout path".to_owned())?;
-        return super::codex_legacy_search::search_legacy_transcript(
+        return super::codex_legacy_search::search_legacy_transcript_with_mode(
             path,
             query.to_owned(),
             limit,
             excluded_turn_ids.clone(),
-            presentations.clone(),
+            presentations,
+            outcome_only,
         )
         .await;
     }
@@ -181,7 +207,8 @@ pub(super) async fn search_codex_transcript(
         query,
         limit,
         excluded_turn_ids,
-        presentations,
+        &presentations,
+        outcome_only,
     )
     .await
 }
@@ -193,6 +220,7 @@ async fn search_paginated_codex_transcript(
     limit: usize,
     excluded_turn_ids: &HashSet<String>,
     presentations: &SearchUserPresentations,
+    outcome_only: bool,
 ) -> Result<Value, String> {
     let needle = query.trim();
     let search = CodexSearchQuery {
@@ -200,6 +228,7 @@ async fn search_paginated_codex_transcript(
         needle,
         limit,
         presentations,
+        outcome_only,
     };
     let mut matches = Vec::new();
     let mut cursor = None;
@@ -303,6 +332,7 @@ struct CodexSearchQuery<'a> {
     needle: &'a str,
     limit: usize,
     presentations: &'a SearchUserPresentations,
+    outcome_only: bool,
 }
 
 fn search_turn_items(
@@ -333,11 +363,12 @@ fn search_turn_items(
             Some((id, message_id))
         })
         .collect();
-    for region in codex_turn_search_regions(
+    for region in codex_turn_search_regions_with_mode(
         turn,
         search.presentations,
         Some(search.thread_id),
         reply_projection,
+        search.outcome_only,
     ) {
         let ranges = search_ranges(&region.text, search.needle);
         if ranges.is_empty() {
@@ -787,6 +818,7 @@ mod tests {
                         needle: query["query"].as_str().unwrap(),
                         limit: 250,
                         presentations: &Default::default(),
+                        outcome_only: false,
                     },
                     &turn,
                     CodexSearchCursor {
@@ -829,6 +861,7 @@ mod tests {
                 needle: "needle",
                 limit: 10,
                 presentations: &Default::default(),
+                outcome_only: false,
             },
             &turn,
             CodexSearchCursor {
@@ -867,6 +900,7 @@ mod tests {
                     needle: "needle",
                     limit: 10,
                     presentations: &Default::default(),
+                    outcome_only: false,
                 },
                 &turn,
                 CodexSearchCursor {

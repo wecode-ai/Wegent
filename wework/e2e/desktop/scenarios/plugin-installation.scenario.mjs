@@ -206,8 +206,11 @@ async function verifyBundledCatalogImage(control, slug) {
     'Automatic cloud revalidation did not commit and publish the current device catalog',
     DEFAULT_STEP_TIMEOUT_MS
   )
-  const images = await until(
-    async () => JSON.parse(await control.command('getImageLoadState', selector)),
+  // A live Codex row can replace the disk row between renderer commands.
+  // Capture the source and dimensions of the same decoded image.
+  const [{ src, ...image }] = await until(
+    async () =>
+      JSON.parse(await control.command('getImageLoadState', selector, { value: 'includeSource' })),
     values =>
       values.length === 1 &&
       values[0].complete &&
@@ -216,14 +219,13 @@ async function verifyBundledCatalogImage(control, slug) {
     'The personal-disk card image did not decode after automatic cloud revalidation applied',
     DEFAULT_STEP_TIMEOUT_MS
   )
-  const source = await control.command('getAttribute', selector, { value: 'src' })
-  assert.ok(decodeURIComponent(source).includes(`/${slug}/assets/`))
+  assert.ok(decodeURIComponent(src).includes(`/${slug}/assets/`))
   console.log(
     '[bundled-marketplace-logo] PASS',
     JSON.stringify({
       slug,
       source: 'personal-disk',
-      ...images[0],
+      ...image,
       observedAt,
       beforeSequence: before.catalogRevalidation.sequence,
       applied,

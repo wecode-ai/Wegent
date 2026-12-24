@@ -17,10 +17,23 @@ struct AuthorshipRow {
 }
 
 pub(crate) async fn message_views(
-    mysql: &impl brz_mysql::Mysql,
+    mut mysql: &impl brz_mysql::Mysql,
     viewer_user_id: i64,
     rows: &[MessageRow],
 ) -> Result<Vec<Value>, Value> {
+    message_views_on(&mut mysql, viewer_user_id, rows)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "project message authorship lookup failed");
+            ack_error("INVALID_MESSAGE", "database query failed")
+        })
+}
+
+pub(super) async fn message_views_on(
+    query: &mut impl brz_mysql::MysqlExecutor,
+    viewer_user_id: i64,
+    rows: &[MessageRow],
+) -> brz_mysql::MysqlResult<Vec<Value>> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -59,10 +72,7 @@ pub(crate) async fn message_views(
         .iter()
         .map(|row| StatementArg::Str(row.message_id.clone()))
         .collect();
-    let authors: Vec<AuthorshipRow> = mysql.fetch_all(sql, args).await.map_err(|error| {
-        tracing::error!(%error, "project message authorship lookup failed");
-        ack_error("INVALID_MESSAGE", "database query failed")
-    })?;
+    let authors: Vec<AuthorshipRow> = query.fetch_all(sql, args).await?;
     let authors: HashMap<_, _> = authors
         .into_iter()
         .map(|row| (row.message_id.clone(), row))

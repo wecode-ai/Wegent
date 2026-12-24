@@ -9,6 +9,7 @@
 //! Route the prepared turn to its executor, video worker, or SSE runtime.
 //! Synchronous SSE requests render their result from the persisted turn.
 mod background;
+pub(crate) use background::{dispatch_background_turn, dispatch_scheduled_executor};
 mod chat;
 mod device;
 mod video;
@@ -288,6 +289,17 @@ pub async fn dispatch_create(
         // dispatch fire-and-forget, and forward the pushed events as SSE. Only
         // the non-streaming request renders the queued response.
         if branch == CreateBranch::CallbackStream {
+            if target
+                .url
+                .as_deref()
+                .is_some_and(super::package_runtime::is_target)
+            {
+                recover_before_dispatch(state, &mut request, None).await?;
+                if let Err(error) = mark_subtask_running(state, &request).await {
+                    persist_dispatch_start_failure(state, &request, &error).await;
+                    return Err(error);
+                }
+            }
             let events = super::streaming_bridge::stream_callback(
                 state,
                 &request,
@@ -346,6 +358,22 @@ pub async fn dispatch_create(
     // SSE target (chat-shell): stream the transformed upstream events to the
     // caller (`raw_chat_stream` + `create_streaming_response`).
     if branch == CreateBranch::ChatShellStream {
+        if target
+            .url
+            .as_deref()
+            .is_some_and(super::package_runtime::is_target)
+        {
+            super::sse_sync::claim_embedded_dispatch(state, &request)
+                .await
+                .map_err(|error| {
+                    if error == wegent_responses_streaming::streaming_bridge::SUBTASK_NOT_DISPATCHABLE {
+                        FastApiError::detail(StatusCode::CONFLICT, error)
+                    } else {
+                        tracing::error!(%error, task_id = request.task_id, "embedded Chat dispatch claim failed");
+                        FastApiError::internal()
+                    }
+                })?;
+        }
         let events = super::streaming_bridge::stream(
             state,
             &request,
@@ -631,11 +659,6 @@ pub(super) async fn dispatch_executor_after_subscribe(
 ) -> Result<(), FastApiError> {
     if let Some(url) = target_url {
         if super::package_runtime::is_target(url) {
-            recover_before_dispatch(state, request, None).await?;
-            if let Err(error) = mark_subtask_running(state, request).await {
-                persist_dispatch_start_failure(state, request, &error).await;
-                return Err(error);
-            }
             background::enqueue_chat_shell(state, Some(url), request.clone(), request_id).await?;
         } else {
             // The OpenAPI streaming path creates no Task of its own, so its
@@ -754,8 +777,16 @@ pub(crate) async fn dispatch_chat_turn(
     created_task: Option<crate::internal_callback::emitter::CreatedTask>,
     device_id: Option<&str>,
 ) -> Result<(), FastApiError> {
-    // `dispatcher.py:121-127`: resolve the device route before routing and
-    // before the subtask turns RUNNING.
+    // Subscription dispatch verified its assistant before entering this seam.
+    let device_id = device_id.filter(|id| !id.is_empty());
+    if device_id.is_some() && !request.is_subscription {
+        super::recover_executor::verify_device_chat_binding(state, request)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, task_id = request.task_id, "device assistant validation failed");
+                FastApiError::internal()
+            })?;
+    }
     let resolved_device = resolve_device_route_id(state, request, device_id).await?;
     let shell = routing::shell_type(request);
     let target = chat_target(request, &shell, resolved_device.as_deref());
@@ -766,7 +797,9 @@ pub(crate) async fn dispatch_chat_turn(
         enqueue_executor_dispatch(state, url, request, created_task);
         return Ok(());
     }
-    recover_before_dispatch(state, request, device_id).await?;
+    if device_id.is_none() {
+        recover_before_dispatch(state, request, None).await?;
+    }
     if target.mode == routing::CommunicationMode::Websocket {
         let Some(route) = resolved_device.as_deref() else {
             tracing::error!(task_id = request.task_id, "device dispatch has no route");

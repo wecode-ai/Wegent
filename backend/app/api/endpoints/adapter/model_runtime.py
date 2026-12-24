@@ -22,7 +22,6 @@ from app.services.model_runtime import stateless_runtime_service
 router = APIRouter()
 
 
-@router.post("/responses", response_model=StatelessResponseCreateResult)
 async def create_stateless_response(
     request: StatelessResponseCreateRequest,
     db: Session = Depends(get_db),

@@ -19,6 +19,10 @@ mod entities;
 #[cfg(test)]
 use serde_json::Value;
 
+fn user_columns() -> &'static str {
+    "users.id AS users_id, users.user_name AS users_user_name"
+}
+
 pub(crate) const COORDINATION_COLUMNS: &str = "project_chat_messages.status AS project_chat_messages_status, \
     project_chat_messages.metadata AS project_chat_messages_metadata";
 
@@ -30,12 +34,15 @@ fn messages_statement(tasks: &[String], messages: &[String]) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    format!(
-        "SELECT project_chat_messages.task_id AS project_chat_messages_task_id, \
+    let columns = {
+        "project_chat_messages.task_id AS project_chat_messages_task_id, \
          project_chat_messages.message_id AS project_chat_messages_message_id, \
          project_chat_messages.status AS project_chat_messages_status, \
          project_chat_messages.content AS project_chat_messages_content, \
-         project_chat_messages.updated_at AS project_chat_messages_updated_at \n\
+         project_chat_messages.updated_at AS project_chat_messages_updated_at"
+    };
+    format!(
+        "SELECT {columns} \n\
          FROM project_chat_messages \n\
          WHERE project_chat_messages.task_id IN ({}) \
          AND project_chat_messages.message_id IN ({}) \
@@ -48,8 +55,9 @@ fn messages_statement(tasks: &[String], messages: &[String]) -> String {
 }
 
 pub(crate) fn coordination_statement(message_id: &str) -> String {
+    let columns = { COORDINATION_COLUMNS };
     format!(
-        "SELECT {COORDINATION_COLUMNS} \nFROM project_chat_messages \n\
+        "SELECT {columns} \nFROM project_chat_messages \n\
          WHERE project_chat_messages.message_id = '{message_id}'"
     )
 }
@@ -72,9 +80,10 @@ pub fn has_permission(user_role: &str, required_role: &str) -> bool {
     role_level(user_role) <= role_level(required_role)
 }
 
-/// Shared ordered assignment-event query for transactional and ordinary reads.
-pub fn item_comments_query() -> String {
-    ordered_comments_query("")
+/// The Issue row serializes its assignments. Never take locks across the
+/// project-wide comment index when two different Issues are being assigned.
+pub fn locked_assignment_comments_query() -> String {
+    format!("{} FOR UPDATE", assignment_query("?", true))
 }
 
 fn ordered_comments_query(comment_filter: &str) -> String {
@@ -94,6 +103,15 @@ fn ordered_comments_query(comment_filter: &str) -> String {
 /// the item ids as inlined quoted literals in an `IN (...)` list and the
 /// `event_type` JSON access through the `CASE ... WHEN 'null'` coalesce form.
 pub fn assignment_comments_query(item_ids: &[String]) -> String {
+    let quoted = item_ids
+        .iter()
+        .map(|id| format!("'{id}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assignment_query(&quoted, item_ids.len() > 1)
+}
+
+fn assignment_query(quoted: &str, by_issue: bool) -> String {
     const ASSIGNMENT_COMMENT_COLUMNS: &str = "loop_items.id AS loop_items_id, \
         loop_items.resource_type AS loop_items_resource_type, \
         loop_items.loop_item_id AS loop_items_loop_item_id, \
@@ -103,17 +121,11 @@ pub fn assignment_comments_query(item_ids: &[String]) -> String {
         loop_items.created_at AS loop_items_created_at, \
         loop_items.updated_at AS loop_items_updated_at";
 
-    // The Source uses the Issue FK for batches. Single-item history needs no hint.
-    let index_hint = if item_ids.len() > 1 {
+    let index_hint = if by_issue {
         "/*+ JOIN_INDEX(loop_items ix_loop_items_loop_item_id) */ "
     } else {
         ""
     };
-    let quoted = item_ids
-        .iter()
-        .map(|id| format!("'{id}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
     format!(
         "SELECT {index_hint}{ASSIGNMENT_COMMENT_COLUMNS} \nFROM loop_items \n\
          WHERE loop_items.loop_item_id IN ({quoted}) \
@@ -151,7 +163,7 @@ pub fn visible_item_filter_sql(user_id: i32, default_security: &str) -> String {
 
 /// The five related-item branches share the current single-table schema.
 pub async fn is_related_item_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     item_id: &str,
     user_id: i32,
 ) -> MysqlResult<bool> {
@@ -202,7 +214,7 @@ pub fn related_item_predicate_sql(user_id: i32) -> String {
 }
 
 pub async fn find_external_project_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     item_id: &str,
 ) -> MysqlResult<Option<BoardProjectRow>> {
     let Some((key, number)) = split_external_item_id(item_id) else {
@@ -233,7 +245,7 @@ pub async fn find_external_project_on(
 }
 
 pub async fn item_metadata_for_ids_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     item_ids: &[String],
 ) -> MysqlResult<std::collections::HashMap<String, Option<serde_json::Value>>> {
     if item_ids.is_empty() {
@@ -423,10 +435,11 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
             .map(|id| format!("'{id}'"))
             .collect::<Vec<_>>()
             .join(", ");
+        let columns = { LATEST_EXECUTION_COLUMNS.to_owned() };
         self.mysql
             .fetch_all(
                 &format!(
-                    "SELECT {LATEST_EXECUTION_COLUMNS} \nFROM loop_item_executions \n\
+                    "SELECT {columns} \nFROM loop_item_executions \n\
                      WHERE loop_item_executions.id IN (SELECT max(loop_item_executions.id) \
                      AS max_1 \nFROM loop_item_executions \n\
                      WHERE loop_item_executions.loop_item_id IN ({quoted}) \
@@ -460,11 +473,12 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
             #[mysql(rename = "users_user_name")]
             user_name: String,
         }
+        let columns = user_columns();
         let rows: Vec<UserNameRow> = self
             .mysql
             .fetch_all(
                 &format!(
-                    "SELECT users.id AS users_id, users.user_name AS users_user_name \n\
+                    "SELECT {columns} \n\
                      FROM users \nWHERE users.id IN ({listed})"
                 ),
                 (),
@@ -503,12 +517,15 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
             #[mysql(rename = "loop_items_created_by_user_id")]
             created_by_user_id: Option<i32>,
         }
+        let columns = {
+            "loop_items.id AS loop_items_id, loop_items.name AS loop_items_name, \
+                     loop_items.title AS loop_items_title, loop_items.created_by_user_id AS loop_items_created_by_user_id"
+        };
         let rows: Vec<LabeledAgentRow> = self
             .mysql
             .fetch_all(
                 &format!(
-                    "SELECT loop_items.id AS loop_items_id, loop_items.name AS loop_items_name, \
-                     loop_items.title AS loop_items_title, loop_items.created_by_user_id AS loop_items_created_by_user_id \nFROM loop_items \n\
+                    "SELECT {columns} \nFROM loop_items \n\
                      WHERE loop_items.id IN ({quoted}) \
                      AND loop_items.resource_type IN ('chat_agent')"
                 ),
@@ -553,11 +570,12 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
             #[mysql(rename = "kinds_name")]
             name: Option<String>,
         }
+        let columns = { "kinds.id AS kinds_id, kinds.name AS kinds_name" };
         let rows: Vec<TeamNameRow> = self
             .mysql
             .fetch_all(
                 &format!(
-                    "SELECT kinds.id AS kinds_id, kinds.name AS kinds_name \n\
+                    "SELECT {columns} \n\
                      FROM kinds \nWHERE kinds.id IN ({listed})"
                 ),
                 (),

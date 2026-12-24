@@ -37,6 +37,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::local::app_ipc::AppIpcError;
+use crate::plugin_account_auth::{authorization::AuthorizationScope, local_lifecycle};
 
 use super::util::string_field;
 use tools::{parse_tool_spec, resolve_auth_tool, LocalAuthToolSpec};
@@ -69,6 +70,8 @@ pub(crate) use connection_tools::{
 mod github_cli;
 pub(crate) mod gitlab_cli;
 mod logout;
+pub(crate) use logout::retry_logout;
+use logout::{logout_local, logout_local_with_scope};
 mod python;
 mod tools;
 
@@ -274,6 +277,37 @@ pub(crate) fn is_native_git_target(payload: &Value) -> bool {
 }
 
 pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
+    if payload["reuseLocalAuth"] == true {
+        // Probe only. The UI owns the decision to open a new authorization session.
+        let (root, spec) = resolve_request(&payload).await?;
+        let _operation = QrAuthOperation::begin(&root)?;
+        let sync = prepare_login_sync(&root, &payload, &spec).ok_or_else(|| {
+            AppIpcError::new(
+                "plugin_auth_invalid_request",
+                "Expected a local sync target",
+            )
+        })?;
+        let mut probe = payload;
+        probe["prepareRuntime"] = json!(true);
+        let managed = spec.managed_recovery_environment.is_some();
+        if managed && !health::prefers_local_login(&spec, &probe) {
+            drop(sync);
+            return health::managed_health(&root, &spec, &probe).await;
+        }
+        let profile = logout::profile(&spec, false).await?;
+        let local = health::probe_local_health(&root, &spec, &probe).await?;
+        if managed && !health::local_probe_is_final(&local) {
+            drop(profile);
+            drop(sync);
+            return health::project_managed_health(&root, &spec, &probe, Some(Ok(local))).await;
+        }
+        if local["status"] == "ok" && can_register_local_login(&spec, &local) {
+            local_lifecycle::queue_login(sync, Some(profile))
+                .await
+                .map_err(|e| AppIpcError::new(e.0, e.0))?;
+        }
+        return Ok(local);
+    }
     if gitlab_cli::is_target(&payload) {
         return gitlab_cli::start(&payload).await;
     }
@@ -285,7 +319,9 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
         return start_browser_auth(payload, plugin_root, spec).await;
     }
     let _operation = QrAuthOperation::begin(&plugin_root)?;
+    let sync = prepare_login_sync(&plugin_root, &payload, &spec);
     let tool = resolve_auth_tool(spec.tool.as_ref(), true).await?;
+    let _profile = logout::login_profile(&spec).await?;
     let result = run_plugin_command(
         &plugin_root,
         &spec.start,
@@ -293,19 +329,19 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
         spec.timeout_seconds,
     )
     .await?;
+    drop(_profile);
     let qr_image = read_qr_image(&result, &spec.qr_field)?;
     let response = normalize_status_response(&result, &spec, qr_image);
     if response["status"] == "ok" {
-        return Ok(complete_registration(&plugin_root, &spec, &payload, None, response, "").await);
+        return Ok(
+            complete_registration(&plugin_root, &spec, &payload, None, response, "", sync).await,
+        );
     }
     Ok(response)
 }
 
 pub async fn poll(payload: Value) -> Result<Value, AppIpcError> {
-    if gitlab_cli::is_target(&payload) {
-        return poll_browser_auth(&payload).await;
-    }
-    if github_cli::is_target(&payload) {
+    if gitlab_cli::is_target(&payload) || github_cli::is_target(&payload) {
         return poll_browser_auth(&payload).await;
     }
     let (plugin_root, spec) = resolve_request(&payload).await?;
@@ -313,10 +349,12 @@ pub async fn poll(payload: Value) -> Result<Value, AppIpcError> {
         return poll_browser_auth(&payload).await;
     }
     let _operation = QrAuthOperation::begin(&plugin_root)?;
+    let sync = prepare_login_sync(&plugin_root, &payload, &spec);
     // Force non-blocking poll regardless of manifest args.
     let mut command = spec.poll.clone();
     ensure_wait_seconds_zero(&mut command);
     let tool = resolve_auth_tool(spec.tool.as_ref(), false).await?;
+    let _profile = logout::login_profile(&spec).await?;
     let result = run_plugin_command(
         &plugin_root,
         &command,
@@ -324,10 +362,13 @@ pub async fn poll(payload: Value) -> Result<Value, AppIpcError> {
         DEFAULT_COMMAND_TIMEOUT_SECONDS,
     )
     .await?;
+    drop(_profile);
     let qr_image = read_qr_image(&result, &spec.qr_field).ok().flatten();
     let response = normalize_status_response(&result, &spec, qr_image);
     if response["status"] == "ok" {
-        return Ok(complete_registration(&plugin_root, &spec, &payload, None, response, "").await);
+        return Ok(
+            complete_registration(&plugin_root, &spec, &payload, None, response, "", sync).await,
+        );
     }
     Ok(response)
 }
@@ -361,6 +402,9 @@ pub async fn logout(payload: Value) -> Result<Value, AppIpcError> {
     .await;
     if !managed {
         return logout_local_with_scope(&plugin_root, &spec, "local").await;
+    }
+    if AuthIntent::from_request(&payload) == AuthIntent::LocalWithSync {
+        return logout::on_device(&plugin_root, &spec).await;
     }
     logout_with_spec(&plugin_root, &spec).await
 }
@@ -400,7 +444,7 @@ async fn logout_with_spec(root: &Path, spec: &LocalAuthSpec) -> Result<Value, Ap
     if !spec.account_auth {
         return logout_local(root, spec).await;
     }
-    let scope = crate::plugin_account_auth::authorization::AuthorizationScope::capture();
+    let scope = AuthorizationScope::capture();
     let current = AtomicBool::new(true);
     logout::complete(
         async {
@@ -464,40 +508,6 @@ async fn cancel_browser_auth_sessions(matches: impl Fn(&BrowserAuthSession) -> b
     }
 }
 
-async fn logout_local(plugin_root: &Path, spec: &LocalAuthSpec) -> Result<Value, AppIpcError> {
-    logout_local_with_scope(
-        plugin_root,
-        spec,
-        if spec.account_auth {
-            "managed"
-        } else {
-            "local"
-        },
-    )
-    .await
-}
-
-async fn logout_local_with_scope(
-    plugin_root: &Path,
-    spec: &LocalAuthSpec,
-    scope: &str,
-) -> Result<Value, AppIpcError> {
-    if spec.logout.is_empty() {
-        return Ok(json!({ "status": "ok", "deleted": false }));
-    }
-    let tool = resolve_auth_tool(spec.tool.as_ref(), false).await?;
-    let context = json!({"purpose":"local", "action_scope":scope});
-    let result = run_plugin_command_with_context(
-        plugin_root,
-        &spec.logout,
-        tool.as_deref(),
-        DEFAULT_COMMAND_TIMEOUT_SECONDS,
-        Some(&context),
-    )
-    .await?;
-    Ok(normalize_status_response(&result, spec, None))
-}
-
 pub async fn cancel(payload: Value) -> Result<Value, AppIpcError> {
     let session_id = request_session_id(&payload)?;
     let mut sessions = browser_auth_sessions().lock().await;
@@ -530,7 +540,6 @@ fn canonical_plugin_root(plugin_root: &Path) -> Result<PathBuf, AppIpcError> {
     })
 }
 
-#[cfg(test)]
 fn load_local_auth_spec(
     plugin_root: &Path,
     connector_slug: Option<&str>,
@@ -608,6 +617,7 @@ async fn start_browser_auth_prepared(
     let task_state = Arc::clone(&state);
     let task_session_id = session_id.clone();
     let reservation = BrowserAuthReservation(Arc::new(AtomicBool::new(true)));
+    let sync = prepare_login_sync(&plugin_root, &payload, &spec);
     let task = tokio::spawn(async move {
         let _reservation = reservation;
         let authorization_context =
@@ -637,6 +647,7 @@ async fn start_browser_auth_prepared(
                         Some(&proof),
                         browser_session_state("ok", "Authorization verified", &task_session_id),
                         &task_session_id,
+                        None,
                     )
                     .await;
                     response["sessionId"] = json!(task_session_id);
@@ -667,6 +678,18 @@ async fn start_browser_auth_prepared(
             "Complete authorization in the browser",
             &task_session_id,
         );
+        let _profile = if authorization_context.is_none() {
+            match logout::login_profile(&spec).await {
+                Ok(lease) => lease,
+                Err(error) => {
+                    *task_state.lock().await =
+                        browser_session_state("error", &error.code, &task_session_id);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let started = run_plugin_command_with_context(
             &plugin_root,
             &spec.start,
@@ -711,6 +734,7 @@ async fn start_browser_auth_prepared(
                 .map(|attempt| attempt.context()),
         )
         .await;
+        drop(_profile);
         let mut final_state = match verified {
             Ok(result) => {
                 let normalized = normalize_status_response(&result, &spec, None);
@@ -749,6 +773,7 @@ async fn start_browser_auth_prepared(
                 trusted_attempt.as_ref(),
                 final_state,
                 &task_session_id,
+                sync,
             )
             .await;
         }
@@ -786,6 +811,22 @@ async fn start_browser_auth_prepared(
     ))
 }
 
+fn prepare_login_sync(
+    root: &Path,
+    target: &Value,
+    spec: &LocalAuthSpec,
+) -> Option<local_lifecycle::PreparedLogin> {
+    let reuse = target["reuseLocalAuth"] == true;
+    (spec.account_auth && AuthIntent::from_request(target) == AuthIntent::LocalWithSync)
+        .then(|| local_lifecycle::prepare_login(root, &spec.connector_slug, reuse))
+}
+
+// The renderer selects the login flow. Only the plugin's verified ordinary
+// profile can supply a credential without an isolated recovery proof.
+fn can_register_local_login(spec: &LocalAuthSpec, health: &Value) -> bool {
+    spec.managed_recovery_environment.is_none() || health::independent_local_profile(health)
+}
+
 async fn complete_registration(
     root: &Path,
     spec: &LocalAuthSpec,
@@ -793,32 +834,37 @@ async fn complete_registration(
     proof: Option<&crate::plugin_account_auth::authorization::AuthorizedAttempt>,
     fallback: Value,
     session_id: &str,
+    sync: Option<local_lifecycle::PreparedLogin>,
 ) -> Value {
+    if let Some(login) = sync {
+        if !can_register_local_login(spec, &fallback) {
+            return browser_session_state("error", "plugin_auth_invalid_request", session_id);
+        }
+        return local_lifecycle::queue_login(login, None).await.map_or_else(
+            |error| browser_session_state("error", error.0, session_id),
+            |()| fallback,
+        );
+    }
     // QR responses complete synchronously; browser sessions report progress separately.
     let timeout = Duration::from_secs(if session_id.is_empty() { 10 } else { 90 });
     if !AuthIntent::from_request(target).registers(spec.account_auth) {
         return fallback;
     }
-    crate::plugin_account_auth::local_lifecycle::register(
-        root,
-        &spec.connector_slug,
-        target,
-        proof,
-        timeout,
-    )
-    .await
-    .map(completed_managed_result)
-    .unwrap_or_else(|error| {
-        let mut response = browser_session_state("error", error.0, session_id);
-        response["managedState"] = json!("unavailable");
-        response["reasonCode"] = json!(error.0);
-        completed_managed_result(response)
-    })
+    let response = local_lifecycle::register(root, &spec.connector_slug, target, proof, timeout)
+        .await
+        .unwrap_or_else(|error| {
+            let mut response = browser_session_state("error", error.0, session_id);
+            response["managedState"] = json!("unavailable");
+            response["reasonCode"] = json!(error.0);
+            response
+        });
+    // An isolated OAuth proof says nothing about the ordinary CLI credential.
+    completed_managed_result(response, proof.is_none().then_some(true))
 }
 
 /// Registration tasks have ended; a non-ready cloud result must not keep the UI polling.
-fn completed_managed_result(mut response: Value) -> Value {
-    response["localAvailable"] = json!(true);
+fn completed_managed_result(mut response: Value, local_available: Option<bool>) -> Value {
+    response["localAvailable"] = json!(local_available);
     response["actionScope"] = json!("managed");
     if response["status"] != "ok" {
         response["status"] = json!("error");
@@ -895,14 +941,6 @@ fn browser_session_state(status: &str, hint: &str, session_id: &str) -> Value {
         "hint": hint,
         "sessionId": session_id,
     })
-}
-
-async fn account_lifecycle(
-    root: &Path,
-    spec: &LocalAuthSpec,
-    action: &str,
-) -> Result<Option<Value>, AppIpcError> {
-    account_lifecycle_target(root, spec, action, &Value::Null).await
 }
 
 async fn account_lifecycle_target(

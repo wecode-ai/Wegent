@@ -7,7 +7,6 @@ use wegent_identity::auth;
 
 mod api_keys;
 pub mod auth_login;
-mod dingtalk_jsapi_sign;
 mod internal_api_keys;
 pub mod state;
 pub mod wework_auth;

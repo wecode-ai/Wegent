@@ -318,6 +318,7 @@ pub(crate) async fn request_for_task(
             subtask_bot_resolved: false,
             attachment_ids: &[],
         },
+        None,
     )
     .await
     .map_err(|error| anyhow::anyhow!("managed project request preparation failed: {error:?}"))?;
@@ -336,7 +337,7 @@ pub(crate) async fn request_for_task(
     Ok(request)
 }
 
-fn add_board_capabilities(request: &mut ExecutionRequest, labels: &Value) -> Result<()> {
+pub(crate) fn add_board_capabilities(request: &mut ExecutionRequest, labels: &Value) -> Result<()> {
     // A delegated Team receives the work and returns its result through the Task.
     // Its native children share the shell process, so adding a primary-only
     // board credential here would also authorize the children.
@@ -451,7 +452,8 @@ async fn dispatch_inner(
                 .as_deref()
                 .context("Executor target is unavailable")?;
             if request.is_subscription {
-                let dispatch = crate::executor_binding::dispatch_request(state, request)
+                let issued = chrono::Utc::now().timestamp();
+                let dispatch = crate::executor_binding::dispatch_request_at(state, request, issued)
                     .map_err(anyhow::Error::msg)?;
                 let url = create::executor_client::executor_responses_url(target_url);
                 return crate::responses::dispatch::send_executor(&http, &url, &dispatch)

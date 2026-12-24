@@ -56,10 +56,7 @@ type AiChatModalProps = {
     localProject: ProjectWithTasks | null,
     deviceWorkspaceId: number | null
   ) => Promise<void> | void
-  prepareTask?: (
-    address: RuntimeTaskAddress,
-    localProject: ProjectWithTasks | null
-  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
+  prepareTask?: UseProjectRuntimeTaskComposerOptions['prepareTask']
   embedded?: boolean
   issueRun?: IssueConversationRun
   resolveTaskInput?: UseProjectRuntimeTaskComposerOptions['resolveTaskInput']
@@ -397,6 +394,7 @@ export function AiChatModal({
           resolveDeviceId={run?.resolveDeviceId}
           panelProps={{
             modelControls: run?.modelControls,
+            allowConversationToolSelection: !run,
             composerHeader: run?.composerHeader,
             source: null,
             catalogWorkspace:
@@ -478,6 +476,7 @@ export function AiChatModal({
             initialAddress={conversationAddress}
             onAddressChange={rememberAddress}
             runtimeContext={runtimeContext}
+            allowConversationToolSelection
             sendEphemeral={false}
             emptyStateText={t('workbench.task_conversation_empty', '该任务还没有对话记录。')}
             placeholder={t('workbench.quick_reply_task', '快速回复这个任务')}
@@ -588,6 +587,7 @@ export function AiChatModal({
               initialAddress={conversationAddress}
               onAddressChange={rememberAddress}
               runtimeContext={runtimeContext}
+              allowConversationToolSelection
               sendEphemeral={false}
               emptyStateText={t('workbench.task_conversation_empty', '该任务还没有对话记录。')}
               placeholder={t('workbench.quick_reply_task', '快速回复这个任务')}
@@ -675,11 +675,6 @@ export function AiChatModal({
             variant="unstyled"
             type="button"
             data-testid="ai-chat-new-conversation"
-            title={
-              composeNew
-                ? t('workbench.project_space_chat.back_to_conversation')
-                : t('workbench.project_space_chat.new_conversation')
-            }
             aria-label={
               composeNew
                 ? t('workbench.project_space_chat.back_to_conversation')

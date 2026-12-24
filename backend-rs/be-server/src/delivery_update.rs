@@ -1,4 +1,4 @@
-//! Atomic edits of delivered artifacts. Initial publication remains Python-owned.
+//! Atomic edits of delivered artifacts. Initial publication is handled separately.
 
 use std::collections::HashSet;
 
@@ -116,7 +116,7 @@ fn storage_error() -> HttpError {
     )
 }
 
-fn safe_path(path: &str) -> bool {
+pub(crate) fn safe_path(path: &str) -> bool {
     !path.is_empty()
         && path.chars().count() <= 700
         && !path.contains('\\')
@@ -373,7 +373,7 @@ async fn update_delivery(
     )
 }
 
-fn message_count(chat: Option<&Value>) -> usize {
+pub(crate) fn message_count(chat: Option<&Value>) -> usize {
     chat.and_then(|value| value.get("messages")?.as_array())
         .map_or(0, |messages| {
             messages
@@ -444,7 +444,7 @@ async fn commit_update<T: MysqlTransaction>(
 }
 
 /// Match the Python LoopNode adapter: sentinels apply only to actual NOT NULL columns.
-fn asset_insert_sql(required: &HashSet<String>) -> String {
+pub(crate) fn asset_insert_sql(required: &HashSet<String>) -> String {
     let columns = [
         "id",
         "resource_type",
@@ -492,7 +492,7 @@ fn asset_insert_sql(required: &HashSet<String>) -> String {
     loop_node_storage::insert_sql(&columns, &values, required)
 }
 
-async fn cleanup(state: &AppState, keys: &[&str]) {
+pub(crate) async fn cleanup(state: &AppState, keys: &[&str]) {
     for key in keys.iter().filter(|key| !key.is_empty()) {
         if delivery_storage::delete_object(&state.attachment_http, key)
             .await

@@ -265,7 +265,12 @@ it.each([false, true])(
       expect(find('cloud-todo-detail-title')).toHaveProperty('value', issue.title)
       expect(find('cloud-todo-state-summary')?.textContent).toContain('Release group')
       expect(find('cloud-todo-detail-content')?.textContent).toContain(issue.description)
-      expect(find('independent-issue-activity-list')?.textContent).toContain('Ready for review.')
+      const activityText = () => find('independent-issue-activity-list')?.textContent
+      expect(activityText()).toMatch(/The checklist is complete\.[\s\S]*Ready for review\./)
+      act(() => find('issue-activity-sort')?.click())
+      expect(activityText()).toMatch(/Ready for review\.[\s\S]*The checklist is complete\./)
+      act(() => find('issue-activity-sort')?.click())
+      expect(activityText()).toMatch(/The checklist is complete\.[\s\S]*Ready for review\./)
       expect(find('cloud-task-activity-card-comment-1')?.textContent).toContain('Ready for review.')
       expect(find('cloud-task-activity-replies-comment-1')?.textContent).toContain(
         'I added the review notes.'

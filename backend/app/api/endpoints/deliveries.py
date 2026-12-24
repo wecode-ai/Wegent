@@ -215,7 +215,6 @@ def _delivery_response(db: Session, delivery: Delivery) -> DeliveryResponse:
     )
 
 
-@router.get("/cloud-work-items/my-work", response_model=MyWorkListResponse)
 def list_my_work(
     limit: int = Query(default=MY_WORK_ITEM_LIMIT, ge=1, le=MY_WORK_ITEM_LIMIT),
     cursor: str | None = Query(default=None, max_length=2048),
@@ -250,40 +249,50 @@ def list_my_work(
     )
 
 
-@router.get(
-    "/loop-items/{item_id}/collaborators",
-    response_model=list[LoopItemCollaboratorResponse],
-)
+def _collaborator_user(
+    request: Request,
+    project_id: str | None = None,
+    user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+) -> User:
+    """Only accept task credentials for a project matched by the Issue lookup."""
+    if project_id and project_id.strip():
+        return user
+    if getattr(request.state, "execution_task_identity", None) is not None or (
+        request.method == "POST"
+        and getattr(request.state, "user_session_id", None) != user.id
+    ):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User session required")
+    return user
+
+
 def list_loop_item_collaborators(
     item_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_flexible_for_executor),
+    current_user: User = Depends(_collaborator_user),
+    project_id: str | None = None,
 ) -> list[LoopItemCollaboratorResponse]:
-    collaborators = loop_item_service.list_collaborators(db, item_id, current_user.id)
+    collaborators = loop_item_service.list_collaborators(
+        db, item_id, current_user.id, project_id=project_id
+    )
     return [
         LoopItemCollaboratorResponse.model_validate(collaborator)
         for collaborator in collaborators
     ]
 
 
-@router.post(
-    "/loop-items/{item_id}/collaborators",
-    response_model=LoopItemCollaboratorResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def add_loop_item_collaborator(
     item_id: str,
     values: LoopItemCollaboratorCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_collaborator_user),
+    project_id: str | None = None,
 ) -> LoopItemCollaboratorResponse:
     collaborator = loop_item_service.add_collaborator(
-        db, item_id, values.user_id, current_user.id
+        db, item_id, values.user_id, current_user.id, project_id=project_id
     )
     return LoopItemCollaboratorResponse.model_validate(collaborator)
 
 
-@router.get("/runtime-tasks/loop-item", response_model=LoopItemResponse)
 def find_runtime_task_loop_item(
     device_id: str = Query(min_length=1),
     task_id: str = Query(min_length=1),
@@ -296,11 +305,6 @@ def find_runtime_task_loop_item(
     return _loop_item_response(db, item, current_user)
 
 
-@router.post(
-    "/cloud-projects/{project_id}/tasks",
-    response_model=LoopItemTaskBindingResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def bind_cloud_project_task(
     project_id: int,
     values: LoopItemTaskBind,
@@ -313,7 +317,6 @@ def bind_cloud_project_task(
     return LoopItemTaskBindingResponse.model_validate(binding)
 
 
-@router.delete("/runtime-tasks/cloud-context", status_code=status.HTTP_204_NO_CONTENT)
 def unbind_runtime_task_cloud_context(
     values: LoopItemTaskBind,
     db: Session = Depends(get_db),
@@ -322,7 +325,6 @@ def unbind_runtime_task_cloud_context(
     loop_item_service.unbind_cloud_context(db, values, account.user.id)
 
 
-# @router.get('/cloud-projects/{project_id}/loop-items')  # Public route handled by Rust.
 @reference_router.get(
     "/cloud-projects/{project_id}/loop-items",
     response_model=LoopItemListResponse,
@@ -346,7 +348,6 @@ def list_loop_items(
     return LoopItemListResponse(items=items)
 
 
-# @router.get('/cloud-projects/{project_id}/loop-item-pages')  # Public route handled by Rust.
 @reference_router.get(
     "/cloud-projects/{project_id}/loop-item-pages",
     response_model=LoopItemPageResponse,
@@ -385,7 +386,6 @@ def list_loop_item_page(
     )
 
 
-# @router.post('/cloud-projects/{project_id}/loop-items')  # Public route handled by Rust.
 @reference_router.post(
     "/cloud-projects/{project_id}/loop-items",
     response_model=LoopItemResponse,
@@ -497,10 +497,6 @@ async def create_loop_item(
     return response
 
 
-@router.post(
-    "/cloud-projects/{project_id}/loop-items/reorder",
-    response_model=LoopItemListResponse,
-)
 def reorder_loop_items(
     project_id: int,
     values: LoopItemReorder,
@@ -523,7 +519,6 @@ def reorder_loop_items(
     )
 
 
-@router.get("/loop-items/{item_id}", response_model=LoopItemDetailResponse)
 def get_loop_item(
     item_id: str,
     request: Request,
@@ -558,7 +553,6 @@ def get_loop_item(
     return response
 
 
-@router.post("/loop-items/{item_id}/read", response_model=LoopItemReadResponse)
 def mark_loop_item_read(
     item_id: str,
     values: LoopItemRead | None = None,
@@ -566,9 +560,9 @@ def mark_loop_item_read(
     current_user: User = Depends(get_current_user),
 ) -> LoopItemReadResponse:
     if external_loop_item_provider.is_external_item(db, item_id):
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "External provider tasks do not support Wegent read state",
+        detail = external_loop_item_provider.get(db, item_id, current_user.id)
+        return LoopItemReadResponse.model_validate(
+            {**detail, "notifications_marked_read": 0}
         )
     item, notifications_marked_read = loop_item_service.mark_read(
         db,
@@ -585,9 +579,6 @@ def mark_loop_item_read(
     )
 
 
-@router.patch(
-    "/loop-items/{item_id}", response_model=LoopItemResponse | LoopItemDetailResponse
-)
 async def update_loop_item(
     item_id: str,
     values: LoopItemUpdate,
@@ -845,7 +836,6 @@ async def update_loop_item(
     )
 
 
-@router.delete("/loop-items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
 def archive_loop_item(
     item_id: str,
     background_tasks: BackgroundTasks,
@@ -865,7 +855,6 @@ def archive_loop_item(
         background_tasks.add_task(emit_issue_assignments_changed, item.assignee_user_id)
 
 
-# @router.get('/cloud-projects/{project_id}/archived-loop-items')  # Public route handled by Rust.
 @reference_router.get(
     "/cloud-projects/{project_id}/archived-loop-items",
     response_model=ArchivedLoopItemPageResponse,
@@ -921,10 +910,6 @@ def list_archived_loop_items(
     )
 
 
-@router.post(
-    "/loop-items/{item_id}/restore",
-    response_model=LoopItemRestoreResponse,
-)
 def restore_loop_item(
     item_id: str,
     db: Session = Depends(get_db),
@@ -945,11 +930,6 @@ def restore_loop_item(
     )
 
 
-@router.post(
-    "/loop-items/{item_id}/comments",
-    response_model=LoopItemCommentResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def add_loop_item_comment(
     item_id: str,
     values: LoopItemCommentCreate,
@@ -967,10 +947,6 @@ def add_loop_item_comment(
     )
 
 
-@router.get(
-    "/loop-items/{item_id}/comments",
-    response_model=list[LoopItemCommentResponse],
-)
 def list_loop_item_comments(
     item_id: str,
     db: Session = Depends(get_db),
@@ -989,11 +965,6 @@ def list_loop_item_comments(
     ]
 
 
-@router.post(
-    "/loop-items/{item_id}/assignments",
-    response_model=IssueAssignmentCreateResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 async def create_issue_assignment(
     item_id: str,
     values: IssueAssignmentCreate,
@@ -1163,10 +1134,6 @@ async def create_issue_assignment(
     )
 
 
-@router.delete(
-    "/loop-items/{item_id}/assignments/{assignment_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
 def remove_issue_assignment(
     item_id: str,
     assignment_id: str,
@@ -1194,10 +1161,6 @@ def remove_issue_assignment(
     )
 
 
-@router.get(
-    "/loop-items/{item_id}/attachments",
-    response_model=list[LoopItemAttachmentResponse],
-)
 def list_loop_item_attachments(
     item_id: str,
     db: Session = Depends(get_db),
@@ -1213,11 +1176,6 @@ def list_loop_item_attachments(
     return [LoopItemAttachmentResponse.model_validate(item) for item in attachments]
 
 
-@router.post(
-    "/loop-items/{item_id}/attachments",
-    response_model=LoopItemAttachmentResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def add_loop_item_attachment(
     item_id: str,
     file: UploadFile = File(...),
@@ -1238,11 +1196,6 @@ def add_loop_item_attachment(
     return LoopItemAttachmentResponse.model_validate(attachment)
 
 
-@router.post(
-    "/loop-items/{item_id}/attachments/import-contexts",
-    response_model=list[LoopItemAttachmentResponse],
-    status_code=status.HTTP_201_CREATED,
-)
 def import_loop_item_attachments(
     item_id: str,
     values: LoopItemAttachmentImport,
@@ -1260,10 +1213,6 @@ def import_loop_item_attachments(
     ]
 
 
-@router.get(
-    "/loop-item-attachments/{attachment_id}/access",
-    response_model=LoopItemAttachmentAccessResponse,
-)
 def access_loop_item_attachment(
     attachment_id: str,
     db: Session = Depends(get_db),
@@ -1278,7 +1227,6 @@ def access_loop_item_attachment(
     )
 
 
-@router.get("/loop-item-attachments/{attachment_id}/content")
 def read_loop_item_attachment(
     attachment_id: str,
     db: Session = Depends(get_db),
@@ -1298,9 +1246,6 @@ def read_loop_item_attachment(
     )
 
 
-@router.delete(
-    "/loop-item-attachments/{attachment_id}", status_code=status.HTTP_204_NO_CONTENT
-)
 def delete_loop_item_attachment(
     attachment_id: str,
     db: Session = Depends(get_db),
@@ -1315,10 +1260,6 @@ def delete_loop_item_attachment(
     )
 
 
-@router.delete(
-    "/loop-items/{item_id}/tasks",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
 def unbind_loop_item_task(
     item_id: str,
     values: LoopItemTaskBind,
@@ -1329,11 +1270,6 @@ def unbind_loop_item_task(
     loop_item_service.unbind_task(db, item_id, values, account.user.id)
 
 
-@router.post(
-    "/loop-items/{item_id}/tasks",
-    response_model=LoopItemTaskBindingResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def bind_loop_item_task(
     item_id: str,
     values: LoopItemTaskBind,
@@ -1345,10 +1281,6 @@ def bind_loop_item_task(
     return LoopItemTaskBindingResponse.model_validate(binding)
 
 
-@router.post(
-    "/loop-items/{item_id}/tasks/{binding_id}/change-requests",
-    response_model=ChangeRequestBindingView,
-)
 def bind_change_request(
     item_id: str,
     binding_id: int,
@@ -1368,11 +1300,6 @@ def bind_change_request(
     return ChangeRequestBindingView.model_validate(stored)
 
 
-@router.post(
-    "/loop-items/{item_id}/deliveries",
-    response_model=DeliveryResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def create_delivery(
     item_id: str,
     values: DeliveryCreate,
@@ -1384,11 +1311,6 @@ def create_delivery(
     return _delivery_response(db, delivery)
 
 
-@router.post(
-    "/deliveries/{delivery_id}/assets",
-    response_model=DeliveryAssetResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def add_delivery_asset(
     delivery_id: str,
     file: UploadFile = File(...),
@@ -1408,10 +1330,6 @@ def add_delivery_asset(
     return DeliveryAssetResponse.model_validate(asset)
 
 
-@router.get(
-    "/delivery-assets/{asset_id}/access",
-    response_model=DeliveryAssetAccessResponse,
-)
 def access_delivery_asset(
     asset_id: str,
     db: Session = Depends(get_db),
@@ -1422,7 +1340,6 @@ def access_delivery_asset(
     )
 
 
-@router.get("/delivery-assets/{asset_id}/content")
 def read_delivery_asset(
     asset_id: str,
     db: Session = Depends(get_db),
@@ -1438,7 +1355,6 @@ def read_delivery_asset(
     )
 
 
-@router.delete("/deliveries/{delivery_id}", status_code=status.HTTP_204_NO_CONTENT)
 def discard_delivery_draft(
     delivery_id: str,
     db: Session = Depends(get_db),
@@ -1447,7 +1363,6 @@ def discard_delivery_draft(
     delivery_service.discard_draft(db, delivery_id, current_user.id)
 
 
-@router.post("/deliveries/{delivery_id}/finalize", response_model=DeliveryResponse)
 async def finalize_delivery(
     delivery_id: str,
     values: DeliveryFinalize | None = None,
@@ -1465,7 +1380,6 @@ async def finalize_delivery(
     return _delivery_response(db, delivery)
 
 
-@router.get("/loop-items/{item_id}/deliveries", response_model=DeliveryListResponse)
 def list_deliveries(
     item_id: str,
     db: Session = Depends(get_db),
@@ -1477,7 +1391,6 @@ def list_deliveries(
     )
 
 
-@router.get("/deliveries/{delivery_id}", response_model=DeliveryDetailResponse)
 def get_delivery(
     delivery_id: str,
     db: Session = Depends(get_db),

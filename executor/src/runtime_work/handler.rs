@@ -179,6 +179,7 @@ mod mcp_approval_context;
 mod mcp_apps;
 mod multi_worktree;
 mod notifications;
+mod order_queue;
 mod orphan_archives;
 mod personal_pipeline;
 mod personal_stand_in;
@@ -191,6 +192,7 @@ mod project_coordination_commands;
 mod project_coordination_execution;
 mod project_coordinator;
 mod project_preparation;
+mod project_programs;
 mod project_router;
 mod queries;
 mod queries_projection;
@@ -245,6 +247,7 @@ mod stand_in_subagents;
 pub(super) use stand_in_subagents::{
     NATIVE_CHILDREN, NATIVE_CHILD_PARENT_OUTCOME, NATIVE_CHILD_RESULTS,
 };
+mod stand_in_outcome;
 mod stand_in_task_permissions;
 mod stand_in_task_results;
 mod stand_in_tasks;
@@ -256,7 +259,9 @@ mod stand_in_work;
 mod stand_in_workspace;
 mod submitted_model;
 mod supervisor;
-use concurrency::{ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler};
+use concurrency::{
+    QueuedTurnSnapshot, ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler,
+};
 
 mod assistant_history_pagination;
 mod generated_issue_title;
@@ -285,7 +290,7 @@ use super::{
         reorder_codex_global_projects, set_codex_global_project_appearance,
         set_codex_global_project_pinned, set_codex_global_thread_pinned,
         sync_codex_global_remote_projects, upsert_codex_global_local_project,
-        CodexGlobalProjectIndex, CodexGlobalRemoteProject,
+        CodexGlobalProjectIndex, CodexGlobalRemoteProject, RemoteProjectsSyncOptions,
     },
     codex_notifications::{codex_notification, is_root_codex_turn_event},
     codex_rollout::rollout_context_usage,
@@ -607,6 +612,12 @@ fn hook_rpc_error(error: String) -> AppIpcError {
     AppIpcError::new("hook_error", error)
 }
 
+enum RpcControl {
+    Unscoped,
+    DesktopCreate,
+    Personal(Option<turns::ControlAccountScope>),
+}
+
 #[derive(Clone)]
 pub struct RuntimeWorkRpcHandler {
     #[cfg(test)]
@@ -622,14 +633,17 @@ pub struct RuntimeWorkRpcHandler {
     event_tx: Option<broadcast::Sender<Value>>,
     next_execution_id: Arc<AtomicU64>,
     task_send_gates: collection::TaskSendGates,
+    diff_pages: Arc<crate::local::git_commands::file_pages::FilePages>,
     worktree_lifecycle_gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
     goal_status_revisions:
         Arc<Mutex<HashMap<String, Weak<Mutex<goal_status::GoalStatusRevision>>>>>,
     cancelled_pending_sends: Arc<Mutex<HashMap<String, HashSet<String>>>>,
+    archiving_tasks: Arc<Mutex<HashMap<String, usize>>>,
     stand_in_lifecycle_gate: Arc<Mutex<()>>,
     assistant_execution_placements: Arc<Mutex<stand_in_lifecycle::ExecutionPlacements>>,
     remote_role_result_hints:
         Arc<Mutex<std::collections::VecDeque<stand_in_role_results::RemoteRoleResultHint>>>,
+    local_role_dispatch_wakeup: Arc<tokio::sync::Notify>,
     remote_role_result_wakeup: Arc<tokio::sync::Notify>,
     device_role_relay: Arc<Mutex<Option<super::reader::DeviceRoleConnection>>>,
     turn_scheduler: Arc<Mutex<RuntimeTurnScheduler>>,
@@ -694,6 +708,8 @@ pub struct RuntimeWorkRpcHandler {
     backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
     verified_connection_owner: runtime_owner::ConnectionOwnerCache,
     connection_owner_initialization: Arc<AsyncMutex<()>>,
+    project_programs: project_programs::Host,
+    connection_owner_verification: Arc<runtime_owner::OwnerVerification>,
     remote_comment_scope_cache:
         Arc<Mutex<Option<stand_in_issue_follow::passive::RemoteCommentScopeCache>>>,
     portable_scope: Arc<Mutex<Option<(String, String)>>>,
@@ -727,18 +743,28 @@ struct WorktreeReconciliationState {
 }
 
 struct ActiveLocalExecution {
+    delegation: Option<Box<stand_in_outcome::AcceptedDelegation>>,
     platform_task: Option<(
         String,
         Arc<dyn wegent_execution_contracts::ipc::PlatformTurn>,
     )>,
     execution_id: u64,
     request: Option<ExecutionRequest>,
+    generated_user_start: Option<Arc<std::sync::Once>>,
     stop_requested: bool,
     stop_acknowledged: bool,
     cancel: oneshot::Sender<()>,
     stopped: oneshot::Receiver<()>,
     claude_approvals: HashMap<String, claude_turns::PendingApproval>,
     codex_turn: Option<CountedCodexTurn>,
+    native_turn_settled: bool,
+    settled: watch::Sender<()>,
+}
+
+enum ActiveLocalExecutionSettlement {
+    Inactive,
+    Running,
+    Settling(watch::Receiver<()>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -746,6 +772,7 @@ struct PreparingTurn {
     client_user_message_id: Option<String>,
     owner_request: Option<Value>,
     quota_recheck: Option<Arc<quota_recovery::QuotaRecheckCancellation>>,
+    reservation_owner: Option<ReservationOwner>,
     issue_grant_owner: Option<ReservationOwner>,
     cancellation_requested: bool,
 }
@@ -1262,12 +1289,15 @@ impl RuntimeWorkRpcHandler {
             event_tx,
             next_execution_id: Arc::new(AtomicU64::new(1)),
             task_send_gates: collection::TaskSendGates::default(),
+            diff_pages: Default::default(),
             worktree_lifecycle_gates: Arc::new(Mutex::new(HashMap::new())),
             goal_status_revisions: Arc::new(Mutex::new(HashMap::new())),
             cancelled_pending_sends: Arc::new(Mutex::new(HashMap::new())),
+            archiving_tasks: Arc::default(),
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),
             assistant_execution_placements: Arc::default(),
             remote_role_result_hints: Arc::default(),
+            local_role_dispatch_wakeup: Arc::default(),
             remote_role_result_wakeup: Arc::default(),
             device_role_relay: Arc::default(),
             turn_scheduler: Arc::new(Mutex::new({
@@ -1339,6 +1369,8 @@ impl RuntimeWorkRpcHandler {
             backend_connection,
             verified_connection_owner,
             connection_owner_initialization: Arc::new(AsyncMutex::new(())),
+            project_programs: Default::default(),
+            connection_owner_verification: Arc::default(),
             remote_comment_scope_cache: Arc::new(Mutex::new(None)),
             portable_scope: Arc::new(Mutex::new(None)),
             stand_in_intake_workers: Arc::new(Mutex::new(Default::default())),
@@ -1661,34 +1693,24 @@ impl RuntimeWorkRpcHandler {
         method: &'a str,
         payload: Value,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
-        self.dispatch_with_personal_control(method, payload, false, None, None)
+        self.dispatch_with_personal_control(method, payload, RpcControl::Unscoped, None)
     }
 
     fn dispatch_with_personal_control<'a>(
         &'a self,
         method: &'a str,
         payload: Value,
-        personal_control: bool,
-        continuation_scope: Option<turns::ControlAccountScope>,
+        control: RpcControl,
         submitted_send: Option<submitted_model::SubmittedInterfaceSource<'a>>,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
-        dispatch::boxed_rpc(move || {
-            self.dispatch_inner(
-                method,
-                payload,
-                personal_control,
-                continuation_scope,
-                submitted_send,
-            )
-        })
+        dispatch::boxed_rpc(move || self.dispatch_inner(method, payload, control, submitted_send))
     }
 
     async fn dispatch_inner(
         &self,
         method: &str,
         payload: Value,
-        personal_control: bool,
-        continuation_scope: Option<turns::ControlAccountScope>,
+        control: RpcControl,
         submitted_send: Option<submitted_model::SubmittedInterfaceSource<'_>>,
     ) -> Result<Value, AppIpcError> {
         if method.starts_with("runtime.codex.plugin.")
@@ -1719,26 +1741,31 @@ impl RuntimeWorkRpcHandler {
         }
         let stand_in_operation = self.stand_in_operation(method, &payload);
         let receipt = self.conversation_receipt(method, &payload);
-        let result = match method {
-            "runtime.tasks.create" if personal_control => dispatch::boxed_rpc(|| async {
-                self.create_personal_control_task(payload, continuation_scope)
-                    .await
+        let result = match (method, control) {
+            ("runtime.tasks.create", RpcControl::DesktopCreate) => dispatch::boxed_rpc(|| {
+                self.create_task_with_initial_permissions(
+                    payload,
+                    tasks::TaskStartInput::DesktopCreate,
+                    None,
+                    None,
+                )
             }),
-            "runtime.tasks.create_from_intent" if personal_control => {
+            ("runtime.tasks.create", RpcControl::Personal(scope)) => {
+                dispatch::boxed_rpc(|| self.create_personal_control_task(payload, scope))
+            }
+            ("runtime.tasks.create_from_intent", RpcControl::Personal(scope)) => {
                 dispatch::boxed_rpc(|| async {
                     let compiled = self.compile_creation_intent(payload).await?;
-                    self.create_personal_control_task(compiled, continuation_scope)
-                        .await
+                    self.create_personal_control_task(compiled, scope).await
                 })
             }
-            "runtime.tasks.send" if personal_control || submitted_send.is_some() => {
-                let owner = if personal_control {
-                    continuation_scope.map(tasks::OwnerMessage::AuthenticatedControl)
-                } else {
-                    Some(tasks::OwnerMessage::Direct)
-                };
+            ("runtime.tasks.send", RpcControl::Personal(scope)) => {
+                let owner = scope.map(tasks::OwnerMessage::AuthenticatedControl);
                 dispatch::boxed_rpc(|| self.send_owner_message(payload, owner, submitted_send))
             }
+            ("runtime.tasks.send", _) if submitted_send.is_some() => dispatch::boxed_rpc(|| {
+                self.send_owner_message(payload, Some(tasks::OwnerMessage::Direct), submitted_send)
+            }),
             _ => self.dispatch_method(method, payload),
         }
         .await;

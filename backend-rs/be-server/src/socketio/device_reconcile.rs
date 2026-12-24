@@ -44,7 +44,7 @@ pub(crate) async fn run_worker(
         let job = tokio::select! {
             job = next_job(&jobs) => job,
             () = tokio::time::sleep(Duration::from_secs(1)) => {
-                if state.shutdown.is_shutting_down() {
+                if state.shutdown.is_terminating() {
                     return;
                 }
                 continue;
@@ -53,7 +53,7 @@ pub(crate) async fn run_worker(
         let Some(job) = job else {
             return;
         };
-        if state.shutdown.is_shutting_down() {
+        if state.shutdown.is_terminating() {
             return;
         }
         let Some(runtime) = runtime.upgrade() else {
@@ -61,6 +61,7 @@ pub(crate) async fn run_worker(
         };
         reconcile_after_register(
             &ReconcileServices {
+                cursors: &runtime.reconcile_cursors,
                 mysql: &state.mysql,
                 transport: crate::runtime_work::transport(&state),
             },
@@ -84,6 +85,7 @@ pub(crate) async fn run_worker(
 pub(crate) async fn verify_reconnect_projection(
     mysql: &brz_mysql::MysqlService,
 ) -> anyhow::Result<()> {
+    super::project_chat_snapshot::verify_revoked_snapshot(mysql).await?;
     wegent_runtime_execution::device_reconcile::verify_reconnect_projection(
         mysql,
         &ProjectActivities,

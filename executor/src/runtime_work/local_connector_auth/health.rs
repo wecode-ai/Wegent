@@ -2,6 +2,13 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 
+const DEVICE_NOT_GRANTED: &str = "plugin_auth_device_not_granted";
+
+fn disabled(reason: &str) -> Value {
+    json!({"status":"need_login","managedState":"disabled","probeOutcome":"confirmed",
+        "reasonCode":reason,"actionScope":"managed"})
+}
+
 pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
     if gitlab_cli::is_target(&payload) {
         return gitlab_cli::health(&payload).await;
@@ -11,29 +18,64 @@ pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
     }
     let (plugin_root, spec) = resolve_request(&payload).await?;
     let intent = AuthIntent::from_request(&payload);
+    if spec.account_auth && intent == AuthIntent::LocalWithSync {
+        let device = local_lifecycle::device_state(&plugin_root, &spec.connector_slug)
+            .await
+            .map_err(|e| AppIpcError::new(e.0, e.0))?;
+        if device.disconnected {
+            return Ok(disabled("plugin_auth_sync_disabled"));
+        }
+        if spec.managed_recovery_environment.is_some() {
+            let mut local = payload;
+            local["preferLocalLogin"] = json!(true);
+            return managed_health(&plugin_root, &spec, &local).await;
+        }
+        let local = probe_local_health(&plugin_root, &spec, &payload).await?;
+        if device.needs_reconnect {
+            let mut status = disabled("plugin_auth_disconnected");
+            status["localAvailable"] = json!(local["status"] == "ok");
+            return Ok(status);
+        }
+        if local["status"] == "need_login" {
+            if let Some(managed) = device
+                .transferred_account()
+                .await
+                .map_err(|e| AppIpcError::new(e.0, e.0))?
+            {
+                return Ok(managed);
+            }
+        }
+        return Ok(local);
+    }
     if spec.account_auth && intent == AuthIntent::ManagedRecovery {
         return managed_health(&plugin_root, &spec, &payload).await;
     }
     // Locally owned credentials remain usable independently of cloud availability.
-    let local = probe_local_health(&plugin_root, &spec, payload["prepareRuntime"] == true).await;
+    let local = probe_local_health(&plugin_root, &spec, &payload).await;
     if !intent.registers(spec.account_auth)
         || local.as_ref().is_ok_and(|result| result["status"] == "ok")
     {
         return local;
     }
-    if let Some(mut status) = account_lifecycle(&plugin_root, &spec, "status").await? {
+    if let Some(mut status) =
+        account_lifecycle_target(&plugin_root, &spec, "status", &Value::Null).await?
+    {
         status["localAvailable"] = local_availability(&local);
         return Ok(status);
     }
     local
 }
 
-async fn probe_local_health(
+pub(super) async fn probe_local_health(
     root: &Path,
     spec: &LocalAuthSpec,
-    prepare: bool,
+    payload: &Value,
 ) -> Result<Value, AppIpcError> {
-    let tool = resolve_auth_tool(spec.tool.as_ref(), false).await?;
+    let prepare = payload["prepareRuntime"] == true;
+    let prepare_tool = prepare
+        && (AuthIntent::from_request(payload) == AuthIntent::LocalWithSync
+            || prefers_local_login(spec, payload));
+    let tool = resolve_auth_tool(spec.tool.as_ref(), prepare_tool).await?;
     if !prepare
         && crate::python_runtime::managed_python_bridge_configured()
         && python::command_uses_python(root, &spec.health, tool.as_deref())?
@@ -53,7 +95,22 @@ async fn probe_local_health(
         DEFAULT_COMMAND_TIMEOUT_SECONDS,
     )
     .await?;
+    // A transferred profile can delegate its health command to the broker.
+    // A confirmed device refusal already answers the device probe. Keep login
+    // on the managed path without a second cloud request or a CLI fallback.
+    if spec.account_auth && prefers_local_login(spec, payload) && device_grant_denied(&result) {
+        return Ok(disabled(DEVICE_NOT_GRANTED));
+    }
     Ok(normalize_status_response(&result, spec, None))
+}
+
+fn device_grant_denied(result: &Value) -> bool {
+    result["status"] == "error"
+        && result["code"] == DEVICE_NOT_GRANTED
+        && result["managedState"] == "unavailable"
+        && result["probeOutcome"] == "confirmed"
+        && result["localAvailable"].is_null()
+        && result["actionScope"] != "local"
 }
 
 fn local_availability(local: &Result<Value, AppIpcError>) -> Value {
@@ -70,17 +127,89 @@ fn local_availability(local: &Result<Value, AppIpcError>) -> Value {
     }
 }
 
-async fn managed_health(
+pub(super) fn prefers_local_login(spec: &LocalAuthSpec, payload: &Value) -> bool {
+    payload["preferLocalLogin"] == true && unbound_profile(spec, payload)
+}
+
+fn unbound_profile(spec: &LocalAuthSpec, payload: &Value) -> bool {
+    spec.managed_recovery_environment.is_some()
+        && payload["actionScope"] == "managed"
+        && payload["accountId"].is_null()
+        && payload["connectionId"].is_null()
+}
+
+// An isolated OAuth source is not a CLI session. Only a connector that
+// explicitly identifies its ordinary profile can authorize it independently.
+pub(super) fn independent_local_profile(health: &Value) -> bool {
+    health["actionScope"] == "local"
+        && health["probeOutcome"] != "retryable_failure"
+        && health["managedState"].is_null()
+        && health["accountId"].is_null()
+        && health["connectionId"].is_null()
+        && ((health["status"] == "need_login" && health["localAvailable"] == false)
+            || (health["status"] == "ok" && health["localAvailable"] == true))
+}
+
+pub(super) fn local_probe_is_final(result: &Value) -> bool {
+    independent_local_profile(result)
+        || (result["managedState"] == "disabled" && result["reasonCode"] == DEVICE_NOT_GRANTED)
+        || result["status"] == "error"
+        || result["probeOutcome"] == "retryable_failure"
+}
+
+pub(super) async fn managed_health(
     root: &Path,
     spec: &LocalAuthSpec,
     payload: &Value,
 ) -> Result<Value, AppIpcError> {
+    let pending = || local_lifecycle::login_pending(root, &spec.connector_slug);
+    let local = if prefers_local_login(spec, payload) {
+        let result = probe_local_health(root, spec, payload).await?;
+        if local_probe_is_final(&result) {
+            return Ok(result);
+        }
+        Some(Ok(result))
+    } else if payload["prepareRuntime"] != true
+        && unbound_profile(spec, payload)
+        && (pending()
+            || local_lifecycle::pending_at(root, &spec.connector_slug)
+                .await
+                .unwrap_or(false))
+    {
+        // A failed delivery drops its in-memory reservation during backoff.
+        // Check the current installation after probing, before contacting the broker.
+        let mut result = probe_local_health(root, spec, payload).await;
+        if let Ok(local) = &mut result {
+            if local["status"] == "ok"
+                && independent_local_profile(local)
+                && (pending()
+                    || local_lifecycle::device_state(root, &spec.connector_slug)
+                        .await
+                        .is_ok_and(|device| device.login_pending))
+            {
+                local["localSyncPending"] = json!(true);
+                return result;
+            }
+        }
+        Some(result)
+    } else {
+        None
+    };
+    project_managed_health(root, spec, payload, local).await
+}
+
+pub(super) async fn project_managed_health(
+    root: &Path,
+    spec: &LocalAuthSpec,
+    payload: &Value,
+    local: Option<Result<Value, AppIpcError>>,
+) -> Result<Value, AppIpcError> {
+    let pending = || local_lifecycle::login_pending(root, &spec.connector_slug);
     let managed = account_lifecycle_target(root, spec, "status", payload).await;
     let mut projected = match managed {
         Ok(Some(projected)) => projected,
         Ok(None) if payload["actionScope"] != "managed" => {
-            let mut local =
-                probe_local_health(root, spec, payload["prepareRuntime"] == true).await?;
+            let mut local = probe_local_health(root, spec, payload).await?;
             local["actionScope"] = json!("local");
             return Ok(local);
         }
@@ -91,18 +220,29 @@ async fn managed_health(
             ));
         }
         Err(error) => {
-            return Ok(
-                json!({"status":"error","localAvailable":null,"managedState":"unavailable","probeOutcome":"retryable_failure","reasonCode":error.code,"actionScope":"managed"}),
-            );
+            json!({"status":"error","managedState":"unavailable","probeOutcome":"retryable_failure","reasonCode":error.code,"actionScope":"managed"})
         }
     };
-    projected["localAvailable"] = if projected["managedState"] == "needs_auth"
+    projected["localAvailable"] = if pending()
+        || projected["localSyncPending"] == true
+        || projected["managedState"] == "needs_auth"
         || projected["status"] == "need_login" && projected["managedState"].is_null()
+        || payload["actionScope"] == "managed"
+            && (projected["probeOutcome"] == "retryable_failure"
+                || projected["reasonCode"] == "plugin_auth_disconnected"
+                || projected["reasonCode"] == "plugin_auth_sync_disabled")
     {
-        local_availability(&probe_local_health(root, spec, payload["prepareRuntime"] == true).await)
+        let result = match local {
+            Some(result) => result,
+            None => probe_local_health(root, spec, payload).await,
+        };
+        local_availability(&result)
     } else {
         Value::Null
     };
+    if pending() {
+        projected["localSyncPending"] = json!(true);
+    }
     Ok(projected)
 }
 

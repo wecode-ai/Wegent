@@ -1,3 +1,7 @@
+import { useDiagramParts } from './useDiagramParts'
+import { MermaidDiagram } from './MermaidDiagram'
+import { ErrorNotice } from './errors/ErrorNotice'
+import { useMarkdownImages, useMarkdownSections, type MarkdownSection } from './useMarkdownImages'
 import { showErrorAlert } from '@/services/errorAlerts'
 import * as Clipboard from 'expo-clipboard'
 import { memo, useCallback, useMemo, useRef } from 'react'
@@ -66,11 +70,12 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     streaming,
     children.length < 4_000 ? 48 : children.length < 32_000 ? 96 : 160
   )
+  const hasDefinitions = useMemo(() => hasMarkdownReferenceDefinitions(content), [content])
   const chunks = useMemo(
-    () =>
-      hasMarkdownReferenceDefinitions(content) ? [content] : splitStaticMarkdownChunks(content),
-    [content]
+    () => (hasDefinitions ? [content] : splitStaticMarkdownChunks(content)),
+    [content, hasDefinitions]
   )
+  const sections = useMarkdownSections(chunks, streaming, hasDefinitions)
   const copyMessage = useCallback(() => {
     const text = latestContent.current
     void Clipboard.setStringAsync(text).then(
@@ -244,13 +249,13 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
 
   return (
     <>
-      {chunks.map((chunk, index) => (
+      {sections.map((section, index) => (
         <MarkdownChunk
           key={index}
-          content={chunk}
+          {...section}
           markdownStyle={markdownStyle}
-          streaming={streaming && index === chunks.length - 1}
-          trailingMargin={index < chunks.length - 1}
+          streaming={streaming && index === sections.length - 1}
+          trailingMargin={index < sections.length - 1}
           onCopyMessage={copyMessage}
           onCodeCopied={onOutputCopied && copyCode}
         />
@@ -262,20 +267,66 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
 
 const MarkdownChunk = memo(function MarkdownChunk({
   content,
+  images,
   markdownStyle,
   streaming,
   trailingMargin,
   onCopyMessage,
   onCodeCopied,
-}: {
-  content: string
+}: MarkdownSection & {
   markdownStyle: MarkdownStyle
   streaming: boolean
   trailingMargin: boolean
   onCodeCopied?: () => void
   onCopyMessage: () => void
 }) {
+  const { markdown, failures } = useMarkdownImages({ content, images })
+  const parts = useDiagramParts(markdown, streaming)
+  return (
+    <>
+      {parts.map((part, index) => (
+        <MarkdownPart
+          key={index}
+          {...part}
+          markdownStyle={markdownStyle}
+          trailingMargin={index < parts.length - 1 || trailingMargin}
+          streaming={streaming && index === parts.length - 1 && !part.diagram}
+          onCopyMessage={onCopyMessage}
+          onCodeCopied={onCodeCopied}
+        />
+      ))}
+      {failures.map(({ error, retry }, index) => (
+        <ErrorNotice
+          key={index}
+          error={error}
+          title="无法加载图片"
+          testID={`markdown-image-error-${index}`}
+          onRetry={retry}
+        />
+      ))}
+    </>
+  )
+})
+
+const MarkdownPart = memo(function MarkdownPart({
+  markdown,
+  diagram,
+  markdownStyle,
+  trailingMargin,
+  streaming,
+  onCopyMessage,
+  onCodeCopied,
+}: {
+  markdown: string
+  diagram?: string
+  markdownStyle: MarkdownStyle
+  trailingMargin: boolean
+  streaming: boolean
+  onCopyMessage: () => void
+  onCodeCopied?: () => void
+}) {
   const filePreview = useMobileFilePreview()
+  const { dark } = useTheme()
   const menuItems = useMemo(
     () => [{ text: '复制整条消息', onPress: onCopyMessage }],
     [onCopyMessage]
@@ -291,7 +342,7 @@ const MarkdownChunk = memo(function MarkdownChunk({
     },
     [filePreview]
   )
-  return (
+  const text = (
     <EnrichedMarkdownText
       accessibilityLabels={ACCESSIBILITY_LABELS}
       allowFontScaling
@@ -301,7 +352,7 @@ const MarkdownChunk = memo(function MarkdownChunk({
       enableTaskListItemToggle={false}
       flavor="github"
       lineBreakStrategyIOS="standard"
-      markdown={content}
+      markdown={markdown}
       markdownStyle={markdownStyle}
       md4cFlags={MARKDOWN_FLAGS}
       onCopyPress={onCodeCopied}
@@ -314,6 +365,13 @@ const MarkdownChunk = memo(function MarkdownChunk({
       textBreakStrategy="highQuality"
       writingDirection="first-strong"
     />
+  )
+  return diagram ? (
+    <MermaidDiagram key={String(dark) + diagram} code={diagram} onCopied={onCodeCopied}>
+      {text}
+    </MermaidDiagram>
+  ) : (
+    text
   )
 })
 

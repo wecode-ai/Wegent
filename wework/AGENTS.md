@@ -218,29 +218,29 @@ E2E tests use real backend requests. Do not skip, silently fail, or replace a fa
 
 ## Real desktop verification
 
-Any Wework UI, Electron host command, local-runtime, IPC, or desktop integration behavior change requires isolated real-Electron verification in addition to unit and E2E tests. A browser-only or mocked run is not sufficient. Use `scripts/ai-verify.mjs`; do not drive a personal Wework window, external Chrome, or browser plug-ins.
+Any Wework UI, Electron host command, local-runtime, IPC, or desktop integration behavior change requires isolated real-Electron verification in addition to unit and E2E tests. A browser-only or mocked run is not sufficient. Use `wework:control` (also available as `ai:verify`) to control the isolated app via `scripts/ai-verify.mjs`. Do not drive a personal Wework window, external Chrome, or browser plug-ins.
 
 ```bash
-pnpm --filter wework ai:verify start
-pnpm --filter wework ai:verify start --packaged true
-pnpm --filter wework ai:verify snapshot --session <session-path>
-pnpm --filter wework ai:verify debug --session <session-path>
-pnpm --filter wework ai:verify active-element --session <session-path>
-pnpm --filter wework ai:verify click --session <session-path> --selector '[data-testid="..."]'
-pnpm --filter wework ai:verify click-at --session <session-path> --value '{"x":640,"y":360}'
-pnpm --filter wework ai:verify click-then-macrotask --session <session-path> --selector '[data-testid="..."]' --target '[data-testid="..."]'
-pnpm --filter wework ai:verify drag --session <session-path> --selector '[data-testid="..."]' --target '[data-testid="..."]'
-pnpm --filter wework ai:verify fill --session <session-path> --selector '[data-testid="..."]' --value '...'
-pnpm --filter wework ai:verify hover --session <session-path> --selector '[data-testid="..."]'
-pnpm --filter wework ai:verify pointer-move --session <session-path> --selector 'body'
-pnpm --filter wework ai:verify seed-local-project --session <session-path> --value '{"name":"AI Verify","path":"/absolute/workspace/path"}'
-pnpm --filter wework ai:verify reload --session <session-path>
-pnpm --filter wework ai:verify wait-for --session <session-path> --selector 'body' --text '<expected post-reload text>'
-pnpm --filter wework ai:verify wait-for --session <session-path> --selector '[data-testid="..."]' --text '...'
-pnpm --filter wework ai:verify capture --session <session-path> --output <png-path>
-pnpm --filter wework ai:verify request-close --session <session-path>
-pnpm --filter wework ai:verify close-to-tray --session <session-path>
-pnpm --filter wework ai:verify stop --session <session-path>
+pnpm --filter wework wework:control start
+pnpm --filter wework wework:control start --packaged true
+pnpm --filter wework wework:control snapshot --session <session-path>
+pnpm --filter wework wework:control debug --session <session-path>
+pnpm --filter wework wework:control active-element --session <session-path>
+pnpm --filter wework wework:control click --session <session-path> --selector '[data-testid="..."]'
+pnpm --filter wework wework:control click-at --session <session-path> --value '{"x":640,"y":360}'
+pnpm --filter wework wework:control click-then-macrotask --session <session-path> --selector '[data-testid="..."]' --target '[data-testid="..."]'
+pnpm --filter wework wework:control drag --session <session-path> --selector '[data-testid="..."]' --target '[data-testid="..."]'
+pnpm --filter wework wework:control fill --session <session-path> --selector '[data-testid="..."]' --value '...'
+pnpm --filter wework wework:control hover --session <session-path> --selector '[data-testid="..."]'
+pnpm --filter wework wework:control pointer-move --session <session-path> --selector 'body'
+pnpm --filter wework wework:control seed-local-project --session <session-path> --value '{"name":"AI Verify","path":"/absolute/workspace/path"}'
+pnpm --filter wework wework:control reload --session <session-path>
+pnpm --filter wework wework:control wait-for --session <session-path> --selector 'body' --text '<expected post-reload text>'
+pnpm --filter wework wework:control wait-for --session <session-path> --selector '[data-testid="..."]' --text '...'
+pnpm --filter wework wework:control capture --session <session-path> --output <png-path>
+pnpm --filter wework wework:control request-close --session <session-path>
+pnpm --filter wework wework:control close-to-tray --session <session-path>
+pnpm --filter wework wework:control stop --session <session-path>
 ```
 
 - `start` prepares and launches Electron directly from the source application directory, waits for the WebView, creates an isolated executor home, and gives the app its own stdio-managed executor child. `start --packaged true` builds the app bundle before launching it; use that mode only when validating packaged resources or macOS application identity.

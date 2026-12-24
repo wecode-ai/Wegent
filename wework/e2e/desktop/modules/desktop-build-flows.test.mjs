@@ -61,6 +61,96 @@ test('isolated Codex configuration routes ChatGPT requests to a stalled response
   }
 })
 
+test('desktop fixture enforces department revisions and directory availability for Site access', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'wework-site-access-'))
+  const server = new DesktopE2EServer(home)
+  try {
+    await server.start({ modelPort: 0, controlPort: 0 })
+    const accessUrl = `${server.url}/api/sites/prj_e2e_product/access`
+    const departmentUrl = `${server.url}/api/groups/search?q=team&limit=20&include_organization=true&include_member_counts=false`
+    const putAccess = (body, key) =>
+      fetch(accessUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+        body: JSON.stringify(body),
+      })
+
+    const initial = await (await fetch(accessUrl)).json()
+    assert.equal(initial.department_sharing, true)
+    assert.deepEqual(initial.department_ids, [])
+
+    const departments = await (await fetch(departmentUrl)).json()
+    assert.deepEqual(
+      departments.items.map(item => [item.id, item.name, item.display_name]),
+      [
+        [7001, 'engineering/team', 'Team'],
+        [7002, 'design/team', 'Team'],
+      ]
+    )
+    const pluginShareDepartments = await (
+      await fetch(`${server.url}/api/groups/search?q=team&limit=20&include_organization=true`)
+    ).json()
+    assert.deepEqual(
+      pluginShareDepartments.items.map(item => [item.id, item.member_count]),
+      [
+        [7001, 6],
+        [7002, 6],
+      ]
+    )
+
+    const savedResponse = await putAccess(
+      {
+        audience: 'custom',
+        subjects: ['e2e-viewer-a', 'e2e-viewer-b'],
+        department_ids: ['7001'],
+        expected_revision_number: 2,
+      },
+      'site-access-1'
+    )
+    assert.equal(savedResponse.status, 200)
+    const saved = await savedResponse.json()
+    assert.deepEqual(saved.department_ids, ['7001'])
+    assert.deepEqual(saved.department_names, { 7001: 'Team' })
+    assert.equal(saved.revision_number, 3)
+
+    const staleResponse = await putAccess(
+      {
+        audience: 'custom',
+        subjects: ['e2e-viewer-a'],
+        department_ids: ['7001'],
+        expected_revision_number: 2,
+      },
+      'site-access-2'
+    )
+    assert.equal(staleResponse.status, 409)
+    assert.equal((await staleResponse.json()).detail.details.reason, 'access_revision_conflict')
+
+    server.setSiteDirectoryUnavailable(true)
+    assert.equal((await fetch(departmentUrl)).status, 503)
+    const unavailableSave = await putAccess(
+      {
+        audience: 'custom',
+        subjects: ['e2e-viewer-a'],
+        department_ids: ['7001'],
+        expected_revision_number: 3,
+      },
+      'site-access-3'
+    )
+    assert.equal(unavailableSave.status, 503)
+    assert.equal(
+      (await unavailableSave.json()).detail.details.reason,
+      'department_directory_unavailable'
+    )
+    assert.equal((await (await fetch(accessUrl)).json()).revision_number, 3)
+
+    server.setSiteDirectoryUnavailable(false)
+    assert.equal((await fetch(departmentUrl)).status, 200)
+  } finally {
+    await server.close()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 test('preparation observations retain the operation result and expose only phase metadata', async () => {
   const records = []
   let clock = 10

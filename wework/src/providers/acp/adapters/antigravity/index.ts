@@ -1,5 +1,5 @@
 import type { AcpSubAdapter } from '../contracts'
-import { antigravityAcpDescriptor } from '../descriptors'
+import { antigravityAcpDescriptor, antigravityAppDescriptor } from '../descriptors'
 import { createAntigravityAccountSession } from './accountSession'
 import { antigravityUsageService } from './usage'
 
@@ -21,4 +21,14 @@ export const antigravityAcpAdapter: AcpSubAdapter = {
     },
   },
   createAccountSession: createAntigravityAccountSession,
+}
+
+export const antigravityAppAdapter: AcpSubAdapter = {
+  ...antigravityAppDescriptor,
+  managedCapabilities: {
+    editable: true,
+    disconnectedStatus: 'workbench.antigravity_app_key_setup',
+    connectedStatus: 'workbench.antigravity_app_key_connected',
+    connectLabel: 'workbench.antigravity_app_key_use',
+  },
 }

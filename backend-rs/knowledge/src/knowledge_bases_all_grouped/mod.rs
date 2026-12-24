@@ -2,31 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `GET /api/knowledge-bases/all-grouped` — all knowledge bases accessible
-//! to the current user, grouped by scope
-//! (`app.api.endpoints.knowledge.get_all_knowledge_bases_grouped` ->
-//! `KnowledgeService.get_all_knowledge_bases_grouped`).
-//!
-//! Source pipeline (recorded cases
-//! `api-knowledge-bases-all-grouped` recordings, both JWT bearer sessions):
-//!
-//! 1. `security.get_current_user` — user by name, then
-//!    `_get_user_or_raise` by id;
-//! 2. `build_direct_access_permission_context` —
-//!    `get_user_groups` (active namespace names + the full
-//!    `iter_user_groups_with_roles` entity resolution through the optional
-//!    employee-directory provider), organization names, effective group roles,
-//!    accessible namespace ids, the direct KB member rows, and
-//!    `collect_entity_authorized_kbs`;
-//! 3. `get_user_groups_with_roles` — a second full membership batch
-//!    (the group-role map of step 4);
-//! 4. personal/shared/group/organization Kind batches, each filtered by
-//!    `apply_direct_access_filter` (the rendered SQL predicate on
-//!    `$.spec.directAccessRequirement` plus the ACL-deny EXISTS);
-//! 5. `_batch_fetch_kb_metadata` — document counts, owner names, and the
-//!    display-name namespace map;
-//! 6. one `get_view_role_in_group` (`get_effective_role_in_group`) per
-//!    organization KB for the merged `my_role`.
+//! Knowledge bases available for the current user’s execution context.
 mod handler;
 pub use handler::all_grouped;
 pub mod membership;

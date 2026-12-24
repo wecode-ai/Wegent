@@ -50,6 +50,7 @@ export interface WorkspaceProjectCreateInput {
 }
 
 export interface WorkspaceProjectUpdateInput {
+  feedbackReporters?: import("../project-manage/types").FeedbackReporterScope;
   version: number;
   tagChange?: { source: string; target: string | null };
   name?: string;
@@ -179,6 +180,7 @@ export interface WorkspaceBoardSnapshot extends CollaborationBoardSnapshot {
 export interface WorkspaceIssueCreateInput {
   requestId?: string;
   personalTask?: boolean;
+  assignmentPending?: boolean;
   milestoneId?: string | null;
   title: string;
   description?: string;
@@ -555,7 +557,7 @@ export interface SharedWorkspaceProjectsApi {
   /** Identifies local project reads even when the list is empty or unavailable. */
   location?: "local" | "cloud";
   list(workspaceId?: string): Promise<CollaborationProject[]>;
-  get(projectId: string): Promise<CollaborationProject>;
+  get(projectId: string, signal?: AbortSignal): Promise<CollaborationProject>;
   create(input: WorkspaceProjectCreateInput): Promise<CollaborationProject>;
   update(
     projectId: string,
@@ -669,14 +671,17 @@ export interface SharedWorkspaceIssuesApi {
     WorkspacePage<CollaborationIssue> & { taskBindings: WorkspaceTaskBinding[] }
   >;
   getBoardSnapshot(projectId: string): Promise<WorkspaceBoardSnapshot>;
-  get(issueId: string): Promise<CollaborationIssue>;
+  get(issueId: string, signal?: AbortSignal, projectId?: string): Promise<CollaborationIssue>;
+  batchNotifications?<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T>;
   create(
     projectId: string,
     input: WorkspaceIssueCreateInput,
+    signal?: AbortSignal,
   ): Promise<CollaborationIssue>;
   update(
     issueId: string,
     input: WorkspaceIssueUpdateInput,
+    signal?: AbortSignal,
   ): Promise<CollaborationIssue>;
   assign(
     projectId: string,
@@ -889,6 +894,7 @@ export type AgentGrantQuery =
   | { targets: Pick<AgentGrant, 'entity_type' | 'entity_id'>[] }
 
 export interface CollaborationAgentAccess {
+  agreements?: import("./AgentAgreements").AgentAgreements
   resourceOptions?(
     teamId: number | undefined,
     signal?: AbortSignal,
@@ -912,7 +918,7 @@ export interface CollaborationAgentAccess {
 
 export interface SharedCollaborationResourcesApi {
   agentAccess?: CollaborationAgentAccess
-  list(options?: { market?: boolean; projectId?: string }): Promise<CollaborationPlatformResources>;
+  list(options?: { market?: boolean; discovery?: boolean; projectId?: string }): Promise<CollaborationPlatformResources>;
   listIssueGroups?(projectId?: string, groupId?: number): Promise<
     Pick<import('../types').CollaborationGroup, 'id' | 'workspace_id' | 'name' | 'leader' | 'members'>[]
   >;
@@ -1103,7 +1109,7 @@ export interface SharedWorkspaceAutomationsApi {
   list(projectId: string): Promise<WorkspaceAutomationRule[]>;
   create(
     projectId: string,
-    input: WorkspaceAutomationInput,
+    input: WorkspaceAutomationInput & { onUnavailableModel?: "save_disabled" },
   ): Promise<WorkspaceAutomationRule>;
   migrateWorkflow(
     projectId: string,
@@ -1346,7 +1352,7 @@ export interface WeworkWorkspaceRuntimePort {
       dispatchRoundId: string;
       assignmentId: string;
     } | null,
-  ): Promise<void>;
+  ): Promise<WorkspaceRuntimeTaskAddress | void>
   unbindTask(issueId: string, task: WorkspaceRuntimeTaskAddress): Promise<void>;
   unbindCloudContext(task: WorkspaceRuntimeTaskAddress): Promise<void>;
   trackProjectTask(

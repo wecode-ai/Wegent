@@ -1429,6 +1429,177 @@ fn schema_three_fresh_store_uses_sqlite_and_keeps_existing_unmigrated_index_unto
 }
 
 #[test]
+fn binding_an_opening_prompt_writes_only_that_presentation() {
+    use crate::runtime_work::runtime_handle_messages::bind_runtime_handle_user_message_presentation_to_turn;
+    use serde_json::json;
+
+    let mut writes = Vec::new();
+    for size in [2, 64, 8192] {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("index.json");
+        let database = root.path().join("tasks.sqlite");
+        let store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+        let mut task = RuntimeTaskLink::new_pending("task".into(), "".into(), "Task".into());
+        task.runtime_handle["userMessagePresentations"] = Value::Array(
+            (0..size)
+                .map(|i| json!({"clientUserMessageId":format!("user-{i}"),"content":"Same text"}))
+                .collect(),
+        );
+        store.try_upsert_task(task).unwrap();
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute_batch(
+            "CREATE TABLE writes(ordinal INTEGER);
+            CREATE TRIGGER count_updated AFTER UPDATE ON runtime_work_presentations
+                BEGIN INSERT INTO writes VALUES(new.ordinal); END;
+            CREATE TRIGGER count_deleted AFTER DELETE ON runtime_work_presentations
+                BEGIN INSERT INTO writes VALUES(old.ordinal); END;
+            CREATE TRIGGER count_inserted AFTER INSERT ON runtime_work_presentations
+                BEGIN INSERT INTO writes VALUES(new.ordinal); END;",
+        )
+        .unwrap();
+        let last = size - 1;
+        let client_id = format!("user-{last}");
+        for _ in 0..2 {
+            let snapshot = store
+                .update_native_prompt(
+                    "task",
+                    Some(&client_id),
+                    |task| {
+                        assert_eq!(
+                            task.runtime_handle["userMessagePresentations"]
+                                .as_array()
+                                .unwrap()
+                                .len(),
+                            1
+                        );
+                        bind_runtime_handle_user_message_presentation_to_turn(
+                            &mut task.runtime_handle,
+                            &client_id,
+                            "turn",
+                            Some("thread"),
+                        );
+                    },
+                    Clone::clone,
+                )
+                .unwrap();
+            assert_eq!(
+                snapshot.runtime_handle["userMessagePresentations"][0]["turnId"],
+                "turn"
+            );
+        }
+        if size == 2 {
+            db.execute_batch(
+                "CREATE TRIGGER reject_second BEFORE UPDATE ON runtime_work_presentations
+                 WHEN old.ordinal = 1 BEGIN SELECT RAISE(ABORT, 'reject binding'); END;",
+            )
+            .unwrap();
+            assert!(store
+                .update_native_prompt(
+                    "task",
+                    Some(&client_id),
+                    |task| {
+                        task.runtime_handle["userMessagePresentations"][0]["turnId"] =
+                            json!("rejected");
+                    },
+                    |_| ()
+                )
+                .is_none());
+            assert_eq!(
+                store.get_task("task").unwrap().runtime_handle["userMessagePresentations"][last]
+                    ["turnId"],
+                "turn"
+            );
+            let failed = store.try_update_task("task", |task| {
+                task.runtime_handle["userMessagePresentations"][0]["turnId"] = json!("new-first");
+                task.runtime_handle["userMessagePresentations"][1]["turnId"] = json!("new-last");
+            });
+            assert!(failed.unwrap_err().to_string().contains("reject binding"));
+            assert!(
+                store.get_task("task").unwrap().runtime_handle["userMessagePresentations"][0]
+                    .get("turnId")
+                    .is_none()
+            );
+        }
+        writes.push(
+            db.query_row("SELECT count(*), max(ordinal) FROM writes", [], |row| {
+                Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?))
+            })
+            .unwrap(),
+        );
+        store.update_task_without_snapshot("task", |task| {
+            crate::runtime_work::runtime_handle_messages::append_runtime_handle_user_message_presentation(
+                &mut task.runtime_handle,
+                json!({"clientUserMessageId":"next", "content":"Next prompt"}),
+            );
+        }).unwrap();
+        let appended: (usize, usize) = db
+            .query_row("SELECT count(*), max(ordinal) FROM writes", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(appended, (2, size));
+        let reopened = RuntimeWorkStore::open_device(legacy, &database, false);
+        let restored = reopened.get_task("task").unwrap();
+        let rows = restored.runtime_handle["userMessagePresentations"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rows.len(), size + 1);
+        assert_eq!(rows[size]["clientUserMessageId"], "next");
+        assert_eq!(rows[last]["turnId"], "turn");
+        assert_eq!(rows[last]["sessionThreadId"], "thread");
+        assert!(rows[0].get("turnId").is_none());
+    }
+    assert_eq!(writes, [(1, 1), (1, 63), (1, 8191)]);
+}
+
+#[test]
+fn prompt_binding_reselects_the_first_matching_row_after_a_concurrent_write() {
+    use crate::runtime_work::runtime_handle_messages::bind_runtime_handle_user_message_presentation_to_turn;
+    use serde_json::json;
+
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("index.json");
+    let database = home.path().join("tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    let mut task = RuntimeTaskLink::new_pending("task".into(), "".into(), "Task".into());
+    task.runtime_handle["userMessagePresentations"] = json!([
+        {"clientUserMessageId":"other"}, {"clientUserMessageId":"prompt"}
+    ]);
+    store.try_upsert_task(task).unwrap();
+    let peer = RuntimeWorkStore::open_device(legacy.clone(), &database, false);
+    let mut insert = true;
+    let bound =
+        store
+            .update_native_prompt(
+                "task",
+                Some("prompt"),
+                |task| {
+                    if std::mem::take(&mut insert) {
+                        peer.try_update_task("task", |current| {
+                current.runtime_handle["userMessagePresentations"].as_array_mut().unwrap()
+                    .insert(0, json!({"client_user_message_id":"prompt", "content":"Original"}));
+            }).unwrap();
+                    }
+                    bind_runtime_handle_user_message_presentation_to_turn(
+                        &mut task.runtime_handle,
+                        "prompt",
+                        "turn",
+                        Some("thread"),
+                    );
+                },
+                |task| task.runtime_handle["userMessagePresentations"][0].clone(),
+            )
+            .unwrap();
+    assert_eq!(bound["content"], "Original");
+    assert_eq!(bound["turnId"], "turn");
+    let reopened = RuntimeWorkStore::open_device(legacy, &database, false);
+    let restored = reopened.get_task("task").unwrap();
+    let rows = &restored.runtime_handle["userMessagePresentations"];
+    assert_eq!(rows[0], bound);
+    assert!(rows[1].get("turnId").is_none() && rows[2].get("turnId").is_none());
+}
+
+#[test]
 fn incremental_settlement_rebases_after_a_peer_write_and_publishes_once() {
     let home = tempfile::tempdir().unwrap();
     let legacy = home.path().join("runtime-work/index.json");
@@ -1747,4 +1918,144 @@ fn claude_turn_revision_rejects_a_source_with_newer_transcript_rows() {
         "source-native"
     );
     assert_eq!(task.runtime_handle["messages"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn stopped_storage_migration_rejects_idle_wal_connection_until_writer_closes() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    fs::create_dir_all(database.parent().unwrap()).unwrap();
+    let old = RuntimeWorkStore::new(legacy.clone());
+    old.upsert_task(RuntimeTaskLink::new_pending(
+        "legacy-task".into(),
+        "/tmp/workspace".into(),
+        "Legacy task".into(),
+    ));
+    drop(old);
+
+    // Simulate a running schema-2 executor holding an idle WAL connection to data/tasks.sqlite.
+    let holder = crate::task_runtime::LocalTaskStore::open(&database).unwrap();
+    let error = runtime_work_storage_command("migrate", home.path(), None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(error.to_string().contains("active writer"));
+    assert!(sqlite::TaskDatabase::open_migrated(&database)
+        .unwrap()
+        .is_none());
+
+    drop(holder);
+    runtime_work_storage_command("migrate", home.path(), None).unwrap();
+    let migrated = RuntimeWorkStore::open_device(legacy, &database, false);
+    assert!(!migrated.uses_legacy_storage());
+    assert_eq!(
+        migrated.get_task("legacy-task").unwrap().title,
+        "Legacy task"
+    );
+}
+
+#[test]
+fn stopped_storage_migration_rejects_live_codex_execution_lock() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    let old = RuntimeWorkStore::new(legacy.clone());
+    old.upsert_task(RuntimeTaskLink::new_pending(
+        "legacy-task".into(),
+        "/tmp/workspace".into(),
+        "Legacy task".into(),
+    ));
+    drop(old);
+
+    let lock_path = home.path().join("codex/.execution.lock");
+    fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let lock_file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    fs2::FileExt::lock_exclusive(&lock_file).unwrap();
+
+    let error = runtime_work_storage_command("migrate", home.path(), None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(!database.exists());
+
+    drop(lock_file);
+    runtime_work_storage_command("migrate", home.path(), None).unwrap();
+    assert!(sqlite::TaskDatabase::open_migrated(&database)
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn stopped_storage_migration_rejects_live_legacy_runtime_work_store() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    let seed = RuntimeWorkStore::new(legacy.clone());
+    seed.upsert_task(RuntimeTaskLink::new_pending(
+        "legacy-task".into(),
+        "/tmp/workspace".into(),
+        "Legacy task".into(),
+    ));
+    drop(seed);
+
+    let live_legacy = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    assert!(live_legacy.uses_legacy_storage());
+
+    let error = runtime_work_storage_command("migrate", home.path(), None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(!database.exists());
+
+    live_legacy.upsert_task(RuntimeTaskLink::new_pending(
+        "concurrent-task".into(),
+        "/tmp/workspace".into(),
+        "Concurrent task".into(),
+    ));
+    drop(live_legacy);
+
+    runtime_work_storage_command("migrate", home.path(), None).unwrap();
+    let migrated = RuntimeWorkStore::open_device(legacy, &database, true);
+    assert!(!migrated.uses_legacy_storage());
+    assert_eq!(
+        migrated.get_task("legacy-task").unwrap().title,
+        "Legacy task"
+    );
+    assert_eq!(
+        migrated.get_task("concurrent-task").unwrap().title,
+        "Concurrent task"
+    );
+}
+
+#[test]
+fn open_device_waits_for_active_migration_and_opens_sqlite_instead_of_legacy_json() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("runtime-work/index.json");
+    let database = home.path().join("data/tasks.sqlite");
+    let seed = RuntimeWorkStore::new(legacy.clone());
+    seed.upsert_task(RuntimeTaskLink::new_pending(
+        "legacy-task".into(),
+        "/tmp/workspace".into(),
+        "Legacy task".into(),
+    ));
+    drop(seed);
+
+    // Hold the exclusive legacy-storage lock to simulate an in-flight migration committing SQLite.
+    let migration_lock = acquire_legacy_storage_exclusive_lock(&legacy).unwrap();
+    let legacy_for_thread = legacy.clone();
+    let database_for_thread = database.clone();
+    let opener = std::thread::spawn(move || {
+        RuntimeWorkStore::open_device(legacy_for_thread, &database_for_thread, true)
+    });
+
+    std::thread::sleep(Duration::from_millis(75));
+    fs::create_dir_all(database.parent().unwrap()).unwrap();
+    sqlite::TaskDatabase::migrate_stopped(&database, &legacy).unwrap();
+    drop(migration_lock);
+
+    let opened = opener.join().unwrap();
+    assert!(!opened.uses_legacy_storage());
+    assert!(!opened.persistence_unavailable);
+    assert_eq!(opened.get_task("legacy-task").unwrap().title, "Legacy task");
 }

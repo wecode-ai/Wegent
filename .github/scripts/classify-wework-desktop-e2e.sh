@@ -5,6 +5,7 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repository_root="$(cd "$script_dir/../.." && pwd)"
 core_segments=()
+macos_segments=()
 cloud_segments=()
 plugin_segments=()
 formal_release_segments=()
@@ -22,6 +23,7 @@ fi
 while IFS=$'\t' read -r name value pattern; do
   case "$name" in
     core_segments) core_segments+=("$value") ;;
+    macos_segments) macos_segments+=("$value") ;;
     cloud_segments) cloud_segments+=("$value") ;;
     plugin_segments) plugin_segments+=("$value") ;;
     formal_release_segments) formal_release_segments+=("$value") ;;
@@ -72,7 +74,7 @@ validate_registered_checkpoint_coverage() {
           process.exit(1)
         }
       }
-    ' -- "${core_segments[@]}" "${cloud_segments[@]}" "${formal_release_segments[@]}"
+    ' -- "${macos_segments[@]}" "${core_segments[@]}" "${cloud_segments[@]}" "${formal_release_segments[@]}"
   ); then
     printf 'Could not load registered desktop checkpoints\n' >&2
     return 1
@@ -82,10 +84,20 @@ validate_registered_checkpoint_coverage() {
 validate_registered_checkpoint_coverage
 
 declare -A selected=()
+declare -A macos_selected=()
 desktop_runner_changed=false
 macos_inspector_e2e=false
+pull_request=false
+if [[ "${1:-}" == "--pull-request" ]]; then
+  pull_request=true
+  shift
+fi
 
 select_target() {
+  if [[ "$1" == macos:* ]]; then
+    macos_selected["${1#macos:}"]=true
+    return
+  fi
   selected["$1"]=true
   if [[ "$1" == "core:component-update" ]]; then
     macos_inspector_e2e=true
@@ -185,6 +197,7 @@ select_collaboration_dispatch_checkpoints() {
 }
 
 select_all_desktop_suites() {
+  select_target "macos:all"
   select_target "core:all"
   select_target "plugins:all"
   select_target "cloud:all"
@@ -329,6 +342,13 @@ if ((${#cloud_matrix_entries[@]} > 0)); then
   run_desktop=true
 fi
 
+macos_checkpoints=()
+for segment in "${macos_segments[@]}"; do
+  if [[ "${macos_selected[all]:-false}" == true || "${macos_selected[$segment]:-false}" == true ]]; then
+    macos_checkpoints+=("$segment")
+  fi
+done
+
 output_file="${GITHUB_OUTPUT:-/dev/stdout}"
 {
   printf 'wework_desktop_e2e=%s\n' "$run_desktop"
@@ -338,5 +358,8 @@ output_file="${GITHUB_OUTPUT:-/dev/stdout}"
   printf 'wework_desktop_cloud_e2e_matrix=%s\n' "$cloud_matrix_json"
   printf 'wework_desktop_other_e2e=%s\n' "$run_other"
   printf 'wework_desktop_other_e2e_matrix=%s\n' "$other_matrix_json"
+  if ((${#macos_checkpoints[@]})); then
+    printf 'wework_desktop_macos_segments=%s\n' "$(IFS=,; printf '%s' "${macos_checkpoints[*]}")"
+  fi
   printf 'wework_desktop_macos_inspector_e2e=%s\n' "$macos_inspector_e2e"
 } >> "$output_file"

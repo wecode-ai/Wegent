@@ -12,7 +12,7 @@ use crate::background_jobs::{
         model::{Execution, unset},
     },
 };
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 use wegent_project_scheduler::permits_scheduled_run;
 
 const NON_WORKDAY_NOTE: &str =
@@ -50,7 +50,7 @@ fn permits(
 }
 
 pub(crate) async fn check_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     execution: &Execution,
     now: NaiveDateTime,
 ) -> MysqlResult<anyhow::Result<bool>> {

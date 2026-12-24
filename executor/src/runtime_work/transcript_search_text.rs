@@ -17,6 +17,12 @@ use super::{
     util::{item_type, string_field},
 };
 
+const STAND_IN_ACTIVITY: &str = "stand_in_activity";
+
+pub(super) fn is_stand_in_activity(value: &Value) -> bool {
+    value["source"]["source"] == STAND_IN_ACTIVITY
+}
+
 #[derive(Default)]
 pub(super) struct AsyncReplySearchProjection {
     pending: Vec<(String, Vec<String>)>,
@@ -41,7 +47,7 @@ impl AsyncReplySearchProjection {
             }
             return None;
         }
-        if message["role"] != "user" {
+        if message["role"] != "user" || is_stand_in_activity(message) {
             return None;
         }
         let content =
@@ -203,27 +209,42 @@ fn async_question_prompts(message: &Value) -> Vec<String> {
 #[derive(Clone, Default)]
 pub(super) struct SearchUserPresentations {
     pub restored: HashMap<String, String>,
+    pub activity_clients: HashSet<String>,
+    pub activity_turns: HashSet<String>,
     pub hidden_clients: HashSet<String>,
     pub hidden_turn_prompts: HashSet<String>,
 }
 
 /// Index the same item projection that transcript hydration sends to the renderer.
+#[cfg(test)]
 pub(super) fn codex_turn_search_regions(
     turn: &Value,
     presentations: &SearchUserPresentations,
     root_thread_id: Option<&str>,
     projection: &mut AsyncReplySearchProjection,
 ) -> Vec<SearchRegion> {
+    codex_turn_search_regions_with_mode(turn, presentations, root_thread_id, projection, false)
+}
+
+pub(super) fn codex_turn_search_regions_with_mode(
+    turn: &Value,
+    presentations: &SearchUserPresentations,
+    root_thread_id: Option<&str>,
+    projection: &mut AsyncReplySearchProjection,
+    outcome_only: bool,
+) -> Vec<SearchRegion> {
     let mut turn = turn.clone();
     restore_search_user_content(&mut turn, &presentations.restored);
     let mut messages = search_transcript_messages(&json!({"id": root_thread_id, "turns": [turn]}));
-    // Match the renderer's unbound correction only when its turn has a single prompt.
-    let hide_single_prompt = turn["id"]
-        .as_str()
-        .is_some_and(|id| presentations.hidden_turn_prompts.contains(id))
+    // Only a single native prompt can inherit presentation metadata by turn.
+    let turn_id = turn["id"].as_str().unwrap_or_default();
+    let hidden = presentations.hidden_turn_prompts.contains(turn_id);
+    let activity = presentations.activity_turns.contains(turn_id);
+    let single_prompt = (hidden || activity)
         && messages
             .iter()
             .filter(|message| message["role"] == "user")
+            .take(2)
             .count()
             == 1;
     messages.retain_mut(|message| {
@@ -232,12 +253,21 @@ pub(super) fn codex_turn_search_regions(
         }
         let client_id =
             string_field(message, "clientUserMessageId").or_else(|| string_field(message, "id"));
-        if hide_single_prompt
+        if (hidden && single_prompt)
             || client_id
                 .as_ref()
                 .is_some_and(|id| presentations.hidden_clients.contains(id))
         {
             return false;
+        }
+        if message["clientUserMessageId"]
+            .as_str()
+            .map_or(activity && single_prompt, |id| {
+                presentations.activity_clients.contains(id)
+            })
+        {
+            message["source"] = json!({"source":STAND_IN_ACTIVITY});
+            return true;
         }
         if let Some(content) = client_id.and_then(|id| presentations.restored.get(&id)) {
             // Empty UI bodies must also override provider-injected attachment text.
@@ -269,16 +299,26 @@ pub(super) fn codex_turn_search_regions(
         .and_then(Value::as_str)
         .unwrap_or("done");
     let error = terminal.get("error").and_then(Value::as_str);
-    canonical_turn_search_regions(
+    canonical_turn_search_regions_with_mode(
         &json!({"items":items, "status":status, "error":error}),
         &user_texts,
+        outcome_only,
     )
 }
 
 /// Cache and provider adapters share the renderer's user-delimited segments.
+#[cfg(test)]
 pub(super) fn canonical_turn_search_regions(
     turn: &Value,
     user_texts: &HashMap<String, String>,
+) -> Vec<SearchRegion> {
+    canonical_turn_search_regions_with_mode(turn, user_texts, false)
+}
+
+pub(super) fn canonical_turn_search_regions_with_mode(
+    turn: &Value,
+    user_texts: &HashMap<String, String>,
+    outcome_only: bool,
 ) -> Vec<SearchRegion> {
     let Some(items) = turn["items"].as_array() else {
         return Vec::new();
@@ -296,11 +336,17 @@ pub(super) fn canonical_turn_search_regions(
         if item["type"] != "user_message" {
             continue;
         }
-        regions.extend(projected_segment_search_regions(
+        regions.extend(segment_search_regions(
             &items[start..index],
             "done",
             None,
+            outcome_only,
         ));
+        // Hidden notifications still separate the surrounding assistant replies.
+        start = index + 1;
+        if is_stand_in_activity(&item["message"]) {
+            continue;
+        }
         if let Some(id) = item["id"].as_str() {
             let raw = item["message"]["content"].as_str().unwrap_or_default();
             let text = user_texts
@@ -309,13 +355,119 @@ pub(super) fn canonical_turn_search_regions(
                 .unwrap_or_else(|| ordinary_user_search_text(raw));
             regions.push(user_search_region(id, raw, &text));
         }
-        start = index + 1;
     }
-    regions.extend(projected_segment_search_regions(
+    regions.extend(segment_search_regions(
         &items[start..],
         status,
         error,
+        outcome_only,
     ));
+    regions
+}
+
+fn segment_search_regions(
+    items: &[Value],
+    status: &str,
+    error: Option<&str>,
+    outcome_only: bool,
+) -> Vec<SearchRegion> {
+    if outcome_only {
+        projected_outcome_segment_search_regions(items, status, error)
+    } else {
+        projected_segment_search_regions(items, status, error)
+    }
+}
+
+enum OutcomeItem<'a> {
+    Text { id: &'a str, source: MappedSource },
+    Block,
+}
+
+fn is_kept_outcome_block(block: &Value) -> bool {
+    if block["type"] != "tool" {
+        return false;
+    }
+    let Some(payload) = block
+        .get("renderPayload")
+        .or_else(|| block.get("render_payload"))
+    else {
+        return false;
+    };
+    let kind = payload["kind"].as_str();
+    kind == Some("request_user_input")
+        || (kind == Some("image_generation") && block["status"] == "done")
+}
+
+/// Match conversationOutcomePresentation.ts: keep assistant_text items and the first
+/// pre-reply text block as independent bubbles, dropping later commentary blocks.
+fn projected_outcome_segment_search_regions(
+    items: &[Value],
+    status: &str,
+    error: Option<&str>,
+) -> Vec<SearchRegion> {
+    let mut has_reply = false;
+    let mut outcome_items = Vec::new();
+    for item in items {
+        if item["type"] == "assistant_text" {
+            let Some(id) = item["id"].as_str() else {
+                continue;
+            };
+            let content = item["content"].as_str().unwrap_or_default();
+            let mut source = MappedSource::new(id, content);
+            remove_codex_ui_directives(&mut source);
+            if !source.text().trim().is_empty() {
+                has_reply = true;
+                outcome_items.push(OutcomeItem::Text { id, source });
+            }
+            continue;
+        }
+        if item["type"] != "block" {
+            continue;
+        }
+        let block = &item["block"];
+        if is_kept_outcome_block(block) {
+            outcome_items.push(OutcomeItem::Block);
+            continue;
+        }
+        if has_reply || block["type"] != "text" {
+            continue;
+        }
+        let Some(id) = item["id"].as_str() else {
+            continue;
+        };
+        let content = block["content"].as_str().unwrap_or_default();
+        if !content.trim().is_empty() {
+            has_reply = true;
+            outcome_items.push(OutcomeItem::Text {
+                id,
+                source: MappedSource::new(id, content),
+            });
+        }
+    }
+    let outcome_len = outcome_items.len();
+    let mut regions = Vec::new();
+    for (index, item) in outcome_items.into_iter().enumerate() {
+        let OutcomeItem::Text { id, mut source } = item else {
+            continue;
+        };
+        let (item_status, item_error) = if index + 1 < outcome_len {
+            ("done", None)
+        } else {
+            (status, error)
+        };
+        // Both outcome kinds render as assistant prose: drop plugin workspace
+        // markers and annotations, but only assistant_text items remove Codex
+        // UI directives before outcome selection (matching the client).
+        if is_hidden_assistant_content(source.text(), item_status, item_error) {
+            continue;
+        }
+        remove_plugin_workspace_results(&mut source);
+        if source.text().trim().is_empty() {
+            continue;
+        }
+        remove_assistant_annotations(&mut source);
+        regions.push(source.markdown_region(id));
+    }
     regions
 }
 
@@ -486,19 +638,14 @@ fn strip_plugin_workspace_results(content: &str) -> String {
     source.text().to_owned()
 }
 
-// Match assistantMessagePresentation.ts after runtime transcript normalization.
-pub(super) fn visible_assistant_content(
-    content: &str,
-    status: &str,
-    error: Option<&str>,
-) -> String {
+fn is_hidden_assistant_content(content: &str, status: &str, error: Option<&str>) -> bool {
     if status.eq_ignore_ascii_case("cancelled")
         && matches!(
             content.trim().to_ascii_lowercase().as_str(),
             "interrupted" | "cancelled" | "canceled" | "aborted"
         )
     {
-        return String::new();
+        return true;
     }
     if status.eq_ignore_ascii_case("failed") {
         if let Some(error) = error.filter(|error| !error.is_empty()) {
@@ -512,9 +659,21 @@ pub(super) fn visible_assistant_content(
             });
             let trimmed = content.trim();
             if !trimmed.is_empty() && (trimmed == error.trim() || pattern.is_match(trimmed)) {
-                return String::new();
+                return true;
             }
         }
+    }
+    false
+}
+
+// Match assistantMessagePresentation.ts after runtime transcript normalization.
+pub(super) fn visible_assistant_content(
+    content: &str,
+    status: &str,
+    error: Option<&str>,
+) -> String {
+    if is_hidden_assistant_content(content, status, error) {
+        return String::new();
     }
     strip_plugin_workspace_results(content)
 }

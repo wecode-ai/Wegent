@@ -32,6 +32,10 @@ export interface CommentExecutionTask {
   status: string
 }
 
+export function isCommentOnly(message: ProjectChatMessage) {
+  return message.metadata?.execution_dispatch === 'comment_only'
+}
+
 export async function refreshTaskAfterComment<Task>({
   projectId,
   taskId,
@@ -286,16 +290,21 @@ export async function startTaskAiRun<ExecutionProject, Task extends CommentExecu
           model: null,
         }))
       onMessages([comment])
-      const responses = await client.executeTaskComment({
+      if (!isCommentOnly(comment)) {
+        const responses = await client.executeTaskComment({
+          projectId: project.id,
+          taskId: task.id,
+          triggerMessageId: comment.messageId,
+          attachmentIds: remoteAttachmentIds(attachments ?? []),
+        })
+        onMessages(responses)
+      }
+      await refreshTaskAfterComment({
         projectId: project.id,
         taskId: task.id,
-        triggerMessageId: comment.messageId,
-        attachmentIds: remoteAttachmentIds(attachments ?? []),
+        getTask: services.deliveryApi?.getLoopItem,
+        onTaskUpdated,
       })
-      onMessages(responses)
-      if (services.deliveryApi && onTaskUpdated) {
-        onTaskUpdated(await services.deliveryApi.getLoopItem(task.id))
-      }
       return true
     } catch (cause) {
       onError(cause instanceof Error ? cause.message : startFailedText)

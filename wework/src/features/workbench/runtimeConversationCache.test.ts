@@ -567,6 +567,28 @@ describe('runtimeConversationCache', () => {
     }
   )
 
+  test('retains an earlier streaming turn until it settles behind a completed suffix', () => {
+    vi.useFakeTimers()
+    replaceRuntimeConversationSnapshot(address, [
+      { id: 'early', status: 'streaming', items: [] },
+      { id: 'later', status: 'done', items: [] },
+    ])
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_chunk',
+      subtaskId: 'early',
+      itemId: 'reply',
+      content: 'Working',
+    })
+    vi.advanceTimersByTime(300_000)
+    expect(getRuntimeConversationTurns(address).map(turn => turn.status)).toEqual([
+      'streaming',
+      'done',
+    ])
+    applyRuntimeConversationAction(address, { type: 'assistant_done', subtaskId: 'early' })
+    vi.advanceTimersByTime(300_000)
+    expect(getRuntimeConversationTurns(address)).toEqual([])
+  })
+
   test('keeps a terminal conversation while a view is subscribed', () => {
     vi.useFakeTimers()
     const unsubscribe = subscribeRuntimeConversation(address, () => undefined)

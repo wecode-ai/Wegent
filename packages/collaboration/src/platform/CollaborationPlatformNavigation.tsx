@@ -16,7 +16,6 @@ import {
   PinOff,
   Plus,
   Settings,
-  SquarePen,
 } from 'lucide-react'
 import { ActionMenu, type ActionMenuItem } from '../controls/ActionMenu'
 import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
@@ -36,6 +35,11 @@ import type { PlatformMessages } from './platformMessages'
 import { navigationMessages } from './navigationMessages'
 import { buildWorkspaceNavigation } from './workspaceNavigation'
 import './collaborationNavigation.css'
+import { Tooltip } from '../controls/Tooltip'
+import {
+  CollaborationSidebarToggleButton,
+  useCollaborationSidebarControl,
+} from './CollaborationSidebarControl'
 
 function projectPinKey(project: CollaborationProject) {
   return `${project.project_store}:${project.id}`
@@ -73,7 +77,7 @@ export function CollaborationPlatformNavigation({
   onRetryNavigation(): Promise<void>
   canCreateWorkspace: boolean
   onCreateWorkspace(): void
-  onCreateProject(workspaceId: string, mode: 'blank' | 'folder' | 'existing'): void
+  onCreateProject(workspaceId: string): void
   onCreateStandaloneProject(location: CollaborationDomain): void
   onArchiveProject(project: CollaborationProject): void
   footer?: React.ReactNode
@@ -81,6 +85,7 @@ export function CollaborationPlatformNavigation({
   const navigationId = useId()
   const navigationRef = useRef<HTMLDivElement>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
+  const sidebarControl = useCollaborationSidebarControl()
   const closeNavigation = () => {
     setMobileNavigationOpen(false)
     if (
@@ -228,9 +233,8 @@ export function CollaborationPlatformNavigation({
     <ControlButton
       variant="unstyled"
       type="button"
-      className="collaboration-workspace-section-create"
+      className="collaboration-sidebar-action"
       aria-label={messages.createWorkspace}
-      title={messages.createWorkspace}
       data-testid="collaboration-workspace-create"
       onClick={onCreateWorkspace}
     >
@@ -246,6 +250,7 @@ export function CollaborationPlatformNavigation({
   ) => (
     <ActionMenu
       ariaLabel={messages.settings}
+      density="dense"
       icon={Ellipsis}
       items={[
         {
@@ -256,37 +261,10 @@ export function CollaborationPlatformNavigation({
             isDefault &&
             (host.capabilities.projectLocation ?? domain) === 'local' &&
             !localWorkspace,
-          ...(isDefault
-            ? {
-                onSelect: () =>
-                  onCreateStandaloneProject(host.capabilities.projectLocation ?? domain),
-              }
-            : {
-                children: [
-                  {
-                    label: messages.blankProject,
-                    icon: SquarePen,
-                    testId: 'collaboration-workspace-nav-create-blank-project',
-                    onSelect: () => onCreateProject(candidate.id, 'blank'),
-                  },
-                  ...(candidate.location === 'local' && localWorkspace && host.renderProjectImporter
-                    ? [
-                        {
-                          label: messages.addFolder,
-                          icon: FolderPlus,
-                          testId: 'collaboration-workspace-nav-add-folder',
-                          onSelect: () => onCreateProject(localWorkspace!.id, 'folder'),
-                        },
-                        {
-                          label: messages.importExistingProject,
-                          icon: FolderOpen,
-                          testId: 'collaboration-workspace-nav-import-existing-project',
-                          onSelect: () => onCreateProject(localWorkspace!.id, 'existing'),
-                        },
-                      ]
-                    : []),
-                ],
-              }),
+          onSelect: () =>
+            isDefault
+              ? onCreateStandaloneProject(host.capabilities.projectLocation ?? domain)
+              : onCreateProject(candidate.id),
         },
         ...(canOpen
           ? [
@@ -321,7 +299,7 @@ export function CollaborationPlatformNavigation({
           ? 'collaboration-workspace-actions'
           : `collaboration-workspace-actions-${candidate.id}`
       }
-      triggerClassName="collaboration-workspace-action-trigger"
+      triggerClassName="collaboration-sidebar-action collaboration-workspace-action-trigger"
     />
   )
   const renderWorkspaceGroup = ({
@@ -396,7 +374,7 @@ export function CollaborationPlatformNavigation({
             <ControlButton
               variant="unstyled"
               type="button"
-              className="collaboration-workspace-toggle"
+              className="collaboration-sidebar-action collaboration-workspace-toggle"
               aria-expanded={expanded}
               aria-label={expanded ? messages.collapseWorkspace : messages.expandWorkspace}
               data-testid={`collaboration-workspace-toggle-${candidate.id}`}
@@ -468,7 +446,6 @@ export function CollaborationPlatformNavigation({
     <aside
       className={`collaboration-platform-sidebar collaboration-platform-sidebar-${host.capabilities.sidebarPresentation ?? 'full'}${projectSettings ? ' collaboration-platform-sidebar-settings' : ''}${mobileNavigationOpen ? ' is-mobile-open' : ''}`}
       data-testid="collaboration-platform-sidebar"
-      data-workbench={workbench || undefined}
       data-navigation-expanded={mobileNavigationOpen}
     >
       {fullSidebar || projectSettings ? (
@@ -500,14 +477,24 @@ export function CollaborationPlatformNavigation({
           <>
             <div className="collaboration-platform-brand">
               <span>{messages.collaborationHome}</span>
-              {host.sidebarHeaderActions}
+              <div className="collaboration-platform-brand-actions">
+                {sidebarControl?.onCollapse ? (
+                  <CollaborationSidebarToggleButton
+                    collapsed={false}
+                    label={sidebarControl.collapseLabel}
+                    onClick={sidebarControl.onCollapse}
+                    testId="collaboration-collapse-sidebar"
+                  />
+                ) : null}
+                {host.sidebarHeaderActions}
+              </div>
             </div>
             <CollaborationPrimaryNavigation
               domain={domain}
               host={navigationHost}
               messages={messages}
               locale={locale}
-              workbench={workbench}
+              homeLabel={workbench ? navigationMessages[locale].myWork : messages.personalHome}
             />
           </>
         ) : null}
@@ -590,7 +577,7 @@ export function CollaborationPlatformNavigation({
               ) : null}
               <div className="collaboration-workspace-section-heading">
                 <span className="collaboration-workspace-section-title">
-                  {workbench ? messages.collaborationSpaces : messages.projects}
+                  {messages.collaborationSpaces}
                 </span>
                 <div className="collaboration-workspace-section-actions">
                   {createWorkspaceButton}
@@ -612,6 +599,7 @@ export function CollaborationPlatformNavigation({
         </div>
         {fullSidebar && !workbench ? (
           <CollaborationManagementNavigation
+            includeAgents={!projectFirst}
             domain={domain}
             host={navigationHost}
             messages={messages}
@@ -658,7 +646,7 @@ function ProjectNavigationRow({
           host.location.projectId === project.id ? ' active' : ''
         }`}
         aria-current={host.location.projectId === project.id ? 'page' : undefined}
-        title={project.name}
+        aria-label={project.name}
         data-testid={`collaboration-workspace-project-${project.id}`}
         onClick={() =>
           host.navigate({
@@ -681,23 +669,23 @@ function ProjectNavigationRow({
           <ControlButton
             variant="unstyled"
             type="button"
-            className="collaboration-project-offline"
+            className="collaboration-sidebar-action collaboration-project-offline"
             data-testid={`collaboration-project-convert-${project.id}`}
             aria-label={messages.convertProjectToCloud}
-            title={messages.convertProjectToCloud}
             onClick={() => host.convertLocalProjectToCloud?.(project)}
           >
             <CloudOff aria-hidden="true" />
           </ControlButton>
         ) : (
-          <span
-            className="collaboration-project-offline"
-            title={messages.offlineProject}
-            role="img"
-            aria-label={messages.offlineProject}
-          >
-            <CloudOff aria-hidden="true" />
-          </span>
+          <Tooltip label={messages.offlineProject ?? ''} onlyWhenTruncated="not-full">
+            <span
+              className="collaboration-sidebar-action collaboration-project-offline"
+              role="img"
+              aria-label={messages.offlineProject}
+            >
+              <CloudOff aria-hidden="true" />
+            </span>
+          </Tooltip>
         )
       ) : null}
       <div className="collaboration-project-row-actions">
@@ -707,7 +695,7 @@ function ProjectNavigationRow({
             testId={`collaboration-project-menu-${project.id}`}
             density="dense"
             showTriggerTooltip={false}
-            triggerClassName="collaboration-project-new-conversation"
+            triggerClassName="collaboration-sidebar-action"
             items={[
               ...(pinAction ? [pinAction] : []),
               ...(canManage

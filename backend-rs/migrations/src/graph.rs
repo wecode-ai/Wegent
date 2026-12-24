@@ -7,6 +7,11 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 pub struct Revision {
+    /// Additional DDL owned by a downstream distribution, executed in this revision.
+    #[serde(skip)]
+    pub after_upgrade: Vec<String>,
+    #[serde(skip)]
+    pub before_downgrade: Vec<String>,
     pub revision: String,
     pub parents: Vec<String>,
     pub source: String,
@@ -28,7 +33,19 @@ pub struct Condition {
     pub nonzero: bool,
 }
 
+/// A distribution may extend the embedded catalog before graph validation.
+/// Register once before starting the CLI or server. Parsing fixtures remains isolated.
+type Extension = fn(&mut Vec<Revision>, &mut Vec<super::Table>) -> Result<()>;
+static EXTENSION: std::sync::OnceLock<Extension> = std::sync::OnceLock::new();
+
+pub fn register_extension(extension: Extension) -> Result<()> {
+    EXTENSION
+        .set(extension)
+        .map_err(|_| anyhow::anyhow!("migration extension already registered"))
+}
+
 pub struct Graph {
+    pub(crate) extra_tables: Vec<super::Table>,
     pub revisions: Vec<Revision>,
     index: BTreeMap<String, usize>,
     pub head: String,
@@ -36,11 +53,22 @@ pub struct Graph {
 
 impl Graph {
     pub fn load() -> Result<Self> {
-        Self::parse(&format!("[{}]", super::assets::REVISIONS.join(",")))
+        Self::build(
+            &format!("[{}]", super::assets::REVISIONS.join(",")),
+            EXTENSION.get().copied(),
+        )
     }
 
     pub fn parse(json: &str) -> Result<Self> {
-        let revisions: Vec<Revision> = serde_json::from_str(json)?;
+        Self::build(json, None)
+    }
+
+    fn build(json: &str, extension: Option<Extension>) -> Result<Self> {
+        let mut revisions: Vec<Revision> = serde_json::from_str(json)?;
+        let mut extra_tables = Vec::new();
+        if let Some(extend) = extension {
+            extend(&mut revisions, &mut extra_tables)?;
+        }
         let index: BTreeMap<_, _> = revisions
             .iter()
             .enumerate()
@@ -65,6 +93,7 @@ impl Graph {
             "expected one migration head, found {heads:?}"
         );
         let graph = Self {
+            extra_tables,
             revisions,
             index,
             head: heads.pop_first().unwrap(),
@@ -175,13 +204,39 @@ impl Graph {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extension_is_validated_as_part_of_the_graph() {
+        let source = r#"[{"revision":"tip","parents":["branch"],"source":"tip"}]"#;
+        assert!(Graph::parse(source).is_err());
+        let graph = Graph::build(
+            source,
+            Some(|revisions, tables| {
+                revisions.push(serde_json::from_str(
+                    r#"{"revision":"branch","parents":[],"source":"branch"}"#,
+                )?);
+                tables.push(super::super::Table {
+                    table: "extension_table".into(),
+                    statements: vec!["CREATE TABLE extension_table(id INT)".into()],
+                });
+                Ok(())
+            }),
+        )
+        .unwrap();
+        assert_eq!(graph.head, "tip");
+        assert_eq!(graph.extra_tables[0].table, "extension_table");
+        assert_eq!(
+            graph.upgrade(&BTreeSet::new(), "tip").unwrap()[0].revision,
+            "branch"
+        );
+        assert!(Graph::parse(source).is_err());
+    }
     use super::*;
 
     #[test]
     fn checked_in_graph_preserves_all_legacy_revisions() {
         let graph = Graph::load().unwrap();
-        assert_eq!(graph.revisions.len(), 75);
-        assert_eq!(graph.head, "c9f6ea420d17");
+        assert_eq!(graph.revisions.len(), 78);
+        assert_eq!(graph.head, "a48dce2fe173");
         assert_eq!(
             graph
                 .revisions
@@ -191,7 +246,7 @@ mod tests {
             9
         );
         let plan = graph.upgrade(&BTreeSet::new(), &graph.head).unwrap();
-        assert_eq!(plan.len(), 75);
+        assert_eq!(plan.len(), 78);
         let mut applied = BTreeSet::new();
         for revision in plan {
             assert!(revision.parents.iter().all(|p| applied.contains(p)));
@@ -244,7 +299,10 @@ mod tests {
                 "a7c90d4e13bf",
                 "6a21c9de5e74",
                 "b8ea6039f14c",
-                "c9f6ea420d17"
+                "c9f6ea420d17",
+                "d72be4c081af",
+                "e58a37b2904c",
+                "a48dce2fe173"
             ],
         );
         let from_providers = graph
@@ -262,7 +320,10 @@ mod tests {
                 "a7c90d4e13bf",
                 "6a21c9de5e74",
                 "b8ea6039f14c",
-                "c9f6ea420d17"
+                "c9f6ea420d17",
+                "d72be4c081af",
+                "e58a37b2904c",
+                "a48dce2fe173"
             ],
         );
     }

@@ -132,8 +132,20 @@ body[data-collaboration-modal-open] .electron-titlebar-drag-region {
 
 .wework-collaboration-desktop .collaboration-platform-sidebar {
   height: 100%;
+  padding-inline: 0;
+  padding-bottom: 0;
   background: transparent;
   border: 0;
+}
+
+.wework-collaboration-desktop
+  .collaboration-navigation-content
+  > :not(.collaboration-platform-sidebar-footer) {
+  margin-inline: 8px;
+}
+
+.wework-collaboration-desktop .collaboration-platform-sidebar-footer {
+  @apply px-1.5;
 }
 
 /* Chromium can omit promoted sidebar overlays from the active dialog's backdrop filter. */
@@ -1531,34 +1543,6 @@ button.plugin-installed-strip-item:focus-visible:not(:disabled) {
   transform: translateY(-1px);
 }
 
-button.plugin-installed-strip-item::after {
-  position: absolute;
-  top: calc(100% + 6px);
-  bottom: auto;
-  left: 50%;
-  z-index: 20;
-  min-width: max-content;
-  border-radius: 6px;
-  background: rgb(var(--color-popover));
-  padding: 4px 7px;
-  font-size: var(--text-2xs);
-  line-height: 1.2;
-  color: rgb(var(--color-text-primary));
-  content: attr(data-tooltip);
-  opacity: 0;
-  pointer-events: none;
-  transform: translateX(-50%) translateY(-2px);
-  transition:
-    opacity 0.12s,
-    transform 0.12s;
-}
-
-button.plugin-installed-strip-item:hover::after,
-button.plugin-installed-strip-item:focus-visible::after {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
-}
-
 .plugin-market-card-logo,
 .plugin-installed-strip-logo {
   display: grid;
@@ -2327,4 +2311,67 @@ button.plugin-market-card-menu:active {
     :has(:focus-visible, [data-sidebar-title-actions]:focus-within)
   )::after {
   visibility: hidden;
+}
+
+@keyframes sidebar-delegation-flow {
+  0%,
+  100% {
+    opacity: 0.32;
+  }
+
+  50% {
+    opacity: 0.96;
+  }
+}
+
+@keyframes sidebar-delegation-children-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.sidebar-delegation-children-enter {
+  animation: sidebar-delegation-children-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sidebar-delegation-flow-layer {
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  svg.sidebar-delegation-flow-layer[data-flow-active='true'] {
+    animation: sidebar-delegation-flow 2.4s steps(12, end) infinite;
+    will-change: opacity;
+  }
+}
+
+.sidebar-delegation-child {
+  transition: opacity 160ms ease;
+}
+
+.sidebar-delegation-group:hover
+  .sidebar-delegation-child:not(:hover):not([data-selected='true']):not(:focus-within) {
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-delegation-children-enter {
+    animation: none;
+  }
+
+  .sidebar-delegation-child {
+    transition: none;
+  }
+
+  svg.sidebar-delegation-flow-layer[data-flow-active='true'],
+  .sidebar-delegation-flow-layer {
+    animation: none;
+    will-change: auto;
+  }
 }

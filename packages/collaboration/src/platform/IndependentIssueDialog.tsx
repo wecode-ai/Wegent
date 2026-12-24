@@ -12,6 +12,7 @@ import { DialogSurface } from '../controls/DialogSurface'
 import { ConfirmDialog } from './ConfirmDialog'
 import type {
   IndependentIssue,
+  IssueCreationInput,
   IssueResourceParticipant,
   PersonalIssuesApi,
   TaskIssueShareDraft,
@@ -35,11 +36,12 @@ import type { TodoEditorProps } from '../issue-detail/issueEditorSupport'
 import type { SharedIssueDetailExtensions } from '../SharedIssueDetailEditor'
 import { useCollaborationPortalTheme } from '../theme'
 import { SharedIssueDetailEditor } from '../SharedIssueDetailEditor'
-import { findTaskCommentScrollContainer } from '../issue-detail/useIssueActivityScroll'
+import { scrollActivityToLatest } from '../issue-detail/issueActivityScrollController'
 import { IssueActivityFeed } from '../issue-detail/IssueActivityFeed'
 import { IssueActivityTimelineRows } from '../issue-detail/IssueActivityTimelineRows'
 import { IssueConversationDrawers } from '../issue-detail/IssueConversationDrawers'
 import { createIndependentIssueDetailPort } from './independentIssueDetailPort'
+import { Tooltip } from '../controls/Tooltip'
 
 const newIssueFocus = {
   fallbackSelector: '[data-testid="collaboration-primary-create-issue"]',
@@ -52,6 +54,8 @@ const action =
   'min-h-11 rounded-md border border-border px-3 text-sm hover:bg-muted disabled:opacity-50 md:min-h-8'
 
 export type IndependentIssueDialogProps = {
+  bindings?: IssueCreationInput['bindings']
+  clearBindings?(): void
   collaborationApi?: SharedWorkspaceApi
   attachments?: SharedWorkspaceAttachmentsApi
   commentSendKey?: 'enter' | 'cmd_enter'
@@ -84,7 +88,8 @@ export type IndependentIssueDialogProps = {
     projectId: string,
     busy: boolean,
     assignee?: IssueResourceParticipant,
-    fixedRouting?: boolean
+    fixedRouting?: boolean,
+    bindingIssueId?: string
   ): ReactNode
   taskActions?: {
     list?: SharedWorkspaceApi['taskBindings']['list']
@@ -110,6 +115,8 @@ export function IndependentIssueDialog(props: IndependentIssueDialogProps) {
 
 function IndependentIssueDialogContent({
   state,
+  bindings,
+  clearBindings,
   api,
   collaborationApi,
   attachments,
@@ -168,7 +175,8 @@ function IndependentIssueDialogContent({
   const saveUnconfirmed = errorKind === 'unconfirmed'
   const [associating, setAssociating] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const [dirty, setDirty] = useState(Boolean(shareDraft?.selectedExcerpt))
+  const [formDirty, setDirty] = useState(Boolean(shareDraft?.selectedExcerpt))
+  const dirty = formDirty || Boolean(bindings?.size)
   const [titleSlot, setTitleSlot] = useState<HTMLElement | null>(null)
   const [discarding, setDiscarding] = useState<'close' | 'edit' | 'reload' | 'replace' | null>(null)
   const [saved] = useState(() => savedDrafts.get(api))
@@ -182,6 +190,7 @@ function IndependentIssueDialogContent({
   }
   const refreshSavedIssue = state.refreshSavedIssue
   const reloadLatest = () => {
+    clearBindings?.()
     state.reloadLatest()
     setDirty(false)
   }
@@ -204,9 +213,7 @@ function IndependentIssueDialogContent({
   const followLocalActivity = (list: HTMLDivElement | null) => {
     if (!list) return
     requestAnimationFrame(() => {
-      if (activityList.current !== list) return
-      const viewport = findTaskCommentScrollContainer(list)
-      if (viewport) viewport.scrollTop = viewport.scrollHeight
+      if (activityList.current === list) scrollActivityToLatest(list)
     })
   }
   const opener = useRef(typeof document === 'undefined' ? null : document.activeElement)
@@ -390,13 +397,14 @@ function IndependentIssueDialogContent({
                     </h2>
                   </div>
                 ) : (
-                  <h2
-                    id="independent-issue-dialog-title"
-                    className="break-words text-heading-sm font-medium md:truncate"
-                    title={issue?.title}
-                  >
-                    {issue?.title ?? t('independentIssues.create')}
-                  </h2>
+                  <Tooltip label={issue?.title ?? ''} onlyWhenTruncated="not-full">
+                    <h2
+                      id="independent-issue-dialog-title"
+                      className="break-words text-heading-sm font-medium md:truncate"
+                    >
+                      {issue?.title ?? t('independentIssues.create')}
+                    </h2>
+                  </Tooltip>
                 )}
                 {(issueId || (shareDraft && issue)) && (
                   <p className="mt-1 text-sm text-text-secondary">
@@ -517,7 +525,7 @@ function IndependentIssueDialogContent({
                   }
                   const requestId = shareDraft?.requestId ?? attachmentRequestId.current
                   return state.save(
-                    input,
+                    bindings ? { ...input, bindings } : input,
                     !issue && requestId
                       ? async (body, projectId, projectStatus) =>
                           api.createShared(
@@ -823,8 +831,10 @@ function IndependentIssueDialogContent({
             return
           }
           refreshSavedIssue()
-          if (action === 'edit') state.cancelEdit()
-          else {
+          if (action === 'edit') {
+            clearBindings?.()
+            state.cancelEdit()
+          } else {
             onClose()
           }
         }}

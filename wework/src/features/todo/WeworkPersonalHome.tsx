@@ -280,10 +280,13 @@ export function WeworkPersonalHome({
       else next.delete(id)
       return next
     })
+  const projectsById = useMemo(
+    () => new Map(projects.map(project => [project.id, project])),
+    [projects]
+  )
   const selectPendingIssue = useMemo(() => {
-    const byId = new Map(projects.map(project => [project.id, project]))
     return (item: WorkspaceMyWorkItem) => {
-      const project = byId.get(item.cloud_project_id)
+      const project = projectsById.get(item.cloud_project_id)
       if (!project || item.archived_at || ['completed', 'cancelled'].includes(item.status))
         return null
       const viewer =
@@ -295,7 +298,7 @@ export function WeworkPersonalHome({
       )
       return requests.length ? { ...item, human_requests: requests } : null
     }
-  }, [projects, localUserIds, userId])
+  }, [projectsById, localUserIds, userId])
   const state = usePersonalHomeIssues(
     workSources,
     active,
@@ -313,8 +316,12 @@ export function WeworkPersonalHome({
     taskRequest?: PersonalHomeIssueDetailContext['taskRequest'],
     captureList = false
   ) => {
-    const project = projects.find(project => project.id === issue.cloud_project_id)
-    if (!project && issue.cloud_project_id) return
+    const project = projectsById.get(issue.cloud_project_id)
+    if (issue.can_view_detail === false) return
+    if (!project && issue.cloud_project_id) {
+      if (issue.invited_only) onOpenProjectIssue?.(String(issue.cloud_project_id), issue.id)
+      return
+    }
     const summary: WorkspaceMyWorkItem = {
       project_name: project?.name ?? '',
       project_key: project?.project_key ?? '',

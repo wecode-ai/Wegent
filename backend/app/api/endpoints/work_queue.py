@@ -64,7 +64,6 @@ router = APIRouter()
 # ==================== Work Queue Management ====================
 
 
-@router.post("", response_model=WorkQueueResponse, status_code=status.HTTP_201_CREATED)
 async def create_work_queue(
     data: WorkQueueCreate,
     current_user: User = Depends(security.get_current_user),
@@ -76,7 +75,6 @@ async def create_work_queue(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
 
 
-@router.get("", response_model=WorkQueueListResponse)
 async def list_work_queues(
     current_user: User = Depends(_ingest_auth),
 ):
@@ -85,7 +83,6 @@ async def list_work_queues(
     return WorkQueueListResponse(items=queues, total=len(queues))
 
 
-@router.get("/{queue_id}", response_model=WorkQueueResponse)
 async def get_work_queue(
     queue_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -99,7 +96,6 @@ async def get_work_queue(
     return queue
 
 
-@router.put("/{queue_id}", response_model=WorkQueueResponse)
 async def update_work_queue(
     queue_id: int,
     data: WorkQueueUpdate,
@@ -112,7 +108,6 @@ async def update_work_queue(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
-@router.delete("/{queue_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_work_queue(
     queue_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -124,7 +119,6 @@ async def delete_work_queue(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
-@router.post("/{queue_id}/set-default", response_model=WorkQueueResponse)
 async def set_default_queue(
     queue_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -136,7 +130,6 @@ async def set_default_queue(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
-@router.post("/{queue_id}/regenerate-invite", response_model=WorkQueueResponse)
 async def regenerate_invite_code(
     queue_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -153,7 +146,6 @@ async def regenerate_invite_code(
 # ==================== Queue Messages ====================
 
 
-@router.get("/{queue_id}/messages", response_model=QueueMessageListResponse)
 async def list_queue_messages(
     queue_id: int,
     message_status: Optional[QueueMessageStatus] = Query(None, alias="status"),
@@ -268,11 +260,6 @@ async def _build_ingest_request_with_files(
     )
 
 
-@router.post(
-    "/by-name/{queue_name}/messages/ingest",
-    response_model=QueueMessageResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 async def ingest_message_by_name(
     queue_name: str,
     db: Session = Depends(get_db),
@@ -336,7 +323,6 @@ async def ingest_message_by_name(
 messages_router = APIRouter()
 
 
-@messages_router.get("/{message_id}", response_model=QueueMessageResponse)
 async def get_queue_message(
     message_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -350,7 +336,6 @@ async def get_queue_message(
     return message
 
 
-@messages_router.patch("/{message_id}/status", response_model=QueueMessageResponse)
 async def update_message_status(
     message_id: int,
     data: QueueMessageStatusUpdate,
@@ -365,7 +350,6 @@ async def update_message_status(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
-@messages_router.patch("/{message_id}/priority", response_model=QueueMessageResponse)
 async def update_message_priority(
     message_id: int,
     data: QueueMessagePriorityUpdate,
@@ -380,7 +364,6 @@ async def update_message_priority(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
-@messages_router.delete("/{message_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_queue_message(
     message_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -392,7 +375,6 @@ async def delete_queue_message(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
-@messages_router.post("/{message_id}/retry", response_model=QueueMessageResponse)
 async def retry_message(
     message_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -415,7 +397,6 @@ async def retry_message(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
 
 
-@messages_router.post("/{message_id}/process", response_model=QueueMessageResponse)
 async def process_message(
     message_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -443,7 +424,6 @@ async def process_message(
 # ==================== Batch Operations ====================
 
 
-@messages_router.post("/batch/status", response_model=BatchOperationResult)
 async def batch_update_message_status(
     data: BatchStatusUpdate,
     current_user: User = Depends(security.get_current_user),
@@ -459,7 +439,6 @@ async def batch_update_message_status(
     )
 
 
-@messages_router.post("/batch/delete", response_model=BatchOperationResult)
 async def batch_delete_messages(
     data: BatchMessageIds,
     current_user: User = Depends(security.get_current_user),
@@ -480,7 +459,6 @@ async def batch_delete_messages(
 forward_router = APIRouter()
 
 
-@forward_router.post("", response_model=ForwardMessageResponse)
 async def forward_messages(
     data: ForwardMessageRequest,
     current_user: User = Depends(security.get_current_user),
@@ -499,7 +477,6 @@ async def forward_messages(
 users_router = APIRouter()
 
 
-@users_router.get("/{user_id}/public-queues", response_model=UserPublicQueuesResponse)
 async def get_user_public_queues(
     user_id: int,
     db: Session = Depends(get_db),
@@ -523,7 +500,6 @@ async def get_user_public_queues(
     )
 
 
-@users_router.get("/recent-contacts", response_model=RecentContactsListResponse)
 async def get_recent_contacts(
     limit: int = Query(20, ge=1, le=100),
     current_user: User = Depends(security.get_current_user),

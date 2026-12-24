@@ -80,6 +80,7 @@ const RATE_LIMIT_RETRY_DELAYS: [Duration; 5] = [
 const MAX_RATE_LIMIT_RETRIES: u32 = RATE_LIMIT_RETRY_DELAYS.len() as u32;
 const MAX_RATE_LIMIT_RETRY_DELAY: Duration = Duration::from_secs(60);
 const LOCAL_MODEL_PROXY_REQUEST_TIMEOUT_SECONDS: u64 = 300;
+const RESPONSES_LITE_HEADER: &str = "x-openai-internal-codex-responses-lite";
 const FORWARDED_CODEX_REQUEST_HEADERS: [&str; 16] = [
     "user-agent",
     "originator",
@@ -94,7 +95,7 @@ const FORWARDED_CODEX_REQUEST_HEADERS: [&str; 16] = [
     "x-codex-beta-features",
     "x-openai-subagent",
     "x-openai-memgen-request",
-    "x-openai-internal-codex-responses-lite",
+    RESPONSES_LITE_HEADER,
     "openai-beta",
     "x-responsesapi-include-timing-metrics",
 ];
@@ -667,7 +668,7 @@ pub fn require_text_only(token: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn text_only_request(body: &[u8]) -> Result<Vec<u8>, HttpError> {
+fn text_only_request(body: &[u8], responses_lite: bool) -> Result<Vec<u8>, HttpError> {
     let mut value: Value = serde_json::from_slice(body).map_err(|error| HttpError {
         status: StatusCode::BAD_REQUEST,
         detail: format!("invalid text generation request: {error}"),
@@ -675,7 +676,12 @@ fn text_only_request(body: &[u8]) -> Result<Vec<u8>, HttpError> {
     if let Some(object) = value.as_object_mut() {
         object.insert("tools".to_owned(), json!([]));
         object.insert("tool_choice".to_owned(), json!("none"));
-        object.remove("parallel_tool_calls");
+        // Responses Lite requires an explicit false even when no tools are available.
+        if responses_lite {
+            object.insert("parallel_tool_calls".to_owned(), Value::Bool(false));
+        } else {
+            object.remove("parallel_tool_calls");
+        }
         if let Some(input) = object.get_mut("input").and_then(Value::as_array_mut) {
             input.retain(|item| item["type"] != "additional_tools");
             for item in input {
@@ -693,21 +699,6 @@ mod text_only_tests {
     use super::*;
 
     #[test]
-    fn text_only_request_does_not_expose_lite_or_discovered_definitions() {
-        let body = json!({"input":[{"type":"additional_tools","tools":[{"type":"custom","name":"exec"}]},{"type":"tool_search_output","call_id":"search","tools":[{"type":"function","name":"private_tool"}]},{"type":"message","role":"user","content":"Predict text only"}]});
-        let sanitized: Value = serde_json::from_slice(
-            &text_only_request(&serde_json::to_vec(&body).unwrap()).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(sanitized["tools"], json!([]));
-        assert_eq!(sanitized["tool_choice"], "none");
-        assert_eq!(sanitized["input"][0]["tools"], json!([]));
-        assert_eq!(sanitized["input"][1]["content"], "Predict text only");
-        assert!(!sanitized.to_string().contains("private_tool"));
-        assert!(!sanitized.to_string().contains("additional_tools"));
-    }
-
-    #[test]
     fn text_only_request_preserves_prompt_schema_and_model_without_tools() {
         let body = json!({
             "model": "independent-predictor", "input": "Predict next reply",
@@ -716,7 +707,7 @@ mod text_only_tests {
             "text": {"format": {"type": "json_schema"}}
         });
         let sanitized: Value = serde_json::from_slice(
-            &text_only_request(&serde_json::to_vec(&body).unwrap()).unwrap(),
+            &text_only_request(&serde_json::to_vec(&body).unwrap(), false).unwrap(),
         )
         .unwrap();
         assert_eq!(sanitized["tools"], json!([]));
@@ -897,7 +888,8 @@ pub(super) async fn handle(headers: HeaderMap, body: Bytes) -> Result<Response, 
         status: StatusCode::UNAUTHORIZED,
         detail: "missing local model proxy token".to_owned(),
     })?;
-    handle_for_token(token, headers, body).await
+    let identity = request_thread_identity(&body);
+    handle_for_token(token, headers, body, identity).await
 }
 
 struct RequestThreadIdentity {

@@ -2,7 +2,11 @@ import { useRef } from 'react'
 import type { CollaborationIssue, CollaborationProject } from '../types'
 import type { SharedIssueDetailPort } from './createSharedIssueDetailPort'
 import type { CommentChildInput } from './useCommentAssignment'
-import { issueAssigneeTarget, type IssueAssigneeTarget } from './IssueDetailDraft'
+import {
+  issueAssigneeTarget,
+  issueCreationAssignment,
+  type IssueAssigneeTarget,
+} from './IssueDetailDraft'
 import { issueDraftFromText } from '../issueDraft'
 
 export class ChildIssueTitleTooLongError extends Error {
@@ -96,11 +100,7 @@ export function useCommentChildIssue({
           : draft.description,
         parent_id: parent.id,
         priority: parent.priority,
-        ...(target.startsWith('user:')
-          ? { assignee_user_id: Number(target.slice(5)), notify_assignee: true }
-          : {}),
-        ...(!project && target.startsWith('agent:') ? { assignee_agent_id: target.slice(6) } : {}),
-        ...(!project && target.startsWith('group:') ? { assignee_group_id: target.slice(6) } : {}),
+        ...issueCreationAssignment(target, projectId, true),
       })
       progress.current.set(key, { child, submittedTitle: child.title })
       // If an earlier create succeeded server-side before the client lost its response,

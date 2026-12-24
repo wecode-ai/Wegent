@@ -98,6 +98,7 @@ import {
   buildExecutor,
   mcpElicitationConfigToml,
   prepareHarnessRuntimeRoots,
+  prepareModelMatrixSkills,
   prepareRemoteDeviceConversationModel,
   resolveDesktopCodexBinary,
   toolDetailsMcpConfigToml,
@@ -315,12 +316,12 @@ import {
   selectE2EModel,
   sendPromptUntilScenarioRequest,
   shouldConfigureToolDetailsMcp,
+  shouldRunModelRouting,
   shouldRunDesktopCheckpoint,
   shouldRunPluginSegment,
   shouldStopAfterDesktopCheckpoint,
   spawn,
   spawnSync,
-  prepareDesktopAppQuit,
   stopDesktopAppProcess,
   triggerModelReloadUntilCloudFailure,
   validateDesktopSegmentOptions,
@@ -575,9 +576,16 @@ async function selectRememberedTaskModel(control) {
   })
   await control.command('click', '[data-testid="model-control-reasoning-high"]')
   assert.match(
-    await control.command('getText', '[data-testid="model-simple-header"]'),
+    await control.command('getText', '[data-testid="model-control-reasoning-slider"]'),
     /High|高/,
     'The task composer did not select GPT-6.1 Sol with high reasoning'
+  )
+  assert.match(
+    await control.command('getAttribute', '[data-testid="model-control-reasoning-track"]', {
+      value: 'aria-valuetext',
+    }),
+    /High|高/,
+    'The task composer slider did not record high reasoning'
   )
   await control.command('press', 'body', { key: 'Escape' })
 }
@@ -631,9 +639,16 @@ async function verifyProjectAiSettings({
   await waitForE2EModelLabel(control, [REMEMBERED_TASK_MODEL_LABEL])
   await control.command('click', '[data-testid="model-selector-button"]')
   assert.match(
-    await control.command('getText', '[data-testid="model-simple-header"]'),
+    await control.command('getText', '[data-testid="model-control-reasoning-slider"]'),
     /High|高/,
     'The follow-global project did not remember the selected model and reasoning effort'
+  )
+  assert.match(
+    await control.command('getAttribute', '[data-testid="model-control-reasoning-track"]', {
+      value: 'aria-valuetext',
+    }),
+    /High|高/,
+    'The follow-global project slider did not remember high reasoning'
   )
   await control.command('press', 'body', { key: 'Escape' })
   await captureVerificationScreenshot(
@@ -866,9 +881,75 @@ async function verifyProjectAiSettings({
   await waitForE2EModelLabel(control, [PROJECT_AI_MODEL_LABEL])
   await control.command('click', '[data-testid="model-selector-button"]')
   assert.match(
-    await control.command('getText', '[data-testid="model-simple-header"]'),
+    await control.command('getText', '[data-testid="model-control-reasoning-slider"]'),
     /High|高/,
     'The next task did not restore the project model and reasoning effort'
+  )
+  assert.match(
+    await control.command('getAttribute', '[data-testid="model-control-reasoning-track"]', {
+      value: 'aria-valuetext',
+    }),
+    /High|高/,
+    'The next task slider did not restore high reasoning'
+  )
+  await control.command(
+    'waitFor',
+    '[data-testid="model-simple-name-viewport"][data-marquee="true"]',
+    { timeoutMs: DEFAULT_STEP_TIMEOUT_MS, visible: true }
+  )
+  const layoutMetrics = JSON.parse(
+    await control.command(
+      'getElementMetrics',
+      [
+        '[data-testid="model-selector-menu"]',
+        '[data-testid="model-advanced-toggle"]',
+        '[data-testid="model-selection-mode"]',
+        '[data-testid="model-simple-name-viewport"]',
+        '[data-testid="model-simple-name"]',
+        '[data-testid="model-simple-list-action"]',
+        '[data-testid="model-advanced-panel"]',
+        '[data-testid="model-slider-description"]',
+      ].join(', '),
+      { value: 'includeText' }
+    )
+  )
+  const layoutByTestId = new Map(layoutMetrics.map(item => [item.testId, item]))
+  const menuMetrics = layoutByTestId.get('model-selector-menu')
+  const toggleMetrics = layoutByTestId.get('model-advanced-toggle')
+  const modeMetrics = layoutByTestId.get('model-selection-mode')
+  const viewportMetrics = layoutByTestId.get('model-simple-name-viewport')
+  const nameMetrics = layoutByTestId.get('model-simple-name')
+  const listActionMetrics = layoutByTestId.get('model-simple-list-action')
+  const sliderPanelMetrics = layoutByTestId.get('model-advanced-panel')
+  const descriptionMetrics = layoutByTestId.get('model-slider-description')
+  assert.ok(
+    menuMetrics &&
+      toggleMetrics &&
+      modeMetrics &&
+      viewportMetrics &&
+      nameMetrics &&
+      listActionMetrics &&
+      sliderPanelMetrics &&
+      descriptionMetrics,
+    `Missing model selector layout metrics: ${JSON.stringify(layoutMetrics)}`
+  )
+  assert.ok(
+    nameMetrics.height <= 32 && nameMetrics.width > viewportMetrics.width,
+    `Long model name must stay single-line and marquee inside its viewport: ${JSON.stringify({ nameMetrics, viewportMetrics })}`
+  )
+  assert.ok(
+    viewportMetrics.right <= listActionMetrics.left + 1,
+    `Model name viewport must not overlap the model list action: ${JSON.stringify({ viewportMetrics, listActionMetrics })}`
+  )
+  assert.ok(
+    Math.abs(modeMetrics.left - viewportMetrics.left) <= 1,
+    `Selection mode label must align flush with the model name viewport: ${JSON.stringify({ modeMetrics, viewportMetrics })}`
+  )
+  assert.ok(
+    toggleMetrics.bottom <= sliderPanelMetrics.top + 1 &&
+      sliderPanelMetrics.bottom <= descriptionMetrics.top + 1 &&
+      descriptionMetrics.bottom <= menuMetrics.bottom + 1,
+    `Model summary, slider, and description must not overlap or clip: ${JSON.stringify({ menuMetrics, toggleMetrics, sliderPanelMetrics, descriptionMetrics })}`
   )
   await captureVerificationScreenshot(
     control,
@@ -1287,6 +1368,11 @@ async function main() {
     cwd: workspacePath,
   })
 
+  // Codex caches skill discovery errors. Finish both files before the first workspace scan.
+  if (shouldRunModelRouting() || MIXED_TOOL_TURNS_ONLY) {
+    await prepareModelMatrixSkills(workspacePath)
+  }
+
   const appIdentifier = `io.wecode.wework.e2e.run${process.pid}`
   let desktopScenario
   const control = new DesktopE2EServer(workspacePath, workspacePath, null, {
@@ -1395,6 +1481,8 @@ async function main() {
         process.env
       )
     }
+    let configuredElectronCoreRuntimeRoot =
+      process.env.WEWORK_E2E_HARNESS_RUNTIME_ROOT?.trim() || null
     const scenarioRequiresCloudEnvironment = desktopScenario?.requiresCloudEnvironment === true
     const assistantCheckpoint =
       DESKTOP_SEGMENT?.startsWith('stand-in-') ||
@@ -1455,10 +1543,30 @@ async function main() {
         ].join('\n'),
         workspacePath: desktopScenario?.remoteWorkspacePath ?? workspacePath,
       })
-      const [builtExecutor] = await Promise.all([
+      const servicesReady = Promise.all([
         executorBinary ?? control.guard(buildExecutor()),
-        control.guard(cloudEnvironment.startBackend()),
+        control.guard(
+          cloudEnvironment.startBackend({ seedCloudModels: desktopScenario?.requiresCloudModels })
+        ),
       ])
+      if (
+        desktopScenario?.preparesBundledRuntime &&
+        !configuredElectronCoreRuntimeRoot &&
+        process.env.WEWORK_E2E_APP_BIN
+      ) {
+        // A single checkpoint has no shard cache. Install the same verified package
+        // while its services start, and finish both operations before teardown.
+        const [services, runtime] = await Promise.allSettled([
+          servicesReady,
+          import('./bundled-runtime-cache.mjs').then(({ prepareSharedHarnessRuntime }) =>
+            prepareSharedHarnessRuntime(process.env.WEWORK_E2E_APP_BIN, resultDir)
+          ),
+        ])
+        if (services.status === 'rejected') throw services.reason
+        if (runtime.status === 'rejected') throw runtime.reason
+        configuredElectronCoreRuntimeRoot = runtime.value
+      }
+      const [builtExecutor] = await servicesReady
       executorBinary = builtExecutor
       if (localAssistantStory)
         assistantFixtureToken = await createStandInFixtureSession(cloudEnvironment)
@@ -1575,8 +1683,6 @@ async function main() {
     const harnessRuntimes = needsPackagedHarnessRuntime
       ? await prepareHarnessRuntimeRoots(appBinary)
       : null
-    const configuredElectronCoreRuntimeRoot =
-      process.env.WEWORK_E2E_HARNESS_RUNTIME_ROOT?.trim() || null
     const electronCoreRuntimeRoot =
       harnessRuntimes?.harnessRuntimeRoot ||
       (usesReleasePackageRuntimeAssets ? null : configuredElectronCoreRuntimeRoot)
@@ -5146,17 +5252,17 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     let applicationStopped = false
     await runTeardownStep('desktop application', async () => {
       const shutdownErrors = []
-      try {
-        if (process.platform === 'linux' && !testFailed && app && processIsAlive(app.pid)) {
-          // Host quit waits for managed runtime writers. Capture them while the owner is alive.
-          await prepareDesktopAppQuit(app)
-          await control.command('quitApp', 'body', { exitProcessId: app.pid })
+      const requestQuit = async () => {
+        try {
+          if (process.platform === 'linux' && !testFailed && processIsAlive(app.pid)) {
+            await control.command('quitApp', 'body', { exitProcessId: app.pid })
+          }
+        } catch (error) {
+          shutdownErrors.push(error)
         }
-      } catch (error) {
-        shutdownErrors.push(error)
       }
       try {
-        await stopDesktopAppProcess(app)
+        await stopDesktopAppProcess(app, { requestQuit })
         applicationStopped = true
       } catch (error) {
         // A live application can keep its pipes open after a failed stop.

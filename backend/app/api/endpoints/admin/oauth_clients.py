@@ -33,7 +33,6 @@ def _raise_error(exc: OAuthProviderError) -> None:
     )
 
 
-@router.get("", response_model=OAuthClientListResponse)
 async def list_oauth_clients(
     db: Session = Depends(get_db),
     _: User = Depends(get_admin_user),
@@ -42,7 +41,6 @@ async def list_oauth_clients(
     return OAuthClientListResponse(items=items, total=len(items))
 
 
-@router.put("/{client_kind_id}", response_model=OAuthClientResponse)
 async def update_oauth_client(
     client_kind_id: int,
     request: OAuthClientAdminUpdateRequest,
@@ -59,7 +57,6 @@ async def update_oauth_client(
         _raise_error(exc)
 
 
-@router.delete("/{client_kind_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_oauth_client(
     client_kind_id: int,
     db: Session = Depends(get_db),

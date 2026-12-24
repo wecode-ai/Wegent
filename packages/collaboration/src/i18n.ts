@@ -2,6 +2,7 @@ import { pluginTrialMessages } from "./composer/pluginTrialMessages";
 import { pluginPickerMessages } from "./composer/pluginPickerMessages";
 import { quickPhraseMessages } from "./composer/quickPhraseMessages";
 import { contextUsageMessages } from "./composer/contextUsageMessages";
+import { runtimeTokenMetricsMessages } from "./composer/runtimeTokenMetricsMessages";
 import { autocompleteMessages } from "./composer/autocompleteMessages";
 import { queueMessages } from "./conversation/queueMessages";
 import { projectWorkMessages } from "./controls/projectWorkMessages";
@@ -90,6 +91,8 @@ export const collaborationMessages = {
     commentPlaceholder: "补充进展或 @ 协作者",
     uploadAttachment: "上传附件",
     conflict: "该事项已被其他协作者更新，已加载服务器上的最新内容。",
+    issueUnavailable: "暂时无法打开此事项",
+    issueUnavailableHint: "你可能尚未受邀，或链接已失效。请联系分享人确认链接，或请对方将你添加为事项参与者。",
     loadFailed: "加载协作数据失败",
     saveFailed: "保存失败，请重试",
     loading: "正在加载…",
@@ -202,6 +205,8 @@ export const collaborationMessages = {
     uploadAttachment: "Upload attachment",
     conflict:
       "This issue was updated by another collaborator. The latest server version is loaded.",
+    issueUnavailable: "This Issue is unavailable",
+    issueUnavailableHint: "You may need an invitation, or the link may be outdated. Ask the person who shared it to check the link or add you as a participant.",
     loadFailed: "Failed to load collaboration data",
     saveFailed: "Could not save. Try again.",
     loading: "Loading…",
@@ -502,6 +507,18 @@ const sharedMessages: Record<
     "todo.public_project_description":
       "所有登录用户可只读浏览；任务可见范围由安全级别控制。",
     "todo.public_access_role": "所有登录用户的角色",
+    "todo.feedback_empty": "没有匹配结果",
+    "todo.feedback_load_error": "加载失败，请重试",
+    "todo.feedback_user": "用户",
+    "todo.feedback_group": "分组",
+    "todo.feedback_scope": "谁可以提交反馈",
+    "todo.feedback_members": "可创建事项的成员",
+    "todo.feedback_signed_in": "所有登录用户",
+    "todo.feedback_selected": "成员及指定人员或分组",
+    "todo.feedback_scope_hint": "仅当项目用作反馈看板时生效。此设置只控制登录用户提交反馈的权限，不授予项目访问权。",
+    "todo.feedback_search": "搜索人员",
+    "todo.feedback_groups": "选择分组",
+    "todo.feedback_loading": "加载中…",
     "todo.default_issue_security": "新事项默认可见范围",
     "todo.issue_security": "任务可见范围",
     "todo.issue_security_open": "项目可访问者可见",
@@ -691,7 +708,10 @@ const sharedMessages: Record<
     "todo.confirm_assignment": "填入转派对象",
     "todo.assign_only": "转派",
     "todo.no_matching_assignee": "没有匹配的负责人",
-    "todo.no_matching_collaborator": "没有匹配的参与者",
+    "todo.no_matching_collaborator": "未找到可添加的用户，请核对用户名或完整邮箱。",
+    "todo.no_matching_project_member": "未找到匹配的项目成员。",
+    "todo.already_participating": "当前结果中的用户已参与此事项。可尝试输入完整用户名或邮箱。",
+    "todo.search_issue_users": "搜索用户名或邮箱，包括项目外用户",
     "todo.assignee_add_member": "添加人员",
     "todo.assignee_add_agent": "添加智能体",
     "todo.members": "成员",
@@ -713,7 +733,7 @@ const sharedMessages: Record<
     "todo.collaborators": "参与者",
     "todo.add_collaborator": "添加参与者",
     "todo.none": "暂无",
-    "todo.select_project_member": "搜索并选择参与者",
+    "todo.select_project_member": "搜索项目成员",
     "todo.outside_issue_person":
       "非项目成员：确认后仅可管理该 Issue，不会加入项目。",
     "todo.confirm_outside_issue_person": "确认邀请非项目成员",
@@ -1199,6 +1219,18 @@ const sharedMessages: Record<
     "todo.public_project_description":
       "All signed-in users receive the selected role. Issue security controls visibility.",
     "todo.public_access_role": "Role for all signed-in users",
+    "todo.feedback_empty": "No matches",
+    "todo.feedback_load_error": "Could not load results. Try again.",
+    "todo.feedback_user": "User",
+    "todo.feedback_group": "Group",
+    "todo.feedback_scope": "Who can submit feedback",
+    "todo.feedback_members": "Members who can create issues",
+    "todo.feedback_signed_in": "All signed-in users",
+    "todo.feedback_selected": "Members and selected people or groups",
+    "todo.feedback_scope_hint": "Applies when this project receives feedback. This setting controls submissions by signed-in users and grants no project access.",
+    "todo.feedback_search": "Search people",
+    "todo.feedback_groups": "Choose groups",
+    "todo.feedback_loading": "Loading…",
     "todo.default_issue_security": "Default visibility for new issues",
     "todo.issue_security": "Issue visibility",
     "todo.issue_security_open": "Visible to project users",
@@ -1397,7 +1429,10 @@ const sharedMessages: Record<
     "todo.confirm_assignment": "Use as assignment target",
     "todo.assign_only": "Assign",
     "todo.no_matching_assignee": "No matching assignees",
-    "todo.no_matching_collaborator": "No matching participants",
+    "todo.no_matching_collaborator": "No users available to add. Check the username or full email address.",
+    "todo.no_matching_project_member": "No matching project members.",
+    "todo.already_participating": "The users shown in these results already participate. Try a full username or email address.",
+    "todo.search_issue_users": "Search by username or email, including people outside the project",
     "todo.assignee_add_member": "Add member",
     "todo.assignee_add_agent": "Add agent",
     "todo.members": "Members",
@@ -1419,7 +1454,7 @@ const sharedMessages: Record<
     "todo.collaborators": "Participants",
     "todo.add_collaborator": "Add participant",
     "todo.none": "None",
-    "todo.select_project_member": "Search and select participants",
+    "todo.select_project_member": "Search project members",
     "todo.outside_issue_person":
       "Outside this project: manage this Issue only; project membership is unchanged.",
     "todo.confirm_outside_issue_person":
@@ -1689,6 +1724,7 @@ export function createCollaborationTranslator(
       issueCommentMessages[locale][key] ??
       autocompleteMessages[locale][key] ??
       contextUsageMessages[locale][key] ??
+      runtimeTokenMetricsMessages[locale][key] ??
       pluginPickerMessages[locale][key] ??
       pluginTrialMessages[locale][key] ??
       quickPhraseMessages[locale][key] ??

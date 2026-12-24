@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
 
 import {
@@ -91,7 +93,14 @@ const CALLS = {
   updateStatus: `${MARKER}-update-status`,
   deliveryRequirements: `${MARKER}-delivery-requirements`,
   createDelivery: `${MARKER}-create-delivery`,
+  uploadDeliveryAsset: `${MARKER}-upload-delivery-asset`,
+  listDeliveriesDraft: `${MARKER}-list-deliveries-draft`,
   finalizeDelivery: `${MARKER}-finalize-delivery`,
+  readDelivery: `${MARKER}-read-delivery`,
+  downloadDeliveryAsset: `${MARKER}-download-delivery-asset`,
+  createDiscardDelivery: `${MARKER}-create-discard-delivery`,
+  discardDeliveryDraft: `${MARKER}-discard-delivery-draft`,
+  listDeliveriesFinal: `${MARKER}-list-deliveries-final`,
 }
 
 const { scoped, replyToActivity, replyToManagerConclusion } = createCollaborationIssueReplies(
@@ -173,7 +182,16 @@ async function createWorkspaceAndProject(control, request, timeoutMs) {
   )
 }
 
-async function addAgent(control, request, projectId, name, prompt, timeoutMs, environmentId) {
+async function addAgent(
+  control,
+  request,
+  projectId,
+  name,
+  prompt,
+  timeoutMs,
+  environmentId,
+  routing
+) {
   // Native catalog initialization is a network prerequisite, not a UI step.
   // Establish it before the form starts its own catalog refresh and 10-second waits.
   const environments = await request(
@@ -214,8 +232,27 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
     `Wework UI did not persist agent ${name}`,
     timeoutMs
   )
+  // Leave one member exactly as created. Its first assignment must inherit the
+  // claimed manager environment and model without a second selection dialog.
+  if (routing === 'deferred') {
+    await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
+      visible: false,
+      timeoutMs,
+    })
+    const team = await request('/api/teams/' + (agent.wegentTeamId ?? agent.team_id))
+    const bot = team.bots.find(entry => entry.role === 'leader')?.bot ?? team.bots[0]?.bot
+    assert.equal(bot.execution_policy.mode, 'user_select')
+    assert.equal(bot.model_policy.mode, 'user_select')
+    return agent
+  }
   await openSavedCloudDefinition(control, request, CONTENT, agent, timeoutMs)
-  await selectCloudAgentModel(control, request, MODEL, timeoutMs, environmentId)
+  await selectCloudAgentModel(
+    control,
+    request,
+    MODEL,
+    timeoutMs,
+    routing === 'model-only' ? 'policy:user_select' : environmentId
+  )
   await saveCloudAgentEdit(control, timeoutMs)
   return agent
 }
@@ -295,12 +332,15 @@ async function createCoordinateGroup(control, request, projectId, timeoutMs) {
     'Wework UI did not persist the collaboration group and its rules',
     timeoutMs
   )
-  return {
-    id: persisted.id,
-    leaderId,
-    collectorId: collectorTestId.slice('collaboration-group-create-member-agent-'.length),
-    reviewerId: reviewerTestId.slice('collaboration-group-create-member-agent-'.length),
-  }
+  const collectorId = collectorTestId.slice('collaboration-group-create-member-agent-'.length)
+  const reviewerId = reviewerTestId.slice('collaboration-group-create-member-agent-'.length)
+  assert.equal(persisted.leader.kind, 'agent')
+  assert.equal(persisted.leader.id, leaderId)
+  assert.deepEqual(
+    persisted.members.map(member => `${member.kind}:${member.id}`).sort(),
+    [leaderId, collectorId, reviewerId].map(id => `agent:${id}`).sort()
+  )
+  return { id: persisted.id, leaderId, collectorId, reviewerId }
 }
 
 async function createIssue(control, request, projectId, timeoutMs, title = ISSUE) {
@@ -326,10 +366,6 @@ async function createIssue(control, request, projectId, timeoutMs, title = ISSUE
   )
 }
 
-function collaborationGroupAgentId(agent) {
-  return agent.wegentTeamId ?? agent.wegent_team_id ?? agent.teamId ?? agent.team_id ?? agent.id
-}
-
 async function waitForActivityText(control, text, timeoutMs) {
   await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
     text,
@@ -341,6 +377,7 @@ export async function createDesktopScenario({
   captureScreenshot,
   modelResponseTimeoutMs,
   uiTimeoutMs,
+  workspacePath,
   workbenchReadyTimeoutMs,
   verifyManagerPlanning,
   verifyMemberActivity,
@@ -358,6 +395,8 @@ export async function createDesktopScenario({
   let managerRuns = 0
   let managerReplyRequests = 0
   let managerRootCommentPosted = false
+  const deliveryEvidencePath = join(workspacePath, `delivery-evidence-${process.pid}.txt`)
+  const deliveryEvidenceText = `${MARKER} delivery evidence`
   const cancellation = createRemoteManagerCancellation()
   const guidedReplies = createGuidedReplies({
     marker: MARKER,
@@ -465,29 +504,116 @@ export async function createDesktopScenario({
           if (childRequests === 2) resolveBothChildrenStarted()
           await (childOrdinal === 1 ? firstChildRelease : secondChildRelease)
         }
-        if (childOrdinal === 1 && !requestContainsToolOutput(body, CALLS.finalizeDelivery)) {
+        if (childOrdinal === 1 && !requestContainsToolOutput(body, CALLS.listDeliveriesFinal)) {
           const scope = { space_id: String(project.id), item_id: rootIssue.id }
-          const draft = toolOutputText(body, CALLS.createDelivery)
-          const requirements = toolOutputText(body, CALLS.deliveryRequirements)
-          const selection = draft
-            ? managerToolEvents(body, 'finalize_delivery', CALLS.finalizeDelivery, {
+          const has = call => requestContainsToolOutput(body, call)
+          let selection
+          if (!has(CALLS.deliveryRequirements)) {
+            selection = managerToolEvents(
+              body,
+              'get_delivery_requirements',
+              CALLS.deliveryRequirements,
+              scope
+            )
+          } else if (!has(CALLS.createDelivery)) {
+            selection = managerToolEvents(body, 'create_delivery', CALLS.createDelivery, {
+              ...scope,
+              markdown: `# ${FIRST_TASK}\n\n证据完整，已整理待复核。`,
+            })
+          } else if (!has(CALLS.uploadDeliveryAsset)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDelivery))
+            selection = managerToolEvents(
+              body,
+              'upload_delivery_asset',
+              CALLS.uploadDeliveryAsset,
+              {
                 ...scope,
-                delivery_id: JSON.parse(draft).id,
-                fulfillments: [],
-              })
-            : requirements
-              ? managerToolEvents(body, 'create_delivery', CALLS.createDelivery, {
-                  ...scope,
-                  markdown: `# ${FIRST_TASK}\n\n证据完整，已整理待复核。`,
-                })
-              : managerToolEvents(
-                  body,
-                  'get_delivery_requirements',
-                  CALLS.deliveryRequirements,
-                  scope
-                )
+                delivery_id: draft.id,
+                file_path: deliveryEvidencePath,
+                relative_path: 'evidence.txt',
+                display_name: 'evidence.txt',
+                content_type: 'text/plain',
+              }
+            )
+          } else if (!has(CALLS.listDeliveriesDraft)) {
+            selection = managerToolEvents(body, 'list_deliveries', CALLS.listDeliveriesDraft, scope)
+          } else if (!has(CALLS.finalizeDelivery)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDelivery))
+            selection = managerToolEvents(body, 'finalize_delivery', CALLS.finalizeDelivery, {
+              ...scope,
+              delivery_id: draft.id,
+              fulfillments: [],
+            })
+          } else if (!has(CALLS.readDelivery)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDelivery))
+            selection = managerToolEvents(body, 'read_delivery', CALLS.readDelivery, {
+              ...scope,
+              delivery_id: draft.id,
+            })
+          } else if (!has(CALLS.downloadDeliveryAsset)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDelivery))
+            const asset = JSON.parse(toolOutputText(body, CALLS.uploadDeliveryAsset))
+            selection = managerToolEvents(
+              body,
+              'download_delivery_asset',
+              CALLS.downloadDeliveryAsset,
+              {
+                ...scope,
+                delivery_id: draft.id,
+                asset_id: asset.id,
+              }
+            )
+          } else if (!has(CALLS.createDiscardDelivery)) {
+            selection = managerToolEvents(body, 'create_delivery', CALLS.createDiscardDelivery, {
+              ...scope,
+              markdown: `# ${FIRST_TASK}\n\n待丢弃草稿。`,
+            })
+          } else if (!has(CALLS.discardDeliveryDraft)) {
+            const draft = JSON.parse(toolOutputText(body, CALLS.createDiscardDelivery))
+            selection = managerToolEvents(
+              body,
+              'discard_delivery_draft',
+              CALLS.discardDeliveryDraft,
+              {
+                ...scope,
+                delivery_id: draft.id,
+              }
+            )
+          } else {
+            selection = managerToolEvents(body, 'list_deliveries', CALLS.listDeliveriesFinal, scope)
+          }
           writeEvents(response, responseId, selection.events)
           return true
+        }
+        if (childOrdinal === 1) {
+          assert.deepEqual(
+            JSON.parse(toolOutputText(body, CALLS.listDeliveriesDraft) ?? 'null'),
+            [],
+            '未 finalize 的交付草稿不应出现在交付列表'
+          )
+          const delivered = JSON.parse(toolOutputText(body, CALLS.readDelivery) ?? 'null')
+          assert.equal(delivered?.status, 'delivered', '成员应能读取刚完成的正式交付')
+          const asset = JSON.parse(toolOutputText(body, CALLS.uploadDeliveryAsset) ?? 'null')
+          assert.ok(
+            delivered?.assets?.some(entry => entry.id === asset?.id),
+            '正式交付应保留上传的资产'
+          )
+          const downloaded = JSON.parse(toolOutputText(body, CALLS.downloadDeliveryAsset) ?? 'null')
+          assert.ok(downloaded?.path, '成员应能下载交付资产到本地文件')
+          assert.equal(
+            await readFile(downloaded.path, 'utf8'),
+            deliveryEvidenceText,
+            '成员应能读取下载的交付资产内容'
+          )
+          assert.deepEqual(
+            JSON.parse(toolOutputText(body, CALLS.discardDeliveryDraft) ?? 'null'),
+            { discarded: true },
+            '成员应能丢弃自己的交付草稿'
+          )
+          const finalDeliveries = JSON.parse(
+            toolOutputText(body, CALLS.listDeliveriesFinal) ?? 'null'
+          )
+          assert.equal(finalDeliveries?.length, 1, '丢弃的草稿不应残留在交付列表中')
         }
         childCompletions += 1
         const progress = assistantMessage(MEMBER_PROGRESS)
@@ -617,6 +743,7 @@ export async function createDesktopScenario({
 
     async verify(control) {
       assert.ok(cloudEnvironment, 'The real cloud environment was not attached to the scenario')
+      await writeFile(deliveryEvidencePath, deliveryEvidenceText, 'utf8')
       remoteDevice = await cloudEnvironment.waitForDeviceType(REMOTE_DOCKER_DEVICE_ID, 'remote')
       assert.ok(remoteDevice?.id, 'The real remote Docker Executor device is unavailable')
       active = true
@@ -645,7 +772,8 @@ export async function createDesktopScenario({
         LEADER,
         `${MARKER}。你是负责人，通过 wework_space.submit_workflow_plan 分配独立任务，Executor 在本轮结果到齐后启动新的负责人运行，最终由你显式调用 update_issue_status。`,
         uiTimeoutMs,
-        remoteDevice.id
+        remoteDevice.id,
+        'model-only'
       )
       const collector = await addAgent(
         control,
@@ -654,7 +782,8 @@ export async function createDesktopScenario({
         COLLECTOR,
         `${MARKER}。你是执行成员，只完成负责人分配的采集任务并返回证据。`,
         uiTimeoutMs,
-        remoteDevice.id
+        remoteDevice.id,
+        'deferred'
       )
       const reviewer = await addAgent(
         control,
@@ -663,12 +792,13 @@ export async function createDesktopScenario({
         REVIEWER,
         `${MARKER}。你是执行成员，只完成负责人分配的复核任务并返回证据。`,
         uiTimeoutMs,
-        remoteDevice.id
+        remoteDevice.id,
+        'fixed'
       )
       const group = await createCoordinateGroup(control, request, project.id, uiTimeoutMs)
-      assert.equal(String(group.leaderId), String(collaborationGroupAgentId(leader)))
-      assert.equal(String(group.collectorId), String(collaborationGroupAgentId(collector)))
-      assert.equal(String(group.reviewerId), String(collaborationGroupAgentId(reviewer)))
+      assert.equal(group.leaderId, leader.id)
+      assert.equal(group.collectorId, collector.id)
+      assert.equal(group.reviewerId, reviewer.id)
       collectorAgentId = group.collectorId
       reviewerAgentId = group.reviewerId
       const creationStartedAt = Date.now()
@@ -861,6 +991,29 @@ export async function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await replyToActivity(control, decisionCard, MANAGER_DECISION)
+      const executionResponse = await waitForValue(
+        () => request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
+        response => {
+          const related = response.items.filter(candidate =>
+            issueExecution(candidate, rootIssue.id)
+          )
+          const groupDispatches = related.filter(
+            candidate => candidate.executorType === 'collaboration_group_dispatch'
+          )
+          const failed = related.find(row => row.status === 'failed')
+          if (failed) {
+            const reason = failed.errorMessage?.match(/^(?:RUNNER|ISSUE)_[A-Z_]+/)?.[0]
+            assert.fail(`Group execution failed: ${reason ?? failed.executionNote ?? 'unknown'}`)
+          }
+          return groupDispatches.length === 1 &&
+            related.length >= 4 &&
+            related.every(terminalExecution)
+            ? related
+            : null
+        },
+        'The real remote Executor did not finish the single root group dispatch',
+        modelResponseTimeoutMs
+      )
       await waitForIssueStatus(control, scoped, 'in_review', modelResponseTimeoutMs)
       await waitForActivityText(control, '待确认', modelResponseTimeoutMs)
       await waitForCondition(
@@ -887,22 +1040,14 @@ export async function createDesktopScenario({
         CONTENT
       )
 
-      const executionResponse = await waitForValue(
-        () => request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
-        response => {
-          const related = response.items.filter(candidate =>
-            issueExecution(candidate, rootIssue.id)
-          )
-          const groupDispatches = related.filter(
-            candidate => candidate.executorType === 'collaboration_group_dispatch'
-          )
-          return groupDispatches.length === 1 && related.every(terminalExecution) ? related : null
-        },
-        'The real remote Executor did not finish the single root group dispatch',
-        modelResponseTimeoutMs
-      )
       const dispatch = executionResponse.find(row => row.id === runningDispatch.id)
       assert.ok(dispatch, 'The original manager execution must complete')
+      const leaderRoute = dispatch.runnerRouting.runner_routing
+      assert.deepEqual(leaderRoute.execution_policy, {
+        mode: 'project_pool',
+        environment_id: null,
+      })
+      assert.equal(leaderRoute.source, 'project_pool')
       const initialManagerTaskId = `${dispatch.runtimeTaskId}-manager-initial`
       const followups = executionResponse.filter(row => row.id !== dispatch.id)
       const managerReplies = followups.filter(row => row.runtimeTaskId === initialManagerTaskId)
@@ -910,6 +1055,12 @@ export async function createDesktopScenario({
       assert.equal(managerReplies[0].status, 'completed')
       const memberExecutions = followups.filter(row => row.runtimeTaskId !== initialManagerTaskId)
       assert.equal(memberExecutions.length, 2)
+      const delegated = memberExecutions.find(row => String(row.agentId) === String(collector.id))
+      assert.deepEqual(delegated.runnerRouting.runner_routing.model, leaderRoute.model)
+      assert.equal(
+        delegated.runnerRouting.resolved_environment_id,
+        dispatch.runnerRouting.resolved_environment_id
+      )
       assert.ok(memberExecutions.every(row => row.status === 'completed'))
       for (const row of followups) {
         assert.equal(runtimeDeviceId(row), REMOTE_DOCKER_DEVICE_ID)

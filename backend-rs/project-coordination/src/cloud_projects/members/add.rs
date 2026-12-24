@@ -210,19 +210,18 @@ async fn save(
     Ok(())
 }
 
-async fn reload(
+async fn current_member(
     mut tx: &mut impl MysqlTransaction,
     id: i64,
     uid: i32,
-) -> Result<MemberResponse, FastApiError> {
+) -> Result<Option<MemberResponse>, FastApiError> {
     let entity = project(tx, id, false)
         .await
         .map_err(internal_error)?
         .ok_or_else(cloud_project_not_found)?;
-    let target = subject(tx, uid)
-        .await
-        .map_err(internal_error)?
-        .ok_or_else(FastApiError::internal)?;
+    let Some(target) = subject(tx, uid).await.map_err(internal_error)? else {
+        return Ok(None);
+    };
     let metadata = entity.metadata.map(|m| m.0).unwrap_or(Value::Null);
     let restricted = metadata["membership_mode"]
         .as_str()
@@ -250,7 +249,7 @@ async fn reload(
         .map_err(internal_error)?;
     let grant = direct(tx, id, uid).await.map_err(internal_error)?;
     if approved.is_none() && inherited.is_none() {
-        return Err(FastApiError::internal());
+        return Ok(None);
     }
     let sources = Sources {
         direct_id: grant.map(|g| g.id),
@@ -261,7 +260,7 @@ async fn reload(
         .into_iter()
         .filter_map(|(k, v)| Some((k, v.as_str()?.to_owned())))
         .collect();
-    Ok(response(
+    Ok(Some(response(
         User {
             id: uid,
             user_name: target.name,
@@ -271,7 +270,7 @@ async fn reload(
         entity.workspace_id.unwrap_or_default(),
         &caps,
         true,
-    ))
+    )))
 }
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/members",group=project_coordination)]
@@ -285,46 +284,14 @@ async fn add_project_member(
     let id = parse_project_id(project_id)?;
     let input = parse(&body)?;
     let uid = input.user_id;
-    let pending = transaction_outcome::run(
+    grant_member(
+        state,
         &mysql,
-        async |tx| {
-            let actor = session_user_in_transaction(tx, &principal.user_name)
-                .await
-                .map_err(session_auth_error)?;
-            let locked = project(tx, id, true)
-                .await
-                .map_err(internal_error)?
-                .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))?;
-            let access = BoardSnapshotRepository::new(&TransactionView::new(tx, &state.mysql))
-                .require_cloud_project_role(id, actor.id)
-                .await
-                .map_err(internal_error)?
-                .ok_or_else(cloud_project_not_found)?;
-            if !has_permission(&access.role, "Maintainer") {
-                return Err(FastApiError::forbidden("Insufficient permission"));
-            }
-            if actor.id != uid
-                && !subject(tx, uid)
-                    .await
-                    .map_err(internal_error)?
-                    .is_some_and(|user| user.active)
-            {
-                return Err(FastApiError::detail(
-                    StatusCode::NOT_FOUND,
-                    "User not found",
-                ));
-            }
-            save(tx, id, locked, &input).await.map_err(internal_error)?;
-            let pending =
-                revoke_unauthorized_project_work(tx, state, id, actor.id, None, Some(uid))
-                    .await
-                    .map_err(internal_error)?;
-            Ok(Completion::Commit(pending))
-        },
-        FastApiError::internal,
+        id,
+        input,
+        Actor::Session(&principal.user_name),
     )
     .await?;
-    pending.publish(state).await.map_err(internal_error)?;
     let (view, lease) = transaction_outcome::run_until_response(
         &state.mysql,
         move |tx| Box::pin(async move { Ok(Completion::Rollback(reload(tx, id, uid).await?)) }),
@@ -336,6 +303,215 @@ async fn add_project_member(
         lease.hold(serde_json::to_vec(&view?).map_err(|_| FastApiError::internal())?),
     )
     .content_type("application/json"))
+}
+
+#[brz_http_server::post("/api/v1/projects/:project_id/members",group=project_coordination)]
+async fn add_project_member_alias(
+    #[inject(state)] state: &ProjectState,
+    #[inject(mysql)] mysql: RequestMysql<'_>,
+    project_id: &str,
+    #[auth] principal: TransactionSessionUser,
+    body: Value,
+) -> Result<Response, FastApiError> {
+    add_project_member(state, mysql, project_id, principal, body).await
+}
+
+async fn reload(
+    tx: &mut impl MysqlTransaction,
+    id: i64,
+    uid: i32,
+) -> Result<MemberResponse, FastApiError> {
+    current_member(tx, id, uid)
+        .await?
+        .ok_or_else(FastApiError::internal)
+}
+
+#[derive(Clone, Copy)]
+enum Actor<'a> {
+    Session(&'a str),
+    Mcp(i32),
+}
+
+enum GrantOutcome {
+    Existing(MemberResponse),
+    Granted(crate::loop_item_executions::PendingCancellations),
+}
+
+async fn grant_member(
+    state: &ProjectState,
+    mysql: &impl brz_mysql::Mysql<Transaction = brz_mysql::MysqlTransactionService>,
+    id: i64,
+    input: Input,
+    actor: Actor<'_>,
+) -> Result<Option<MemberResponse>, FastApiError> {
+    let preserve = matches!(actor, Actor::Mcp(_));
+    let uid = input.user_id;
+    let pending = transaction_outcome::run(
+        mysql,
+        async |tx| {
+            let actor = match actor {
+                Actor::Mcp(uid) => uid,
+                Actor::Session(name) => {
+                    session_user_in_transaction(tx, name)
+                        .await
+                        .map_err(session_auth_error)?
+                        .id
+                }
+            };
+            let locked = project(tx, id, true)
+                .await
+                .map_err(internal_error)?
+                .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))?;
+            let access = BoardSnapshotRepository::new(&TransactionView::new(tx, &state.mysql))
+                .require_cloud_project_role(id, actor)
+                .await
+                .map_err(internal_error)?
+                .ok_or_else(cloud_project_not_found)?;
+            if !has_permission(&access.role, "Maintainer") {
+                return Err(FastApiError::forbidden("Insufficient permission"));
+            }
+            if (preserve || actor != uid)
+                && !subject(tx, uid)
+                    .await
+                    .map_err(internal_error)?
+                    .is_some_and(|user| user.active)
+            {
+                return Err(FastApiError::detail(
+                    StatusCode::NOT_FOUND,
+                    "User not found",
+                ));
+            }
+            if preserve && let Some(existing) = current_member(tx, id, uid).await? {
+                return Ok(Completion::Rollback(GrantOutcome::Existing(existing)));
+            }
+            save(tx, id, locked, &input).await.map_err(internal_error)?;
+            let pending = revoke_unauthorized_project_work(tx, state, id, actor, None, Some(uid))
+                .await
+                .map_err(internal_error)?;
+            Ok(Completion::Commit(GrantOutcome::Granted(pending)))
+        },
+        FastApiError::internal,
+    )
+    .await?;
+    let pending = match pending {
+        GrantOutcome::Granted(pending) => pending,
+        GrantOutcome::Existing(existing) => return Ok(Some(existing)),
+    };
+    crate::cloud_projects::workbenches::invalidate_project(state, id).await;
+    pending.publish(state).await.map_err(internal_error)?;
+    Ok(None)
+}
+
+/// MCP invitations preserve both direct and inherited access, unlike REST role edits.
+pub async fn invite_member(
+    state: &ProjectState,
+    id: i64,
+    actor: i32,
+    body: &Value,
+) -> Result<MemberResponse, FastApiError> {
+    let input = parse(body)?;
+    let uid = input.user_id;
+    if let Some(existing) = grant_member(state, &state.mysql, id, input, Actor::Mcp(actor)).await? {
+        return Ok(existing);
+    }
+    transaction_outcome::run(
+        &state.mysql,
+        async |tx| Ok(Completion::Rollback(reload(tx, id, uid).await?)),
+        FastApiError::internal,
+    )
+    .await
+}
+
+/// Board membership edits must not promote an inherited grant on a capability-only edit.
+pub async fn edit_member(
+    state: &ProjectState,
+    id: i64,
+    actor: i32,
+    body: &Value,
+    remove: bool,
+) -> Result<Value, FastApiError> {
+    let mut input = parse(body)?;
+    let uid = input.user_id;
+    let (value, pending) = transaction_outcome::run(
+        &state.mysql,
+        async |tx| {
+            let locked = project(tx, id, true)
+                .await
+                .map_err(internal_error)?
+                .ok_or_else(cloud_project_not_found)?;
+            let access =
+                BoardSnapshotRepository::new(&TransactionView::new(tx, &state.mysql))
+                    .require_cloud_project_role(id, actor)
+                    .await
+                    .map_err(internal_error)?
+                    .ok_or_else(cloud_project_not_found)?;
+            if !has_permission(&access.role, "Maintainer") {
+                return Err(FastApiError::forbidden("Insufficient permission"));
+            }
+            let old = current_member(tx, id, uid).await?;
+            if remove {
+                // Pending or rejected direct grants are still removable even
+                // when no effective membership exists. Inherited-only
+                // memberships keep the parent Workspace conflict.
+                let Some(grant) = direct(tx, id, uid).await.map_err(internal_error)? else {
+                    if old.is_none() {
+                        return Err(FastApiError::not_found("Project member not found"));
+                    }
+                    return Err(FastApiError::detail(
+                        StatusCode::CONFLICT,
+                        "Inherited membership must be changed in the parent Workspace",
+                    ));
+                };
+                tx.execute("DELETE FROM resource_members WHERE id=?", (grant.id,))
+                    .await
+                    .map_err(internal_error)?;
+                input.description.clear();
+            } else {
+                let active = subject(tx, uid)
+                    .await
+                    .map_err(internal_error)?
+                    .is_some_and(|user| user.active);
+                let old = old
+                    .filter(|_| active)
+                    .ok_or_else(|| FastApiError::not_found("Project member not found"))?;
+                if body.get("capability_description").is_none() {
+                    input.description = old.capability_description;
+                }
+            }
+            if !remove && body.get("role").is_some() {
+                save(tx, id, locked, &input).await.map_err(internal_error)?;
+            } else {
+                let previous = locked.metadata.map(|v| v.0).unwrap_or_default();
+                let next = updated_metadata(&previous, &input);
+                if next != previous {
+                    tx.execute(
+                        "UPDATE loop_items SET metadata=?,updated_at=NOW() WHERE id=?",
+                        (Json(next), id.to_string()),
+                    )
+                    .await
+                    .map_err(internal_error)?;
+                }
+            }
+            let pending =
+                revoke_unauthorized_project_work(tx, state, id, actor, None, Some(uid))
+                    .await
+                    .map_err(internal_error)?;
+            let view = if remove {
+                let inherited = current_member(tx, id, uid)
+                    .await?
+                    .and_then(|member| member.inherited_role);
+                json!({"user_id":uid,"direct_role":null,"inherited_role":inherited,"role":inherited})
+            } else {
+                json!(reload(tx, id, uid).await?)
+            };
+            Ok(Completion::Commit((view, pending)))
+        },
+        FastApiError::internal,
+    )
+    .await?;
+    crate::cloud_projects::workbenches::invalidate_project(state, id).await;
+    pending.publish(state).await.map_err(internal_error)?;
+    Ok(value)
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ import type { ProjectManageApi } from './types'
 export interface SharedProjectManageWorkspaceApi {
   projects: Pick<SharedWorkspaceApi['projects'], 'get' | 'update'>
   issues: Pick<SharedWorkspaceApi['issues'], 'getBoardSnapshot'>
+  workspaces?: SharedWorkspaceApi['workspaces']
   members: SharedWorkspaceApi['members']
 }
 
@@ -32,6 +33,9 @@ export function createSharedWorkspaceProjectManageApi(
       const snapshot = await api.issues.getBoardSnapshot(projectId)
       return { items: snapshot.items }
     },
+    listReporterGroups: api.workspaces
+      ? async () => (await api.workspaces!.list()).filter(space => space.location === 'cloud')
+      : undefined,
     searchUsers: async query => ({
       users: await api.members.searchUsers(query),
     }),
@@ -53,6 +57,7 @@ export function createSharedWorkspaceProjectManageApi(
         visibility: values.visibility,
         publicAccess: values.public_access,
         membershipMode: values.membership_mode,
+        feedbackReporters: values.feedback_reporters,
         defaultIssueSecurity: values.default_issue_security,
         providerConfig: values.provider_config,
         boardConfig: values.board_config,

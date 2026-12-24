@@ -30,19 +30,63 @@ impl TaskDeleted {
 pub(crate) struct TaskArchiveBatchResponse {
     pub message: &'static str,
     pub count: i64,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectResults>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub(super) struct ProjectResults {
+    pub failed_task_ids: Vec<String>,
+    pub deleted_task_ids: Vec<String>,
+    pub busy_task_ids: Vec<String>,
+    pub queued_task_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Id {
+    Number(i64),
+    Text(String),
+}
+
+impl Id {
+    fn parse<E: serde::de::Error>(self) -> Result<i64, E> {
+        match self {
+            Self::Number(id) => Ok(id),
+            Self::Text(raw) => raw.trim().parse().map_err(E::custom),
+        }
+    }
+}
+
+fn ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<i64>, D::Error> {
+    Vec::<Id>::deserialize(d)?
+        .into_iter()
+        .map(Id::parse)
+        .collect()
+}
+
+fn project_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    Option::<Id>::deserialize(d)?.map(Id::parse).transpose()
 }
 
 /// `TaskBulkDeleteRequest`: `task_ids` with `min_length=1`, `max_length=50`.
 #[derive(Debug, Deserialize)]
 pub(crate) struct TaskBulkDeleteRequest {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "project_id")]
+    pub project_id: Option<i64>,
+    #[serde(default, deserialize_with = "ids")]
     pub task_ids: Vec<i64>,
+    #[serde(default)]
+    pub isolate_cleanup_budget: bool,
 }
 
 impl TaskBulkDeleteRequest {
     /// Validate the list bounds the source declares as field constraints; a
     /// violation is the FastAPI 422 the route renders.
     pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.project_id.is_some_and(|id| id <= 0) {
+            return Err("project_id must be greater than 0".to_owned());
+        }
         if self.task_ids.is_empty() {
             return Err("task_ids must contain at least 1 item".to_owned());
         }
@@ -50,6 +94,11 @@ impl TaskBulkDeleteRequest {
             return Err(format!(
                 "task_ids must contain at most {MAX_TASK_DELETE_BATCH_SIZE} items"
             ));
+        }
+        if self.isolate_cleanup_budget && (self.project_id.is_none() || self.task_ids.len() > 10) {
+            return Err(
+                "isolate_cleanup_budget requires a project batch of at most 10 tasks".into(),
+            );
         }
         Ok(())
     }

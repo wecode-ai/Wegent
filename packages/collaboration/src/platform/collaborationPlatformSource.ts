@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { ResourceScope } from './resourceCatalogModel'
 import { createRequestCache } from '@wegent/chat-core/request-cache'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type {
@@ -17,6 +18,7 @@ import {
   type ProjectLists,
   projectsLoading,
   createAgentCatalog,
+  createNavigationProjectIndex,
   emptyResources,
   loadRootMyWork,
   type RootNavigationSnapshot,
@@ -74,6 +76,7 @@ export function createCollaborationPlatformSource(
   // Share only outstanding reads across root tabs. Completed navigation stays
   // under the platform's existing refresh and account-scope policy.
   const rootReads = createRequestCache()
+  const projectIndex = createNavigationProjectIndex()
   let state: CollaborationPlatformState = {
     workspaces: [],
     workspace: null,
@@ -108,24 +111,38 @@ export function createCollaborationPlatformSource(
   const setState = (value: SetStateAction<CollaborationPlatformState>) => {
     if (!listeners.size) return
     state = typeof value === 'function' ? value(state) : value
+    if (navigation.status === 'complete') projectIndex.observe(state.navigationProjects)
     listeners.forEach(listener => listener())
   }
-  function refreshMarket() {
+  function refreshMarket(scope: ResourceScope = state.agentScope ?? 'all') {
     if (!api.resources || !observation) return
     const revision = ++marketRevision
     const route = loadRevision
-    const current = () => listeners.size > 0 && route === loadRevision && revision === marketRevision
+    const current = () =>
+      listeners.size > 0 && route === loadRevision && revision === marketRevision
     const { loadFailedMessage } = observation
-    void api.resources.list({ market: true }).then(
+    setState(state => ({ ...state, agentScope: scope, marketPending: true, error: null }))
+    void api.resources.list({ market: true, discovery: scope !== 'mine' }).then(
       response => {
         if (!current()) return
         marketCatalog ??= createAgentCatalog()
         const resources = marketCatalog.replace(response)
-        setState(state => ({ ...state, resources, loading: false, error: null }))
+        setState(state => ({
+          ...state,
+          resources,
+          marketPending: false,
+          loading: false,
+          error: null,
+        }))
       },
       () => {
         if (current())
-          setState(state => ({ ...state, error: loadFailedMessage, loading: false }))
+          setState(state => ({
+            ...state,
+            marketPending: false,
+            error: loadFailedMessage,
+            loading: false,
+          }))
       }
     )
   }
@@ -145,20 +162,24 @@ export function createCollaborationPlatformSource(
       try {
         return await collection
       } finally {
-        if (navigation.pending === request && isCurrent()) {
+        if (navigation.pending === request) {
           navigation.pending = null
         }
       }
     }
     const rootView = location.rootView ?? 'home'
     const atRoot = !location.workspaceId && !location.projectId
-    const teams = rootView === 'agents' && location.agentTeamProjectId !== undefined && !!api.projects.listCollaborationGroups
+    const teams =
+      rootView === 'agents' &&
+      location.agentTeamProjectId !== undefined &&
+      !!api.projects.listCollaborationGroups
     const market = rootView === 'agents' && atRoot && !teams ? api.resources : undefined
     const cachedRoot =
       atRoot &&
       !force &&
       navigation.status === 'complete' &&
-      (market || teams ||
+      (market ||
+        teams ||
         rootView === 'home' ||
         rootView === 'projects' ||
         rootView === 'devices' ||
@@ -166,6 +187,10 @@ export function createCollaborationPlatformSource(
     if (!market) marketCatalog = undefined
     const marketResources = marketCatalog?.snapshot
     const projectLists: ProjectLists = {}
+    const refreshCloudProjects = cachedRoot && rootView === 'projects'
+    if (refreshCloudProjects) {
+      for (const source of sources) projectLists[source.projects.location ?? 'cloud'] = 'ready'
+    }
     if (atRoot && !cachedRoot) {
       for (const source of sources) projectLists[source.projects.location ?? 'cloud'] = 'loading'
     }
@@ -180,6 +205,7 @@ export function createCollaborationPlatformSource(
         agents: [],
         collaborationGroups: [],
         executionEnvironments: [],
+        agentScope: marketResources ? current.agentScope : 'all',
         resources: marketResources ?? emptyResources,
         loading: Boolean(market && !marketResources),
         projectLists: { ...projectLists },
@@ -188,12 +214,12 @@ export function createCollaborationPlatformSource(
       // The market settles independently of navigation. A refresh keeps the
       // current cards until this same account's next successful response.
       if (market) refreshMarket()
-      if (cachedRoot) return
+      if (cachedRoot && !refreshCloudProjects) return
     }
     let workspaceId = location.workspaceId
-    let requestedProject = navigation.cache.projects.find(
-      project => project.id === location.projectId
-    )
+    let requestedProject = location.projectId
+      ? navigation.cache.projects.find(project => project.id === location.projectId)
+      : undefined
     let requestedProjectAuthorized = false
     if (!workspaceId && location.projectId) {
       try {
@@ -277,7 +303,7 @@ export function createCollaborationPlatformSource(
       }))
       return
     }
-    if (!market)
+    if (!market && !refreshCloudProjects)
       setState(current => ({
         ...current,
         projectLists: { ...projectLists },
@@ -299,8 +325,8 @@ export function createCollaborationPlatformSource(
       let workspaces: CollaborationWorkspace[] = []
       const initialWorkspaces = state.workspaces
       let partialWorkspaces = initialWorkspaces
-      let primaryNavigationSettled = false
-      let workspacesComplete = false
+      let primaryNavigationSettled = refreshCloudProjects
+      let workspacesComplete = refreshCloudProjects
       const navigationIncomplete = () =>
         projectRetries.size > 0 || (primaryNavigationSettled && !workspacesComplete)
       const listState = () => ({
@@ -376,6 +402,7 @@ export function createCollaborationPlatformSource(
       const navigationCollection = Promise.allSettled(
         sources.flatMap((source, index) => {
           const location = source.projects.location ?? 'cloud'
+          if (refreshCloudProjects && location === 'local') return []
           const loadProjects = async () => {
             if (projectRetries.delete(location)) {
               projectLists[location] = 'loading'
@@ -383,7 +410,11 @@ export function createCollaborationPlatformSource(
             }
             let projects: CollaborationProject[]
             try {
-              projects = await rootReads.get(`projects:${index}`, () => source.projects.list(), 0)
+              projects = await rootReads.get(
+                `projects:${index}`,
+                () => source.projects.list(),
+                'in-flight'
+              )
             } catch {
               if (!isCurrent()) return
               projectLists[location] = 'error'
@@ -393,6 +424,19 @@ export function createCollaborationPlatformSource(
             }
             if (!isCurrent()) return
             projectLists[location] = 'ready'
+            if (refreshCloudProjects) {
+              const updated = projectIndex.replaceCloud(state.navigationProjects, projects)
+              if (updated === state.navigationProjects && state.projectLists.cloud === 'ready')
+                return
+              navigation.cache = { ...navigation.cache, projects: updated }
+              setState(current => ({
+                ...current,
+                ...listState(),
+                navigationProjects: updated,
+                projects: updated,
+              }))
+              return
+            }
             if (primaryNavigationSettled) {
               // A retry must not replay workspaces or projects archived since the first load.
               const local = location === 'local'
@@ -432,10 +476,10 @@ export function createCollaborationPlatformSource(
             }
           }
           const loads: Promise<void>[] = [loadProjects()]
-          if (source.workspaces) {
+          if (source.workspaces && !refreshCloudProjects) {
             loads.push(
               rootReads
-                .get(`workspaces:${index}`, () => source.workspaces!.list(), 0)
+                .get(`workspaces:${index}`, () => source.workspaces!.list(), 'in-flight')
                 .then(workspaces => {
                   if (!isCurrent()) return
                   successfulNavigationLoads += 1
@@ -456,6 +500,7 @@ export function createCollaborationPlatformSource(
         })
       )
       const results = await collectNavigation(navigationCollection)
+      if (refreshCloudProjects) return
       primaryNavigationSettled = true
       workspacesComplete = results.every(result => result.status === 'fulfilled')
       if (!isCurrent()) return
@@ -474,8 +519,11 @@ export function createCollaborationPlatformSource(
     if (!api.workspaces) return
     try {
       const cachedNavigation = navigation.cache
-      const projectNavigation = (collections: NavigationCollections, pending = false) =>
-        reconcileNavigationProjects(
+      const projectNavigation = (collections: NavigationCollections, pending = false) => {
+        if (collections.projects === cachedNavigation.projects && !requestedProjectAuthorized) {
+          return collections.projects
+        }
+        return reconcileNavigationProjects(
           mergeByKey(
             [
               requestedProjectAuthorized && requestedProject ? [requestedProject] : [],
@@ -486,6 +534,7 @@ export function createCollaborationPlatformSource(
           ),
           cachedNavigation.projects
         )
+      }
       const publishNavigationTarget = (collections: NavigationCollections) => {
         if (!isCurrent()) return
         const projects = projectNavigation(collections, true)
@@ -769,8 +818,13 @@ export function createCollaborationPlatformSource(
   })
   const commands = {
     reload: () => load(true),
+    retryMarket: () => refreshMarket(),
     async retryProjects(location: CollaborationDomain) {
       await projectRetries.get(location)?.()
+    },
+    selectAgentScope(scope: ResourceScope) {
+      if ((scope === 'mine') !== (state.agentScope === 'mine')) refreshMarket(scope)
+      else setState(state => ({ ...state, agentScope: scope }))
     },
     async refreshAfterAgentRemoval(agent: CollaborationOwnedAgent) {
       if (!marketCatalog) return

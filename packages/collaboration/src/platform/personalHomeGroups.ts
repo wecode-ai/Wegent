@@ -6,8 +6,11 @@ import type {
   PersonalHomeIssuesChangeNode,
 } from './personalHomeIssuesSource'
 
+import { isHomeAssignee, isOpenHomeAssignment } from './personalHomeAssignment'
 import { OrderedItemList } from './orderedItemList'
 import { PersonalHomeGroupLayout, type PersonalHomeGroupOverrides } from './personalHomeGroupLayout'
+
+export const invitedIssuesGroupKey = 'invited-issues'
 
 export function personalHomeGroupKey(project: CollaborationProject | null): string {
   return project ? String(project.id) : 'unassigned'
@@ -160,6 +163,7 @@ export class PersonalHomeGroupStore {
   private visibleCount = 0
   private unassignedView?: PersonalHomeGroupView
   private readonly unassignedBucket: GroupBucket
+  private invitedBucket?: GroupBucket
   private lastChangeNode: PersonalHomeIssuesChangeNode | null = null
   private lastRecentIssue: WorkspaceMyWorkItem | undefined = undefined
   private cachedSnapshot: PersonalHomeGroupSnapshot | null = null
@@ -195,18 +199,36 @@ export class PersonalHomeGroupStore {
     this.dirtyBuckets.add(this.unassignedBucket)
     config.projects.forEach((project, index) => {
       const key = String(project.id)
-      if (!this.buckets.has(key)) {
-        this.buckets.set(key, {
-          key,
-          project,
-          orderIndex: index,
-          itemsById: new Map(),
-          visibleItemsById: new Map(),
-          ordered: new OrderedItemList(this.compare),
-          urgentAttentionCount: 0,
-        })
-      }
+      if (!this.buckets.has(key)) this.buckets.set(key, this.createBucket(key, project, index))
     })
+  }
+
+  private createBucket(
+    key: string,
+    project: CollaborationProject | null,
+    orderIndex: number
+  ): GroupBucket {
+    return {
+      key,
+      project,
+      orderIndex,
+      itemsById: new Map(),
+      visibleItemsById: new Map(),
+      ordered: new OrderedItemList(this.compare),
+      urgentAttentionCount: 0,
+    }
+  }
+
+  private bucketFor(item: WorkspaceMyWorkItem) {
+    if (!item.cloud_project_id) return this.unassignedBucket
+    const project = this.buckets.get(String(item.cloud_project_id))
+    if (project) return project
+    if (item.invited_only && item.can_view_detail !== false) {
+      this.invitedBucket ??= this.createBucket(invitedIssuesGroupKey, null, this.buckets.size)
+      return this.invitedBucket
+    }
+    // A revoked invitation can arrive as an update to an existing row.
+    return this.invitedBucket?.itemsById.has(item.id) ? this.invitedBucket : undefined
   }
 
   private resetBuckets(): void {
@@ -215,6 +237,7 @@ export class PersonalHomeGroupStore {
     this.groupEntries.clear()
     this.visibleCount = 0
     this.unassignedView = undefined
+    this.invitedBucket = undefined
     this.dirtyBuckets.clear()
     this.dirtyBuckets.add(this.unassignedBucket)
     this.unassignedBucket.itemsById.clear()
@@ -235,29 +258,30 @@ export class PersonalHomeGroupStore {
     pinned = false
   ): boolean {
     const { workbenchScope, userId, unassignedUserId, assignedOnly, showCompleted } = this.config
-    if (!project && !workbenchScope) return true
+    if (!item.cloud_project_id && !workbenchScope) return true
+    if (!project && item.cloud_project_id && (!item.invited_only || item.can_view_detail === false))
+      return false
+    const viewer =
+      project?.project_store === 'local'
+        ? this.localViewerIds
+        : ((project ? project.current_user_id : unassignedUserId) ?? userId)
+    if (workbenchScope === 'assigned') return isOpenHomeAssignment(item, viewer)
     if (item.archived_at) return false
     // The paged APIs can include completed work, but also return open and cancelled rows.
     if (workbenchScope === 'completed') return item.status === 'completed'
     if (workbenchScope && item.status === 'archived') return false
     if (!showCompleted && (item.status === 'completed' || item.status === 'cancelled')) return false
     if (!workbenchScope && (!assignedOnly || pinned)) return true
-    const viewer = project ? project.current_user_id : unassignedUserId
-    const mine =
-      item.assignee_user_id != null &&
-      (project?.project_store === 'local'
-        ? this.localViewerIds.has(String(item.assignee_user_id))
-        : String(item.assignee_user_id) === String(viewer ?? userId))
+    const mine = isHomeAssignee(item, viewer)
     return workbenchScope === 'participating' ? !mine : mine
   }
 
   private upsertItem(item: WorkspaceMyWorkItem): void {
-    const projectKey = item.cloud_project_id ? String(item.cloud_project_id) : ''
-    const bucket = projectKey ? this.buckets.get(projectKey) : this.unassignedBucket
+    const bucket = this.bucketFor(item)
     if (!bucket) return
     this.dirtyBuckets.add(bucket)
 
-    if (!projectKey && !this.unassignedOrder.has(item.id)) {
+    if (bucket === this.unassignedBucket && !this.unassignedOrder.has(item.id)) {
       this.unassignedOrder.set(item.id, this.unassignedOrder.size)
     }
     bucket.itemsById.set(item.id, item)
@@ -337,9 +361,7 @@ export class PersonalHomeGroupStore {
     if (this.lastRecentIssue !== recentIssue) {
       for (const item of [this.lastRecentIssue, recentIssue]) {
         if (!item) continue
-        const bucket = item.cloud_project_id
-          ? this.buckets.get(String(item.cloud_project_id))
-          : this.unassignedBucket
+        const bucket = this.bucketFor(item)
         if (bucket) this.dirtyBuckets.add(bucket)
       }
     }
@@ -349,11 +371,7 @@ export class PersonalHomeGroupStore {
   }
 
   private buildSnapshot(recentIssue?: WorkspaceMyWorkItem): PersonalHomeGroupSnapshot {
-    const recentProjectKey = recentIssue
-      ? recentIssue.cloud_project_id
-        ? String(recentIssue.cloud_project_id)
-        : 'unassigned'
-      : undefined
+    const recentProjectKey = recentIssue && this.bucketFor(recentIssue)?.key
     for (const bucket of this.dirtyBuckets) {
       const isRecentProject = recentProjectKey === bucket.key
       const candidate =
@@ -367,7 +385,7 @@ export class PersonalHomeGroupStore {
         pinnedItem,
         pinnedItem && bucket.visibleItemsById.get(pinnedItem.id)
       )
-      if (!bucket.project) {
+      if (bucket === this.unassignedBucket) {
         this.visibleCount += view.count - (this.unassignedView?.count ?? 0)
         this.unassignedView = view
         if (this.config.showUnassignedEmpty || view.count) {

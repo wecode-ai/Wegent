@@ -158,6 +158,26 @@ async function selectExecutionMode(control, mode, ref = null) {
   await control.command('waitFor', '[data-testid="project-worktree-branch-menu"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  await control.command('waitFor', '[data-testid="project-worktree-branch-option"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const [triggerMetrics] = JSON.parse(
+    await control.command('getElementMetrics', '[data-testid="project-worktree-branch-button"]')
+  )
+  const [menuMetrics] = JSON.parse(
+    await control.command('getElementMetrics', '[data-testid="project-worktree-branch-menu"]', {
+      value: JSON.stringify({ attributeNames: ['data-side'] }),
+    })
+  )
+  assert.equal(
+    menuMetrics?.attributes?.['data-side'],
+    'top',
+    `Expected worktree branch menu to open above the composer, got ${JSON.stringify(menuMetrics)}`
+  )
+  assert.ok(
+    menuMetrics.bottom <= triggerMetrics.top,
+    `Expected worktree branch menu bottom (${menuMetrics.bottom}) to stay above trigger top (${triggerMetrics.top})`
+  )
   await control.command('fill', '[data-testid="project-worktree-branch-search-input"]', {
     value: ref,
   })
@@ -1030,18 +1050,18 @@ async function verifyTools(context) {
     'true',
     'The IDE action was disabled for the cloud Worktree task'
   )
-  const backendLogBefore = await readFile(context.cloudEnvironment.backendLogPath, 'utf8')
+  const { backendApiLogPath } = context.cloudEnvironment
+  const offset = (await readFile(backendApiLogPath, 'utf8')).length
   await context.control.command('click', ideSelector)
   await waitForCondition(
     async () => {
-      const backendLog = await readFile(context.cloudEnvironment.backendLogPath, 'utf8')
-      return (
-        backendLog.length > backendLogBefore.length &&
-        backendLog.includes(`/api/devices/${CLOUD_DEVICE_ID}/code-server`)
-      )
+      const log = await readFile(backendApiLogPath, 'utf8')
+      return log
+        .slice(offset)
+        .includes(`[API] POST /api/devices/${CLOUD_DEVICE_ID}/code-server 200 `)
     },
     WORKBENCH_READY_TIMEOUT_MS,
-    'The IDE action did not reach the real cloud code-server endpoint'
+    'The IDE action did not open a real cloud code-server session'
   )
   assert.equal(
     Number(

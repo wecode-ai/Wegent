@@ -20,7 +20,6 @@ from app.services.adapters import public_shell_service
 router = APIRouter()
 
 
-@router.get("", response_model=AgentListResponse)
 def list_agents(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(10, ge=1, le=100, description="Items per page"),
@@ -39,7 +38,6 @@ def list_agents(
     return {"total": total, "items": items}
 
 
-@router.post("", response_model=AgentInDB, status_code=status.HTTP_201_CREATED)
 def create_agent(
     agent_create: AgentCreate,
     current_user: User = Depends(security.get_current_user),
@@ -53,7 +51,6 @@ def create_agent(
     )
 
 
-@router.get("/{agent_id}", response_model=AgentDetail)
 def get_agent(
     agent_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -67,7 +64,6 @@ def get_agent(
     )
 
 
-@router.put("/{agent_id}", response_model=AgentInDB)
 def update_agent(
     agent_id: int,
     agent_update: AgentUpdate,
@@ -82,7 +78,6 @@ def update_agent(
     )
 
 
-@router.delete("/{agent_id}")
 def delete_agent(
     agent_id: int,
     current_user: User = Depends(security.get_current_user),

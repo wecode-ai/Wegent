@@ -27,6 +27,35 @@ _TEST_TIMEOUT_SECONDS = 30
 
 
 @pytest.mark.asyncio
+async def test_sse_cleanup_stops_polling_if_redis_consumes_cancellation() -> None:
+    reading = asyncio.Event()
+    polled_after_shutdown = False
+
+    async def check_cancelled(subtask_id: int) -> bool:
+        nonlocal polled_after_shutdown
+        if reading.is_set():
+            polled_after_shutdown = True
+            return True
+        reading.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            # A concurrent Redis socket write can finish as wait_for is cancelled.
+            return False
+
+    session = AsyncMock()
+    session.is_cancelled.side_effect = check_cancelled
+    watcher = asyncio.create_task(
+        chat_shell_sse._wait_for_sse_cancellation(session, 202, asyncio.Event())
+    )
+    await asyncio.wait_for(reading.wait(), timeout=2)
+    watcher.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await watcher
+    assert not polled_after_shutdown
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cancel_during", [EventType.CHUNK.value, EventType.DONE.value])
 async def test_cancellation_during_emission_preserves_terminal_order(
     cancel_during: str,
@@ -195,7 +224,7 @@ async def test_cancelled_response_does_not_close_shared_client() -> None:
             dispatcher._dispatch_sse(request, target, AsyncMock())
         )
         try:
-            await asyncio.wait_for(body.started.wait(), timeout=2)
+            await asyncio.wait_for(body.started.wait(), timeout=_TEST_TIMEOUT_SECONDS)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task

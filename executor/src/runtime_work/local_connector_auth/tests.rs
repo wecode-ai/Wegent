@@ -41,6 +41,8 @@ fn force_nonblocking_poll_args() {
 
 #[tokio::test]
 async fn blocked_authorization_preparation_does_not_hold_the_session_registry() {
+    // The blocking worker checks the process-wide broker scope before signaling readiness.
+    let _broker_lock = crate::plugin_account_auth::broker::test_lock().lock().await;
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let plugin = format!("preparing-{}", Uuid::new_v4());
@@ -619,6 +621,31 @@ fn windows_powershell_reports_clear_error_when_unavailable() {
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_system_powershell_runs_local_auth_lifecycle_without_pwsh() {
+    let system_root = env::var_os("SystemRoot")
+        .or_else(|| env::var_os("WINDIR"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    // The final run_plugin_command probe resolves PowerShell from the real PATH.
+    // Isolate that lookup without changing the environment of parallel tests.
+    const CHILD: &str = "WEGENT_TEST_SYSTEM_POWERSHELL_CHILD";
+    if env::var_os(CHILD).is_none() {
+        let module = module_path!().split_once("::").unwrap().1;
+        let test =
+            format!("{module}::windows_system_powershell_runs_local_auth_lifecycle_without_pwsh");
+        let output = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", &test])
+            .env(CHILD, "1")
+            .env("PATH", system_root.join("System32"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let temp = tempfile::tempdir().unwrap();
     let plugin_root = temp.path().join("plugin");
     let scripts = plugin_root.join("scripts");
@@ -648,6 +675,7 @@ switch ($Action) {
     Write-Output '{"status":"ok"}'
   }
   'probe' {
+    if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Expected Windows PowerShell' }
     Write-Output '{"status":"ok"}'
   }
 }
@@ -665,10 +693,6 @@ $marker = if ($Action -eq 'probe') { '' } else { Join-Path $env:WEGENT_EXECUTOR_
     )
     .unwrap();
 
-    let system_root = env::var_os("SystemRoot")
-        .or_else(|| env::var_os("WINDIR"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let program =
         resolve_program_for_platform(&plugin_root, "scripts/local-auth.sh", true).unwrap();
 
@@ -961,6 +985,7 @@ fn completed_managed_login_returns_a_terminal_retryable_result_until_cloud_is_re
     ] {
         let response = completed_managed_result(
             json!({"status":status,"managedState":"recovering","reasonCode":"plugin_auth_recovery_pending"}),
+            Some(true),
         );
         assert_eq!(response["status"], "error");
         assert_eq!(response["managedState"], "recovering");
@@ -969,8 +994,9 @@ fn completed_managed_login_returns_a_terminal_retryable_result_until_cloud_is_re
         assert_eq!(response["actionScope"], "managed");
         assert_eq!(response["probeOutcome"], "retryable_failure");
     }
-    assert_eq!(
-        completed_managed_result(json!({"status":"ok"}))["status"],
-        "ok"
-    );
+    let isolated = completed_managed_result(json!({"status":"need_login"}), None);
+    assert_eq!(isolated["localAvailable"], Value::Null);
+    assert_eq!(isolated["retryable"], true);
+    let ready = completed_managed_result(json!({"status":"ok"}), None);
+    assert_eq!(ready["status"], "ok");
 }

@@ -43,7 +43,7 @@ Process attribution and collection have the following limits:
 
 ## Use top-level tabs
 
-Click **+** in the tab bar. **Workspace** groups Task, Collaboration and Agent. **Workbenches** lists the tools available to you. A pin marks a fixed tab.
+Click **+** in the tab bar. **Workspace** groups Task, Collaboration and Wegent. **Workbenches** lists the tools available to you. A pin marks a fixed tab.
 
 Press `⌘W` on macOS or `Ctrl+W` on Windows to close one layer at a time. A focused dialog gets the first chance to close. When the right workspace is open, the shortcut closes its active tab even if the cursor is in the conversation or bottom terminal. The tab to its right becomes active, or the one to its left if there is no tab to the right. Closing the last tab or using the shortcut in the launcher hides the right workspace.
 
@@ -59,9 +59,9 @@ In narrow windows, the strip reveals the current tab and fits each tab within th
 
 On Windows and Linux, the mobile layout places workspace tabs below the window action bar, keeping the application menu, notifications, feedback and window controls available.
 
-The Wework desktop app uses top-level tabs for tasks, project spaces, agents, and other product pages. Sidebar links navigate within the active tab. A new tab is created only when you select the top-bar **+** or another explicit new-tab action from a tab menu.
+The Wework desktop app uses top-level tabs for tasks, project spaces, Wegent, and other product pages. Sidebar links navigate within the active tab. A new tab is created only when you select the top-bar **+** or another explicit new-tab action from a tab menu.
 
-The first main window restores **Settings → General → Fixed tabs** and activates its chosen startup item. Use top-bar **+** to add Tasks, Collaboration, Agent or other available tabs. Each tab independently retains conversations, drafts, projects and routes; switching does not synchronize another tab's content.
+The first main window restores **Settings → General → Fixed tabs** and activates its chosen startup item. Use top-bar **+** to add Tasks, Collaboration, Wegent or other available tabs. Each tab independently retains conversations, drafts, projects and routes; switching does not synchronize another tab's content.
 
 Drag top tabs to reorder them. Right-click for **Pin/Unpin tab**, **Close other tabs** or a separate window. Manage fixed items and startup in General settings. Check unsent work and task state before closing other tabs; closing a page is not cancellation of a persistent goal.
 
@@ -77,7 +77,7 @@ The Task page and auxiliary product pages such as Plugins and Cloud Work share t
 
 If a cloud address is configured, select **Sign in to Wegent** at the bottom of the left sidebar to open the authorization dialog. The adjacent gear opens the account menu for settings, updates, and usage. After signing in, select your account name to open the menu.
 
-Desktop Tasks, Collaboration and Needs your input share the left-sidebar width preference. Drag the right edge of the sidebar or tab to the divider and use the Left and Right Arrow keys to resize; Home and End reach the current minimum and maximum. Narrow windows reserve space for content and restore the preferred width when wider. Use the configured shortcut (Command+B by default on macOS) to collapse or expand the sidebar on the current page; each page provides its own sidebar controls. At desktop widths (1024px and above), the cloud Agent tab uses the same split-pane appearance and width range. Resize its sidebar by dragging or using the keyboard. The embedded webpage stores its own width preference.
+Desktop Tasks, Collaboration and Needs your input share the left-sidebar width preference. Drag the right edge of the sidebar or tab to the divider and use the Left and Right Arrow keys to resize; Home and End reach the current minimum and maximum. Narrow windows reserve space for content and restore the preferred width when wider. Use the configured shortcut (Command+B by default on macOS) to collapse or expand the sidebar on the current page; each page provides its own sidebar controls. At desktop widths (1024px and above), the cloud Wegent tab uses the same split-pane appearance and width range. Resize its sidebar by dragging or using the keyboard. The embedded webpage stores its own width preference.
 
 <a id="board-automations"></a>
 
@@ -175,6 +175,8 @@ Open **top tab bar → + → Needs your input**, or choose **Needs your input** 
 
 The Needs your input tab shows the number of pending entries. The count continues to update while you work in Tasks or Collaboration.
 
+For task questions that support quick replies, choosing an option sends it immediately. When available, select **Add a note** to write and send your own answer. Select **Context** below the question to read the original conversation. Wide windows show the question and conversation side by side. Narrow windows prioritize the conversation. Select **Back to question** to continue editing an unsent reply.
+
 In a wide window, drag the right edge of the pending list or use the arrow keys after focusing the divider to resize it. Drag the divider to the left to hide the list and select **Expand sidebar** in the content area to restore it. In narrow windows, **Back to list** switches between the list and details.
 
 List entries and detail headers show a timestamp: the request time for pending questions and the recorded handling time for handled entries. Today's entries show hours and minutes; other dates show month and day, including the year for a different year. Hover over the timestamp for the complete date and time in your local timezone. Missing or invalid timestamps are omitted.
@@ -199,7 +201,7 @@ After discussing, select the text you want to use and choose **Fill answer** fro
 
 Async business-question replies use the destination task's model configuration and are not blocked by a model catalog still loading in the current view. Model resolution, device connectivity, and native runtime validation still apply. A question becomes handled only after its answer is accepted.
 
-Answering or cancelling a question in its original task or project view automatically synchronizes and archives it. Handled history retains the source groups. Both handled and dismissed records are stored locally for the current account and survive restarts. Already loaded task conversation questions remain available offline and synchronize when the device reconnects. Project handoff questions come from the project inbox. Discovery of questions on a healthy local executor does not depend on its cloud device status.
+Answering or cancelling a question in its original task or project view automatically synchronizes and archives it. The **Handled** tab groups records by source. Each row shows the question or item first, then **Handled** or **Dismissed** and the source name. Select a record to see the full question, handling time, and original conversation or project. Both handled and dismissed records are stored locally for the current account and survive restarts. Already loaded task conversation questions remain available offline and synchronize when the device reconnects. Project handoff questions come from the project inbox. Discovery of questions on a healthy local executor does not depend on its cloud device status.
 
 If a system-notification reply fails while the original question is handled in the task view, **Unsent replies** appears above the left list. Its text and question metadata must be durably saved for this account before the native reply queue releases its copy; failed writes leave the original reply queued. Recovery remains available across restarts and after the latest 100 handled-history entries evict an older question. Select and copy the text to continue in the original conversation; it is never automatically resent and does not reopen the question. Use **Discard this draft** when it is no longer needed. An explicitly accepted answer in the task conversation can also settle a cached native question when task discovery or history reads fail, without granting the cache reply permission. Issue handoff questions remain owned by their authoritative inbox.
 
@@ -220,6 +222,10 @@ For one project, open **Collaboration → select project → board**, then selec
 ## Use IM notifications
 
 <a id="notification-controls"></a>
+
+Open **Title bar bell → Stand-in alerts** to see assistant messages and Issue results. An unread assignment counts only under Collaboration. Once the assignment is read, new assistant results count under Stand-in alerts. Turning off Task updates leaves Stand-in alerts unchanged.
+
+Under **Notification settings → Stand-in alerts**, you can control in-app and system notifications separately. Turning off in-app notifications marks existing assistant results as read. Turning them back on keeps results received while muted out of the unread count.
 
 Open **titlebar bell → Notification center**, not the obsolete account-area away-reminder bubble.
 
@@ -243,7 +249,11 @@ Turning off **Task updates → IM** stops proactive desktop-task notifications. 
 
 Synchronous answers release the original waiting request. Asynchronous answers steer the original running task or continue its idle conversation, preserving its model and execution configuration. Questions already answered on the desktop, cancelled, or expired cannot be submitted again. Business answers in IM do not replace execution approvals, MCP confirmations, or account authorization.
 
+<a id="task-split-panes"></a>
+
 ## Split tasks by dragging
+
+In the task title bar, select **Split pane actions** and choose left, right, up, or down. When multiple panes are open, you can close the current pane at the bottom of the same menu.
 
 Drag a task from the sidebar to the top, bottom, left, or right target in the workbench to create a split in that direction. Dropping on the center target replaces the task in the current area. Once the pointer enters the workbench, sidebar sorting and automatic scrolling stop so they cannot take over the split operation. Move the pointer back into the sidebar to resume task reordering.
 
@@ -258,6 +268,8 @@ When a split pane has limited height, an idle composer automatically collapses t
 Open the project menu in the composer to search by project name, path or device. Use the local device label to find projects on this computer. Check the folder and device when names match. Expand a project with multiple device workspaces to see its options.
 
 Click the magnifying glass in the sidebar to search conversations. Use the arrow keys to select a result and press Enter to open it. Esc clears any search text first. Press Esc again to close the dialog, or use the close button.
+
+Inside a task or assistant conversation, press `⌘F` (macOS) or `Ctrl+F` (Windows and Linux) to open in-conversation find across current and historical messages. While the find bar is open, move between matches with `Enter` / `Shift+Enter` or `⌘G` / `Shift+⌘G` (`Ctrl+G` / `Shift+Ctrl+G` or `F3` / `Shift+F3` on Windows and Linux), and press `Esc` to close. When the right-side built-in browser is open, `⌘F` / `Ctrl+F` follows the active surface: it opens browser find when focus is inside the browser or when the browser is expanded full-width, and switches back to conversation find when focus returns to the conversation without showing both find bars at once.
 
 The new-task page uses compact suggestion buttons to help choose a task direction. Selecting a direction reveals more specific prompts. Selecting a prompt writes it into the composer, where it can still be edited before sending.
 
@@ -282,6 +294,8 @@ Click a file in the **Files** sidebar to open it in the current preview. To open
 
 After an assistant or another app changes a file, click **Refresh preview** in the toolbar above the preview to reread the current file while keeping its source or preview mode.
 
+Excel workbooks (`.xlsx`, `.xlsm`) store the last calculated result of each formula and chart. When a script changes input cells without recalculating, those saved results are out of date. The preview recalculates common formulas (arithmetic, comparisons, cell and cross-sheet references, `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ABS`, `ROUND` and `IF`) and the chart series that use them, and says so above the sheet. Formulas it cannot recalculate keep the saved result, and the preview shows how many may be out of date. The preview never changes the file; to update the file itself, open it in Excel or WPS, press Ctrl+Alt+Shift+F9 and save.
+
 | Action                         | Result and conditions                                                                                 |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------- |
 | Open with                      | Choose an available local application for the file/directory; requires a local target and application |
@@ -291,7 +305,9 @@ After an assistant or another app changes a file, click **Refresh preview** in t
 | Copy contents                  | Copies supported text; unavailable for binary or unreadable remote content                            |
 | Reveal location                | Locate the local file or directory in the system file manager                                         |
 
-The titlebar's **Open workspace location** and neighboring IDE dropdown open the working directory and select an available IDE, with a remembered preference. This differs from the device-oriented IDE entry under bottom-panel +; verify device and directory first.
+In a local workspace, select the app icon in the task title bar to open the current directory with the preferred app. Select **Open** or the arrow to switch apps. A checkmark identifies the current choice. Wework remembers your choice for this directory after the app opens successfully. Narrow panes show only the app icon and arrow. **Manage open-with apps** stays at the bottom as you scroll through the apps.
+
+In a remote workspace that supports file browsing, select **Open** to open the directory in the Files panel. The menu indicates when the project IDE is unavailable on the device.
 
 ### Choose apps and order
 
@@ -315,7 +331,7 @@ The right workspace displays project files, previews, and change reviews. Multi-
 
 In a Markdown preview in the right-side Files tab, click a text link to an image or another file to open its file tab. Select the original Markdown tab to return to the document. Relative paths resolve from the current Markdown document’s directory, such as `./screenshot.png` or `../images/screenshot.png`, and load from the device that owns the tab. Missing files show a read error; retry or select the document again to continue browsing.
 
-Selecting a writable plain text file opens it directly in the editor without a separate **Edit** action. Changes autosave after about three seconds, so the editor does not show a manual **Save** button. Markdown and HTML files open in rendered preview by default and switch to the editor through **Source**; read-only text and binary files remain in preview mode.
+Selecting a writable plain text file opens it directly in the editor without a separate **Edit** action. Changes autosave after about three seconds, so the editor does not show a manual **Save** button; switching to or opening another tab saves immediately. If another program changes the file at the same time, the editor keeps your edits and offers **Reload** and **Overwrite with my version**, each after a confirmation. Markdown and HTML files open in rendered preview by default and switch to the editor through **Source**; read-only text and binary files remain in preview mode.
 
 Local file and directory links in an AI response open in the Files tab. Document links with URL-encoded separators in an absolute Windows path are recognized as local references rather than external protocols. File links can jump to referenced lines, while directory links make that directory the file-tree root. In the macOS desktop app, the Files tab's **Open** and **Open location** actions support both files and directories.
 
@@ -335,9 +351,15 @@ To diagnose `[Terminal connection failed]`, correlate `Local terminal start`, `L
 
 When the conversation and right workspace are side by side, drag the divider or focus it with Tab and use the Left and Right Arrow keys to resize the right workspace. Home and End reach the current minimum and maximum widths.
 
+<a id="temporary-chat"></a>
+
 ### Create a temporary chat directly
 
-Open **right workspace → new-tab menu → Temporary chat** to ask a separate question in the side panel. This appears when the workbench supports temporary chats and does not require selecting reply text first. It has its own composer, including while expanded. Review drafts before closing/switching panels; a side conversation is not automatically an instruction modifying the main task.
+Open **right workspace → new-tab menu → Temporary chat** to ask a separate question without selecting reply text first. This entry appears when the workbench supports temporary chats. The side chat has its own composer. Check drafts before closing or switching panels.
+
+When the main chat is editable, hover over a message you sent or a completed reply in the side chat and choose **Add to main chat draft** next to Copy below the message. To forward just one sentence, select it and choose the same action. The text starts on a new line after any existing draft. Both drafts are preserved. An expanded side chat returns to split view so you can edit the main draft before sending.
+
+In a new Codex temporary chat, asking for a summary keeps it in the side chat. To hand off the work, try “Summarize our decision and ask the main chat to apply it.” When the original chat can be verified and sending is permitted, the side chat sends the conclusions and requested changes back as one message. If a local main chat is busy, the message queues. If a busy platform chat explicitly rejects the message, wait for the current reply to finish and ask the side chat to send it again as a new request. If delivery is uncertain, ask the side chat to check the original request first to avoid duplicates.
 
 With the right workspace open, select **Expand panel** in its title bar to let files, previews, or change reviews fill the main workspace. The task composer is hidden while a non-chat workspace is expanded; an expanded temporary chat keeps only its own composer. The expanded state is saved per conversation.
 

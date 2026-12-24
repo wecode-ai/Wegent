@@ -1,6 +1,6 @@
 ---
 name: wework-project-space
-description: Manage Wework project spaces, Issues (事项), attachments, deliveries and members. Personal tasks and conversations use wework-runtime conversations.
+description: Manage Wework project spaces, agents and their collaborators, project rules, feedback, Issues (事项), attachments, deliveries and members. Personal tasks and conversations use wework-runtime conversations.
 ---
 
 # Wework project space
@@ -20,11 +20,21 @@ Project Issues (事项, Issue, 看板事项) are board items, distinct from pers
 
 Human assignee changes notify the new owner by default. Do not send a duplicate notification. For user-requested alerts or automation conditions, use `send_notification`; omit `recipient_user_id` to notify the authenticated user.
 
+## Issue participants
+
+For a single cloud Issue use `space_id` and `item_id`. Read explicit invitations with `list_board_item_collaborators`. Use `search_board_item_collaborator_candidates` with a username or email, clarify ambiguous identities, then pass the intended account's numeric `user_id` to `add_board_item_collaborator` or `remove_board_item_collaborator`. Verify with the list. Do not change project membership or assignment to grant Issue-only access. Removing an invitation preserves other access such as assignment.
+
 ## Project members
 
 Use the project's `space` reference with `list_space_members` for the human roster, direct and inherited roles, project duties, membership mode and version. For “add yingeng to this project”, check the roster, then use `search_space_member_candidates` for active accounts. Use a unique exact username match; clarify ambiguous identities before writing. Call `add_space_member` with the account ID; the default role is Developer. Report an existing membership with its current role.
 
 Use `update_space_member` for an explicitly requested role or duty change. Removing a direct grant with `remove_space_member` can restore an inherited role; report the resulting access. Change inheritance using `update_space` with the current project version and `membership_mode` (`inherit` or `restricted`). Local projects have no shared member administration. Issue assignment uses `get_assignment_candidates`.
+
+## Project agents and automatic processing
+
+Use the explicit project `space` reference in a direct owner conversation. Check `list_project_agents` first, then pass the selected `agent_id` to inspect collaborators and versions. Create or update individual project agents with `create_project_agent` or `update_project_agent`. New reusable agents defer device and model selection. Preserve explicit bindings when editing. Use `configure_project_agent_roles` on the responsible agent. No separate group setup is required. For one Issue use `assign_board_item` with `assignee_type: "agent"` and the agent ID. Set `with_collaborators: true` to delegate with the saved roles. If several assignments exist, select the exact `assignment_id`.
+
+Check `list_project_automations`, enabled state and execution bindings before creating or editing rules. Verify saved state and inspect `list_project_automation_runs` before reporting success. Keep project work out of personal schedules. To apply a built-in workflow, inspect `list_project_templates`, preview the selected `template_id` with `preview_project_template` and use `apply_project_template` only when authorized. Rules are returned as disabled drafts. A rule targeting an agent runs independently unless an `assignment_id` selects saved collaborators. For the Wework development workflow, read [self-iteration](references/self-iteration.md) for configuring agents directly, routing feedback, measuring outcomes and following CI. A delegated task cannot reconfigure these controls.
 
 ## Batch work and complete review
 

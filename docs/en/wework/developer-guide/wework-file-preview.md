@@ -62,6 +62,8 @@ Workspaces opened through remote devices continue to use the device-side workspa
 
 The local native command `read_local_workspace_text_file` returns `editable` and `revision`; remote devices use the executor IPC command `workspace_read_text_file`. Only untruncated files that decode as UTF-8 can enter edit mode; binary files, text larger than 256 KiB, and decode failures remain preview-only.
 
+`workspace_read_text_file` always tries UTF-8 first. When that fails, it displays the file as GBK/GB18030 only if the content has no NUL bytes, decodes completely as GB18030, and encoding detection identifies Chinese (or the text is just a few common Chinese characters). Other encodings keep the lossy UTF-8 display. GBK/GB18030 files are read-only because saving supports only UTF-8. When text is cut at 256 KiB, the incomplete trailing character is dropped. Content probing for unknown extensions and the full HTML preview beyond 256 KiB still support only UTF-8.
+
 Saving still uses the Rust executor's `workspace_write_text_file` capability because writes retain the task-workspace concurrency check and atomic replacement semantics. The IPC payload carries the file content, file name, and the `revision` returned by the read command. Before writing, the executor rereads the file on disk and compares the SHA-256 revision. If another process changed the file, saving fails and the frontend must block the overwrite and offer reload. Writes must stay inside the same workspace root and replace the target through a same-directory temporary file. Files opened through remote devices remain preview-only.
 
 ## Preview Latency Diagnostics

@@ -147,6 +147,8 @@ pub struct ExecutionRequest {
     /// Derived from verified settings without granting filesystem permissions.
     #[serde(skip)]
     pub stand_in_command_approval: Option<StandInCommandApproval>,
+    #[serde(skip)]
+    pub verified_dingtalk_source: Option<(i64, String)>,
     /// Set at launch for a trusted owner turn in a private assistant chat.
     #[serde(skip)]
     pub owner_stand_in_chat: bool,
@@ -227,6 +229,7 @@ impl Default for ExecutionRequest {
             claude_edit: None,
             stand_in_task_permissions: None,
             stand_in_command_approval: None,
+            verified_dingtalk_source: None,
             owner_stand_in_chat: false,
             stand_in_private_conversation: false,
             extra: Map::new(),
@@ -247,6 +250,10 @@ pub fn project_group_task_labels(labels: &Value) -> bool {
 }
 
 impl ExecutionRequest {
+    pub fn is_subscription(&self) -> bool {
+        self.extra.get("is_subscription").and_then(Value::as_bool) == Some(true)
+    }
+
     /// Project groups use their assigned Bot capabilities on every resumed turn.
     pub fn project_group_execution(&self) -> bool {
         self.extra

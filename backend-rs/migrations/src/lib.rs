@@ -62,7 +62,21 @@ pub async fn upgrade(mysql: &MysqlService) -> Result<()> {
         initialize(mysql, &graph).await?;
         return Ok(());
     }
-    migrate(mysql, &graph, &graph.head, false).await
+    migrate(mysql, &graph, &graph.head, false).await?;
+    // Older installs may already have stamped the shared head without the
+    // distribution tables. Only create missing tables; never rebuild live ones.
+    if !graph.extra_tables.is_empty() {
+        let existing: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
+        let existing: BTreeSet<_> = existing.into_iter().map(|r| r.name).collect();
+        for table in &graph.extra_tables {
+            if !existing.contains(&table.table) {
+                for sql in &table.statements {
+                    mysql.execute(sql, ()).await?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub async fn downgrade(mysql: &MysqlService, target: &str) -> Result<()> {
@@ -70,23 +84,37 @@ pub async fn downgrade(mysql: &MysqlService, target: &str) -> Result<()> {
     migrate(mysql, &graph, target, true).await
 }
 
+#[derive(serde::Deserialize)]
+pub struct Table {
+    pub table: String,
+    pub statements: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct Schema {
+    revision: String,
+    tables: Vec<Table>,
+}
+
+fn schema() -> Result<Schema> {
+    Ok(serde_json::from_str(include_str!("../schema.json"))?)
+}
+
 async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
-    #[derive(serde::Deserialize)]
-    struct Table {
-        table: String,
-        statements: Vec<String>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Schema {
-        revision: String,
-        tables: Vec<Table>,
-    }
-    let schema: Schema = serde_json::from_str(include_str!("../schema.json"))?;
+    let schema = schema()?;
     ensure!(
         schema.revision == graph.head,
         "latest schema must be updated together with migration head"
     );
-    let tables = schema.tables;
+    let tables = schema.tables.iter().chain(&graph.extra_tables);
+    let mut seen = BTreeSet::new();
+    for table in tables.clone() {
+        ensure!(
+            seen.insert(&table.table),
+            "duplicate schema table {}",
+            table.table
+        );
+    }
     let acp_shell = graph.get("7ef1392c6bd0")?;
     let existing: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
     let existing: BTreeSet<_> = existing.into_iter().map(|r| r.name).collect();
@@ -94,7 +122,7 @@ async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
     // DDL can implicitly commit. Never stamp until every table/index succeeded.
     mysql
         .with_transaction(async |tx| {
-            for table in &tables {
+            for table in tables {
                 if existing.contains(&table.table) {
                     continue;
                 }
@@ -154,7 +182,17 @@ async fn migrate(
         let frontier = graph.frontier(&next)?;
         mysql
             .with_transaction(async |tx| {
+                if down {
+                    for sql in &revision.before_downgrade {
+                        tx.execute(sql, ()).await?;
+                    }
+                }
                 legacy::execute(tx, revision, down).await?;
+                if !down {
+                    for sql in &revision.after_upgrade {
+                        tx.execute(sql, ()).await?;
+                    }
+                }
                 tx.execute(VERSION_TABLE, ()).await?;
                 write_heads(tx, &heads_for(&applied, graph), &frontier).await?;
                 Ok(())
@@ -253,6 +291,12 @@ pub mod test_support {
     pub use super::schema_changes::{bigint_ids, members};
 
     pub const VERSION_TABLE: &str = super::VERSION_TABLE;
+
+    pub fn expected_tables() -> anyhow::Result<std::collections::BTreeSet<String>> {
+        let mut tables = std::collections::BTreeSet::from(["alembic_version".to_owned()]);
+        tables.extend(super::schema()?.tables.into_iter().map(|table| table.table));
+        Ok(tables)
+    }
 
     pub async fn migrate(
         mysql: &brz_mysql::MysqlService,

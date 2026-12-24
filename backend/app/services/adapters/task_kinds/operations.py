@@ -68,10 +68,11 @@ PROJECT_DELETION_CLAIM = "_project_deletion_claim"
 PROJECT_DELETION_LEASE_SECONDS = 600
 PROJECT_DELETION_BATCH_SECONDS = 20.0
 MYSQL_LOCK_NOWAIT = 3572
+INPROCESS_CHAT_EXECUTOR = ("standalone", "inprocess-chat")
 
 
 class ProjectCleanupUnavailable(RuntimeError):
-    """Stop the current batch and return unprocessed IDs as retryable."""
+    """Signal a runtime cleanup failure or exhausted cleanup budget."""
 
 
 class ProjectTaskBusy(HTTPException):
@@ -708,7 +709,12 @@ class TaskOperationsMixin:
             cleanup_result is None
             or (
                 isinstance(cleanup_result, dict)
-                and cleanup_result.get("reason") == "executor_manager_error"
+                and cleanup_result.get("reason")
+                in {
+                    "executor_manager_error",
+                    "sandbox_lookup_failed",
+                    "sandbox_storage_unavailable",
+                }
             )
         ):
             raise ProjectCleanupUnavailable("Runtime cleanup service unavailable")
@@ -724,12 +730,15 @@ class TaskOperationsMixin:
             task_id,
             cleanup_result,
         )
-        return (
-            isinstance(cleanup_result, dict)
-            and cleanup_result.get("redis_cleared") is True
-            and cleanup_result.get("reason")
-            in {"sandbox_deleted", "sandbox_metadata_cleared"}
-        )
+        if not isinstance(cleanup_result, dict):
+            return False
+        reason = cleanup_result.get("reason")
+        if reason == "already_terminated":
+            return cleanup_result.get("deleted") is True
+        return cleanup_result.get("redis_cleared") is True and reason in {
+            "sandbox_deleted",
+            "sandbox_metadata_cleared",
+        }
 
     def delete_task(
         self,
@@ -793,6 +802,7 @@ class TaskOperationsMixin:
         task_finished: bool = True,
         current_device_id: str | None = None,
         device_routes: ProjectDeviceRoutes | None = None,
+        completed_chat_only: bool = False,
     ) -> bool:
         device_ids = {
             name[7:] for _, name in executor_refs if name.startswith("device-")
@@ -834,6 +844,7 @@ class TaskOperationsMixin:
             device_ids,
             require_complete=require_complete,
             deadline=deadline,
+            completed_chat_only=completed_chat_only,
         )
 
     def _delete_scoped_project_task(
@@ -913,8 +924,13 @@ class TaskOperationsMixin:
         }
         task.is_active = TaskResource.STATE_PROJECT_DELETING
         task_stores.task_store.update_json(db, task=task, payload=payload)
-        refs = task_stores.subtask_store.list_pending_executor_refs_for_task(
-            db, task_id=task_id, owner_user_id=user_id
+        refs, completed_chat_only = (
+            task_stores.subtask_store.project_deletion_runtime_refs(
+                db,
+                task_id=task_id,
+                owner_user_id=user_id,
+                chat_executor=INPROCESS_CHAT_EXECUTOR,
+            )
         )
         db.commit()
         try:
@@ -928,6 +944,7 @@ class TaskOperationsMixin:
                 task_finished=task_finished,
                 current_device_id=current_device_id,
                 device_routes=device_routes,
+                completed_chat_only=task_finished and completed_chat_only,
             )
         except ProjectTaskQueued as exc:
             self._finish_scoped_project_task_delete(
@@ -1027,6 +1044,7 @@ class TaskOperationsMixin:
         *,
         require_complete: bool,
         deadline: float | None = None,
+        completed_chat_only: bool = False,
     ) -> bool:
         from app.core.async_utils import execute_async_safely
         from app.services.execution import get_executor_runtime_client
@@ -1049,6 +1067,13 @@ class TaskOperationsMixin:
 
         if require_complete and device_ids and not unique_executor_keys:
             return True
+
+        if completed_chat_only:
+            # The Chat Shell marker is not a Pod name. Check and clean only
+            # actual sandboxes by task ID under the manager's lifecycle lease.
+            return self._cleanup_executor_runtime_by_task_id(
+                get_executor_runtime_client(), task_id, deadline
+            )
 
         logger.info(
             "[delete_task] Runtime cleanup targets task_id=%s executors=%s devices=%s",
@@ -1230,8 +1255,7 @@ class TaskOperationsMixin:
             return future.result(timeout=timeout)
         except TimeoutError as exc:
             future.cancel()
-            # The owner route lookup may still be running in a worker thread.
-            # Stop this batch instead of starting it again for the next task.
+            # The batch's shared owner route lookup can outlive this waiter.
             raise ProjectCleanupUnavailable("Device session cleanup timed out") from exc
         except (RedisError, ConnectionError) as exc:
             raise ProjectCleanupUnavailable("Device cleanup Redis unavailable") from exc
@@ -1406,23 +1430,36 @@ class TaskOperationsMixin:
         task_ids: list[int],
         user_id: int,
         client_origin: str,
+        isolate_cleanup_budget: bool = False,
     ) -> tuple[list[str], list[str], list[str], list[str]]:
         deleted, failed, busy, queued = [], [], [], []
         deadline = monotonic() + PROJECT_DELETION_BATCH_SECONDS
         from app.services.execution.device_socketio import ProjectDeviceRoutes
 
         device_routes = ProjectDeviceRoutes()
-        pending = iter(dict.fromkeys(task_ids))
-        for task_id in pending:
+        pending = list(dict.fromkeys(task_ids))
+        for index, task_id in enumerate(pending):
+            now = monotonic()
+            if now >= deadline:
+                logger.warning(
+                    "Project deletion batch budget exhausted project_id=%s remaining=%s",
+                    project_id,
+                    len(pending) - index,
+                )
+                failed.extend(str(task_id) for task_id in pending[index:])
+                break
+            task_deadline = deadline
+            if isolate_cleanup_budget:
+                # Share the remaining budget so every later task gets a turn.
+                task_deadline = now + (deadline - now) / (len(pending) - index)
             try:
-                _cleanup_timeout(deadline, PROJECT_DELETION_BATCH_SECONDS)
                 if self._delete_scoped_project_task(
                     db,
                     task_id=task_id,
                     user_id=user_id,
                     client_origin=client_origin,
                     project_id=project_id,
-                    deadline=deadline,
+                    deadline=task_deadline,
                     device_routes=device_routes,
                 ):
                     deleted.append(str(task_id))
@@ -1432,9 +1469,14 @@ class TaskOperationsMixin:
                 queued.append(str(task_id))
             except ProjectCleanupUnavailable as exc:
                 db.rollback()
-                logger.warning("Project deletion paused task_id=%s: %s", task_id, exc)
                 failed.append(str(task_id))
-                failed.extend(str(task_id) for task_id in pending)
+                if isolate_cleanup_budget:
+                    logger.warning(
+                        "Project task cleanup incomplete task_id=%s: %s", task_id, exc
+                    )
+                    continue
+                logger.warning("Project deletion paused task_id=%s: %s", task_id, exc)
+                failed.extend(str(task_id) for task_id in pending[index + 1 :])
                 break
             except Exception:
                 db.rollback()

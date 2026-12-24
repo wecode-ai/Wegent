@@ -46,7 +46,30 @@ pub(crate) fn register(
 }
 
 pub(crate) async fn dispatch(app: &AppState, request: &ExecutionRequest) -> Result<()> {
+    // Research jobs share this entry point but never register a video stream.
+    let _stream = (request.model_config["modelType"] == "video")
+        .then(|| app.shutdown.register(request.subtask_id));
     wegent_video_jobs::dispatch(&services(app), request, &Completion(app)).await
+}
+
+pub(crate) async fn start_tool(
+    app: &AppState,
+    user: i64,
+    task_id: i64,
+    subtask_id: i64,
+    config: Value,
+    input: wegent_video_jobs::VideoInput,
+) -> Result<Value> {
+    wegent_video_jobs::start_tool(
+        &services(app),
+        user,
+        task_id,
+        subtask_id,
+        config,
+        input,
+        &Completion(app),
+    )
+    .await
 }
 
 struct Completion<'a>(&'a AppState);

@@ -22,7 +22,14 @@ export interface ProjectManageCardDisplay {
   showDate: boolean
 }
 
+export interface FeedbackReporterScope {
+  mode: 'members' | 'authenticated' | 'selected'
+  user_ids: number[]
+  workspace_ids: string[]
+}
+
 export interface ProjectManageProject {
+  feedback_reporters?: FeedbackReporterScope | null
   id: string
   project_store?: 'local' | 'backend'
   access_role?: ProjectManageRole
@@ -84,6 +91,7 @@ export interface ProjectManageItem {
 }
 
 export interface ProjectManageUpdate {
+  feedback_reporters?: FeedbackReporterScope
   version: number
   name?: string
   description?: string
@@ -118,6 +126,7 @@ export interface ProjectManageApi<
   getProject(projectId: string): Promise<Project>
   listMembers(projectId: string): Promise<Member[]>
   listItems(projectId: string): Promise<{ items: Item[] }>
+  listReporterGroups?(): Promise<{ id: string; name: string }[]>
   searchUsers(query: string): Promise<{ users: User[] }>
   addMember(projectId: string, userId: number, role: ProjectManageRole): Promise<Member>
   updateMember(

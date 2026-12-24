@@ -42,6 +42,7 @@ interface MobileModelSelectorProps {
   onBlockedModelSelect?: (model: UnifiedModel, message?: string) => void
   handleSelectModel(model: UnifiedModel | null): void
   closeMenu(): void
+  catalogNotice?: ReactNode
   emptyState: ReactNode
 }
 
@@ -65,6 +66,7 @@ export function MobileModelSelector({
   onBlockedModelSelect,
   handleSelectModel,
   closeMenu,
+  catalogNotice,
   emptyState,
 }: MobileModelSelectorProps) {
   const portalTheme = useCollaborationPortalTheme()
@@ -168,6 +170,7 @@ export function MobileModelSelector({
             <h3 className="shrink-0 px-1 text-xs font-semibold text-text-muted">
               {activeGroup?.config.label ?? t('workbench.model_version')}
             </h3>
+            {mobileModels.length > 0 && catalogNotice}
             {mobileModels.length > 0 ? (
               <div
                 data-testid="model-selector-model-list"
@@ -190,7 +193,7 @@ export function MobileModelSelector({
                       data-testid={`model-option-${getModelOptionId?.(model) ?? model.name}`}
                       data-model-provider-id={modelProviderId(model)}
                       aria-disabled={modelDisabled}
-                      title={disabledMessage}
+                      tooltip={disabledMessage}
                       onClick={() => {
                         if (modelDisabled) {
                           onBlockedModelSelect?.(model, disabledMessage)

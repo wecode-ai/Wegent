@@ -43,12 +43,13 @@ fn sharded_member_ids_label_the_id_the_decoder_reads() {
 
 #[test]
 fn sharded_owned_group_chat_reads_the_full_projection() {
-    let sql = owned_active_group_chat_statement("tasks_0157");
-    // `_owned_active_task_query`: full 12-column projection and a single
-    // `user_id` bind.
-    assert!(sql.contains("SELECT id, user_id, kind, name, namespace, json, is_active"));
-    assert!(sql.contains("FROM `tasks_0157`"));
-    assert!(sql.contains("AND is_group_chat = true"));
+    for table in ["tasks", "tasks_0157"] {
+        let sql = owned_active_group_chat_statement(table, 12);
+        assert_eq!(sql.matches(" AS ").count(), 12);
+        assert!(sql.starts_with(&format!("SELECT {table}.id AS {table}_id,")));
+        assert!(sql.contains(&format!("FROM {table} WHERE {table}.user_id = 12")));
+        assert!(sql.ends_with(&format!("AND {table}.is_group_chat = true")));
+    }
 }
 
 #[test]
@@ -105,4 +106,20 @@ fn subtask_load_inlines_the_id_list() {
     assert!(sql.starts_with("SELECT id, user_id, task_id, team_id, title, bot_ids, `role`"));
     assert!(sql.contains("WHERE id IN (?, ?, ?)"));
     assert!(!sql.contains("ORDER BY"));
+}
+
+#[test]
+fn member_leave_rechecks_active_states_on_the_same_task_projection() {
+    for table in ["tasks", "tasks_0042"] {
+        for origin in [false, true] {
+            let active = super::active_task_for_origin_statement(table, origin);
+            let archived = super::active_or_archived_task_statement(table, origin);
+            assert_eq!(active, archived.replace("IN (1, 3)", "IN (1, 2)"));
+            assert!(active.contains(&format!("{table}.id AS {table}_id")));
+            assert_eq!(
+                active.contains(&format!("{table}.client_origin = ?")),
+                origin
+            );
+        }
+    }
 }

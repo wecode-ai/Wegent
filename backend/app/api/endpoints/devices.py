@@ -128,7 +128,6 @@ class DeviceUpgradeResponse(BaseModel):
     message: str = Field(..., description="Human-readable status message")
 
 
-@router.get("/online", response_model=DeviceListResponse)
 async def get_online_devices(
     db: Session = Depends(get_db),
     account: security.RuntimeAccount = Depends(security.get_runtime_account),
@@ -149,7 +148,6 @@ async def get_online_devices(
     )
 
 
-@router.put("/{device_id}/default")
 async def set_default_device(
     device_id: str,
     db: Session = Depends(get_db),
@@ -179,7 +177,6 @@ async def set_default_device(
     return {"message": f"Device '{device_id}' set as default"}
 
 
-@router.delete("/records/{record_id}")
 async def delete_device_by_record(
     record_id: int,
     db: Session = Depends(get_db),
@@ -205,7 +202,6 @@ async def delete_device_by_record(
     return {"message": "Device registration removed"}
 
 
-@router.delete("/{device_id}")
 async def delete_device(
     device_id: str,
     db: Session = Depends(get_db),
@@ -256,7 +252,6 @@ async def delete_device(
     return {"message": f"Device '{device_id}' deleted"}
 
 
-@router.put("/{device_id}/alias")
 async def update_device_alias(
     device_id: str,
     request: DeviceUpdateAliasRequest,
@@ -297,7 +292,6 @@ async def update_device_alias(
     }
 
 
-@router.post("/{device_id}/upgrade", response_model=DeviceUpgradeResponse)
 async def trigger_device_upgrade(
     device_id: str,
     request: DeviceUpgradeRequest,
@@ -491,11 +485,6 @@ def _runtime_settings_response(
     )
 
 
-@router.get(
-    "/{device_id}/runtime-settings",
-    response_model=DeviceRuntimeSettingsResponse,
-    response_model_exclude_none=True,
-)
 async def get_device_runtime_settings(
     device_id: str,
     current_user: User = Depends(security.get_current_user),
@@ -517,11 +506,6 @@ async def get_device_runtime_settings(
     return _runtime_settings_response(device_id, result)
 
 
-@router.put(
-    "/{device_id}/runtime-settings",
-    response_model=DeviceRuntimeSettingsResponse,
-    response_model_exclude_none=True,
-)
 async def update_device_runtime_settings(
     device_id: str,
     request: DeviceRuntimeSettingsUpdate,
@@ -558,7 +542,6 @@ async def update_device_runtime_settings(
     return _runtime_settings_response(device_id, result)
 
 
-@router.post("/{device_id}/commands", response_model=DeviceCommandResponse)
 async def execute_device_command(
     device_id: str,
     request: DeviceCommandRequest,
@@ -623,10 +606,6 @@ async def execute_device_command(
     return DeviceCommandResponse(**result)
 
 
-@router.put(
-    "/{device_id}/git-accounts",
-    response_model=DeviceGitAccountSyncResponse,
-)
 async def sync_device_git_accounts(
     device_id: str,
     request: DeviceGitAccountSyncRequest,
@@ -712,7 +691,6 @@ class DeviceSessionCreate(BaseModel):
     )
 
 
-@router.post("/{device_id}/terminal", response_model=DeviceSessionResponse)
 async def start_device_terminal(
     device_id: str,
     payload: DeviceSessionCreate | None = Body(default=None),
@@ -758,7 +736,6 @@ async def start_device_terminal(
     )
 
 
-@router.post("/{device_id}/code-server", response_model=DeviceSessionResponse)
 async def start_device_code_server(
     device_id: str,
     payload: DeviceSessionCreate | None = Body(default=None),

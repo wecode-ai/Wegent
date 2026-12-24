@@ -107,6 +107,7 @@ export interface CollaborationProject {
   current_user_name?: string;
   access_role?: CollaborationRole;
   public_access?: { role: "Viewer" } | null;
+  feedback_reporters?: import("./project-manage/types").FeedbackReporterScope | null;
   default_issue_security?: "open" | "related";
   visibility?: CollaborationProjectVisibility;
   status: string;
@@ -345,9 +346,11 @@ export interface CollaborationExecutionEnvironment {
 }
 
 export interface CollaborationOwnedAgent extends CollaborationAgent {
+  technicalName?: string
   example?: string;
   capabilityDescription?: string;
   category?: string;
+  completedTasks30d?: number;
   hasFixedDevice?: boolean;
   hasFixedModel?: boolean;
   canDelegate?: boolean;
@@ -373,6 +376,7 @@ export interface CollaborationPlatformResources {
 }
 
 export interface CollaborationGroupMember {
+  model_override?: import('./agent-form/runnerRouting').RunnerModelIdentity
   kind: "human" | "agent";
   id: string;
   /** Display name persisted with the roster so managers can resolve @names. */
@@ -602,6 +606,8 @@ export type ProjectSettingsSectionId =
   | "agents"
   | "members"
   | "environments"
+  | "workbenches"
+  | "integrations"
   | "automatic-processing";
 
 export interface CollaborationLocation {
@@ -619,6 +625,8 @@ export type IssueCreateDialogOptions = Pick<
 
 export interface CollaborationHostAdapter {
   onInvitedIssueViewed?(): void;
+  integrationDevice?: () => Promise<import("./project-integrations/contract").IntegrationDevice>;
+  workbenchSettings?: { label: string; content: ReactNode };
   settingsPages?: ComponentType<ProjectSettingsPagesProps>;
   capabilities: CollaborationCapabilities;
   defaultAssistant?: CollaborationDefaultAssistant;

@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { canRequestAgreement } from '../project-agent-config/agentInvitation'
 import { AgentAvatar } from '../agent-form/AgentAvatar'
 import { CollaborationSectionHeader } from './CollaborationSectionHeader'
 import section from './CollaborationSection.module.css'
-import { Bot, ChevronRight, Layers, Monitor, Trash2 } from 'lucide-react'
+import { Bot, Layers, Monitor, Trash2 } from 'lucide-react'
 import { useRef, type ReactNode } from 'react'
 import { useFocusRequest } from '../dom-events'
 import { Button } from '../markdown/Button'
@@ -13,6 +14,7 @@ import type { MarketCopy, MarketEntry } from './agentMarketModel'
 import type { PlatformMessages } from './platformMessages'
 import type { ResourceScope } from './resourceCatalogModel'
 import styles from './AgentMarket.module.css'
+import { Tooltip } from '../controls/Tooltip'
 
 export interface MarketActions {
   onDelegateAgent?(agent: CollaborationOwnedAgent): void
@@ -29,7 +31,7 @@ interface AgentProps {
   actions: MarketActions
 }
 
-export function MarketAvatar({ item }: Pick<AgentProps, 'item'>) {
+function MarketAvatar({ item }: Pick<AgentProps, 'item'>) {
   return <AgentAvatar name={item.name} ownerType={item.agent.owner_type} />
 }
 
@@ -61,14 +63,17 @@ function MarketStatus({ item: { agent }, messages }: Pick<AgentProps, 'item' | '
   }
   const [label, hint] = labels[agent.status]
   return (
-    <span className="collaboration-resource-row-status" data-tone={agent.status} title={hint}>
-      {label}
-    </span>
+    <Tooltip label={hint ?? ''} onlyWhenTruncated="not-full">
+      <span className="collaboration-resource-row-status" data-tone={agent.status}>
+        {label}
+      </span>
+    </Tooltip>
   )
 }
 
 function ProfileActions({ item: { agent, permissions, name }, copy, actions }: AgentProps) {
-  const invite = permissions.invite ? actions.onInviteAgent : undefined
+  const invite =
+    permissions.invite || canRequestAgreement(agent) ? actions.onInviteAgent : undefined
   const delegate = permissions.delegate ? actions.onDelegateAgent : undefined
   return (
     <div className={styles.actions}>
@@ -170,8 +175,21 @@ export function AgentMarketCard(props: AgentProps & { showCategory: boolean; onO
       >
         <MarketAvatar item={item} />
         <span className={styles.summary}>
-          <strong>{name}</strong>
-          {item.description && <span className={styles.description}>{item.description}</span>}
+          <span className={styles.headline}>
+            <Tooltip label={name} onlyWhenTruncated>
+              <strong>{name}</strong>
+            </Tooltip>
+            {scope === 'all' && agent.completedTasks30d != null && (
+              <span className={styles.activity}>
+                {copy.completed.replace('{{count}}', String(agent.completedTasks30d))}
+              </span>
+            )}
+          </span>
+          {item.description && (
+            <Tooltip label={item.description} onlyWhenTruncated>
+              <span className={styles.description}>{item.description}</span>
+            </Tooltip>
+          )}
           <span className={styles.attribution}>
             <span>
               {version}
@@ -181,11 +199,13 @@ export function AgentMarketCard(props: AgentProps & { showCategory: boolean; onO
             <ResourceFlags item={item} copy={copy} />
           </span>
         </span>
-        <ChevronRight
+        <span
           className={styles.cardAction}
           aria-hidden="true"
           data-testid={manage ? `collaboration-agents-manage-${agent.id}` : undefined}
-        />
+        >
+          {action}
+        </span>
       </Button>
     </article>
   )

@@ -88,8 +88,8 @@ export function createCloudProjectTaskRuntimeApi(
         loop_item: issue ? toCloudLoopItem(issue) : null,
       }
     },
-    bindTask(issueId, task, taskTitle) {
-      return port.bindTask(issueId, toWorkspaceRuntimeTaskAddress(task), taskTitle)
+    async bindTask(issueId, task, taskTitle) {
+      await port.bindTask(issueId, toWorkspaceRuntimeTaskAddress(task), taskTitle)
     },
     unbindCloudContext(task) {
       return port.unbindCloudContext(toWorkspaceRuntimeTaskAddress(task))

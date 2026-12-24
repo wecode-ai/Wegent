@@ -42,7 +42,7 @@ export interface CollaborationWorkspaceControllerState extends IssueReadProjecti
   externalPageLoading: Record<string, boolean>
   boardLoadRevision: number
   selectedIssue: CollaborationIssue | null
-  selectedIssueLoad: { issueId: string; status: 'loading' | 'failed' } | null
+  selectedIssueLoad: { issueId: string; status: 'loading' | 'failed' | 'unavailable' } | null
   comments: CollaborationComment[]
   assignments: CollaborationAssignment[]
   executions: CollaborationExecution[]
@@ -62,6 +62,7 @@ export interface CollaborationWorkspaceControllerOptions {
   location: CollaborationLocation
   /** Seed a project already authorized and loaded by the parent navigation. */
   initialProject?: CollaborationProject
+  onProjectChange?(project: CollaborationProject): void
   messages: CollaborationWorkspaceControllerMessages
   myWorkEnabled?: boolean
   pollIntervalMs?: number
@@ -127,6 +128,7 @@ export interface CollaborationWorkspaceControllerCommands {
   refreshSelectedIssue(): Promise<void>
   refreshProjectAgents(projectId: string, roster?: CollaborationAgent[]): Promise<void>
   replaceProject(project: CollaborationProject): void
+  mergeIssues(issues: CollaborationIssue[]): void
   appendIssue(issue: CollaborationIssue): void
   replaceIssue(issue: CollaborationIssue): void
   replaceComments(issueId: string, comments: CollaborationComment[]): void
@@ -197,7 +199,7 @@ export type CollaborationWorkspaceControllerAction =
     }
   | { type: 'issue-load-started'; issueId: string; summary: CollaborationIssue | null }
   | { type: 'issue-detail-loaded'; issue: CollaborationIssue }
-  | { type: 'issue-load-failed'; issueId: string }
+  | { type: 'issue-load-failed'; issueId: string; unavailable?: boolean }
   | { type: 'clear-project' }
   | { type: 'clear-selected-issue' }
   | { type: 'replace-project'; project: CollaborationProject }
@@ -208,6 +210,7 @@ export type CollaborationWorkspaceControllerAction =
     }
   | { type: 'remove-project'; projectId: string }
   | { type: 'replace-issues'; issues: CollaborationIssue[] }
+  | { type: 'merge-issues'; projectId:string; issues:CollaborationIssue[] }
   | { type: 'append-issue'; issue: CollaborationIssue }
   | {
       type: 'replace-issue'

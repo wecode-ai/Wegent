@@ -1,7 +1,7 @@
 {
   "name": "wework",
   "private": true,
-  "version": "0.7.3-beta.2",
+  "version": "0.7.4-beta.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -43,6 +43,7 @@
     "e2e:desktop:embedded-browser": "node e2e/desktop/run-checkpoints.mjs --segment embedded-browser",
     "e2e:desktop:local-terminal": "node e2e/desktop/run-checkpoints.mjs --segment local-harness",
     "e2e:desktop:streaming-text": "node e2e/desktop/run-checkpoints.mjs --segment streaming-text",
+    "wework:control": "node scripts/ai-verify.mjs",
     "ai:verify": "node scripts/ai-verify.mjs",
     "profile:renderer": "node scripts/profile-renderer.mjs",
     "ai:verify:electron:prepare": "node scripts/prepare-ai-verify-electron.mjs",
@@ -117,6 +118,7 @@
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "remark-parse": "^11.0.0",
+    "saxes": "6.0.0",
     "semver": "7.8.5",
     "sorted-btree": "2.1.0",
     "tailwind-merge": "^3.6.0",

@@ -18,6 +18,7 @@ export type MobileFileRequest =
       kind: 'git-diff'
       target: MobileWorkspaceFileTarget
       selection: WorkspaceGitSelection
+      oldPath?: string
       path?: string
     }
 

@@ -7,6 +7,8 @@ pub(in crate::plugin_account_auth) struct MigrationState {
     scope: Option<Value>,
     package: PreparedPackage,
     root: PathBuf,
+    generation: String,
+    pub(in crate::plugin_account_auth) logged_out: bool,
     pub(in crate::plugin_account_auth) context: Option<Value>,
 }
 
@@ -17,19 +19,47 @@ impl MigrationState {
         package: &PreparedPackage,
         root: &Path,
     ) -> Result<Self, AuthError> {
-        let state = Self {
+        let mut state = Self {
             home: home.into(),
             scope,
             package: package.clone(),
             root: root.into(),
+            generation: String::new(),
+            logged_out: false,
             context: None,
         };
-        blocking(move || {
-            let mut state = state;
-            state.context = for_package(&state.home, state.scope.clone(), &state.package)?;
+        let Some(path) = state.target()? else {
+            return Ok(state);
+        };
+        // Pin the source and its generation together, before export or enrollment.
+        blocking_target(path.clone(), move || {
+            let lock = lock_attempt(&path)?;
+            if let Some(scope) = &state.scope {
+                state.logged_out = crate::plugin_account_auth::local_lifecycle::logged_out(
+                    &directory(&state.home, scope),
+                    state.package.installed_plugin_id,
+                    &state.package.connector_slug,
+                )?;
+            }
+            state.context = for_package(&path, &state.package)?;
+            state.generation = current_generation(&lock)?;
             Ok(state)
         })
         .await
+    }
+
+    fn target(&self) -> Result<Option<PathBuf>, AuthError> {
+        self.scope
+            .as_ref()
+            .map(|scope| {
+                Ok(directory(&self.home, scope)
+                    .join("attempts")
+                    .join(target_name(
+                        self.package.installed_plugin_id,
+                        &self.package.connector_slug,
+                    )?))
+            })
+            .transpose()
     }
 
     async fn run(
@@ -37,19 +67,7 @@ impl MigrationState {
         work: impl FnOnce(Self) -> Result<(), AuthError> + Send + 'static,
     ) -> Result<(), AuthError> {
         let state = self.clone();
-        let target = state
-            .scope
-            .as_ref()
-            .map(|scope| {
-                Ok(directory(&state.home, scope)
-                    .join("attempts")
-                    .join(target_name(
-                        state.package.installed_plugin_id,
-                        &state.package.connector_slug,
-                    )?))
-            })
-            .transpose()?;
-        if let Some(path) = target {
+        if let Some(path) = self.target()? {
             blocking_target(path, move || work(state)).await
         } else {
             blocking(move || work(state)).await
@@ -98,6 +116,7 @@ impl MigrationState {
                 &connection,
                 &state.root,
                 state.context.as_ref(),
+                &state.generation,
             )
         })
         .await

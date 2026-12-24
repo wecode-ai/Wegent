@@ -58,11 +58,12 @@ pub(super) fn configure_task_mcp(
     {
         launch.mcp_unavailable = configure_global_mcps(request, &mut launch.thread_config)?;
     }
-    launch
-        .config_overrides
-        .extend(computer_use_mcp_config_overrides(
-            super::super::task_identity::effective_local_task_id(request),
-        ));
+    let (computer_overrides, computer_environment) = computer_use_mcp_config_overrides(
+        request,
+        super::super::task_identity::effective_local_task_id(request),
+    );
+    launch.config_overrides.extend(computer_overrides);
+    launch.env.extend(computer_environment);
     let (overrides, environment) = cdp_browser_mcp_config_overrides(request)?;
     launch.config_overrides.extend(overrides);
     launch.env.extend(environment);
@@ -137,9 +138,7 @@ impl CodexAppServerClient {
             ..CodexLaunchConfig::default()
         };
         configure_task_mcp(request, &mut launch)?;
-        if super::memory_review::applies(request) {
-            super::memory_review::configure(&mut launch)?;
-        }
+        super::memory_review::configure(request, &mut launch)?;
         // Cold resume may immediately continue an active Goal. Its MCP pool must
         // be task-scoped before resume, without replacing persisted model settings.
         append_thread_launch_params(&mut params, &launch);

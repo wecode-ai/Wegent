@@ -8,7 +8,6 @@ import {
 } from '@/desktop/appPreferences'
 import { useTranslation } from '@/hooks/useTranslation'
 import { canUseEmbeddedBrowser, clearEmbeddedBrowserData } from '@/lib/embedded-browser'
-import { openNativeDirectoryPicker } from '@/lib/native-directory-picker'
 import { navigateTo } from '@/lib/navigation'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import {
@@ -20,7 +19,7 @@ import {
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { FolderOpen, History, Loader2, Trash2 } from 'lucide-react'
+import { History, Loader2, Trash2 } from 'lucide-react'
 import { useRef, useState, useSyncExternalStore } from 'react'
 import { BrowserHistoryPage } from './BrowserHistoryPage'
 import { ClearBrowserDataDialog } from './ClearBrowserDataDialog'
@@ -117,18 +116,6 @@ function BrowserPreferencesSettings({ browserAvailable }: { browserAvailable: bo
     }
   }
 
-  const chooseDownloadDirectory = async () => {
-    try {
-      const selected = await openNativeDirectoryPicker(
-        preferences.browserDownloadDirectory ?? undefined
-      )
-      if (selected) await savePreferences({ browserDownloadDirectory: selected })
-    } catch (pickerError) {
-      console.error('[Wework] Failed to select browser download directory', pickerError)
-      setError(t('workbench.browser_settings_download_picker_failed'))
-    }
-  }
-
   const clearBrowserData = async () => {
     setClearing(true)
     setError(null)
@@ -146,9 +133,6 @@ function BrowserPreferencesSettings({ browserAvailable }: { browserAvailable: bo
   }
 
   const controlsDisabled = loading || saving || !browserAvailable
-
-  const downloadLocation =
-    preferences.browserDownloadDirectory ?? t('workbench.browser_settings_downloads_system')
 
   return (
     <SettingsPage data-testid="browser-settings-page">
@@ -233,64 +217,6 @@ function BrowserPreferencesSettings({ browserAvailable }: { browserAvailable: bo
                 <Trash2 className="h-4 w-4" />
                 {t('workbench.browser_settings_clear_action')}
               </ControlButton>
-            }
-          />
-        </SettingsGroup>
-      </section>
-
-      <section className="mt-7">
-        <h2 className="mb-2 text-sm font-semibold text-text-primary">
-          {t('workbench.browser_settings_downloads')}
-        </h2>
-        <SettingsGroup>
-          <SettingsRow
-            label={t('workbench.browser_settings_download_location')}
-            description={
-              <span className="block max-w-[480px] truncate" title={downloadLocation}>
-                {downloadLocation}
-              </span>
-            }
-            children={
-              <div className="flex items-center gap-1.5">
-                {preferences.browserDownloadDirectory ? (
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    data-testid="browser-download-location-reset"
-                    disabled={controlsDisabled}
-                    onClick={() => void savePreferences({ browserDownloadDirectory: null })}
-                    className="h-8 rounded-md px-2.5 text-sm text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50"
-                  >
-                    {t('workbench.browser_settings_download_reset')}
-                  </ControlButton>
-                ) : null}
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="browser-download-location-change"
-                  disabled={controlsDisabled}
-                  onClick={() => void chooseDownloadDirectory()}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-muted px-3 text-sm font-medium text-text-primary hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <FolderOpen className="h-4 w-4" />
-                  {t('workbench.browser_settings_download_change')}
-                </ControlButton>
-              </div>
-            }
-          />
-          <SettingsRow
-            label={t('workbench.browser_settings_ask_download')}
-            description={t('workbench.browser_settings_ask_download_description')}
-            children={
-              <SettingsSwitch
-                data-testid="browser-ask-before-download-toggle"
-                checked={preferences.browserAskBeforeDownload}
-                disabled={controlsDisabled}
-                onCheckedChange={checked =>
-                  void savePreferences({ browserAskBeforeDownload: checked })
-                }
-                aria-label={t('workbench.browser_settings_ask_download')}
-              />
             }
           />
         </SettingsGroup>

@@ -16,6 +16,14 @@ This feature covers Sandbox runtime lifecycle recovery:
 
 Regular executor Pods continue to use the code task recovery flow. Calls that omit `runtime_type` use the default executor behavior.
 
+## Internal service authentication
+
+Manual archive, sandbox archive, and sandbox restore requests require `Authorization: Bearer <INTERNAL_SERVICE_TOKEN>`. Backend and Executor Manager must use the same `INTERNAL_SERVICE_TOKEN`. Docker Compose reads it from the root `.env` file.
+
+Before upgrading, check `TASK_API_DOMAIN` on Executor Manager. Archive and restore callbacks send the shared token to this URL. The Docker Compose default, `http://backend:8000`, sends the token in plaintext over `wegent-network`, which executor containers also use. All callbacks outside loopback, including those on this shared network, require HTTPS or an authenticated encrypted tunnel. Set `TASK_API_DOMAIN` to the protected endpoint and make sure executor containers can also reach it.
+
+For rolling upgrades, configure and upgrade all Executor Manager instances before upgrading Backend. Older managers omit the credentials and will receive 401 responses from the upgraded Backend.
+
 ## Architecture
 
 Archive flow:
@@ -75,7 +83,9 @@ Early executor archives did not use the `home/` and `workspace/` roots: workspac
 
 Sandbox archive and restore are best effort:
 
-- Archive fails before deletion: log a warning and continue deleting the Sandbox to avoid idle resource buildup.
+- After a failed archive, idle GC retains the Docker workspace if the container still exists or its absence cannot be confirmed. If the binding is missing, GC checks for managed containers for the task, including stopped containers and containers without a type label. When archiving is explicitly disabled with `WORKSPACE_ARCHIVE_ENABLED=false`, idle GC can clean up containers that still have a session after the grace period.
+- The archive HTTP endpoint requires a running Docker container. On the Docker host, find the full container ID in the task binding and verify its name, task ownership, and Sandbox scope. Run `docker start <container-id>` to start that same container. When it is healthy, request the archive again and verify the receipt before cleanup. If it cannot start, retain the container and its mounts for workspace recovery.
+- Each Sandbox archive attempt uses a distinct object key. Configure object expiration for the `workspace-archives/` prefix with a lifetime at least as long as `WORKSPACE_ARCHIVE_RETENTION_DAYS` to reclaim older or uncommitted uploads.
 - On a fresh activation with no pending restore, an archive-only failure is logged and the Sandbox remains available.
 - If skill synchronization and archive restoration both fail, creation records a pending restore and returns `failed`. A subsequent create attempt stays failed if restoration still fails, even when skill synchronization succeeds. Cleanup preserves the prior archive.
 - Cleanup removes the runtime and executions. A saved pending restore marker has a TTL of at least the greater of the normal sandbox session lifetime and `WORKSPACE_ARCHIVE_RETENTION_DAYS` (30 days by default). Saving a pending state again resets the TTL. When changing archive retention, set the same value in Backend and Executor Manager.

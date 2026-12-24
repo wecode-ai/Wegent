@@ -10,17 +10,22 @@
 //! message to the Wework Runtime rooms.
 mod assistant;
 mod automation;
+pub(crate) use automation::{BoardComment, board_comment, stage_board_comment, valid_board_source};
 mod automation_journal;
 mod collaboration;
+mod delete;
+pub(crate) use collaboration::manager_session;
 mod external;
 mod mentions;
 mod push;
 mod read;
+pub(crate) use read::board_comments;
 mod read_repository;
 mod read_view;
 mod repository;
 mod write;
 pub(crate) use push::queue_item_changes;
+pub(crate) use repository::DEDUP_COLUMNS as ACTIVITY_COLUMNS;
 pub(crate) use repository::{change_recipients_for_item_on, project_access_details_on};
 
 use brz_http_server::StatusCode;
@@ -32,15 +37,38 @@ use wegent_project_coordination::cloud_projects::{cloud_project_not_found, parse
 use wegent_project_coordination::project_chat_message::{message_view, shared_message_payload};
 
 use self::push::publish_created_message;
+pub(crate) use self::repository::protect_runner_binding;
 use self::repository::{
     BareMessageRow, ExistingReply, active_task_bindings, advance_content_revision,
     automatic_project_status, change_recipients_on, dispatch_endpoint_belongs_to,
     existing_public_reply, human_task_bindings, insert_public_reply, lock_task_item,
-    message_metadata_publication, protect_runner_binding, public_reply_key, reload_message_on,
-    sha256_hex, update_item, user_name_on,
+    message_metadata_publication, public_reply_key, reload_message_on, sha256_hex, update_item,
+    user_name_on,
 };
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
+
+/// Publish one persisted project chat message to the live project-chat rooms.
+pub(crate) async fn publish_project_message(state: &AppState, project_id: &str, message_id: &str) {
+    let row = match crate::socketio::project_chat_messages::load_message_by_message_id(
+        state, project_id, message_id,
+    )
+    .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(?error, message_id, "project message reload failed");
+            return;
+        }
+    };
+    let view = message_view(&row);
+    publish_created_message(
+        state.socketio_redis.as_ref().or(state.redis.as_ref()),
+        &shared_message_payload(&view),
+    )
+    .await;
+}
 
 /// `StandInPublicReply` (`app/schemas/issue_activity_comment.py`).
 #[derive(Debug, Default, Deserialize)]
@@ -742,22 +770,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn activity_comment_route_is_selected_and_registered() {
+    fn activity_comment_route_is_registered() {
         const PATH: &str =
             "/api/v1/cloud-projects/:project_id/loop-items/:item_id/activity-comments";
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const GET: u16 = 1 << 1;
         const POST: u16 = 1 << 5;
-
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&file).unwrap();
-        let table = crate::RouteTable::compile(config).unwrap();
-        for method in [http::Method::GET, http::Method::POST] {
-            assert!(table.matches(
-                &method,
-                "/api/v1/cloud-projects/5049883596412196850/loop-items/WEWORK116DFF-88/activity-comments"
-            ));
-        }
 
         let registered = brz_http_server::__private::inventory::iter::<
             crate::__http_registry_http_apis::Entry,
@@ -766,6 +784,12 @@ mod tests {
         .filter(|route| route.path == PATH)
         .fold(0, |methods, route| methods | route.methods);
         assert_eq!(registered & (GET | POST), GET | POST);
+        assert!(
+            brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>(
+            )
+            .flat_map(|entry| (entry.0.routes)())
+            .any(|route| route.path == format!("{PATH}/:message_id") && route.methods & 1 != 0)
+        );
     }
 
     #[test]

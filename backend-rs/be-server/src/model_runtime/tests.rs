@@ -166,11 +166,3 @@ fn a_missing_model_is_a_validation_error() {
         brz_http_server::StatusCode::UNPROCESSABLE_ENTITY
     );
 }
-
-#[test]
-fn the_model_runtime_route_is_deferred() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-    let config = crate::load_routes_config(&path).expect("route config loads");
-    let table = crate::RouteTable::compile(config).expect("route table compiles");
-    assert!(!table.matches(&http::Method::POST, "/api/model-runtime/responses"));
-}

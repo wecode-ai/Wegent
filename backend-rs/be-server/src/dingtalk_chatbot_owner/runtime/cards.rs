@@ -120,9 +120,25 @@ fn resolved_address(request: &Value, history: &OwnedTranscript) -> Result<Value>
     )
 }
 
-pub(super) async fn resolve_continuation(session: &Session<'_>, request: &mut Value) -> Result<()> {
-    let history = session.transcript(request, true).await?;
-    *request = resolved_address(request, &history)?;
+async fn resolve_continuation<M: Sync>(
+    session: &Session<'_, M>,
+    request: &mut Value,
+) -> Result<()> {
+    let history = session
+        .transcript(
+            request,
+            wegent_runtime_work::TranscriptPurpose::Continuation,
+        )
+        .await?;
+    apply_continuation(session, request, &history).await
+}
+
+pub(super) async fn apply_continuation<M: Sync>(
+    session: &Session<'_, M>,
+    request: &mut Value,
+    history: &OwnedTranscript,
+) -> Result<()> {
+    *request = resolved_address(request, history)?;
     let handle = &request["runtimeHandle"];
     let origin = &handle["origin"];
     if origin["projectStore"] != "local" && !handle["cloudProjectId"].is_null() {
@@ -132,12 +148,11 @@ pub(super) async fn resolve_continuation(session: &Session<'_>, request: &mut Va
             .or_else(|| origin.get("loop_item_id"))
             .filter(|v| !v.is_null())
             .map(python_str);
-        wegent_runtime_work::require_project_chat_scope(
+        wegent_runtime_work::require_project_execution(
             &session.state.mysql,
             session.user,
             &project,
             issue.as_deref(),
-            "Developer",
         )
         .await
         .map_err(|_| anyhow::anyhow!("Issue execution not allowed"))?;

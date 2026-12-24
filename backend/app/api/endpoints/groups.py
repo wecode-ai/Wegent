@@ -60,7 +60,6 @@ from shared.telemetry.decorators import trace_sync
 router = APIRouter()
 
 
-@router.get("/search", response_model=GroupListResponse)
 def search_groups_endpoint(
     q: str = Query(
         "",
@@ -74,6 +73,7 @@ def search_groups_endpoint(
         False,
         description="Include organization-level namespaces accessible to the user",
     ),
+    include_member_counts: bool = Query(True),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -94,11 +94,11 @@ def search_groups_endpoint(
         user_id=current_user.id,
         user_role=current_user.role,
         include_organization=include_organization,
+        include_member_counts=include_member_counts,
     )
     return GroupListResponse(total=total, items=groups)
 
 
-@router.post("", response_model=GroupResponse, status_code=status.HTTP_201_CREATED)
 def create_group_endpoint(
     group_create: GroupCreate,
     current_user: User = Depends(get_current_user),
@@ -129,7 +129,6 @@ def create_group_endpoint(
 # ============================================================================
 
 
-@router.get("/{group_name:path}/members", response_model=list[GroupMemberResponse])
 def list_members(
     group_name: str = Path(
         ..., description="Group name (may contain slashes for subgroups)"
@@ -207,10 +206,6 @@ def list_members(
     return result
 
 
-@router.get(
-    "/{group_name:path}/entity-members",
-    response_model=list[GroupEntityMemberResponse],
-)
 @trace_sync("list_entity_members", "groups.api")
 def list_entity_members(
     group_name: str = Path(
@@ -268,11 +263,6 @@ def list_entity_members(
     ]
 
 
-@router.post(
-    "/{group_name:path}/entity-members",
-    response_model=GroupEntityMemberResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 @trace_sync("add_entity_member", "groups.api")
 def add_entity_member_endpoint(
     group_name: str = Path(
@@ -394,10 +384,6 @@ def add_entity_member_endpoint(
     )
 
 
-@router.delete(
-    "/{group_name:path}/entity-members/{entity_type}/{entity_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
 @trace_sync("remove_entity_member", "groups.api")
 def remove_entity_member_endpoint(
     group_name: str = Path(
@@ -456,10 +442,6 @@ def remove_entity_member_endpoint(
     return None
 
 
-@router.put(
-    "/{group_name:path}/entity-members/{entity_type}/{entity_id}",
-    response_model=GroupEntityMemberResponse,
-)
 @trace_sync("update_entity_member_role", "groups.api")
 def update_entity_member_role_endpoint(
     group_name: str = Path(
@@ -525,11 +507,6 @@ def update_entity_member_role_endpoint(
     )
 
 
-@router.post(
-    "/{group_name:path}/entity-members/batch",
-    response_model=GroupEntityMemberBatchResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 @trace_sync("add_entity_members_batch", "groups.api")
 def add_entity_members_batch_endpoint(
     group_name: str = Path(
@@ -622,11 +599,6 @@ def add_entity_members_batch_endpoint(
     )
 
 
-@router.post(
-    "/{group_name:path}/members",
-    response_model=GroupMemberResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def add_member_endpoint(
     group_name: str = Path(
         ..., description="Group name (may contain slashes for subgroups)"
@@ -660,11 +632,6 @@ def add_member_endpoint(
         )
 
 
-@router.post(
-    "/{group_name:path}/members/by-username",
-    response_model=AddMemberResult,
-    status_code=status.HTTP_200_OK,
-)
 def add_member_by_username_endpoint(
     group_name: str = Path(
         ..., description="Group name (may contain slashes for subgroups)"
@@ -711,7 +678,6 @@ def add_member_by_username_endpoint(
         )
 
 
-@router.put("/{group_name:path}/members/{user_id}", response_model=GroupMemberResponse)
 @trace_sync("update_group_member_role", "groups.api")
 def update_member_role_endpoint(
     group_name: str = Path(
@@ -744,10 +710,6 @@ def update_member_role_endpoint(
         )
 
 
-@router.put(
-    "/{group_name:path}/members/batch/roles",
-    response_model=GroupMemberBatchUpdateResponse,
-)
 @trace_sync("batch_update_group_member_roles", "groups.api")
 def update_member_roles_batch_endpoint(
     group_name: str = Path(
@@ -777,9 +739,6 @@ def update_member_roles_batch_endpoint(
         )
 
 
-@router.delete(
-    "/{group_name:path}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT
-)
 def remove_member_endpoint(
     group_name: str = Path(
         ..., description="Group name (may contain slashes for subgroups)"
@@ -811,11 +770,6 @@ def remove_member_endpoint(
         )
 
 
-@router.post(
-    "/{group_name:path}/members/invite-all",
-    response_model=list[GroupMemberResponse],
-    status_code=status.HTTP_201_CREATED,
-)
 def invite_all_users_endpoint(
     group_name: str = Path(
         ..., description="Group name (may contain slashes for subgroups)"
@@ -843,7 +797,6 @@ def invite_all_users_endpoint(
         )
 
 
-@router.post("/{group_name:path}/leave", status_code=status.HTTP_204_NO_CONTENT)
 def leave_group_endpoint(
     group_name: str = Path(
         ..., description="Group name (may contain slashes for subgroups)"
@@ -874,7 +827,6 @@ def leave_group_endpoint(
         )
 
 
-@router.post("/{group_name:path}/transfer-ownership", response_model=GroupResponse)
 def transfer_ownership_endpoint(
     group_name: str = Path(
         ..., description="Group name (may contain slashes for subgroups)"
@@ -911,9 +863,6 @@ def transfer_ownership_endpoint(
 # ============================================================================
 
 
-@router.get(
-    "/{group_name:path}/with-children", response_model=GroupWithChildrenResponse
-)
 @trace_sync("get_group_with_children", "groups.api")
 def get_group_with_children_endpoint(
     group_name: str = Path(
@@ -962,7 +911,6 @@ def get_group_with_children_endpoint(
     return GroupWithChildrenResponse(group=group, children=children)
 
 
-@router.get("/{group_name:path}", response_model=GroupResponse)
 def get_group_endpoint(
     group_name: str = Path(
         ..., description="Group name (may contain slashes for subgroups)"
@@ -1001,7 +949,6 @@ def get_group_endpoint(
     return group
 
 
-@router.put("/{group_name:path}", response_model=GroupResponse)
 def update_group_endpoint(
     group_name: str = Path(
         ..., description="Group name (may contain slashes for subgroups)"
@@ -1031,7 +978,6 @@ def update_group_endpoint(
         )
 
 
-@router.delete("/{group_name:path}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_group_endpoint(
     group_name: str = Path(
         ..., description="Group name (may contain slashes for subgroups)"

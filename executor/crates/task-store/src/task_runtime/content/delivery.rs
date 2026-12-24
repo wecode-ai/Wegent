@@ -19,6 +19,7 @@ fn open_human_assignment_for(
     let mut statement = connection.prepare(
         "SELECT id FROM loop_items
          WHERE parent_id = ?1 AND resource_type = 'task' AND deleted_at IS NULL
+           AND json_valid(metadata)
            AND json_extract(metadata, '$.collaboration_assignment.assignee_type') = 'human'
            AND current_delivery_id IS NULL
            AND COALESCE(status, '') != 'completed'
@@ -521,7 +522,9 @@ impl LocalTaskStore {
         self.get_delivery(item_id, delivery_id)?;
         let timestamp = now();
         let mut connection = self.connection()?;
-        let transaction = connection.transaction()?;
+        // Reserve the writer before reading the draft so another commit cannot stale the snapshot.
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let is_human_collaboration_assignment = transaction
             .query_row(
                 "SELECT COALESCE(

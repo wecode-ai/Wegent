@@ -123,7 +123,7 @@ struct ValidationEntry<'a> {
     input: String,
 }
 
-/// Parse an optional integer query parameter with FastAPI-compatible
+/// Parse an optional integer query parameter with pydantic/FastAPI-compatible
 /// validation. The default is used when the parameter is absent.
 fn parse_query_int(
     raw: Option<&str>,
@@ -132,34 +132,102 @@ fn parse_query_int(
     min: i64,
     max: i64,
 ) -> Result<i64, FastApiError> {
-    match raw {
-        None => Ok(default),
-        Some(value) => match value.parse::<i64>() {
-            Ok(parsed) if parsed >= min && parsed <= max => Ok(parsed),
-            Ok(_) => Err(validation_error(
-                field,
-                "greater_than_equal",
-                format!("Input should be greater than or equal to {min}"),
-                value,
-            )),
-            Err(_) => Err(validation_error(
-                field,
-                "int_parsing",
-                "Input should be a valid integer, unable to parse string as an integer".to_string(),
-                value,
-            )),
-        },
+    let Some(value) = raw else {
+        return Ok(default);
+    };
+    let Some(parsed) = parse_pydantic_int(value) else {
+        return Err(validation_error(
+            field,
+            "int_parsing",
+            "Input should be a valid integer, unable to parse string as an integer".to_string(),
+            value,
+        ));
+    };
+    if parsed < i128::from(min) {
+        return Err(validation_error(
+            field,
+            "greater_than_equal",
+            format!("Input should be greater than or equal to {min}"),
+            value,
+        ));
+    }
+    if field != "page" && parsed > i128::from(max) {
+        return Err(validation_error(
+            field,
+            "less_than_equal",
+            format!("Input should be less than or equal to {max}"),
+            value,
+        ));
+    }
+    // `page` has no upper bound; values past `i64` can never select a row, so
+    // the saturated maximum preserves the empty page the source's slice gives.
+    Ok(i64::try_from(parsed).unwrap_or(i64::MAX))
+}
+
+/// Pydantic's lax `int` parsing of a query string: surrounding whitespace,
+/// digit-separating underscores, a sign, and an all-zero fractional part.
+/// Python integers are unbounded, so a value outside `i128` keeps its sign's
+/// extreme sentinel; the callers' comparisons then classify it correctly.
+fn parse_pydantic_int(raw: &str) -> Option<i128> {
+    let normalized = strip_digit_underscores(raw.trim())?;
+    let (negative, unsigned) = match normalized.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (
+            false,
+            normalized.strip_prefix('+').unwrap_or(normalized.as_str()),
+        ),
+    };
+    let whole = match unsigned.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() && fraction.bytes().all(|b| b == b'0') => {
+            whole
+        }
+        Some(_) => return None,
+        None => unsigned,
+    };
+    if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    match whole.parse::<i128>() {
+        Ok(value) if negative => Some(-value),
+        Ok(value) => Some(value),
+        Err(_) if negative => Some(i128::MIN),
+        Err(_) => Some(i128::MAX),
     }
 }
 
-/// FastAPI-style `422` validation-error body.
+/// Python's single underscores between digits; any other placement is not an
+/// integer.
+fn strip_digit_underscores(text: &str) -> Option<String> {
+    if !text.contains('_') {
+        return Some(text.to_owned());
+    }
+    let bytes = text.as_bytes();
+    let mut normalized = String::with_capacity(text.len());
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'_' {
+            let previous_is_digit = index > 0 && bytes[index - 1].is_ascii_digit();
+            let next_is_digit = index + 1 < bytes.len() && bytes[index + 1].is_ascii_digit();
+            if !previous_is_digit || !next_is_digit {
+                return None;
+            }
+        } else {
+            normalized.push(*byte as char);
+        }
+    }
+    Some(normalized)
+}
+
+/// FastAPI-style `422` validation-error body. A bound-parameter failure is a
+/// `RequestValidationError`, which the app's `validation_exception_handler`
+/// renders as `{"error_code":422,"detail":"Request parameter validation
+/// failed","errors":[...]}`.
 fn validation_error(
     field: &'static str,
     kind: &'static str,
     msg: String,
     input: &str,
 ) -> FastApiError {
-    FastApiError::validation([ValidationEntry {
+    FastApiError::request_validation([ValidationEntry {
         kind,
         loc: ["query", field],
         msg,
@@ -286,20 +354,20 @@ fn missing_error(field: &'static str) -> serde_json::Value {
 
 /// The pydantic `int` query parse plus the `ge`/`le` constraint errors.
 fn parse_timeout(raw: &str) -> Result<i64, serde_json::Value> {
-    match parse_python_int(raw) {
-        Some(value) if value < MIN_TIMEOUT => Err(range_error(
+    match parse_pydantic_int(raw) {
+        Some(value) if value < i128::from(MIN_TIMEOUT) => Err(range_error(
             "timeout",
             "greater_than_equal",
             MIN_TIMEOUT,
             value,
         )),
-        Some(value) if value > MAX_TIMEOUT => Err(range_error(
+        Some(value) if value > i128::from(MAX_TIMEOUT) => Err(range_error(
             "timeout",
             "less_than_equal",
             MAX_TIMEOUT,
             value,
         )),
-        Some(value) => Ok(value),
+        Some(value) => Ok(i64::try_from(value).unwrap_or(DEFAULT_TIMEOUT)),
         None => Err(serde_json::json!({
             "type": "int_parsing",
             "loc": ["query", "timeout"],
@@ -309,25 +377,12 @@ fn parse_timeout(raw: &str) -> Result<i64, serde_json::Value> {
     }
 }
 
-/// A pydantic `int` value from its query string (`int(value)` semantics).
-fn parse_python_int(raw: &str) -> Option<i64> {
-    let text = raw.trim();
-    let digits = text
-        .strip_prefix('+')
-        .or_else(|| text.strip_prefix('-'))
-        .unwrap_or(text);
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    text.parse::<i64>().ok()
-}
-
 /// One pydantic constraint failure (`ge`/`le`) for `timeout`.
 fn range_error(
     field: &'static str,
     kind: &'static str,
     bound: i64,
-    value: i64,
+    value: i128,
 ) -> serde_json::Value {
     let msg = if kind == "greater_than_equal" {
         format!("Input should be greater than or equal to {bound}")
@@ -394,11 +449,35 @@ mod tests {
         assert_eq!((params.page, params.limit), (1, 5000));
     }
 
+    /// Pydantic reads an `int` query with surrounding whitespace, a sign, a
+    /// zero fractional part and digit-separating underscores. `page` has no
+    /// upper bound; a value past `i64` still yields the empty page.
+    #[test]
+    fn pydantic_int_forms_are_accepted_for_page_and_limit() {
+        for (raw, expected) in [(" 2 ", 2), ("+2", 2), ("2.0", 2), ("2_000", 2000)] {
+            let params = RepositoriesQuery {
+                page: Some(raw.to_string()),
+                limit: None,
+            }
+            .validated()
+            .unwrap();
+            assert_eq!(params.page, expected, "{raw}");
+        }
+        let params = RepositoriesQuery {
+            page: Some("99999999999999999999999999".to_string()),
+            limit: None,
+        }
+        .validated()
+        .unwrap();
+        assert_eq!(params.page, i64::MAX);
+    }
+
     #[test]
     fn out_of_range_and_non_integer_values_are_unprocessable() {
         for (field, raw, kind) in [
             ("page", "0", "greater_than_equal"),
-            ("limit", "5001", "greater_than_equal"),
+            ("limit", "0", "greater_than_equal"),
+            ("limit", "5001", "less_than_equal"),
             ("page", "x", "int_parsing"),
         ] {
             let query = match field {
@@ -413,11 +492,9 @@ mod tests {
             };
             let error = query.validated().unwrap_err();
             assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
-            assert!(
-                error.validation_detail().contains(kind),
-                "{}",
-                error.validation_detail()
-            );
+            let body = error.body_json();
+            assert_eq!(body["detail"], VALIDATION_FAILED);
+            assert_eq!(body["errors"][0]["type"], kind);
         }
     }
 

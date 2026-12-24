@@ -2,18 +2,11 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `POST /api/v1/dsh-plugin-storage/units/{unit}/load` — the authenticated
-//! generic DSH-plugin KV-storage snapshot reader.
-//!
-//! Source: `app/api/endpoints/dsh_plugin_storage.py::load_unit` ->
-//! `app/services/dsh_plugin_storage.py::DshPluginStorageService.load_unit`.
-//! The endpoint validates the package/unit identity and the descriptor, loads
-//! the caller's active `DshPluginData` `kinds` row for
-//! `(namespace=package, name=unit)`, rejects a stored document whose declared
-//! version/tables/global do not match the descriptor with `409`, and otherwise
-//! returns the public snapshot (`version`, `tables`, `global`).
-use std::collections::HashSet;
+//! Owner-scoped DSH plugin storage. The snapshot and global writer share
+//! identity checks, descriptor compatibility and the active Kind lookup.
+mod global;
 
+use brz_collections::BrzHashSet;
 use brz_mysql::{FromMysqlRow, Mysql};
 use serde_json::{Map, Value, json};
 
@@ -192,7 +185,7 @@ fn validate_identity(package: &str, unit: &str) -> Result<(), FastApiError> {
 
 /// `validate_descriptor`: duplicate tables first, then every table name.
 fn validate_descriptor(descriptor: &Descriptor) -> Result<(), FastApiError> {
-    let unique: HashSet<&String> = descriptor.tables.iter().collect();
+    let unique: BrzHashSet<&str> = descriptor.tables.iter().map(String::as_str).collect();
     if unique.len() != descriptor.tables.len() {
         return Err(bad_request("Storage descriptor contains duplicate tables"));
     }
@@ -247,7 +240,7 @@ fn matches_package_segment(value: &str) -> bool {
 /// `has_global` to false.
 fn parse_descriptor(body: &Value) -> Result<Descriptor, FastApiError> {
     let Some(object) = body.as_object() else {
-        return Err(FastApiError::validation(json!([
+        return Err(FastApiError::request_validation(json!([
             {
                 "type": "model_attributes_type",
                 "loc": ["body"],
@@ -258,19 +251,14 @@ fn parse_descriptor(body: &Value) -> Result<Descriptor, FastApiError> {
     };
     let version = match object.get("version") {
         None => {
-            return Err(body_error(
-                "missing",
-                "body.version",
-                "Field required",
-                body,
-            ));
+            return Err(body_error("missing", "version", "Field required", body));
         }
         Some(value) => match value.as_i64() {
             Some(number) if number >= 0 => number,
             Some(_) => {
                 return Err(body_error(
                     "greater_than_equal",
-                    "body.version",
+                    "version",
                     "Input should be greater than or equal to 0",
                     value,
                 ));
@@ -278,7 +266,7 @@ fn parse_descriptor(body: &Value) -> Result<Descriptor, FastApiError> {
             None => {
                 return Err(body_error(
                     "int_parsing",
-                    "body.version",
+                    "version",
                     "Input should be a valid integer, unable to parse string as an integer",
                     value,
                 ));
@@ -291,7 +279,7 @@ fn parse_descriptor(body: &Value) -> Result<Descriptor, FastApiError> {
             if items.len() > 64 {
                 return Err(body_error(
                     "too_long",
-                    "body.tables",
+                    "tables",
                     "List should have at most 64 items after validation, not more",
                     object.get("tables").expect("table list present"),
                 ));
@@ -301,7 +289,7 @@ fn parse_descriptor(body: &Value) -> Result<Descriptor, FastApiError> {
                 match item.as_str() {
                     Some(name) => names.push(name.to_string()),
                     None => {
-                        return Err(FastApiError::validation(json!([
+                        return Err(FastApiError::request_validation(json!([
                             {
                                 "type": "string_type",
                                 "loc": ["body", "tables", index],
@@ -317,7 +305,7 @@ fn parse_descriptor(body: &Value) -> Result<Descriptor, FastApiError> {
         Some(other) => {
             return Err(body_error(
                 "list_type",
-                "body.tables",
+                "tables",
                 "Input should be a valid list",
                 other,
             ));
@@ -329,7 +317,7 @@ fn parse_descriptor(body: &Value) -> Result<Descriptor, FastApiError> {
         Some(other) => {
             return Err(body_error(
                 "bool_parsing",
-                "body.has_global",
+                "has_global",
                 "Input should be a valid boolean, unable to interpret input",
                 other,
             ));
@@ -346,7 +334,7 @@ fn parse_descriptor(body: &Value) -> Result<Descriptor, FastApiError> {
 /// `loc` array (`version`, `tables`, `has_global`).
 fn body_error(kind: &str, field: &str, message: &str, input: &Value) -> FastApiError {
     let loc: Vec<&str> = std::iter::once("body").chain(field.split('.')).collect();
-    FastApiError::validation(json!([
+    FastApiError::request_validation(json!([
         {
             "type": kind,
             "loc": loc,
@@ -358,7 +346,7 @@ fn body_error(kind: &str, field: &str, message: &str, input: &Value) -> FastApiE
 
 /// A missing required query parameter (`package`).
 fn query_missing(field: &str) -> FastApiError {
-    FastApiError::validation(json!([
+    FastApiError::request_validation(json!([
         {
             "type": "missing",
             "loc": ["query", field],

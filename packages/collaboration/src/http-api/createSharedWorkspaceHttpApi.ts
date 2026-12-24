@@ -229,6 +229,7 @@ function mapCollaborationGroupDto(input: unknown): CollaborationGroup {
         kind: value.kind === "human" ? "human" : "agent",
         id: String(value.id),
         ...(value.name ? { name: String(value.name) } : {}),
+        ...(value.model_override ? { model_override: value.model_override as import('../agent-form/runnerRouting').RunnerModelIdentity } : {}),
         responsibility: String(value.responsibility ?? ""),
       };
     }),
@@ -262,8 +263,8 @@ function mapProjectAgentDto(input: unknown): WorkspaceProjectAgent {
 
 export function createSharedWorkspaceHttpApi(
   transport: SharedWorkspaceHttpTransport,
+  cache = getClientRequestCache(transport),
 ): SharedWorkspaceHttpApi {
-  const cache = getClientRequestCache(transport);
   const invalidateExecutionEnvironments = () =>
     cache.invalidate("/v1/resources/execution-environments");
   const get = <T>(endpoint: string, maxAgeMs?: number) => {
@@ -481,6 +482,23 @@ export function createSharedWorkspaceHttpApi(
     },
     resources: {
       agentAccess: {
+        agreements: {
+          count: () => transport.get('/v1/agent-project-agreements?view=count'),
+          policy: (team, project) => transport.get('/v1/agent-project-agreements?' + new URLSearchParams({
+            view: project ? 'terms':'policy', team:String(team), ...(project ? {project}:{}),
+          })),
+          list: (view,team,project,before) => transport.get('/v1/agent-project-agreements?' + new URLSearchParams({
+            view, ...(team ? {team:String(team)}:{}), ...(project ? {project}:{}), ...(before ? {before}:{}),
+          })),
+          async change(body) {
+            const result = await transport.post<{ status?: string }>('/v1/agent-project-agreements', body)
+            if (result.status === 'accepted' || result.status === 'left') {
+              invalidateAgents('project' in body ? body.project : undefined)
+              if (body.action === 'accept') cache.invalidate('/v1/cloud-projects/')
+            }
+            return result
+          },
+        },
         resourceOptions(teamId, signal, namespace = 'default') {
           const path =
             teamId === undefined
@@ -586,7 +604,7 @@ export function createSharedWorkspaceHttpApi(
           ? await transport.get<object>(
               `${endpoint}&project_id=${encoded(options.projectId)}`,
             )
-          : await get<object>(endpoint);
+          : await get<object>(options?.discovery ? endpoint + "&include_activity=true" : endpoint);
         return mapCollaborationPlatformResourcesDto(data);
       },
       async listIssueGroups(projectId, groupId) {
@@ -604,7 +622,7 @@ export function createSharedWorkspaceHttpApi(
         }
         const query = new URLSearchParams({
           force: "true",
-          confirm_name: agent.name,
+          confirm_name: agent.technicalName ?? agent.name,
         });
         await transport.delete(
           `/teams/${encoded(agent.team_id)}?${query.toString()}`,

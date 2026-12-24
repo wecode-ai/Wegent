@@ -66,6 +66,7 @@ for (const component of Object.keys(incompleteDigests)) {
       );
       mkdirSync(join(root, ".github/scripts"), { recursive: true });
       const contextInputs = {
+        "shared/rust/protocol/src/feedback.json": "{}",
         "shared/rust/crypto/src/lib.rs": "pub fn shared_crypto() {}\n",
         "shared/assets/calendars/china-workdays.json": '{"workdays":[]}\n',
         "shared/assets/calendars/LICENSE.chinesecalendar": "MIT license\n",
@@ -75,12 +76,16 @@ for (const component of Object.keys(incompleteDigests)) {
               "sdk/plugin-auth/auth.ts": "export const auth = true\n",
               "sdk/plugin-creator/README.md": "Embedded SDK guide\n",
               "shared/assets/instructions.md": "Embedded instructions\n",
+              "shared/data/collaboration-templates.json": "[]",
+              "shared/data/collaboration-templates.en.json": "[]",
               "shared/protocol/runtime_task_create_request_v2.schema.json":
                 '{"type":"object"}\n',
             }
           : {
               "shared/assets/codex-models/openai.json": "Embedded models",
+              "packages/smart-app-sdk/wegent.js": "Embedded project SDK",
               "shared/data/builtin-connector-apps.json": "Embedded connectors",
+              "shared/data/collaboration-team.sql": "SELECT 1",
               "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json":
                 '{"plugins":[]}\n',
             }),

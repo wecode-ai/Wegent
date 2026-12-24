@@ -19,7 +19,7 @@ import { CentralHarnessTerminal } from './CentralHarnessTerminal'
 import { DesktopConversationComposerContext } from './DesktopConversationComposerContext'
 import { DESKTOP_MESSAGE_LIST_CLASS, DESKTOP_MESSAGE_LIST_WIDTH_CLASS } from './desktopChatLayout'
 import { DesktopEmptyTaskLauncher } from './DesktopEmptyTaskLauncher'
-import { DesktopTranscript } from './DesktopTranscript'
+import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
 import {
   DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS,
   DESKTOP_STICKY_COMPOSER_BACKDROP_CLASS,
@@ -123,6 +123,7 @@ function DesktopWorkbenchConversationSurface({
   model: DesktopWorkbenchPaneRenderModel
 }) {
   const issueShareRef = useRef<TaskIssueShareHandle>(null)
+  const conversationFindSurfaceRef = useRef<HTMLDivElement>(null)
   const [issueShareToolbarHost, setIssueShareToolbarHost] = useState<HTMLDivElement | null>(null)
   const {
     workbenchVisible,
@@ -177,7 +178,6 @@ function DesktopWorkbenchConversationSurface({
     runtimeTaskWorkspacePath,
     rightPanelExpanded,
     setRightPanelExpanded,
-    conversationSelectionInsertion,
     workbenchScrollRef,
     workbenchScrollbarRef,
     conversationSurfaceRef,
@@ -201,8 +201,11 @@ function DesktopWorkbenchConversationSurface({
     conversationTools,
     chooseConversationTool,
     nativeFallbackRuntimes,
+    conversationToolCatalogError,
+    retryConversationToolCatalog,
     setToolMenuOpen,
     requiresConversationToolSelection,
+    showToolRequiredModelOverride,
     selectedConversationToolUnavailable,
     activeHarnessDisplayError,
     submitWorkbenchInput,
@@ -313,12 +316,16 @@ function DesktopWorkbenchConversationSurface({
 
   const { messages: paneMessages, transcript } = paneSession
   const hasTask = currentRuntimeTask !== null
-  const newChatToolSelector = experimentalFeaturesEnabled && (
+  const newChatToolSelector = !hasTask && (
     <WorkbenchHarnessSelector
       conversationToolLabel={conversationToolLabel}
       conversationTools={conversationTools}
+      setup={model.toolSetup}
+      onError={paneSession.setError}
       selectedToolId={selectedToolId}
       nativeFallbackRuntimes={nativeFallbackRuntimes}
+      catalogError={conversationToolCatalogError}
+      onRetryCatalog={retryConversationToolCatalog}
       onConversationToolChange={chooseConversationTool}
       onOpenChange={setToolMenuOpen}
     />
@@ -367,6 +374,7 @@ function DesktopWorkbenchConversationSurface({
     <TaskDetailScrollArea
       viewportRef={workbenchScrollRef}
       scrollbarRef={workbenchScrollbarRef}
+      findSurfaceRef={conversationFindSurfaceRef}
       hasConversation={hasConversation}
       layoutResizing={chatContentResizing}
       viewportWidth={chatViewportLockedWidth}
@@ -475,11 +483,14 @@ function DesktopWorkbenchConversationSurface({
               className="relative flex min-w-0 flex-col"
               onClick={focusComposerFromConversationClick}
             >
-              <DesktopTranscript
+              <ScrollableMessageArea
                 trackAssistantMessageCopy={hasTask}
                 mcpApp={mcpAppConversationServices}
-                searchActive={paneActive && paneVisible && workbenchVisible}
+                searchActive={paneVisible && workbenchVisible && !rightPanelExpanded}
+                searchShortcutsActive={paneActive}
+                findSurfaceRef={conversationFindSurfaceRef}
                 imageTarget={conversationImageTarget}
+                messages={paneMessages}
                 transcript={transcript}
                 loading={paneSession.transcriptLoading}
                 transcriptError={paneSession.transcriptError}
@@ -648,10 +659,10 @@ function DesktopWorkbenchConversationSurface({
                                   />
                                 )}
                                 <ScopedDraftChatInput
+                                  draftEditorReadyRef={model.bindDraftEditor}
                                   alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                   autoFocus
                                   nativeEmptyCaret
-                                  insertion={conversationSelectionInsertion}
                                   draftStore={paneSession.draftStore}
                                   draftScope={paneSession.scopeKey}
                                   writeDraft={paneSession.setInputForScope}
@@ -668,29 +679,13 @@ function DesktopWorkbenchConversationSurface({
                                   placeholder={t('workbench.follow_up_placeholder', '要求后续变更')}
                                   variant="desktop"
                                   projectChat={projectChatWithModelSelectorSignal}
+                                  runtimeTokenMetricsAddress={
+                                    paneVisible && workbenchVisible && currentRuntimeTask
+                                      ? currentRuntimeTask
+                                      : null
+                                  }
                                   projectWork={projectWork}
                                   showProjectWorkBar={false}
-                                  renderConversationToolSelector={
-                                    experimentalFeaturesEnabled
-                                      ? selectModel => (
-                                          <WorkbenchHarnessSelector
-                                            conversationToolLabel={conversationToolLabel}
-                                            conversationTools={conversationTools}
-                                            selectedToolId={selectedToolId}
-                                            disallowEmptySelection
-                                            onOpenChange={setToolMenuOpen}
-                                            onConversationToolChange={tool => {
-                                              if (
-                                                tool.id !== selectedToolId &&
-                                                tool.preferredModel
-                                              ) {
-                                                selectModel(tool.preferredModel)
-                                              }
-                                            }}
-                                          />
-                                        )
-                                      : undefined
-                                  }
                                   queuedMessages={paneQueuedMessages}
                                   guidanceMessages={paneGuidanceMessages}
                                   codeComments={paneSession.codeCommentContexts}
@@ -796,7 +791,8 @@ function DesktopWorkbenchConversationSurface({
             </div>
           ) : rightPanelExpanded ? null : (
             <DesktopEmptyTaskLauncher
-              searchActive={paneActive && paneVisible && workbenchVisible}
+              searchActive={paneVisible && workbenchVisible && !rightPanelExpanded}
+              searchShortcutsActive={paneActive}
               connectorAuthCard={connectorAuthCard}
               compact={presentation === 'popout'}
               projectName={currentProject?.name}
@@ -820,6 +816,7 @@ function DesktopWorkbenchConversationSurface({
                       className="mb-3"
                     />
                     <ScopedDraftChatInput
+                      draftEditorReadyRef={model.bindDraftEditor}
                       alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                       showProjectWorkBar={presentation !== 'popout'}
                       autoFocus
@@ -871,6 +868,9 @@ function DesktopWorkbenchConversationSurface({
                       }
                       variant="desktop"
                       projectChat={newTaskChat}
+                      runtimeTokenMetricsAddress={
+                        paneVisible && workbenchVisible ? currentRuntimeTask : null
+                      }
                       projectWork={emptyProjectWork}
                       projectWorkBarMiddleContext={projectSpaceContext}
                       projectWorkBarTrailingContext={newChatToolSelector}
@@ -878,7 +878,7 @@ function DesktopWorkbenchConversationSurface({
                         presentation === 'popout' ? newChatToolSelector : undefined
                       }
                       modelSelectorOverride={
-                        requiresConversationToolSelection ? (
+                        showToolRequiredModelOverride ? (
                           <ModelSelector
                             models={[]}
                             selectedModel={null}

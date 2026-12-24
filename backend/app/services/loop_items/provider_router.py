@@ -4,7 +4,7 @@
 """Route loop-item creation through the configured project provider."""
 
 from dataclasses import dataclass
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Callable
 
 from sqlalchemy.orm import Session
 
@@ -35,9 +35,10 @@ class LoopItemProviderRouter:
         assign_creator_if_unassigned: bool = True,
         apply_project_workflow: bool = True,
         commit: bool = True,
+        before_insert: Callable[[CloudProject], None] | None = None,
     ) -> RoutedLoopItem:
         if project.task_provider in {"github", "gitlab"}:
-            if automation_context is None and instruction is None:
+            if automation_context is None and instruction is None and commit:
                 created = external_loop_item_provider.create(
                     db, project.id, user.id, user.user_name, values
                 )
@@ -50,6 +51,7 @@ class LoopItemProviderRouter:
                     values,
                     automation_context=automation_context,
                     instruction=instruction,
+                    commit=commit,
                 )
             internal_item = (
                 db.get(LoopItem, str(created["id"]))
@@ -72,6 +74,7 @@ class LoopItemProviderRouter:
             assign_creator_if_unassigned=assign_creator_if_unassigned,
             apply_project_workflow=apply_project_workflow,
             commit=commit,
+            before_insert=before_insert,
         )
         response = loop_item_service.response_values(db, item, user.id)
         return RoutedLoopItem(values=response, internal_item=item)

@@ -11,14 +11,25 @@ use crate::{
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Binding {
+pub(super) struct Binding {
     device_id: String,
     #[serde(default)]
     role_id: Option<String>,
 }
 
-fn binding_key(user: i64, session: &str) -> String {
+pub(super) fn binding_key(user: i64, session: &str) -> String {
     format!("channel:stand_in_binding:{user}:{session}")
+}
+
+pub(super) fn mode_key(user: i64, session: &str) -> String {
+    format!("channel:private_session_mode:{user}:{session}")
+}
+
+impl Binding {
+    pub(super) fn is_valid(&self) -> bool {
+        !self.device_id.trim().is_empty()
+            && self.role_id.as_ref().is_none_or(|id| !id.trim().is_empty())
+    }
 }
 
 fn owns_session(value: &Value, user: i64, key: &str) -> bool {
@@ -35,12 +46,7 @@ async fn bind_stand_in(
     let mut binding: Binding = serde_json::from_value(body).map_err(|_| {
         FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid stand-in binding")
     })?;
-    if binding.device_id.trim().is_empty()
-        || binding
-            .role_id
-            .as_ref()
-            .is_some_and(|id| id.trim().is_empty())
-    {
+    if !binding.is_valid() {
         return Err(FastApiError::detail(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Device and role IDs must not be empty",
@@ -73,9 +79,7 @@ async fn bind_stand_in(
     write
         .arg(binding_key(user_id, &session_key))
         .arg(payload)
-        .arg(format!(
-            "channel:private_session_mode:{user_id}:{session_key}"
-        ))
+        .arg(mode_key(user_id, &session_key))
         .arg(r#""stand_in""#);
     let _: String = redis
         .command(write)
@@ -88,21 +92,6 @@ async fn bind_stand_in(
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn the_active_route_selects_a_concrete_session_url() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&path).unwrap();
-        let table = crate::RouteTable::compile(config).unwrap();
-        assert!(table.matches(
-            &http::Method::PUT,
-            "/api/im/private-sessions/session-123/stand-in"
-        ));
-        assert!(!table.matches(
-            &http::Method::POST,
-            "/api/im/private-sessions/session-123/stand-in"
-        ));
-    }
 
     #[test]
     fn bindings_are_scoped_to_both_user_and_conversation() {

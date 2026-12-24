@@ -38,12 +38,15 @@ use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 use crate::RuntimeWorkState;
 use crate::auth::ReadOnlyRuntimeAccount;
-use crate::device_identity::{resolve_owned_device_alias, resolve_runtime_route_identity};
+use crate::device_identity::{
+    RuntimeRouteIdentity, resolve_runtime_route_identity, resolve_session_device,
+};
 use crate::device_online_state::read_online_state;
 use crate::http_compat::FastApiError;
 use crate::runtime_work::{
     RuntimeCallError, call_runtime_method_envelope, runtime_instance_matches,
 };
+use crate::runtime_work_http::MessageTarget;
 use crate::runtime_work_transcript_access::{ProjectScope, resolve_owned_project_transcript};
 use crate::runtime_work_transcript_request::{
     NormalizedAddress, TranscriptRequest, TranscriptTransferRequest, normalized_address,
@@ -62,10 +65,12 @@ const RUNTIME_TASKS_TRANSCRIPT_METHOD: &str = "runtime.tasks.transcript";
 /// `REMOTE_CONTROL_DISABLED_MESSAGE`.
 const REMOTE_CONTROL_DISABLED_MESSAGE: &str = "Remote control is disabled for this app device";
 
-struct TranscriptServices<'a> {
-    state: &'a RuntimeWorkState,
-    mysql: RequestMysql<'a>,
+pub(crate) struct TranscriptServices<'a> {
+    pub(crate) state: &'a RuntimeWorkState,
+    pub(crate) mysql: RequestMysql<'a>,
     redis: Option<RequestRedis<'a>>,
+    im_question: bool,
+    message_route: Option<&'a RuntimeRouteIdentity>,
 }
 
 impl<'a> ContextBinding<'a, RuntimeWorkState> for TranscriptServices<'a> {
@@ -73,6 +78,8 @@ impl<'a> ContextBinding<'a, RuntimeWorkState> for TranscriptServices<'a> {
         TranscriptServices {
             state,
             mysql: state.devices.mysql.with_ctx(context),
+            im_question: false,
+            message_route: None,
             redis: state
                 .devices
                 .redis
@@ -84,7 +91,7 @@ impl<'a> ContextBinding<'a, RuntimeWorkState> for TranscriptServices<'a> {
 
 /// A device key alone does not authorize history. Only a signed personal
 /// execution for the same user can request identity-only packets.
-fn require_personal_control(
+pub fn require_personal_control(
     config: &wegent_identity::config::AuthConfig,
     user_id: i32,
     via_device_key: bool,
@@ -124,7 +131,15 @@ fn require_personal_control(
     ))
 }
 
-/// Read an owned task for IM using the same authorized device route, chunk
+/// Only server-side callers can select the purpose of an owned task read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TranscriptPurpose {
+    Continuation,
+    /// Recheck a pending business question delivered to the verified IM sender.
+    ImQuestion,
+}
+
+/// Read an owned task using the same authorized device route, chunk
 /// assembly, digest and size checks as the transcript endpoint. No project
 /// session or cross-account address is accepted here.
 pub async fn owned_transcript(
@@ -132,13 +147,29 @@ pub async fn owned_transcript(
     user_id: i32,
     device_id: &str,
     task_id: &str,
-    identity_only: bool,
+    purpose: TranscriptPurpose,
 ) -> Result<crate::OwnedTranscript, FastApiError> {
-    let context = Context::default();
-    let services = TranscriptServices::bind(state, &context);
+    read_owned_transcript(state, user_id, device_id, task_id, purpose, None).await
+}
+
+pub(super) async fn read_owned_transcript(
+    state: &RuntimeWorkState,
+    user_id: i32,
+    device_id: &str,
+    task_id: &str,
+    purpose: TranscriptPurpose,
+    target: Option<&MessageTarget<'_>>,
+) -> Result<crate::OwnedTranscript, FastApiError> {
+    let context = Context::current();
+    let mut services = TranscriptServices::bind(state, &context);
+    services.im_question = purpose == TranscriptPurpose::ImQuestion;
+    let identity_only = purpose == TranscriptPurpose::Continuation;
     let mut request =
         TranscriptRequest::validated(&serde_json::json!({"deviceId":device_id,"taskId":task_id}))?;
     if identity_only {
+        // The message path has already checked ownership and updated the workspace.
+        services.message_route =
+            target.and_then(|t| t.route_for(i64::from(user_id), &request.device_id));
         request.limit = Some(1);
         request.conversation_context_only = true;
     }
@@ -151,6 +182,30 @@ pub async fn owned_transcript(
         return Err(invalid_transcript_transfer("mismatched_task"));
     }
     Ok(history)
+}
+
+pub(crate) async fn native_page(
+    state: &RuntimeWorkState,
+    user_id: i32,
+    query: &Value,
+) -> Result<Value, FastApiError> {
+    let ctx = Context::current();
+    let services = TranscriptServices::bind(state, &ctx);
+    native_page_bound(&services, user_id, query).await
+}
+
+pub(crate) async fn native_page_bound(
+    services: &TranscriptServices<'_>,
+    user_id: i32,
+    query: &Value,
+) -> Result<Value, FastApiError> {
+    let request = TranscriptRequest::validated(query)?;
+    let TranscriptPacket::Canonical(page) =
+        get_runtime_transcript(services, user_id, &request, false).await?
+    else {
+        return Err(invalid_transcript_transfer("incomplete_snapshot"));
+    };
+    serde_json::to_value(page).map_err(|_| FastApiError::internal())
 }
 
 /// POST /api/runtime-work/transcript.
@@ -319,8 +374,10 @@ async fn read_packet(
         }
         None => {
             let address = normalized_address(request);
-            ensure_owned_device(services.state, numeric_user_id, &address.device_id).await?;
-            touch_workspace_mapping(services.state, numeric_user_id, &address).await?;
+            if services.message_route.is_none() {
+                ensure_owned_device(services.state, numeric_user_id, &address.device_id).await?;
+                touch_workspace_mapping(services.state, numeric_user_id, &address).await?;
+            }
             (numeric_user_id, address)
         }
     };
@@ -328,7 +385,7 @@ async fn read_packet(
     if identity_only {
         payload["identityOnly"] = Value::Bool(true);
     }
-    let allow_app_device_task_reading = request.project_session.is_some();
+    let allow_app_device_task_reading = services.im_question || request.project_session.is_some();
     let result = call_transcript_rpc(
         services,
         rpc_user_id,
@@ -388,7 +445,7 @@ pub(crate) async fn ensure_owned_device(
     user_id: i64,
     device_id: &str,
 ) -> Result<(), FastApiError> {
-    match resolve_owned_device_alias(&state.devices.mysql, user_id, device_id).await {
+    match resolve_session_device(&state.devices.mysql, user_id, device_id).await {
         Ok(Some(_)) => Ok(()),
         Ok(None) => Err(FastApiError::detail(
             StatusCode::NOT_FOUND,
@@ -410,8 +467,11 @@ struct WorkspaceMappingRow {
     json: Value,
 }
 
-const WORKSPACE_MAPPING_SELECT: &str =
-    "SELECT kinds.id AS kinds_id, kinds.json AS kinds_json \nFROM kinds \n";
+const WORKSPACE_MAPPING_SELECT: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+     kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
+     kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
+     kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
+     kinds.updated_at AS kinds_updated_at \nFROM kinds \n";
 
 /// `_get_device_workspace_kind`'s `db.query(Kind).filter(...).first()`, rendered
 /// as the Source's PyMySQL text statement with inlined literals.
@@ -443,13 +503,13 @@ fn workspace_mapping_refresh(kind_id: i64) -> String {
 ///
 /// The Source sends PyMySQL text statements with every value inlined, so the
 /// lookup and update render their literals instead of binding parameters.
-pub(crate) async fn touch_workspace_mapping(
+pub(crate) async fn update_workspace_mapping(
     state: &RuntimeWorkState,
     user_id: i64,
     address: &NormalizedAddress,
-) -> Result<(), FastApiError> {
+) -> Result<Option<i64>, FastApiError> {
     let Some(workspace_path) = address.workspace_path.as_deref() else {
-        return Ok(());
+        return Ok(None);
     };
     let path_hash = hex_sha256(workspace_path.as_bytes());
     let kind_name = device_workspace_kind_name(&address.device_id, &path_hash);
@@ -463,7 +523,7 @@ pub(crate) async fn touch_workspace_mapping(
             FastApiError::unhandled()
         })?;
     let Some(WorkspaceMappingRow { id: kind_id, json }) = row else {
-        return Ok(());
+        return Ok(None);
     };
     let mut resource = match json {
         Value::Object(object) => object,
@@ -493,6 +553,17 @@ pub(crate) async fn touch_workspace_mapping(
             tracing::error!(%error, user_id, "device workspace mapping update failed");
             FastApiError::unhandled()
         })?;
+    Ok(Some(kind_id))
+}
+
+pub(crate) async fn touch_workspace_mapping(
+    state: &RuntimeWorkState,
+    user_id: i64,
+    address: &NormalizedAddress,
+) -> Result<(), FastApiError> {
+    let Some(kind_id) = update_workspace_mapping(state, user_id, address).await? else {
+        return Ok(());
+    };
     // `db.refresh(row)` reloads the updated entity before the response.
     let _: Option<WorkspaceMappingRow> = state
         .devices
@@ -507,12 +578,12 @@ pub(crate) async fn touch_workspace_mapping(
 }
 
 /// `device_workspace_kind_name(device_id, workspace_path_hash)`.
-fn device_workspace_kind_name(device_id: &str, workspace_path_hash: &str) -> String {
+pub(super) fn device_workspace_kind_name(device_id: &str, workspace_path_hash: &str) -> String {
     let key = format!("{}:{workspace_path_hash}", device_id.trim());
     format!("device-workspace-{}", &hex_sha256(key.as_bytes())[..32])
 }
 
-fn hex_sha256(bytes: &[u8]) -> String {
+pub(super) fn hex_sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -527,17 +598,23 @@ async fn call_transcript_rpc(
     payload: Value,
     allow_app_device_task_reading: bool,
 ) -> Result<Value, FastApiError> {
-    let identity = resolve_runtime_route_identity(&services.mysql, user_id, device_id)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, user_id, device_id, "runtime route identity read failed");
-            FastApiError::unhandled()
-        })?;
-    let Some(identity) = identity else {
-        return Err(rpc_failure(
-            "Device not found, access denied, or ambiguous historical identity; \
+    let resolved;
+    let identity = if let Some(route) = services.message_route {
+        route
+    } else {
+        resolved = resolve_runtime_route_identity(&services.mysql, user_id, device_id)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, user_id, device_id, "runtime route identity read failed");
+                FastApiError::unhandled()
+            })?;
+        let Some(identity) = resolved.as_ref() else {
+            return Err(rpc_failure(
+                "Device not found, access denied, or ambiguous historical identity; \
              select a specific device",
-        ));
+            ));
+        };
+        identity
     };
     let online: Option<Value> = read_online_state(
         services.redis.as_ref(),
@@ -759,10 +836,9 @@ mod tests {
     fn workspace_mapping_statements_render_the_source_text_protocol() {
         let select = workspace_mapping_select(86, "device-workspace-ab");
         assert!(
-            select.starts_with(
-                "SELECT kinds.id AS kinds_id, kinds.json AS kinds_json \nFROM kinds \n"
-            )
+            select.starts_with("SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, ")
         );
+        assert!(select.contains("kinds.updated_at AS kinds_updated_at \nFROM kinds \n"));
         assert!(select.ends_with(
             "WHERE kinds.user_id = 86 AND kinds.kind = 'DeviceWorkspace' \
              AND kinds.namespace = 'runtime-work' AND kinds.name = 'device-workspace-ab' \
@@ -782,7 +858,7 @@ mod tests {
         let refresh = workspace_mapping_refresh(42);
         assert_eq!(
             refresh,
-            "SELECT kinds.id AS kinds_id, kinds.json AS kinds_json \nFROM kinds \nWHERE kinds.id = 42"
+            format!("{WORKSPACE_MAPPING_SELECT}WHERE kinds.id = 42")
         );
         assert!(!refresh.contains("LIMIT"));
     }

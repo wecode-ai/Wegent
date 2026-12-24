@@ -21,7 +21,6 @@ from app.services.auth.outbound_token_service import (
 router = APIRouter(prefix="/token-issuers", tags=["token-issuers"])
 
 
-@router.post("/{issuer_id}/issue", response_model=TokenIssueResponse)
 async def issue_outbound_token(
     issuer_id: int,
     request: TokenIssueRequest,

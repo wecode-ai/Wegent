@@ -9,9 +9,9 @@
 //! `_agent_response_for_runtime`, `_finish_activity`) and
 //! `app/api/ws/wework_runtime_namespace.py`.
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{Json, MysqlTransaction as _};
 use serde_json::{Map, Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_project_coordination::project_chat_message::{INSERT_MESSAGE_SQL, insert_message_args};
 
 use super::project_chat_events::ack_error;
@@ -31,7 +31,7 @@ use super::project_chat_events::{AgentFailureRequest, AgentStartRequest};
 
 #[path = "project_chat_authorship.rs"]
 mod authorship;
-pub(crate) use authorship::{message_view_with_actor, shared_message_payload};
+pub(crate) use authorship::{message_view_with_actor, message_views, shared_message_payload};
 
 /// `subscribe`'s message query (`after_sequence` order, limit, task filter).
 pub(crate) async fn load_messages(
@@ -69,7 +69,7 @@ pub(crate) enum HistoryPage {
 
 /// Read messages in sequence order after the caller has authorized the exact scope.
 pub(crate) async fn fetch_history(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     task_id: Option<&str>,
     message_id: Option<&str>,
@@ -148,21 +148,17 @@ pub(crate) async fn load_message_by_message_id(
 }
 
 /// The dedupe read (`sender_type`, `sender_id`, `client_message_id`).
-pub(crate) async fn existing_client_message(
-    state: &AppState,
+pub(super) async fn client_message_on(
+    tx: &mut impl brz_mysql::MysqlTransaction,
     user_id: i64,
     client_message_id: &str,
-) -> Option<MessageRow> {
+) -> brz_mysql::MysqlResult<Option<MessageRow>> {
     let sql = format!(
         "SELECT {MESSAGE_COLUMNS} FROM project_chat_messages \
          WHERE sender_type = 'user' AND sender_id = ? AND client_message_id = ? LIMIT 1"
     );
-    let handle = &state.mysql;
-    handle
-        .fetch_optional(&sql, (user_id.to_string(), client_message_id))
+    tx.fetch_optional(&sql, (user_id.to_string(), client_message_id))
         .await
-        .ok()
-        .flatten()
 }
 
 /// `_agent_response_for_runtime`.
@@ -288,29 +284,49 @@ pub(crate) async fn load_user_message(
         })
 }
 
-pub(super) async fn load_comment_trigger(
-    state: &AppState,
+pub(super) async fn lock_comment_trigger(
+    tx: &mut impl brz_mysql::MysqlTransaction,
     project_id: &str,
     task_id: &str,
     message_id: &str,
     user_id: i64,
-) -> Result<Option<MessageRow>, Value> {
-    state
-        .mysql
-        .fetch_optional(
-            format!(
-                "SELECT {MESSAGE_COLUMNS} FROM project_chat_messages
-                 WHERE project_id=? AND task_id=? AND message_id=? AND sender_type='user'
-                   AND sender_id=? AND (deleted_at IS NULL OR deleted_at IN
-                       ('1970-01-01 00:00:00','1970-01-01 00:00:01')) LIMIT 1"
-            ),
-            (project_id, task_id, message_id, user_id.to_string()),
+) -> brz_mysql::MysqlResult<Option<MessageRow>> {
+    tx.fetch_optional(
+        format!(
+            "SELECT {MESSAGE_COLUMNS} FROM project_chat_messages
+             WHERE project_id=? AND task_id=? AND message_id=? AND sender_type='user'
+               AND sender_id=? AND (deleted_at IS NULL OR deleted_at IN
+                   ('1970-01-01 00:00:00','1970-01-01 00:00:01')) LIMIT 1 FOR UPDATE"
+        ),
+        (project_id, task_id, message_id, user_id.to_string()),
+    )
+    .await
+}
+
+/// Read a newly persisted message and its viewer-specific projection on the writer.
+pub(super) async fn message_receipt_on(
+    tx: &mut impl brz_mysql::MysqlTransaction,
+    user_id: i64,
+    id: i64,
+) -> brz_mysql::MysqlResult<(MessageRow, Value)> {
+    let row: MessageRow = tx
+        .fetch_one(
+            format!("SELECT {MESSAGE_COLUMNS} FROM project_chat_messages WHERE id = ?"),
+            (id,),
         )
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "project chat comment trigger read failed");
-            ack_error("INVALID_MESSAGE", "database query failed")
-        })
+        .await?;
+    receipt_for_row_on(tx, user_id, row).await
+}
+
+pub(super) async fn receipt_for_row_on(
+    tx: &mut impl brz_mysql::MysqlTransaction,
+    user_id: i64,
+    row: MessageRow,
+) -> brz_mysql::MysqlResult<(MessageRow, Value)> {
+    let mut views =
+        authorship::message_views_on(&mut &mut *tx, user_id, std::slice::from_ref(&row)).await?;
+    let view = views.pop().ok_or(brz_mysql::MysqlError::RowNotFound)?;
+    Ok((row, view))
 }
 
 /// `require_cloud_project_role` for the comment executor's task lookup.
@@ -479,7 +495,7 @@ pub(crate) async fn update_message(
 /// `uuid.uuid4()`.
 pub(crate) fn uuid4() -> String {
     let mut bytes = [0u8; 16];
-    let _ = getrandom::getrandom(&mut bytes);
+    getrandom::getrandom(&mut bytes).expect("OS randomness is available");
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     format!(
@@ -494,6 +510,87 @@ pub(crate) fn uuid4() -> String {
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+pub(crate) async fn verify_comment_receipt(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as MysqlValue};
+    use anyhow::{anyhow, ensure};
+
+    mysql.execute("INSERT INTO loop_items(id,resource_type,cloud_project_id,created_by_user_id,status,metadata,description,created_at,updated_at) VALUES ('rerun-agent','chat_agent','1001',7,'active',JSON_OBJECT('runtime','codex'),'',NOW(),NOW())", ()).await?;
+    let trigger = InsertMessage {
+        message_id: "rerun-comment",
+        client_message_id: "",
+        project_id: "1001",
+        task_id: "root",
+        sender_type: "user",
+        sender_id: "8",
+        sender_name: "Member",
+        message_type: "text",
+        content: "Run",
+        metadata: json!({"mentions":[{"type":"agent","id":"rerun-agent"}]}),
+        trigger_message_id: "",
+        reply_to_message_id: "",
+        thread_root_message_id: "",
+        agent_id: "",
+        runtime_device_id: "",
+        runtime_task_id: "",
+        runtime_activity_key: "",
+        status: "completed",
+    };
+    let replica = MysqlRows::start_results(|_| (vec![("id", MysqlValue::I64(0))], vec![])).await;
+    let schema: String = mysql.fetch_one("SELECT DATABASE()", ()).await?;
+    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")?;
+    let split = brz_mysql::MysqlService::connect_lazy_read_write_named_with_options(
+        &format!("mysql://root@{address}/{schema}?ssl-mode=disabled"),
+        &replica.url,
+        "comment-receipt",
+        brz_mysql::MysqlServiceOptions::default(),
+    )?;
+    // Keep one sender's missing receipt open while a different sender inserts
+    // into the same empty index range on a separate connection.
+    mysql
+        .with_transaction(async |tx| {
+            assert!(client_message_on(tx, 7, "pending-comment").await?.is_none());
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                split.execute(INSERT_MESSAGE_SQL, insert_message_args(&trigger)),
+            )
+            .await
+            .expect("another sender's receipt lookup blocked the comment insert")?;
+            Ok(())
+        })
+        .await?;
+    let app = crate::app_test_support::app(split.clone());
+    let mut receipt = None;
+    for expected_new in [true, false] {
+        let result = super::project_chat_comment::enqueue_root(
+            &app,
+            8,
+            "1001",
+            "root",
+            "rerun-comment",
+            &Map::new(),
+        )
+        .await;
+        let count: i64 = mysql.fetch_one("SELECT COUNT(*) FROM loop_item_executions WHERE execution_scope='comment:rerun-comment' AND status='queued'", ()).await?;
+        ensure!(
+            count == 1,
+            "Expected one queued run, got {count}, receipt: {result:?}"
+        );
+        let (messages, created) =
+            result.map_err(|ack| anyhow!("Queued comment lost its receipt: {ack}"))?;
+        ensure!(created == expected_new && messages.len() == 1);
+        let message = &messages[0];
+        ensure!(message["actorUserId"] == "8");
+        ensure!(message["messageId"].is_string());
+        ensure!(
+            receipt.get_or_insert_with(|| message["messageId"].clone()) == &message["messageId"]
+        );
+    }
+    super::project_chat_events::verify_concurrent_send(&app, mysql).await?;
+    split.close().await;
+    Ok(())
 }
 
 #[cfg(test)]

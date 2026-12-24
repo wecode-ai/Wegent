@@ -124,7 +124,6 @@ def _resolve_provider(provider_key: Optional[str]) -> ISkillMarketProvider:
     )
 
 
-@router.get("/providers", response_model=ProvidersResponse)
 async def list_providers(
     current_user: User = Depends(security.get_current_user),
 ) -> ProvidersResponse:
@@ -142,7 +141,6 @@ async def list_providers(
     )
 
 
-@router.get("/available", response_model=AvailableResponse)
 async def check_availability(
     current_user: User = Depends(security.get_current_user),
 ) -> AvailableResponse:
@@ -171,7 +169,6 @@ async def check_availability(
         return AvailableResponse(available=False)
 
 
-@router.get("/search", response_model=SearchResultResponse)
 async def search_skills(
     provider: Optional[str] = Query(None, description="Skill market provider key"),
     keyword: Optional[str] = Query(None, description="Keyword search"),
@@ -220,7 +217,6 @@ async def search_skills(
         ) from e
 
 
-@router.get("/download/{skill_key:path}")
 async def download_skill(
     skill_key: str,
     provider: Optional[str] = Query(None, description="Skill market provider key"),

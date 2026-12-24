@@ -338,7 +338,7 @@ def test_single_and_paginated_direct_access_policies_match(
 
 
 @pytest.mark.unit
-def test_task_binding_is_scoped_to_the_task(test_db: Session) -> None:
+def test_task_binding_is_scoped_to_the_task(test_db: Session, monkeypatch) -> None:
     owner = _create_user(test_db, "task-binding-owner")
     member = _create_user(test_db, "task-binding-member")
     outsider = _create_user(test_db, "task-binding-outsider")
@@ -397,6 +397,16 @@ def test_task_binding_is_scoped_to_the_task(test_db: Session) -> None:
         ResourceScope.PERSONAL,
     )
     grouped = KnowledgeService.get_all_knowledge_bases_grouped(test_db, member.id)
+    monkeypatch.setattr(
+        "app.ipc.tasks.snapshot",
+        lambda task_id, scope: (
+            task.json if task_id == task.id and scope == "regular" else None
+        ),
+    )
+    monkeypatch.setattr(
+        "app.ipc.tasks.is_member",
+        lambda task_id, user_id: task_id == task.id and user_id == member.id,
+    )
     task_service = TaskKnowledgeBaseService()
     member_task_ids = task_service.get_bound_knowledge_base_ids(
         test_db,
@@ -1790,6 +1800,7 @@ def test_kb_shown_in_all_target_groups_via_namespace_entity(
     owner = _create_user(test_db, "multi-group-owner")
     group_a = _create_namespace(test_db, owner, "group-a")
     group_b = _create_namespace(test_db, owner, "group-b")
+    child = _create_namespace(test_db, owner, "group-a/child")
     member = _create_user(test_db, "multi-group-member")
 
     _add_member(test_db, group_a, owner, GroupRole.Owner, owner.id)
@@ -1797,7 +1808,6 @@ def test_kb_shown_in_all_target_groups_via_namespace_entity(
     _add_member(test_db, group_a, member, GroupRole.Developer, owner.id)
     _add_member(test_db, group_b, member, GroupRole.Developer, owner.id)
 
-    # Create a personal KB and share it to both groups via namespace entity
     knowledge_base_id = KnowledgeService.create_knowledge_base(
         test_db,
         owner.id,
@@ -1806,34 +1816,35 @@ def test_kb_shown_in_all_target_groups_via_namespace_entity(
 
     from app.schemas.share import MemberRole
 
-    knowledge_share_service.add_member(
-        test_db,
-        resource_id=knowledge_base_id,
-        current_user_id=owner.id,
-        target_user_id=0,
-        role=MemberRole.Reporter,
-        entity_type="namespace",
-        entity_id=str(group_a.id),
+    maintainer = User(id=1000, user_name="second-inviter", password_hash="unused")
+    test_db.add(maintainer)
+    test_db.flush()
+    _add_kb_member(
+        test_db, knowledge_base_id, maintainer, ResourceRole.Maintainer, owner.id
     )
-    knowledge_share_service.add_member(
-        test_db,
-        resource_id=knowledge_base_id,
-        current_user_id=owner.id,
-        target_user_id=0,
-        role=MemberRole.Reporter,
-        entity_type="namespace",
-        entity_id=str(group_b.id),
-    )
+    for target, inviter in ((group_a, maintainer), (group_b, owner), (child, owner)):
+        knowledge_share_service.add_member(
+            test_db,
+            resource_id=knowledge_base_id,
+            current_user_id=inviter.id,
+            target_user_id=0,
+            role=MemberRole.Reporter,
+            entity_type="namespace",
+            entity_id=str(target.id),
+        )
 
     grouped = KnowledgeService.get_all_knowledge_bases_grouped(test_db, member.id)
-
-    group_names_with_kb = {
-        g.group_name
-        for g in grouped.groups
-        if any(kb.id == knowledge_base_id for kb in g.knowledge_bases)
-    }
-    assert "group-a" in group_names_with_kb
-    assert "group-b" in group_names_with_kb
+    shared = [
+        (group.group_name, kb.my_role, kb.shared_from)
+        for group in grouped.groups
+        for kb in group.knowledge_bases
+        if kb.id == knowledge_base_id
+    ]
+    assert sorted(shared) == [
+        ("group-a", "Reporter", owner.user_name),
+        ("group-a/child", "Reporter", owner.user_name),
+        ("group-b", "Reporter", owner.user_name),
+    ]
 
 
 @pytest.mark.unit

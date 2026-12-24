@@ -246,4 +246,77 @@ export async function verifyLocalBasicDefaultSave(control, timeoutMs, proxy) {
   )
   await control.command('click', '[data-testid="cloud-project-chat-agent-cancel"]')
   assertNativeCatalogRequests(proxy.requests.slice(start), true)
+  await verifyProjectAssistants(control, agentId, timeoutMs)
+}
+
+// A project owner can create a lead and assign the existing local agent in one visit.
+async function verifyProjectAssistants(control, helperId, timeoutMs) {
+  const lead = `Local lead-${process.pid}`
+  const role = 'Reviewer'
+  const duty = 'Check the submitted report'
+  const selector = id => `[data-testid="${id}"]`
+  const click = id => control.command('clickWhenEnabled', selector(id))
+  const close = async () => {
+    await click('cloud-project-chat-agent-cancel')
+    await control.command('waitFor', selector('cloud-project-chat-agent-editor'), {
+      visible: false,
+    })
+  }
+  await openProjectAgentCreator(control, scoped(selector('project-agent-add')), timeoutMs)
+  await control.command('fill', selector('cloud-project-chat-agent-display-name'), { value: lead })
+  await control.command('waitFor', selector('cloud-project-chat-agent-save') + ':enabled')
+  await click('agent-studio-tab-team')
+  await click('agent-team-add-role')
+  await control.command('waitFor', selector('agent-team-role-name'), { visible: true })
+  await control.command('fill', selector('agent-team-role-name'), { value: role })
+  await control.command('fill', selector('agent-team-role-duty'), { value: duty })
+  await click('agent-team-assignee')
+  await click(`agent-team-assign-agent-${helperId}`)
+  // Changing the assignee must clear an unsaved model. Reopen the group to verify persistence.
+  const model = selector('agent-team-model')
+  const chooseModel = async () => {
+    await click('agent-team-model')
+    const option =
+      selector('agent-team-model-menu') +
+      ' [role="option"]:not([data-testid="agent-team-model-option-inherit"])'
+    await control.command('clickWhenEnabled', option, { timeoutMs: 5000 })
+    await control.command('waitFor', model + ':not([data-value="inherit"])', { timeoutMs: 5000 })
+    return control.command('getAttribute', model, { value: 'data-value' })
+  }
+  await chooseModel()
+  await click('agent-team-assignee')
+  await click('agent-team-assign-later')
+  await control.command('waitFor', model, { visible: false, timeoutMs: 3000 })
+  await click('agent-team-assignee')
+  await click('agent-team-assign-agent-' + helperId)
+  await control.command('waitFor', model + '[data-value="inherit"]', { timeoutMs: 3000 })
+  const selection = await chooseModel()
+  await click('agent-team-save-role')
+  const roleId = await waitForTestIdByText(
+    control,
+    selector('agent-team-panel'),
+    'agent-team-role-agent-role-',
+    role
+  )
+  await close()
+
+  // The helper's summary also includes the lead name. Follow the saved assignment.
+  const helperRow = scoped(selector(`project-agent-row-${helperId}`))
+  await control.command('waitFor', helperRow + '[data-leader-id]', { visible: true })
+  const leadId = await control.command('getAttribute', helperRow, { value: 'data-leader-id' })
+  await projectAgentAction(control, CONTENT, leadId, 'edit')
+  await control.command('waitFor', selector('agent-studio-tab-team'), { visible: true })
+  await click('agent-studio-tab-team')
+  await control.command('waitFor', selector('agent-team-lead'), { text: lead })
+  await click(roleId)
+  await control.command(
+    'waitFor',
+    `${selector('agent-team-assignee')}[data-value="agent:${helperId}"]`,
+    {
+      visible: true,
+    }
+  )
+  assert.equal(await control.command('getValue', selector('agent-team-role-duty')), duty)
+  assert.equal(await control.command('getAttribute', model, { value: 'data-value' }), selection)
+  await close()
 }

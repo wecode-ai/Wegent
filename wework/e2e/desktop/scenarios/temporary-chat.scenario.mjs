@@ -1,12 +1,23 @@
 import {
+  createSse,
   handleEmptyReplyPrediction,
   latestModelInputText,
+  mcpToolRequestEvents,
   readRequestBody as readJson,
+  requestContainsToolOutput,
 } from '../modules/response-protocol.mjs'
+import { modelRequestTexts } from '../modules/model-tool-output.mjs'
+import { controlResult, readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createTemporaryChatFilePreview } from '../modules/temporary-chat-file-preview.mjs'
+import {
+  FORWARD_LINKS,
+  SENT_LINKS,
+  reopenForwardedLinks,
+  verifyTemporaryChatForwarding,
+} from '../modules/temporary-chat-forward.mjs'
 
 import {
   DEFAULT_MODEL_ID,
@@ -17,6 +28,7 @@ import {
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
   assertTemporaryChatMessages,
+  readCachedMessages,
   verifyTemporaryChatCacheRecovery,
 } from '../modules/temporary-chat-cache-recovery.mjs'
 import { restartTemporaryChatCapabilities } from '../modules/temporary-chat-capability-recovery.mjs'
@@ -42,8 +54,13 @@ const INITIAL_PROMPT = 'TEMPORARY_CHAT_INITIAL_MESSAGE'
 const INITIAL_COMPLETION = 'TEMPORARY_CHAT_INITIAL_COMPLETE'
 const FOLLOW_UP_PROMPT = 'TEMPORARY_CHAT_DIRECT_FOLLOW_UP'
 const FOLLOW_UP_COMPLETION = 'TEMPORARY_CHAT_FOLLOW_UP_COMPLETE'
-const RECOVERY_PROMPT = 'TEMPORARY_CHAT_AFTER_CAPABILITY_RESTART'
+const RECOVERY_PROMPT = 'Summarize our discussion. TEMPORARY_CHAT_AFTER_CAPABILITY_RESTART'
 const RECOVERY_COMPLETION = 'TEMPORARY_CHAT_CAPABILITY_RESTART_COMPLETE'
+const HANDOFF_PROMPT = 'Summarize our decision and ask the main chat to apply it.'
+const HANDOFF_MESSAGE = 'From side chat: apply the agreed change to the preview.'
+const HANDOFF_SENT = 'TEMPORARY_CHAT_HANDOFF_SENT'
+const HANDOFF_DONE = 'MAIN_CHAT_HANDOFF_DONE'
+const LINKS_DONE = 'MAIN_CHAT_LINKS_DONE'
 const ATTACHMENT_FILENAME = 'clipboard-text-narrow-chat.txt'
 const ATTACHMENT_TEXT = JSON.stringify({
   cardInstanceId: '501435'.repeat(20),
@@ -492,6 +509,40 @@ async function waitForSecondTurnOnSideThread(executorLogPath, sideThreadId, from
   throw new Error('The temporary-chat follow-up did not complete on the retained side thread')
 }
 
+async function handoffEvents(body, source, mainReply) {
+  const input = modelRequestTexts(body, 'user')
+  if (input.includes(HANDOFF_MESSAGE)) {
+    assert.ok(input.includes(SOURCE_PROMPT), 'The handoff did not resume the original main chat')
+    assert.ok(!input.includes(INITIAL_PROMPT), 'Private side chat history reached the main chat')
+    // A terminal transcript refresh could otherwise hide a missing live user message.
+    await mainReply
+    return [assistantMessage(HANDOFF_DONE)]
+  }
+  if (!input.includes(HANDOFF_PROMPT)) return null
+
+  const parent = /Parent conversation_id: (conv_[\w-]+)/.exec(input)?.[1]
+  assert.ok(parent, 'The resumed model did not receive a parent conversation address')
+  assert.deepEqual(JSON.parse(Buffer.from(parent.slice(5), 'base64url').toString()), [
+    source.deviceId,
+    source.taskId,
+  ])
+  const callId = 'temporary-chat-handoff'
+  if (requestContainsToolOutput(body, callId)) {
+    const receipt = controlResult(readMcpToolOutput(body, callId))
+    assert.equal(receipt?.operation?.conversation_id, parent)
+    assert.equal(receipt.operation.delivery_status, 'accepted')
+    assert.equal(receipt.duplicate, false)
+    return [assistantMessage(`${HANDOFF_SENT} ${FORWARD_LINKS}`)]
+  }
+  return mcpToolRequestEvents(body, {
+    toolName: 'continue_conversation',
+    directToolName: 'mcp__wework_control__continue_conversation',
+    argumentsValue: { conversation_id: parent, message: HANDOFF_MESSAGE, request_key: callId },
+    searchCallId: callId + '-search',
+    toolCallId: callId,
+  }).events
+}
+
 export function createDesktopScenario({
   captureScreenshot,
   executorHome,
@@ -502,6 +553,8 @@ export function createDesktopScenario({
   let active = false
   let followUpRequestCount = 0
   let recoveredModelHistory = null
+  let handoffSource
+  const mainReply = Promise.withResolvers()
   let initialModel
   const filePreview = createTemporaryChatFilePreview(workspacePath)
   let releaseSource
@@ -527,8 +580,17 @@ export function createDesktopScenario({
       if (handleEmptyReplyPrediction(body, response)) return true
       const input = latestModelInputText(body)
       const responseId = `wework-temporary-chat-${Date.now()}`
+      const handoff = handoffSource && (await handoffEvents(body, handoffSource, mainReply.promise))
+      if (handoff) {
+        response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([responseCreated(responseId), ...handoff, responseCompleted(responseId)])
+        )
+        return true
+      }
       if (filePreview.respond(body, response)) return true
       const match = [
+        [SENT_LINKS, LINKS_DONE],
         [RECOVERY_PROMPT, RECOVERY_COMPLETION],
         [LEGACY_PROMPT, LEGACY_COMPLETION],
         [FOLLOW_UP_PROMPT, FOLLOW_UP_COMPLETION],
@@ -812,7 +874,7 @@ export function createDesktopScenario({
           sideChatSelector: SIDE_CHAT,
           forbiddenTexts: [SOURCE_PROMPT, SOURCE_COMPLETION],
         }
-        await verifyTemporaryChatCacheRecovery(control, {
+        const recovery = await verifyTemporaryChatCacheRecovery(control, {
           ...assertions,
           sourceTaskRow,
           mainComposerSelector: MAIN_COMPOSER,
@@ -820,6 +882,13 @@ export function createDesktopScenario({
           resultDir,
         })
         await captureScreenshot(control, '03-temporary-chat-cache-recovered.png', SIDE_CHAT)
+        const forwarding = {
+          surface: ACTIVE_SURFACE,
+          side: SIDE_CHAT,
+          expandButton,
+          timeoutMs: uiTimeoutMs,
+        }
+        await verifyTemporaryChatForwarding(control, recovery.restored.messages, forwarding)
 
         const legacy = await createLegacyTemporaryChat(control, {
           workspacePath: sourceAddress.workspacePath,
@@ -843,10 +912,83 @@ export function createDesktopScenario({
           { role: 'user', content: RECOVERY_PROMPT },
           { role: 'assistant', content: RECOVERY_COMPLETION }
         )
-        await assertTemporaryChatMessages(control, { ...assertions, requireAllRendered: false })
+        const resumedSnapshot = await assertTemporaryChatMessages(control, {
+          ...assertions,
+          requireAllRendered: false,
+        })
+        const searchMessage =
+          resumedSnapshot.messages.find(
+            message =>
+              message.role === 'assistant' &&
+              !resumedSnapshot.renderedMessageIds.includes(message.id)
+          ) ?? resumedSnapshot.messages.findLast(message => message.role === 'assistant')
+        assert.ok(searchMessage, 'Temporary chat search requires an assistant message')
+        const sideFindKey = process.platform === 'darwin' ? 'Meta+F' : 'Control+F'
+        const findBar = '[data-testid="conversation-find-bar"]'
+        const findInput = '[data-testid="conversation-find-input"]'
+        const settledFindCount =
+          '[data-testid="conversation-find-bar"]:has([data-testid="conversation-find-input"]:not([aria-busy="true"])) [data-testid="conversation-find-count"]'
+        await control.command('nativePress', SIDE_COMPOSER, { key: sideFindKey })
+        await control.command('waitFor', findInput, { visible: true, timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', findInput + ':focus', {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('fill', findInput, { value: searchMessage.content })
+        await control.command('waitFor', settledFindCount, {
+          text: '1 / 1',
+          timeoutMs: uiTimeoutMs,
+        })
+        assert.match(
+          (await control.command('getText', settledFindCount)).trim(),
+          /^1 \/ 1 (?:results|个结果)$/,
+          'Temporary chat search must find exactly one message'
+        )
+        await control.command('waitFor', SIDE_CHAT + ' [data-testid="assistant-message-content"]', {
+          text: searchMessage.content,
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        let searchHighlight
+        const highlightDeadline = Date.now() + uiTimeoutMs
+        do {
+          searchHighlight = JSON.parse(
+            await control.command(
+              'getConversationSearchHighlightMetrics',
+              SIDE_CHAT + ' [data-testid="assistant-message-content"]',
+              { text: searchMessage.content }
+            )
+          )
+          if (
+            searchHighlight.ranges.some(
+              range => range.text === searchMessage.content && range.height > 0
+            )
+          )
+            break
+          await new Promise(resolve => setTimeout(resolve, 100))
+        } while (Date.now() < highlightDeadline)
+        assert.ok(
+          searchHighlight.ranges.some(
+            range => range.text === searchMessage.content && range.height > 0
+          ),
+          'Temporary chat search did not highlight the selected message'
+        )
+        await control.command('nativePress', findInput, { key: 'Escape' })
+        await control.command('waitFor', findBar, { visible: false, timeoutMs: uiTimeoutMs })
         assert.ok(
           recoveredModelHistory,
           'The resumed side chat did not reach the real model transport'
+        )
+        assert.match(recoveredModelHistory, /Only when the user explicitly asks here/)
+        assert.match(recoveredModelHistory, /A summary request alone stays here\./)
+        const mainUserMessages = async () =>
+          (await readCachedMessages(control, sourceAddress))
+            .filter(message => message.role === 'user')
+            .map(message => message.content)
+        assert.deepEqual(
+          await mainUserMessages(),
+          [SOURCE_PROMPT],
+          'A plain summary escaped the side chat'
         )
         let previousIndex = -1
         for (const { content } of expectedMessages.slice(0, -1)) {
@@ -895,12 +1037,61 @@ export function createDesktopScenario({
           sideChatSelector: SIDE_CHAT,
           sideComposerSelector: SIDE_COMPOSER,
         })
+        handoffSource = sourceAddress
+        await control.command('fill', SIDE_COMPOSER, { value: HANDOFF_PROMPT })
+        await control.command('press', SIDE_COMPOSER, { key: 'Enter' })
+        await control.command('waitFor', `${SIDE_CHAT} [data-testid="message-assistant"]`, {
+          text: HANDOFF_SENT,
+          timeoutMs: taskTimeoutMs,
+        })
+        const main = `${ACTIVE_SURFACE} [data-testid="desktop-workbench-conversation-layout"]`
+        const bubbles = `${main} [data-testid="user-message-content"]`
+        const assertSummaryOnce = async stage => {
+          const rendered = JSON.parse(
+            await control.command('getElementMetrics', bubbles, { value: 'includeText' })
+          )
+          assert.equal(
+            rendered.filter(row => row.text === HANDOFF_MESSAGE).length,
+            1,
+            `Expected one summary in the main pane ${stage}`
+          )
+          assert.deepEqual(await mainUserMessages(), [SOURCE_PROMPT, HANDOFF_MESSAGE])
+        }
+        await control.command('waitFor', bubbles, {
+          text: HANDOFF_MESSAGE,
+          timeoutMs: uiTimeoutMs,
+        })
+        await assertSummaryOnce('before the main reply')
+        mainReply.resolve()
+        await control.command('waitFor', `${main} [data-testid="message-assistant"]`, {
+          text: HANDOFF_DONE,
+          timeoutMs: taskTimeoutMs,
+        })
+        await assertSummaryOnce('after the main reply')
+        handoffSource = undefined
+        const mainComposer = await reopenForwardedLinks(
+          control,
+          await readCachedMessages(control, address),
+          forwarding
+        )
+        await assertSummaryOnce('after reopening the unsent link draft')
+        await control.command('press', mainComposer, { key: 'Enter' })
+        await control.command('waitFor', `${main} [data-testid="message-assistant"]`, {
+          text: LINKS_DONE,
+          timeoutMs: taskTimeoutMs,
+        })
+        assert.deepEqual(await mainUserMessages(), [
+          SOURCE_PROMPT,
+          HANDOFF_MESSAGE,
+          `${HANDOFF_SENT} ${SENT_LINKS}`,
+        ])
         await assertExpiredLegacyTemporaryChat(control, {
           fixture: legacy,
           resultDir,
           uiTimeoutMs: taskTimeoutMs,
         })
       } finally {
+        mainReply.resolve()
         releaseSource()
         releaseFollowUp()
       }

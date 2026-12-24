@@ -11,7 +11,7 @@ import type {
 import { createNotificationsApi } from '@/api/notifications'
 import { createRuntimeWorkApi } from '@/api/runtimeWork'
 import { RefreshButton } from '@/components/common/RefreshButton'
-import { DESKTOP_TOP_BAR_BUTTON_CLASS } from '@/components/layout/DesktopTopBar'
+import { PANE_HEADER_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
 import { SettingsSwitch } from '@/components/settings/settings-ui'
 import { Tooltip } from '@/components/ui/tooltip'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
@@ -21,11 +21,23 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ArrowLeft, Bell, CheckCircle2, ChevronRight, Settings2, UsersRound } from 'lucide-react'
+import {
+  ArrowLeft,
+  Bell,
+  Bot,
+  CheckCircle2,
+  ChevronRight,
+  Settings2,
+  UsersRound,
+} from 'lucide-react'
 import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { requestIssueDispatch } from './issueDispatch'
 import { createNotificationCenterFeed } from './notificationCenterFeed'
-import { createNotificationCenterSummary, taskTimestamp } from './notificationCenterSummary'
+import {
+  createNotificationCenterSummary,
+  notificationTimestamp,
+  newestFirst,
+} from './notificationCenterSummary'
 import type { NotificationFeedRowProps } from './NotificationFeedRow'
 import { NotificationFeedRow } from './NotificationFeedRow'
 import {
@@ -46,7 +58,12 @@ import { StandInNotificationProcessing } from './StandInNotificationProcessing'
 import { standInStartFailureCopy, type StandInNotification } from './standInNotifications'
 import { useStandInNotifications } from './useStandInNotifications'
 
-type InboxCategory = 'tasks' | WeworkNotificationCategory
+const categories = [
+  { id: 'tasks', icon: CheckCircle2 },
+  { id: 'stand_in', icon: Bot },
+  { id: 'collaboration', icon: UsersRound },
+  { id: 'general', icon: Bell },
+] as const
 
 /**
  * The preview line a category entry shows for its latest cloud notification.
@@ -133,15 +150,6 @@ function NotificationSettings({
   ) => void
   t: (key: string) => string
 }) {
-  const categories: Array<{
-    id: WeworkNotificationPreferenceCategory
-    title: string
-  }> = [
-    { id: 'tasks', title: t('notifications.category_tasks') },
-    { id: 'stand_in', title: t('notifications.category_stand_in') },
-    { id: 'collaboration', title: t('notifications.category_collaboration') },
-    { id: 'general', title: t('notifications.category_general') },
-  ]
   const channelLabels: Record<WeworkNotificationChannel, string> = {
     in_app: t('notifications.channel_in_app'),
     system: t('notifications.channel_system'),
@@ -152,7 +160,7 @@ function NotificationSettings({
     <div data-testid="wework-notifications-settings-panel" className="divide-y divide-border/60">
       {categories.map(category => (
         <section key={category.id} className="px-3 py-3">
-          <h3 className="text-sm font-medium">{category.title}</h3>
+          <h3 className="text-sm font-medium">{t(`notifications.category_${category.id}`)}</h3>
           <div className="mt-2 space-y-2">
             {(Object.keys(channelLabels) as WeworkNotificationChannel[]).flatMap(channel => {
               const enabled = preferences[category.id][channel]
@@ -168,7 +176,7 @@ function NotificationSettings({
                     data-testid={`wework-notifications-setting-${category.id}-${channel}`}
                     checked={enabled}
                     disabled={isDisabled(category.id, channel)}
-                    aria-label={`${category.title} · ${label}`}
+                    aria-label={`${t(`notifications.category_${category.id}`)} · ${label}`}
                     onCheckedChange={checked => onChange(category.id, channel, checked)}
                   />
                 </label>,
@@ -196,12 +204,6 @@ export function NotificationCenter() {
       userId={connection?.user?.id ?? null}
     />
   )
-}
-
-function cloudTimestamp(value: string): number {
-  // The inbox API currently serializes UTC datetimes without a timezone suffix.
-  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}Z`
-  return new Date(normalized).getTime()
 }
 
 function markInboxRead(inbox: WeworkInbox | null): WeworkInbox | null {
@@ -290,7 +292,7 @@ function ConnectedNotificationCenter({
   )
   const buttonRef = useRef<HTMLButtonElement>(null)
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
-  const [category, setCategory] = useState<InboxCategory | null>(null)
+  const [category, setCategory] = useState<WeworkNotificationPreferenceCategory | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const accountKey = notificationPreferenceAccountKey(baseUrl, userId)
   const [feed] = useState(() => createNotificationCenterFeed(accountKey))
@@ -330,21 +332,24 @@ function ConnectedNotificationCenter({
     accountKey,
     preferences.stand_in.in_app,
     preferences.stand_in.system === true,
-    userId,
-    Boolean(anchor)
+    userId
   )
+  const cloudUnreadCount =
+    (inboxes.collaboration?.unread_count ?? 0) + (inboxes.general?.unread_count ?? 0)
+  const { items, unreadTaskKeys, unreadMessageCounts } = taskSource ?? {}
   const [summary] = useState(createNotificationCenterSummary)
   const subscribeSummary = useCallback(
     (listener: () => void) =>
       summary.subscribe(listener, {
-        taskSource,
-        collaborationUnreadCount: collaboration.unreadCount,
-        generalInbox: inboxes.general,
+        items,
+        unreadTaskKeys,
+        unreadMessageCounts,
+        alerts: collaboration.alerts,
+        cloudUnreadCount,
       }),
-    [summary, taskSource, collaboration.unreadCount, inboxes.general]
+    [summary, items, unreadTaskKeys, unreadMessageCounts, collaboration.alerts, cloudUnreadCount]
   )
-  const { unreadTasks, sortedTasks, cloudUnreadCount, taskUnreadCount, unreadCount } =
-    useSyncExternalStore(subscribeSummary, summary.getSnapshot)
+  const { local, unreadCount } = useSyncExternalStore(subscribeSummary, summary.getSnapshot)
 
   const close = useCallback(() => {
     anchor?.focus()
@@ -369,7 +374,7 @@ function ConnectedNotificationCenter({
     notification: StandInNotification,
     cloudCategory: WeworkNotificationCategory
   ): Promise<StandInNotification> => {
-    if (notification.synthetic) {
+    if (notification.read_at && notification.runtimeItem) {
       collaboration.markRead([notification])
       return notification
     }
@@ -467,7 +472,10 @@ function ConnectedNotificationCenter({
           general: markInboxRead(current.general),
         }))
       }
-      for (const item of unreadTasks) taskSource?.markRuntimeTaskRead(item.address)
+      for (const inbox of Object.values(local)) {
+        for (const item of inbox.items)
+          if ('task' in item) taskSource?.markRuntimeTaskRead(item.address)
+      }
       await reload()
     })
 
@@ -541,50 +549,53 @@ function ConnectedNotificationCenter({
     })
 
   const selectedCloudCategory =
-    anchor && (category === 'collaboration' || category === 'general') ? category : null
-  const selectedCloudInbox =
-    selectedCloudCategory === 'collaboration'
-      ? { items: collaboration.items, next_offset: inboxes.collaboration?.next_offset ?? null }
-      : selectedCloudCategory
-        ? inboxes[selectedCloudCategory]
-        : null
+    category === 'collaboration' || category === 'general' ? category : null
+  const selectedCloudInbox = selectedCloudCategory && inboxes[selectedCloudCategory]
+  const showCategories = anchor && !category && !settingsOpen
+  const latestCollaboration = useMemo(() => {
+    if (!showCategories) return
+    return collaboration.items.reduce<StandInNotification | undefined>(
+      (latest, item) => (!latest || newestFirst(item, latest) < 0 ? item : latest),
+      undefined
+    )
+  }, [showCategories, collaboration.items])
+  const rows = useMemo(() => {
+    if (category === 'tasks' || category === 'stand_in')
+      return [...local[category].items].sort(newestFirst)
+    if (category === 'collaboration') return [...collaboration.items].sort(newestFirst)
+    return inboxes.general?.items
+  }, [category, local, collaboration.items, inboxes.general])
   const categoryRows = anchor
-    ? [
-        {
-          id: 'tasks' as const,
-          title: t('notifications.category_tasks'),
-          preview: sortedTasks[0]?.task.title,
-          timestamp: sortedTasks[0] ? taskTimestamp(sortedTasks[0]) : 0,
-          unread: taskUnreadCount,
-          icon: CheckCircle2,
-        },
-        {
-          id: 'collaboration' as const,
-          title: t('notifications.category_collaboration'),
-          preview: collaboration.items[0]
-            ? notificationPreview(collaboration.items[0])
-            : api && !inboxes.collaboration && !error
+    ? categories.map(({ id, icon }) => {
+        const title = t(`notifications.category_${id}`)
+        if (id === 'tasks' || id === 'stand_in') {
+          const { latest, unread } = local[id]
+          return {
+            id,
+            title,
+            icon,
+            unread,
+            preview:
+              latest &&
+              ('task' in latest ? latest.task.title : latest.payload.taskTitle || latest.title),
+            timestamp: latest ? notificationTimestamp(latest) : 0,
+          }
+        }
+        const inbox = inboxes[id]
+        const latest = id === 'collaboration' ? latestCollaboration : inbox?.items[0]
+        return {
+          id,
+          title,
+          icon,
+          unread: inbox?.unread_count ?? 0,
+          preview: latest
+            ? notificationPreview(latest)
+            : api && !inbox && !error
               ? t('notifications.loading')
               : undefined,
-          timestamp: collaboration.items[0] ? collaboration.timestamp(collaboration.items[0]) : 0,
-          unread: collaboration.unreadCount,
-          icon: UsersRound,
-        },
-        {
-          id: 'general' as const,
-          title: t('notifications.category_general'),
-          preview: inboxes.general?.items[0]
-            ? notificationPreview(inboxes.general.items[0])
-            : api && !inboxes.general && !error
-              ? t('notifications.loading')
-              : undefined,
-          timestamp: inboxes.general?.items[0]
-            ? cloudTimestamp(inboxes.general.items[0].created_at)
-            : 0,
-          unread: inboxes.general?.unread_count ?? 0,
-          icon: Bell,
-        },
-      ]
+          timestamp: latest ? notificationTimestamp(latest) : 0,
+        }
+      })
     : []
   const selectedCategoryRow = categoryRows.find(row => row.id === category)
 
@@ -596,7 +607,7 @@ function ConnectedNotificationCenter({
           ref={buttonRef}
           type="button"
           data-testid="wework-notifications-button"
-          className={cn(DESKTOP_TOP_BAR_BUTTON_CLASS, 'relative')}
+          className={cn(PANE_HEADER_BUTTON_CLASS, 'relative')}
           aria-label={
             unreadCount > 0
               ? t('notifications.title_with_count', { count: unreadCount })
@@ -772,43 +783,49 @@ function ConnectedNotificationCenter({
                 )
               })}
             </div>
-          ) : category === 'tasks' ? (
-            <div data-testid="wework-notifications-task-list" className="space-y-0.5 p-1.5">
-              {sortedTasks.length === 0 && (
-                <p className="p-3 text-sm text-text-secondary">
-                  {t('notifications.empty_category')}
-                </p>
-              )}
-              {sortedTasks.map(item => (
-                <NotificationFeedRow
-                  key={item.key}
-                  testId={'wework-notification-task-' + item.task.taskId}
-                  title={item.task.title}
-                  body={t('notifications.task_completed', { project: item.projectName })}
-                  timestamp={taskTimestamp(item)}
-                  unread
-                  unreadLabel={t('notifications.unread')}
-                  busy={busy}
-                  onClick={() => openTask(item)}
-                />
-              ))}
-            </div>
           ) : (
             <div
-              data-testid={'wework-notifications-' + category + '-list'}
+              data-testid={
+                category === 'tasks'
+                  ? 'wework-notifications-task-list'
+                  : 'wework-notifications-' + category + '-list'
+              }
               className="space-y-0.5 p-1.5"
             >
-              {api && !selectedCloudInbox && !error && (
+              {selectedCloudCategory && api && !rows && !error && (
                 <p role="status" className="p-3 text-sm text-text-secondary">
                   {t('notifications.loading')}
                 </p>
               )}
-              {selectedCloudInbox?.items.length === 0 && (
+              {rows?.length === 0 && (
                 <p className="p-3 text-sm text-text-secondary">
                   {t('notifications.empty_category')}
                 </p>
               )}
-              {selectedCloudInbox?.items.map(notification => {
+              {rows?.map(row => {
+                if ('task' in row) {
+                  const item = row
+                  const messages = unreadMessageCounts?.get(item.key)
+                  return (
+                    <NotificationFeedRow
+                      key={item.key}
+                      testId={'wework-notification-task-' + item.task.taskId}
+                      title={item.task.title}
+                      body={
+                        messages
+                          ? t('notifications.total_unread', { count: messages })
+                          : t('notifications.task_completed', { project: item.projectName })
+                      }
+                      timestamp={notificationTimestamp(item)}
+                      unread
+                      unreadLabel={t('notifications.unread')}
+                      busy={busy}
+                      onClick={() => openTask(item)}
+                    />
+                  )
+                }
+                const notification: StandInNotification = row
+                const cloudCategory = selectedCloudCategory ?? 'collaboration'
                 const rowProps: NotificationFeedRowProps = {
                   testId:
                     notification.payload.action === 'create_personal_task'
@@ -819,23 +836,21 @@ function ConnectedNotificationCenter({
                     notification.kind === 'issue_dispatch_assignment'
                       ? notification.payload.taskTitle || notification.title
                       : notification.title,
-                  body: notification.body,
+                  body:
+                    category === 'stand_in' && notification.payload.standIn
+                      ? t(`notifications.stand_in_${notification.payload.standIn.status}`)
+                      : notification.body,
                   summary: summaryParts(notification.payload).join(' · '),
                   replyPreview: notification.payload.replyPreview
                     ? t('notifications.in_reply_to', { preview: notification.payload.replyPreview })
                     : undefined,
-                  timestamp:
-                    selectedCloudCategory === 'collaboration'
-                      ? collaboration.timestamp(notification)
-                      : cloudTimestamp(notification.created_at),
-                  unread:
-                    selectedCloudCategory === 'collaboration'
-                      ? collaboration.isUnread(notification)
-                      : !notification.read_at,
+                  timestamp: notificationTimestamp(notification),
+                  unread: category === 'stand_in' || !notification.read_at,
+                  badgeUnread:
+                    category === 'collaboration' && collaboration.alerts.has(notification),
                   unreadLabel: t('notifications.unread'),
                   busy,
-                  onClick: () =>
-                    selectedCloudCategory && openNotification(notification, selectedCloudCategory),
+                  onClick: () => openNotification(notification, cloudCategory),
                   ...(notification.payload.action === 'stand_in_start_failed' &&
                     standInStartFailureCopy(
                       t,
@@ -843,7 +858,8 @@ function ConnectedNotificationCenter({
                       notification.payload.failureCode
                     )),
                 }
-                return notification.kind === 'issue_dispatch_assignment' ? (
+                return category !== 'stand_in' &&
+                  notification.kind === 'issue_dispatch_assignment' ? (
                   <StandInNotificationProcessing
                     key={notification.id}
                     notification={notification}
@@ -851,8 +867,7 @@ function ConnectedNotificationCenter({
                     services={taskSource?.services}
                     userId={userId ?? taskSource?.userId ?? null}
                     onChanged={async () => {
-                      if (selectedCloudCategory)
-                        await markNotificationRead(notification, selectedCloudCategory)
+                      await markNotificationRead(notification, cloudCategory)
                       await reload()
                     }}
                   />

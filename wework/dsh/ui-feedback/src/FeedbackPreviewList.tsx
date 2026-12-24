@@ -88,7 +88,10 @@ export function FeedbackPreviewList({
   ].filter(section => section.groups.length > 0)
 
   return (
-    <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
+    <div
+      data-testid="task-feedback-preview-scroll"
+      className="mt-4 min-h-0 min-w-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]"
+    >
       {skippedLabels.length > 0 ? (
         <div
           data-testid="task-feedback-skipped-notice"
@@ -105,7 +108,7 @@ export function FeedbackPreviewList({
         <div className="mb-3 rounded-lg bg-muted px-3 py-2">
           {preview.warnings.map(warning => (
             <p key={warning} className="text-xs text-text-secondary">
-              {warning}
+              {t(`workbench.feedback_warning_${warning}`, { defaultValue: warning })}
             </p>
           ))}
         </div>
@@ -244,7 +247,7 @@ function PreviewGroupItem({
                 {entryExpanded && entry.content != null ? (
                   <pre
                     data-testid="task-feedback-preview-content"
-                    className="max-h-64 overflow-auto border-t border-border/60 bg-background px-3 py-2 text-xs text-text-secondary"
+                    className="max-h-64 overflow-y-auto whitespace-pre-wrap border-t border-border/60 bg-background px-3 py-2 text-xs text-text-secondary"
                   >
                     {entry.content}
                     {entry.truncated ? `\n… ${truncatedLabel}` : ''}

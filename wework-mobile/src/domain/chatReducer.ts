@@ -1,3 +1,13 @@
+import { userMessageIndices } from './editableGuidance'
+import { applyGuidanceEvent, projectMobileGuidance } from './mobileGuidance'
+import {
+  parseRecord,
+  record,
+  stringValue,
+  idValue,
+  finiteNumber,
+  timestamp,
+} from './mobileMessageFields'
 import { mergeFileChangesSummaries } from './mobileFileChanges'
 import type {
   ChatBlockStatus,
@@ -10,6 +20,8 @@ import type {
 } from '@/types/runtime'
 import {
   applyMobileUserInputResponse,
+  pendingMobileUserInput,
+  retainPendingMobileUserInput,
   preserveMobileUserInput,
   resolveMobileUserInput,
   settleMobileUserInput,
@@ -41,12 +53,13 @@ export interface RuntimeStreamEvent {
 }
 
 export type ChatAction =
+  | { type: 'follow-up'; message: ChatMessage; correction?: boolean }
   | { type: 'replace'; messages: RuntimeTranscriptMessage[] }
   | { type: 'prepend'; messages: RuntimeTranscriptMessage[] }
   | { type: 'merge-latest'; messages: RuntimeTranscriptMessage[] }
   | ({ type: 'optimistic-user' } & Pick<
       ChatMessage,
-      'id' | 'content' | 'createdAt' | 'attachments'
+      'id' | 'content' | 'createdAt' | 'attachments' | 'questionReplies'
     >)
   | { type: 'stream'; event: RuntimeStreamEvent }
   | { type: 'fail'; id: string; error: string }
@@ -72,11 +85,63 @@ interface BlockUpdates {
 }
 
 export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessage[] {
+  if (
+    (action.type === 'stream' && action.event.name === 'response.guidance.applied') ||
+    (action.type === 'follow-up' && action.message.runtimeGuidance && !action.correction)
+  ) {
+    const next =
+      action.type === 'stream'
+        ? applyGuidanceEvent(state, action.event.payload)
+        : projectMobileGuidance(state, action.message)
+    if (next === state) return state
+    const users = userMessageIndices.get(state)
+    const appended = next[state.length]
+    // A late turn ID may insert a segment before another steer, shifting its position.
+    const newUser = appended?.role === 'user' && users?.position(appended.id) === undefined
+    if (
+      users &&
+      (next.length === state.length || newUser) &&
+      pendingMobileUserInput(state).size === 0
+    ) {
+      retainPendingMobileUserInput(state, next)
+      if (newUser) {
+        userMessageIndices.set(next, users.appendGuidance(appended.id, state.length))
+      }
+      return next
+    }
+    return resolveMobileUserInput(next)
+  }
+  if (action.type === 'stream') {
+    const identity = streamIdentity(action.event.payload)
+    if (!identity) return state
+    const bound = bindStreamUser(state, identity)
+    const next = applyRuntimeEvent(bound, action.event, identity)
+    if (
+      bound === state &&
+      (action.event.name === 'response.output_text.delta' ||
+        action.event.name === 'response.reasoning_summary_text.delta')
+    ) {
+      retainPendingMobileUserInput(state, next)
+      return next
+    }
+    return resolveMobileUserInput(preserveMobileUserInput(state, next))
+  }
   return resolveMobileUserInput(preserveMobileUserInput(state, reduceChat(state, action)))
 }
 
-function reduceChat(state: ChatMessage[], action: ChatAction): ChatMessage[] {
+function reduceChat(
+  state: ChatMessage[],
+  action: Exclude<ChatAction, { type: 'stream' }>
+): ChatMessage[] {
   switch (action.type) {
+    case 'follow-up': {
+      const index = userMessageIndices.get(state)?.position(action.message.id)
+      if (index === undefined) return action.correction ? state : [...state, action.message]
+      if (!action.correction) return state
+      const next = state.slice()
+      next[index] = { ...state[index]!, content: action.message.content }
+      return next
+    }
     case 'replace':
       return uniqueMessages(transcriptMessages(action.messages))
     case 'prepend':
@@ -96,6 +161,7 @@ function reduceChat(state: ChatMessage[], action: ChatAction): ChatMessage[] {
         id: action.id,
         role: 'user',
         content: visibleRuntimeUserMessage(action.content),
+        ...(action.questionReplies && { questionReplies: action.questionReplies }),
         ...(action.attachments && { attachments: action.attachments }),
         status: 'completed',
         pendingDelivery: true,
@@ -108,8 +174,6 @@ function reduceChat(state: ChatMessage[], action: ChatAction): ChatMessage[] {
         streamingThinkingContent: undefined,
         error: action.error,
       }))
-    case 'stream':
-      return applyRuntimeEvent(state, action.event)
   }
 }
 
@@ -144,6 +208,8 @@ function toChatMessage(message: RuntimeTranscriptMessage, index: number): ChatMe
     runtimeDisplayItems: message.runtimeItems,
     runtimeStatus: message.runtimeStatus,
     stoppedNotice: message.stoppedNotice,
+    questionReplies: message.questionReplies,
+    runtimeGuidance: message.runtimeGuidance,
     runtimeGuidanceSplitBefore: message.runtimeGuidanceSplitBefore,
     runtimeGuidanceContinuation: message.runtimeGuidanceContinuation,
     durationMs: message.durationMs,
@@ -159,10 +225,11 @@ function toChatMessage(message: RuntimeTranscriptMessage, index: number): ChatMe
   }
 }
 
-function applyRuntimeEvent(state: ChatMessage[], event: RuntimeStreamEvent): ChatMessage[] {
-  const identity = streamIdentity(event.payload)
-  if (!identity) return state
-  state = bindStreamUser(state, identity)
+function applyRuntimeEvent(
+  state: ChatMessage[],
+  event: RuntimeStreamEvent,
+  identity: StreamIdentity
+): ChatMessage[] {
   const data = eventData(event.payload)
 
   if (event.name === 'response.created' || event.name === 'response.in_progress') {
@@ -966,45 +1033,4 @@ function normalizeFileChanges(value: unknown): ChatFileChangesSummary | undefine
     files,
     source: normalizeTurnFileChanges(summary.source ?? value),
   }
-}
-
-function parseRecord(value: unknown): Record<string, unknown> | undefined {
-  if (value && typeof value === 'object' && !Array.isArray(value))
-    return value as Record<string, unknown>
-  if (typeof value !== 'string' || !value.trim()) return undefined
-  try {
-    const parsed: unknown = JSON.parse(value)
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {}
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === 'string' ? value : undefined
-}
-
-function idValue(value: unknown): string | undefined {
-  if (typeof value === 'string' && value.trim()) return value
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
-  return undefined
-}
-
-function finiteNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
-
-function timestamp(value: string | number | null | undefined, fallback = Date.now()): number {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : fallback
-  if (!value) return fallback
-  const parsed = Date.parse(value)
-  return Number.isNaN(parsed) ? fallback : parsed
 }

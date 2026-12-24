@@ -14,7 +14,9 @@
     "installed": "已添加",
     "published": "我发布的"
   },
+  "workbench_description": "发布独立 Web 工作台，或为已有 DSH 应用添加项目入口。使用项目管理员提供的邀请标识管理分发授权。",
   "filters": {
+    "workbench": "项目工作台",
     "all": "全部",
     "agent": "智能体",
     "model": "模型",
@@ -253,6 +255,7 @@
     "placeholder": "搜索资源",
     "agent_placeholder": "搜索智能体或描述",
     "skill_placeholder": "搜索技能",
+    "team_skill_placeholder": "按技能名称前缀搜索",
     "model_placeholder": "搜索模型名称",
     "shell_placeholder": "搜索执行器名称",
     "retriever_placeholder": "搜索检索器名称",

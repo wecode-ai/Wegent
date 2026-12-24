@@ -20,23 +20,30 @@ use serde_json::{Map, Value, json};
 
 use brz_http_server::{Response, StatusCode};
 
-use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
+use crate::issue_assignment::repository::{item_on, require_access};
 use crate::state::AppState;
+use wegent_backend_persistence::{
+    sql_support::quote_sql_literal as q,
+    transaction_outcome::{Completion, run},
+};
+use wegent_task_views::ExecutorUser;
 
 use wegent_project_coordination::loop_tasks::task_binding::{
-    TaskBindingInput, TaskBindingRejection, bind_on,
+    TaskBindingInput, TaskBindingRejection, bind_on, refresh, reserve_on,
 };
 
 use super::assignments::ensure_shadow;
 use super::handler::{BindingResponse, binding_response};
 use super::http_error::HttpError;
-use super::item_access::{require_item_access, todo_not_found};
-use super::loop_repository::{LoopItemRepository, TaskItemFullRow, has_permission};
+use super::item_access::todo_not_found;
+use super::loop_repository::LoopItemRepository;
+use brz_mysql::MysqlTransaction;
 
 /// Metadata keys replayed from `executionContext` (`_task_binding_metadata`).
-const EXECUTION_CONTEXT_KEYS: [&str; 5] = [
+const EXECUTION_CONTEXT_KEYS: [&str; 6] = [
     "runtime",
+    "providerInstanceId",
     "threadId",
     "workspacePath",
     "workspaceKind",
@@ -161,10 +168,12 @@ impl LoopItemTaskBind {
 async fn bind_loop_item_task(
     #[inject(state)] state: &AppState,
     item_id: &str,
-    #[auth] current_user: SessionUser,
+    #[auth] current_user: ExecutorUser,
     body: LoopItemTaskBind,
 ) -> Result<Response, FastApiError> {
-    let binding = bind_task(state, item_id, current_user.0.id, &body).await?;
+    // Both project checks load ORM entities, including the workspace and
+    // its grants. Keep that projection across the reservation between them.
+    let binding = bind_task(state, item_id, current_user.id, &body).await?;
     Ok(Response::owned_bytes(
         StatusCode::CREATED,
         serde_json::to_vec(&binding).map_err(|_| FastApiError::internal())?,
@@ -180,30 +189,25 @@ pub(super) async fn bind_task(
     values: &LoopItemTaskBind,
 ) -> Result<BindingResponse, FastApiError> {
     values.validate()?;
-    ensure_shadow(state, item_id, user_id).await?;
-
-    // `_task_binding_issue`: the persisted item, then the read access check
-    // and, for project items, the `IssueAction.EXECUTE` permission.
-    let item = LoopItemRepository::new(&state.mysql)
-        .get_task_item_entity(item_id)
+    // Local items are checked under lock on the writer, even immediately after creation.
+    if LoopItemRepository::new(&state.mysql)
+        .find_external_project(item_id)
         .await
         .map_err(internal)?
-        .ok_or_else(todo_not_found)?;
-    require_issue_execute(state, &item, user_id).await?;
-
-    // `_validate_backend_task`: an addressed backend task must be active and
-    // owned by the caller.
-    if let Some(backend_task_id) = values.backend_task_id
-        && state
-            .task_store
-            .get_active_states_task_owned(backend_task_id, user_id)
-            .await
-            .map_err(internal)?
-            .is_none()
+        .is_some()
     {
-        return Err(FastApiError::not_found("Task not found"));
+        let shadow: Option<brz_mysql::MysqlRow> = state
+            .mysql
+            .fetch_optional(
+                "SELECT 1 FROM loop_items WHERE id = ? AND resource_type = 'task'",
+                (item_id,),
+            )
+            .await
+            .map_err(internal)?;
+        if shadow.is_none() {
+            ensure_shadow(state, item_id, user_id).await?;
+        }
     }
-
     let metadata = binding_metadata(values);
     let input = TaskBindingInput {
         device_id: &values.device_id,
@@ -213,66 +217,76 @@ pub(super) async fn bind_task(
         stand_in_conversation_id: values.stand_in_conversation_id.as_deref(),
         metadata,
     };
-    let outcome = state
-        .mysql
-        .with_transaction(async |transaction| {
-            bind_on(transaction, &item, item_id, user_id, &input).await
-        })
-        .await
-        .map_err(internal)?;
-    match outcome {
-        Ok(binding) => Ok(binding_response(&binding)),
-        Err(rejection) => Err(rejection_error(rejection)),
-    }
+    let row = run(
+        &state.mysql,
+        async |tx| {
+            let locked = item_on(&mut &mut *tx, item_id, true)
+                .await
+                .map_err(internal)?
+                .ok_or_else(todo_not_found)?;
+            let item = &locked.entity;
+            let access = if item.cloud_project_id.is_empty() {
+                if item.created_by_user_id != Some(user_id) {
+                    let participant: Option<brz_mysql::MysqlRow> = tx
+                        .fetch_optional(participation_sql(item_id, user_id), ())
+                        .await
+                        .map_err(internal)?;
+                    if participant.is_none() {
+                        return Err(todo_not_found());
+                    }
+                }
+                None
+            } else {
+                Some(
+                    require_access(&mut &mut *tx, &locked, user_id, None)
+                        .await
+                        .map_err(HttpError::into_fastapi)?,
+                )
+            };
+            if let Some(reason) = reserve_on(tx, item, user_id, &input)
+                .await
+                .map_err(internal)?
+            {
+                return Err(rejection_error(reason));
+            }
+            if let Some(access) = access {
+                let execution = require_access(&mut &mut *tx, &locked, user_id, Some(&access))
+                    .await
+                    .map_err(HttpError::into_fastapi)?;
+                if !execution.can_execute() {
+                    return Err(FastApiError::forbidden("Insufficient permission"));
+                }
+            }
+            if let Some(backend) = values.backend_task_id
+                && state
+                    .task_store
+                    .get_active_states_task_owned(backend, user_id)
+                    .await
+                    .map_err(internal)?
+                    .is_none()
+            {
+                return Err(FastApiError::not_found("Task not found"));
+            }
+            let id = bind_on(tx, item, user_id, &input).await.map_err(internal)?;
+            Ok(Completion::Commit(
+                refresh(tx, &id).await.map_err(internal)?,
+            ))
+        },
+        FastApiError::internal,
+    )
+    .await?;
+    Ok(binding_response(&row))
 }
 
-/// `_require_issue_access(allow_no_project=True)` followed by the project
-/// `_require_item_access(action=IssueAction.EXECUTE)`.
-async fn require_issue_execute(
-    state: &AppState,
-    item: &TaskItemFullRow,
-    user_id: i32,
-) -> Result<(), FastApiError> {
-    if !item.cloud_project_id.is_empty() {
-        let access = require_item_access(&state.mysql, item, user_id)
-            .await
-            .map_err(HttpError::into_fastapi)?;
-        // `issue_permissions.execute`: a Developer role without an Issue
-        // invitation source.
-        let execute = access
-            .role
-            .as_deref()
-            .is_some_and(|role| has_permission(role, "Developer"))
-            && !access.invited_only;
-        if !execute {
-            return Err(FastApiError::forbidden("Insufficient permission"));
-        }
-        return Ok(());
-    }
-    if item.created_by_user_id == Some(user_id) {
-        return Ok(());
-    }
-    #[derive(brz_mysql::FromMysqlRow)]
-    struct IdRow {
-        #[allow(dead_code, reason = "presence-only probe")]
-        id: String,
-    }
-    let participation: Option<IdRow> = state
-        .mysql
-        .fetch_optional(
-            "SELECT loop_items.id FROM loop_items \nWHERE loop_items.id = ? \
-             AND (loop_items.created_by_user_id = ? OR loop_items.id IN (\n\
-             SELECT loop_items.loop_item_id \nFROM loop_items \n\
-             WHERE loop_items.user_id = ? \
-             AND loop_items.resource_type IN ('collaborator'))) \n LIMIT 1",
-            (item.id.as_str(), user_id, user_id),
-        )
-        .await
-        .map_err(internal)?;
-    if participation.is_none() {
-        return Err(todo_not_found());
-    }
-    Ok(())
+// Projectless participation excludes mere assignment or execution history.
+fn participation_sql(item: &str, user: i32) -> String {
+    format!(
+        "SELECT loop_items.id AS loop_items_id FROM loop_items WHERE loop_items.id = {} \
+        AND (loop_items.created_by_user_id = {user} OR loop_items.id IN (SELECT loop_items.loop_item_id \
+        FROM loop_items WHERE loop_items.user_id = {user} AND loop_items.resource_type IN ('collaborator'))) \
+        AND loop_items.resource_type IN ('task') LIMIT 1",
+        q(item)
+    )
 }
 
 fn rejection_error(rejection: TaskBindingRejection) -> FastApiError {
@@ -286,10 +300,6 @@ fn rejection_error(rejection: TaskBindingRejection) -> FastApiError {
         TaskBindingRejection::ConversationReserved => FastApiError::detail(
             StatusCode::CONFLICT,
             "This stand-in Issue conversation is already reserved",
-        ),
-        TaskBindingRejection::ActiveUserRequired => FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Issue recipient must be an active user",
         ),
     }
 }
@@ -357,8 +367,10 @@ fn model_selection(value: &Value) -> Value {
 fn execution_context(value: &Value) -> Option<Value> {
     let object = value.as_object()?;
     let mut context = Map::new();
-    for key in EXECUTION_CONTEXT_KEYS {
-        if let Some(Value::String(value)) = object.get(key) {
+    for (key, field) in object {
+        if EXECUTION_CONTEXT_KEYS.contains(&key.as_str())
+            && let Value::String(value) = field
+        {
             let trimmed = value.trim();
             if !trimmed.is_empty() {
                 context.insert(key.to_owned(), json!(trimmed));
@@ -375,6 +387,19 @@ fn internal(error: brz_mysql::MysqlError) -> FastApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projectless_binding_requires_creation_or_invitation() {
+        let sql = participation_sql("issue-7", 42);
+        assert!(sql.contains("created_by_user_id = 42"));
+        assert!(
+            sql.contains(
+                "loop_items.user_id = 42 AND loop_items.resource_type IN ('collaborator')"
+            )
+        );
+        assert!(!sql.contains("assignee_user_id"));
+        assert!(!sql.contains("task_user_id"));
+    }
 
     fn bind(execution_context: Value) -> LoopItemTaskBind {
         LoopItemTaskBind {
@@ -404,6 +429,7 @@ mod tests {
     fn metadata_follows_the_source_field_order_and_filters_execution_context() {
         let value = binding_metadata(&bind(json!({
             "runtime": "  electron  ",
+            "providerInstanceId": "  p-2  ",
             "threadId": "t-1",
             "workspacePath": "   ",
             "origin": {"ignored": true},
@@ -419,7 +445,7 @@ mod tests {
                     "modelType": null,
                     "options": {"collaborationMode": "default"},
                 },
-                "execution_context": {"runtime": "electron", "threadId": "t-1"},
+                "execution_context": {"runtime": "electron", "providerInstanceId": "p-2", "threadId": "t-1"},
                 "stand_in_conversation_id": "stand-in-issue-1",
                 "human_assignment_id": "human-1",
                 "dispatch_id": "dispatch-1",

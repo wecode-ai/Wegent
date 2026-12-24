@@ -5,7 +5,7 @@
 import json
 import uuid
 from contextlib import contextmanager
-from threading import get_ident
+from threading import Event, get_ident
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -32,6 +32,8 @@ from tests.utils.collaboration import (
     authorize_project_agent,
     authorize_resource,
 )
+
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
 
 
 def _make_execution(db: Session, user: User):
@@ -383,8 +385,60 @@ def test_periodic_scan_does_not_dispatch_runtime_work(
     test_db: Session,
     monkeypatch,
 ) -> None:
+    from collections.abc import Iterable
+
+    from fastapi import HTTPException
+
     from app.core.config import settings
+    from app.models.loop_item_execution import LoopItemExecution
+    from app.services.collaboration_permissions import PermissionDecision
+    from app.services.runtime_cancellation import RuntimeCancellationTarget
     from app.tasks.robot_queue_tasks import scan_robot_queue
+
+    def execution(task_id: str, state: str) -> LoopItemExecution:
+        return LoopItemExecution(
+            status=state,
+            runtime_task_id=task_id,
+            execution_device_id="device",
+            executor_owner_user_id=1,
+        )
+
+    stopping = execution("stopping", "cancel_requested")
+    unavailable = execution("unavailable", "running")
+    revoked = execution("revoked", "running")
+    incoming = execution("next-pass", "running")
+    # A slow stop in the first page must not block the third authority check.
+    monkeypatch.setattr("app.services.collaboration_revocation.SWEEP_BATCH_SIZE", 1)
+    burst = execution("burst", "running")
+    test_db.add_all([stopping, revoked, burst, unavailable])
+    test_db.commit()
+    delivered: list[str] = []
+    fresh_stop = Event()
+    last_checked = Event()
+
+    def check(_db: Session, row: LoopItemExecution) -> PermissionDecision:
+        if row.runtime_task_id == "revoked":
+            _db.add(incoming)
+        if row.runtime_task_id == "unavailable":
+            assert fresh_stop.wait(
+                timeout=3
+            ), "Committed revocations must reach the device during the scan"
+            last_checked.set()
+            raise HTTPException(502, "Provider unavailable")
+        return PermissionDecision(False, None, reason="resource_removed")
+
+    def publish(targets: Iterable[RuntimeCancellationTarget]) -> None:
+        for target in targets:
+            if target.task_id == "stopping":
+                assert fresh_stop.wait(
+                    timeout=3
+                ), "An old stop blocked a new revocation"
+            elif target.task_id == "revoked":
+                fresh_stop.set()
+                assert last_checked.wait(
+                    timeout=3
+                ), "Slow stop blocked authority checks"
+            delivered.append(target.task_id)
 
     @contextmanager
     def _acquired(*args, **kwargs):
@@ -397,6 +451,8 @@ def test_periodic_scan_does_not_dispatch_runtime_work(
     monkeypatch.setattr(settings, "ROBOT_QUEUE_SCHEDULER_ENABLED", True)
     with (
         patch("app.db.session.get_db_session", _test_session),
+        patch("app.services.collaboration_revocation.execution_permission", check),
+        patch("app.tasks.robot_queue_tasks.emit_runtime_cancellations", publish),
         patch(
             "app.tasks.robot_queue_tasks.loop_item_execution_service.recovery_scan",
             return_value=(2, 1),
@@ -406,12 +462,19 @@ def test_periodic_scan_does_not_dispatch_runtime_work(
             return_value=[],
         ),
         patch(
-            "app.tasks.robot_queue_tasks.distributed_lock.acquire_context",
+            "app.tasks.robot_queue_tasks.distributed_lock.acquire_watchdog_context",
             _acquired,
         ),
     ):
         result = scan_robot_queue.run()
 
+    assert sorted(delivered) == ["burst", "revoked", "stopping"]
+    assert burst.status == "cancel_requested"
+    assert stopping.status == "cancel_requested" and not stopping.execution_note
+    assert unavailable.status == "running"
+    assert incoming.id is not None and incoming.status == "running"
+    assert revoked.status == "cancel_requested"
+    assert revoked.execution_note.startswith("Collaboration authorization revoked: ")
     assert result == {
         "status": "ok",
         "requeued": 2,
@@ -452,7 +515,7 @@ def test_periodic_scan_publishes_with_write_only_redis_manager(
             return_value=[],
         ),
         patch(
-            "app.tasks.robot_queue_tasks.distributed_lock.acquire_context",
+            "app.tasks.robot_queue_tasks.distributed_lock.acquire_watchdog_context",
             _acquired,
         ),
         patch(
@@ -514,7 +577,7 @@ def test_periodic_scan_publishes_unbound_work_to_project_environment(
             return_value=[],
         ),
         patch(
-            "app.tasks.robot_queue_tasks.distributed_lock.acquire_context",
+            "app.tasks.robot_queue_tasks.distributed_lock.acquire_watchdog_context",
             _acquired,
         ),
         patch(

@@ -1,10 +1,12 @@
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { WorkbenchServices } from './workbenchServices'
+import { getRuntimeConversationTurns } from './runtimeConversationCache'
 import {
   createRuntimeConversationStreamHandlers,
   type RuntimeConversationStreamHandlers,
 } from './runtimePaneMessages'
+import { clearRuntimeTokenMetrics } from '@wegent/chat-core/runtime-token-metrics'
 
 interface Registration {
   active: boolean
@@ -123,11 +125,14 @@ function activeHandlers(coordinator: Coordinator): RuntimeConversationStreamHand
 
 function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers {
   return createRuntimeConversationStreamHandlers({
+    getTurns: getRuntimeConversationTurns,
     onMessageAction: (...args) => activeHandlers(coordinator)?.onMessageAction(...args),
     onGuidanceApplied: (...args) => activeHandlers(coordinator)?.onGuidanceApplied?.(...args),
     onAssistantStart: (...args) => activeHandlers(coordinator)?.onAssistantStart?.(...args),
     onAssistantFirstToken: (...args) =>
       activeHandlers(coordinator)?.onAssistantFirstToken?.(...args),
+    onAssistantOutputDelta: (...args) =>
+      activeHandlers(coordinator)?.onAssistantOutputDelta?.(...args),
     onAssistantResponseSize: (...args) =>
       activeHandlers(coordinator)?.onAssistantResponseSize?.(...args),
     onAssistantSettled: (...args) => {
@@ -136,6 +141,14 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
     },
     onContextUsageUpdated: (...args) =>
       activeHandlers(coordinator)?.onContextUsageUpdated?.(...args),
+    onAssistantUsageUpdated: (...args) =>
+      activeHandlers(coordinator)?.onAssistantUsageUpdated?.(...args),
+    onAssistantGenerationStarted: (...args) =>
+      activeHandlers(coordinator)?.onAssistantGenerationStarted?.(...args),
+    onAssistantOutputObserved: (...args) =>
+      activeHandlers(coordinator)?.onAssistantOutputObserved?.(...args),
+    onAssistantToolSettled: (...args) =>
+      activeHandlers(coordinator)?.onAssistantToolSettled?.(...args),
     onSubagentActivity: (...args) => activeHandlers(coordinator)?.onSubagentActivity?.(...args),
     onRuntimeTaskTitleUpdated: (...args) =>
       activeHandlers(coordinator)?.onRuntimeTaskTitleUpdated?.(...args),
@@ -147,6 +160,11 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
     onRuntimePlanUpdated: (...args) => activeHandlers(coordinator)?.onRuntimePlanUpdated?.(...args),
     onRuntimeTransportReplaced: (...args) =>
       activeHandlers(coordinator)?.onRuntimeTransportReplaced?.(...args),
+    onAssistantRecovered: (...args) => {
+      const [address] = args
+      activeHandlers(coordinator)?.onAssistantRecovered?.(...args)
+      clearRuntimeTokenMetrics(address)
+    },
   })
 }
 

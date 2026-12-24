@@ -60,9 +60,9 @@ pub use config::{init_env, init_env_file};
 pub use filters::RequestIdFilter;
 pub use git_repositories::GitRepositoriesService;
 pub use hybrid::{
-    HybridConfig, load_routes_config, run_hybrid, run_hybrid_with_gateway,
-    run_hybrid_with_services, serve_hybrid, serve_hybrid_application,
-    serve_hybrid_application_with_gateway, serve_hybrid_application_with_services,
+    HybridConfig, run_hybrid, run_hybrid_with_gateway, run_hybrid_with_services, serve_hybrid,
+    serve_hybrid_application, serve_hybrid_application_with_gateway,
+    serve_hybrid_application_with_services,
 };
 pub use knowledge_documents_content::access::is_organization_namespace;
 pub use repository_tokens::{RepositoryTokenResolver, StoredRepositoryTokens};
@@ -90,6 +90,7 @@ mod authenticate;
 pub mod background_jobs;
 pub use wegent_celery as celery_broker;
 pub(crate) use wegent_project_coordination::board_snapshot;
+mod chat_correction;
 mod chat_guidance;
 mod chat_guidance_consume;
 mod ci_lint_probe;
@@ -99,7 +100,6 @@ mod collaboration_templates;
 mod issue_notification;
 mod issue_write_schema;
 pub use wegent_backend_config as config;
-mod conversion_callback;
 pub(crate) use wegent_resource_store::crd;
 #[cfg(test)]
 mod decision_route_tests;
@@ -109,6 +109,7 @@ mod device_artifact_route_tests;
 #[cfg(test)]
 mod device_command;
 pub use wegent_devices::{device_commands, device_identity, devices, executor_version};
+mod dingtalk_auth;
 pub mod dingtalk_card_action;
 pub mod dingtalk_card_collaboration;
 pub mod dingtalk_chatbot_owner;
@@ -121,8 +122,6 @@ pub(crate) use wegent_devices::{
 mod device_records;
 mod device_runtime_owner;
 mod executor_binding;
-#[cfg(test)]
-mod knowledge_external_route_tests;
 mod runtime_observations;
 pub use wegent_directory::erp_provider;
 pub use wegent_directory::erp_types;
@@ -133,6 +132,10 @@ pub(crate) use wegent_git_repositories::git_repositories;
 mod groups;
 use wegent_http_compat::fallback as http_fallback;
 pub(crate) use wegent_identity::headers;
+#[cfg(unix)]
+mod ipc;
+#[cfg(unix)]
+brz_http_server::registry!(group = ipc, dependencies(state: Arc<AppState>));
 mod hybrid;
 mod im_private_sessions;
 mod im_stand_in_bindings;
@@ -140,17 +143,12 @@ mod im_stand_in_bindings;
 mod incoming_hooks;
 pub(crate) use wegent_identity::internal_auth;
 mod internal_callback;
-mod internal_conversion_callback;
 mod internal_robot_queue;
 mod internal_services;
 pub(crate) use wegent_identity::jwt_compat;
 use wegent_knowledge::{
     knowledge_artifacts, knowledge_bases_all_grouped, knowledge_documents_content,
 };
-pub use wegent_knowledge_access::download_policy as knowledge_download_policy;
-mod knowledge_dispatch;
-#[cfg(test)]
-mod knowledge_route_tests;
 pub use wegent_llm_proxy as llm_proxy;
 #[cfg(test)]
 mod llm_proxy_cors_tests;
@@ -161,6 +159,7 @@ pub(crate) use wegent_project_coordination::{
 mod assistant_messages;
 mod assistant_shares;
 mod collaboration_agent_access;
+mod create_workspace;
 mod issue_assignment;
 mod loop_tasks;
 mod mcp;
@@ -176,11 +175,9 @@ mod runner_cloud_models;
 pub use wegent_task_store::task_store_background;
 pub use wegent_task_store::task_store_maintenance;
 
+pub use mcp::cards::CardTools;
 pub use mcp::interactive_form_question::{
     InteractiveFormQuestionNormalizer, InteractiveFormRegistry,
-};
-pub use wegent_knowledge_access::auth::{
-    ExternalKnowledgeAuth, ExternalKnowledgeUser, PersonalApiKeyAuth,
 };
 #[cfg(test)]
 mod app_test_support;
@@ -190,11 +187,13 @@ mod mcp_identity;
 #[cfg(test)]
 pub(crate) use wegent_mcp_providers::user_mcp_oauth;
 pub use wegent_mcp_providers::{mcp_provider_registry, mcp_providers};
+pub use wegent_mcp_transport::tools as mcp_tools;
 pub use wegent_media::media_policy;
 mod method_call_anon;
 mod method_login;
 mod model_primary_group_icons;
 mod model_runtime;
+mod models_available;
 mod models_error_recommendations;
 use wegent_models as models_unified;
 pub use wegent_onboarding::new_user_resources;
@@ -204,6 +203,7 @@ pub use wegent_oidc::oidc_callback;
 pub use wegent_oidc::oidc_service;
 mod pet;
 mod plugins_capabilities_probe;
+mod prompt_drafts;
 mod quota;
 pub(crate) use wegent_git_repositories::repository_tokens;
 use wegent_remote_workspace::remote_workspace_status;
@@ -227,6 +227,8 @@ pub(crate) use wegent_backend_persistence::sql_support;
 pub(crate) use wegent_backend_test_support as sql_test_support;
 pub(crate) use wegent_socket_events::socketio_emit;
 pub use wegent_socket_events::socketio_rpc;
+mod default_device_change;
+mod default_device_notification;
 mod external_agents;
 mod startup;
 mod state;
@@ -283,6 +285,7 @@ mod tokens_probe;
 pub(crate) use wegent_backend_persistence::transaction_outcome;
 mod user_git_accounts_sync_summary;
 mod user_login_probe;
+mod user_runtime_auth_sync;
 pub use wegent_backend_users::user_profile;
 use wegent_backend_users::users_features;
 use wegent_backend_users::users_me_proxy_config;
@@ -292,17 +295,25 @@ pub use wegent_media::video_result_urls;
 #[cfg(test)]
 mod web_content_route_tests;
 use wegent_identity::wework_auth_tokens;
+mod quick_launch_preset;
 mod stand_in_account;
 mod stand_in_comment_events;
 mod stand_in_issue_events;
 mod wework_runtime_downloads;
+mod wizard;
 mod work_queues;
 mod workspace_archive;
+mod workspace_collaboration_groups;
+mod workspace_team_access;
 
 // Shared route registrations stay at crate scope for the HTTP macros.
 // Public routes are composed by startup::routes.
 brz_http_server::registry!(
-    dependencies(state: Arc<AppState>, attachment_http: brz_http::Client),
+    dependencies(
+        state: Arc<AppState>,
+        attachment_http: brz_http::Client,
+        mysql: brz_mysql::MysqlService,
+    ),
     auth = auth::AppAuthenticator
 );
 brz_socket_io::registry!(

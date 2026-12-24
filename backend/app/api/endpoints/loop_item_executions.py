@@ -84,6 +84,7 @@ from app.services.loop_items.access import visible_item_filter
 from app.services.loop_items.service import loop_item_service
 from app.services.project_chat.push import push_project_chat_message
 from app.services.project_chat.service import project_chat_service
+from app.services.runner_cloud_models import batch_cloud_catalogs
 from app.services.runtime_profiles import runtime_profile_service
 from app.services.workspaces.storage import workspace_id_for_project
 
@@ -295,10 +296,6 @@ def _execution_view(
     )
 
 
-@router.put(
-    "/{project_id}/executions/{execution_id}/runtime",
-    response_model=LoopItemExecutionView,
-)
 def select_execution_runtime(
     project_id: int,
     execution_id: int,
@@ -325,7 +322,6 @@ def select_execution_runtime(
     return _execution_view(db, selected, viewer_user_id=current_user.id)
 
 
-# @router.get('/{project_id}/executions')  # Public route handled by Rust.
 @reference_router.get(
     "/{project_id}/executions",
     response_model=LoopItemExecutionListResponse,
@@ -398,7 +394,6 @@ async def list_executions(
     )
 
 
-@router.post("/{project_id}/executions/batch")
 def enqueue_execution_batch(
     project_id: int,
     values: LoopItemExecutionBatchCreate,
@@ -427,6 +422,7 @@ def enqueue_execution_batch(
     )
 
 
+@batch_cloud_catalogs()
 def admit_collaboration_batch(
     db: Session,
     project_id: int,
@@ -533,10 +529,11 @@ def admit_collaboration_batch(
             turn_scope = managed_turn_scope(db, manager_execution, task_id, subtask_id)
             values.manager_runtime_task_id = str(subtask_id)
         sender_id, sender_name = manager.id, manager.title or manager.name
-        origin = manager_execution.runtime_origin_context
-        runner_selection = origin.get("runner_selection")
+        manager_intent = manager_execution.execution_intent
     else:
         root, group = human_authority(db, item, current_user.id, values.dispatch_id)
+        if values.runner_selection is not None:
+            runner_selection = values.runner_selection.model_dump(exclude_none=True)
         sender_id, sender_name = str(current_user.id), current_user.user_name
         server_dispatch = True
     request_digest = hashlib.sha256(
@@ -545,6 +542,7 @@ def admit_collaboration_batch(
                 current_user.id,
                 sender_id,
                 [c.model_dump(mode="json") for c in values.items],
+                *([runner_selection] if not manager and runner_selection else []),
             ],
             sort_keys=True,
             separators=(",", ":"),
@@ -714,6 +712,7 @@ def admit_collaboration_batch(
                     environment="local",
                     execution_device_id=None,
                     priority=item.priority,
+                    manager_intent=manager_intent if manager else None,
                     instruction=f"任务标题：{command.title}\n\n执行要求：{command.instructions}",
                     automation_context={
                         "dispatch_kind": "collaboration_group",
@@ -725,6 +724,7 @@ def admit_collaboration_batch(
                             else {}
                         ),
                         "dispatch_role": "member",
+                        "automatic": manager is not None,
                         "runner_selection": runner_selection,
                         "dispatch_task_id": item.id,
                         "manager_agent_id": manager.id if manager else None,
@@ -892,7 +892,6 @@ def admit_collaboration_batch(
     return response
 
 
-@router.post("/{project_id}/executions/assignment-status")
 def report_collaboration_assignment_status(
     project_id: int,
     values: LoopItemExecutionManagerStatus | LoopItemExecutionAssignmentStatus,
@@ -957,7 +956,6 @@ def report_collaboration_assignment_status(
     return result
 
 
-@router.post("/{project_id}/executions/manager-decision")
 def decide_collaboration_issue_status(
     project_id: int,
     values: LoopItemExecutionManagerDecision,
@@ -1023,10 +1021,6 @@ def _claimed_execution_view(
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
 
-@router.post(
-    "/{project_id}/executions/{execution_id}/heartbeat",
-    response_model=Optional[LoopItemExecutionView],
-)
 def heartbeat_execution(
     project_id: int,
     execution_id: int,
@@ -1050,10 +1044,6 @@ def heartbeat_execution(
     return _execution_view(db, row) if row else None
 
 
-@router.post(
-    "/{project_id}/executions/{execution_id}/start-requested",
-    response_model=Optional[LoopItemExecutionView],
-)
 def request_runtime_start(
     project_id: int,
     execution_id: int,
@@ -1078,10 +1068,6 @@ def request_runtime_start(
     return _execution_view(db, row) if row else None
 
 
-@router.post(
-    "/{project_id}/executions/{execution_id}/dispatch-unknown",
-    response_model=Optional[LoopItemExecutionView],
-)
 def report_runtime_dispatch_unknown(
     project_id: int,
     execution_id: int,
@@ -1107,10 +1093,6 @@ def report_runtime_dispatch_unknown(
     return _execution_view(db, row) if row else None
 
 
-@router.post(
-    "/{project_id}/executions/{execution_id}/runtime-start",
-    response_model=Optional[LoopItemExecutionView],
-)
 def runtime_start_execution(
     project_id: int,
     execution_id: int,
@@ -1136,10 +1118,6 @@ def runtime_start_execution(
     return _execution_view(db, accepted) if accepted is not None else None
 
 
-@router.post(
-    "/{project_id}/executions/{execution_id}/dispatch-failed",
-    response_model=Optional[LoopItemExecutionView],
-)
 def fail_runtime_preflight(
     project_id: int,
     execution_id: int,
@@ -1162,10 +1140,6 @@ def fail_runtime_preflight(
     return _execution_view(db, row) if row else None
 
 
-@router.post(
-    "/{project_id}/executions/{execution_id}/cancel",
-    response_model=Optional[LoopItemExecutionView],
-)
 def cancel_execution(
     project_id: int,
     execution_id: int,
@@ -1195,10 +1169,6 @@ def cancel_execution(
     return _execution_view(db, row) if row else None
 
 
-@router.post(
-    "/{project_id}/executions/{execution_id}/stop",
-    response_model=Optional[LoopItemExecutionView],
-)
 def stop_execution(
     project_id: int,
     execution_id: int,

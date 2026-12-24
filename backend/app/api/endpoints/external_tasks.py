@@ -17,7 +17,6 @@ from app.services.task_member_service import task_member_service
 router = APIRouter()
 
 
-@router.post("/{task_id}/share", response_model=TaskShareResponse)
 def share_task_with_api_key(
     task_id: int,
     current_user: User = Depends(security.get_current_user_jwt_apikey_tasktoken),

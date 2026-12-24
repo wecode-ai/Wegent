@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict'
+import { mkdir, rename, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
 import { readRawRequestBody } from '../modules/response-protocol.mjs'
+import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
+import {
+  waitForHighlightedHistoryMatch,
+  waitForHistorySearchCount,
+} from '../modules/terminal-history-search.mjs'
+import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import {
   DEFAULT_MODEL_ID,
   DEFAULT_MODEL_LABEL,
   DEFAULT_STEP_TIMEOUT_MS,
+  IMAGE_ARTIFACT_BASE64,
   createSingleRootLocalProject,
   selectE2EModel,
 } from '../modules/shared.mjs'
@@ -19,6 +29,9 @@ const LEFT_PLAIN_PROMPT_2 = 'LEFT_ONLY_TEXT_NO_ATTACH_2'
 const RIGHT_BLANK_DRAFT = 'RIGHT_BLANK_UNSENT_DRAFT'
 const RIGHT_BLANK_SEND_PROMPT = 'RIGHT_BLANK_SEND_WITH_ATTACH'
 const RIGHT_RETRY_PROMPT = 'RIGHT_BLANK_FAIL_THEN_RECOVER'
+const LOCAL_CREATE_FAIL_PROMPT = 'LOCAL_PROJECT_CREATE_FAIL_PROMPT'
+const LOCAL_CREATE_RETRY_PROMPT = 'LOCAL_PROJECT_CREATE_RETRY_PROMPT'
+const IMAGE_FAIL_RETRY_PROMPT = 'IMAGE_SEND_FAIL_THEN_RETRY_PROMPT'
 
 const BLANK_ATTACHMENT_NAME = 'cross-pane-blank-only.txt'
 const BLANK_ATTACHMENT_CONTENT = 'BLANK_PANE_SECRET_PAYLOAD_2026'
@@ -26,6 +39,8 @@ const SECOND_ATTACHMENT_NAME = 'cross-pane-second.txt'
 const SECOND_ATTACHMENT_CONTENT = 'BLANK_PANE_SECOND_PAYLOAD_2026'
 const RECOVERY_ATTACHMENT_NAME = 'recovery-attachment.txt'
 const RECOVERY_ATTACHMENT_CONTENT = 'RECOVERY_PANE_PAYLOAD_2026'
+const LOCAL_FAIL_IMAGE_NAME = 'local-create-fail-preview.png'
+const IMAGE_RETRY_FILENAME = 'image-retry-preview.png'
 
 const MODEL_RESPONSE_TIMEOUT_MS = Math.max(DEFAULT_STEP_TIMEOUT_MS, 30_000)
 const KNOWN_PROMPTS = [
@@ -34,6 +49,9 @@ const KNOWN_PROMPTS = [
   LEFT_PLAIN_PROMPT_2,
   RIGHT_BLANK_SEND_PROMPT,
   RIGHT_RETRY_PROMPT,
+  LOCAL_CREATE_FAIL_PROMPT,
+  LOCAL_CREATE_RETRY_PROMPT,
+  IMAGE_FAIL_RETRY_PROMPT,
 ]
 
 function sseResponse(response, id, text) {
@@ -116,7 +134,114 @@ async function focusBlankPane(control, paneSelector, uiTimeoutMs) {
   )
 }
 
-export function createDesktopScenario({ captureScreenshot, workspacePath, uiTimeoutMs }) {
+async function verifySplitFind(control, left, right, timeoutMs) {
+  const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const composer = '[data-testid="chat-message-input"]'
+  const side = `${right.pane} [data-testid="right-workspace-chat-panel"] ${composer}`
+  const input = '[data-testid="conversation-find-input"]'
+  const openFind = async target => {
+    await control.command('nativePress', target, { key: `${primary}+F` })
+    await control.command('waitFor', input + ':focus', { visible: true, timeoutMs })
+    assert.equal(Number(await control.command('getElementCount', input)), 1)
+  }
+
+  await control.command('nativePress', `${right.pane} ${composer}`, { key: `${primary}+Alt+S` })
+  await control.command('waitFor', side, { visible: true, timeoutMs })
+  await openFind(side)
+  await control.command('fill', input, { value: right.reply })
+  await waitForHistorySearchCount(control, '0 ', timeoutMs)
+
+  const focusSideFromLeft = async () => {
+    await focusExistingTaskPane(control, left.pane, left.taskId, timeoutMs)
+    await control.command('waitFor', input, { visible: false, timeoutMs })
+    await control.command('focus', side)
+  }
+  const waitForRight = () =>
+    waitForWorkbenchDebugState(
+      control,
+      snapshot => snapshot.workbench?.currentRuntimeTask?.taskId === right.taskId,
+      'Expected the side chat interaction to activate its pane',
+      timeoutMs
+    )
+
+  // Keyboard focus alone must not activate a pane. A direct find request must.
+  await focusSideFromLeft()
+  await control.command('waitFor', 'section[data-focused="true"]:has(' + left.pane + ')', {
+    timeoutMs,
+  })
+  await openFind(side + ':focus')
+  await waitForRight()
+  assert.equal(await control.command('getValue', input), right.reply)
+
+  // Leave find open while switching panes. A title is outside both conversation surfaces.
+  for (const { pane, taskId, reply } of [left, right]) {
+    await focusExistingTaskPane(control, pane, taskId, timeoutMs)
+    await control.command('waitFor', input, { visible: false, timeoutMs })
+    await openFind(
+      `section[data-focused="true"]:has(${pane}) [data-testid^="workbench-pane-title-"]`
+    )
+    await control.command('fill', input, { value: reply })
+    await waitForHighlightedHistoryMatch(
+      control,
+      reply,
+      timeoutMs,
+      `${pane} [data-testid="assistant-message-content"]`
+    )
+  }
+  // A restored main search must not take focus back from the side composer.
+  await focusSideFromLeft()
+  await control.command('pointerClick', side)
+  await waitForRight()
+  await control.command('waitFor', input, { visible: true, timeoutMs })
+  assert.equal(await control.command('getValue', input), right.reply)
+  await openFind(side + ':focus')
+  assert.equal(await control.command('getValue', input), '')
+  await control.command('nativePress', input, { key: 'Escape' })
+  await control.command('waitFor', input, { visible: false, timeoutMs })
+  await control.command('waitFor', side, { visible: true, timeoutMs })
+}
+
+async function waitForComposerImagePreview(control, selector, predicate, description, timeoutMs) {
+  return waitForValue(
+    async () => {
+      try {
+        const states = JSON.parse(
+          await control.command('getImageLoadState', selector, { value: 'includeSource' })
+        )
+        const state = states[0] ?? null
+        return state && predicate(state) ? state : null
+      } catch {
+        return null
+      }
+    },
+    Boolean,
+    description,
+    timeoutMs
+  )
+}
+
+async function openNewLocalProjectConversation(control, projectId, timeoutMs) {
+  const rowSelector = `[data-testid="project-row-${projectId}"]`
+  await control.command('hover', rowSelector)
+  await control.command(
+    'clickWhenEnabled',
+    `${rowSelector} [data-testid="project-new-conversation-button"]`,
+    {
+      timeoutMs,
+    }
+  )
+  await control.command('waitFor', '[data-testid="chat-message-input"]', {
+    timeoutMs,
+    visible: true,
+  })
+}
+
+export function createDesktopScenario({
+  captureScreenshot,
+  executorHome,
+  workspacePath,
+  uiTimeoutMs,
+}) {
   const recordedRequests = new Map()
   let retryFailuresRemaining = 1
   let responseSequence = 0
@@ -422,6 +547,13 @@ export function createDesktopScenario({ captureScreenshot, workspacePath, uiTime
       )
       await captureScreenshot(control, 'split-pane-02-distinct-task-created.png', 'body')
 
+      await verifySplitFind(
+        control,
+        { pane: leftPane, taskId: leftTask.taskId, reply: `${LEFT_PLAIN_PROMPT_2}_DONE` },
+        { pane: rightTaskPane, taskId: rightTask.taskId, reply: `${RIGHT_BLANK_SEND_PROMPT}_DONE` },
+        uiTimeoutMs
+      )
+
       // 6. Failure recovery in a fresh split blank pane: first turn fails with HTTP 500,
       // left task remains clean, and retrying succeeds without hanging or losing the attachment.
       await control.command(
@@ -504,6 +636,242 @@ export function createDesktopScenario({ captureScreenshot, workspacePath, uiTime
         'Retry after failure did not retain the recovery pane attachment'
       )
       await captureScreenshot(control, 'split-pane-03-recovery-succeeded.png', 'body')
+
+      // 7. Send-failure recovery for local device project binding & image thumbnail restoration:
+      // Close the right split pane so we return to a single-pane workbench on the local project.
+      await control.command(
+        'click',
+        `[data-testid^="workbench-pane-"]:has(${recoveryPane}) [data-testid^="workbench-close-pane-"]`
+      )
+      await control.command('waitFor', `${leftPane} [data-testid="chat-message-input"]`, {
+        timeoutMs: uiTimeoutMs,
+        visible: true,
+      })
+
+      const localProjectKey = seededSnapshot.workbench?.activeTaskProjectKey
+      assert.ok(
+        typeof localProjectKey === 'string' && localProjectKey.length > 0,
+        'Seeded local device project did not expose its runtimeProjectKey'
+      )
+      const { projectId: localProjectId } = await waitForSingleProjectByTitle(
+        control,
+        'split-pane-attachment-scope',
+        'Local device project row was not found in the sidebar',
+        uiTimeoutMs
+      )
+
+      // 7A. Real local-project create failure retains the failed optimistic workspace without
+      // polluting workspace.projectId, strips revoked blob URLs on attachment restore, and the
+      // subsequent create retry in the same local project still carries runtimeProjectKey.
+      await openNewLocalProjectConversation(control, localProjectId, uiTimeoutMs)
+      await control.command('selectFile', '[data-testid="attachment-file-input"]', {
+        filename: LOCAL_FAIL_IMAGE_NAME,
+        mimeType: 'image/png',
+        value: IMAGE_ARTIFACT_BASE64,
+      })
+      const composerImageSelector =
+        '[data-testid="attachment-badge"] [data-testid="attachment-image-preview"]'
+      const initialCreateImage = await waitForComposerImagePreview(
+        control,
+        composerImageSelector,
+        state => state.complete && state.naturalWidth > 0 && state.sourceProtocol === 'blob:',
+        'Initial local-project image attachment did not render its blob preview',
+        uiTimeoutMs
+      )
+      await control.command('fill', '[data-testid="chat-message-input"]', {
+        value: LOCAL_CREATE_FAIL_PROMPT,
+      })
+
+      const projectStateLockPath = join(executorHome, 'runtime-work', 'project-state.lock')
+      let lockObstructed = false
+      try {
+        await rm(projectStateLockPath, { recursive: true, force: true })
+        await mkdir(projectStateLockPath)
+        lockObstructed = true
+        await control.command('clickWhenEnabled', '[data-testid="send-message-button"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', '[data-testid="chat-input-error"]', {
+          timeoutMs: uiTimeoutMs,
+          visible: true,
+        })
+        const failedSnapshot = await waitForWorkbenchDebugState(
+          control,
+          snapshot =>
+            snapshot.workbench?.activeTask?.status === 'failed' &&
+            Boolean(snapshot.workbench?.currentRuntimeTask?.taskId) &&
+            snapshot.workbench.currentRuntimeTask.taskId !== leftTask.taskId,
+          'Failed local-project creation did not retain its optimistic failed task state',
+          uiTimeoutMs
+        )
+        const failedTaskId = failedSnapshot.workbench.currentRuntimeTask.taskId
+        assert.equal(
+          readPersistedRuntimeWorkTask(executorHome, failedTaskId),
+          null,
+          'Rejected local-project task unexpectedly persisted to Executor storage'
+        )
+        const restoredCreateImage = await waitForComposerImagePreview(
+          control,
+          composerImageSelector,
+          state =>
+            state.complete &&
+            state.naturalWidth > 0 &&
+            state.naturalHeight > 0 &&
+            Boolean(state.src) &&
+            state.src !== initialCreateImage.src,
+          'Restored image thumbnail after local create failure did not reload from local_path',
+          uiTimeoutMs
+        )
+        assert.notEqual(restoredCreateImage.src, initialCreateImage.src)
+      } finally {
+        if (lockObstructed) {
+          await rm(projectStateLockPath, { recursive: true, force: true })
+          lockObstructed = false
+        }
+      }
+
+      // Immediately retry creating a conversation in the same local device project while the
+      // retained failed optimistic workspace is still in workbench state (no manual list refresh).
+      await openNewLocalProjectConversation(control, localProjectId, uiTimeoutMs)
+      await control.command('fill', '[data-testid="chat-message-input"]', {
+        value: LOCAL_CREATE_RETRY_PROMPT,
+      })
+      await control.command('clickWhenEnabled', '[data-testid="send-message-button"]', {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', '[data-testid="message-assistant"]', {
+        text: `${LOCAL_CREATE_RETRY_PROMPT}_DONE`,
+        timeoutMs: MODEL_RESPONSE_TIMEOUT_MS,
+      })
+      const retriedSnapshot = await waitForWorkbenchDebugState(
+        control,
+        snapshot =>
+          snapshot.workbench?.activeTaskProjectKey === localProjectKey &&
+          Boolean(snapshot.workbench?.currentRuntimeTask?.taskId) &&
+          snapshot.workbench.currentRuntimeTask.taskId !== leftTask.taskId,
+        'Retried local-project conversation lost its local runtimeProjectKey binding',
+        uiTimeoutMs
+      )
+      const retriedTaskId = retriedSnapshot.workbench.currentRuntimeTask.taskId
+      const persistedRetriedTask = readPersistedRuntimeWorkTask(executorHome, retriedTaskId)
+      assert.ok(persistedRetriedTask, 'Retried local-project task was not persisted by Executor')
+      assert.equal(
+        persistedRetriedTask.runtime_project_key,
+        localProjectKey,
+        'Retried local-project task did not carry runtimeProjectKey'
+      )
+      assert.equal(
+        persistedRetriedTask.runtime_handle?.projectId ?? null,
+        null,
+        'Retried local-project task unexpectedly carried a synthetic backend projectId'
+      )
+      assert.equal(
+        persistedRetriedTask.runtime_handle?.executionRequest?.project_id ?? null,
+        null,
+        'Retried local-project executionRequest unexpectedly carried a synthetic project_id'
+      )
+      assert.equal(
+        persistedRetriedTask.runtime_handle?.cloudProjectId ?? null,
+        null,
+        'Retried local-project task unexpectedly carried a cloudProjectId'
+      )
+      const projectExpandButton = `[data-testid="project-row-${localProjectId}"] [data-testid="project-item-button"]`
+      if (
+        (await control.command('getAttribute', projectExpandButton, { value: 'aria-expanded' })) !==
+        'true'
+      ) {
+        await control.command('click', projectExpandButton)
+      }
+      await control.command(
+        'waitFor',
+        `[data-testid="project-local-tasks-panel-${localProjectId}"] [data-testid="runtime-local-task-row-${retriedTaskId}"]`,
+        { timeoutMs: uiTimeoutMs, visible: true }
+      )
+
+      // 7B. Real image send failure restores the draft and image preview into the same composer
+      // with revoked blob URLs stripped, displays a localized error, and retrying sends the image.
+      await openNewLocalProjectConversation(control, localProjectId, uiTimeoutMs)
+      await control.command('clickWhenEnabled', '[data-testid="execution-mode-button"]', {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="execution-mode-git-worktree-button"]',
+        { timeoutMs: uiTimeoutMs }
+      )
+      await control.command('selectFile', '[data-testid="attachment-file-input"]', {
+        filename: IMAGE_RETRY_FILENAME,
+        mimeType: 'image/png',
+        value: IMAGE_ARTIFACT_BASE64,
+      })
+      const initialRetryImage = await waitForComposerImagePreview(
+        control,
+        composerImageSelector,
+        state => state.complete && state.naturalWidth > 0 && state.sourceProtocol === 'blob:',
+        'Image attachment did not render its initial blob preview before worktree failure',
+        uiTimeoutMs
+      )
+      await control.command('fill', '[data-testid="chat-message-input"]', {
+        value: IMAGE_FAIL_RETRY_PROMPT,
+      })
+
+      const gitDir = join(workspacePath, '.git')
+      const hiddenGitDir = join(workspacePath, '.git.e2e-hidden')
+      let gitHidden = false
+      try {
+        await rename(gitDir, hiddenGitDir)
+        gitHidden = true
+        await control.command('clickWhenEnabled', '[data-testid="send-message-button"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', '[data-testid="chat-input-error"]', {
+          timeoutMs: uiTimeoutMs,
+          visible: true,
+        })
+        assert.equal(
+          await control.command('getValue', '[data-testid="chat-message-input"]'),
+          IMAGE_FAIL_RETRY_PROMPT,
+          'Failed image submission did not restore draft prompt into the composer'
+        )
+        const restoredRetryImage = await waitForComposerImagePreview(
+          control,
+          composerImageSelector,
+          state =>
+            state.complete &&
+            state.naturalWidth > 0 &&
+            state.naturalHeight > 0 &&
+            Boolean(state.src) &&
+            state.src !== initialRetryImage.src,
+          'Restored composer image attachment failed to reload after revoked blob URL cleanup',
+          uiTimeoutMs
+        )
+        assert.notEqual(restoredRetryImage.src, initialRetryImage.src)
+      } finally {
+        if (gitHidden) {
+          await rename(hiddenGitDir, gitDir)
+          gitHidden = false
+        }
+      }
+
+      // Retry sending directly from the restored composer without re-attaching or re-typing.
+      await control.command('clickWhenEnabled', '[data-testid="send-message-button"]', {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', '[data-testid="message-assistant"]', {
+        text: `${IMAGE_FAIL_RETRY_PROMPT}_DONE`,
+        timeoutMs: MODEL_RESPONSE_TIMEOUT_MS,
+      })
+      const imageRetryAttempts = recordedRequests.get(IMAGE_FAIL_RETRY_PROMPT) ?? []
+      assert.equal(
+        imageRetryAttempts.length,
+        1,
+        'Expected exactly one model request after repairing and retrying the image submission'
+      )
+      assert.ok(
+        imageRetryAttempts[0].fullPayload.includes(IMAGE_RETRY_FILENAME),
+        `Retried image submission did not deliver ${IMAGE_RETRY_FILENAME}: ${imageRetryAttempts[0].fullPayload}`
+      )
+      await captureScreenshot(control, 'split-pane-04-local-project-image-recovery.png', 'body')
     },
   }
 }

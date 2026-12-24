@@ -1,10 +1,4 @@
 import { formatOperationError } from '@/lib/operation-error'
-import { createAgentResourceSaveOperation } from '@/features/collaboration/agentResourceSaveOperation'
-import {
-  AgentEnvironmentFields,
-  AgentModelFields,
-} from '@/features/collaboration/AgentRoutingFields'
-import { useAgentRouting } from '@/features/collaboration/useAgentRouting'
 import { useAgentRuntimeSettings } from '@/features/collaboration/useAgentRuntimeSettings'
 import {
   createAsyncResource,
@@ -12,6 +6,10 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import {
+  createAgentResourceSaveOperation,
+  AgentEnvironmentFields,
+  AgentModelFields,
+  useAgentRouting,
   AgentCapabilitiesSelector,
   AgentCapabilityModeSelector,
   AgentFormDialog,
@@ -51,7 +49,7 @@ import {
   supportsRuntimeCapability,
 } from '@/providers'
 import { useTranslation } from '@/hooks/useTranslation'
-import { isSupportedModelFamily } from '@/lib/model-ui'
+import { getModelBaseLabel, isSupportedModelFamily } from '@/lib/model-ui'
 import type { ModelType, UnifiedSkill } from '@/types/api'
 
 export type ProjectChatAgentEditorApi = Pick<
@@ -62,7 +60,7 @@ type SkillApi = Pick<ReturnType<typeof createAgentResourceApi>, 'listSkills'>
 
 interface EditorModelOption {
   name: string
-  displayName?: string
+  displayName: string
   namespace?: string
   type?: ModelType
 }
@@ -200,7 +198,7 @@ function ProjectChatAgentEditorContent({
         const response = await modelApi.listModels()
         return response.data.filter(isSupportedModelFamily).map(item => ({
           name: item.name,
-          displayName: item.displayName ?? undefined,
+          displayName: getModelBaseLabel(item),
           namespace: item.namespace,
           type: item.type,
         }))
@@ -344,7 +342,7 @@ function ProjectChatAgentEditorContent({
             type: candidate.type,
             namespace: candidate.namespace || 'default',
           }),
-          candidate.displayName || candidate.name,
+          candidate.displayName,
         ])
       ),
     [models]
@@ -774,7 +772,7 @@ function ProjectChatAgentEditorContent({
                         )
                       }
                     />
-                    <span>{candidate.displayName || candidate.name}</span>
+                    <span>{candidate.displayName}</span>
                   </label>
                 )
               })}

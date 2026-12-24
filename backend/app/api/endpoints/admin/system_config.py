@@ -230,10 +230,6 @@ def update_code_wiki_generation_policy(
     return _code_wiki_generation_policy_response(stored)
 
 
-@router.get(
-    "/system-config/marketplace-tags",
-    response_model=MarketplaceTagsResponse,
-)
 def get_marketplace_tags_config(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_admin_user),
@@ -242,10 +238,6 @@ def get_marketplace_tags_config(
     return marketplace_tag_service.get_config(db)
 
 
-@router.put(
-    "/system-config/marketplace-tags",
-    response_model=MarketplaceTagsResponse,
-)
 def update_marketplace_tags_config(
     config_data: MarketplaceTagsUpdate,
     db: Session = Depends(get_db),
@@ -260,7 +252,6 @@ def update_marketplace_tags_config(
     )
 
 
-@router.get("/system-config/quick-access", response_model=SystemConfigResponse)
 async def get_quick_access_config(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_admin_user),
@@ -283,7 +274,6 @@ async def get_quick_access_config(
     )
 
 
-@router.put("/system-config/quick-access", response_model=SystemConfigResponse)
 async def update_quick_access_config(
     config_data: SystemConfigUpdate,
     db: Session = Depends(get_db),
@@ -323,10 +313,6 @@ async def update_quick_access_config(
     )
 
 
-@router.get(
-    "/system-config/quick-launch-functions",
-    response_model=QuickLaunchFunctionsResponse,
-)
 async def get_quick_launch_functions_config(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_admin_user),
@@ -349,10 +335,6 @@ async def get_quick_launch_functions_config(
     )
 
 
-@router.put(
-    "/system-config/quick-launch-functions",
-    response_model=QuickLaunchFunctionsResponse,
-)
 async def update_quick_launch_functions_config(
     config_data: QuickLaunchFunctionsUpdate,
     db: Session = Depends(get_db),
@@ -392,7 +374,6 @@ async def update_quick_launch_functions_config(
     )
 
 
-@router.get("/system-config/slogan-tips", response_model=ChatSloganTipsResponse)
 async def get_slogan_tips_config(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_admin_user),
@@ -426,7 +407,6 @@ async def get_slogan_tips_config(
     )
 
 
-@router.put("/system-config/slogan-tips", response_model=ChatSloganTipsResponse)
 async def update_slogan_tips_config(
     config_data: ChatSloganTipsUpdate,
     db: Session = Depends(get_db),
@@ -475,7 +455,6 @@ async def update_slogan_tips_config(
 # ==================== Admin Setup Wizard Endpoints ====================
 
 
-@router.post("/setup-complete", response_model=AdminSetupCompleteResponse)
 async def mark_admin_setup_complete(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_admin_user),

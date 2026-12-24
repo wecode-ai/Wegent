@@ -20,7 +20,7 @@
 //! 2. `lock_device_owner` — `SELECT users.id ... FOR UPDATE`, serializing
 //!    registration and deletion without a new schema constraint;
 //! 3. the owned active `Device` Kind row, selected `FOR UPDATE`;
-//! 4. for a non-cloud registration, `_require_offline_and_idle`: the two
+//! 4. for non-cloud or offline-only removal, `_require_offline_and_idle`: the two
 //!    `device:online:{user_id}:{route}` reads plus
 //!    `subtask_store.has_active_by_executor_names`;
 //! 5. `is_active = False`, then `db.commit()`.
@@ -31,10 +31,13 @@
 //! one transaction connection because the `FOR UPDATE` row lock has to span
 //! the `UPDATE` that ends it.
 
+use std::sync::LazyLock;
+
 use brz_mysql::{MysqlError, MysqlTransaction};
 use brz_redis::{Redis, RedisBytes};
-use chrono::Utc;
+use chrono::{NaiveDateTime, Utc};
 use serde_json::Value;
+use wegent_runtime_execution::execution_aggregate::CAPACITY_STATUSES;
 
 use crate::auth::SessionUser;
 use crate::cloud_device_deletion::delete_cloud_device;
@@ -88,38 +91,75 @@ const ACTIVE_SUBTASK_BY_EXECUTOR_QUERY: &str = "SELECT subtasks.id AS subtasks_i
      AND subtasks.executor_name IN (?, ?) \
      AND subtasks.status IN ('PENDING', 'RUNNING') \n LIMIT 1";
 
+/// Unset sentinel timestamps matching Python's `loop_datetime_is_unset`.
+const UNSET_LEASE_DATETIMES: &str = "'1970-01-01 00:00:00', '1970-01-01 00:00:01'";
+
+static ACTIVE_PROJECT_EXECUTION_WITH_INSTANCE_QUERY: LazyLock<String> =
+    LazyLock::new(|| build_active_project_execution_query(true));
+static ACTIVE_PROJECT_EXECUTION_WITHOUT_INSTANCE_QUERY: LazyLock<String> =
+    LazyLock::new(|| build_active_project_execution_query(false));
+
+fn build_active_project_execution_query(has_instance: bool) -> String {
+    let non_capacity_statuses = crate::loop_item_executions::ACTIVE_STATUSES
+        .iter()
+        .map(|status| format!("'{status}'"))
+        .filter(|quoted| !CAPACITY_STATUSES.contains(quoted.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let instance_filter = if has_instance {
+        " AND runtime_instance_id IN ('', ?)"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT id FROM loop_item_executions WHERE executor_owner_user_id = ? \
+        AND runtime_device_id IN (?, ?) AND runtime_device_id <> ''{instance_filter} \
+        AND (status IN ({non_capacity_statuses}) \
+            OR (status IN ({CAPACITY_STATUSES}) \
+                AND (lease_expires_at IS NULL \
+                    OR lease_expires_at IN ({UNSET_LEASE_DATETIMES}) \
+                    OR lease_expires_at >= ?))) \
+        LIMIT 1"
+    )
+}
+
+fn active_project_execution_query(has_instance: bool) -> &'static str {
+    if has_instance {
+        ACTIVE_PROJECT_EXECUTION_WITH_INSTANCE_QUERY.as_str()
+    } else {
+        ACTIVE_PROJECT_EXECUTION_WITHOUT_INSTANCE_QUERY.as_str()
+    }
+}
+
 async fn has_active_project_execution(
     transaction: &mut impl MysqlTransaction,
     user_id: i64,
     device: &DeviceKindRow,
+    now: NaiveDateTime,
 ) -> Result<bool, MysqlError> {
-    let statuses = crate::loop_item_executions::ACTIVE_STATUSES
-        .iter()
-        .map(|status| format!("'{status}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
     let route = runtime_device_id(device);
     let connection = device_connection_route_id(device);
+    if route.is_empty() && connection.is_empty() {
+        return Ok(false);
+    }
     let instance = device.json["spec"]["runtimeInstanceId"]
         .as_str()
         .unwrap_or_default();
-    let row: Option<(i64,)> = transaction
-        .fetch_optional(
-            format!(
-                "SELECT id FROM loop_item_executions WHERE executor_owner_user_id = ? \
-            AND runtime_device_id IN (?, ?) AND runtime_device_id <> '' \
-            AND (runtime_instance_id = '' OR ? = '' OR runtime_instance_id = ?) \
-            AND status IN ({statuses}) LIMIT 1"
-            ),
-            (
-                user_id,
-                route.as_str(),
-                connection.as_str(),
-                instance,
-                instance,
-            ),
-        )
-        .await?;
+    let row: Option<(i64,)> = if instance.is_empty() {
+        transaction
+            .fetch_optional(
+                active_project_execution_query(false),
+                (user_id, route.as_str(), connection.as_str(), now),
+            )
+            .await?
+    } else {
+        transaction
+            .fetch_optional(
+                active_project_execution_query(true),
+                (user_id, route.as_str(), connection.as_str(), instance, now),
+            )
+            .await?
+    };
     Ok(row.is_some())
 }
 
@@ -128,13 +168,17 @@ pub(crate) async fn lock_online_device_for_binding<T: MysqlTransaction>(
     redis: &impl Redis,
     user_id: i64,
     device_id: &str,
+    subscription: bool,
 ) -> Result<Option<DeviceKindRow>, MysqlError> {
     lock_device_owner(transaction, user_id).await?;
     let mut query = &mut *transaction;
-    let Some(device) =
+    let registration = if subscription {
+        crate::device_identity::resolve_session_binding_on(&mut query, user_id, device_id).await?
+    } else {
         crate::device_identity::resolve_device_for_binding_on(&mut query, user_id, device_id)
             .await?
-    else {
+    };
+    let Some(device) = registration else {
         return Ok(None);
     };
     let route = device_connection_route_id(&device);
@@ -161,14 +205,79 @@ fn matches_online_registration(device: &DeviceKindRow, online: &Value) -> bool {
 }
 
 /// `db.commit()`'s flush of the dirty `Kind` row: `is_active` and the
-/// Python-side `onupdate` `updated_at`.
+/// database-side `onupdate=func.now()` expression.
 const UPDATE_DEVICE_INACTIVE_QUERY: &str =
-    "UPDATE kinds SET is_active=0, updated_at=? WHERE kinds.id = ?";
+    "UPDATE kinds SET is_active=0, updated_at=now() WHERE kinds.id = ?";
 
 /// The endpoint's success body (`{"message": "Device registration removed"}`).
 #[derive(serde::Serialize)]
 struct DeviceRecordRemoved {
     message: &'static str,
+}
+
+#[brz_http_server::delete("/api/devices/:device_id")]
+async fn delete_device(
+    #[inject(state)] state: &AppState,
+    device_id: String,
+    #[auth] user: SessionUser,
+) -> Result<Value, FastApiError> {
+    let user_id = i64::from(user.id);
+    let device = wegent_devices::device_upgrade::owned_active_device_with_conflict(
+        &state.mysql,
+        user_id,
+        &device_id,
+        || FastApiError::detail(
+            brz_http_server::StatusCode::CONFLICT,
+            format!("Duplicate active device identity {device_id}; select a device record explicitly"),
+        ),
+    )
+    .await?
+    .ok_or_else(|| device_not_found(&device_id))?;
+    let result = delete_device_record(state, user_id, device.id, Removal::Owner).await;
+    device_deletion_response(&device_id, result)
+}
+
+fn device_not_found(device_id: &str) -> FastApiError {
+    FastApiError::detail(
+        brz_http_server::StatusCode::NOT_FOUND,
+        format!("Device '{device_id}' not found"),
+    )
+}
+
+fn device_deletion_response(
+    device_id: &str,
+    result: Result<DeviceRecordRemoved, FastApiError>,
+) -> Result<Value, FastApiError> {
+    match result {
+        Ok(_) => Ok(serde_json::json!({"message": format!("Device '{device_id}' deleted")})),
+        Err(error) if error.status() == brz_http_server::StatusCode::NOT_FOUND => {
+            Err(device_not_found(device_id))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RemovalQuery {
+    offline_only: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Removal {
+    Owner,
+    OfflineOnly,
+    AdminNonCloud,
+}
+
+impl RemovalQuery {
+    fn mode(&self) -> Result<Removal, FastApiError> {
+        match self.offline_only.as_deref() {
+            Some(raw) if crate::http_compat::validation::query_bool("offline_only", raw)? => {
+                Ok(Removal::OfflineOnly)
+            }
+            _ => Ok(Removal::Owner),
+        }
+    }
 }
 
 /// DELETE /api/devices/records/{record_id}: the delete free function,
@@ -178,8 +287,9 @@ async fn delete_device_by_record(
     #[inject(state)] state: &AppState,
     record_id: i64,
     #[auth] user: SessionUser,
+    query: brz_http_server::Query<RemovalQuery>,
 ) -> Result<DeviceRecordRemoved, FastApiError> {
-    delete_device_record(state, i64::from(user.id), record_id, false).await
+    delete_device_record(state, i64::from(user.id), record_id, query.0.mode()?).await
 }
 
 #[brz_http_server::delete("/api/admin/device-monitor/devices/records/:record_id")]
@@ -212,7 +322,7 @@ async fn delete_admin_device_record(
         delete_cloud_device(state, user_id, record_id, spec).await?;
         "Cloud device deleted"
     } else {
-        delete_device_record(state, user_id, record_id, true)
+        delete_device_record(state, user_id, record_id, Removal::AdminNonCloud)
             .await?
             .message
     };
@@ -231,7 +341,7 @@ async fn delete_device_record(
     state: &AppState,
     user_id: i64,
     record_id: i64,
-    offline_only: bool,
+    removal: Removal,
 ) -> Result<DeviceRecordRemoved, FastApiError> {
     // `cache_manager._get_client()` needs the application Redis service; the
     // endpoint renders every Redis failure as its 503.
@@ -262,8 +372,9 @@ async fn delete_device_record(
                 redis,
                 user_id,
                 record_id,
-                offline_only,
+                removal,
                 &subtask_tables,
+                Utc::now().naive_utc(),
             )
             .await
         }),
@@ -274,7 +385,8 @@ async fn delete_device_record(
     // removal as successful even if releasing the lease fails.
     if let Err(error) = lock.release().await {
         tracing::error!(%error, user_id, "device identity lock release failed");
-        if !offline_only || !matches!(&outcome, Ok(Ok(RecordDeletion::Deleted))) {
+        if removal != Removal::AdminNonCloud || !matches!(&outcome, Ok(Ok(RecordDeletion::Deleted)))
+        {
             return Err(status_unavailable());
         }
     }
@@ -309,6 +421,7 @@ async fn delete_device_record(
 
 /// The three observable results of the guarded delete, plus the two failure
 /// modes whose responses the endpoint owns.
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 enum RecordDeletion {
     /// `delete_device_record` returned `True`.
     Deleted,
@@ -329,8 +442,9 @@ async fn delete_record_in<T, R>(
     redis: &R,
     user_id: i64,
     record_id: i64,
-    offline_only: bool,
+    removal: Removal,
     subtask_tables: &[String],
+    now: NaiveDateTime,
 ) -> Result<RecordDeletion, MysqlError>
 where
     T: MysqlTransaction,
@@ -347,10 +461,10 @@ where
     };
 
     let is_cloud = device.json["spec"]["deviceType"].as_str() == Some(CLOUD_DEVICE_TYPE);
-    if offline_only && is_cloud {
+    if removal == Removal::AdminNonCloud && is_cloud {
         return Ok(RecordDeletion::Conflict);
     }
-    if !is_cloud {
+    if !is_cloud || removal == Removal::OfflineOnly {
         match require_offline_and_idle(transaction, redis, user_id, &device, subtask_tables).await?
         {
             GuardDecision::Offline => {}
@@ -358,18 +472,14 @@ where
             GuardDecision::Unavailable => return Ok(RecordDeletion::StatusUnavailable),
             GuardDecision::Undecodable => return Ok(RecordDeletion::Undecodable),
         }
-        if has_active_project_execution(transaction, user_id, &device).await? {
+        if has_active_project_execution(transaction, user_id, &device, now).await? {
             return Ok(RecordDeletion::Conflict);
         }
     }
 
     // `device.is_active = False; db.commit()`.
-    let updated_at = Utc::now()
-        .naive_utc()
-        .format("%Y-%m-%d %H:%M:%S%.6f")
-        .to_string();
     transaction
-        .execute(UPDATE_DEVICE_INACTIVE_QUERY, (updated_at, device.id))
+        .execute(UPDATE_DEVICE_INACTIVE_QUERY, (device.id,))
         .await?;
     Ok(RecordDeletion::Deleted)
 }
@@ -538,18 +648,46 @@ mod tests {
     }
 
     #[test]
-    fn admin_delete_is_registered_and_selected_by_the_gateway() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let table = crate::RouteTable::compile(crate::load_routes_config(&path).unwrap()).unwrap();
-        assert!(table.matches(
-            &http::Method::DELETE,
-            "/api/admin/device-monitor/devices/records/123"
-        ));
-        assert!(!table.matches(
-            &http::Method::GET,
-            "/api/admin/device-monitor/devices/records/123"
-        ));
+    fn delete_by_id_preserves_messages_and_dependency_errors() {
+        let success = DeviceRecordRemoved {
+            message: REMOVED_MESSAGE,
+        };
+        assert_eq!(
+            device_deletion_response("abc", Ok(success)).unwrap(),
+            json!({"message": "Device 'abc' deleted"})
+        );
+        let missing = device_deletion_response("abc", Err(record_not_found())).unwrap_err();
+        assert_eq!(missing.status(), brz_http_server::StatusCode::NOT_FOUND);
+        assert_eq!(missing.detail_message(), Some("Device 'abc' not found"));
+        let unavailable = device_deletion_response("abc", Err(status_unavailable())).unwrap_err();
+        assert_eq!(
+            unavailable.status(),
+            brz_http_server::StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
 
+    #[test]
+    fn owner_record_removal_respects_offline_only_and_rejects_invalid_flags() {
+        let mode = |offline_only| RemovalQuery { offline_only }.mode();
+        assert_eq!(mode(None).unwrap(), Removal::Owner);
+        assert_eq!(mode(Some("false".into())).unwrap(), Removal::Owner);
+        assert_eq!(mode(Some("true".into())).unwrap(), Removal::OfflineOnly);
+        assert_eq!(mode(Some("1".into())).unwrap(), Removal::OfflineOnly);
+        assert!(mode(Some("invalid".into())).is_err());
+    }
+
+    #[test]
+    fn delete_by_id_is_registered() {
+        assert!(
+            brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>(
+            )
+            .flat_map(|entry| (entry.0.routes)())
+            .any(|route| route.path == "/api/devices/:device_id" && route.methods & 1 != 0)
+        );
+    }
+
+    #[test]
+    fn admin_delete_is_registered() {
         const DELETE: u16 = 1;
         let registered = brz_http_server::__private::inventory::iter::<
             crate::__http_registry_http_apis::Entry,
@@ -623,7 +761,7 @@ mod tests {
         assert!(!DEVICE_RECORD_FOR_UPDATE_QUERY.contains("LIMIT"));
         assert_eq!(
             UPDATE_DEVICE_INACTIVE_QUERY,
-            "UPDATE kinds SET is_active=0, updated_at=? WHERE kinds.id = ?"
+            "UPDATE kinds SET is_active=0, updated_at=now() WHERE kinds.id = ?"
         );
         assert!(
             ACTIVE_SUBTASK_BY_EXECUTOR_QUERY.contains("subtasks.executor_name IN (?, ?)"),
@@ -632,6 +770,26 @@ mod tests {
         assert!(
             ACTIVE_SUBTASK_BY_EXECUTOR_QUERY.contains("subtasks.status IN ('PENDING', 'RUNNING')"),
             "{ACTIVE_SUBTASK_BY_EXECUTOR_QUERY}"
+        );
+        let with_instance = active_project_execution_query(true);
+        assert!(
+            with_instance.contains("AND runtime_instance_id IN ('', ?)"),
+            "{with_instance}"
+        );
+        assert!(
+            with_instance.contains(&format!(
+                "AND (status IN ('waiting_runtime', 'pending_approval', 'queued') \
+                OR (status IN ({CAPACITY_STATUSES}) \
+                AND (lease_expires_at IS NULL \
+                OR lease_expires_at IN ({UNSET_LEASE_DATETIMES}) \
+                OR lease_expires_at >= ?)))"
+            )),
+            "{with_instance}"
+        );
+        let without_instance = active_project_execution_query(false);
+        assert!(
+            !without_instance.contains("runtime_instance_id"),
+            "{without_instance}"
         );
     }
 

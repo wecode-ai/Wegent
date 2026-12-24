@@ -18,7 +18,7 @@ mod git_info;
 mod request;
 
 use brz_http_server::StatusCode;
-use brz_mysql::{FromMysqlRow, Json};
+use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use serde_json::Value;
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 
@@ -33,6 +33,90 @@ use request::UserUpdate;
 /// `shared.utils.crypto`-backed `security.get_password_hash` cost
 /// (`passlib` `CryptContext(schemes=["bcrypt"])` default).
 const BCRYPT_COST: u32 = bcrypt::DEFAULT_COST;
+#[derive(Default, serde::Deserialize)]
+struct DeleteGitTokenQuery {
+    git_info_id: Option<String>,
+}
+
+fn remaining_tokens(
+    current: &Value,
+    domain: &str,
+    id: Option<&str>,
+) -> Result<Value, FastApiError> {
+    let (key, value) = match id.filter(|s| !s.is_empty()) {
+        Some(id) => ("id", id),
+        None => ("git_domain", domain),
+    };
+    let mut items = match current {
+        Value::Null => Vec::new(),
+        Value::Array(entries) if entries.iter().all(Value::is_object) => entries.clone(),
+        _ => {
+            return Err(FastApiError::detail(
+                StatusCode::BAD_REQUEST,
+                "Invalid git_info",
+            ));
+        }
+    };
+    if !value.is_empty() {
+        items.retain(|item| item.get(key).and_then(Value::as_str) != Some(value));
+    }
+    Ok(Value::Array(items))
+}
+
+#[brz_http_server::delete("/api/users/me/git-token/*git_domain")]
+async fn delete_git_token(
+    #[inject(state)] state: &AppState,
+    #[auth] user: SessionUser,
+    git_domain: &str,
+    query: brz_http_server::Query<DeleteGitTokenQuery>,
+) -> Result<UserView, FastApiError> {
+    let user = user.0;
+    let current = user.git_info.0.to_value();
+    let remaining = remaining_tokens(&current, git_domain, query.git_info_id.as_deref())?;
+    let changes = (current != remaining).then(|| Change {
+        column: "git_info",
+        value: python_json_value(&remaining),
+    });
+    let bad_request = |message| FastApiError::detail(StatusCode::BAD_REQUEST, message);
+    flush_user(
+        state,
+        user.id,
+        &user.user_name,
+        step2_plan(true, changes.as_slice()),
+    )
+    .await
+    .map_err(bad_request)?;
+    let refreshed = read_user(state, user.id)
+        .await
+        .map_err(bad_request)?
+        .into_user_row();
+    Ok(current_user_response(
+        &refreshed,
+        state.user_profile.current_user_ext(&refreshed),
+        stored_git_info(&refreshed),
+    ))
+}
+
+#[test]
+fn delete_token_prefers_id_and_falls_back_to_all_domain_matches() {
+    let entries = serde_json::json!([{"id":"a","git_domain":"repo/team"},{"id":"b","git_domain":"repo/team"},{"git_domain":"other"}]);
+    assert_eq!(
+        remaining_tokens(&entries, "other", Some("a")).unwrap(),
+        serde_json::json!([entries[1], entries[2]])
+    );
+    assert_eq!(
+        remaining_tokens(&entries, "repo/team", Some("unknown")).unwrap(),
+        entries
+    );
+    assert_eq!(
+        remaining_tokens(&entries, "repo/team", Some("")).unwrap(),
+        serde_json::json!([entries[2]])
+    );
+    assert_eq!(
+        remaining_tokens(&Value::Null, "other", None).unwrap(),
+        serde_json::json!([])
+    );
+}
 
 /// `PUT /api/users/me`: the update free function, injecting the
 /// process-lifetime application state.
@@ -45,13 +129,27 @@ async fn update_current_user_route(
     update_current_user(state, user.0, body).await
 }
 
+/// Update a login's repository accounts with the same provider validation,
+/// credential persistence and account cache invalidation as a profile edit.
+pub async fn update_git_accounts(
+    state: &AppState,
+    user: &UserRow,
+    entries: Vec<serde_json::Map<String, Value>>,
+) -> Result<(), String> {
+    let update = UserUpdate {
+        git_info: Some(entries),
+        ..Default::default()
+    };
+    apply_update(state, user, &update).await.map(|_| ())
+}
+
 /// Handler body for `PUT /api/users/me`.
 async fn update_current_user(
     state: &AppState,
     user: UserRow,
     body: Value,
 ) -> Result<UserView, FastApiError> {
-    let update = UserUpdate::decode(&body)?;
+    let update = UserUpdate::decode_with(body, state.user_profile.as_ref())?;
     // The endpoint wraps `update_current_user` + `_build_user_response` in a
     // `try/except Exception` that re-raises `HTTPException(400, str(error))`.
     let refreshed = apply_update(state, &user, &update)
@@ -103,6 +201,15 @@ async fn apply_update(
     user: &UserRow,
     update: &UserUpdate,
 ) -> Result<UserRow, String> {
+    if let Some(incoming) = update.git_info.as_deref()
+        && state.user_git_info_mask.prevalidate(incoming)?
+    {
+        let validated = git_info::validate_entries(&state.git_http, incoming).await?;
+        state
+            .user_git_info_mask
+            .save_validated(&state.git_http, incoming, &validated)
+            .await?;
+    }
     let mut new_user_name: Option<String> = None;
     let mut new_email: Option<String> = None;
     let mut new_git_info: Option<Vec<Value>> = None;
@@ -214,23 +321,20 @@ async fn apply_update(
     }
 
     let plan = step2_plan(dirty, &changes);
-    if let Some(update) = plan.update {
-        execute_update(&state.mysql, user.id, update).await?;
-    }
-    if plan.invalidate {
-        // The `User` `after_update` listener runs during flush, before COMMIT.
-        invalidate_user_cache(state, user.id, &cache_name).await?;
-    }
-    if plan.commit {
-        state
-            .mysql
-            .execute("COMMIT", ())
-            .await
-            .map_err(|error| error.to_string())?;
-    }
+    flush_user(state, user.id, &cache_name, plan).await?;
 
     // `db.refresh(user)`: re-read the row after the commit.
     let mut refreshed = read_user(state, user.id).await?;
+
+    // Source detaches this after the first refresh, before the optional
+    // deployment-specific masking commit. Keep the originating request context.
+    if let Some(target) = target_change {
+        let notifier = std::sync::Arc::clone(&state.device_notifier);
+        let user_id = user.id;
+        tokio::spawn(async move {
+            notifier.changed(user_id, &target).await;
+        });
+    }
 
     // The application patch (`patched_update_current_user` step 3) re-masks the
     // refreshed `git_info` and commits it a second time whenever the masked
@@ -247,17 +351,6 @@ async fn apply_update(
                 tracing::warn!(%error, user_id = user.id, "git_info masking write failed");
             }
         }
-    }
-
-    // `_send_default_device_notification_async` is a detached side effect that
-    // needs the IM channel subsystem; it is reported as a missing capability
-    // rather than silently dropped. The response is not affected.
-    if let Some(target) = target_change {
-        tracing::warn!(
-            user_id = user.id,
-            %target,
-            "default_execution_target changed; IM notification subsystem is not migrated"
-        );
     }
 
     Ok(refreshed.into_user_row())
@@ -284,6 +377,11 @@ async fn read_user(state: &AppState, id: i32) -> Result<UserEntityRow, String> {
     row.ok_or_else(|| "User not found".to_string())
 }
 
+/// Refresh a committed user directly from MySQL, bypassing cached lookups.
+pub(crate) async fn refresh_user_row(state: &AppState, id: i32) -> Result<UserRow, String> {
+    read_user(state, id).await.map(UserEntityRow::into_user_row)
+}
+
 /// The source's PyMySQL driver renders `db.refresh(user)` as a single text
 /// `COM_QUERY` with the id inlined; [`USER_ENTITY_BY_ID_QUERY`] stays prepared
 /// for callers outside this recorded exchange. The projection and predicate are
@@ -305,13 +403,13 @@ async fn write_masked_git_info(
         column: "git_info",
         value: python_json_value(&masked),
     };
-    execute_update(&state.mysql, id, std::slice::from_ref(&change)).await?;
-    invalidate_user_cache(state, id, cache_name).await?;
-    state
-        .mysql
-        .execute("COMMIT", ())
-        .await
-        .map_err(|error| error.to_string())?;
+    flush_user(
+        state,
+        id,
+        cache_name,
+        step2_plan(true, std::slice::from_ref(&change)),
+    )
+    .await?;
     read_user(state, id).await
 }
 
@@ -327,16 +425,31 @@ async fn hash_credential(credential: String) -> Result<String, String> {
 /// The ORM `UPDATE users SET … , updated_at=now() WHERE users.id = …` with only
 /// the changed columns, in table order, as one text `COM_QUERY` with the values
 /// inlined the way the source's PyMySQL driver renders them.
-async fn execute_update(
-    mysql: &brz_mysql::MysqlService,
+async fn flush_user(
+    state: &AppState,
     id: i32,
-    changes: &[Change],
+    cache_name: &str,
+    plan: Step2Plan<'_>,
 ) -> Result<(), String> {
-    mysql
-        .execute(update_statement(id, changes).as_str(), ())
+    if !plan.commit {
+        return Ok(());
+    }
+    state
+        .mysql
+        .with_transaction(async |tx| {
+            if let Some(changes) = plan.update {
+                tx.execute(update_statement(id, changes).as_str(), ())
+                    .await?;
+            }
+            if plan.invalidate {
+                invalidate_user_cache(state, id, cache_name)
+                    .await
+                    .map_err(|reason| brz_mysql::MysqlError::InvalidQuery { reason })?;
+            }
+            Ok(())
+        })
         .await
-        .map_err(|error| error.to_string())?;
-    Ok(())
+        .map_err(|error| error.to_string())
 }
 
 /// The source driver's single text `COM_QUERY` for one ORM flush: each changed

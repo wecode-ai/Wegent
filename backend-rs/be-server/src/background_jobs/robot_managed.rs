@@ -222,24 +222,12 @@ fn source_labels_match(row: &Execution, document: &Value) -> bool {
 pub(crate) async fn complete(
     app: &AppState,
     event: &crate::internal_callback::completion::TaskCompletedEvent<'_>,
+    document: &Value,
 ) -> Result<bool> {
     if !matches!(event.status, "COMPLETED" | "FAILED" | "CANCELLED") {
         return Ok(false);
     }
-    let tables = app.task_store.table_templates();
-    let routed = app
-        .mysql
-        .route(crate::task_routing::ByTaskId(event.task_id as u64));
-    let (document,): (Json<Value>,) = routed
-        .fetch_one(
-            format!(
-                "SELECT json FROM {} WHERE id=? AND user_id=? AND kind='Task'",
-                tables.tasks
-            ),
-            (event.task_id, event.user_id),
-        )
-        .await?;
-    let Some(id) = document.0["metadata"]["labels"]["projectRobotExecutionId"]
+    let Some(id) = document["metadata"]["labels"]["projectRobotExecutionId"]
         .as_str()
         .and_then(|id| id.parse::<i64>().ok())
     else {
@@ -278,9 +266,25 @@ pub(crate) async fn authorize_task(app: &AppState, task_id: i64, owner: i64) -> 
     else {
         return Ok(true);
     };
+    authorize_turn(app, task_id, owner, id, &document.0).await
+}
+
+pub(crate) async fn authorize_turn(
+    app: &AppState,
+    task_id: i64,
+    owner: i64,
+    id: i64,
+    task: &Value,
+) -> Result<bool> {
     let row: Option<Execution> = app.mysql.fetch_optional(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? AND executor_owner_user_id=? AND runtime_task_id=? AND execution_environment='wegent' AND status IN ('claimed','running')"),(id,owner,task_id.to_string())).await?;
-    let Some(row) = row else { return Ok(false) };
+    let Some(row) = row.filter(|row| source_labels_match(row, task)) else {
+        return Ok(false);
+    };
     authority::authorized(app, &row).await
+}
+
+fn may_deliver(row: &Execution) -> bool {
+    !super::model::revoked_cancellation(&row.status, &row.execution_note)
 }
 
 async fn settle(
@@ -305,12 +309,21 @@ async fn settle(
         let Some(issue) = store::locked(tx,"task",&row.loop_item_id).await? else { return Ok(projection::Effects::default()) };
         let current: Option<Execution> = tx.fetch_optional(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? FOR UPDATE"),(row.id,)).await?;
         let Some(current) = current.filter(|current| current.version == row.version && current.runtime_task_id == row.runtime_task_id && matches!(current.status.as_str(),"claimed"|"running"|"cancel_requested")) else { return Ok(projection::Effects::default()) };
-        let authorized = authority::authorized_on(app,&mut &mut *tx,&current,Some(&issue)).await
+        // Regranting a resource cannot revive a revoked attempt.
+        let authorized = may_deliver(&current) && authority::authorized_on(app,&mut &mut *tx,&current,Some(&issue)).await
             .map_err(|error|brz_mysql::MysqlError::InvalidQuery{reason:error.to_string()})?;
-        let (status, detail) = if authorized { (status, detail) } else { ("cancelled", "Execution authorization revoked") };
         let observed = if status == "completed" { "succeeded" } else { status };
-        tx.execute("UPDATE loop_item_executions SET status=?,completed_at=UTC_TIMESTAMP(6),observed_state=?,observed_at=UTC_TIMESTAMP(6),sync_state='in_sync',version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(status,observed,current.id)).await?;
-        projection::terminal_on(tx,app,&current,status,detail,"managed_task_completed",chrono::Utc::now().naive_utc(),true).await
+        let mut current = current;
+        let (status, detail, note) = if authorized {
+            (status, detail, "managed_task_completed")
+        } else {
+            if may_deliver(&current) {
+                current.execution_note = format!("{}issue_or_resource_unavailable", wegent_project_coordination::loop_item_executions::REVOCATION_NOTE_PREFIX);
+            }
+            ("cancelled", "", super::model::AUTHORIZATION_REVOKED)
+        };
+        tx.execute("UPDATE loop_item_executions SET status=?,completed_at=UTC_TIMESTAMP(6),observed_state=?,observed_at=UTC_TIMESTAMP(6),sync_state='in_sync',execution_note=?,termination_reason=IF(?,termination_reason,?),version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(status,observed,current.execution_note.as_str(),authorized,note,current.id)).await?;
+        projection::terminal_on(tx,app,&current,status,detail,note,chrono::Utc::now().naive_utc(),true).await
     }).await?;
     projection::publish(app, effects).await
 }
@@ -432,6 +445,17 @@ mod tests {
             start_requested_at: None,
             completed_at: None,
         }
+    }
+
+    #[test]
+    fn regranting_access_cannot_publish_a_revoked_managed_attempt() {
+        let mut row = execution();
+        row.status = "cancel_requested".into();
+        row.execution_note = "Runtime cancellation requested".into();
+        assert!(may_deliver(&row));
+        row.execution_note =
+            "Collaboration authorization revoked: issue_or_resource_unavailable".into();
+        assert!(!may_deliver(&row));
     }
 
     #[test]

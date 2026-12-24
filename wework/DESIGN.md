@@ -152,6 +152,11 @@ Rules:
   margins; fix or reuse the shared component.
 - Keep a single left and right content edge down a vertical flow so headings,
   metadata rows, containers, and body copy share one alignment axis.
+- Align visible glyphs optically. Check the edges of headings and the visual
+  center of single-line labels against adjacent icons and button surfaces in
+  Chinese and English. Font metrics can leave text visibly off-center even
+  when the line box is centered. Apply any measured correction to the shared
+  label style, keeping the hit area and focus ring stationary.
 - When a row begins with a borderless ghost control, offset its leading edge by
   its horizontal padding so the visible icon or label aligns optically with the
   heading and body text above and below.
@@ -456,10 +461,13 @@ Use one height within an action group. A visible icon can remain `16px` inside
 a larger hit area. Mobile targets remain at least `44px × 44px` even though the
 desktop UI is denser.
 
-Tabs are compact neutral containers: `28px` high, `10px` outer radius, `8px`
-inner hover/active surface, `8px` horizontal padding, `8px` icon-label gap, and
-`14px` text. Inactive text is secondary; active text is primary. Close controls
-may reveal on hover/focus but must remain keyboard accessible.
+App-shell tabs are `28px` high with a `10px` outer radius, an `8px` inner radius
+for hover and selection, `8px` horizontal padding, an `8px` icon-label gap and
+`14px` text. Use secondary text for inactive tabs and primary text for the
+active tab. Close controls may reveal on hover or focus and must remain
+keyboard accessible.
+For mutually exclusive settings and filters within one view, see
+[sliding segmented controls](#68-sliding-segmented-controls).
 
 ### 5.3 Sidebar
 
@@ -469,6 +477,13 @@ may reveal on hover/focus but must remain keyboard accessible.
   screenshot-matched review artifacts must use that width.
 - Sidebar rows are `30px` high with a `10px` radius, `8px–10px` horizontal
   padding, `14px` text, and an ordinary `16px` icon.
+- Align the title with the leading icon column and Search with the trailing
+  action column. Center adjacent menu and disclosure buttons on the row axis.
+  Their icon boxes, hit areas, and hover backgrounds must match in size and
+  stay aligned on hover, keyboard focus, selection, and expansion. Check the
+  rendered minimum dimensions of nested controls as well as their wrappers.
+- Reserve a leading icon column for optional project badges. Sibling labels
+  must start on the same vertical line with or without a badge.
 - Leading status icons may occupy reserved indentation only when their negative
   offset is fully contained by the row's left padding. Keep icons in the normal
   flex flow for shallow pinned and top-level task rows so the glyph and its hit
@@ -884,6 +899,22 @@ sequenceDiagram
   until row hover or keyboard focus and appear in a consistent order, rather
   than repeating permanently beneath every item.
 
+#### Panel action rows
+
+Use [`PanelActionRow`](../packages/collaboration/src/controls/PanelActionRow.tsx)
+for a single action in a padded panel. For an existing selector or composite
+row, reuse [`panelActionRowLayout`](../packages/collaboration/src/controls/recipes.ts)
+on its own trigger. Keep menu, sidebar and settings row spacing independent.
+
+- Align the first icon and trailing value with the ends of the section divider.
+  Extend the hit area and highlight `8px` past each end. With `12px` of panel
+  padding, this leaves `4px` between the highlight and the inside of the border.
+- Reserve that space in every state. Hover, keyboard focus and expansion keep
+  content fixed. Keep the focus ring visible inside the row and prevent the
+  hit area from overlapping adjacent actions or creating horizontal scrolling.
+- Check the [Storybook examples](src/stories/PanelActionRow.stories.tsx) with
+  a long label and a disabled action. The label truncates before the count moves.
+
 ### 6.4 Dropdowns and popovers
 
 Dropdown and popover surfaces use:
@@ -1031,6 +1062,43 @@ Neither scrollbar may add a permanent footer gutter or change the column width.
 Constrain third-party intrinsic measurement wrappers to the viewport width so a
 long unbroken card title cannot widen or clip the card, and reserve a small
 content inset so card edges do not overlap the vertical thumb.
+
+### 6.8 Sliding segmented controls
+
+Use the shared [`SegmentedControl`](../packages/collaboration/src/controls/SegmentedControl.tsx)
+for small sets of mutually exclusive settings and filters within a view.
+All segmented controls use the same sliding indicator, including compact
+settings and the Agent capability source. Use tabs for page navigation.
+See the [Storybook example](src/stories/SegmentedControl.stories.tsx).
+
+- **Track.** Keep segments in one row with equal widths and no gap. If the
+  track needs horizontal scrolling, scroll its parent so the indicator stays
+  aligned with the selected segment. Use a borderless neutral track,
+  a `12px` outer radius and a `3px` inset. Each segment is at least `32px` high
+  on desktop. Preserve a minimum `44px × 44px` touch target on mobile.
+- **Selection.** Place one rounded surface behind the selected label. Use a
+  `9px` radius, a subtle `1px` ring and `shadow-sm`. Use the background token
+  on a lightly tinted track in light mode and a translucent light surface on
+  a darker track in dark mode. Give the active label primary text contrast.
+  Hover may tint an inactive segment without moving the selection.
+- **Motion.** Reflect selection changes immediately. Slide only the selection surface
+  using `translateX` in steps of its own width over `300ms` with
+  `cubic-bezier(0.32, 0, 0.2, 1)`. Keep labels, icons, counts and the surrounding
+  layout stationary. Resizing must keep the surface aligned with the selected
+  segment. With reduced motion, switch immediately.
+- **Keyboard and accessibility.** Give the group an accessible name. Keep the
+  shared radio group semantics, one Tab stop, visible keyboard focus and
+  arrow-key selection that skips disabled options. Hide the decorative
+  indicator and redundant icons from assistive technology.
+
+In [Cloud Work](dsh/ui-cloud-work/src/CloudWorkDevices.tsx), Online, Offline
+and All filter the same device list. Pair each label with a `14px` line icon
+and a secondary count in tabular numerals. At a control content width of
+`275px` or less, reduce the gap from `6px` to `4px`. At `255px` or less, hide
+the icons and retain labels and counts. Switch between short, long and empty
+lists during review. The page must stay horizontally aligned as scrollbars
+appear or disappear. The filter row and list origin must stay at the same
+height when the selected device details change.
 
 ## 7. Interaction and state
 
@@ -2254,6 +2322,9 @@ Codex motion is short and functional:
 - deliberate composer footer entry may use a soft `350ms` spring with very low
   bounce when it explains continuity.
 
+The [segmented control indicator](#68-sliding-segmented-controls) uses a
+longer transition to show which selection changed.
+
 Use motion for continuity, hierarchy, or active status. Do not animate merely
 to make a screen feel lively. Avoid large full-window slides, decorative loops,
 parallax, and staggered card entrances. Respect `prefers-reduced-motion`; remove
@@ -2517,7 +2588,9 @@ flowchart LR
   Runtime[Visible runtime tasks and lifecycle read state] --> Tasks[Task updates]
   Cloud[Persistent cloud inbox and server read state] --> Collaboration[Collaboration]
   Cloud --> General[Other notifications]
+  Runtime --> Alerts[Stand-in alerts]
   Tasks --> Bell[Category popover and total badge]
+  Alerts --> Bell
   Collaboration --> Bell
   General --> Bell
   Bell --> Dock[macOS Dock count]
@@ -2531,7 +2604,7 @@ flowchart LR
 - Only visible runtime tasks count. A stored lifecycle key whose task has been
   removed from the runtime work list must not produce a notification or badge.
 - The bell opens a compact category index, inspired by message inboxes. Show
-  Task updates, Collaboration, and Other notifications as separate rows with
+  Task updates, Stand-in alerts, Collaboration, and Other notifications as separate rows with
   each category's unread count and latest title. Selecting a row opens only
   that category's entries; never interleave unrelated events in one list.
   Keep the popover approximately 374px wide, with one 48px header and compact
@@ -2545,7 +2618,9 @@ flowchart LR
   first page. Cloud `assignment`, `mention`, `execution` and
   `issue_dispatch_assignment` events
   belong to Collaboration; every other cloud kind belongs to Other notifications
-  until given an explicit category in the product contract.
+  until given an explicit category in the product contract. Stand-in messages and
+  local processing results count under Stand-in alerts. An unread cloud assignment
+  takes precedence over its local result until acknowledged.
 - Make the full notification entry open its destination, including the icon,
   padding, and empty space below the title. Inline actions and input controls
   handle their own interaction without navigating. Paint hover backgrounds
@@ -2588,7 +2663,7 @@ flowchart LR
   ```
 
 - The bell's settings view is the single notification-preference surface.
-  Preferences are account-scoped and grouped by Task updates, Collaboration,
+  Preferences are account-scoped and grouped by Task updates, Stand-in alerts, Collaboration,
   and Other notifications. Each category exposes only channels that it can
   actually deliver: in-app, system, and IM independently. Disabling in-app
   delivery prevents new unread items and acknowledges existing unread items in

@@ -65,6 +65,8 @@ const SEGMENT_STORAGE_PRESSURE = 'STAND_IN_SEGMENT_STORAGE_PRESSURE'
 const SEGMENT_SEARCH_TERM = '三个订单'
 const SEGMENT_DECISION = '先核对三个订单再提交'
 const SEGMENT_MEMORY = '接单前核对仓库库存'
+const SEGMENT_QUESTION = '继续处理这笔订单吗？'
+const SEGMENT_CONFIRMED = '已确认继续处理订单'
 const SEGMENT_CONTINUED = '已继续这一段并保留原对话'
 const SEGMENT_CLEANUP_REPLY = '清理后仍在原对话回复'
 const SEGMENT_PRESSURE_REPLY = '容量回收后继续原对话'
@@ -384,7 +386,24 @@ export function createDesktopScenario({
             'The tool must read the same logical conversation'
           )
           if (history.messages.some(message => message.content?.includes(SEGMENT_DECISION))) {
-            events = [assistantMessage(SEGMENT_CONTINUED)]
+            const answer = toolOutputText(body, 'continued-question')
+            if (answer === null) {
+              events = selectedToolCall(
+                'continued-question',
+                selectTool(body, 'request_user_input_async', {
+                  questions: [{ title: SEGMENT_QUESTION }],
+                })
+              )
+            } else {
+              assert.deepEqual(JSON.parse(answer), { accepted: true })
+              events = [
+                assistantMessage(
+                  modelRequestTexts(body, 'user').includes('确认继续处理')
+                    ? SEGMENT_CONFIRMED
+                    : SEGMENT_CONTINUED
+                ),
+              ]
+            }
             break
           }
           beforeCursor = history.beforeCursor
@@ -508,7 +527,8 @@ export function createDesktopScenario({
         }
       } else if (input.includes(FOLLOWUP)) {
         followupObserved = true
-        events = [assistantMessage('后续消息仍在第二段执行会话中。')]
+        // Keep the older session beyond automatic prefetch when restoring this conversation.
+        events = [assistantMessage('后续消息仍在第二段执行会话中。' + '\n\n记录明细。'.repeat(100))]
       } else if (input.includes(SECOND)) {
         assert.ok(
           !input.includes(FIRST),
@@ -853,6 +873,65 @@ export function createDesktopScenario({
       await restartDesktopApp()
       await bundledRuntime(control)
       await openStoryPrimary(control)
+      // Both the hidden completion notice and the visible reply contain this phrase.
+      const findInput = '[data-testid="conversation-find-input"]'
+      const scroller = CHAT + ' [data-testid="right-workspace-chat-scroll-area"]'
+      const older = scroller + ' [data-testid="load-older-runtime-transcript-button"]'
+      const measure = async selector =>
+        JSON.parse(await control.command('getElementMetrics', selector))[0]
+      const viewport = await storyUntil(
+        () => measure(scroller),
+        area => area?.scrollTop > 0 && area.scrollHeight - area.scrollTop - area.clientHeight <= 1,
+        uiTimeoutMs,
+        'The restored assistant history must be scrolled to the latest messages'
+      )
+      await control.command('nativePress', editor, {
+        key: process.platform === 'darwin' ? 'Meta+F' : 'Control+F',
+      })
+      await control.command('waitFor', findInput + ':focus', { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', older, { timeoutMs: uiTimeoutMs })
+      const opened = await measure(scroller)
+      assert.equal(opened.scrollHeight, viewport.scrollHeight, 'Find must not resize the history')
+      assert.equal(opened.scrollTop, viewport.scrollTop, 'Find must preserve the reading position')
+      assert.ok(
+        (await measure(older)).bottom <= opened.top,
+        'Older history must scroll out of view'
+      )
+      await control.command('scrollToRatioAsUser', scroller, { value: '0' })
+      await storyUntil(
+        () => measure(older),
+        button => button && button.top >= opened.top && button.bottom <= opened.bottom,
+        uiTimeoutMs,
+        'The older history action must be reachable at the top'
+      )
+      await control.command('fill', findInput, { value: '独立工作' })
+      await storyUntil(
+        async () =>
+          JSON.parse(
+            await control.command(
+              'getConversationSearchHighlightMetrics',
+              CHAT + ' [data-testid="assistant-message-content"]',
+              { text: '独立工作的结果已回到同一个助理入口。' }
+            )
+          ),
+        metrics =>
+          metrics.ranges.some(
+            range =>
+              range.text === '独立工作' &&
+              range.height > 0 &&
+              range.top >= opened.top &&
+              range.bottom <= opened.bottom
+          ),
+        uiTimeoutMs,
+        'The first search hit must highlight the visible reply without stepping'
+      )
+      assert.match(
+        (await control.command('getText', '[data-testid="conversation-find-count"]')).trim(),
+        /^1 \/ 1 (?:results|个结果)$/,
+        'The hidden activity notification must not count as a search hit'
+      )
+      await control.command('nativePress', findInput, { key: 'Escape' })
+      await control.command('waitFor', findInput, { visible: false, timeoutMs: uiTimeoutMs })
       await readRuntimeSkillInConversation(control, editor, 'after', current.threadId)
       // The skill checks add turns, so navigate to the now-virtualized follow-up.
       const previews = `${CHAT} [data-testid="message-turn-navigation-preview"]`
@@ -1218,6 +1297,56 @@ export function createDesktopScenario({
       // A delayed obsolete snapshot can still carry a higher cloud sequence.
       const beforePrune = await exportRetentionSnapshot(rpc, first.taskId, retentionThread, 2)
       await send(SEGMENT_CONTINUE, SEGMENT_CONTINUED)
+      const pending = await waitForMeasuredSegment(
+        active,
+        'The new turn must finish with its question pending'
+      )
+      assert.equal(pending.interactionStatus, 'awaitingUserReply')
+      const card = CHAT + ' [data-testid="request-user-input-card"]'
+      await control.command('waitFor', card, {
+        text: SEGMENT_QUESTION,
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      const scrollArea = CHAT + ' [data-testid="right-workspace-chat-scroll-area"]'
+      await control.command('scrollToRatioAsUser', scrollArea, { value: '0' })
+      await control.command('waitFor', CHAT + ' [data-testid="message-assistant"]', {
+        text: ASYNC_RESULT,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('scrollToRatioAsUser', scrollArea, { value: '1' })
+      for (const [role, text] of [
+        ['user', SEGMENT_CONTINUE],
+        ['assistant', SEGMENT_CONTINUED],
+      ]) {
+        await control.command('waitFor', CHAT + ' [data-testid="message-' + role + '"]', {
+          text,
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+      }
+      const historyText = await control.command('getText', scrollArea)
+      const previousReply = historyText.lastIndexOf(ASYNC_RESULT)
+      const question = historyText.lastIndexOf(SEGMENT_CONTINUE)
+      const currentReply = historyText.lastIndexOf(SEGMENT_CONTINUED)
+      assert.ok(
+        previousReply >= 0 && previousReply < question && question < currentReply,
+        'The newest question and reply must follow the previous response: ' +
+          historyText.slice(-800)
+      )
+      await control.command(
+        'fill',
+        card + ' [data-testid="request-user-input-custom-question_1"]',
+        { value: '确认继续处理' }
+      )
+      await control.command(
+        'clickWhenEnabled',
+        card + ' [data-testid="request-user-input-submit-button"]'
+      )
+      await control.command('waitFor', CHAT + ' [data-testid="message-assistant"]', {
+        text: SEGMENT_CONFIRMED,
+        timeoutMs: modelResponseTimeoutMs,
+      })
       const current = await active()
       assert.equal(current.taskId, first.taskId)
       assert.notEqual(current.threadId, retentionThread)
@@ -1230,6 +1359,33 @@ export function createDesktopScenario({
         beforeCursor: cursor,
       })
       assert.equal(page.sessionThreadId, retentionThread)
+
+      const findShortcut = process.platform === 'darwin' ? 'Meta+F' : 'Control+F'
+      const findBar = '[data-testid="conversation-find-bar"]'
+      const findInput = '[data-testid="conversation-find-input"]'
+      const settledFindCount =
+        '[data-testid="conversation-find-bar"]:has([data-testid="conversation-find-input"]:not([aria-busy="true"])) [data-testid="conversation-find-count"]'
+      await control.command('nativePress', editor, { key: findShortcut })
+      await control.command('waitFor', findInput, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('fill', findInput, { value: SEGMENT_SEARCH_TERM })
+      await control.command('waitFor', settledFindCount, { text: '1 / 1', timeoutMs: uiTimeoutMs })
+      assert.match(
+        (await control.command('getText', settledFindCount)).trim(),
+        /^1 \/ 1 (?:results|个结果)$/,
+        'Assistant historical search must find exactly one match'
+      )
+      assert.equal(
+        Number(await control.command('getElementCount', '[data-testid="conversation-find-retry"]')),
+        0,
+        'Assistant historical search should resolve without retry errors'
+      )
+      await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
+        text: SEGMENT_DECISION,
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('nativePress', findInput, { key: 'Escape' })
+      await control.command('waitFor', findBar, { visible: false, timeoutMs: uiTimeoutMs })
 
       await restartDesktopApp({
         appEnvironmentOverrides: { WEWORK_E2E_ASSISTANT_SEGMENT_RETENTION_MS: '10000' },

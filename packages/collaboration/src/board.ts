@@ -8,6 +8,7 @@ import {
   type CollaborationTranslate,
 } from './i18n'
 
+import { configuredStatuses, defaultStatuses } from './projectStatuses'
 import type { CollaborationIssue, CollaborationProject, CollaborationStatus } from './types'
 
 export interface CollaborationBoardGroup {
@@ -101,18 +102,8 @@ export function projectStatuses(
   messages: (typeof collaborationMessages)['zh-CN'] | (typeof collaborationMessages)['en'],
   translate: CollaborationTranslate
 ): CollaborationStatus[] {
-  const statuses = project.board_config?.statuses
-  return statuses && statuses.length > 0
+  const statuses = configuredStatuses(project)
+  return statuses
     ? localizeStandardStatuses(statuses, translate)
-    : [
-        { id: 'inbox', name: messages.statusInbox, color: 'gray' },
-        { id: 'pending', name: messages.statusPending, color: 'blue' },
-        {
-          id: 'in_progress',
-          name: messages.statusInProgress,
-          color: 'orange',
-        },
-        { id: 'in_review', name: messages.statusInReview, color: 'purple' },
-        { id: 'completed', name: messages.statusCompleted, color: 'green' },
-      ]
+    : defaultStatuses.map(({ id, label, color }) => ({ id, name: messages[label], color }))
 }

@@ -255,6 +255,7 @@ export interface WeworkContributionMap {
   readonly 'wework.action': WeworkContribution
   readonly 'wework.app': WeworkContribution
   readonly 'wework.plugins.action': WeworkContribution
+  readonly 'wework.browser.page': WeworkContribution & { pages: readonly string[] }
   readonly 'wework.board.card.status': WeworkContribution
   readonly 'wework.composer.action': WeworkContribution
   readonly 'wework.composer.prediction': WeworkContribution
@@ -508,6 +509,11 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'wework.action': { kind: 'list'; scope: 'root' }
     'wework.app': { kind: 'list'; scope: 'root' }
     'wework.plugins.action': { kind: 'list'; scope: 'root' }
+    'wework.browser.page': {
+      kind: 'list'
+      scope: 'session-maybe'
+      owner: { reload(): void }
+    }
     'wework.board.card.status': {
       kind: 'list'
       scope: 'root'

@@ -24,7 +24,7 @@ struct InstallationName {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginRevision {
-    pub(super) id: i64,
+    pub(in crate::plugins_installed) id: i64,
     pub(super) name: String,
     pub(super) revision: i64,
 }
@@ -96,7 +96,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
     }
 
     /// Stop acquiring new keys at the shared deadline, then drain owned leases.
-    pub(super) async fn acquire_names_until(
+    pub(in crate::plugins_installed) async fn acquire_names_until(
         redis: Option<&'a R>,
         user_id: i64,
         names: Vec<String>,
@@ -119,23 +119,15 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         let wait_deadline = wait_deadline.filter(|_| names.len() == 1);
         let mut acquired: Option<Self> = None;
         for name in names {
-            let outcome = async {
-                let mut random = [0u8; 16];
-                getrandom::getrandom(&mut random)
-                    .map_err(|_| coordination_error("plugin_write_unavailable"))?;
-                let token = random.iter().map(|byte| format!("{byte:02x}")).collect();
-                let attempt_deadline = wait_deadline
-                    .unwrap_or_else(|| (Instant::now() + Duration::from_secs(1)).min(deadline));
-                Self::acquire_named_token(
-                    redis,
-                    user_id,
-                    &name,
-                    token,
-                    attempt_deadline,
-                    wait_deadline.is_none(),
-                )
-                .await
-            }
+            let attempt_deadline = wait_deadline
+                .unwrap_or_else(|| (Instant::now() + Duration::from_secs(1)).min(deadline));
+            let outcome = Self::acquire_single(
+                redis,
+                user_id,
+                &name,
+                wait_deadline.is_none(),
+                attempt_deadline,
+            )
             .await;
             match outcome {
                 Ok(lease) => match acquired.as_mut() {
@@ -165,13 +157,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         getrandom::getrandom(&mut random)
             .map_err(|_| coordination_error("plugin_write_unavailable"))?;
         let token = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        let acquire_deadline = (Instant::now() + ACQUIRE_WAIT).min(deadline);
-        let attempt_deadline = if one_attempt {
-            (Instant::now() + Duration::from_secs(1)).min(deadline)
-        } else {
-            acquire_deadline
-        };
-        Self::acquire_named_token(redis, user_id, name, token, attempt_deadline, one_attempt).await
+        Self::acquire_named_token(redis, user_id, name, token, deadline, one_attempt).await
     }
 
     pub(crate) fn include(&mut self, mut other: Self) {
@@ -221,6 +207,10 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
 
     pub(crate) fn installation_ids(&self) -> Option<&[i64]> {
         self.installations.as_deref()
+    }
+
+    pub(in crate::plugins_installed) fn owns_name(&self, name: &str) -> bool {
+        self.name == name && self.key.is_some()
     }
 
     pub(crate) fn owns_installation(&self, id: i64) -> bool {
@@ -286,23 +276,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         deadline: Instant,
     ) -> MysqlResult<Self> {
         let single_installation = matches!(ids, Some([_]));
-        let started = Instant::now();
-        let (names, ids) = tokio::time::timeout_at(
-            deadline,
-            mysql.with_transaction(async |tx| installation_scope(tx, user_id, ids).await),
-        )
-        .await
-        .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))
-        .inspect_err(|error| {
-            log_write_stage_error(
-                error,
-                user_id,
-                "installation_acquire",
-                "scope_mysql",
-                started,
-                Some(deadline),
-            );
-        })?;
+        let (names, ids) = installation_scope_until(mysql, user_id, ids, deadline).await?;
         let started = Instant::now();
         let lease = if single_installation {
             Self::acquire_receipt_names_until(redis, user_id, names, deadline).await
@@ -340,6 +314,13 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
             tokio::time::sleep_until(deadline).await;
         }
         result
+    }
+
+    pub(in crate::plugins_installed) async fn install_revisions<T: MysqlTransaction>(
+        &self,
+        tx: &mut T,
+    ) -> MysqlResult<Vec<PluginRevision>> {
+        read_named_revisions(tx, self.user_id, &self.name, &None, true).await
     }
 
     pub async fn read_plugin_revisions<T: MysqlTransaction>(
@@ -381,7 +362,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         Ok(())
     }
 
-    pub(super) async fn commit_plugin_revision<T: MysqlTransaction>(
+    pub(in crate::plugins_installed) async fn commit_plugin_revision<T: MysqlTransaction>(
         &self,
         tx: &mut T,
         expected: &PluginRevision,
@@ -391,7 +372,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
     }
 
     /// `advance_plugin_revision`: the write-revision CAS without a lease read.
-    async fn advance_plugin_revision<T: MysqlTransaction>(
+    pub(in crate::plugins_installed) async fn advance_plugin_revision<T: MysqlTransaction>(
         &self,
         tx: &mut T,
         expected: &PluginRevision,
@@ -447,9 +428,17 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         let one_attempt = names.len() > 1;
         let deadline = Instant::now() + OPERATION_BUDGET;
         let mut acquired: Option<PluginWriteLease<'a, R>> = None;
+        let wait = if one_attempt {
+            Duration::from_secs(1)
+        } else {
+            ACQUIRE_WAIT
+        };
         for name in &names {
+            let attempt_deadline = (Instant::now() + wait).min(deadline);
             let lease =
-                match Self::acquire_single(redis, user_id, name, one_attempt, deadline).await {
+                match Self::acquire_single(redis, user_id, name, one_attempt, attempt_deadline)
+                    .await
+                {
                     Ok(lease) => lease,
                     Err(error) => {
                         if let Some(group) = acquired {
@@ -528,7 +517,7 @@ pub(super) fn normalize_names(names: &mut Vec<String>) {
 
 /// `_response_scopes` followed by `acquire_plugin_write_locks`: the scope read
 /// projects ids only, then every installation's name is read separately.
-pub(super) async fn installation_scope<T: MysqlTransaction>(
+pub(in crate::plugins_installed) async fn installation_scope<T: MysqlTransaction>(
     tx: &mut T,
     user_id: i64,
     ids: Option<&[i64]>,
@@ -580,7 +569,7 @@ pub(super) async fn installation_scope<T: MysqlTransaction>(
 ///
 /// The source raises `HTTPException(404, "Installed plugin not found")` when
 /// the row vanished between the scope read and the name read.
-pub(super) async fn installed_write_name<T: MysqlTransaction>(
+pub(in crate::plugins_installed) async fn installed_write_name<T: MysqlTransaction>(
     tx: &mut T,
     user_id: i64,
     installed_id: i64,
@@ -603,13 +592,24 @@ pub(super) async fn read_revisions_for<T: MysqlTransaction>(
     name: &str,
     owned: &Option<Vec<i64>>,
 ) -> MysqlResult<Vec<PluginRevision>> {
+    read_named_revisions(tx, user_id, name, owned, false).await
+}
+
+/// The parent row does not exist yet during first installation.
+async fn read_named_revisions<T: MysqlTransaction>(
+    tx: &mut T,
+    user_id: i64,
+    name: &str,
+    owned: &Option<Vec<i64>>,
+    allow_missing: bool,
+) -> MysqlResult<Vec<PluginRevision>> {
     let statement = format!(
         "SELECT kinds.id, kinds.json FROM kinds WHERE kinds.user_id = {user_id} AND \
          kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' AND kinds.name = {}",
         crate::plugins_installed::sql_text::quote(name)
     );
     let rows: Vec<InstallationRevision> = tx.fetch_all(statement, ()).await?;
-    if rows.is_empty() {
+    if !allow_missing && rows.is_empty() {
         return Err(coordination_error("plugin_write_conflict"));
     }
     let mut revisions = Vec::with_capacity(rows.len());
@@ -644,4 +644,109 @@ pub(super) fn check_revision_count(
         return Err(coordination_error("plugin_write_conflict"));
     }
     Ok(())
+}
+
+async fn installation_scope_until<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    ids: Option<&[i64]>,
+    deadline: Instant,
+) -> MysqlResult<(Vec<String>, Vec<i64>)> {
+    let started = Instant::now();
+    tokio::time::timeout_at(
+        deadline,
+        mysql.with_transaction(async |tx| installation_scope(tx, user_id, ids).await),
+    )
+    .await
+    .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))
+    .inspect_err(|error| {
+        log_write_stage_error(
+            error,
+            user_id,
+            "installation_acquire",
+            "scope_mysql",
+            started,
+            Some(deadline),
+        );
+    })
+}
+
+// One poll window per installation write. Ownership alternates between the
+// scheduler and its tracked attempt. No guard or acquired lease spans a delay.
+#[derive(Default)]
+pub(in crate::plugins_installed) struct BatchLeasePoll(std::sync::Mutex<Option<PendingLease>>);
+
+pub(super) struct PendingLease {
+    pub(super) name: String,
+    pub(super) ids: Vec<i64>,
+    pub(super) until: Instant,
+}
+
+impl BatchLeasePoll {
+    pub(in crate::plugins_installed) fn next_poll(&self) -> Option<Instant> {
+        let pending = self.0.lock().expect("exclusive batch poll");
+        pending
+            .as_ref()
+            .map(|poll| (Instant::now() + ACQUIRE_RETRY).min(poll.until))
+    }
+
+    pub(in crate::plugins_installed) async fn acquire<'a, M: Mysql, R: Redis>(
+        &self,
+        mysql: &M,
+        redis: Option<&'a R>,
+        user_id: i64,
+        ids: &[i64],
+        deadline: Instant,
+    ) -> MysqlResult<PluginWriteLease<'a, R>> {
+        let pending = self.0.lock().expect("exclusive batch poll").take();
+        let poll = if let Some(poll) = pending {
+            if Instant::now() >= poll.until {
+                return Err(coordination_error("plugin_write_busy"));
+            }
+            poll
+        } else {
+            let (mut names, ids) =
+                installation_scope_until(mysql, user_id, Some(ids), deadline).await?;
+            normalize_names(&mut names);
+            if names.len() > 1 {
+                return PluginWriteLease::acquire_names_until(
+                    redis,
+                    user_id,
+                    names,
+                    Duration::ZERO,
+                    deadline,
+                )
+                .await
+                .map(|lease| lease.for_installations(ids));
+            }
+            PendingLease {
+                name: names.pop().expect("normalized scope has a name"),
+                ids,
+                until: (Instant::now() + ACQUIRE_WAIT).min(deadline),
+            }
+        };
+        self.poll_single(redis, user_id, poll).await
+    }
+
+    pub(super) async fn poll_single<'a, R: Redis>(
+        &self,
+        redis: Option<&'a R>,
+        user_id: i64,
+        poll: PendingLease,
+    ) -> MysqlResult<PluginWriteLease<'a, R>> {
+        // Reuse the same scope as the blocking Redis loop. Once acquired,
+        // read_plugin_revisions rechecks the name and IDs inside the transaction.
+        let redis = redis.ok_or_else(|| coordination_error("plugin_write_unavailable"))?;
+        match PluginWriteLease::acquire_single(redis, user_id, &poll.name, true, poll.until).await {
+            Ok(lease) => Ok(lease.for_installations(poll.ids)),
+            Err(error) => {
+                if plugin_write_error_code(&error) == Some("plugin_write_busy")
+                    && Instant::now() < poll.until
+                {
+                    *self.0.lock().expect("exclusive batch poll") = Some(poll);
+                }
+                Err(error)
+            }
+        }
+    }
 }

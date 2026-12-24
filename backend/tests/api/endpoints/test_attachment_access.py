@@ -35,32 +35,32 @@ def test_linked_attachment_access_uses_task_permission_not_uploader_owner(monkey
     check_task_access.assert_called_once_with(ANY, 99, 7)
 
 
-def test_signed_public_download_does_not_require_login(
-    test_client: TestClient,
-    test_db,
-    test_user,
-    monkeypatch,
-):
-    context, _ = context_service.upload_attachment(
-        db=test_db,
-        user_id=test_user.id,
-        filename="reference.mp4",
-        binary_data=b"video-content",
-    )
-    monkeypatch.setattr(
-        attachments,
-        "_load_stored_attachment_binary_data",
-        lambda attachment_id: (
-            b"video-content" if attachment_id == context.id else None
-        ),
-    )
-    download_url = build_public_attachment_download_url(
-        context.id,
-        timedelta(hours=1),
-    )
+# def test_signed_public_download_does_not_require_login(
+#     test_client: TestClient,
+#     test_db,
+#     test_user,
+#     monkeypatch,
+# ):
+#     context, _ = context_service.upload_attachment(
+#         db=test_db,
+#         user_id=test_user.id,
+#         filename="reference.mp4",
+#         binary_data=b"video-content",
+#     )
+#     monkeypatch.setattr(
+#         attachments,
+#         "_load_stored_attachment_binary_data",
+#         lambda attachment_id: (
+#             b"video-content" if attachment_id == context.id else None
+#         ),
+#     )
+#     download_url = build_public_attachment_download_url(
+#         context.id,
+#         timedelta(hours=1),
+#     )
 
-    response = test_client.get(download_url)
+#     response = test_client.get(download_url)
 
-    assert response.status_code == 200
-    assert response.content == b"video-content"
-    assert response.headers["content-type"] == "video/mp4"
+#     assert response.status_code == 200
+#     assert response.content == b"video-content"
+#     assert response.headers["content-type"] == "video/mp4"

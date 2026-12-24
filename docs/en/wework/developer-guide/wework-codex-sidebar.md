@@ -22,13 +22,13 @@ The shared `focus` control command establishes the focus prerequisite. In a back
 
 ## State ownership
 
-| Data                                       | Source of truth                                | Notes                                                                              |
-| ------------------------------------------ | ---------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Project names, roots, and kinds            | Executor project state                             | Covers legacy roots, multi-root `local-projects`, and `remote-projects`            |
-| Project order, pins, and appearance        | Executor project state                             | Uses `project-order`, `pinned-project-ids`, and `project-appearances`              |
+| Data                                       | Source of truth                              | Notes                                                                              |
+| ------------------------------------------ | -------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Project names, roots, and kinds            | Executor project state                       | Covers legacy roots, multi-root `local-projects`, and `remote-projects`            |
+| Project order, pins, and appearance        | Executor project state                       | Uses `project-order`, `pinned-project-ids`, and `project-appearances`              |
 | Task title, timestamps, and runtime status | Executor task state and remote summary cache | Task bodies are not cached; cached runtime status is always stopped                |
-| Task grouping, order, and pins             | Executor project state                             | Uses assignments, workspace hints, per-project thread order, and pinned thread IDs |
-| Expansion and scroll preferences           | Wework localStorage                            | UI-only preferences that do not affect Codex                                       |
+| Task grouping, order, and pins             | Executor project state                       | Uses assignments, workspace hints, per-project thread order, and pinned thread IDs |
+| Expansion and scroll preferences           | Wework localStorage                          | UI-only preferences that do not affect Codex                                       |
 
 Project UI ids normally derive from the state-owning device and project key. Resolved remote references use the target device and project key to preserve UI identity across synchronization; existing references retain their UI id during reconciliation. Data merging follows the project identity rules below rather than comparing numeric UI ids.
 
@@ -166,7 +166,7 @@ The Executor serializes updates with a device-local file lock, then flushes and 
 
 The owning device writes its own project state for both local and remote projects. The Backend routes remote requests.
 
-When Wework synchronizes remote-project descriptors into the local Executor, each non-empty batch is authoritative for the remote hosts represented in that batch. Executor updates the listed projects and removes stale projects for those hosts, including their order, pin, appearance, and task-assignment metadata. Hosts absent from the batch remain unchanged, and an empty batch does not clear remote projects, preventing a temporarily incomplete local view from deleting offline-device state.
+When Wework synchronizes remote-project descriptors into the local Executor, an initial full batch is authoritative for the remote hosts represented in that batch: Executor updates the listed projects and removes stale projects for those hosts, including their order, pin, appearance, and task-assignment metadata. Subsequent incremental updates with `incremental: true` update only changed projects while keeping existing `project-order` positions, and remove only explicitly listed `removedProjectIds` or confirmed deleted hosts (`removedHostIds`), preserving unchanged sibling projects on the same device. Hosts absent from the batch remain unchanged, and an empty batch does not clear remote projects, preventing a temporarily incomplete local view from deleting offline-device state.
 
 ## Offline remote task recovery
 

@@ -2,6 +2,59 @@ use super::tasks::indexed_codex_turn_id;
 use super::*;
 
 const MAX_STATELESS_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const SETTLING_LOCAL_TASK_PREDICTION_WAIT: Duration = Duration::from_secs(5);
+
+// The owning installation supplies all routing and execution settings. A remote
+// client can refresh only the stored cloud model's bearer and identity headers.
+pub(super) fn app_prediction_request(
+    source: &RuntimeTaskLink,
+    payload: &Value,
+) -> Result<ExecutionRequest, AppIpcError> {
+    let mut request = runtime_model_request(source, &Value::Null)?;
+    let config = &mut request.model_config;
+    let supplied = &payload["modelConfig"];
+    if config["wework_model_kind"] != "cloud" {
+        return Ok(request);
+    }
+    let invalid = || AppIpcError::new("bad_request", "Prediction model identity changed");
+    let selection = source
+        .runtime_handle
+        .get("modelSelection")
+        .or_else(|| source.runtime_handle.get("model_selection"))
+        .or_else(|| request.extra.get("modelSelection"))
+        .or_else(|| request.extra.get("model_selection"))
+        .ok_or_else(invalid)?;
+    let options = &selection["options"];
+    let owner = &options["weworkCloudModelResourceUserId"];
+    let owner = owner
+        .as_u64()
+        .or_else(|| owner.as_str()?.parse().ok())
+        .ok_or_else(invalid)?;
+    let reference = cloud_text_model_reference(supplied).ok_or_else(invalid)?;
+    if reference["name"] != config["model_id"]
+        || reference["type"] != selection["modelType"]
+        || reference["namespace"] != options["weworkCloudModelNamespace"]
+        || reference["resource_user_id"] != owner
+    {
+        return Err(invalid());
+    }
+    config["api_key"] = Value::String(string_field(supplied, "api_key").ok_or_else(invalid)?);
+    let mut headers = json!({});
+    for key in [
+        "X-Wegent-Model-Type",
+        "X-Wegent-Model-Namespace",
+        "X-Wegent-Model-User-Id",
+    ] {
+        headers[key] = supplied["default_headers"][key].clone();
+    }
+    headers["X-Wegent-Upstream-Header-wecode-executor"] = json!("codex");
+    headers["X-Wegent-Upstream-Header-wecode-source"] = json!("wegent-local");
+    if let Some(interface) = config.get("wework_model_interface") {
+        headers["X-Wegent-Model-Interface"] = interface.clone();
+    }
+    config["default_headers"] = headers;
+    Ok(request)
+}
 
 struct TextGenerationGuard {
     requests: Arc<Mutex<HashMap<String, Option<oneshot::Sender<()>>>>>,
@@ -41,11 +94,31 @@ impl RuntimeWorkRpcHandler {
         ))
     }
 
+    async fn wait_for_settling_local_task_for_prediction(
+        &self,
+        local_task_id: &str,
+        cancellation: &mut oneshot::Receiver<()>,
+    ) -> bool {
+        let mut settled = match self.active_local_execution_settlement(local_task_id) {
+            ActiveLocalExecutionSettlement::Inactive => return true,
+            ActiveLocalExecutionSettlement::Running => return false,
+            ActiveLocalExecutionSettlement::Settling(settled) => settled,
+        };
+        tokio::select! {
+            biased;
+            _ = cancellation => return false,
+            _ = tokio::time::timeout(SETTLING_LOCAL_TASK_PREDICTION_WAIT, settled.changed()) => {}
+        }
+        !self.is_active_local_task(local_task_id)
+    }
+
     pub(super) async fn predict_reply(&self, payload: Value) -> Result<Value, AppIpcError> {
         let request_id = string_field(&payload, "requestId")
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| AppIpcError::new("bad_request", "requestId is required"))?;
-        let (_guard, cancellation) = self.register_text_generation(request_id)?;
+        let remote_app =
+            request_id.starts_with(super::super::remote_task_access::APP_PREDICTION_PREFIX);
+        let (_guard, mut cancellation) = self.register_text_generation(request_id)?;
         let task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         self.require_device_task_address(
@@ -53,7 +126,10 @@ impl RuntimeWorkRpcHandler {
             runtime_session_id_from_payload(&payload).as_deref(),
         )?;
         let local_task_id = self.canonical_local_task_id(&task_id);
-        if self.is_active_local_task(&local_task_id) {
+        if !self
+            .wait_for_settling_local_task_for_prediction(&local_task_id, &mut cancellation)
+            .await
+        {
             return Ok(json!({"suggestion": null}));
         }
         let prediction = self.store.read_loaded_task(&local_task_id, |source| {
@@ -73,8 +149,12 @@ impl RuntimeWorkRpcHandler {
                 None => None,
             };
             Some(
-                runtime_model_request(source, &payload)
-                    .map(|request| (thread_id, expected_turn_id, request)),
+                if remote_app {
+                    app_prediction_request(source, &payload)
+                } else {
+                    runtime_model_request(source, &payload)
+                }
+                .map(|request| (thread_id, expected_turn_id, request)),
             )
         });
         let Some(prediction) = prediction.flatten() else {

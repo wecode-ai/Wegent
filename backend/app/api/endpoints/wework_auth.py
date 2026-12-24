@@ -108,10 +108,6 @@ def _create_wework_refresh_token(user: User, device_thumbprint: str) -> str:
     )
 
 
-@router.post(
-    "/sessions/{session_id}/approve",
-    response_model=WeworkAuthSessionActionResponse,
-)
 async def approve_wework_auth_session(
     session_id: str,
     current_user: User = Depends(security.get_current_user),
@@ -154,10 +150,6 @@ async def approve_wework_auth_session(
     return WeworkAuthSessionActionResponse(status="approved")
 
 
-@router.post(
-    "/sessions/{session_id}/decline",
-    response_model=WeworkAuthSessionActionResponse,
-)
 async def decline_wework_auth_session(
     session_id: str,
 ) -> WeworkAuthSessionActionResponse:

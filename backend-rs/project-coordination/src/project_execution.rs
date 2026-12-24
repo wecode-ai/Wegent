@@ -1,6 +1,6 @@
 //! Durable execution facts. Queue maintenance never invents Runtime completion.
 
-use brz_mysql::FromMysqlRow;
+use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde_json::{Value, json};
 
@@ -36,6 +36,36 @@ pub fn is_group_execution(context: &Value) -> bool {
     context["dispatch_kind"] == "collaboration_group"
         || crate::project_authority::integer(&context["collaboration_dispatch_execution_id"])
             .is_some_and(|id| id > 0)
+}
+
+/// Lock affected Issues in database key order before any execution or activity writes.
+pub async fn lock_execution_issues<'a>(
+    tx: &mut impl MysqlTransaction,
+    ids: impl Iterator<Item = &'a str>,
+) -> MysqlResult<()> {
+    let issues = ids
+        .filter(|id| !id.is_empty())
+        .collect::<std::collections::BTreeSet<_>>();
+    if issues.is_empty() {
+        return Ok(());
+    }
+    let placeholders = crate::sql_support::placeholders(issues.len());
+    let args = issues
+        .into_iter()
+        .map(|id| crate::sql_support::StatementArg::Str(id.to_owned()))
+        .collect::<Vec<_>>();
+    let _: Vec<String> = tx.fetch_all(
+        format!("SELECT id FROM loop_items WHERE id IN ({placeholders}) AND resource_type='task' ORDER BY id FOR UPDATE"),
+        args,
+    ).await?;
+    Ok(())
+}
+
+pub const AUTHORIZATION_REVOKED: &str = "authorization_revoked";
+
+pub fn revoked_cancellation(status: &str, note: &str) -> bool {
+    matches!(status, "cancel_requested" | "cancelled")
+        && note.starts_with(crate::loop_item_executions::REVOCATION_NOTE_PREFIX)
 }
 
 impl Execution {
@@ -98,15 +128,123 @@ impl Execution {
         }
     }
 
-    pub fn can_cancel_without_runtime(&self) -> bool {
-        if self.execution_environment == "wegent" && !self.runtime_task_id.is_empty() {
-            return false;
-        }
-        matches!(
-            self.status.as_str(),
-            "waiting_runtime" | "pending_approval" | "queued"
-        ) || (self.status == "claimed" && unset(self.start_requested_at))
+    /// Apply a stop to this exact version. Only revocation can upgrade an
+    /// existing stop, retaining the original time at which it was requested.
+    pub async fn request_cancellation(
+        &self,
+        tx: &mut impl MysqlTransaction,
+        note: &str,
+        now: NaiveDateTime,
+    ) -> MysqlResult<bool> {
+        let revoking = note.starts_with(crate::loop_item_executions::REVOCATION_NOTE_PREFIX);
+        let Some(action) = Cancellation::for_execution(self, revoking) else {
+            return Ok(false);
+        };
+        Ok(action.apply(tx, &[self], note, now).await? == 1)
     }
+
+    pub fn can_cancel_without_runtime(&self) -> bool {
+        // Managed claims already own a Task before the first Runtime observation.
+        match self.status.as_str() {
+            "waiting_runtime" | "pending_approval" | "queued" => true,
+            "claimed" => {
+                unset(self.start_requested_at)
+                    && !(self.execution_environment == "wegent" && !self.runtime_task_id.is_empty())
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Cancellation {
+    BeforeStart,
+    RequestStop,
+    RevokeStop,
+}
+
+impl Cancellation {
+    fn for_execution(row: &Execution, revoking: bool) -> Option<Self> {
+        if row.can_cancel_without_runtime() {
+            return Some(Self::BeforeStart);
+        }
+        match row.status.as_str() {
+            "claimed" | "running" => Some(Self::RequestStop),
+            "cancel_requested"
+                if revoking
+                    && !row
+                        .execution_note
+                        .starts_with(crate::loop_item_executions::REVOCATION_NOTE_PREFIX) =>
+            {
+                Some(Self::RevokeStop)
+            }
+            _ => None,
+        }
+    }
+
+    async fn apply(
+        self,
+        tx: &mut impl MysqlTransaction,
+        rows: &[&Execution],
+        note: &str,
+        now: NaiveDateTime,
+    ) -> MysqlResult<u64> {
+        use crate::sql_support::StatementArg::{DateTime, Int, Str};
+
+        let (changes, mut args) = match self {
+            Self::BeforeStart => (
+                "status='cancelled', completed_at=?, lease_expires_at='1970-01-01 00:00:01',
+                 observed_state='cancelled', observed_at=?, sync_state='in_sync',
+                 termination_reason='cancelled_before_start', error_message='',",
+                vec![DateTime(now), DateTime(now)],
+            ),
+            Self::RequestStop => (
+                "status='cancel_requested', cancel_requested_at=?, sync_state='pending',",
+                vec![DateTime(now)],
+            ),
+            Self::RevokeStop => ("", vec![]),
+        };
+        args.push(Str(note.chars().take(500).collect()));
+        // A tuple IN, or a dense batch without an index hint, lets MySQL scan
+        // and lock other projects' rows. Keep guarded point lookups on the PK.
+        let guard = vec!["(id=? AND status=? AND version=?)"; rows.len()].join(" OR ");
+        for row in rows {
+            args.extend([Int(row.id), Str(row.status.clone()), Int(row.version)]);
+        }
+        let sql = format!(
+            "UPDATE loop_item_executions FORCE INDEX (PRIMARY)
+             SET {changes} execution_note=?, version=version+1,
+             updated_at=UTC_TIMESTAMP(6) WHERE {guard}"
+        );
+        Ok(tx.execute(sql, args).await?.rows_affected)
+    }
+}
+
+/// The caller has locked all candidate executions under their Issue lock.
+/// Group identical transitions without changing the original stop timestamp.
+pub async fn cancel_locked_executions<'a>(
+    tx: &mut impl MysqlTransaction,
+    rows: impl Iterator<Item = &'a Execution>,
+    note: &str,
+    now: NaiveDateTime,
+) -> MysqlResult<()> {
+    let revoking = note.starts_with(crate::loop_item_executions::REVOCATION_NOTE_PREFIX);
+    let mut batches = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for row in rows {
+        if let Some(action) = Cancellation::for_execution(row, revoking) {
+            batches.entry(action).or_default().push(row);
+        }
+    }
+    for (action, rows) in batches {
+        for batch in rows.chunks(256) {
+            if action.apply(tx, batch, note, now).await? != batch.len() as u64 {
+                return Err(brz_mysql::MysqlError::InvalidQuery {
+                    reason: "Locked execution changed during cancellation".into(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The root route and each collaboration member's persisted runner policy.
@@ -185,8 +323,15 @@ mod tests {
     #[test]
     fn only_undelivered_claims_can_release_capacity_without_runtime_truth() {
         for (status, start, expected) in [
+            ("waiting_runtime", None, true),
+            ("pending_approval", None, true),
             ("queued", None, true),
             ("claimed", None, true),
+            (
+                "claimed",
+                Some(chrono::DateTime::UNIX_EPOCH.naive_utc()),
+                true,
+            ),
             ("claimed", Some(chrono::Utc::now().naive_utc()), false),
             ("running", None, false),
             ("cancel_requested", None, false),
@@ -198,6 +343,8 @@ mod tests {
         managed.execution_environment = "wegent".into();
         managed.runtime_task_id = "123".into();
         assert!(!managed.can_cancel_without_runtime());
+        managed.status = "queued".into();
+        assert!(managed.can_cancel_without_runtime());
     }
 
     #[test]

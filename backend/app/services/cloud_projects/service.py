@@ -14,9 +14,8 @@ from sqlalchemy.orm import Session
 
 from app.core.provider_credentials import store_provider_config
 from app.models.cloud_project import CloudProject
-from app.models.delivery import LoopItem, ProjectAutomationRun, loop_datetime_is_unset
+from app.models.delivery import LoopItem, loop_datetime_is_unset
 from app.models.kind import Kind
-from app.models.loop_item_execution import LoopItemExecution
 from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
 from app.schemas.base_role import BaseRole
@@ -33,6 +32,7 @@ from app.services.cloud_project_visibility import (
     workspace_project_ids,
 )
 from app.services.cloud_projects.access import require_cloud_project_role
+from app.services.cloud_projects.archive import cancel_project_work
 from app.services.cloud_projects.members import CloudProjectMemberService
 from app.services.device.runtime_route import runtime_device_route_id
 from app.services.execution_environment_initialization import (
@@ -41,7 +41,6 @@ from app.services.execution_environment_initialization import (
     preparing_execution_environment,
 )
 from app.services.loop_item_status_history import write_status_change
-from app.services.project_automation_domain import ACTIVE_RUN_STATUSES
 from app.services.workspaces.access import require_workspace_role
 from app.services.workspaces.environment_status import execution_environment_statuses
 from app.services.workspaces.resource_mapping import execution_environment_values
@@ -263,6 +262,7 @@ class CloudProjectService(CloudProjectMemberService):
             or "execution_environment" in values.model_fields_set
             or "visibility" in values.model_fields_set
             or "public_access" in values.model_fields_set
+            or "feedback_reporters" in values.model_fields_set
             or "default_issue_security" in values.model_fields_set
         ):
             metadata = dict(project.metadata_json or {})
@@ -393,6 +393,10 @@ class CloudProjectService(CloudProjectMemberService):
                         status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)
                     ) from exc
                 updates.pop("provider_config", None)
+            if values.feedback_reporters is not None:
+                if project.task_provider != "local":
+                    raise HTTPException(422, "Feedback scope requires native issues")
+                metadata["feedback_reporters"] = updates.pop("feedback_reporters")
             if values.default_issue_security is not None:
                 if (
                     project.task_provider == "dingtalk_aitable"
@@ -544,28 +548,6 @@ class CloudProjectService(CloudProjectMemberService):
         project = require_cloud_project_role(
             db, project_id, user_id, BaseRole.Maintainer
         ).project
-        active_run = (
-            db.query(ProjectAutomationRun.id)
-            .filter(
-                ProjectAutomationRun.cloud_project_id == str(project.id),
-                ProjectAutomationRun.status.in_(ACTIVE_RUN_STATUSES),
-                loop_datetime_is_unset(ProjectAutomationRun.deleted_at),
-            )
-            .first()
-        )
-        active_execution = (
-            db.query(LoopItemExecution.id)
-            .filter(
-                LoopItemExecution.cloud_project_id == str(project.id),
-                LoopItemExecution.status.notin_(("completed", "failed", "cancelled")),
-            )
-            .first()
-        )
-        if active_run is not None or active_execution is not None:
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "Stop active automation runs before archiving this project",
-            )
         updated = (
             db.query(CloudProject)
             .filter(
@@ -590,10 +572,11 @@ class CloudProjectService(CloudProjectMemberService):
             project_id=str(project.id),
             user_id=user_id,
         )
+        cancel_project_work(db, str(project_id))
         db.commit()
         logger.info(
             "Archived cloud project project=%s deleted_automation_rules=%s user=%s",
-            project.id,
+            project_id,
             deleted_rule_count,
             user_id,
         )

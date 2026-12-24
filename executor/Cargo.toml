@@ -8,6 +8,8 @@ license = "Apache-2.0"
 
 [package.metadata.wegent]
 source-inputs = [
+    "../shared/data/collaboration-templates.json",
+    "../shared/data/collaboration-templates.en.json",
     "../shared/protocol/runtime_task_create_request_v2.schema.json",
     "../shared/protocol/wework_space_tools_v2.json",
 ]
@@ -31,6 +33,7 @@ test = true
 
 [features]
 default = []
+antigravity-desktop-e2e = ["wegent-model-proxy/test-support"]
 dev-reload = ["dep:ctrlc", "dep:notify"]
 
 [workspace]
@@ -100,6 +103,9 @@ url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
 
 [dev-dependencies]
 wegent-model-proxy = { path = "crates/model-proxy", features = ["test-support"] }

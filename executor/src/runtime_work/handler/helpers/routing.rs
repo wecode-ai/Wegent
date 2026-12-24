@@ -322,6 +322,7 @@ fn codex_project_workspaces(project_index: &CodexGlobalProjectIndex) -> Vec<Runt
             updated_at: now,
             workspace_source: project.kind.clone(),
             remote_host_id: project.remote_host_id.clone(),
+            remote_account_scope: project.remote_account_scope.clone(),
             project_key: project.key.clone(),
             project_kind: project.kind.clone(),
             project_source: project.source.clone(),
@@ -413,13 +414,7 @@ fn debug_unrouted_codex_notification(message: &Value, reason: &str) {
 }
 
 fn runtime_task_uses_ephemeral_codex_thread(link: &RuntimeTaskLink) -> bool {
-    let mut request = link
-        .runtime_handle
-        .get("executionRequest")
-        .or_else(|| link.runtime_handle.get("execution_request"))
-        .cloned()
-        .and_then(|value| serde_json::from_value::<ExecutionRequest>(value).ok())
-        .unwrap_or_default();
+    let mut request = execution_request(&link.runtime_handle).unwrap_or_default();
     request.ephemeral |= link.ephemeral;
     request.uses_ephemeral_codex_thread()
 }
@@ -599,13 +594,7 @@ fn restore_bound_team_home(
 }
 
 fn runtime_event_request_from_link(link: &RuntimeTaskLink) -> ExecutionRequest {
-    let mut request = link
-        .runtime_handle
-        .get("executionRequest")
-        .or_else(|| link.runtime_handle.get("execution_request"))
-        .cloned()
-        .and_then(|value| serde_json::from_value::<ExecutionRequest>(value).ok())
-        .unwrap_or_default();
+    let mut request = execution_request(&link.runtime_handle).unwrap_or_default();
     request.task_id = link.local_task_id.clone();
     request.subtask_id = format!("{}-context-compact", link.local_task_id);
     request.project_workspace_path = Some(link.workspace_path.clone());
@@ -732,10 +721,13 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
                 | "skill_names"
                 | "standaloneChatWorkspace"
                 | "standInDelegation"
+                | "standInIssueCoordinationCommand"
                 | "standInOwnerRequest"
+                | "standInHandoff"
                 | "standInReportTo"
                 | "standInRoleResultRoot"
                 | "standInRoleResultTaskId"
+                | "standInRoleResultAttempt"
                 | "standInSchedule"
                 | "standInSourceBindings"
                 | "team_id"
@@ -754,6 +746,7 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
     if !runtime_handle.is_object() {
         *runtime_handle = json!({});
     }
+    stand_in_role_delegation::retain_issue_coordination_grant(runtime_handle, request);
     if let Some(runtime_handle) = runtime_handle.as_object_mut() {
         runtime_handle.insert(
             "executionRequest".to_owned(),
@@ -1097,6 +1090,21 @@ fn runtime_model_request(
     payload: &Value,
 ) -> Result<ExecutionRequest, AppIpcError> {
     let mut request = runtime_event_request_from_link(link);
+    if let Some(submitted) = payload.get("executionRequest") {
+        let submitted = submitted.as_object().ok_or_else(|| {
+            AppIpcError::new("bad_request", "executionRequest must be an object")
+        })?;
+        // Local App IPC may supply the current task credentials for a model
+        // action. Identity and routing context remain owned by the task link.
+        for (field, target) in [
+            ("auth_token", &mut request.auth_token),
+            ("runtime_auth_token", &mut request.runtime_auth_token),
+            ("skill_identity_token", &mut request.skill_identity_token),
+            ("backend_url", &mut request.backend_url),
+        ] {
+            overlay_model_action_string(submitted, field, target)?;
+        }
+    }
     if let Some(model_config) = payload.get("modelConfig") {
         if !model_config.is_object() || model_config.as_object().is_some_and(Map::is_empty) {
             return Err(AppIpcError::new(
@@ -1109,4 +1117,100 @@ fn runtime_model_request(
         request.model_config = model_config.clone();
     }
     Ok(request)
+}
+
+fn overlay_model_action_string(
+    submitted: &Map<String, Value>,
+    field: &str,
+    target: &mut Option<String>,
+) -> Result<(), AppIpcError> {
+    match submitted.get(field) {
+        None => Ok(()),
+        Some(Value::Null) => {
+            *target = None;
+            Ok(())
+        }
+        Some(Value::String(value)) => {
+            *target = (!value.trim().is_empty()).then(|| value.clone());
+            Ok(())
+        }
+        Some(_) => Err(AppIpcError::new(
+            "bad_request",
+            format!("executionRequest.{field} must be a string or null"),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod model_action_tests {
+    use super::*;
+
+    #[test]
+    fn model_action_uses_submitted_credentials_without_changing_link_identity() {
+        let link = RuntimeTaskLink {
+            local_task_id: "task-1".to_owned(),
+            workspace_path: "/tmp/project".to_owned(),
+            title: "Compaction test".to_owned(),
+            runtime_handle: json!({
+                "origin": {"type": "ordinary", "cloudProjectId": "project-1"},
+                "cloudProjectId": "project-1",
+                "executionRequest": {
+                    "user_name": "canonical-user",
+                    "bot": [{"shell_type": "Codex", "name": "canonical-bot"}],
+                    "system_prompt": "canonical system prompt",
+                    "model_config": {"model": "stored"}
+                }
+            }),
+            project_plugin_ids: vec!["plugin-1".to_owned()],
+            ..RuntimeTaskLink::default()
+        };
+        let request = runtime_model_request(
+            &link,
+            &json!({
+                "executionRequest": {
+                    "auth_token": "current-task-token",
+                    "runtime_auth_token": "current-runtime-token",
+                    "skill_identity_token": "current-skill-token",
+                    "backend_url": "http://127.0.0.1:8000/api",
+                    "user_name": "untrusted-user",
+                    "team_id": 999,
+                    "bot": [{"shell_type": "ClaudeCode", "name": "untrusted-bot"}],
+                    "system_prompt": "untrusted system prompt",
+                    "origin": {"type": "connection_work", "userId": 999},
+                    "history": [{"role": "user"}]
+                },
+                "modelConfig": {"model": "fresh"}
+            }),
+        )
+        .unwrap();
+
+        assert_eq!(request.task_id, "task-1");
+        assert_eq!(request.subtask_id, "task-1-context-compact");
+        assert_eq!(request.project_workspace_path.as_deref(), Some("/tmp/project"));
+        assert_eq!(request.prompt, json!("Compaction test"));
+        assert!(request.history.is_empty());
+        assert!(!request.new_session);
+        assert_eq!(request.user_name.as_deref(), Some("canonical-user"));
+        assert_eq!(
+            request.bot,
+            json!([{"shell_type": "Codex", "name": "canonical-bot"}])
+        );
+        assert_eq!(request.system_prompt, "canonical system prompt");
+        assert_eq!(request.extra["origin"]["type"], json!("ordinary"));
+        assert_eq!(request.auth_token.as_deref(), Some("current-task-token"));
+        assert_eq!(
+            request.runtime_auth_token.as_deref(),
+            Some("current-runtime-token")
+        );
+        assert_eq!(
+            request.skill_identity_token.as_deref(),
+            Some("current-skill-token")
+        );
+        assert_eq!(
+            request.backend_url.as_deref(),
+            Some("http://127.0.0.1:8000/api")
+        );
+        assert_eq!(request.model_config, json!({"model": "fresh"}));
+        assert_eq!(request.extra["project_plugin_ids"], json!(["plugin-1"]));
+    }
 }

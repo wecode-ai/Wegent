@@ -203,6 +203,9 @@ export function createDesktopScenario({
   }
   async function createRole(control, name, deviceId) {
     await openStandInManualCreate(control)
+    await saveNewRole(control, name, deviceId)
+  }
+  async function saveNewRole(control, name, deviceId) {
     assert.equal(
       await control.command('getElementCount', testId('stand-in-device')),
       '0',
@@ -442,6 +445,9 @@ export function createDesktopScenario({
 
   async function observeDevice(control, device, status, client = 'primary') {
     await control.command('navigate', 'body', { value: '/cloud-work' })
+    if (status === '离线') {
+      await control.command('clickWhenEnabled', testId('cloud-work-filter-offline'))
+    }
     const selector = `${testId(`connection-device-${device}`)} [data-testid="connection-device-status"]`
     try {
       await control.command('waitFor', selector, {
@@ -601,7 +607,7 @@ export function createDesktopScenario({
         text: '云端助理已就绪',
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('waitFor', testId('stand-in-overview'))
+      await control.command('waitFor', testId('stand-in-overview'), { timeoutMs: uiTimeoutMs })
       await captureScreenshot(control, 'personal-assistant-03-migration-complete.png')
       const shared = (await readCloudAssistant(session.access_token)).assistant
       const primary = shared.definitions.find(definition => definition.roleId === '@primary')
@@ -627,7 +633,26 @@ export function createDesktopScenario({
         '0'
       )
       await control.command('clickWhenEnabled', testId('stand-in-teams-dialog-close'))
-      await createRole(control, 'Ordinary account stand-in')
+      // A stopped default assistant leaves manual creation and other assistants available.
+      await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+      await openStandInSettings(control)
+      await control.command('clickWhenEnabled', testId('stand-in-role-stop'))
+      await control.command('clickWhenEnabled', testId('stand-in-role-stop-confirm'))
+      const start = testId('stand-in-role-start')
+      await control.command('waitFor', start + ':not(:disabled)')
+      await control.command('clickWhenEnabled', testId('stand-in-primary-profile-close'))
+      const conversation = testId('stand-in-conversation')
+      await control.command('waitFor', testId('stand-in-stopped-actions') + ' ' + start)
+      assert.equal(
+        await control.command(
+          'getElementCount',
+          conversation + ' [data-testid="chat-message-input"]'
+        ),
+        '0'
+      )
+      await control.command('clickWhenEnabled', testId('stand-in-create-role'))
+      await control.command('waitFor', testId('stand-in-role-name'), { visible: true })
+      await saveNewRole(control, 'Ordinary account stand-in')
       const profile = await rpc(control, 'runtime.stand_in.personal.get', { userId: member.id })
       const role = profile.roles.find(row => row.name === 'Ordinary account stand-in')
       assert.ok(role)
@@ -639,6 +664,21 @@ export function createDesktopScenario({
         role.name,
         'New roles are saved to the cloud'
       )
+      await control.command('clickWhenEnabled', testId('stand-in-overview-role-' + role.id))
+      const composer = conversation + ' [data-testid="chat-message-input"]'
+      await control.command('waitFor', composer, { visible: true })
+      const readPrimary = async () =>
+        (await readCloudAssistant(session.access_token)).assistant.definitions.find(
+          row => row.roleId === '@primary'
+        )
+      assert.equal((await readPrimary()).stopped, true)
+      await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+      await control.command('clickWhenEnabled', testId('stand-in-stopped-actions') + ' ' + start)
+      await control.command('waitFor', composer, { visible: true })
+      const resumed = await readPrimary()
+      assert.equal(resumed.stopped, undefined)
+      assert.equal(resumed.startPending, undefined)
+      assert.equal(resumed.ghost.spec.systemPrompt, legacyPrompt)
       const renamedUsername = `${username}-renamed`
       const renamed = await authRequest(
         `/admin/users/${member.id}`,
@@ -1119,7 +1159,7 @@ export function createDesktopScenario({
       await control.command('waitFor', testId('personal-assistant-connect-cloud'))
       await control.command('setCloudSessionToken', 'body', { value: cloud.authToken })
       await observeDevice(control, CLOUD_DEVICE_ID, '在线')
-      await control.command('waitFor', testId('stand-in-overview'))
+      await control.command('waitFor', testId('stand-in-overview'), { timeoutMs: uiTimeoutMs })
       await chat(control, historyRole.id, LOCAL_HOLD)
       const localCancelled = await verifyStoppedTurn(control, localRpc, {
         taskId: localTaskId,
@@ -1250,7 +1290,7 @@ export function createDesktopScenario({
       })
       await remoteRpc('runtime.stand_in.personal.lifecycle', { userId: USER, operation: 'start' })
       await reloadMainWindow(control)
-      await control.command('waitFor', testId('stand-in-overview'))
+      await control.command('waitFor', testId('stand-in-overview'), { timeoutMs: uiTimeoutMs })
       await control.command('clickWhenEnabled', testId(`stand-in-overview-role-${role.id}`))
       await control.command('waitFor', remoteChat, { text: COMPLETE })
       await sendChat(control, remoteChat, REOPEN_PROMPT)
@@ -1289,7 +1329,7 @@ export function createDesktopScenario({
         completion: REOPEN_COMPLETE,
         reopenAndSend: async message => {
           await reloadMainWindow(control)
-          await control.command('waitFor', testId('stand-in-overview'))
+          await control.command('waitFor', testId('stand-in-overview'), { timeoutMs: uiTimeoutMs })
           await chat(control, role.id, message)
         },
         modelResponseTimeoutMs,
@@ -1332,7 +1372,7 @@ export function createDesktopScenario({
       // The proposal regression restores workspace settings through the owning Runtime.
       // Refresh that new revision before the next explicit lifecycle action.
       await reloadMainWindow(control)
-      await control.command('waitFor', testId('stand-in-overview'))
+      await control.command('waitFor', testId('stand-in-overview'), { timeoutMs: uiTimeoutMs })
       await stop(control)
       await reloadMainWindow(control)
       await control.command('waitFor', testId('stand-in-instance-stopped'))
@@ -1403,7 +1443,7 @@ export function createDesktopScenario({
         await setPrimaryDevice(localDevice)
         await control.command('navigate', 'body', { value: '/stand-in' })
         await reloadMainWindow(control)
-        await control.command('waitFor', testId('stand-in-overview'))
+        await control.command('waitFor', testId('stand-in-overview'), { timeoutMs: uiTimeoutMs })
       }
       await cloud.stopRemoteDockerExecutorAndWaitOffline()
       await observeDevice(control, REMOTE_DOCKER_DEVICE_ID, '离线')

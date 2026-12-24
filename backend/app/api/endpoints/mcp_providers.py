@@ -31,7 +31,6 @@ router = APIRouter(tags=["mcp-providers"])
 logger = setup_logger("api.mcp_providers")
 
 
-@router.get("", response_model=MCPProviderListResponse)
 async def list_mcp_providers(
     current_user: UserInDB = Depends(security.get_current_user),
 ) -> MCPProviderListResponse:
@@ -55,7 +54,6 @@ def _parse_user_preferences(prefs_data: Optional[str]) -> UserPreferences:
         return UserPreferences()
 
 
-@router.post("/test", response_model=MCPTestResponse)
 async def test_mcp_connection(
     request: MCPTestRequest,
     current_user: UserInDB = Depends(security.get_current_user),
@@ -92,7 +90,6 @@ async def test_mcp_connection(
         return MCPTestResponse(success=False, error=str(e))
 
 
-@router.post("/{provider_key}/servers", response_model=MCPServerListResponse)
 async def get_provider_servers(
     provider_key: str,
     db: Session = Depends(get_db),
@@ -131,7 +128,6 @@ async def get_provider_servers(
     )
 
 
-@router.put("/keys", response_model=MCPProviderKeysResponse)
 async def update_mcp_provider_keys(
     keys: MCPProviderKeysRequest,
     db: Session = Depends(get_db),

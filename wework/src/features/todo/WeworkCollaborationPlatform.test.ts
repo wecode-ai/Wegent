@@ -1,4 +1,4 @@
-import { RunnerSelectionHost } from '@/features/collaboration/RunnerSelectionHost'
+import { RunnerSelectionHost } from '@wegent/collaboration'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { DEFAULT_WORK_ITEM_PROJECT_ID, type DeliveryApi } from '@/api/deliveries'
@@ -21,6 +21,7 @@ import type {
 import i18n from '@/i18n'
 import type { RuntimeTaskAddress, RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import {
   cloudRunnerModels,
   runnerModelKey,
@@ -266,13 +267,6 @@ vi.mock('@wegent/collaboration', async importOriginal => {
           workspaceLocations?: readonly ('local' | 'cloud')[]
         }
         navigate(next: CollaborationPlatformLocation): void
-        renderProjectImporter?: (input: {
-          workspace: Record<string, unknown>
-          mode: 'folder' | 'existing'
-          projects: Record<string, unknown>[]
-          onClose(): void
-          onImported(project: Record<string, unknown>): Promise<void>
-        }) => ReactNode
       }
       navigationApis?: SharedWorkspaceApi[]
       refreshKey?: string
@@ -282,7 +276,6 @@ vi.mock('@wegent/collaboration', async importOriginal => {
       }): ReactNode
     }) => {
       const [showLocalProject, setShowLocalProject] = useState(false)
-      const [showProjectImporter, setShowProjectImporter] = useState(false)
       return createElement(
         'div',
         {
@@ -328,15 +321,6 @@ vi.mock('@wegent/collaboration', async importOriginal => {
             type: 'button',
           },
           'Render local project'
-        ),
-        createElement(
-          'button',
-          {
-            'data-testid': 'collaboration-platform-import-local-project',
-            onClick: () => setShowProjectImporter(true),
-            type: 'button',
-          },
-          'Import local project'
         ),
         ...(['agents', 'teams', 'devices'] as const).map(destination =>
           createElement(
@@ -414,37 +398,6 @@ vi.mock('@wegent/collaboration', async importOriginal => {
                 id: 'wework-local-workspace',
                 location: 'local',
                 name: 'Local workspace',
-              },
-            })
-          : null,
-        showProjectImporter
-          ? host.renderProjectImporter?.({
-              workspace: {
-                id: 'wework-local-workspace',
-                location: 'local',
-                name: 'Local workspace',
-              },
-              mode: 'existing',
-              projects: [
-                {
-                  id: 'local-project',
-                  metadata: {
-                    code_project_key: 'runtime-project',
-                    workspace_roots: ['/workspace/imported', 'c:/work/repo'],
-                  },
-                },
-              ],
-              onClose: () => setShowProjectImporter(false),
-              onImported: async project => {
-                setShowProjectImporter(false)
-                host.navigate({
-                  platformView: 'spaces',
-                  workspaceId: String(project.workspace_id),
-                  workspaceView: 'projects',
-                  projectId: String(project.id),
-                  projectView: 'board',
-                  issueId: null,
-                })
               },
             })
           : null
@@ -863,6 +816,45 @@ describe('Wework collaboration workspace API', () => {
     expect(getProject).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('collaboration-platform-location')).toHaveTextContent('workspace')
   })
+
+  it.each([
+    [403, undefined, true],
+    [404, undefined, true],
+    [403, 'invited-issue', false],
+    [500, undefined, false],
+  ] as const)(
+    'handles a restored board returning %s with focus %s',
+    async (status, focusedItemId, reset) => {
+      const onActiveProjectChange = vi.fn()
+      const get = vi.fn().mockRejectedValue(new ApiError('Project lookup failed', status))
+      render(
+        createElement(WeworkCollaborationPlatform, {
+          homeDraft: createHomeDraft(),
+          user: { id: 2, user_name: 'member', email: 'member@example.org' } as never,
+          localProjects: [],
+          services: { sharedWorkspaceApi: { projects: { get } } } as never,
+          activeProjectRef: { projectStore: 'backend', projectId: 'previous-project' },
+          focusedItemId,
+          onActiveProjectChange,
+        })
+      )
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(get).toHaveBeenCalledWith('previous-project')
+      if (reset) {
+        expect(onActiveProjectChange).toHaveBeenCalledWith(null)
+        expect(screen.getByTestId('collaboration-platform-location')).not.toHaveTextContent(
+          'previous-project'
+        )
+      } else {
+        expect(onActiveProjectChange).not.toHaveBeenCalled()
+        expect(screen.getByTestId('collaboration-platform-location')).toHaveTextContent(
+          'previous-project'
+        )
+      }
+    }
+  )
 
   it('resumes controlled project synchronization after navigation loading fails', async () => {
     const getProject = vi.fn(async (projectId: string) => {
@@ -2303,7 +2295,11 @@ describe('Wework collaboration workspace API', () => {
     )
   })
 
-  it.each(['native', 'cloud'])('recovers stale automation with %s', async source => {
+  it.each([
+    ['stale', 'native'],
+    ['stale', 'cloud'],
+    ['missing', 'native'],
+  ])('configures a %s automation model with %s', async (initial, source) => {
     const model = {
       source: 'native',
       runtime: 'codex',
@@ -2318,14 +2314,18 @@ describe('Wework collaboration workspace API', () => {
       config: { protocol: 'openai', apiFormat: 'chat/completions' },
     } as const
     const replacement = source === 'cloud' ? cloudRunnerModels([cloud])[0] : model
-    const listModels = vi.fn(async () => [cloud]).mockRejectedValueOnce(new Error('Offline'))
+    const pending = deferred<(typeof cloud)[]>()
+    const listModels = vi.fn(async () => [cloud])
+    if (initial === 'missing') listModels.mockReturnValueOnce(pending.promise)
+    else listModels.mockRejectedValueOnce(new Error('Offline'))
     const rule = {
       id: 'rule',
       version: 1,
       targetKind: 'agent',
       targetId: 'agent',
       enabled: false,
-      runnerSelection: { model: { ...model, model_id: 'removed' } },
+      runnerSelection:
+        initial === 'stale' ? { model: { ...model, model_id: 'removed' } } : undefined,
     }
     const project = {
       id: 'local-project',
@@ -2368,20 +2368,23 @@ describe('Wework collaboration workspace API', () => {
       expect(screen.queryByTestId('runner-selection-dialog')).toBeNull()
       expect(updateCloudProject).not.toHaveBeenCalled()
       const save = api.update(project.id, rule.id, { version: 1, enabled: true })
-      const retry = await screen.findByTestId('runner-selection-retry-cloud-models')
-      expect(screen.getByTestId('runner-selection-model')).toBeEnabled()
+      if (initial === 'missing') await waitFor(() => expect(listModels).toHaveBeenCalledOnce())
+      else await screen.findByTestId('runner-selection-retry-cloud-models')
+      await waitFor(() => expect(screen.getByTestId('runner-selection-model')).toBeEnabled())
       if (source === 'cloud') {
-        fireEvent.click(retry)
+        fireEvent.click(screen.getByTestId('runner-selection-retry-cloud-models'))
         await waitFor(() =>
           expect(screen.queryByTestId('runner-selection-retry-cloud-models')).toBeNull()
         )
       }
-      fireEvent.click(screen.getByTestId('runner-selection-model'))
+      const user = userEvent.setup()
+      await user.click(screen.getByTestId('runner-selection-model'))
       const option = await screen.findByTestId(
         'runner-selection-model-option-' + runnerModelKey(replacement)
       )
-      fireEvent.click(option)
-      fireEvent.click(screen.getByTestId('runner-selection-confirm'))
+      await user.click(option)
+      await user.click(screen.getByTestId('runner-selection-confirm'))
+      expect(screen.queryByTestId('runner-selection-dialog')).toBeNull()
       await expect(save).resolves.toMatchObject({
         enabled: true,
         runnerSelection: { model: runnerModelIdentity(replacement) },
@@ -2390,6 +2393,7 @@ describe('Wework collaboration workspace API', () => {
       expect(updateCloudProject).toHaveBeenCalledOnce()
     } finally {
       view.unmount()
+      pending.resolve([])
     }
   })
 
@@ -2455,12 +2459,15 @@ describe('Wework collaboration workspace API', () => {
 
     const updated = await api?.automations?.update('local-project', created!.id, {
       name: '更新后的自动处理',
+      targetId: 'agent-2',
       version: created!.version,
     })
 
     expect(updated).toMatchObject({
       id: created!.id,
       name: '更新后的自动处理',
+      targetId: 'agent-2',
+      targetName: 'agent-2',
       version: 2,
     })
     await expect(api?.automations?.remove('local-project', created!.id)).resolves.toEqual({
@@ -2807,7 +2814,7 @@ describe('Wework collaboration workspace API', () => {
       { team_id: 2, name: 'missing-bot', runtime: '' },
       { team_id: 3, name: 'no-shell', runtime: null, shared: false },
       { team_id: 4, name: 'unknown', status: 'available' },
-      { team_id: 5, name: 'codex', runtime: 'Codex', status: 'available' },
+      { team_id: 5, name: 'codex', runtime: 'Codex', status: 'available', completed_tasks_30d: 7 },
       { team_id: 6, name: 'claude', runtime: 'ClaudeCode' },
       { team_id: 7, name: 'acp', runtime: 'ACP' },
       {
@@ -2849,6 +2856,10 @@ describe('Wework collaboration workspace API', () => {
       { name: 'shared', shared: true, canDelegate: true, canMaintain: true },
     ])
     expect(get).toHaveBeenCalledExactlyOnceWith('/v1/resources?catalog=agents')
+    const discovery = await api.resources!.list({ market: true, discovery: true })
+    expect(discovery.agents.map(agent => agent.name)).toEqual(['codex', 'claude', 'acp', 'shared'])
+    expect(discovery.agents[0].completedTasks30d).toBe(7)
+    expect(get).toHaveBeenLastCalledWith('/v1/resources?catalog=agents&include_activity=true')
     const project = await api.resources!.list({ market: true, projectId: 'project' })
     expect(project.agents).toEqual(agents.map(mapCollaborationOwnedAgentDto))
   })

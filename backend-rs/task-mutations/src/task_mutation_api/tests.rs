@@ -19,15 +19,23 @@ fn update_body(value: Value) -> TaskUpdateBody {
 
 #[test]
 fn bulk_request_rejects_empty_and_oversized_lists() {
-    let empty = TaskBulkDeleteRequest { task_ids: vec![] };
+    let empty = TaskBulkDeleteRequest {
+        project_id: None,
+        isolate_cleanup_budget: false,
+        task_ids: vec![],
+    };
     assert!(empty.validate().is_err());
 
     let too_many = TaskBulkDeleteRequest {
+        project_id: None,
+        isolate_cleanup_budget: false,
         task_ids: (0..51).collect(),
     };
     assert!(too_many.validate().is_err());
 
     let ok = TaskBulkDeleteRequest {
+        project_id: None,
+        isolate_cleanup_budget: false,
         task_ids: vec![1, 2],
     };
     assert!(ok.validate().is_ok());
@@ -41,7 +49,7 @@ fn apply_update_sets_title_and_status_timestamp() {
         "status": {"state": "Available", "status": "COMPLETED", "progress": 100}
     });
     let body = update_body(json!({ "title": "new" }));
-    task_crd::apply_update(&mut task, &body, "2026-10-07T15:17:15.255151");
+    task_crd::apply_update(&mut task, &body, "2026-10-07T15:17:15.255151", None);
 
     assert_eq!(task["spec"]["title"], json!("new"));
     assert_eq!(task["status"]["status"], json!("COMPLETED"));
@@ -59,7 +67,7 @@ fn apply_update_blocks_final_to_non_final_transition() {
         "status": {"state": "Available", "status": "COMPLETED"}
     });
     let body = update_body(json!({ "status": "RUNNING" }));
-    task_crd::apply_update(&mut task, &body, "2026-10-07T00:00:00.000000");
+    task_crd::apply_update(&mut task, &body, "2026-10-07T00:00:00.000000", None);
     assert_eq!(task["status"]["status"], json!("COMPLETED"));
 }
 
@@ -70,11 +78,16 @@ fn apply_update_records_completed_at_for_terminal_status() {
         "status": {"state": "Available", "status": "RUNNING"}
     });
     let body = update_body(json!({ "status": "COMPLETED" }));
-    task_crd::apply_update(&mut task, &body, "2026-10-07T00:00:00.000000");
+    task_crd::apply_update(
+        &mut task,
+        &body,
+        "2026-10-07T00:00:00.000000",
+        Some("2026-10-07T00:00:00.000001"),
+    );
     assert_eq!(task["status"]["status"], json!("COMPLETED"));
     assert_eq!(
         task["status"]["completedAt"],
-        json!("2026-10-07T00:00:00.000000")
+        json!("2026-10-07T00:00:00.000001")
     );
 }
 
@@ -83,7 +96,7 @@ fn apply_update_records_completed_at_for_terminal_status() {
 /// microseconds), not the row audit clock's SQL form.
 #[test]
 fn crd_timestamp_uses_the_source_json_datetime_format() {
-    let value = super::update_task::crd_timestamp();
+    let value = super::update_task::crd_timestamp(chrono::Local::now());
     assert!(
         chrono::NaiveDateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M:%S%.6f").is_ok(),
         "{value}"
@@ -149,8 +162,11 @@ fn delete_payload_sets_delete_status() {
         "spec": {"title": "t"},
         "status": {"state": "Available", "status": "RUNNING"}
     });
-    let payload: Value =
-        serde_json::from_str(&delete_task::mark_task_deleted_payload(&task)).expect("valid json");
+    let payload: Value = serde_json::from_str(&delete_task::mark_task_deleted_payload(
+        &task,
+        chrono::Local::now(),
+    ))
+    .expect("valid json");
     assert_eq!(payload["status"]["status"], json!("DELETE"));
     assert!(payload["status"]["updatedAt"].is_string());
 }

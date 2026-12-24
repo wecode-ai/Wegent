@@ -8,21 +8,21 @@ import {
   FolderOpen,
   GitCompareArrows,
   MessageSquarePlus,
+  Palette,
   Pin,
-  Sparkles,
   X,
 } from 'lucide-react'
-import { useContext, useMemo, useState } from 'react'
+import { useCallback, useContext, useMemo, useRef, useState } from 'react'
 
 import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
 import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
 
 import { TextInputDialog } from '@/components/common/TextInputDialog'
 
-import { ProjectFolderIcon } from '@/components/projects/ProjectFolderIcon'
 import { Tooltip } from '@/components/ui/tooltip'
 
 import { getRuntimeTaskReminderItemKey } from '@/features/workbench/runtimeTaskReminders'
+import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
 import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHelpers'
 
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
@@ -40,6 +40,7 @@ import type {
   ProjectWithTasks,
   RuntimeIMNotificationSettingsResponse,
   RuntimeProjectAppearanceRequest,
+  RuntimeProjectAppearance,
   RuntimeProjectPinRequest,
   RuntimeProjectReorderRequest,
   RuntimeProjectTaskReorderRequest,
@@ -58,21 +59,30 @@ import { getWorkbenchPaneKey } from './workbenchPaneIdentity'
 import { SidebarHoverCard } from './SidebarHoverCard'
 import { SidebarSortableList } from './SidebarSortableList'
 
+import { ProjectFolderAnchorIcon, type ProjectAppearanceColor } from './ProjectAppearancePicker'
+
 import { ProjectSidebarHoverCardContent } from './ProjectSidebarHoverCardContent'
 
 import {
   RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
   getNextRuntimeSidebarTaskVisibleLimit,
   getRuntimeSidebarTaskItems,
-  getVisibleRuntimeSidebarTaskItems,
   hasExpandedRuntimeSidebarTaskItems,
   hasHiddenRuntimeSidebarTaskItems,
   isRuntimeTaskSelected,
   shortenSidebarHomePath,
 } from './runtimeTaskSidebarHelpers'
+import {
+  buildRuntimeSidebarDelegationGroups,
+  getDelegationParentItems,
+  getStableDeviceAliases,
+  getVisibleRuntimeSidebarDelegationGroups,
+  type RuntimeSidebarDelegationGroup,
+} from './runtimeSidebarDelegationTree'
+import { SidebarDelegatedTaskGroup } from './SidebarDelegatedTaskGroup'
+import { useCollapsedProjectArchiveHostItems } from './useSidebarDelegationExpansion'
 
 import {
-  PROJECT_APPEARANCE_COLORS,
   PROJECT_APPEARANCE_COLOR_VALUES,
   formatSidebarTemplate,
   getDeviceUnavailableActionTitle,
@@ -98,6 +108,7 @@ import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 import type { WorkbenchSplitGroupMembership } from './workbenchSplitGroups'
 import type { RuntimeSidebarProjectStatus } from './runtimeSidebarProjectStatus'
 const EMPTY_PROJECT_ACTIONS: ActionMenuItem[] = []
+const EMPTY_DELEGATION_GROUPS: RuntimeSidebarDelegationGroup[] = []
 
 export function ProjectItem({
   nowMs,
@@ -132,6 +143,11 @@ export function ProjectItem({
   onToggleRuntimeTaskNotification,
   onOpenLocalHarnessSession,
   onCloseLocalHarnessSession,
+  delegationGroups: providedDelegationGroups,
+  expandedDelegationKeys,
+  onToggleDelegationParent,
+  onActivateDelegationParent,
+  onActivateDelegationChild,
 }: {
   nowMs?: number
   project: ProjectWithTasks
@@ -179,11 +195,18 @@ export function ProjectItem({
   ) => Promise<void> | void
   onOpenLocalHarnessSession?: (sessionId: string) => void
   onCloseLocalHarnessSession?: (sessionId: string) => void | Promise<void>
+  delegationGroups?: RuntimeSidebarDelegationGroup[]
+  expandedDelegationKeys?: ReadonlySet<string>
+  onToggleDelegationParent?: (groupKey: string) => void
+  onActivateDelegationParent?: (groupKey: string, wasAlreadySelected: boolean) => void
+  onActivateDelegationChild?: (groupKey: string) => void
 }) {
   const { t } = useTranslation('common')
   const workbench = useContext(WorkbenchContext)
   const {
     runningTaskKeys,
+    waitingTaskKeys,
+    archiveHostTaskKeys: projectArchiveHostTaskKeys,
     activeCount: projectActiveTaskCount,
     waitingCount: projectWaitingTaskCount,
     unreadCount: projectUnreadTaskCount,
@@ -218,30 +241,91 @@ export function ProjectItem({
     null
   )
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
+  // Submitted-but-unconfirmed appearance override shown on the icon while a
+  // save and refresh land. Hover previews live in ProjectFolderAnchorIcon.
+  const [appearanceOverride, setAppearanceOverride] = useState<
+    ProjectAppearanceColor | 'none' | null
+  >(null)
+  const [appearancePickerOpen, setAppearancePickerOpen] = useState(false)
+  const [appearancePickerAnchor, setAppearancePickerAnchor] = useState<HTMLElement | null>(null)
+  const [appearancePickerContainer, setAppearancePickerContainer] = useState<Element | null>(null)
+  const rowRef = useRef<HTMLDivElement>(null)
   const projectActionsVisible = projectMenuOpen || projectMenuPosition !== null
+  const appearancePickerVisible = appearancePickerOpen
   const prioritizedRuntimeTaskItems = runtimeTaskItems
-  const visibleRuntimeTaskItems = useMemo(
+  const canRenderDelegationGroups = Boolean(
+    onToggleDelegationParent && onActivateDelegationParent && onActivateDelegationChild
+  )
+  const deviceAliases = getStableDeviceAliases(devices)
+  const delegationGroups = useMemo(() => {
+    if (!expanded) return EMPTY_DELEGATION_GROUPS
+    if (!canRenderDelegationGroups) {
+      return prioritizedRuntimeTaskItems.map(parent => ({
+        key: getRuntimeTaskSortableId(parent.workspace, parent.task),
+        parent,
+        children: [],
+      }))
+    }
+    return (
+      providedDelegationGroups ??
+      buildRuntimeSidebarDelegationGroups(prioritizedRuntimeTaskItems, deviceAliases)
+    )
+  }, [
+    canRenderDelegationGroups,
+    deviceAliases,
+    expanded,
+    prioritizedRuntimeTaskItems,
+    providedDelegationGroups,
+  ])
+  const currentRuntimeTaskLifecycleKey = currentRuntimeTask
+    ? getRuntimeTaskLifecycleKey(currentRuntimeTask)
+    : null
+  const visibleDelegationGroups = useMemo(
     () =>
-      getVisibleRuntimeSidebarTaskItems(
-        prioritizedRuntimeTaskItems,
-        runtimeTaskVisibleLimit,
-        currentRuntimeTask?.taskId,
-        runningTaskKeys
-      ),
+      expanded
+        ? getVisibleRuntimeSidebarDelegationGroups(
+            delegationGroups,
+            runtimeTaskVisibleLimit,
+            currentRuntimeTask?.taskId,
+            runningTaskKeys,
+            waitingTaskKeys,
+            currentRuntimeTaskLifecycleKey
+          )
+        : EMPTY_DELEGATION_GROUPS,
     [
       currentRuntimeTask?.taskId,
+      currentRuntimeTaskLifecycleKey,
+      delegationGroups,
+      expanded,
       runningTaskKeys,
-      prioritizedRuntimeTaskItems,
       runtimeTaskVisibleLimit,
+      waitingTaskKeys,
     ]
   )
+  const delegationParentItems = useMemo(
+    () => (expanded ? getDelegationParentItems(delegationGroups) : []),
+    [delegationGroups, expanded]
+  )
+  const visibleDelegationParentItems = useMemo(
+    () => (expanded ? visibleDelegationGroups.map(group => group.parent) : []),
+    [expanded, visibleDelegationGroups]
+  )
   const hasHiddenRuntimeTasks = useMemo(
-    () => hasHiddenRuntimeSidebarTaskItems(prioritizedRuntimeTaskItems, visibleRuntimeTaskItems),
-    [prioritizedRuntimeTaskItems, visibleRuntimeTaskItems]
+    () =>
+      expanded &&
+      hasHiddenRuntimeSidebarTaskItems(delegationParentItems, visibleDelegationParentItems),
+    [delegationParentItems, expanded, visibleDelegationParentItems]
   )
   const canCollapseRuntimeTasks = useMemo(
-    () => hasExpandedRuntimeSidebarTaskItems(prioritizedRuntimeTaskItems, runtimeTaskVisibleLimit),
-    [prioritizedRuntimeTaskItems, runtimeTaskVisibleLimit]
+    () =>
+      expanded &&
+      hasExpandedRuntimeSidebarTaskItems(delegationParentItems, runtimeTaskVisibleLimit),
+    [delegationParentItems, expanded, runtimeTaskVisibleLimit]
+  )
+  const collapsedArchiveHostItems = useCollapsedProjectArchiveHostItems(
+    expanded,
+    prioritizedRuntimeTaskItems,
+    projectArchiveHostTaskKeys
   )
   const projectDeviceState =
     getRuntimeProjectDeviceState(runtimeProjectWork, devices) ??
@@ -282,8 +366,14 @@ export function ProjectItem({
     : null
   const projectAppearance = runtimeProjectWork?.project.appearance
   const projectMarker = projectAppearance?.marker
-  const projectAppearanceColor = projectAppearance?.color
-    ? PROJECT_APPEARANCE_COLOR_VALUES[projectAppearance.color]
+  const projectAppearanceColorName = (
+    projectAppearance?.color &&
+    Object.prototype.hasOwnProperty.call(PROJECT_APPEARANCE_COLOR_VALUES, projectAppearance.color)
+      ? projectAppearance.color
+      : undefined
+  ) as ProjectAppearanceColor | undefined
+  const savedAppearanceColor = projectAppearanceColorName
+    ? PROJECT_APPEARANCE_COLOR_VALUES[projectAppearanceColorName]
     : undefined
   const projectHoverSources = getProjectHoverSources(
     runtimeProjectWork,
@@ -314,26 +404,47 @@ export function ProjectItem({
       setOptimisticProjectPinned(null)
     }
   }
-  const cycleProjectAppearance = async () => {
-    const projectKey = projectSidebarStateKey
-    if (!projectKey || !projectStateDeviceId || !onSetRuntimeProjectAppearance) return
-    const currentIndex = PROJECT_APPEARANCE_COLORS.indexOf(
-      projectAppearance?.color as (typeof PROJECT_APPEARANCE_COLORS)[number]
-    )
-    const color = PROJECT_APPEARANCE_COLORS[(currentIndex + 1) % PROJECT_APPEARANCE_COLORS.length]
-    try {
-      await onSetRuntimeProjectAppearance({
-        deviceId: projectStateDeviceId,
-        projectKey,
-        appearance: { ...projectAppearance, color },
-      })
-    } catch (error) {
-      console.error('[Wework] Failed to update project appearance', error)
-      workbench?.setWorkbenchError(
-        formatOperationError(error, t('operation_errors.project_appearance'))
-      )
-    }
-  }
+  const applyProjectAppearanceColor = useCallback(
+    async (color: ProjectAppearanceColor | undefined) => {
+      const projectKey = projectSidebarStateKey
+      if (!projectKey || !projectStateDeviceId || !onSetRuntimeProjectAppearance) return false
+      const appearance: RuntimeProjectAppearance | undefined = color
+        ? { ...projectAppearance, color }
+        : projectAppearance?.marker
+          ? { marker: projectAppearance.marker }
+          : undefined
+      try {
+        await onSetRuntimeProjectAppearance({
+          deviceId: projectStateDeviceId,
+          projectKey,
+          appearance,
+        })
+      } catch (error) {
+        console.error('[Wework] Failed to update project appearance', error)
+        workbench?.setWorkbenchError(
+          formatOperationError(error, t('operation_errors.project_appearance'))
+        )
+        return false
+      }
+      return true
+    },
+    [
+      onSetRuntimeProjectAppearance,
+      projectAppearance,
+      projectSidebarStateKey,
+      projectStateDeviceId,
+      t,
+      workbench,
+    ]
+  )
+  const canChangeProjectAppearance = Boolean(
+    projectSidebarStateKey && projectStateDeviceId && onSetRuntimeProjectAppearance
+  )
+  const openAppearancePicker = useCallback((anchor: HTMLElement) => {
+    setAppearancePickerAnchor(anchor)
+    setAppearancePickerContainer(anchor.closest('[data-testid^="project-row-"]'))
+    setAppearancePickerOpen(true)
+  }, [])
   const closeArchiveConfirm = () => {
     setArchiveConfirmOpen(false)
   }
@@ -380,7 +491,7 @@ export function ProjectItem({
       <SidebarHoverCard
         testId={`project-hover-card-${project.id}`}
         interactive
-        disabled={projectActionsVisible}
+        disabled={projectActionsVisible || appearancePickerVisible}
         cardClassName="w-[320px]"
         content={
           <ProjectSidebarHoverCardContent
@@ -391,7 +502,7 @@ export function ProjectItem({
                 <span className="text-sm">{String(projectMarker.emoji)}</span>
               ) : undefined
             }
-            markerColor={projectAppearanceColor}
+            markerColor={savedAppearanceColor}
             taskCount={allRuntimeTaskItems.length}
             activeCount={projectActiveTaskCount}
             waitingCount={projectWaitingTaskCount}
@@ -408,6 +519,12 @@ export function ProjectItem({
       >
         <div
           data-testid={`project-row-${project.id}`}
+          ref={rowRef}
+          onMouseLeave={() => {
+            // While the picker is open its own handlers own the preview; a
+            // submitted override clears once the pointer leaves the row.
+            if (!appearancePickerVisible) setAppearanceOverride(null)
+          }}
           onContextMenu={event => {
             event.preventDefault()
             event.stopPropagation()
@@ -433,37 +550,50 @@ export function ProjectItem({
               data-testid={`project-drag-activator-${project.id}`}
               className="flex min-w-0 max-w-full items-center gap-2.5"
             >
-              <span
-                className="flex h-4 w-4 shrink-0 items-center justify-center"
-                style={projectAppearanceColor ? { color: projectAppearanceColor } : undefined}
-              >
-                {projectMarker?.kind === 'emoji' && 'emoji' in projectMarker ? (
-                  <span data-testid={`project-appearance-emoji-${project.id}`} className="text-sm">
-                    {String(projectMarker.emoji)}
-                  </span>
-                ) : (
-                  <ProjectFolderIcon
-                    project={project}
-                    remote={isRuntimeRemoteProject(runtimeProjectWork)}
-                    open={expanded}
-                    className="h-3.5 w-3.5 shrink-0"
-                  />
-                )}
-              </span>
+              <ProjectFolderAnchorIcon
+                project={project}
+                expanded={expanded}
+                remote={isRuntimeRemoteProject(runtimeProjectWork)}
+                marker={
+                  projectMarker?.kind === 'emoji' && 'emoji' in projectMarker ? (
+                    <span
+                      data-testid={`project-appearance-emoji-${project.id}`}
+                      className="text-sm"
+                    >
+                      {String(projectMarker.emoji)}
+                    </span>
+                  ) : undefined
+                }
+                savedColorName={projectAppearanceColorName}
+                overrideColor={appearanceOverride}
+                anchor={appearancePickerAnchor}
+                popoverContainer={appearancePickerContainer}
+                pickerOpen={appearancePickerOpen}
+                onOpenChange={setAppearancePickerOpen}
+                onCommit={color => {
+                  const submitted: ProjectAppearanceColor | 'none' = color ?? 'none'
+                  setAppearanceOverride(submitted)
+                  void applyProjectAppearanceColor(color).then(applied => {
+                    if (applied) return
+                    setAppearanceOverride(current => (current === submitted ? null : current))
+                  })
+                }}
+              />
               <span className="flex min-w-0 items-center gap-1.5">
                 <span data-testid={`project-title-${project.id}`} className="min-w-0 truncate">
                   {project.name}
                 </span>
                 {!expanded && projectActiveTaskCount > 0 && (
-                  <span
-                    data-testid={`project-running-status-${project.id}`}
-                    role="status"
-                    aria-label={projectRunningLabel}
-                    title={projectRunningLabel}
-                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
-                  >
-                    <SteppedDotSpinner className="h-4 w-4" />
-                  </span>
+                  <Tooltip label={projectRunningLabel ?? ''} onlyWhenTruncated="not-full">
+                    <span
+                      data-testid={`project-running-status-${project.id}`}
+                      role="status"
+                      aria-label={projectRunningLabel}
+                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
+                    >
+                      <SteppedDotSpinner className="h-4 w-4" />
+                    </span>
+                  </Tooltip>
                 )}
                 <ChevronRight
                   data-testid={`project-collapsed-hover-indicator-${project.id}`}
@@ -528,13 +658,15 @@ export function ProjectItem({
                       },
                       {
                         label: t('workbench.change_project_appearance'),
-                        icon: Sparkles,
+                        icon: Palette,
                         testId: `change-project-appearance-${project.id}`,
-                        disabled:
-                          !runtimeProjectWork?.project.key ||
-                          !projectStateDeviceId ||
-                          !onSetRuntimeProjectAppearance,
-                        onSelect: cycleProjectAppearance,
+                        disabled: !canChangeProjectAppearance,
+                        onSelect: () => {
+                          const anchor = rowRef.current?.querySelector<HTMLElement>(
+                            '[data-testid="project-folder-anchor"]'
+                          )
+                          if (anchor) openAppearancePicker(anchor)
+                        },
                       },
                       ...(finderWorkspacePath
                         ? [
@@ -623,6 +755,38 @@ export function ProjectItem({
           }}
         />
       )}
+      {!expanded && collapsedArchiveHostItems.length > 0 && (
+        <div
+          data-testid={`project-collapsed-archive-hosts-${project.id}`}
+          aria-hidden="true"
+          className="hidden"
+        >
+          {collapsedArchiveHostItems.map(({ workspace, task }) => (
+            <RuntimeTaskRow
+              key={getRuntimeTaskReminderItemKey(workspace, task)}
+              nowMs={nowMs}
+              workspace={workspace}
+              devices={devices}
+              task={task}
+              projectName={runtimeProjectWork?.project.name ?? project.name}
+              selected={false}
+              unread={unreadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))}
+              marked={task.pinned}
+              indentClassName="pl-9"
+              statusInIndent
+              imNotificationSettings={imNotificationSettings}
+              showDeviceMarker={showDeviceMarker}
+              onOpenRuntimeTask={onOpenRuntimeTask}
+              onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
+              stateDeviceId={runtimeProjectWork?.project.stateDeviceId}
+              onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
+              onRenameRuntimeTask={onRenameRuntimeTask}
+              onArchiveRuntimeTask={onArchiveRuntimeTask}
+              onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
+            />
+          ))}
+        </div>
+      )}
       <div
         data-testid={`project-local-tasks-panel-${project.id}`}
         aria-hidden={!expanded}
@@ -645,10 +809,10 @@ export function ProjectItem({
                   testId={`project-runtime-task-sortable-${project.id}`}
                   accessibleLabel={project.name + ' · ' + t('workbench.chats')}
                   className="space-y-0.5"
-                  items={visibleRuntimeTaskItems}
-                  getId={({ workspace, task }) => getRuntimeTaskSortableId(workspace, task)}
-                  getLabel={({ task }) => task.title}
-                  getExternalDragData={({ workspace, task }) => ({
+                  items={visibleDelegationGroups}
+                  getId={group => group.key}
+                  getLabel={group => group.parent.task.title}
+                  getExternalDragData={({ parent: { workspace, task } }) => ({
                     paneKey: getWorkbenchPaneKey({
                       currentRuntimeTask: {
                         deviceId: workspace.deviceId,
@@ -658,7 +822,7 @@ export function ProjectItem({
                     }),
                     title: task.title,
                   })}
-                  canDrag={({ task }) =>
+                  canDrag={({ parent: { task } }) =>
                     Boolean(
                       getRuntimeTaskThreadId(task) &&
                       runtimeProjectWork?.project.key &&
@@ -668,16 +832,15 @@ export function ProjectItem({
                   onMove={async (moved, before) => {
                     const projectKey = runtimeProjectWork?.project.key
                     const deviceId =
-                      runtimeProjectWork?.project.stateDeviceId || moved.workspace.deviceId
-                    const movedThreadId = getRuntimeTaskThreadId(moved.task)
+                      runtimeProjectWork?.project.stateDeviceId || moved.parent.workspace.deviceId
+                    const movedThreadId = getRuntimeTaskThreadId(moved.parent.task)
                     if (!projectKey || !movedThreadId || !onReorderRuntimeProjectTasks) {
                       throw new Error('Runtime task ordering is unavailable')
                     }
-                    const firstHiddenTask = prioritizedRuntimeTaskItems.at(
-                      visibleRuntimeTaskItems.length
-                    )?.task
+                    const firstHiddenTask = delegationGroups.at(visibleDelegationGroups.length)
+                      ?.parent.task
                     const beforeThreadId =
-                      (before ? getRuntimeTaskThreadId(before.task) : null) ||
+                      (before ? getRuntimeTaskThreadId(before.parent.task) : null) ||
                       (firstHiddenTask ? getRuntimeTaskThreadId(firstHiddenTask) : null)
                     await onReorderRuntimeProjectTasks({
                       deviceId,
@@ -687,33 +850,79 @@ export function ProjectItem({
                       insertAtEnd: beforeThreadId === null,
                     })
                   }}
-                  renderItem={({ workspace, task }) => (
-                    <RuntimeTaskRow
-                      nowMs={nowMs}
-                      workspace={workspace}
-                      devices={devices}
-                      task={task}
-                      projectName={runtimeProjectWork?.project.name ?? project.name}
-                      selected={
-                        getRuntimeTaskSplitGroup(splitGroupMemberships, workspace, task)?.active ||
-                        isRuntimeTaskSelected(currentRuntimeTask, workspace, task)
-                      }
-                      splitGroup={getRuntimeTaskSplitGroup(splitGroupMemberships, workspace, task)}
-                      unread={unreadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))}
-                      marked={task.pinned}
-                      indentClassName="pl-9"
-                      statusInIndent
-                      imNotificationSettings={imNotificationSettings}
-                      showDeviceMarker={showDeviceMarker}
-                      onOpenRuntimeTask={onOpenRuntimeTask}
-                      onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
-                      stateDeviceId={runtimeProjectWork?.project.stateDeviceId}
-                      onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
-                      onRenameRuntimeTask={onRenameRuntimeTask}
-                      onArchiveRuntimeTask={onArchiveRuntimeTask}
-                      onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
-                    />
-                  )}
+                  renderItem={group =>
+                    group.children.length > 0 &&
+                    onToggleDelegationParent &&
+                    onActivateDelegationParent &&
+                    onActivateDelegationChild ? (
+                      <SidebarDelegatedTaskGroup
+                        group={group}
+                        expanded={expandedDelegationKeys?.has(group.key) ?? false}
+                        onToggleExpand={onToggleDelegationParent}
+                        onActivateParent={onActivateDelegationParent}
+                        onActivateChild={onActivateDelegationChild}
+                        nowMs={nowMs}
+                        devices={devices}
+                        projectName={runtimeProjectWork?.project.name ?? project.name}
+                        currentRuntimeTask={currentRuntimeTask}
+                        splitGroupMemberships={splitGroupMemberships}
+                        unreadTaskKeys={unreadTaskKeys}
+                        imNotificationSettings={imNotificationSettings}
+                        showDeviceMarker={showDeviceMarker}
+                        stateDeviceId={runtimeProjectWork?.project.stateDeviceId}
+                        parentIndentClassName="pl-2.5"
+                        parentFallbackIndentClassName="pl-9"
+                        childrenIndentOffsetClassName="ml-2"
+                        statusInIndent
+                        onOpenRuntimeTask={onOpenRuntimeTask}
+                        onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
+                        onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
+                        onRenameRuntimeTask={onRenameRuntimeTask}
+                        onArchiveRuntimeTask={onArchiveRuntimeTask}
+                        onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
+                      />
+                    ) : (
+                      <RuntimeTaskRow
+                        nowMs={nowMs}
+                        workspace={group.parent.workspace}
+                        devices={devices}
+                        task={group.parent.task}
+                        projectName={runtimeProjectWork?.project.name ?? project.name}
+                        selected={
+                          getRuntimeTaskSplitGroup(
+                            splitGroupMemberships,
+                            group.parent.workspace,
+                            group.parent.task
+                          )?.active ||
+                          isRuntimeTaskSelected(
+                            currentRuntimeTask,
+                            group.parent.workspace,
+                            group.parent.task
+                          )
+                        }
+                        splitGroup={getRuntimeTaskSplitGroup(
+                          splitGroupMemberships,
+                          group.parent.workspace,
+                          group.parent.task
+                        )}
+                        unread={unreadTaskKeys.has(
+                          getRuntimeTaskReminderItemKey(group.parent.workspace, group.parent.task)
+                        )}
+                        marked={group.parent.task.pinned}
+                        indentClassName="pl-9"
+                        statusInIndent
+                        imNotificationSettings={imNotificationSettings}
+                        showDeviceMarker={showDeviceMarker}
+                        onOpenRuntimeTask={onOpenRuntimeTask}
+                        onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
+                        stateDeviceId={runtimeProjectWork?.project.stateDeviceId}
+                        onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
+                        onRenameRuntimeTask={onRenameRuntimeTask}
+                        onArchiveRuntimeTask={onArchiveRuntimeTask}
+                        onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
+                      />
+                    )
+                  }
                 />
                 {localHarnessSessions.map(session => (
                   <LocalHarnessSessionRow
@@ -736,7 +945,7 @@ export function ProjectItem({
                           setRuntimeTaskVisibleLimit(currentLimit =>
                             getNextRuntimeSidebarTaskVisibleLimit(
                               currentLimit,
-                              prioritizedRuntimeTaskItems.length
+                              delegationParentItems.length
                             )
                           )
                         }

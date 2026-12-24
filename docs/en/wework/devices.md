@@ -6,10 +6,19 @@ sidebar_position: 7
 
 <!-- ui-source: src/components/settings/ConnectionsSettingsPage.tsx -->
 <!-- ui-source: dsh/ui-cloud-work/src/ConnectionsDeviceSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-cloud-work/src/CloudWorkPage.tsx -->
 
 If the device list fails to load, it shows the error and a **Retry** action. A failed refresh preserves devices already read for the current connection; switching cloud accounts never carries over the previous account’s list.
 
-## Individual device-card operations
+## Filter and manage devices
+
+Open **Left sidebar → Cloud work**. Select a device in the list to see its details on the right or below the list in a narrow window. **Online** includes busy devices and keeps restart progress visible. Choose **Offline** to manage disconnected devices or **All** to see both groups.
+
+Use **Type** beside search to filter by cloud device, remote device or registered computer. Menu counts are totals by type. Choosing a type preserves the selected status. Status counts reflect the type and search text. Choose **Any type** to remove the type filter.
+
+Search within the selected group by the start of a name, ID or IP address. You can also enter a word from a space- or hyphen-separated name, such as `b3d02` in `macOS-Device-b3d02`. Clear the search to restore the group. Devices and cloud projects each show up to six rows per page. Use the arrows below each list to change pages. Filtering devices leaves the project list and open terminals intact.
+
+In **Cloud work**, select another computer, cloud device or remote device. Toggle **Show projects from this device on this computer** in its details. Projects from all accessible devices are shown by default. Turn the switch off to hide that device’s projects in the sidebar and cloud project list. Turn it back on to restore them. This preference is local to this computer and cloud account. It does not delete projects, stop tasks or change remote access.
 
 Open **left sidebar → Cloud work**. **Connection settings** at the top right opens **Settings → Personal → Cloud connection**, not a project's execution-environment page.
 
@@ -19,22 +28,24 @@ When signed out, the page shows **Local mode**. The **After connecting** row lis
 | ----------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | Connect/disconnect Wegent     | Authorize and connect on the cloud connection page; disconnect with its connection action | Preserves local projects/conversations; model/device lists change with connectivity        |
 | Add device                    | Add device → type → wizard                                                                | Remote Docker commands contain credentials; run securely on the target machine             |
-| Status, resources and version | Inspect the card and expand details                                                       | Offline differs from a loading error; inspect errors first                                 |
-| Terminal / IDE / Desktop      | Choose the supported card operation                                                       | Runs on that device, not an arbitrary directory on this computer                           |
+| Status, resources and version | Check the status, version and usage in the selected device’s details                                                       | Offline differs from a loading error; inspect errors first                                 |
+| Terminal / IDE / Desktop      | Choose an available action in the selected device’s details                                                       | Runs on that device, not an arbitrary directory on this computer                           |
 | Connection information        | Device actions → connection information                                                   | Do not copy credentials into chat or public documentation                                  |
-| Restart device             | Choose Restart device in the card menu or select the Update available badge, then review the confirmation                                          | Temporarily goes offline; wait for progress and recovery rather than submitting repeatedly |
+| Restart device             | Choose Restart device in the device menu or select the Update available badge, then review the confirmation                                          | Temporarily goes offline; wait for progress and recovery rather than submitting repeatedly |
 | Delete device                 | Device actions → delete, verify target and confirm                                        | Neither a backup nor deletion of remote project directories                                |
 | New project                   | Cloud work → New project → device and directory                                           | Cloud sign-in does not automatically select cloud execution                                |
 
-In **Cloud work → Devices**, select the pencil beside the device name, enter a name, and save. You can rename registered computers, remote Docker devices, and cloud devices on the connected account, including offline devices.
+In **Cloud work**, select the device, choose the pencil beside its name in the details, enter a name, and save. You can rename registered computers, remote Docker devices, and cloud devices on the connected account, including offline devices.
 
-In **Cloud work → Devices → Registered computers**, select the trash icon on an offline computer's card, then select **Confirm deletion** to remove its registration. The action is hidden for the current computer and for online computers. A computer may register again when it reconnects.
+In **Cloud work → Offline**, select a registered computer and select the trash icon in its details, then select **Confirm deletion** to remove its registration. The action is hidden for the current computer and for online computers. A computer may register again when it reconnects.
+
+If a project task is queued, awaiting approval, or waiting for the device to connect, wait for it to finish or cancel it before removing the offline computer. A task that has been claimed, is running, or is awaiting cancellation blocks removal unless its execution lease has expired. A missing expiration time still blocks removal. Removing the registration preserves task history.
 
 Wework manages a local execution environment for local projects, conversations, Codex, and local models. Closing the window to the tray keeps local tasks running; quitting the application stops Wework-managed local processes.
 
 ## Stop or resume assistants on a device
 
-After signing in, open **Left sidebar → Cloud work → Devices → Assistants on this device** and check the default assistant’s current execution device. Confirm **Stop all assistants on this device** to stop assistant intake and work there. Use the same section to resume intake after the device has stopped. For offline behavior and retained work, see [Execution devices and legacy recovery](./personal-stand-in.md#instance-binding-and-stopping).
+After signing in, open **Left sidebar → Cloud work → Assistants on this device** and check the default assistant’s current execution device. This section stays above the device list. Filtering or selecting devices leaves the assistant binding unchanged. If an arrow appears next to the device name, select the name to clear filters and locate that device. Confirm **Stop all assistants on this device** to stop the default and added assistants and cancel running and queued assistant tasks on that device. Other devices keep running. Use the same section to resume intake after the device has stopped. For offline behavior and retained work, see [Execution devices and legacy recovery](./personal-stand-in.md#instance-binding-and-stopping).
 
 ## Access this computer's tasks from a phone or another computer
 
@@ -74,13 +85,13 @@ The deployment sets a single reminder threshold in `CLOUD_DEVICE_UPGRADE_THRESHO
 
 Choose **Not now** to continue without restarting. The project row keeps its **Upgrade needed** badge. Use **Upgrade needed** next to the composer or **Restart to upgrade** in the dialog to use the existing restart flow. Wait for running tasks to finish. The desktop app verifies the version reported by the device after reconnecting.
 
-If cloud and remote devices fail to load, select **Retry** in the Cloud work device section. Previously loaded devices remain visible.
+If devices or cloud projects fail to load, select **Retry** in the affected list. Previously loaded items remain visible.
 
-In the desktop app, **left sidebar → Cloud work** includes local recovery guidance in the device section. The current Wework app manages local execution; local devices are not mixed into cloud and remote device cards. For incompatible local versions, select **View local version** to open **Settings → Personal → About**, use the existing update controls, follow any upgrade and restart instructions, then select **My assistants** in the Cloud work sidebar to return and reload. This entry remains available without cloud devices or a cloud connection, but is hidden in web browsers. Selecting it only navigates; it does not install or restart anything automatically.
+In the desktop app, **left sidebar → Cloud work** includes local recovery guidance at the bottom of the page. The current Wework app manages local execution. For incompatible local versions, select **View local version** to open **Settings → Personal → About**, use the existing update controls, follow any upgrade and restart instructions, then select **My assistants** in the Cloud work sidebar to return and reload. This entry remains available without cloud devices or a cloud connection, but is hidden in web browsers. Selecting it only navigates; it does not install or restart anything automatically.
 
 When the cloud connection is available, select **Cloud work** in the sidebar to open its dedicated page instead of General settings. The page combines:
 
-- **Registered computers** lists computers on the connected account. The desktop app marks **This computer**.
+- Computers registered to the connected account. The desktop app marks **This computer**.
 - Cloud and remote device status, executor version, terminal, IDE, and other device actions.
 - CPU, memory, and disk usage for cloud devices, plus connection details, restart, and delete actions. During a restart, the device briefly goes offline and running tasks may be interrupted, including tasks on other devices in the same sandbox. The page reports progress until the device reconnects. Check the Executor version reported after reconnection. Restart requires a deployment-provided implementation. The app reports when restart is unavailable.
 - Projects associated with cloud or remote devices. Selecting a project returns to the standard task workbench with that project active.
@@ -109,11 +120,12 @@ Use **Copy to another device** in the task menu to continue work elsewhere. A ru
 
 Choose an online device under **Collaboration → Agents → Execution devices → Personal default environment**. Changes save immediately. You can also use **Settings → Personal → Cloud connection → Personal default environment**, including in local mode. If the saved default is unavailable, select **Clear default device**. The options include online devices only.
 
-When you start a standalone task from the task sidebar, the default device is preselected if it is online and supports standalone tasks. You can still choose a different device. When connected to the cloud, private bot chats such as DingTalk use the account default if no device was specified. A manual collaboration Agent run also tries the personal default if the Agent lets the user choose a device and neither the run nor the Issue specifies one.
+When you start a standalone task from the task sidebar, the default device is preselected if it is online and supports standalone tasks. You can still choose a different device. When connected to the cloud, private bot chats such as DingTalk use the account default if no device was specified. When you delegate a project Issue manually and the Agent allows device selection, an unspecified device comes from the authorized project pool unless an existing binding applies. If you choose only a model, the device must support it. If you choose only a device, its default model applies. Fixed Agent settings still apply. If no default model can be determined, choose a model.
 
 Creating an agent requires no fixed device or model. By default, sharing gives recipients only the agent definition. The owner can offer a device and a model separately to each recipient in [Access and sharing](./projects.md#agent-access).
 
-- **You delegate an issue.** Open **Collaboration → New issue → Assignee → Agents**, choose an agent, and check which resources it provides. Select only what is missing. If you need both, choose a device first and then a model it supports.
+- **Delegate to your own agent.** When delegating an issue outside a project to your own agent, you can change the environment and model for this run. After switching environments, choose a model available there. The agent’s saved settings stay unchanged.
+- **Delegate to a shared agent.** Open **Collaboration → New issue → Assignee → Agents**, choose an agent, and check which resources it provides. Select only what is missing. If you need both, choose a device first and then a model it supports.
 - **Someone uses an agent you shared.** For example, if you offer Sam only a model, Sam supplies a device. If you offer Alex both a device and a model, Alex can confirm both choices.
 - **Offer resources to everyone.** Select **Everyone** under **Access and sharing → Specific recipients → Add recipient**. Both device and model default to **None**. Selecting either on this row and saving lets every signed-in user on this instance use that resource through the agent. To limit access, choose the resource on the row for a specific person or group instead.
 - **Project issues.** For a manual run, choose your own device or one authorized for the project. Project automation uses only project-authorized devices. An invitation shares the agent definition with the selected project only. To provide a device or model, the agent owner selects the project under **Access and sharing → Specific recipients → Add recipient → Project**, chooses resources and saves permissions. Grants to people, Wegent groups or everyone do not transfer to projects.

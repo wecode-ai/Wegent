@@ -53,7 +53,7 @@ impl AppType {
 }
 
 /// `SiteApplicationHandler.parse`.
-fn parse_site(payload: &Value) -> Result<SiteResponse, ()> {
+pub(super) fn parse_site(payload: &Value) -> Result<SiteResponse, ()> {
     let object = payload.as_object().ok_or(())?;
     let internal_url = any_http_url(
         object

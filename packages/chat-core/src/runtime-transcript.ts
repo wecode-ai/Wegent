@@ -13,6 +13,7 @@ import type {
 import { getFileExtension } from "./attachment-response";
 import { stripCodexUiDirectives } from "./codex-directives";
 import { normalizeTurnFileChanges } from "./turn-file-changes";
+import { isAutomatedRuntimeUserSource } from "./runtime-user-input";
 
 import {
   normalizeProcessingBlock,
@@ -68,7 +69,9 @@ export function runtimeTranscriptTurnsToConversationTurns(
         case "user_message": {
           const message = runtimeMessageToWorkbenchMessage(item.message);
           if (message.role === "user") {
-            clientUserMessageId ??= message.id;
+            // A page can start mid-turn. Guidance never owns the opening prompt ID.
+            if (!message.runtimeGuidance || message.suppressedUserMessage)
+              clientUserMessageId ??= message.id;
             // A guidance correction continues the conversation from the
             // revised content without becoming a second user message.
             if (message.suppressedUserMessage === true) break;
@@ -121,6 +124,7 @@ export function runtimeTranscriptTurnsToConversationTurns(
       {
         id: turn.id,
         orderOnly: turn.orderOnly,
+        sessionOffset: turn.sessionOffset,
         source: turn.source,
         position:
           turn.position ??
@@ -180,9 +184,7 @@ export function runtimeMessageToWorkbenchMessage(
     (role === "assistant" && message.source?.source === "assistant_message") ||
     (role === "user" &&
       (message.source?.source === "im" ||
-        message.source?.source === "connection_event" ||
-        message.source?.source === "connection_work" ||
-        message.source?.source === "stand_in_activity"))
+        isAutomatedRuntimeUserSource(message.source?.source)))
       ? ({ ...message.source } as MessageSource)
       : undefined;
   const createdAt =
@@ -216,6 +218,9 @@ export function runtimeMessageToWorkbenchMessage(
     id:
       role === "user" && clientUserMessageId ? clientUserMessageId : message.id,
     role,
+    ...(role === 'user' && Array.isArray(message.questionReplies)
+      ? { questionReplies: message.questionReplies }
+      : {}),
     subtaskId,
     turnId: message.turnId ?? message.turn_id ?? undefined,
     content,

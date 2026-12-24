@@ -7,8 +7,8 @@
 //! Row structs and queries mirror the SQLAlchemy models and query shapes in
 //! `app/models/plugin_marketplace.py` and
 //! `app/services/plugin_marketplace_service.py` of the source service.
+use brz_mysql::MysqlExecutor;
 use std::collections::HashMap;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
@@ -21,8 +21,8 @@ use brz_json::OpaqueJson;
 /// One `users` row, as used by marketplace listing and authentication.
 ///
 /// The projection mirrors the source SQLAlchemy `db.query(User)` column list
-/// exactly (all twelve mapped columns, aliased `<table>_<column>`), so the
-/// prepared statement matches the recorded exchange for replay. Only `id`,
+/// exactly (all mapped columns, aliased `<table>_<column>`), so the
+/// statement matches the recorded exchange for replay. Only `id`,
 /// `user_name` and `is_active` are consumed here.
 #[derive(Debug, FromMysqlRow)]
 pub struct UserRow {
@@ -312,7 +312,7 @@ impl wegent_plugin_store::DeviceRow for DeviceInstallationRow {
     }
 }
 
-const USER_COLUMNS: &str = "users.id AS users_id, users.user_name AS users_user_name, \
+pub(super) const USER_COLUMNS: &str = "users.id AS users_id, users.user_name AS users_user_name, \
      users.password_hash AS users_password_hash, users.email AS users_email, \
      users.git_info AS users_git_info, users.is_active AS users_is_active, users.`role` AS \
      users_role, users.auth_source AS users_auth_source, users.preferences AS \
@@ -412,16 +412,16 @@ pub const DEVICE_COLUMNS: &str = "plugin_device_installations.id AS \
 
 /// `resource_members` single-plugin grant read. `_plugin_grants` orders the
 /// rows; `_can_access_plugin`'s inline read does not.
-fn plugin_grants_statement(ordered: bool) -> String {
+fn plugin_grants_statement(plugin_id: i64, ordered: bool) -> String {
     let ordering = if ordered {
         " ORDER BY resource_members.entity_type, resource_members.entity_display_name"
     } else {
         ""
     };
     format!(
-        "SELECT {GRANT_COLUMNS} FROM resource_members WHERE \
+        "SELECT {GRANT_COLUMNS} \nFROM resource_members \nWHERE \
          resource_members.resource_type IN ('Plugin', 'PLUGIN') AND \
-         resource_members.resource_id = ? AND resource_members.status IN \
+         resource_members.resource_id = {plugin_id} AND resource_members.status IN \
          ('approved', 'APPROVED'){ordering}"
     )
 }
@@ -441,10 +441,7 @@ impl UserRepository {
         M: Mysql,
     {
         mysql
-            .fetch_optional(
-                format!("SELECT {USER_COLUMNS} FROM users WHERE users.user_name = ? LIMIT 1"),
-                (username,),
-            )
+            .fetch_optional(crate::auth::user_by_name_text_query(username), ())
             .await
     }
 
@@ -473,8 +470,8 @@ impl UserRepository {
     {
         mysql
             .fetch_optional(
-                format!("SELECT {PLUGIN_COLUMNS} FROM plugins WHERE plugins.id = ?"),
-                (plugin_id,),
+                format!("SELECT {PLUGIN_COLUMNS} \nFROM plugins \nWHERE plugins.id = {plugin_id}"),
+                (),
             )
             .await
     }
@@ -490,9 +487,9 @@ impl UserRepository {
         mysql
             .fetch_optional(
                 format!(
-                    "SELECT {RELEASE_COLUMNS} FROM plugin_releases WHERE plugin_releases.id = ?"
+                    "SELECT {RELEASE_COLUMNS} \nFROM plugin_releases \nWHERE plugin_releases.id = {release_id}"
                 ),
-                (release_id,),
+                (),
             )
             .await
     }
@@ -520,7 +517,7 @@ impl UserRepository {
         M: Mysql,
     {
         mysql
-            .fetch_all(plugin_grants_statement(true), (plugin_id,))
+            .fetch_all(plugin_grants_statement(plugin_id, true), ())
             .await
     }
 
@@ -534,7 +531,7 @@ impl UserRepository {
         M: Mysql,
     {
         mysql
-            .fetch_all(plugin_grants_statement(false), (plugin_id,))
+            .fetch_all(plugin_grants_statement(plugin_id, false), ())
             .await
     }
 
@@ -549,12 +546,12 @@ impl UserRepository {
         mysql
             .fetch_all(
                 format!(
-                    "SELECT {RELEASE_COLUMNS} FROM plugin_releases WHERE \
-                     plugin_releases.plugin_id = ? AND plugin_releases.status = 'ready' AND \
+                    "SELECT {RELEASE_COLUMNS} \nFROM plugin_releases \nWHERE \
+                     plugin_releases.plugin_id = {plugin_id} AND plugin_releases.status = 'ready' AND \
                      plugin_releases.scan_status = 'passed' ORDER BY \
                      plugin_releases.published_at DESC, plugin_releases.id DESC"
                 ),
-                (plugin_id,),
+                (),
             )
             .await
     }
@@ -611,10 +608,10 @@ impl UserRepository {
         mysql
             .fetch_all(
                 format!(
-                    "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = ? AND kinds.kind = \
+                    "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.user_id = {user_id} AND kinds.kind = \
                      'InstalledPlugin' AND kinds.namespace = 'default'"
                 ),
-                (user_id,),
+                (),
             )
             .await
     }
@@ -651,7 +648,7 @@ impl UserRepository {
         plugin_ids: &[i64],
     ) -> MysqlResult<HashMap<i64, Vec<ResourceMemberRow>>>
     where
-        Q: MysqlQuery,
+        Q: MysqlExecutor,
     {
         if plugin_ids.is_empty() {
             return Ok(HashMap::new());
@@ -692,7 +689,7 @@ impl UserRepository {
         user_id: i64,
     ) -> MysqlResult<Vec<NamespaceRow>>
     where
-        Q: MysqlQuery,
+        Q: MysqlExecutor,
     {
         mysql
             .fetch_all(namespace_membership_statement(user_id), ())
@@ -715,7 +712,7 @@ impl UserRepository {
         ids: &[i64],
     ) -> MysqlResult<Vec<NamespaceRow>>
     where
-        Q: MysqlQuery,
+        Q: MysqlExecutor,
     {
         if ids.is_empty() {
             return Ok(Vec::new());
@@ -749,7 +746,7 @@ impl UserRepository {
 }
 
 /// Read every requested release state on the caller's existing pool or transaction.
-pub async fn list_release_rows_by_ids_on<Q: MysqlQuery>(
+pub async fn list_release_rows_by_ids_on<Q: MysqlExecutor>(
     query: &mut Q,
     ids: &[i64],
 ) -> MysqlResult<Vec<PluginReleaseRow>> {
@@ -764,6 +761,30 @@ pub async fn list_release_rows_by_ids_on<Q: MysqlQuery>(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn marketplace_detail_and_releases_use_text_queries() {
+        use super::UserRepository as Repo;
+        let db = crate::sql_test_support::KindQueryCapture::default();
+        Repo::find_plugin_by_id(&db, 17).await.unwrap();
+        Repo::find_release_by_id(&db, 29).await.unwrap();
+        Repo::list_installed_kinds(&db, 35).await.unwrap();
+        Repo::list_plugin_grants_for_plugin(&db, 17).await.unwrap();
+        Repo::list_releases_for_plugin(&db, 17).await.unwrap();
+        let queries = db.queries();
+        assert_eq!(queries.len(), 5);
+        for (query, expected) in queries.iter().zip([
+            "plugins.id = 17",
+            "plugin_releases.id = 29",
+            "kinds.user_id = 35",
+            "resource_members.resource_id = 17",
+            "plugin_releases.plugin_id = 17",
+        ]) {
+            assert_eq!(query.args, 0);
+            assert!(query.sql.contains(expected));
+            assert!(!query.sql.contains('?'));
+        }
+    }
+
     use super::{namespace_membership_statement, namespaces_by_ids_statement};
 
     /// The source's PyMySQL driver inlines the string `entity_id` predicate,
@@ -792,15 +813,15 @@ mod tests {
     /// keeps the same filters without an ordering.
     #[test]
     fn plugin_grant_statements_differ_only_by_ordering() {
-        let ordered = super::plugin_grants_statement(true);
-        let unordered = super::plugin_grants_statement(false);
+        let ordered = super::plugin_grants_statement(42, true);
+        let unordered = super::plugin_grants_statement(42, false);
         assert!(
             ordered.contains("ORDER BY resource_members.entity_type"),
             "{ordered}"
         );
         assert!(!unordered.contains("ORDER BY"), "{unordered}");
         assert!(
-            unordered.contains("resource_members.resource_id = ?"),
+            unordered.contains("resource_members.resource_id = 42"),
             "{unordered}"
         );
         assert!(unordered.contains("IN ('Plugin', 'PLUGIN')"), "{unordered}");

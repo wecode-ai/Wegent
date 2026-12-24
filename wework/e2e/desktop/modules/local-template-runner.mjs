@@ -2,14 +2,12 @@ import assert from 'node:assert/strict'
 import { DEFAULT_MODEL_ID, MODEL_PROVIDER_ID } from './shared.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { openCollaborationCatalog } from './collaboration-sidebar-navigation.mjs'
-import {
-  selectCollaborationProjectView,
-  waitForProjectIdentity,
-} from './collaboration-project-navigation.mjs'
+import { selectCollaborationProjectView } from './collaboration-project-navigation.mjs'
+import { createLocalCollaborationProject } from './workspace-flows.mjs'
 
 const testId = name => `[data-testid="${name}"]`
 
-async function selectNativeRunner(control, timeoutMs) {
+export async function selectNativeRunner(control, timeoutMs) {
   const click = selector =>
     control.command('clickWhenEnabled', selector, { visible: true, timeoutMs })
   await click(testId('runner-selection-environment'))
@@ -41,31 +39,40 @@ export async function verifyLocalTemplateRunner(control, content, timeoutMs) {
   await openCollaborationCatalog(control, 'templates')
   await click('template-details-product-lifecycle')
   await click('template-use')
-  await control.command('waitFor', scoped('project-create-template-section'), {
+  const login = '[data-testid="cloud-connection-dialog"]'
+  await control.command('waitFor', login, { visible: true, timeoutMs })
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        '[data-testid="collaboration-project-create-dialog"]'
+      )
+    ),
+    0,
+    'Offline project creation must request sign-in without offering local storage'
+  )
+  await control.command('click', '[data-testid="cloud-connection-close-button"]')
+  await control.command('waitFor', login, { visible: false, timeoutMs })
+
+  // Apply the template to an existing offline project through its settings.
+  const { id: project_id } = await createLocalCollaborationProject(control, content, name)
+  await selectCollaborationProjectView(control, content, 'manage', timeoutMs)
+  await click('collaboration-project-settings-sharing')
+  await click('project-template-import')
+  await click('template-details-product-lifecycle')
+  await click('template-use')
+  // Opening runtime settings binds the only device. Defer both choices to rule activation.
+  await control.command('waitFor', scoped('template-bindings-toggle') + '[aria-expanded="false"]', {
     visible: true,
     timeoutMs,
   })
-  await control.command('fill', scoped('collaboration-project-name-input'), { value: name })
-  await click('template-environment-selection-toggle')
-  const local = `${content} [data-testid^="template-authorize-environment-"]`
-  await control.command('waitFor', local, { visible: true, timeoutMs })
-  if ((await control.command('getAttribute', local, { value: 'aria-checked' })) === 'false')
-    await control.command('clickWhenEnabled', local, { visible: true, timeoutMs })
-  await control.command('waitFor', local + '[aria-checked="true"]', { timeoutMs })
-  await click('collaboration-project-create-confirm')
-  await waitForProjectIdentity(control, content, name, timeoutMs)
-  const prefix = 'collaboration-workspace-project-'
-  const selected = `${content} [data-testid^="${prefix}"][aria-current="page"]`
-  await control.command('waitFor', selected, { text: name, timeoutMs })
-  const project_id = (
-    await control.command('getAttribute', selected, { value: 'data-testid' })
-  ).slice(prefix.length)
+  await click('template-bindings-apply')
+  await control.command('waitFor', scoped('template-bindings-apply'), { visible: false, timeoutMs })
   const readProject = () => requestExecutor(control, 'projects.get', { project_id }, timeoutMs)
   const { metadata } = await readProject()
   assert.deepEqual(Object.keys(metadata.execution_environment?.devices ?? {}), [])
   const [rule] = metadata.automatic_processing_rules
   assert.equal(rule.enabled, false)
-  await selectCollaborationProjectView(control, content, 'manage', timeoutMs)
   await click('collaboration-project-settings-automatic-processing')
   const toggle = `automatic-processing-enabled-${rule.id}`
   await click(toggle)

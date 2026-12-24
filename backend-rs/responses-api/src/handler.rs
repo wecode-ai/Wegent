@@ -39,7 +39,7 @@ async fn get_response(
     #[header("x-forwarded-for")] x_forwarded_for: Option<&str>,
 ) -> Result<ResponseObject, ResponseError> {
     // Rate limit (`@limiter.limit(settings.RATE_LIMIT_GET_RESPONSE)`).
-    let client_ip = client_ip(x_forwarded_for);
+    let client_ip = crate::rate_limit::client_ip(x_forwarded_for);
     let limit_key = current_user
         .rate_limit_key
         .clone()
@@ -132,21 +132,6 @@ async fn load_response(
 
     let response = task_to_response_object(&task, &model_string, &subtasks, None, &state.auth)?;
     Ok(Some(response))
-}
-
-/// The client IP used by the rate-limit fallback key
-/// (`request.client.host`): the leftmost `x-forwarded-for` entry or the
-/// socket peer.
-fn client_ip(x_forwarded_for: Option<&str>) -> String {
-    // The target is deployed behind the recording gateway, which forwards
-    // `x-forwarded-for`; the replay transport supplies the original client
-    // address there.
-    x_forwarded_for
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("unknown")
-        .to_string()
 }
 
 #[cfg(test)]

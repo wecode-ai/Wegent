@@ -246,6 +246,94 @@ fn recurring_calendar_intake_keeps_new_occurrences_while_earlier_events_are_pend
     assert_eq!(second.status, AutomationRunStatus::Pending);
     assert_ne!(first.id, second.id);
     assert_eq!(store.list_runs(Some("calendar")).len(), 2);
+
+    let scoped = store.for_assistant_calendar(7);
+    let latest = scoped.recent_calendar_runs("calendar", "@primary", 1);
+    assert_eq!(latest.len(), 1);
+    assert_eq!(latest[0].id, second.id);
+    let mut entry = scoped.get("calendar").unwrap();
+    entry.task_request["standInOwner"]["roleId"] = json!("recap");
+    let mut entry = scoped.update(entry).unwrap();
+    assert!(scoped.list_calendar_for_role("@primary").is_empty());
+    assert_eq!(scoped.list_calendar_for_role("recap").len(), 1);
+    assert!(scoped
+        .recent_calendar_runs("calendar", "@primary", 1)
+        .is_empty());
+    assert!(scoped
+        .recent_calendar_runs("calendar", "recap", 1)
+        .is_empty());
+    let next = entry.next_run_at.unwrap();
+    let third = store.due(next).unwrap().pop().unwrap().1;
+    assert_eq!(
+        scoped.recent_calendar_runs("calendar", "recap", 1)[0].id,
+        third.id
+    );
+    entry.task_request["standInOwner"]["roleId"] = json!("@primary");
+    scoped.update(entry).unwrap();
+    drop(scoped);
+    drop(store);
+
+    let reopened =
+        AutomationStore::new(root.path().join("automations.json")).for_assistant_calendar(7);
+    assert!(reopened.list_calendar_for_role("recap").is_empty());
+    assert_eq!(reopened.list_calendar_for_role("@primary").len(), 1);
+    let latest = reopened.recent_calendar_runs("calendar", "@primary", 1);
+    assert_eq!(latest.len(), 1);
+    assert_eq!(latest[0].id, second.id);
+    assert_eq!(reopened.list_runs(Some("calendar")).len(), 3);
+}
+
+#[test]
+fn memory_evaluation_recovery_rotates_past_unacknowledged_runs() {
+    let root = tempdir().unwrap();
+    let store = AutomationStore::new(root.path().join("automations.json"));
+    let review = store.create(memory_review(7, "cloud").unwrap()).unwrap();
+    for _ in 0..2 {
+        let (_, run) = store.start_manual_run(&review.id).unwrap();
+        store
+            .settle_coordinated_run_with_evaluation(
+                &run.id,
+                AutomationRunStatus::Succeeded,
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+    }
+    let first = store.next_pending_memory_evaluation(7).unwrap().unwrap();
+    let second = store.next_pending_memory_evaluation(7).unwrap().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(
+        store.next_pending_memory_evaluation(7).unwrap(),
+        Some(first)
+    );
+    assert_eq!(store.pending_memory_evaluation_ids(7).unwrap().len(), 2);
+}
+
+#[test]
+fn remote_memory_review_resumes_one_window_at_a_time_after_restart() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("automations.json");
+    let store = AutomationStore::new(path.clone());
+    let review = store.create(memory_review(7, "cloud").unwrap()).unwrap();
+    let first = store
+        .due(review.next_run_at.unwrap())
+        .unwrap()
+        .pop()
+        .unwrap()
+        .1;
+    let next = store.get(&review.id).unwrap().next_run_at.unwrap();
+    let second = store.due(next).unwrap().pop().unwrap().1;
+    drop(store);
+    let store = AutomationStore::new(path);
+    let calendar = store.for_assistant_calendar(7);
+    assert_eq!(calendar.next_memory_review().unwrap().id, first.id);
+    store
+        .settle_coordinated_run(&first.id, AutomationRunStatus::Succeeded, None, None)
+        .unwrap();
+    assert_eq!(calendar.next_memory_review().unwrap().id, second.id);
+    store.delete(&review.id).unwrap();
+    assert!(!store.memory_review_due(7).unwrap());
 }
 
 #[test]
@@ -255,6 +343,8 @@ fn memory_evaluation_survives_settlement_restart_and_run_pruning() {
     let store = AutomationStore::new(path.clone());
     let review = store.create(memory_review(7, "mac").unwrap()).unwrap();
     let (_, run) = store.start_manual_run(&review.id).unwrap();
+    assert!(store.memory_review_due(7).unwrap());
+    assert!(!store.memory_review_due(8).unwrap());
     let task = run.coordination.as_ref().unwrap().task_id.clone();
     let temporary = path.with_extension("json.tmp");
     fs::create_dir(&temporary).unwrap();
@@ -285,6 +375,11 @@ fn memory_evaluation_survives_settlement_restart_and_run_pruning() {
     drop(store);
 
     let reopened = AutomationStore::new(path.clone());
+    assert!(reopened.memory_review_due(7).unwrap());
+    assert!(reopened
+        .for_assistant_calendar(7)
+        .next_memory_review()
+        .is_none());
     assert_eq!(reopened.pending_memory_evaluation_users().unwrap(), [7]);
     assert!(reopened
         .pending_memory_evaluation_ids(8)
@@ -330,6 +425,7 @@ fn memory_evaluation_survives_settlement_restart_and_run_pruning() {
         .is_some());
     fs::remove_dir(&temporary).unwrap();
     reopened.finish_memory_evaluation(7, &run.id).unwrap();
+    assert!(!reopened.memory_review_due(7).unwrap());
     reopened
         .settle_coordinated_run_with_evaluation(
             &run.id,
@@ -681,6 +777,12 @@ fn schedule_write_failure_retains_memory_disk_and_retry_version() {
 
     assert!(store.update(edited.clone()).is_err());
     assert!(store.delete("daily").is_err());
+    let scoped = store.for_assistant_calendar(7);
+    assert!(scoped.create(memory_review(7, "mac").unwrap()).is_err());
+    let retained = scoped.list_calendar_for_role("@primary");
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].id, original.id);
+    drop(scoped);
 
     for handle in [&store, &shared] {
         assert_eq!(

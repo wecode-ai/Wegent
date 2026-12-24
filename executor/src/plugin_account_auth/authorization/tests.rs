@@ -6,6 +6,9 @@ async fn same_target_file_lock_waiters_leave_capacity_for_another_plugin() {
     let directory = tempfile::tempdir().unwrap();
     let locked_path = directory.path().join("attempts/42-mail.json");
     let locked = lock_attempt(&locked_path).unwrap();
+    // A concurrent fork can keep the same open file description after activation.
+    #[cfg(unix)]
+    let inherited = locked.0.try_clone().unwrap();
     let mut pending = Vec::new();
     let mut queued = Vec::new();
     for _ in 0..4 {
@@ -34,9 +37,16 @@ async fn same_target_file_lock_waiters_leave_capacity_for_another_plugin() {
     let progress =
         tokio::time::timeout(std::time::Duration::from_secs(1), disconnect(Some(other))).await;
     drop(locked);
-    for task in pending {
-        assert!(task.await.unwrap().unwrap());
-    }
+    let finished = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        for task in pending {
+            assert!(task.await.unwrap().unwrap());
+        }
+    })
+    .await;
+    #[cfg(unix)]
+    drop(inherited);
+    finished
+        .expect("same-target waiters must proceed when the authorization owner releases the lock");
     assert!(progress
         .expect("one plugin's file lock must not consume all disk admission")
         .unwrap());
@@ -186,6 +196,10 @@ async fn an_old_browser_callback_and_proof_stay_cancelled_when_the_same_owner_re
     let mut persisted = read_attempt(&path).unwrap().unwrap();
     persisted.phase = "authorized".into();
     write(&path, &persisted).unwrap();
+    assert_eq!(
+        mark_login(42, "mail", AuthorizationScope::capture(), None).await,
+        Err(AuthError("plugin_auth_source_busy"))
+    );
     let resumed = AuthorizationAttempt {
         context: persisted.context,
         directory: attempt.directory.clone(),
@@ -268,32 +282,66 @@ fn logout_rechecks_its_original_owner_after_obtaining_the_target_lock() {
     assert!(binding.exists());
 }
 
-#[test]
-fn released_login_activation_invalidates_a_previously_prepared_logout() {
+#[tokio::test]
+async fn released_logout_clears_late_enrollment_but_preserves_a_new_login() {
+    let _guard = crate::plugin_account_auth::broker::test_lock().lock().await;
     let home = tempfile::tempdir().unwrap();
+    let _running = crate::plugin_account_auth::broker::start(
+        ScopedTransport,
+        home.path().to_owned(),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        false,
+    )
+    .await
+    .unwrap();
     let root = home.path().join("plugin");
     fs::create_dir_all(&root).unwrap();
-    let scope = json!({"backend_url":"https://backend.example","user_id":42});
-    let directory = directory(home.path(), &scope);
-    let expected = Disconnection {
-        scope: AuthorizationScope::capture(),
-        directory: directory.clone(),
-        name: "42-mail.json".into(),
-        generation: String::new(),
-    };
+    let scope = AuthorizationScope::capture();
+    let binding =
+        directory(home.path(), scope.account.as_ref().unwrap()).join("bindings/42-mail.json");
     let package = PreparedPackage {
         installed_plugin_id: 42,
         connector_slug: "mail".into(),
         checksum: "unused".into(),
         auth_definition: Value::Null,
     };
-    let connection: ConnectionMetadata = serde_json::from_value(json!({"id":"new-connection","account_id":"account","revision":2,"installed_plugin_id":42,"plugin_key":"mail","connector_slug":"mail","account_label":"Account","credential_type":"oauth2","status":"connected","device_ids":[]})).unwrap();
-    activate(home.path(), Some(scope), &package, &connection, &root, None).unwrap();
-    assert!(!disconnect_at(&expected, &|| Ok(())).unwrap());
+    let enrollment = || MigrationState::load(home.path(), scope.account.clone(), &package, &root);
+    let logout = || prepare_disconnect(42, "mail", scope.clone());
+    let login = || mark_login(42, "mail", scope.clone(), None);
+    let connection: ConnectionMetadata = serde_json::from_value(json!({"id":"old-connection","account_id":"account","revision":2,"installed_plugin_id":42,"plugin_key":"mail","connector_slug":"mail","account_label":"Account","credential_type":"oauth2","status":"connected","device_ids":[]})).unwrap();
+
+    login().await.unwrap();
+    let pending = enrollment().await.unwrap();
+    let expected = logout().await.unwrap();
+    let (sender, cancelled) = tokio::sync::watch::channel(());
+    drop(sender);
     assert_eq!(
-        read_binding(&directory.join("bindings/42-mail.json"))
-            .unwrap()
-            .unwrap()["connection_id"],
+        mark_login(42, "mail", scope.clone(), Some(cancelled)).await,
+        Err(AuthError("plugin_auth_execution_cancelled"))
+    );
+    pending.activate(&connection).await.unwrap();
+    assert!(binding.exists());
+    assert!(disconnect(expected).await.unwrap());
+    assert!(!binding.exists());
+
+    // A first automatic sync can also start while logout is in flight.
+    let expected = logout().await.unwrap();
+    let delayed = enrollment().await.unwrap();
+    assert!(disconnect(expected).await.unwrap());
+    delayed.activate(&connection).await.unwrap();
+    assert!(!binding.exists());
+
+    let expected = logout().await.unwrap();
+    let previous = enrollment().await.unwrap();
+    login().await.unwrap();
+    let current = enrollment().await.unwrap();
+    let mut newer = connection.clone();
+    newer.id = "new-connection".into();
+    current.activate(&newer).await.unwrap();
+    previous.activate(&connection).await.unwrap();
+    assert!(!disconnect(expected).await.unwrap());
+    assert_eq!(
+        read_binding(&binding).unwrap().unwrap()["connection_id"],
         "new-connection"
     );
 }
@@ -333,6 +381,7 @@ fn registered_binding_completes_even_when_root_projection_is_ambiguous() {
         &connection,
         &root,
         Some(&context),
+        "",
     )
     .unwrap();
     assert!(!path.exists());
@@ -481,10 +530,7 @@ fn stale_migration_results_preserve_the_new_attempt_and_source() {
         auth_definition: Value::Null,
     };
     let connection: ConnectionMetadata = serde_json::from_value(json!({"id":"connection", "account_id":"old-account", "revision":1,"installed_plugin_id":42,"plugin_key":"mail","connector_slug":"mail","account_label":"Account","credential_type":"oauth2","status":"connected","device_ids":[]})).unwrap();
-    assert_eq!(
-        for_package(home.path(), Some(scope.clone()), &package).unwrap(),
-        None
-    );
+    assert_eq!(for_package(&path, &package).unwrap(), None);
     let binding = directory.join("bindings/42-mail.json");
     write(
         &binding,
@@ -521,6 +567,7 @@ fn stale_migration_results_preserve_the_new_attempt_and_source() {
                 &connection,
                 &root,
                 old_context,
+                "",
             )
             .unwrap();
             assert_eq!(fs::read(&path).unwrap(), original);

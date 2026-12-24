@@ -5,9 +5,9 @@
 use std::collections::HashSet;
 use wegent_python_compat::py_str_set_order::PyStrSetOrder;
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlRow};
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_project_coordination::loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS;
 use wegent_project_coordination::project_chat_message::MessageRow;
 
@@ -18,7 +18,7 @@ pub(super) enum CommentPage<'a> {
     Window { after_sequence: i64, limit: i64 },
 }
 
-const DELETED_AT_UNSET: &str = "(project_chat_messages.deleted_at IS NULL OR \
+pub(super) const DELETED_AT_UNSET: &str = "(project_chat_messages.deleted_at IS NULL OR \
     project_chat_messages.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
 
 #[derive(FromMysqlRow)]
@@ -29,62 +29,8 @@ pub(super) struct IssueScope {
     pub(super) metadata: Option<Json<Value>>,
 }
 
-/// The caller has already loaded this issue under its parent project and
-/// authenticated the active viewer in the same request transaction.
-pub(super) async fn viewer_invited(
-    query: &mut impl MysqlQuery,
-    project_id: &str,
-    item_id: &str,
-    user_id: i32,
-) -> MysqlResult<bool> {
-    let project: Option<MysqlRow> = query
-        .fetch_optional(invitation_project(project_id), ())
-        .await?;
-    if project.is_none() {
-        return Ok(false);
-    }
-    let invitation: Option<MysqlRow> = query
-        .fetch_optional(invitation_issue(item_id, user_id), ())
-        .await?;
-    Ok(invitation.is_some())
-}
-
-fn invitation_project(project_id: &str) -> String {
-    use wegent_project_coordination::cloud_projects::{LOOP_ITEMS_COLUMNS, WORKSPACE_ID_COLUMN};
-    let project = mysql_literal(project_id);
-    format!(
-        "SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS} \n\
-         FROM loop_items INNER JOIN (SELECT resource_members.resource_id AS project_id, \
-         CAST(min(resource_members.entity_id) AS SIGNED INTEGER) AS workspace_id \n\
-         FROM resource_members \nWHERE resource_members.resource_type = 'CloudProject' \
-         AND resource_members.entity_type = 'workspace' AND resource_members.status = 'approved' \
-         AND resource_members.resource_id = CAST({project} AS SIGNED INTEGER) GROUP BY resource_members.resource_id \n\
-         HAVING count(distinct(resource_members.entity_id)) = 1) AS anon_3 ON anon_3.project_id = CAST(loop_items.id AS SIGNED INTEGER) \
-         INNER JOIN kinds ON kinds.id = anon_3.workspace_id \n\
-         WHERE loop_items.id = {project} AND loop_items.status = 'active' AND {LIVE_ITEM} \
-         AND kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true \
-         AND coalesce(CASE JSON_EXTRACT(loop_items.metadata, '$.\\\"task_provider\\\"') WHEN 'null' THEN NULL \
-         ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.\\\"task_provider\\\"')) END, 'local') = 'local' \
-         AND loop_items.resource_type IN ('project') \n LIMIT 1"
-    )
-}
-
-const LIVE_ITEM: &str = "(loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
-    ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
-
-fn invitation_issue(item_id: &str, user_id: i32) -> String {
-    format!(
-        "SELECT loop_items.id AS loop_items_id \nFROM loop_items \n\
-         WHERE loop_items.id = {} AND {LIVE_ITEM} AND (loop_items.assignee_user_id = {user_id} \
-         OR loop_items.id IN (SELECT loop_items.loop_item_id \nFROM loop_items \n\
-         WHERE loop_items.user_id = {user_id} AND loop_items.resource_type IN ('collaborator'))) \
-         AND loop_items.resource_type IN ('task') \n LIMIT 1",
-        mysql_literal(item_id)
-    )
-}
-
 pub(super) async fn issue_scope(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     item_id: &str,
     project_id: Option<&str>,
 ) -> MysqlResult<Option<IssueScope>> {
@@ -103,7 +49,7 @@ pub(super) async fn issue_scope(
 }
 
 pub(super) async fn load_messages(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     item_id: &str,
     page: CommentPage<'_>,
@@ -188,7 +134,7 @@ fn message_row(row: &MysqlRow) -> MysqlResult<MessageRow> {
 }
 
 pub(super) async fn trigger_owner(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     row: &MessageRow,
 ) -> MysqlResult<Option<i64>> {
     if row.trigger_message_id.is_empty() {
@@ -218,7 +164,7 @@ pub(super) struct AgentIdentity {
 }
 
 pub(super) async fn agent_identity(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     row: &MessageRow,
 ) -> MysqlResult<Option<AgentIdentity>> {
     if row.agent_id.is_empty() {
@@ -256,7 +202,7 @@ fn publication_sql(project_id: &str, item_id: &str, allowed: &str) -> String {
 }
 
 pub(super) async fn suppress_published_content(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     item_id: &str,
     views: &mut [Value],
@@ -334,7 +280,7 @@ pub(super) struct PageIdentities {
 }
 
 pub(super) async fn page_identities(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project: &str,
     task: &str,
     rows: &[MessageRow],
@@ -389,7 +335,7 @@ pub(super) async fn page_identities(
 }
 
 pub(super) async fn author_names(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     ids: std::collections::BTreeSet<i64>,
 ) -> MysqlResult<std::collections::HashMap<i64, String>> {
     if ids.is_empty() {

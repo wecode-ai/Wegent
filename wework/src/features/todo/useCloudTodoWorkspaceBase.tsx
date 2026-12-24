@@ -151,6 +151,7 @@ export function useCloudTodoWorkspaceBase({
         undefined,
         {
           userId: Number(user.id),
+          devices: workbenchDevices,
           standInApi: services.standInApi,
           personalAssistantAccountApi: services.personalAssistantAccountApi,
           getLocalRuntimeSidebarIdentity: services.getLocalRuntimeSidebarIdentity,
@@ -158,6 +159,7 @@ export function useCloudTodoWorkspaceBase({
       ),
     [
       user.id,
+      workbenchDevices,
       services.standInApi,
       services.personalAssistantAccountApi,
       services.getLocalRuntimeSidebarIdentity,
@@ -228,31 +230,13 @@ export function useCloudTodoWorkspaceBase({
       user.user_name,
     ]
   )
-  const availableProjectSpaceApis = useMemo(() => {
-    const available: ProjectCreateTarget[] = []
-    if (localProjectManageApi) {
-      available.push({
-        location: 'local',
-        create: localProjectManageApi.projects.create,
-      })
-    }
-    if (cloudWorkspaceApi) {
-      available.push({
-        location: 'cloud',
-        create: async input => {
-          const project = await cloudWorkspace.commands.createProject(input)
-          if (!project) throw new Error(cloudWorkspaceMessages.saveFailed)
-          return project
-        },
-      })
-    }
-    return available
-  }, [
-    cloudWorkspace.commands,
-    cloudWorkspaceApi,
-    cloudWorkspaceMessages.saveFailed,
-    localProjectManageApi,
-  ])
+  const createCloudProject: ProjectCreateTarget['create'] | undefined = cloudWorkspaceApi
+    ? async input => {
+        const project = await cloudWorkspace.commands.createProject(input)
+        if (!project) throw new Error(cloudWorkspaceMessages.saveFailed)
+        return project
+      }
+    : undefined
   const cloudProjectSpaces = useMemo(
     () =>
       cloudWorkspace.state.projects.map(project => ({
@@ -573,7 +557,7 @@ export function useCloudTodoWorkspaceBase({
     cloudWorkspace,
     projectSpaceApis,
     localProjectManageApi,
-    availableProjectSpaceApis,
+    createCloudProject,
     cloudProjectSpaces,
     projects,
     defaultProject,

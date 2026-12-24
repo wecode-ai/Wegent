@@ -53,8 +53,14 @@ async fn async_question_guidance_accepts_one_reply_before_native_history_catches
     // The fixture deliberately keeps the question pending after turn/steer accepts it.
     handler.finish_local_task_execution("task-1", execution);
     let reloaded = RuntimeWorkStore::new(handler.store.index_path().to_owned());
-    let remembered =
-        reloaded.get_task("task-1").unwrap().runtime_handle["answeredAsyncQuestions"].clone();
+    let restored = reloaded.get_task("task-1").unwrap();
+    let remembered = &restored.runtime_handle["answeredAsyncQuestions"];
+    let presentations = user_message_presentations(&restored);
+    assert!(presentations.iter().any(|row| row["questionReplies"]
+        == json!([{
+            "questionItemId":"question-1", "interactionScope":"turn-1",
+            "questionId":"q", "answer":"Yes"
+        }])));
     handler
         .codex_app_server
         .request("test/stop", json!({}))
@@ -212,7 +218,21 @@ fn obsolete_start_receipt_cannot_bind_a_replacement_request() {
     let obsolete = start_test_execution(&handler, "task-1");
     let current = start_test_execution(&handler, "task-1");
     let before = handler.local_task_link("task-1").unwrap().execution_state;
-    handler.bind_native_turn_start("task-1", &request, obsolete, "thread-1", "old-turn");
+    // A stale callback must reject its generation without waiting for the task index.
+    let (done, rejected) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let result = handler.store.read_loaded_task("task-1", |_| {
+            scope.spawn(|| {
+                handler
+                    .bind_native_turn_start("task-1", &request, obsolete, "thread-1", "old-turn");
+                done.send(()).unwrap();
+            });
+            rejected.recv_timeout(std::time::Duration::from_secs(2))
+        });
+        result
+            .unwrap()
+            .expect("stale turn start waited for the task index");
+    });
     assert_eq!(
         handler.local_task_link("task-1").unwrap().execution_state,
         before

@@ -41,6 +41,7 @@ import {
 import { retainProjectionForPrepend, retainProjectionForTailItem } from './runtime-turn-projection'
 import { prependHistory } from './runtime-history-pages'
 import {
+  haveConflictingUserMessageIds,
   indexRuntimeHistorySnapshot,
   independentHistoryTail,
   retainHistoryForPrepend,
@@ -69,15 +70,22 @@ export function hydrateRuntimeConversationTurns(
       // reconciliation for that boundary, including native item ordering.
       const prefix = reconcileTurns([local[0]], snapshot, [], true, [])
       const next = prependHistory(prefix, local, 1)
-      retainHistoryForPrepend(next, prefix, tail)
+      retainHistoryForPrepend(local, next, prefix, tail)
       retainProjectionForPrepend(local, next, prefix)
       onPrepend?.(prefix)
       return next
     }
   }
   const turns = reconcileTurns(local, snapshot, actions, actionsAlreadyApplied, supersededTurnIds)
-  if (!supersededTurnIds.length) indexRuntimeHistorySnapshot(turns, local)
+  indexRuntimeHistorySnapshot(turns, local)
   return turns
+}
+
+export function excludeSupersededTurns(
+  turns: RuntimeConversationTurn[],
+  superseded: ReadonlySet<string> | undefined
+): RuntimeConversationTurn[] {
+  return superseded?.size ? turns.filter(turn => !turn.id || !superseded.has(turn.id)) : turns
 }
 
 function reconcileTurns(
@@ -88,7 +96,13 @@ function reconcileTurns(
   supersededTurnIds: readonly string[]
 ): RuntimeConversationTurn[] {
   const superseded = new Set(supersededTurnIds);
-  if (superseded.size) local = local.filter(turn => !turn.id || !superseded.has(turn.id))
+  if (superseded.size) {
+    local = excludeSupersededTurns(local, superseded)
+    snapshot = excludeSupersededTurns(snapshot, superseded)
+    actions = actions.filter(action =>
+      action.type === 'reset' || !action.subtaskId || !superseded.has(action.subtaskId)
+    )
+  }
   const discardedItemsByTurn = new Map<string, Set<string>>();
   for (const action of actions) {
     if (action.type !== "assistant_items_discarded") continue;
@@ -124,7 +138,6 @@ function reconcileTurns(
       actionsAlreadyApplied &&
       actions.length > 0 &&
       turn.id &&
-      !superseded.has(turn.id) &&
       isUnsettledTurnStatus(turn.status) &&
       !userIds.some((id) => boundUserIds.has(id))
     ) {
@@ -217,10 +230,7 @@ function reconcileTurns(
             recoveringTurnIds,
           ),
         );
-  const merged = mergeRuntimeConversationTurns(observed, reconciledSnapshot)
-  const ordered = superseded.size
-    ? merged.filter(turn => !turn.id || !superseded.has(turn.id))
-    : merged
+  const ordered = mergeRuntimeConversationTurns(observed, reconciledSnapshot)
   if (!updatedTextIds.size) return ordered
   return ordered.map(turn => {
     const latest = observedByTurn.get(turn.id)
@@ -357,14 +367,18 @@ export function mergeRuntimeConversationTurns(
 
   localTurns.forEach((turn, index) => {
     if (emittedLocalIndexes.has(index)) return;
-    const aliasSnapshotIndexes = new Set(
-      runtimeConversationTurnAssistantItemIds(turn)
-        .map((id) => snapshotIndexByAssistantItemId.get(id))
-        .filter(
-          (snapshotIndex): snapshotIndex is number =>
-            snapshotIndex !== undefined,
-        ),
-    );
+    const aliasSnapshotIndexes = new Set<number>();
+    for (const id of runtimeConversationTurnAssistantItemIds(turn)) {
+      const snapshotIndex = snapshotIndexByAssistantItemId.get(id);
+      if (
+        snapshotIndex !== undefined &&
+        !aliasSnapshotIndexes.has(snapshotIndex) &&
+        !haveConflictingUserMessageIds(turn, merged[snapshotIndex])
+      ) {
+        aliasSnapshotIndexes.add(snapshotIndex);
+        if (aliasSnapshotIndexes.size > 1) break;
+      }
+    }
     if (aliasSnapshotIndexes.size === 1) {
       const snapshotIndex = aliasSnapshotIndexes.values().next().value;
       if (snapshotIndex !== undefined) {
@@ -485,6 +499,13 @@ export function reduceRuntimeConversationTurns(
     case "reset":
       return seedRuntimeConversationTurns(action.messages, turns);
     case "user_added":
+      if (action.subtaskId) {
+        return bindAssistantTurn(
+          turns,
+          { subtaskId: action.subtaskId, clientUserMessageId: action.message.id },
+          action.message,
+        );
+      }
       return appendOptimisticUser(turns, action.message);
     case "assistant_started":
       return updateStartedTurn(turns, action);

@@ -54,6 +54,7 @@ import {
 } from 'lucide-react'
 import { useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { ExternalContentImportDialog } from './ExternalContentImportDialog'
+import { GeneralDownloadsSettings } from './GeneralDownloadsSettings'
 import { GeneralFixedWorkspaceTabs } from './GeneralFixedWorkspaceTabs'
 import { ReplyPredictionSettings } from '@/components/settings/ReplyPredictionSettings'
 import { RuntimeConcurrencySettings } from './RuntimeConcurrencySettings'
@@ -200,6 +201,23 @@ export function GeneralSettingsPage() {
         ...current,
         [key]: key === 'telemetryEnabled' && !value ? false : !value,
       }))
+      setError(t('workbench.general_settings_save_failed'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const saveDownloadDirectory = async (directory: string | null) => {
+    const previousDirectory = preferences.browserDownloadDirectory
+    setPreferences(current => ({ ...current, browserDownloadDirectory: directory }))
+    setSaving(true)
+    setError(null)
+    try {
+      const nextPreferences = await updateAppPreferences({ browserDownloadDirectory: directory })
+      setPreferences(nextPreferences)
+    } catch (saveError) {
+      console.error('[Wework] Failed to update download directory', saveError)
+      setPreferences(current => ({ ...current, browserDownloadDirectory: previousDirectory }))
       setError(t('workbench.general_settings_save_failed'))
     } finally {
       setSaving(false)
@@ -603,6 +621,12 @@ export function GeneralSettingsPage() {
             description: t('workbench.general_settings_show_main_window_on_launch_description'),
           })}
           {renderSwitchRow({
+            preferenceKey: 'runtimeTokenMetricsEnabled',
+            testId: 'general-runtime-token-metrics-toggle',
+            label: t('workbench.general_settings_runtime_token_metrics'),
+            description: t('workbench.general_settings_runtime_token_metrics_description'),
+          })}
+          {renderSwitchRow({
             preferenceKey: 'experimentalFeaturesEnabled',
             testId: 'general-experimental-features-toggle',
             label: t('workbench.general_settings_experimental_features'),
@@ -639,6 +663,15 @@ export function GeneralSettingsPage() {
       <div className="mt-12 space-y-12 empty:hidden">
         <DshSettingsSectionSurface page="general" />
       </div>
+
+      <GeneralDownloadsSettings
+        downloadDirectory={preferences.browserDownloadDirectory}
+        askBeforeDownload={preferences.browserAskBeforeDownload}
+        disabled={loading || saving}
+        onDownloadDirectoryChange={saveDownloadDirectory}
+        onAskBeforeDownloadChange={ask => handlePreferenceChange('browserAskBeforeDownload', ask)}
+        onPickerError={setError}
+      />
 
       <section data-testid="general-settings-runtime-section" className="mt-12">
         <div className="mb-2 px-0.5 text-sm font-semibold text-text-primary">
@@ -690,7 +723,7 @@ export function GeneralSettingsPage() {
                       data-testid={option.testId}
                       type="button"
                       aria-pressed={selected}
-                      title={option.description}
+                      tooltip={option.description}
                       disabled={loading || saving}
                       onClick={() => void handlePreferenceChange(option.preferenceKey, !selected)}
                       className={`group flex h-11 items-center justify-between gap-2 rounded-md border px-2.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50 md:h-9 ${
@@ -892,7 +925,6 @@ export function GeneralSettingsPage() {
                   disabled={loading || saving || !preferences.popoutWindowShortcut}
                   onClick={() => void savePopoutShortcut(null)}
                   aria-label={t('workbench.keyboard_shortcuts_clear')}
-                  title={t('workbench.keyboard_shortcuts_clear')}
                 />
               </div>
             }

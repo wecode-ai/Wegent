@@ -2,7 +2,10 @@ import type { TemporaryConnectionApproval } from './temporaryConnectionApproval'
 import { createStandInExecutorApi } from '@/api/standIn'
 import { createIssueHumanRequestsApi } from '@/api/issueHumanRequests'
 import { resolveRuntimeProviderExtension, type ProjectDevicePluginApi } from '@/providers'
-import { requestRunnerSelection, type RunnerSelectionRequest } from '@/lib/runner-selection'
+import {
+  requestRunnerSelection,
+  type RunnerSelectionRequest,
+} from '@wegent/collaboration/runner-selection'
 import { getToken } from '@/api/auth'
 import { createAgentResourceApi } from '@/api/agentResources'
 import { createAttachmentApi } from '@/api/attachments'
@@ -32,6 +35,7 @@ import {
   createCloudRuntimeIpcClient,
   createSocketClient,
   type CloudRuntimeIpcClient,
+  type SocketAccount,
 } from '@wegent/chat-core'
 import { createRuntimeComposerApi } from '@wegent/chat-core/runtime-composer-api'
 import { buildInstalledPluginProjectCatalog } from '@wegent/collaboration'
@@ -52,6 +56,7 @@ export interface BackendWorkbenchServicesOptions {
   socketBaseUrl: string
   socketPath: string
   getToken: () => string | null
+  account?: SocketAccount
   redirectOnUnauthorized?: boolean
   transportKind?: ExecutorTransportKind
   runtimeIpc?: CloudRuntimeIpcClient
@@ -69,6 +74,7 @@ export function createBackendWorkbenchServices(
   const client = createHttpClient({
     baseUrl: apiBaseUrl,
     getToken: resolveToken,
+    signal: options.account?.signal,
     redirectOnUnauthorized: options.redirectOnUnauthorized,
   })
   const deviceApi = createDeviceApi(client)
@@ -81,16 +87,24 @@ export function createBackendWorkbenchServices(
     socketBaseUrl: () => socketBaseUrl,
     path: socketPath,
     namespace: '/chat',
+    account: options.account,
     getToken: resolveToken,
     auth: { client_origin: WEWORK_CLIENT_ORIGIN },
     logger: console,
   })
   const projectChatClient = createProjectChatClient({
+    account: options.account,
     requestRunnerSelection: request => requestRunnerSelection(request as RunnerSelectionRequest),
     socketBaseUrl,
     socketPath,
     getToken: resolveToken,
   })
+
+  projectChatClient.deleteComment = async (projectId, taskId, messageId) => {
+    return client.delete<{ badges_changed: boolean }>(
+      `/v1/cloud-projects/${encodeURIComponent(projectId)}/loop-items/${encodeURIComponent(taskId)}/activity-comments/${encodeURIComponent(messageId)}`
+    )
+  }
 
   const teamApi = createTeamApi(client)
   const modelApi = createModelApi(client)
@@ -111,6 +125,7 @@ export function createBackendWorkbenchServices(
   const composerRuntimeIpc =
     options.runtimeIpc ??
     createCloudRuntimeIpcClient({
+      account: options.account,
       socketBaseUrl,
       socketPath,
       getToken: resolveToken,
@@ -203,6 +218,22 @@ export function createBackendWorkbenchServices(
     taskApi,
     deviceApi,
     deliveryApi,
+    subscribeProgramChanges: (deviceId, subscription, wake) =>
+      composerRuntimeIpc.subscribe(({ event, payload }) => {
+        if (
+          event === 'executor.event_lagged' ||
+          (event === 'runtime.project_programs.changed' &&
+            payload.deviceId === deviceId &&
+            payload.subscription === subscription)
+        )
+          wake()
+      }),
+    projectProgramRequest: (deviceId, payload) =>
+      composerRuntimeIpc.request('runtime.project_programs.manage', payload, deviceId),
+    projectWorkbenchRequest: (path, init) => {
+      if (!path.startsWith('/api/v1/')) throw new Error('Unexpected project workbench endpoint')
+      return client.requestJson(path.slice('/api'.length), init)
+    },
     sharedWorkspaceApi,
     workspaceRuntimePort,
     projectSpaceApis: {

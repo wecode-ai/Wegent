@@ -6,12 +6,20 @@ import json
 import os
 from zipfile import ZipFile
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.orm import Session
 
-from app.models.kind import Kind
-from app.models.skill_binary import SkillBinary
+
+def insert_kind(db, *, kind, name, payload):
+    return db.execute(
+        text(
+            """
+        INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at)
+        VALUES (1,:kind,'default',:name,:payload,1,NOW(),NOW())
+    """
+        ),
+        dict(kind=kind, name=name, payload=json.dumps(payload)),
+    ).lastrowid
 
 
 def main() -> None:
@@ -32,35 +40,31 @@ def main() -> None:
     digest = hashlib.sha256(content).hexdigest()
     engine = create_engine(url)
     try:
-        with Session(engine) as db, db.begin():
-            skill = Kind(
-                user_id=1,
+        with engine.begin() as db:
+            skill = insert_kind(
+                db,
                 kind="Skill",
-                namespace="default",
                 name=name,
-                json={
+                payload={
                     "metadata": {"name": name, "namespace": "default"},
                     "spec": {"description": name},
                     "status": {"fileHash": digest},
                 },
-                is_active=True,
             )
-            db.add(skill)
-            db.flush()
-            db.add(
-                SkillBinary(
-                    kind_id=skill.id,
-                    binary_data=content,
-                    file_size=len(content),
-                    file_hash=digest,
-                )
+            db.execute(
+                text(
+                    """
+                INSERT INTO skill_binaries (kind_id,binary_data,file_size,file_hash,type,file_name,created_at)
+                VALUES (:id,:content,:size,:digest,'','',NOW())
+            """
+                ),
+                dict(id=skill, content=content, size=len(content), digest=digest),
             )
-            installed_skill = Kind(
-                user_id=1,
+            installed_skill = insert_kind(
+                db,
                 kind="InstalledSkill",
-                namespace="default",
                 name=name,
-                json={
+                payload={
                     "spec": {
                         "skillRef": {
                             "kind": "Skill",
@@ -77,14 +81,12 @@ def main() -> None:
                         "installState": "installed",
                     }
                 },
-                is_active=True,
             )
-            mcp = Kind(
-                user_id=1,
+            mcp = insert_kind(
+                db,
                 kind="InstalledMCP",
-                namespace="default",
                 name=name,
-                json={
+                payload={
                     "spec": {
                         "source": {"type": "custom", "serverKey": name},
                         "server": {
@@ -96,15 +98,12 @@ def main() -> None:
                         "installState": "installed",
                     }
                 },
-                is_active=True,
             )
-            db.add_all([installed_skill, mcp])
-            db.flush()
             result = {
                 "name": name,
-                "skillId": skill.id,
-                "installedSkillId": installed_skill.id,
-                "mcpId": mcp.id,
+                "skillId": skill,
+                "installedSkillId": installed_skill,
+                "mcpId": mcp,
             }
         print(json.dumps(result))
     finally:

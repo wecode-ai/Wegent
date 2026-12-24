@@ -1,3 +1,4 @@
+import { asyncQuestionReplies } from '@wegent/chat-core/runtime-user-input'
 import type { RuntimeGuidanceAppliedPayload } from '@wegent/chat-core/runtime-stream-types'
 import type { RuntimePaneQueuedMessage } from '@wegent/chat-core/conversation-queue'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
@@ -17,6 +18,7 @@ export function createOptimisticRuntimeGuidanceMessage(
     id: guidanceMessage.id,
     role: 'user',
     content: guidanceMessage.content,
+    questionReplies: asyncQuestionReplies(guidanceMessage.requestUserInputResponse),
     ...(guidanceMessage.attachments && {
       attachments: persistAttachmentReferences(guidanceMessage.attachments),
     }),
@@ -38,6 +40,7 @@ export function createAppliedRuntimeGuidanceMessage(
     id: guidanceMessage.id,
     role: 'user',
     content: guidanceMessage.content,
+    questionReplies: asyncQuestionReplies(guidanceMessage.requestUserInputResponse),
     ...(guidanceMessage.attachments && {
       attachments: persistAttachmentReferences(guidanceMessage.attachments),
     }),

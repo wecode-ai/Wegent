@@ -17,7 +17,6 @@ from app.services.task_run_metrics import TaskRunMetricsUnavailable
 router = APIRouter(prefix="/task-runs")
 
 
-@router.get("/stats", response_model=TaskRunStatsResponse)
 def get_admin_task_run_stats(
     hours: int = Query(24, ge=1, le=24 * 30),
     failure_reason_limit: int = Query(10, ge=1, le=50),

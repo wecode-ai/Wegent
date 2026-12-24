@@ -12,6 +12,8 @@ Wework 内置一个默认关闭的前端性能诊断开关，用于定位 releas
 
 runner 从桌面控制器就绪后测到 checkpoint 结束。窗口内的后台操作和测试辅助操作也会计入。结果目录的 `resource-budget-<checkpoint>.json` 包含预算、实测、差值、SQL digest、归一化 SQL 模板和 Redis 命令。托管子用例有独立报告，其消耗也计入宿主。采集错误会使通过功能断言的用例失败。
 
+对比本地和 CI 时，先核对报告中的 `mysqlServerVersion`。不同版本的 Performance Schema 对预处理语句的统计范围可能不同。`mysqlPreparedStatementDigests` 单列采样窗口内出现的 PREPARE、EXECUTE、DEALLOCATE 次数及 EXECUTE 扫描行数。它们已计入总量，零值只表示未采集到相应摘要。可通过 `WEWORK_E2E_MYSQLD_BIN` 指向与 CI 相同版本的 mysqld。
+
 初始预算使用 `"observe"` 报告超限。用稳定的 CI 数据校准后设为 `"enforce"`，超过 `max` 会让现有 E2E job 失败。提高上限时在 PR 附实测结果和新增工作量。对集合处理，用固定的分页或批次上限验证更大的候选集合。
 
 ## 本地 SQLite 操作预算
@@ -75,6 +77,8 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 ### macOS Renderer 和 Executor CPU 门禁
 
 `node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer 上限分别为 3%、15%、20%，同场景 Executor 上限分别为 1.5%、5%、10%。
+
+若空闲采样已完成、后续阶段失败，`renderer-threshold-measurements.json` 会用 `idleCpuWindow` 保留采样起止时的进程 CPU 计数和时间戳。`incomplete: true` 表示这次运行仅供诊断，不能作为门禁通过的依据。
 
 门禁用一条有界的渲染线程时间线覆盖十任务的前台会话和待处理事项阶段。CI 的 `renderer-threshold-measurements.json` 在 `pendingRendererTrace` 中记录待处理事项窗口的线程 CPU 下界及整条 trace 的捕获完整性，便于与同一次运行的进程峰值对照；事件仅保留在 `concurrentTrace.traceEvents` 中。可手动运行 `profile:renderer --capture --thread-timing` 单独采集完整原生堆栈。
 
@@ -242,6 +246,25 @@ WEGENT_CODEX_STREAM_DEBUG=0          # 关闭 Codex 原始 delta / 分类详情
 WEGENT_CODEX_STREAM_DEBUG=1          # 开启 Codex 原始 delta / 分类详情（默认）
 WEGENT_CODEX_STREAM_MAPPING_DEBUG=1  # 开启 runtime work cache/emit mapping 详情
 ```
+
+<a id="window-activation-logs"></a>
+
+## 窗口激活日志
+
+窗口激活日志是一个可选的 Electron **主进程**诊断开关，用于归因是哪条代码路径呈现或激活了窗口。它是一个通用的归因设施（而非针对单一 bug 的一次性追踪）：在窗口被显示/聚焦前，先用有界关联 ID 记录内部呈现请求，同时记录既有应用处理器观察到的激活事件。没有匹配已归因请求的激活会记录为未关联（`correlated=false`）——这只说明没有待处理的已插桩呈现请求，与外部/系统触发一致但**不能作为其证明**，因为并非所有内部路径都已插桩。主要用途是排查 [#5013](https://github.com/wecode-ai/Wegent/issues/5013) 中 macOS 上偶发的前台切换问题。
+
+该开关**默认关闭**，并按安装持久化。关闭时，设施不写任何记录、不持有监听；无论开关状态如何，激活观察都由既有应用处理器完成（关闭时零成本）。
+
+切换方式：打开 **Developer Commands** 菜单（参见[开启方式](#开启方式)中的隐藏快捷键），选择 **Enable Window Activation Logs** / **Disable Window Activation Logs**。该设置会跨重启保留。
+
+开启后，设施会向现有的 `wework-main.log` 写入有界、已脱敏的单行记录，前缀固定为 `[window-activation]`，例如：
+
+```text
+[window-activation] event="present-request" requestId=1 source="workbench-reactivate" windowLabel="main" appActive=false dockVisible=true
+[window-activation] event="app-did-become-active" correlated=true requestId=1 source="workbench-reactivate" windowLabel="main" appActive=true dockVisible=true
+```
+
+记录字段固定：`event`、`requestId`、`source`、`windowLabel`、`appActive`、`dockVisible`，以及 `present-request` 上的 `pending` 和 `app-did-become-active` 上的 `correlated`。`appActive` 和 `dockVisible` 在写入每条记录时采样。应用已处于活动状态时记录的 `present-request` 会标记 `pending=false` 并**不进入**关联队列——后续的激活切换无法解释它；超过 10 秒的待处理请求会过期（`expired=true`），不会关联到很久之后的激活。一次激活最多关联一个请求；激活到达时仍在队列中的其余请求会被取代（`superseded=true`），后续激活不能把它们错误归因到自己。`window-focus` 是呈现路径在聚焦窗口后立即写入的标记，**不是**对原生窗口聚焦事件的订阅。`app-did-become-active` 上的 `correlated=false` 表示该激活没有匹配的已归因请求。设施不会记录 URL、scheme 参数、命令行参数、路径、凭据或用户内容，且日志失败绝不会阻塞被描述的呈现操作。
 
 ## 流式消息渲染
 

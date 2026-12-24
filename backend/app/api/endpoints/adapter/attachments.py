@@ -510,10 +510,6 @@ def _attachment_cover_url(context) -> Optional[str]:
     return str(cover_url) if cover_url else None
 
 
-@router.get(
-    "/{attachment_id}/playback",
-    response_model=AttachmentPlaybackResponse,
-)
 async def get_attachment_playback(
     attachment_id: int,
     share_token: Optional[str] = Query(
@@ -569,7 +565,6 @@ async def get_attachment_playback(
     )
 
 
-@router.get("/{attachment_id}/preview", response_model=AttachmentPreviewResponse)
 async def get_attachment_preview(
     attachment_id: int,
     share_token: Optional[str] = Query(
@@ -646,7 +641,6 @@ async def get_attachment_preview(
     )
 
 
-@router.post("/{attachment_id}/download-token")
 async def create_attachment_download_token(
     attachment_id: int,
     db: Session = Depends(get_db),
@@ -661,7 +655,6 @@ async def create_attachment_download_token(
     }
 
 
-@router.delete("/{attachment_id}")
 async def delete_attachment(
     attachment_id: int,
     db: Session = Depends(get_db),
@@ -707,7 +700,6 @@ async def delete_attachment(
     return {"message": "Attachment deleted successfully"}
 
 
-@router.get("/subtask/{subtask_id}", response_model=Optional[AttachmentDetailResponse])
 async def get_attachment_by_subtask(
     subtask_id: int,
     db: Session = Depends(get_db),
@@ -766,7 +758,6 @@ def _verify_public_share_token(token: str) -> dict:
         ) from exc
 
 
-@router.post("/{attachment_id}/public-share", response_model=PublicShareLinkResponse)
 async def create_public_share_link(
     attachment_id: int,
     expires_in_days: int = Query(default=7, ge=1, le=3650),
@@ -826,7 +817,6 @@ async def create_public_share_link(
     )
 
 
-@router.get("/download/shared")
 async def public_download_attachment(
     token: str = Query(..., description="Public share token"),
     range_header: Optional[str] = Header(None, alias="Range"),

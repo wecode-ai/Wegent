@@ -54,6 +54,8 @@ import {
   selectStandInDelegatedWork,
   standInDelegationsByMessage,
 } from './standInDelegatedBranches'
+import type { collectStandInOverview } from './standInWork'
+import { StandInActivityResult } from './StandInHandoff'
 import { StandInDelegatedWork } from './StandInDelegatedWork'
 import { StandInDelegationPopover, type StandInDelegationTasks } from './StandInDelegationPopover'
 import { useStandInConversationModel } from './useStandInConversationModel'
@@ -64,7 +66,9 @@ export function StandInConversation({
   deviceId,
   roleId,
   onOpenTask,
+  findWork,
   active = true,
+  searchActive = active,
   hasPendingWork = false,
   draftRequest,
   onDraftRequestConsumed,
@@ -82,14 +86,17 @@ export function StandInConversation({
   scope,
   definition,
   roleStopped,
+  stoppedActions,
   readOnly: deviceReadOnly = false,
 }: {
   api: StandInExecutorApi
   userId: number
   deviceId: string
   roleId?: string
+  findWork?: ReturnType<typeof collectStandInOverview>['findWork']
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
   active?: boolean
+  searchActive?: boolean
   hasPendingWork?: boolean
   draftRequest?: { id: number; text: string }
   onDraftRequestConsumed?(id: number): void
@@ -108,6 +115,7 @@ export function StandInConversation({
   definition?: PersonalAssistantDefinition
   readOnly?: boolean
   roleStopped?: boolean
+  stoppedActions?: ReactNode
 }) {
   const [recordOpened] = useState(createStandInOpenedReceipt)
   const openedIdentity = roleId ? 'role' : 'primary'
@@ -225,7 +233,10 @@ export function StandInConversation({
     active && !readOnly && hasComposerModel,
     isSharedConversation
       ? { conversationKey: identityTaskId, selection: persistedModelSelection }
-      : undefined
+      : undefined,
+    address || !showModelSelector
+      ? (persistedModelSelection?.options?.providerInstanceId ?? settings?.model?.provider ?? null)
+      : null
   )
   const baseConversationModelControls =
     !showModelSelector && modelControls.unavailable
@@ -395,11 +406,6 @@ export function StandInConversation({
                 services={services ?? workbench?.services}
               />
             )}
-            {roleStopped && (
-              <p role="status" className="px-4 py-3 text-sm text-text-secondary">
-                {t('standIn.errors.stand_in_role_stopped')}
-              </p>
-            )}
             {contentFooter}
           </>
         }
@@ -430,6 +436,22 @@ export function StandInConversation({
               </Button>
             </Tooltip>
           )
+        }
+        renderActivityResult={
+          findWork && (!scope || scope === 'collaboration')
+            ? (message, activity, original) => (
+                <StandInActivityResult
+                  original={original}
+                  message={message}
+                  activity={activity}
+                  userId={userId}
+                  deviceId={deviceId}
+                  findWork={findWork}
+                  readOnly={readOnly || !active}
+                  onOpenTask={onOpenTask}
+                />
+              )
+            : undefined
         }
         renderMessageGaps={
           groups.length
@@ -482,6 +504,7 @@ export function StandInConversation({
         modelControls={hasComposerModel ? conversationModelControls : undefined}
         expanded
         active={active}
+        searchActive={searchActive}
         placeholder={t(
           scope === 'collaboration'
             ? 'personalHome.conversationPrompt'
@@ -563,6 +586,14 @@ export function StandInConversation({
     <>
       {failureNotice}
       <div className="flex min-h-0 min-w-0 flex-1">{conversation}</div>
+      {roleStopped && !deviceReadOnly && (
+        <div
+          data-testid="stand-in-stopped-actions"
+          className="shrink-0 px-4 py-3 text-sm text-text-secondary"
+        >
+          {stoppedActions ?? <span role="status">{t('standIn.instance.stopped')}</span>}
+        </div>
+      )}
       {delegationPopover && (
         <StandInDelegationPopover
           {...delegationPopover}

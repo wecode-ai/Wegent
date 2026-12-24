@@ -367,6 +367,13 @@ impl RuntimeWorkRpcHandler {
         };
         let mut events = Vec::new();
         for mut event in pending {
+            if self.superseded_outcome_followup(user, &event) {
+                event["status"] = json!("handled");
+                store
+                    .save_stand_in_event(user, &event)
+                    .map_err(settings_error)?;
+                continue;
+            }
             if event["kind"] == "connection"
                 && !inquiries.is_empty()
                 && source_provider(&event["source"])
@@ -584,8 +591,11 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         user: i64,
         state: &mut Value,
-    ) -> Result<(), AppIpcError> {
-        let mut observed = state["observed"].as_object().cloned().unwrap_or_default();
+    ) -> Result<bool, AppIpcError> {
+        let mut changed = !state["observed"].is_object();
+        if changed {
+            state["observed"] = json!({});
+        }
         let work_states = self.store.list_filtered_task_values(
             false,
             |link| stand_in_owns_work(link, user),
@@ -599,16 +609,20 @@ impl RuntimeWorkRpcHandler {
             },
         );
         for (task_id, changed_at, signature, role_id) in work_states {
+            if state["observed"].get(&task_id) == Some(&signature) {
+                continue;
+            }
             if stand_in_work_needs_review(state, &task_id, changed_at, &signature) {
                 store.enqueue_stand_in_event(user, json!(["work-state",task_id,signature]), json!({"kind":"work_state","taskId":task_id,"state":signature,"roleIds":[role_id]})).map_err(settings_error)?;
             }
-            observed.insert(task_id, signature);
+            state["observed"][task_id] = signature;
+            changed = true;
         }
-        state["observed"] = json!(observed);
         if !state["observedSince"].is_i64() {
+            changed = true;
             state["observedSince"] = json!(chrono::Utc::now().timestamp_millis());
         }
-        Ok(())
+        Ok(changed)
     }
 
     pub(super) async fn execute_coordinator_actions(
@@ -705,6 +719,14 @@ impl RuntimeWorkRpcHandler {
             })
             .collect::<Result<_, _>>()?;
         let kind = required(action, "kind")?;
+        if selected.len() == 1 && self.superseded_outcome_followup(user, &selected[0]) {
+            let mut event = selected.into_iter().next().unwrap();
+            event["status"] = json!("handled");
+            store
+                .save_stand_in_event(user, &event)
+                .map_err(settings_error)?;
+            return Ok(Some(json!({"success":true,"superseded":true})));
+        }
         let mut result = json!({"success":true});
         match kind {
             "suggest_action" => {
@@ -1270,9 +1292,16 @@ impl RuntimeWorkRpcHandler {
                 .personal_stand_in(user, &self.device_id)
                 .map_err(settings_error)?;
             let gate = self.task_send_gate(&format!("automation-operation:{}", run.automation_id));
-            let _guard = gate.lock().await;
-            self.dispatch_arrangement(&run, &settings).await?;
-            return Ok(json!({"success":true}));
+            // Poll calendar admission off the coordinator stack. Keep the operation
+            // locked until the sender stops, even if the coordinator is cancelled.
+            let guard = gate.lock_owned().await;
+            let handler = self.clone();
+            return super::dispatch::isolated_admission(move || async move {
+                let _guard = guard;
+                handler.dispatch_arrangement(&run, &settings).await?;
+                Ok(json!({"success":true}))
+            })
+            .await;
         }
         if events.iter().any(|event| event["kind"] == "assignment") {
             if events.len() != 1 {

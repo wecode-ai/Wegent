@@ -23,13 +23,14 @@ pub async fn open_accepted_activity<T: MysqlTransaction>(
 ) -> MysqlResult<Option<Value>> {
     use crate::project_chat_message::{
         INSERT_MESSAGE_SQL, InsertMessage, insert_message_args, runtime_activity_key,
+        utc_isoformat_micros,
     };
     use crate::project_store::{self as store, new_uuid};
 
     let Some(execution) = reload_execution(transaction, execution_id).await? else {
         return Ok(None);
     };
-    if observed_start && execution.is_terminal() {
+    if execution.authorization_revoked() || (observed_start && execution.is_terminal()) {
         return Ok(None);
     }
     let project = execution.cloud_project_id.as_deref().unwrap_or_default();
@@ -57,16 +58,17 @@ pub async fn open_accepted_activity<T: MysqlTransaction>(
         .as_ref()
         .map_or("", |row| row.trigger_message_id.as_str());
     let key = runtime_activity_key(device, &conversation, trigger).unwrap_or_default();
+    let same_binding = existing.as_ref().filter(|row| {
+        row.runtime_device_id == device
+            && row.runtime_task_id == conversation
+            && raw_execution_id_matches(row, execution_id)
+    });
     // A group acceptance follows successful creation of the detached manager
     // conversation, which does not report a start on the parent execution.
     let status = if observed_start
         || execution_executor_type(&execution) == "collaboration_group_dispatch"
-        || existing.as_ref().is_some_and(|row| {
-            row.status == "streaming"
-                && row.runtime_device_id == device
-                && row.runtime_task_id == conversation
-                && raw_execution_id_matches(row, execution_id)
-                && row.metadata.0["run_status"] == "running"
+        || same_binding.is_some_and(|row| {
+            row.status == "streaming" && row.metadata.0["run_status"] == "running"
         }) {
         "streaming"
     } else {
@@ -77,6 +79,15 @@ pub async fn open_accepted_activity<T: MysqlTransaction>(
         .as_ref()
         .and_then(|row| row.metadata.0.as_object().cloned())
         .unwrap_or_default();
+    // Legacy DATETIME columns lose subsecond ordering against Issue status history.
+    // Replaying acceptance for the same run must not move its card past newer events.
+    if same_binding.is_none_or(|row| {
+        row.metadata.0["activity_at"]
+            .as_str()
+            .is_none_or(str::is_empty)
+    }) {
+        metadata.insert("activity_at".into(), json!(utc_isoformat_micros()));
+    }
     metadata.extend([
         ("execution_id".into(), json!(execution_id)),
         (

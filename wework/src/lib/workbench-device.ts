@@ -6,6 +6,7 @@ import {
   type WorkbenchDeviceResolver as SharedWorkbenchDeviceResolver,
 } from '@wegent/chat-core/runtime-device-identity'
 import { getLocalRuntimeSourceIdentity } from './local-runtime-sidebar-identity'
+import { isRemoteTaskDevice } from './device-capabilities'
 import type {
   DeviceInfo,
   ProjectWithTasks,
@@ -23,8 +24,26 @@ export {
 export type WorkbenchDeviceResolver = SharedWorkbenchDeviceResolver<DeviceInfo>
 
 type DeviceIndex = ReadonlyMap<string, number | null>
+interface CachedDeviceLookup {
+  resolver: WorkbenchDeviceResolver
+  hasLocalDevice: boolean
+}
 const deviceAliasIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
 const registrationIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
+const deletedDeviceIdsByList = new WeakMap<readonly DeviceInfo[], readonly string[]>()
+const registeredDeviceIdsByList = new WeakMap<readonly DeviceInfo[], readonly string[]>()
+const deviceLookups = new WeakMap<DeviceInfo[], CachedDeviceLookup>()
+
+function getCachedDeviceLookup(devices: DeviceInfo[]): CachedDeviceLookup {
+  const existing = deviceLookups.get(devices)
+  if (existing) return existing
+  const lookup: CachedDeviceLookup = {
+    resolver: createWorkbenchDeviceResolver(devices),
+    hasLocalDevice: devices.some(item => item.device_type === 'local'),
+  }
+  deviceLookups.set(devices, lookup)
+  return lookup
+}
 
 function indexDevice(index: Map<string, number | null>, key: string, position: number) {
   const previous = index.get(key)
@@ -53,6 +72,71 @@ export function getRegisteredWorkbenchDevice(devices: DeviceInfo[], id: string) 
   return position == null ? undefined : devices[position]
 }
 
+export function attachRegisteredDeviceIds<T extends DeviceInfo[]>(
+  devices: T,
+  registeredDeviceIds: readonly string[] | undefined,
+  excludedDevices?: readonly DeviceInfo[]
+): T {
+  if (!registeredDeviceIds || registeredDeviceIds.length === 0) return devices
+  const excluded = new Set<string>()
+  if (excludedDevices) {
+    for (const device of excludedDevices) {
+      for (const id of getWorkbenchDeviceIds(device)) excluded.add(id)
+    }
+  }
+  const normalized = new Set<string>()
+  for (const rawId of registeredDeviceIds) {
+    const trimmed = rawId?.trim()
+    if (trimmed && !excluded.has(trimmed)) normalized.add(trimmed)
+  }
+  if (normalized.size === 0) return devices
+  const sorted = [...normalized].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+  registeredDeviceIdsByList.set(devices, sorted)
+  return devices
+}
+
+export function readRegisteredDeviceIds(devices: readonly DeviceInfo[]): readonly string[] {
+  const fromMap = registeredDeviceIdsByList.get(devices)
+  if (fromMap) return fromMap
+  const inline = (devices as { registeredDeviceIds?: readonly string[] }).registeredDeviceIds
+  if (!Array.isArray(inline) || inline.length === 0) return []
+  return inline
+}
+
+export function attachDeletedDeviceIds<T extends DeviceInfo[]>(
+  devices: T,
+  deletedDeviceIds: readonly string[] | undefined,
+  excludedDevices?: readonly DeviceInfo[]
+): T {
+  if (!deletedDeviceIds || deletedDeviceIds.length === 0) return devices
+  const excluded = new Set<string>()
+  for (const device of devices) {
+    for (const id of getWorkbenchDeviceIds(device)) excluded.add(id)
+  }
+  if (excludedDevices) {
+    for (const device of excludedDevices) {
+      for (const id of getWorkbenchDeviceIds(device)) excluded.add(id)
+    }
+  }
+  const normalized = new Set<string>()
+  for (const rawId of deletedDeviceIds) {
+    const trimmed = rawId?.trim()
+    if (trimmed && !excluded.has(trimmed)) normalized.add(trimmed)
+  }
+  if (normalized.size === 0) return devices
+  const sorted = [...normalized].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+  deletedDeviceIdsByList.set(devices, sorted)
+  return devices
+}
+
+export function readDeletedDeviceIds(devices: readonly DeviceInfo[]): readonly string[] {
+  const fromMap = deletedDeviceIdsByList.get(devices)
+  if (fromMap) return fromMap
+  const inline = (devices as { deletedDeviceIds?: readonly string[] }).deletedDeviceIds
+  if (!Array.isArray(inline) || inline.length === 0) return []
+  return inline
+}
+
 export function getWorkbenchDeviceAliasIndex(devices: DeviceInfo[]) {
   const existing = deviceAliasIndexes.get(devices)
   if (existing) return existing
@@ -77,6 +161,10 @@ export function mapWorkbenchDeviceMetadata(
   if (index) deviceAliasIndexes.set(next, index)
   const registrations = registrationIndexes.get(devices)
   if (registrations) registrationIndexes.set(next, registrations)
+  const deleted = deletedDeviceIdsByList.get(devices)
+  if (deleted) deletedDeviceIdsByList.set(next, deleted)
+  const registered = registeredDeviceIdsByList.get(devices)
+  if (registered) registeredDeviceIdsByList.set(next, registered)
   return next
 }
 
@@ -160,7 +248,7 @@ export function findWorkbenchDevice(devices: DeviceInfo[], deviceId: string | nu
 
   let resolved: DeviceInfo | null
   try {
-    resolved = createWorkbenchDeviceResolver(devices).resolve(deviceId.trim())
+    resolved = getCachedDeviceLookup(devices).resolver.resolve(deviceId.trim())
   } catch (error) {
     // Ambiguous addresses are unavailable in the UI; writes keep the strict resolver.
     if (error instanceof AmbiguousExecutorIdentityError) return null
@@ -302,6 +390,23 @@ export function getExecutorOfflineDeviceId(error?: string | null): string | null
   if (!error?.startsWith(prefix)) return null
   const deviceId = error.slice(prefix.length).trim()
   return deviceId || null
+}
+
+/**
+ * Resolve the canonical remote/cloud device id whose runner model catalog should back a
+ * conversation or draft composer, or `null` when the local machine's catalog applies.
+ */
+export function resolveRemoteModelDeviceId(
+  devices: DeviceInfo[],
+  rawDeviceId?: string | null
+): string | null {
+  const trimmed = rawDeviceId?.trim()
+  if (!trimmed || trimmed === LOCAL_WORKBENCH_DEVICE_ALIAS) return null
+  const device = findWorkbenchDevice(devices, trimmed)
+  if (device) {
+    return isRemoteTaskDevice(device) ? device.device_id : null
+  }
+  return devices.length > 0 ? trimmed : null
 }
 
 /** Compare task owners only through an exact address or unambiguous discovery proof. */

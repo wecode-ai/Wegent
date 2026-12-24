@@ -115,7 +115,9 @@ fn insert_definition(
     if codex_mcp::is_managed_server(name)
         || matches!(
             name,
-            crate::browser_mcp::WEWORK_BROWSER_MCP_SERVER_NAME | "wework_diagnostics"
+            crate::browser_mcp::WEWORK_BROWSER_MCP_SERVER_NAME
+                | crate::computer_use_mcp::WEWORK_COMPUTER_USE_MCP_SERVER_NAME
+                | "wework_diagnostics"
         )
     {
         return;

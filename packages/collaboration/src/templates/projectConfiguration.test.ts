@@ -1,8 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SharedWorkspaceApi, WorkspaceAutomationRule } from '../ports/SharedWorkspaceApi'
+import { validateAutomationRunnerSelection } from '../runner-selection'
 import type { CollaborationGroup, CollaborationProject } from '../types'
+import { templateAgentBindings } from './agents'
 import { builtinCollaborationTemplates } from './builtins'
-import { bindTemplate, templateFromProject, validateTemplate } from './document'
+import {
+  bindTemplate,
+  exportTemplate,
+  importTemplate,
+  templateFromProject,
+  validateTemplate,
+} from './document'
 import { applyProjectTemplate } from './projectConfiguration'
 import { PartialTemplateApplyError } from './apply'
 
@@ -48,6 +56,7 @@ function fixture() {
       createCollaborationGroup: vi.fn(async () => group),
     },
     agents: {
+      create: vi.fn(),
       list: vi.fn(async () =>
         ['coordinator', 'executor'].map(id => ({
           id,
@@ -159,6 +168,83 @@ describe('template execution defaults', () => {
     )
   })
 
+  it('keeps a missing local model bound and saves the complete workflow with a disabled rule', async () => {
+    const { api, document, drafts, project, group } = fixture()
+    project.project_store = 'local'
+    const model = {
+      runtime: 'codex',
+      provider: 'test',
+      model_id: 'model',
+      source: 'native',
+    } as const
+    const member = {
+      runtime: 'codex',
+      executionPolicy: { mode: 'fixed', environment_id: 'runner' },
+      modelPolicy: { mode: 'fixed', model },
+    } as const
+    const binding = structuredClone(member)
+    const alternative = {
+      ...model,
+      model_id: 'other',
+      label: 'Other',
+      account_label: '',
+      local_model_id: 'other',
+      is_default: true,
+    }
+    const catalog = {
+      members: [{ ...member, modelPolicy: { mode: 'fixed' as const, model: alternative } }, member],
+      environments: [
+        {
+          id: 'runner',
+          device_key: 'runner',
+          name: 'Runner',
+          owner_type: 'user' as const,
+          owner_id: '0',
+          project_authorized: true,
+          status: 'online' as const,
+          models: [alternative],
+        },
+      ],
+      loadCatalog: vi.fn(async () => ({ byKey: new Map(), models: [] })),
+    }
+    const saved: WorkspaceAutomationRule[] = []
+    vi.mocked(api.automations!.create).mockImplementation(
+      async (projectId, { onUnavailableModel, ...input }) => {
+        const rule = { ...input, projectId, id: 'rule' } as WorkspaceAutomationRule
+        await validateAutomationRunnerSelection({ ...catalog, rule, onUnavailableModel })
+        saved.push(rule)
+        return rule
+      }
+    )
+    await applyProjectTemplate(api, project.id, document, drafts, 'zh-CN', 'Partial')
+    expect(saved).toMatchObject([{ enabled: false, targetId: group.id }])
+    expect(saved[0].runnerSelection).toBeUndefined()
+    expect(member).toEqual(binding)
+    expect(api.projects.update).toHaveBeenCalledWith(
+      project.id,
+      expect.objectContaining({ boardViews: expect.anything() })
+    )
+    expect(catalog.loadCatalog).not.toHaveBeenCalled()
+    const activation = { ...catalog, previous: saved[0], rule: { ...saved[0], enabled: true } }
+    await expect(validateAutomationRunnerSelection(activation)).rejects.toThrow(
+      'RUNNER_MODEL_UNAVAILABLE'
+    )
+    catalog.environments[0].models.push({ ...alternative, ...model })
+    await validateAutomationRunnerSelection(activation)
+    expect(activation.rule.enabled).toBe(true)
+  })
+
+  it('keeps external cloud boards eligible for new issue assignment', async () => {
+    const { api, document, drafts, project } = fixture()
+    project.project_store = 'backend'
+    project.task_provider = 'github'
+    await applyProjectTemplate(api, project.id, document, drafts, 'en', 'Partial')
+    expect(api.automations!.create).toHaveBeenCalledWith(
+      project.id,
+      expect.objectContaining({ eventType: 'task.created', enabled: true })
+    )
+  })
+
   it('restores legacy tag grouping while preserving the configured status order and existing views', async () => {
     const { api, document, drafts, project } = fixture()
     project.leader_agent_id = 'existing'
@@ -210,6 +296,32 @@ describe('template execution defaults', () => {
     expect(api.projects.update).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['priorities', ['high', 'not-a-priority']],
+    ['priorities', [' high']],
+    ['tags', ['🎨'.repeat(33)]],
+    ['tags', ['desk ']],
+    ['tags', ['\u0085desk']],
+    ['tags', ['\ud83c']],
+    ['sources', ['\u0085']],
+  ] as const)(
+    'rejects invalid %s %j on import and before any project writes',
+    async (field, values) => {
+      const { api, document } = fixture()
+      const drafts = bindTemplate(document, templateAgentBindings(document))
+      document.spec.resources.collaboration.project.taskAssignment![field] = [...values]
+      const path = `project.taskAssignment.${field}`
+      expect(() => importTemplate(JSON.stringify(document))).toThrow(path)
+      await expect(
+        applyProjectTemplate(api, 'project-1', document, drafts, 'en', 'Partial')
+      ).rejects.toThrow(path)
+      expect(api.agents.create).not.toHaveBeenCalled()
+      expect(api.projects.createCollaborationGroup).not.toHaveBeenCalled()
+      expect(api.projects.update).not.toHaveBeenCalled()
+      expect(api.automations!.create).not.toHaveBeenCalled()
+    }
+  )
+
   it('reports partial configuration failure without recreating saved groups', async () => {
     const { api, document, drafts } = fixture()
     vi.mocked(api.projects.update).mockRejectedValue(new Error('Version conflict'))
@@ -240,7 +352,12 @@ describe('template execution defaults', () => {
 })
 
 it('preserves routing filters and selects the enabled rule when exporting a project', async () => {
-  const { api, project, group, drafts, document } = fixture()
+  const { api, project, group } = fixture()
+  const filters = {
+    tags: ['review', '🎨'.repeat(32)],
+    priorities: ['none', 'low', 'medium', 'high', 'urgent'],
+    sources: ['github'],
+  }
   const rules = [
     {
       eventType: 'task.created',
@@ -253,7 +370,7 @@ it('preserves routing filters and selects the enabled rule when exporting a proj
       targetKind: 'collaboration_group',
       targetId: group.id,
       enabled: true,
-      eventConfig: { tags: ['review'], priorities: ['high'] },
+      eventConfig: { ...filters, subscription_id: 'source-only' },
     },
   ] as WorkspaceAutomationRule[]
   const exported = templateFromProject(
@@ -261,23 +378,25 @@ it('preserves routing filters and selects the enabled rule when exporting a proj
     [group],
     'filtered'
   )
-  expect(exported.spec.resources.collaboration.project.taskAssignment).toEqual({
+  const document = importTemplate(exportTemplate(exported))
+  expect(document.spec.resources.collaboration.project.taskAssignment).toEqual({
     enabled: true,
     groupKey: 'group-1',
-    tags: ['review'],
-    priorities: ['high'],
+    ...filters,
   })
-  document.spec.resources.collaboration.project.taskAssignment =
-    exported.spec.resources.collaboration.project.taskAssignment
-  document.spec.resources.collaboration.project.taskAssignment!.groupKey = 'main'
+  const definition = document.spec.resources.collaboration.groups[0]
+  const drafts = bindTemplate(document, {
+    [definition.key]: Object.fromEntries(
+      definition.roles.map((role, index) => [role.key, group.members[index]])
+    ),
+  })
   await applyProjectTemplate(api, project.id, document, drafts, 'zh-CN', 'Partial')
   expect(api.automations!.create).toHaveBeenCalledWith(
     project.id,
     expect.objectContaining({
       eventConfig: {
         executionTarget: 'existing_issue',
-        tags: ['review'],
-        priorities: ['high'],
+        ...filters,
       },
     })
   )

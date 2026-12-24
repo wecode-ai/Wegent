@@ -2,6 +2,10 @@ use super::*;
 use crate::local::backend::{EventHandler, LocalBackendConfig};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex};
 
+#[cfg(unix)]
+mod background_login;
+mod durable_sync;
+
 type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
 #[test]
@@ -565,6 +569,10 @@ impl LocalBackendTransport for Transport {
         payload: Value,
         _: Duration,
     ) -> TransportFuture<'a, Value> {
+        if event == "plugin.auth.recovery" {
+            assert_eq!(payload["action"], "pending");
+            return Box::pin(async { Ok(json!({"success":true,"requests":[]})) });
+        }
         assert_eq!(event, "plugin.auth.local_lifecycle");
         self.0.lock().unwrap().push(payload);
         if self.2.load(Ordering::Acquire) {
@@ -636,39 +644,6 @@ async fn registration_reuses_installation_but_reads_the_new_account_binding() {
 }
 
 #[tokio::test]
-async fn registration_deadline_includes_target_admission_and_leaves_other_packages_available() {
-    let _guard = super::super::broker::test_lock().lock().await;
-    let temp = tempfile::tempdir().unwrap();
-    let (_, _, root, _) = relocated_fixture(temp.path());
-    let other = temp.path().join("local");
-    fs::create_dir_all(other.join(".codex-plugin")).unwrap();
-    fs::write(
-        other.join(".codex-plugin/plugin.json"),
-        r#"{"connectors":[]}"#,
-    )
-    .unwrap();
-    let (ready, held) = oneshot::channel();
-    let (release, blocked) = std::sync::mpsc::channel();
-    let busy = tokio::spawn(authorization::blocking_target(root.clone(), move || {
-        ready.send(()).unwrap();
-        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
-        Ok(())
-    }));
-    held.await.unwrap();
-    let (expired, available) = tokio::join!(
-        register(&root, "mail", &Value::Null, None, Duration::from_millis(50)),
-        tokio::time::timeout(Duration::from_secs(1), exchange(&other, "mail", "status")),
-    );
-    release.send(()).unwrap();
-    busy.await.unwrap().unwrap();
-    assert_eq!(expired, Err(AuthError("plugin_auth_timeout")));
-    assert_eq!(
-        available.expect("another plugin must not wait for this target"),
-        Ok(None)
-    );
-}
-
-#[tokio::test]
 async fn late_login_success_from_previous_owner_does_not_register_or_report_success() {
     let transport = Transport::default();
     let scope = Some(json!({"user_id":"previous-owner"}));
@@ -686,6 +661,8 @@ async fn late_login_success_from_previous_owner_does_not_register_or_report_succ
     let (reply, response) = oneshot::channel();
     sender
         .send(Request {
+            projection: None,
+            ticket: None,
             payload: json!({"installed_plugin_id":42,"connector_slug":"mail","action":"login"}),
             account_scope: scope,
             reply,
@@ -718,6 +695,8 @@ async fn lifecycle_is_native_only_and_stops_when_the_backend_disconnects() {
     let (reply, response) = oneshot::channel();
     sender
         .send(Request {
+            projection: None,
+            ticket: None,
             payload: payload.clone(),
             account_scope: Some(json!({"user_id": "previous-owner"})),
             reply,
@@ -732,6 +711,8 @@ async fn lifecycle_is_native_only_and_stops_when_the_backend_disconnects() {
     let (reply, response) = oneshot::channel();
     sender
         .send(Request {
+            projection: None,
+            ticket: None,
             payload: payload.clone(),
             account_scope: None,
             reply,
@@ -743,6 +724,8 @@ async fn lifecycle_is_native_only_and_stops_when_the_backend_disconnects() {
     let (reply, response) = oneshot::channel();
     sender
         .send(Request {
+            projection: None,
+            ticket: None,
             payload: payload.clone(),
             account_scope: None,
             reply,
@@ -880,4 +863,82 @@ fn account_auth_only_connector_resolves_only_when_local_auth_is_not_required() {
         ),
         Ok(Some(77))
     );
+}
+
+#[tokio::test]
+async fn stalled_login_preserves_logout_order_but_cannot_fill_other_installations_slots() {
+    use super::super::{transport::PluginAuthFuture, PluginAuthTransport};
+    #[derive(Clone, Default)]
+    struct HeldLogin {
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        logout: Arc<AtomicBool>,
+    }
+    impl PluginAuthTransport for HeldLogin {
+        fn exchange<'a>(&'a self, _: &'a str, payload: Value, _: Duration) -> PluginAuthFuture<'a> {
+            Box::pin(async move {
+                if payload["action"] == "login" {
+                    self.started.notify_one();
+                    self.release.notified().await;
+                } else if payload["action"] == "logout" {
+                    self.logout.store(true, Ordering::Release);
+                } else if payload["installed_plugin_id"] == 42 {
+                    assert!(
+                        self.logout.load(Ordering::Acquire),
+                        "queued reads must yield to logout"
+                    );
+                }
+                Ok(json!({"success":true,"status":"ok"}))
+            })
+        }
+    }
+    let gate = HeldLogin::default();
+    let (cancel, receiver) = watch::channel(false);
+    let (sender, task) = start(
+        gate.clone(),
+        Arc::new(AtomicBool::new(true)),
+        receiver,
+        mpsc::channel(16).0,
+        Arc::default(),
+    );
+    let submit = |id: u64, action: &str| {
+        let (reply, result) = oneshot::channel();
+        let payload =
+            json!({"installed_plugin_id": id, "connector_slug": "mail", "action": action});
+        sender
+            .try_send(Request {
+                payload,
+                account_scope: None,
+                projection: None,
+                ticket: None,
+                reply,
+            })
+            .unwrap();
+        result
+    };
+    let login = submit(42, "login");
+    tokio::time::timeout(Duration::from_secs(1), gate.started.notified())
+        .await
+        .unwrap();
+    drop(login);
+    let pressure: Vec<_> = (0..MAX_REQUESTS - 2)
+        .map(|_| submit(42, "status"))
+        .collect();
+    let logout = submit(42, "logout");
+    let independent = tokio::time::timeout(Duration::from_secs(1), submit(43, "status"))
+        .await
+        .expect("another plugin must have capacity even when the first is saturated")
+        .unwrap()
+        .unwrap();
+    assert_eq!(independent["status"], "ok");
+    assert!(!gate.logout.load(Ordering::Acquire));
+    gate.release.notify_one();
+    assert_eq!(logout.await.unwrap().unwrap()["status"], "ok");
+    assert!(gate.logout.load(Ordering::Acquire));
+    assert_eq!(
+        pressure.into_iter().next_back().unwrap().await.unwrap(),
+        Err(AuthError("plugin_auth_busy_retry_later"))
+    );
+    cancel.send_replace(true);
+    task.await.unwrap();
 }

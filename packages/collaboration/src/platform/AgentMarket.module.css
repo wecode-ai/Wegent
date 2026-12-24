@@ -104,7 +104,9 @@
 .findLine {
   min-width: 0;
   flex: none;
-  margin-bottom: 20px;
+  margin-bottom: 16px;
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--hairline);
   justify-content: space-between;
   gap: 12px;
 }
@@ -113,7 +115,7 @@
   position: relative;
   display: flex;
   flex: 1 1 240px;
-  max-width: min(100%, 32rem);
+  max-width: min(100%, 24rem);
   min-width: 0;
   align-items: center;
   color: var(--muted-label, rgb(var(--color-text-muted)));
@@ -140,8 +142,12 @@
   right: 4px;
 }
 
+.findLine .search {
+  margin-inline-end: auto;
+}
+
 .filters button {
-  min-height: 36px;
+  min-height: 32px;
   padding-inline: 10px;
   border-radius: 9px;
   gap: 6px;
@@ -170,27 +176,14 @@
   padding-inline: 4px;
 }
 
-.body .categories {
-  width: fit-content;
-  max-width: 100%;
-  padding: 0;
-  flex-wrap: wrap;
-  border: 0;
-  background: transparent;
+.categories {
+  overflow-x: auto;
+  scrollbar-width: thin;
   margin-bottom: 16px;
 }
 
-.page .categories button {
-  flex: none;
-  min-height: 30px;
-  padding: 4px 12px;
-  font-size: var(--text-sm);
-}
-
-.categories button[data-checked],
-.categories button:hover {
-  background: rgb(var(--color-muted));
-  box-shadow: none;
+.categories button {
+  padding-inline: 12px;
 }
 
 .groups {
@@ -201,9 +194,10 @@
 
 .sectionTitle {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  min-height: 28px;
   gap: 8px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
   color: var(--muted-label);
   font-size: var(--text-xs);
 }
@@ -216,7 +210,7 @@
 .grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 8px;
 }
 
 .card {
@@ -224,6 +218,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-height: 88px;
+  background: var(--paper);
   border-radius: 10px;
   border: 1px solid var(--hairline);
   transition:
@@ -244,7 +239,7 @@
   width: 100%;
   min-width: 0;
   gap: 10px;
-  padding: 11px 14px 11px 11px;
+  padding: 11px;
   border-radius: inherit;
   text-align: start;
   font-size: var(--text-base);
@@ -285,8 +280,22 @@
   white-space: nowrap;
 }
 
-.summary strong {
+.headline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 1px;
+}
+
+.activity {
+  flex: none;
+  color: var(--muted-label);
+  font-size: var(--text-xs);
+  line-height: 16px;
+}
+
+.summary strong {
+  font-size: var(--text-base);
   line-height: 20px;
   font-weight: 500;
 }
@@ -320,36 +329,29 @@
 }
 
 .cardAction {
-  width: 16px;
-  height: 16px;
-  color: var(--muted-label);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding-inline: 11px;
+  border: 1px solid rgb(var(--color-border) / 38%);
+  border-radius: 9px;
+  background: var(--paper);
+  color: rgb(var(--color-text-primary));
+  font-size: var(--text-xs);
+  font-weight: 500;
 }
 
 .preview:is(:hover, :focus-visible) .cardAction {
-  color: rgb(var(--color-text-primary));
+  border-color: rgb(var(--color-border) / 70%);
 }
 
 .groups .more {
-  margin-top: 4px;
-  min-height: 36px;
+  margin-inline-start: auto;
+  min-height: 28px;
   padding-inline: 8px;
-  text-align: left;
   color: var(--muted-label);
   font-size: var(--text-sm);
-}
-
-.faces {
-  display: flex;
-  padding-left: 6px;
-}
-
-.faces .avatar {
-  width: 22px;
-  height: 22px;
-  margin-left: -6px;
-  border-radius: 6px;
-  border: 1px solid var(--paper);
-  font-size: var(--text-xs);
 }
 
 .page .matches {
@@ -493,6 +495,10 @@
 }
 
 @container agent-card (max-width: 420px) {
+  .headline {
+    display: block;
+  }
+
   .attribution {
     flex-wrap: wrap;
     gap: 4px 8px;
@@ -505,8 +511,8 @@
 }
 
 @media (max-width: 767px), (hover: none) {
+  .page .findLine :is(input, button),
   .page button,
-  .page .categories button,
   .page .more {
     min-height: 44px;
     min-width: 44px;

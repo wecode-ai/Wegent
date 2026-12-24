@@ -91,9 +91,6 @@ def _latest_assistant_subtask(subtasks: list[Subtask]) -> list[Subtask]:
     return []
 
 
-@router.post(
-    "/{response_id}/cancel", response_model=WeworkResponseObject | ResponseObject
-)
 @limiter.limit(settings.RATE_LIMIT_CANCEL_RESPONSE)
 @trace_async(span_name="openapi.cancel_response", tracer_name="backend.openapi")
 async def cancel_response(

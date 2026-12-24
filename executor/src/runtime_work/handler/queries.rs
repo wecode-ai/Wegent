@@ -79,7 +79,13 @@ impl RuntimeWorkRpcHandler {
                 "error": "Task not found on the owning Runtime",
             }));
         };
-        log_runtime_archive_link("runtime task get resolved link", &link, false);
+        let include_permissions = payload["includeTaskPermissions"] != false;
+        let operation = if include_permissions {
+            "runtime task get resolved link"
+        } else {
+            "runtime task notification resolved link"
+        };
+        log_runtime_archive_link(operation, &link, false);
         if link.status == "archived" {
             return Ok(json!({
                 "success": false,
@@ -105,7 +111,9 @@ impl RuntimeWorkRpcHandler {
         let active_provider = super::conversation_provider::active_provider(&link);
         let last_turn_id = crate::runtime_work::lifecycle::native_execution_state(&link)
             .and_then(|state| state.latest_turn_id);
-        let issue_permissions = self.owner_issue_permissions(&link);
+        let issue_permissions = include_permissions
+            .then(|| self.owner_issue_permissions(&link))
+            .flatten();
         let mut task = crate::runtime_work::response::local_task_json(link);
         if let Some(handle) = task["runtimeHandle"].as_object_mut() {
             handle.retain(|key, _| {
@@ -125,8 +133,8 @@ impl RuntimeWorkRpcHandler {
                         | "connectionEventSubscriptions"
                         | "startupFailure"
                         | "standInIdentityHistorical"
-                        | super::stand_in_task_permissions::TASK_PERMISSIONS
-                )
+                ) || (include_permissions
+                    && key == super::stand_in_task_permissions::TASK_PERMISSIONS)
             });
             if let Some(permissions) = issue_permissions {
                 handle.insert(
@@ -636,6 +644,29 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         historical_link: Option<RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
+        self.read_selected_transcript(payload, historical_link, false)
+            .await
+    }
+
+    pub(super) async fn read_latest_native_page(
+        &self,
+        task: &str,
+        limit: usize,
+    ) -> Result<Value, AppIpcError> {
+        self.read_selected_transcript(
+            json!({"taskId":task, "transcriptProtocolVersion":2, "limit":limit}),
+            None,
+            true,
+        )
+        .await
+    }
+
+    async fn read_selected_transcript(
+        &self,
+        payload: Value,
+        historical_link: Option<RuntimeTaskLink>,
+        require_native_page: bool,
+    ) -> Result<Value, AppIpcError> {
         let started_at = Instant::now();
         let local_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
@@ -702,7 +733,7 @@ impl RuntimeWorkRpcHandler {
                 .as_deref()
                 .or(after_cursor.as_deref())
                 .is_some_and(super::transcript_search::is_cached_search_cursor);
-        if historical_link.is_none() && bounded_native && limit.is_some() {
+        if !require_native_page && historical_link.is_none() && bounded_native && limit.is_some() {
             let revision_candidates =
                 super::transcript_read_link::revision_reconciliation_ids(&payload)?;
             if let Some(response) = self.read_bounded_claude_transcript(
@@ -733,6 +764,14 @@ impl RuntimeWorkRpcHandler {
         let historical_session = historical_link.is_some();
         let (local_link, bounded_native_page) = if let Some(link) = historical_link {
             (Some(link), false)
+        } else if require_native_page {
+            let link = self.bounded_native_link(&local_task_id).ok_or_else(|| {
+                AppIpcError::new(
+                    "history_unavailable",
+                    "Bounded provider history is unavailable",
+                )
+            })?;
+            (Some(link), true)
         } else {
             self.transcript_read_link(&local_task_id, bounded_native)
         };

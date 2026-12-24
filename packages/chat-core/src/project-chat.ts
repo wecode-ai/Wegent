@@ -1,4 +1,4 @@
-import { createSocketClient, type AuthenticatedSocketClient } from './socket'
+import { createSocketClient, type AuthenticatedSocketClient, type SocketAccount } from './socket'
 import type { RuntimeTaskAddress } from './runtime'
 
 const NAMESPACE = '/wework-runtime'
@@ -162,6 +162,7 @@ export interface ProjectChatSubscribeOptions {
 }
 
 export interface ProjectChatClient {
+  deleteComment?(projectId: string, taskId: string, messageId: string): Promise<{ badges_changed: boolean }>
   publishAssistantMessage?: (input: {
     projectId: string
     taskId: string
@@ -238,6 +239,10 @@ export interface ProjectChatClient {
     scope: ProjectTranscriptScope,
     onChange: (event: ProjectTranscriptScope) => void,
   ) => Promise<() => void>
+  watchWorkbench?: (
+    sessionId: string,
+    notify: (kind: 'access' | 'data' | 'ready' | 'resync') => void,
+  ) => () => void
   subscribeLoopItemChanges?: (
     onChange: (event: LoopItemChangedEvent) => void,
   ) => Promise<() => void>
@@ -262,6 +267,7 @@ interface ProjectChatClientOptions {
   socketBaseUrl: string | (() => string | Promise<string>)
   socketPath: string
   getToken: () => string | null
+  account?: SocketAccount
   clientOrigin?: 'wework' | 'web'
   requestRunnerSelection?: (request: unknown) => Promise<unknown>
 }
@@ -287,6 +293,7 @@ export function createProjectChatClient(
     path: options.socketPath,
     namespace: NAMESPACE,
     getToken: options.getToken,
+    account: options.account,
     auth: { client_origin: options.clientOrigin ?? 'wework' },
     logger: console,
   })
@@ -298,6 +305,7 @@ export function createProjectChatClient(
     transcriptObservers.get(projectTranscriptScopeKey(scope))?.forEach(listener => listener(scope))
   }
   client.socket.on(RUNTIME_TRANSCRIPT_CHANGED_EVENT, onTranscriptChanged)
+  const workbenchLeases = new Map<string, number>()
   const subscriptionLeases = new Map<string, number>()
   const leaveUnusedRoom = (projectId: string, taskId?: string) => {
     if (!subscriptionLeases.has(JSON.stringify([projectId, taskId ?? null])))
@@ -772,6 +780,55 @@ export function createProjectChatClient(
         throw error
       }
       return unsubscribe
+    },
+    watchWorkbench(sessionId, notify) {
+      const event = 'wework:workbench:invalidate'
+      let rooms: string[] = []
+      let disposed = false
+      let generation = 0
+      const release = (channels: string[]) => {
+        const leaving = channels.filter((channel) => !workbenchLeases.has(channel))
+        if (leaving.length) client.socket.emit('wework:workbench:unwatch', leaving)
+      }
+      const changed = ({ channel }: { channel: string }) => {
+        if (rooms.includes(channel))
+          notify(channel.startsWith('workbench:data:') ? 'data' : 'access')
+      }
+      const join = async () => {
+        const revision = ++generation
+        try {
+          const joined = await emitWithAck<string[]>(client, 'wework:workbench:watch', {
+            sessionId,
+          })
+          if (disposed) return release(joined)
+          if (revision !== generation) return
+          if (!rooms.length) {
+            rooms = joined
+            for (const channel of rooms)
+              workbenchLeases.set(channel, (workbenchLeases.get(channel) ?? 0) + 1)
+          }
+          notify(revision === 1 ? 'ready' : 'resync')
+        } catch {
+          if (!disposed && revision === generation) notify('access')
+        }
+      }
+      client.socket.on(event, changed)
+      const off = client.onReconnect(() => {
+        void join()
+      })
+      void join()
+      return () => {
+        if (disposed) return
+        disposed = true
+        off()
+        client.socket.off(event, changed)
+        for (const channel of rooms) {
+          const count = workbenchLeases.get(channel) ?? 0
+          if (count <= 1) workbenchLeases.delete(channel)
+          else workbenchLeases.set(channel, count - 1)
+        }
+        release(rooms)
+      }
     },
     async subscribeLoopItemChanges(onChange) {
       const handler = (event: LoopItemChangedEvent) => {

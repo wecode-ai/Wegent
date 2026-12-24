@@ -22,7 +22,6 @@ from app.services import device_chat_task_service
 router = APIRouter()
 
 
-@router.post("/tasks", response_model=DeviceChatTaskResponse)
 async def create_device_chat_task(
     payload: DeviceChatTaskRequest,
     authorization: Annotated[

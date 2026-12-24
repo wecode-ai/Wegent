@@ -25,6 +25,7 @@ from app.services.cloud_project_visibility import (
     project_access_query,
     project_grant_roles,
 )
+from app.services.workspaces.team_support import supported_team
 
 Action = Literal["read", "manage", "edit", "comment", "assign", "execute", "transfer"]
 ACTION_ROLES = {
@@ -121,6 +122,23 @@ def _membership(
     )
 
 
+def _project_grant_sources(
+    workspace_id: int | None, inherited: BaseRole | None, direct: BaseRole | None
+) -> tuple[dict, ...]:
+    sources = []
+    if inherited:
+        sources.append(
+            {
+                "type": "workspace",
+                "workspace_id": str(workspace_id),
+                "role": inherited.value,
+            }
+        )
+    if direct:
+        sources.append({"type": "direct", "role": direct.value})
+    return tuple(sources)
+
+
 class CollaborationPermissionService:
     def workspace_role(
         self, db: Session, workspace_id: int | None, user_id: int
@@ -185,25 +203,11 @@ class CollaborationPermissionService:
     def _project_sources(
         project: CloudProject, role: BaseRole | None, direct: BaseRole | None
     ) -> tuple[dict, ...]:
-        sources = []
-        if role and (
-            project.membership_mode == "inherit"
-            or has_permission(role, BaseRole.Maintainer)
-        ):
-            sources.append(
-                {
-                    "type": "workspace",
-                    "workspace_id": str(project.workspace_id),
-                    "role": (
-                        BaseRole.Maintainer.value
-                        if role == BaseRole.Owner
-                        else role.value
-                    ),
-                }
-            )
-        if direct:
-            sources.append({"type": "direct", "role": direct.value})
-        return tuple(sources)
+        if role == BaseRole.Owner:
+            role = BaseRole.Maintainer
+        if project.membership_mode != "inherit" and role != BaseRole.Maintainer:
+            role = None
+        return _project_grant_sources(project.workspace_id, role, direct)
 
     def check(
         self,
@@ -242,12 +246,22 @@ class CollaborationPermissionService:
         required = ACTION_ROLES[action]
         if not str(project_id).isdecimal():
             return PermissionDecision(False, None, reason="not_accessible"), None
-        result = project_access_query(db, user_id, project_id).first()
+        result = project_access_query(
+            db, user_id, project_id, include_sources=True
+        ).first()
         if result is None:
             return PermissionDecision(False, None, reason="not_accessible"), None
-        project, priority = result
+        project, priority, workspace_id, inherited, direct = result
         role = ROLES_BY_PRIORITY[priority]
-        sources = self.project_sources(db, project, user_id) if include_sources else ()
+        sources = (
+            _project_grant_sources(
+                workspace_id,
+                ROLES_BY_PRIORITY.get(inherited),
+                ROLES_BY_PRIORITY.get(direct),
+            )
+            if include_sources
+            else ()
+        )
         if include_sources and not sources:
             sources = ({"type": "public", "role": BaseRole.Viewer.value},)
         allowed = has_permission(role, required)
@@ -463,9 +477,16 @@ class CollaborationPermissionService:
             or not parent.is_active
         ):
             raise HTTPException(404, "Project not found")
-        team = db.get(Kind, team_id)
+        team = db.scalar(
+            select(Kind).where(
+                Kind.id == team_id,
+                Kind.kind == "Team",
+                Kind.is_active.is_(True),
+                supported_team(db),
+            )
+        )
         unavailable = "Agent resource authorization is revoked or unavailable"
-        if team is None or team.kind != "Team" or not team.is_active:
+        if team is None:
             raise HTTPException(422, unavailable)
         if not require_binding:
             # The legacy writer creates v2 bindings. It may never reuse a

@@ -5077,6 +5077,22 @@ def _runtime_model_override(
 ) -> tuple[Optional[dict[str, Any]], Optional[str], bool]:
     if request.runtime == "acp":
         instance_id = _runtime_provider_instance(request)
+        delegated_model = (
+            request.model_options.get("weworkAntigravityModel")
+            if instance_id == "antigravity"
+            else None
+        )
+        if delegated_model and request.model_type in CLOUD_MODEL_TYPES:
+            return _runtime_model_override_values(
+                db=db,
+                user_id=user_id,
+                runtime="codex",
+                model_id=str(delegated_model),
+                model_type=request.model_type,
+                model_options=request.model_options,
+                project_group_execution=_project_group_execution(request),
+                shared_agent=shared_agent,
+            )
         if request.model_type not in (None, RUNTIME_MODEL_TYPE):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -5088,10 +5104,11 @@ def _runtime_model_override(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="ACP model does not belong to the selected instance",
             )
-        if request.model_id is None:
+        native_model_id = request.model_options.get("nativeModelId") or request.model_id
+        if native_model_id is None:
             return None, None, False
         return (
-            {"model_id": request.model_id, "model_provider": instance_id},
+            {"model_id": native_model_id, "model_provider": instance_id},
             None,
             False,
         )
@@ -5510,6 +5527,10 @@ def _build_runtime_send_execution_request(
     )
     team_id = _runtime_address_team_id(address)
     handle = address.runtime_handle or {}
+    provider_instance_id = handle.get("providerInstanceId") or (
+        model_selection.options.get("providerInstanceId") if model_selection else None
+    )
+    runtime = handle.get("runtime") or ("acp" if provider_instance_id else "codex")
     request = RuntimeTaskMaterializeRequest(
         schemaVersion=3 if team_id is not None else 2,
         wegentTeamId=team_id,
@@ -5517,7 +5538,8 @@ def _build_runtime_send_execution_request(
         taskId=address.local_task_id,
         deviceId=address.device_id,
         workspacePath=address.workspace_path,
-        runtime=handle.get("runtime", "codex"),
+        runtime=runtime,
+        providerInstanceId=provider_instance_id,
         message=message,
         modelId=model_selection.model_name if model_selection else None,
         modelType=model_selection.model_type if model_selection else None,

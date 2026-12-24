@@ -103,6 +103,8 @@ pub(crate) fn user_by_name_query(user_name: &str) -> (String, Vec<&str>) {
     )
 }
 
+pub(super) mod current_grant;
+
 /// Read a dynamic grant only while its binding belongs to the current app epoch.
 pub(crate) async fn find_bound_app_connection<M: Mysql>(
     mysql: &M,
@@ -110,17 +112,14 @@ pub(crate) async fn find_bound_app_connection<M: Mysql>(
     user_id: i64,
     app: Option<(i64, &str)>,
 ) -> MysqlResult<Option<KindRow>> {
-    let (app_id, resource) = match app {
-        Some((id, resource)) => (Some(id), Some(resource)),
-        None => (None, None),
-    };
+    if let Some((app_id, resource)) = app {
+        return current_grant::load(mysql, slug, user_id, app_id, resource).await;
+    }
+    // A token lookup by slug alone has no app snapshot to validate against.
+    // Keep the database-side registration and epoch checks for that path.
     mysql
         .fetch_optional(
-            format!("SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-             kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-             kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-             kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-             kinds.updated_at AS kinds_updated_at \
+            format!("SELECT {KIND_COLUMNS} \
              FROM kinds WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' \
              AND kinds.name = ? AND kinds.user_id = ? AND kinds.is_active = 1 \
              AND EXISTS (SELECT 1 FROM kinds AS registration JOIN kinds AS app ON app.id = CASE \
@@ -130,11 +129,9 @@ pub(crate) async fn find_bound_app_connection<M: Mysql>(
                    WHEN JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.oauthRegistrationId')) = 'INTEGER' \
                    THEN CAST(JSON_EXTRACT(kinds.json, '$.spec.oauthRegistrationId') AS SIGNED) END \
                  AND app.name = kinds.name \
-                 AND app.id = COALESCE(?, app.id) \
-                 AND BINARY COALESCE(?, JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.mcpUrl'))) \
-                     = BINARY JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.mcpUrl')) \
+                 AND JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.mcpUrl')) IS NOT NULL \
                  AND {REGISTRATION_OWNER}) LIMIT 1"),
-            (slug, user_id, app_id, resource),
+            (slug, user_id),
         )
         .await
 }
@@ -154,6 +151,49 @@ const REGISTRATION_OWNER: &str = "registration.kind = 'ConnectorOAuthRegistratio
     AND JSON_TYPE(JSON_EXTRACT(registration.json, '$.spec.epoch')) = 'STRING' \
     AND BINARY JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.epoch')) = \
         COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')), '')";
+
+/// Read only non-secret binding metadata. Compare against the caller's
+/// catalog snapshot, leaving live authorization and refresh checks separate.
+pub(crate) async fn binding_owners<M: Mysql>(
+    mysql: &M,
+    ids: impl IntoIterator<Item = i64>,
+) -> MysqlResult<std::collections::HashMap<i64, (i64, String)>> {
+    let ids = ids.into_iter().collect::<brz_collections::BrzHashSet<_>>();
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let ids = ids
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let field = |key: &str| {
+        format!(r#"JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$.\"spec\"'), '$.\"{key}\"')"#)
+    };
+    let rows: Vec<brz_mysql::MysqlRow> = mysql
+        .fetch_all(
+            format!(
+                "SELECT kinds.id AS kinds_id, {} AS anon_1, {} AS anon_2 FROM kinds \
+         WHERE kinds.kind = 'ConnectorOAuthRegistration' AND kinds.namespace = 'system' \
+         AND kinds.user_id = 0 AND kinds.is_active = 1 AND kinds.id IN ({ids})",
+                field("appId"),
+                field("epoch")
+            ),
+            (),
+        )
+        .await?;
+    let mut owners = std::collections::HashMap::new();
+    for row in rows {
+        if let (Some(Json(id)), Some(Json(epoch))) = (
+            row.get::<Json<serde_json::Value>>("anon_1")?,
+            row.get::<Json<serde_json::Value>>("anon_2")?,
+        ) && let (Some(app_id), serde_json::Value::String(epoch)) = (id.as_i64(), epoch)
+        {
+            owners.insert(row.get_required("kinds_id")?, (app_id, epoch));
+        }
+    }
+    Ok(owners)
+}
 
 #[derive(FromMysqlRow)]
 pub(crate) struct OAuthRegistrationOwner {
@@ -448,19 +488,39 @@ where
     M: Mysql,
 {
     mysql
-        .fetch_optional(
-            &format!(
-                "SELECT {KIND_COLUMNS} \
+        .fetch_optional(connector_connection_statement(slug, user_id), ())
+        .await
+}
+
+pub(super) fn connector_connection_statement(slug: &str, user_id: i64) -> String {
+    format!(
+        "SELECT {KIND_COLUMNS} \
                  FROM kinds \
                  WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' \
                  AND kinds.name = {} AND kinds.user_id = {} AND kinds.is_active = 1 \
                  LIMIT 1",
-                quote_sql_literal(slug),
-                user_id
-            ),
-            (),
-        )
-        .await
+        quote_sql_literal(slug),
+        user_id
+    )
+}
+
+/// Even a revoked connection supersedes the legacy personal MCP configuration.
+pub async fn has_connector_history<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    slug: &str,
+) -> MysqlResult<bool> {
+    Ok(connector_history(mysql, user_id, slug).await?.is_some())
+}
+
+pub(crate) async fn connector_history<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    slug: &str,
+) -> MysqlResult<Option<KindRow>> {
+    mysql.fetch_optional(format!(
+        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' AND kinds.name = {} AND kinds.user_id = {user_id} LIMIT 1",
+        quote_sql_literal(slug)),()).await
 }
 
 #[cfg(test)]

@@ -22,7 +22,6 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Dict, Optional
 
@@ -31,36 +30,13 @@ from sqlalchemy.orm import Session
 from app.db.session import SessionLocal
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.task import TaskResource
+from app.schemas.background_task import BackgroundTaskConfig, BackgroundTaskResult
 from app.services.execution import execution_dispatcher
 from app.services.knowledge.generation_reporting import report_generation
 from app.stores.tasks import subtask_store, task_store
 from shared.models import ExecutionRequest
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class BackgroundTaskConfig:
-    """Background task configuration."""
-
-    task_type: str  # "summary", "tagging", "review", etc.
-    summary_type: Optional[str] = None  # "document" | "knowledge_base"
-    document_id: Optional[int] = None
-    knowledge_base_id: Optional[int] = None
-    # Model configuration (optional, defaults to environment variable config)
-    model_config: Optional[Dict[str, Any]] = None
-
-
-@dataclass
-class BackgroundTaskResult:
-    """Background task result."""
-
-    success: bool
-    task_id: int
-    subtask_id: int
-    raw_content: str  # LLM raw output
-    parsed_content: Optional[Dict[str, Any]] = None  # Parsed JSON content
-    error: Optional[str] = None
 
 
 class BackgroundChatExecutor:

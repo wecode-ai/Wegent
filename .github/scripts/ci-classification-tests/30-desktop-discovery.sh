@@ -1,5 +1,24 @@
 # Sourced by test-classify-ci-changes.sh; all assertions share its helpers.
 
+assert_desktop_case "Antigravity billing uses the macOS runner only" \
+  'wework_desktop_e2e=false
+wework_desktop_core_e2e=false
+wework_desktop_core_e2e_matrix={"include":[]}
+wework_desktop_other_e2e=false
+wework_desktop_other_e2e_matrix={"include":[]}
+wework_desktop_macos_segments=antigravity-billing' \
+  "wework/e2e/desktop/scenarios/antigravity-billing.scenario.mjs"
+
+shared_with_billing="$(GITHUB_OUTPUT=/dev/stdout "$desktop_classifier" --pull-request \
+  wework/src/features/workbench/unregisteredFeature.ts \
+  wework/e2e/desktop/scenarios/antigravity-billing.scenario.mjs)"
+for path in \
+  wework/src/features/workbench/antigravityBillingPicker.ts \
+  wework/src/features/workbench/useRuntimeTaskModelSelection.ts; do
+  assert_desktop_case "macOS billing preserves shared desktop coverage: $path" \
+    "$shared_with_billing" --pull-request "$path"
+done
+
 for path in \
   wework/e2e/desktop/catalog/component-update.json \
   wework/e2e/desktop/scenarios/component-update.scenario.mjs; do
@@ -24,6 +43,10 @@ wework_desktop_core_e2e_matrix={"include":[{"id":"core-2","name":"Core / shard 2
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/e2e/desktop/scenarios/project-space-tool-discovery.scenario.mjs"
+
+assert_desktop_case "iteration steps reuse project-space discovery" \
+  "$(GITHUB_OUTPUT=/dev/stdout "$desktop_classifier" wework/e2e/desktop/catalog/project-space-tool-discovery.json)" \
+  "wework/e2e/desktop/modules/project-iteration-tools.mjs"
 
 assert_desktop_case "Windows background policy runs its native checkpoint" \
   'wework_desktop_e2e=true

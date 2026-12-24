@@ -197,6 +197,7 @@ async fn register_session(
     // a local reconnect can reuse its cache.
     match device::match_cloud_device(
         state.mysql,
+        state.redis,
         user_id,
         &payload,
         runtime_transfer_host.as_deref(),
@@ -252,6 +253,7 @@ async fn register_session(
         {
             match device::upsert_device(
                 state.mysql,
+                state.redis,
                 user_id,
                 &payload,
                 runtime_transfer_host.as_deref(),

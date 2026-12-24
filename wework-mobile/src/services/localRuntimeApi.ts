@@ -5,6 +5,7 @@ import type {
   RuntimeAttachment,
   RuntimeCreateRequest,
   RuntimeCreateResponse,
+  RuntimeSendOptions,
   RuntimeSendResponse,
   RuntimeTaskAddress,
   RuntimeUploadAsset,
@@ -16,15 +17,14 @@ import {
   createRuntimeTurnSeed,
 } from '../../../packages/chat-core/src/local-runtime-execution'
 import {
-  applyRuntimeModelOptionValues,
   isCloudModelType,
-  resolveLocalRuntimeModelConfig,
   runtimeReasoningConfig,
 } from '../../../packages/chat-core/src/local-runtime-model'
 import { requestUserInputResponseText } from '../../../packages/chat-core/src/runtime-user-input'
 import { runtimePermissionMode } from '../../../packages/chat-core/src/runtime-permission'
 import { localRuntimeFileReference } from '@/domain/localRuntimeFiles'
 import type { RuntimeSessionConfig } from './backendConfig'
+import { runtimeModelConfig } from './runtimeModelConfig'
 import type { LocalRuntime } from './localRuntime'
 import type { PhoneLocalModelStore } from './phoneLocalModels'
 
@@ -115,11 +115,12 @@ export class LocalRuntimeApi {
     message: string,
     clientUserMessageId: string,
     selection: ModelSelectionConfig,
-    attachmentIds: number[]
+    options: RuntimeSendOptions = {}
   ): Promise<RuntimeSendResponse> {
+    const { attachmentIds = [], queueIfBusy = false, initialGoal } = options
     this.assertDevice(address.deviceId)
     const context = this.modelContext(selection.modelType)
-    await this.models?.sync(this.runtime, selection.modelName)
+    await this.models?.sync(this.runtime, selection.modelName, queueIfBusy)
     this.assertModelContext(context)
     const executionRequest = this.executionRequest(
       {
@@ -135,14 +136,22 @@ export class LocalRuntimeApi {
       },
       context
     )
-    return this.runtime.requestUserWork(address.taskId, 'Wework 正在执行', 'runtime.tasks.send', {
-      address,
-      taskId: address.taskId,
-      message,
-      clientUserMessageId,
-      modelSelection: selection,
-      executionRequest,
-    })
+    return this.runtime.requestUserWork(
+      address.taskId,
+      'Wework 正在执行',
+      options.interrupt ? 'runtime.tasks.interrupt_and_send' : 'runtime.tasks.send',
+      {
+        address,
+        taskId: address.taskId,
+        message,
+        clientUserMessageId,
+        modelSelection: selection,
+        ...(options.guidanceCorrection ? { guidanceCorrection: options.guidanceCorrection } : {}),
+        ...(queueIfBusy ? { queueIfBusy } : {}),
+        ...(initialGoal ? { initialGoal } : {}),
+        executionRequest,
+      }
+    )
   }
 
   respondToUserInput(
@@ -182,6 +191,14 @@ export class LocalRuntimeApi {
     }
   }
 
+  resolveAttachments(ids: number[] = []): Attachment[] {
+    return ids.map(id => {
+      const attachment = this.attachments.get(id)
+      if (!attachment) throw new Error('附件属于另一台设备或已过期，请在当前设备重新添加')
+      return attachment
+    })
+  }
+
   private executionRequest(
     input: {
       taskId: string
@@ -202,28 +219,11 @@ export class LocalRuntimeApi {
       throw new Error(
         '手机执行环境不支持 Linux 只读或工作区沙盒。请明确选择“完整访问”后重试；访问范围仍受 App 沙盒限制。'
       )
-    const gateway = context
-      ? {
-          baseUrl: `${context.config.apiBaseUrl.replace(/\/+$/, '')}/runtime-work/llm-responses-proxy`,
-          backendUrl: context.config.backendUrl,
-          apiKey: context.token,
-        }
-      : undefined
-    const modelConfig = applyRuntimeModelOptionValues(
-      resolveLocalRuntimeModelConfig({
-        runtime: 'codex',
-        modelName: input.selection.modelName,
-        modelType: input.selection.modelType,
-        modelOptions: input.selection.options,
-        cloudModelGateway: gateway,
-      }),
-      input.selection.options
+    const { modelConfig, gateway } = runtimeModelConfig(
+      input.selection,
+      context ? { ...context.config, token: context.token } : null
     )
-    const attachments = (input.attachmentIds ?? []).map(id => {
-      const attachment = this.attachments.get(id)
-      if (!attachment) throw new Error('附件属于另一台设备或已过期，请在当前设备重新添加')
-      return attachment
-    })
+    const attachments = this.resolveAttachments(input.attachmentIds)
     return buildLocalRuntimeExecutionRequest({
       ...input,
       runtime: 'codex',

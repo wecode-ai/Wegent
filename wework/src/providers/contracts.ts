@@ -59,15 +59,19 @@ export interface RuntimeMessageSequencePolicy {
   readonly showDuringApproval: boolean
 }
 
+export const OPENCODE_ACP_PROVIDER_ID = 'acp-opencode'
+
 export interface ConversationToolInstance {
   id: string
   label: string
   runtime: RuntimeProviderId
   available?: boolean
   managed_model_available?: boolean
+  use_for_new_chats?: boolean
 }
 
 export interface ConversationExecutionTool extends ConversationToolInstance {
+  providerAvailable?: boolean
   models: UnifiedModel[]
   selectableModels?: Map<string, UnifiedModel>
   preferredModel: UnifiedModel | null
@@ -86,7 +90,6 @@ export interface RuntimeProviderCapabilities {
   readonly requiresModelCatalogReady: boolean
   readonly usesProxyResolution: boolean
   readonly isInstanceBound: boolean
-  readonly showsAccountSources: boolean
   readonly supportsCloudModels: boolean
   readonly supportsBackgroundReview: boolean
   readonly supportsNativeCliFallback: boolean
@@ -227,8 +230,6 @@ export interface RuntimeProviderRoutingPolicy {
     selectedModel: RunnerModel | null | undefined,
     fallbackName: string
   ): string
-  formatAgentModelOptionPrefix(model: RunnerModel): string
-  filterEnvironmentAccountLabel(model: RunnerModel): string | undefined
 }
 
 export interface HarnessTerminalLaunchInput {
@@ -522,10 +523,9 @@ export interface RuntimeProviderLifecycleService {
 
 export type ManagedProviderKind = string
 
-export interface ManagedProviderInstance {
-  id: string
+export interface ManagedProviderInstance extends ConversationToolInstance {
+  connection_generation?: string
   kind: ManagedProviderKind
-  label: string
   executable?: string
   args?: string[]
   available: boolean
@@ -550,6 +550,7 @@ export interface ManagedProviderCapabilities {
   readonly custom?: true
   readonly connectInstalled?: true
   readonly account?: ManagedProviderAccountCapabilities
+  readonly connectedStatus?: string
   readonly disconnectedStatus?: string
   readonly missingExecutableKey?: string
   readonly connectLabel?: string
@@ -558,6 +559,8 @@ export interface ManagedProviderCapabilities {
 
 export interface ManagedProviderSaveInput {
   id?: string
+  expectedAppKey?: boolean
+  expectedGeneration?: string
   kind: ManagedProviderKind
   label?: string
   executable?: string
@@ -566,9 +569,12 @@ export interface ManagedProviderSaveInput {
 
 export interface RuntimeProviderInstanceManagementService {
   readonly customKind: ManagedProviderKind
-  listInstances(): Promise<{ provider_instances?: ManagedProviderInstance[] }>
+  listInstances(): Promise<{ device_id?: string; provider_instances?: ManagedProviderInstance[] }>
   saveInstance(input: ManagedProviderSaveInput): Promise<ManagedProviderInstance>
-  removeInstance(id: string): Promise<void>
+  setAntigravityBilling(
+    useAppKey: boolean
+  ): Promise<'app_key_pending' | 'app_key_unavailable' | undefined>
+  removeInstance(id: string, expectedGeneration?: string): Promise<void>
   capabilities(kind: ManagedProviderKind | undefined): ManagedProviderCapabilities
   connectedStatus(kind: ManagedProviderKind): string
   missingExecutableKey(kind: ManagedProviderKind | undefined): string

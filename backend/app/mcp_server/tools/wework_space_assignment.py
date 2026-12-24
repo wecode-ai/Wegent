@@ -14,6 +14,7 @@ from app.schemas.runner_routing import RunnerSelection
 from app.services.collaboration_group_execution import (
     collaboration_group_agent_matches,
     collaboration_group_snapshot_for_dispatch,
+    manager_runner_selection,
 )
 from app.services.collaboration_revocation import execution_authorized
 from app.services.issue_coordination import (
@@ -84,8 +85,8 @@ def prepare_manager_handoff(
         or dispatch.loop_item_id != item_id
     ):
         raise ValueError("Manager dispatch is unavailable")
-    context = dispatch.runtime_origin_context
-    selection = context.get("runner_selection")
+    intent = dispatch.execution_intent
+    context = intent.get("origin_context") or {}
     if context.get("dispatch_protocol_version") != 2:
         return None, None
     group = collaboration_group_snapshot_for_dispatch(item=item, execution=dispatch)
@@ -108,6 +109,7 @@ def prepare_manager_handoff(
     ):
         return None, handoff
     config = compiled_bot_config(db, agent, execution_user_id=auth.user_id)
+    selection = manager_runner_selection(intent, agent.id, str(config["runtime"]))
     runner = (
         RunnerSelection.model_validate(group_member_selection(config, selection))
         if selection and config.get("execution_policy")

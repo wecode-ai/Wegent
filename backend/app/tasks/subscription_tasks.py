@@ -803,18 +803,66 @@ def _dispatch_scheduled_execution(
         )
         return
 
+    _send_wiki_execution(subscription.id, execution.id, use_sync)
+
+
+def _send_wiki_execution(
+    subscription_id: int, execution_id: int, use_sync: bool
+) -> None:
     if use_sync:
         import threading
 
         threading.Thread(
             target=_run_code_wiki_scheduled_update,
-            args=(subscription.id, execution.id),
+            args=(subscription_id, execution_id),
             kwargs={"trace_context": capture_trace_context()},
             daemon=True,
         ).start()
         return
 
-    execute_code_wiki_scheduled_update.delay(subscription.id, execution.id)
+    execute_code_wiki_scheduled_update.delay(subscription_id, execution_id)
+
+
+def _claim_and_dispatch_wiki(db: Session, subscription: Any, *, use_sync: bool) -> bool:
+    from app.ipc import subscriptions
+    from app.schemas.subscription import BackgroundExecutionStatus
+    from app.services.knowledge.code_wiki.scheduled_update import next_wiki_slot
+
+    plan_id = subscription.id
+    internal = subscription.json["_internal"]
+    execution_id = subscriptions.claim(
+        db, plan_id, internal["next_execution_time"], next_wiki_slot(internal)
+    )
+    if execution_id is None:
+        return False
+    try:
+        _send_wiki_execution(plan_id, execution_id, use_sync)
+    except Exception as exc:
+        subscriptions.finish(
+            db,
+            execution_id=execution_id,
+            status=BackgroundExecutionStatus.FAILED,
+            error_message=f"Dispatch failed: {exc}",
+        )
+        raise
+    return True
+
+
+def _wiki_subscription():
+    """Only Code Wiki schedules remain on the Python scheduler."""
+    from app.models.kind import Kind
+
+    return Kind.json["spec"]["codeWikiRef"]["id"].as_integer() > 0
+
+
+def _wiki_execution(execution):
+    from sqlalchemy import select
+
+    from app.models.kind import Kind
+
+    return execution.subscription_id.in_(
+        select(Kind.id).where(Kind.kind == "Subscription", _wiki_subscription())
+    )
 
 
 def _iter_active_subscription_id_batches(
@@ -832,6 +880,7 @@ def _iter_active_subscription_id_batches(
                 Kind.kind == "Subscription",
                 Kind.is_active == True,
                 Kind.id > last_seen_id,
+                _wiki_subscription(),
             )
             .order_by(Kind.id)
             .limit(batch_size)
@@ -1048,11 +1097,11 @@ def check_due_subscriptions(self):
     from app.core.distributed_lock import distributed_lock
     from app.db.session import get_db_session
     from app.schemas.subscription import Subscription, SubscriptionTriggerType
-    from app.services.subscription import subscription_service
 
     # Acquire distributed lock to prevent multiple instances from processing
     with distributed_lock.acquire_context(
-        "check_due_subscriptions", expire_seconds=CHECK_DUE_SUBSCRIPTIONS_LOCK_TIMEOUT
+        "check_due_code_wiki_subscriptions",
+        expire_seconds=CHECK_DUE_SUBSCRIPTIONS_LOCK_TIMEOUT,
     ) as acquired:
         if not acquired:
             logger.info(
@@ -1127,7 +1176,7 @@ def check_due_subscriptions(self):
                         current_time = time.time()
                         if current_time - last_lock_extend_time >= LOCK_EXTEND_INTERVAL:
                             distributed_lock.extend(
-                                "check_due_subscriptions",
+                                "check_due_code_wiki_subscriptions",
                                 expire_seconds=CHECK_DUE_SUBSCRIPTIONS_LOCK_TIMEOUT,
                             )
                             last_lock_extend_time = current_time
@@ -1135,13 +1184,7 @@ def check_due_subscriptions(self):
                                 f"[subscription_tasks] Extended lock during batch processing "
                                 f"(dispatched so far: {dispatched})"
                             )
-                        if _dispatch_due_subscription(
-                            db=db,
-                            subscription=subscription,
-                            trigger_type=trigger_type,
-                            subscription_service=subscription_service,
-                            use_sync=False,
-                        ):
+                        if _claim_and_dispatch_wiki(db, subscription, use_sync=False):
                             SUBSCRIPTION_QUEUE_SIZE.inc()
                             dispatched += 1
                             logger.info(
@@ -1250,7 +1293,6 @@ def _recover_stale_pending_executions(db: Session) -> int:
         BackgroundExecutionInDB,
         BackgroundExecutionStatus,
     )
-    from app.services.subscription import subscription_service
 
     try:
         # Find PENDING executions older than threshold (likely orphaned)
@@ -1262,6 +1304,7 @@ def _recover_stale_pending_executions(db: Session) -> int:
         stale_executions = (
             db.query(BackgroundExecution)
             .filter(
+                _wiki_execution(BackgroundExecution),
                 BackgroundExecution.status == BackgroundExecutionStatus.PENDING.value,
                 BackgroundExecution.created_at < stale_threshold,
                 BackgroundExecution.task_id == 0,  # Never linked to a task
@@ -1322,28 +1365,7 @@ def _recover_stale_pending_executions(db: Session) -> int:
                 execution.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
                 db.commit()
 
-                # Re-dispatch the execution
-                exec_in_db = BackgroundExecutionInDB(
-                    id=execution.id,
-                    user_id=execution.user_id,
-                    subscription_id=execution.subscription_id,
-                    task_id=execution.task_id,
-                    trigger_type=execution.trigger_type,
-                    trigger_reason=execution.trigger_reason,
-                    prompt=execution.prompt,
-                    status=BackgroundExecutionStatus.RUNNING,
-                    result_summary=execution.result_summary,
-                    error_message=execution.error_message,
-                    retry_attempt=execution.retry_attempt,
-                    started_at=execution.started_at,
-                    completed_at=execution.completed_at,
-                    created_at=execution.created_at,
-                    updated_at=execution.updated_at,
-                )
-
-                _dispatch_scheduled_execution(
-                    subscription, exec_in_db, subscription_service, use_sync=False
-                )
+                _send_wiki_execution(subscription.id, execution.id, use_sync=False)
                 recovered += 1
 
                 logger.info(
@@ -1376,15 +1398,11 @@ def _cancel_timed_out_code_wiki_tasks(
     """Cancel downstream tasks only after execution failures have been committed."""
     if not tasks_to_cancel:
         return
-    from app.services.subscription.execution import background_execution_manager
+    from app.ipc import launch
 
     for task_id, user_id in tasks_to_cancel:
         try:
-            asyncio.run(
-                background_execution_manager.cancel_task_by_id(
-                    db, task_id=task_id, user_id=user_id
-                )
-            )
+            asyncio.run(launch.cancel(db, task_id=task_id, user_id=user_id))
         except Exception as exc:
             logger.warning(
                 "[subscription_tasks] Failed to cancel timed-out Code Wiki task %s: %s",
@@ -1426,6 +1444,7 @@ def _cleanup_stale_running_executions(db: Session) -> int:
         stale_executions = (
             db.query(BackgroundExecution)
             .filter(
+                _wiki_execution(BackgroundExecution),
                 BackgroundExecution.status == BackgroundExecutionStatus.RUNNING.value,
                 BackgroundExecution.started_at < stale_threshold,
             )
@@ -1880,7 +1899,6 @@ def check_due_subscriptions_sync():
 
     from app.db.session import get_db_session
     from app.schemas.subscription import Subscription, SubscriptionTriggerType
-    from app.services.subscription import subscription_service
 
     with get_db_session() as db:
         try:
@@ -1940,13 +1958,7 @@ def check_due_subscriptions_sync():
 
                     total_due += 1
 
-                    if _dispatch_due_subscription(
-                        db=db,
-                        subscription=subscription,
-                        trigger_type=trigger_type,
-                        subscription_service=subscription_service,
-                        use_sync=True,
-                    ):
+                    if _claim_and_dispatch_wiki(db, subscription, use_sync=True):
                         SUBSCRIPTION_QUEUE_SIZE.inc()
                         dispatched += 1
                         logger.info(

@@ -92,11 +92,6 @@ def _get_public_team_icon_asset(
     return asset
 
 
-@router.post(
-    "/public-teams/icon-assets",
-    response_model=PublicTeamIconUploadResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 async def upload_public_team_icon(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
@@ -134,10 +129,6 @@ async def upload_public_team_icon(
     )
 
 
-@router.delete(
-    "/public-teams/icon-assets/{asset_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
 def delete_public_team_icon(
     asset_id: int,
     db: Session = Depends(get_db),
@@ -250,7 +241,6 @@ def _team_to_response(team: Kind) -> PublicTeamResponse:
     )
 
 
-@router.get("/public-teams", response_model=PublicTeamListResponse)
 @trace_async()
 async def list_public_teams(
     page: int = Query(1, ge=1),
@@ -283,11 +273,6 @@ async def list_public_teams(
     )
 
 
-@router.post(
-    "/public-teams",
-    response_model=PublicTeamResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 @trace_async()
 async def create_public_team(
     team_data: PublicTeamCreate,
@@ -338,7 +323,6 @@ async def create_public_team(
     return _team_to_response(new_team)
 
 
-@router.put("/public-teams/{team_id}", response_model=PublicTeamResponse)
 @trace_async()
 async def update_public_team(
     team_data: PublicTeamUpdate,
@@ -405,7 +389,6 @@ async def update_public_team(
     return _team_to_response(team)
 
 
-@router.delete("/public-teams/{team_id}", status_code=status.HTTP_204_NO_CONTENT)
 @trace_async()
 async def delete_public_team(
     team_id: int = Path(..., description="Team ID"),

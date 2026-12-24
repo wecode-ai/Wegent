@@ -59,10 +59,6 @@ class DockerRemoteDeviceCommandResponse(BaseModel):
     commands: list[RemoteDeviceStartupCommand] = Field(default_factory=list)
 
 
-@router.post(
-    "/docker/start-command",
-    response_model=DockerRemoteDeviceCommandResponse,
-)
 async def create_docker_start_command(
     request: Request,
     body: Optional[CreateDockerRemoteDeviceRequest] = None,

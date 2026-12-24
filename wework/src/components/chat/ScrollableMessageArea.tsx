@@ -1,9 +1,11 @@
 import type { McpAppConversationServices } from '@/api/mcpApps'
+import { useMarkdownServices } from '@wegent/collaboration/markdown'
 import {
+  BatchedAssistantMessageContext,
   ScrollableMessageArea as SharedScrollableMessageArea,
   type ScrollableMessageAreaProps,
 } from '@wegent/collaboration/conversation'
-import { useDeferredValue, useMemo, useState } from 'react'
+import { useDeferredValue, useMemo, useState, type RefObject } from 'react'
 import type {
   RuntimeTranscriptSearchMatch,
   RuntimeTranscriptSearchResponse,
@@ -15,8 +17,9 @@ import type {
 import { DesktopToolServices } from './DesktopToolServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
+import { usePresentedTranscript, type LiveTranscript } from './useConversationSnapshot'
 import { ConversationFindBar } from './ConversationFindBar'
-import { useConversationFind } from './useConversationFind'
+import { useConversationFind, type ConversationFindController } from './useConversationFind'
 import {
   useDesktopConversationPresentation,
   type DesktopConversationPresentationProp,
@@ -26,6 +29,7 @@ type SearchableMessageAreaProps = Omit<
   ScrollableMessageAreaProps,
   DesktopConversationPresentationProp
 > & {
+  transcript?: LiveTranscript
   mcpApp?: McpAppConversationServices
   imageTarget?: { deviceId: string; workspacePath: string } | null
   trackAssistantMessageCopy?: boolean
@@ -49,37 +53,79 @@ type SearchableMessageAreaProps = Omit<
   onReleaseSearchPage?: () => void
   onRetryTranscript?: () => void
   searchActive?: boolean
+  searchShortcutsActive?: boolean
+  findController?: ConversationFindController
+  findSurfaceRef?: RefObject<HTMLElement | null>
+  showFindBar?: boolean
+}
+
+// Subscribe below the tool providers and search controls when only the transcript needs deltas.
+function TranscriptMessages({
+  transcript,
+  selected,
+  ...props
+}: ScrollableMessageAreaProps & {
+  transcript?: LiveTranscript
+  selected?: ReturnType<LiveTranscript['getSnapshot']> | null
+}) {
+  const markdown = useMarkdownServices()
+  const { snapshot, batched } = usePresentedTranscript(
+    transcript,
+    selected,
+    markdown.streamingTextFlushIntervalMs
+  )
+  // Find and block-only updates bypass the list buffer and still need Markdown batching.
+  const batchedId = batched ? (snapshot?.messages.at(-1)?.id ?? null) : null
+  return (
+    <BatchedAssistantMessageContext.Provider value={batchedId}>
+      <SharedScrollableMessageArea
+        {...props}
+        messages={snapshot?.messages ?? props.messages}
+        turns={snapshot?.turns ?? props.turns}
+      />
+    </BatchedAssistantMessageContext.Provider>
+  )
 }
 
 export function ScrollableMessageArea({
+  findController,
+  transcript,
   mcpApp,
   imageTarget,
   trackAssistantMessageCopy,
   virtualize,
   transcriptError,
+  searchPage,
   onSearchTranscript,
   onEnsureSearchMatch,
-  searchPage,
   onLoadSearchContext,
   onReleaseSearchPage,
   onRetryTranscript,
   searchActive = false,
+  searchShortcutsActive,
+  findSurfaceRef,
+  showFindBar = true,
   ...props
 }: SearchableMessageAreaProps) {
+  const hasExternalFind = Boolean(findController)
+  const internalFind = useConversationFind(
+    {
+      ...props,
+      transcript,
+      searchMessages: searchPage?.messages,
+      transcriptError,
+      onSearchTranscript: hasExternalFind ? undefined : onSearchTranscript,
+      onEnsureSearchMatch: hasExternalFind ? undefined : onEnsureSearchMatch,
+      onReleaseSearchPage: hasExternalFind ? undefined : onReleaseSearchPage,
+      findSurfaceRef: hasExternalFind ? undefined : findSurfaceRef,
+      shortcutsActive: searchShortcutsActive,
+    },
+    hasExternalFind ? false : searchActive
+  )
+  const find = findController ?? internalFind
   const { t } = useTranslation('chat')
   const { t: commonT } = useTranslation('common')
   const [browsing, setBrowsing] = useState<{ query: string; selection: object } | null>(null)
-  const find = useConversationFind(
-    {
-      ...props,
-      searchMessages: searchPage?.messages,
-      transcriptError,
-      onSearchTranscript,
-      onEnsureSearchMatch,
-      onReleaseSearchPage,
-    },
-    searchActive
-  )
   const searchTarget = useDeferredValue(find.searchTarget)
   const visibleSearchPage = find.open && searchTarget?.source === 'page' ? searchPage : null
   const browsingContext =
@@ -89,9 +135,12 @@ export function ScrollableMessageArea({
     // The hook preserves the page and exposes a retryable load error.
     void onLoadSearchContext?.(direction).catch(() => {})
   }
+  // Pane messages retain the user references when only assistant text or tools change.
   const presentation = useDesktopConversationPresentation(
     visibleSearchPage?.messages ?? props.messages
   )
+  // While find is open it owns the subscription and shares the same revision with the list.
+  const selected = visibleSearchPage ?? find.liveSnapshot
   const historyError = useMemo(
     () =>
       visibleSearchPage ? (
@@ -131,11 +180,11 @@ export function ScrollableMessageArea({
       mcpApp={mcpApp}
       trackAssistantMessageCopy={trackAssistantMessageCopy}
     >
-      <SharedScrollableMessageArea
+      <TranscriptMessages
+        transcript={transcript}
+        selected={selected}
         {...props}
         {...presentation}
-        messages={visibleSearchPage?.messages ?? props.messages}
-        turns={visibleSearchPage?.turns ?? props.turns}
         conversationKey={
           visibleSearchPage ? `${props.conversationKey ?? ''}:find` : props.conversationKey
         }
@@ -153,6 +202,8 @@ export function ScrollableMessageArea({
             : props.onLoadMoreBefore
         }
         timelineItem={visibleSearchPage ? undefined : props.timelineItem}
+        renderActivityResult={visibleSearchPage ? undefined : props.renderActivityResult}
+        renderGapAfterMessage={visibleSearchPage ? undefined : props.renderGapAfterMessage}
         contentFooter={
           visibleSearchPage ? (
             visibleSearchPage.hasMoreAfter ? (
@@ -189,7 +240,7 @@ export function ScrollableMessageArea({
         historyError={historyError}
         virtualize={virtualize ?? presentation.virtualize}
       />
-      <ConversationFindBar find={find} />
+      {showFindBar ? <ConversationFindBar find={find} /> : null}
     </DesktopToolServices>
   )
 }

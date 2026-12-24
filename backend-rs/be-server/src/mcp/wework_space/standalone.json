@@ -1,0 +1,848 @@
+[
+  {
+    "name": "get_current_context",
+    "description": "Tool: get_current_context\n\nResolve the authenticated board Task to its current space and board item.\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {},
+      "title": "get_current_contextArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "submit_workflow_plan",
+    "description": "Tool: submit_workflow_plan\n\nAssign a round of Issue work from the authenticated manager Task.\n\nArgs:\n    plan (object, required)\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "plan": {
+          "additionalProperties": true,
+          "title": "Plan",
+          "type": "object"
+        }
+      },
+      "required": [
+        "plan"
+      ],
+      "title": "submit_workflow_planArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "update_issue_status",
+    "description": "Tool: update_issue_status\n\nUpdate the current Issue after an explicit manager decision.\n\nArgs:\n    idempotency_key (string, required)\n    target_status (string, required)\n    reason (string, required)\n    comment (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "idempotency_key": {
+          "title": "Idempotency Key",
+          "type": "string"
+        },
+        "target_status": {
+          "title": "Target Status",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "comment": {
+          "default": "",
+          "title": "Comment",
+          "type": "string"
+        }
+      },
+      "required": [
+        "idempotency_key",
+        "target_status",
+        "reason"
+      ],
+      "title": "update_issue_statusArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "create_space",
+    "description": "Tool: create_space\n\nCreate a Backend project space; user authentication is required.\n\nArgs:\n    name (string, required)\n    project_key (string, optional) [default: ]\n    description (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "project_key": {
+          "default": "",
+          "title": "Project Key",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "create_spaceArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "update_space",
+    "description": "Tool: update_space\n\nUpdate project name, description, tags or membership_mode at its current version.\n\nArgs:\n    project (object, required)\n    space_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "project": {
+          "additionalProperties": true,
+          "title": "Project",
+          "type": "object"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "title": "update_spaceArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_board_items",
+    "description": "Tool: list_board_items\n\nList project Issues (事项), distinct from personal tasks and conversations. Use the current project's space_id for unqualified Issue requests. Identify the project and Issue ID in results; for an empty result, state that the queried project has no matching Issues.\n\nArgs:\n    space_id (string, optional) [default: ]\n    participating (boolean, optional) [default: False]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "participating": {
+          "default": false,
+          "title": "Participating",
+          "type": "boolean"
+        }
+      },
+      "title": "list_board_itemsArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "create_board_item",
+    "description": "Tool: create_board_item\n\nCreate a board item and activate an assigned Wegent robot if present.\n\nArgs:\n    item (object, required)\n    space_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "item": {
+          "additionalProperties": true,
+          "title": "Item",
+          "type": "object"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "title": "create_board_itemArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_board_item",
+    "description": "Tool: get_board_item\n\nRead one board item, defaulting to the authenticated Task's item.\n\nArgs:\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        }
+      },
+      "title": "get_board_itemArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_assignment_candidates",
+    "description": "Tool: get_assignment_candidates\n\nList project members, agents and saved role assignments under groups.\n\nArgs:\n    space_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        }
+      },
+      "title": "get_assignment_candidatesArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "send_notification",
+    "description": "Tool: send_notification\n\nSend a persistent Wework notification and push to connected IM.\n\nArgs:\n    title (string, required)\n    body (string, required)\n    recipient_user_id (integer, optional)\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n    url (string, optional)\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "body": {
+          "title": "Body",
+          "type": "string"
+        },
+        "recipient_user_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recipient User Id"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "title",
+        "body"
+      ],
+      "title": "send_notificationArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "assign_board_item",
+    "description": "Tool: assign_board_item\n\nAssign an Issue to a member or agent. Use group with a saved assignment ID\n\nArgs:\n    assignee_type (string, required)\n    assignee_id (string, required)\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n    notify_assignee (boolean, optional) [default: True]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "assignee_type": {
+          "title": "Assignee Type",
+          "type": "string"
+        },
+        "assignee_id": {
+          "title": "Assignee Id",
+          "type": "string"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        },
+        "notify_assignee": {
+          "default": true,
+          "title": "Notify Assignee",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "assignee_type",
+        "assignee_id"
+      ],
+      "title": "assign_board_itemArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "update_board_item",
+    "description": "Tool: update_board_item\n\nUpdate a board item and activate a newly assigned Wegent robot.\n\nArgs:\n    item (object, required)\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "item": {
+          "additionalProperties": true,
+          "title": "Item",
+          "type": "object"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "title": "update_board_itemArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_board_item_comments",
+    "description": "Tool: list_board_item_comments\n\nRead the latest Issue activity comments, or page forward after a sequence.\n\nArgs:\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n    after_sequence (integer, optional) [default: 0]\n    limit (integer, optional) [default: 200]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        },
+        "after_sequence": {
+          "default": 0,
+          "title": "After Sequence",
+          "type": "integer"
+        },
+        "limit": {
+          "default": 200,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "title": "list_board_item_commentsArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "add_board_item_comment",
+    "description": "Tool: add_board_item_comment\n\nPost an Issue comment; structured user mentions notify members.\n\nArgs:\n    body (string, required)\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n    mentions (array, optional)\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "$defs": {
+        "ProjectChatMention": {
+          "properties": {
+            "type": {
+              "enum": [
+                "user",
+                "agent"
+              ],
+              "title": "Type",
+              "type": "string"
+            },
+            "id": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Id",
+              "type": "string"
+            },
+            "label": {
+              "maxLength": 255,
+              "minLength": 1,
+              "title": "Label",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "label"
+          ],
+          "title": "ProjectChatMention",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "body": {
+          "title": "Body",
+          "type": "string"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        },
+        "mentions": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ProjectChatMention"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mentions"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "title": "add_board_item_commentArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_space_files",
+    "description": "Tool: list_space_files\n\nList files and folders in the current Backend project space.\n\nArgs:\n    space_id (string, optional) [default: ]\n    prefix (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "prefix": {
+          "default": "",
+          "title": "Prefix",
+          "type": "string"
+        }
+      },
+      "title": "list_space_filesArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "read_space_file",
+    "description": "Tool: read_space_file\n\nRead a Backend project-space file as inline text/base64 content.\n\nArgs:\n    file_id (string, required)\n    space_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "file_id": {
+          "title": "File Id",
+          "type": "string"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file_id"
+      ],
+      "title": "read_space_fileArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_item_attachments",
+    "description": "Tool: list_item_attachments\n\nList attachments of a board item.\n\nArgs:\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        }
+      },
+      "title": "list_item_attachmentsArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "upload_item_attachment",
+    "description": "Tool: upload_item_attachment\n\nUpload inline text/base64 content as a board-item attachment.\n\nArgs:\n    display_name (string, required)\n    content_text (string, optional) [default: ]\n    content_base64 (string, optional) [default: ]\n    content_type (string, optional) [default: application/octet-stream]\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "display_name": {
+          "title": "Display Name",
+          "type": "string"
+        },
+        "content_text": {
+          "default": "",
+          "title": "Content Text",
+          "type": "string"
+        },
+        "content_base64": {
+          "default": "",
+          "title": "Content Base64",
+          "type": "string"
+        },
+        "content_type": {
+          "default": "application/octet-stream",
+          "title": "Content Type",
+          "type": "string"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "display_name"
+      ],
+      "title": "upload_item_attachmentArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "read_item_attachment",
+    "description": "Tool: read_item_attachment\n\nRead a board-item attachment as inline text/base64 content.\n\nArgs:\n    attachment_id (string, required)\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "attachment_id": {
+          "title": "Attachment Id",
+          "type": "string"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "attachment_id"
+      ],
+      "title": "read_item_attachmentArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "delete_item_attachment",
+    "description": "Tool: delete_item_attachment\n\nDelete a board-item attachment.\n\nArgs:\n    attachment_id (string, required)\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "attachment_id": {
+          "title": "Attachment Id",
+          "type": "string"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "attachment_id"
+      ],
+      "title": "delete_item_attachmentArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "create_delivery",
+    "description": "Tool: create_delivery\n\nCreate a Delivery draft, optionally snapshotting selected Issue chat messages.\n\nArgs:\n    markdown (string, optional) [default: ]\n    chat (object, optional)\n    chat_selection (object, optional)\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "markdown": {
+          "default": "",
+          "title": "Markdown",
+          "type": "string"
+        },
+        "chat": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chat"
+        },
+        "chat_selection": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chat Selection"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        }
+      },
+      "title": "create_deliveryArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "upload_delivery_asset",
+    "description": "Tool: upload_delivery_asset\n\nUpload inline text/base64 content into the authenticated Task's draft.\n\nArgs:\n    delivery_id (string, required)\n    relative_path (string, required)\n    content_text (string, optional) [default: ]\n    content_base64 (string, optional) [default: ]\n    display_name (string, optional) [default: ]\n    content_type (string, optional) [default: application/octet-stream]\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "delivery_id": {
+          "title": "Delivery Id",
+          "type": "string"
+        },
+        "relative_path": {
+          "title": "Relative Path",
+          "type": "string"
+        },
+        "content_text": {
+          "default": "",
+          "title": "Content Text",
+          "type": "string"
+        },
+        "content_base64": {
+          "default": "",
+          "title": "Content Base64",
+          "type": "string"
+        },
+        "display_name": {
+          "default": "",
+          "title": "Display Name",
+          "type": "string"
+        },
+        "content_type": {
+          "default": "application/octet-stream",
+          "title": "Content Type",
+          "type": "string"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "delivery_id",
+        "relative_path"
+      ],
+      "title": "upload_delivery_assetArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_deliveries",
+    "description": "Tool: list_deliveries\n\nList immutable deliveries associated with a board item.\n\nArgs:\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        }
+      },
+      "title": "list_deliveriesArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "read_delivery",
+    "description": "Tool: read_delivery\n\nRead a delivery. Executors must explicitly target a direct parent's item_id.\n\nArgs:\n    delivery_id (string, required)\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "delivery_id": {
+          "title": "Delivery Id",
+          "type": "string"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "delivery_id"
+      ],
+      "title": "read_deliveryArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "download_delivery_asset",
+    "description": "Tool: download_delivery_asset\n\nRead a Delivery asset as inline text/base64 content.\n\nArgs:\n    delivery_id (string, required)\n    asset_id (string, required)\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "delivery_id": {
+          "title": "Delivery Id",
+          "type": "string"
+        },
+        "asset_id": {
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "delivery_id",
+        "asset_id"
+      ],
+      "title": "download_delivery_assetArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "finalize_delivery",
+    "description": "Tool: finalize_delivery\n\nFinalize a Delivery with typed requirement fulfillments.\n\nArgs:\n    delivery_id (string, required)\n    fulfillments (array, optional): Typed results bound to required_deliverables by requirement_id. Required when the current stage declares deliverables. Each object must use one kind: text {requirement_id, kind, text}; file {requirement_id, kind, asset_ids}; code_snapshot {requirement_id, kind, asset_id, changed_files, sha256}; git_branch {requirement_id, kind, remote_url, branch, commit_sha}; pull_request {requirement_id, kind, provider, url, number, head_branch, base_branch, head_commit}; url {requirement_id, kind, url, title}.\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "delivery_id": {
+          "title": "Delivery Id",
+          "type": "string"
+        },
+        "fulfillments": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fulfillments"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "delivery_id"
+      ],
+      "title": "finalize_deliveryArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "discard_delivery_draft",
+    "description": "Tool: discard_delivery_draft\n\nDiscard the authenticated Task's unfinished Delivery draft.\n\nArgs:\n    delivery_id (string, required)\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "delivery_id": {
+          "title": "Delivery Id",
+          "type": "string"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        },
+        "item_id": {
+          "default": "",
+          "title": "Item Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "delivery_id"
+      ],
+      "title": "discard_delivery_draftArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "reorder_board_items",
+    "description": "Tool: reorder_board_items\n\nPersist the order of board items in one board lane.\n\nArgs:\n    reorder (object, required)\n    space_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "inputSchema": {
+      "properties": {
+        "reorder": {
+          "additionalProperties": true,
+          "title": "Reorder",
+          "type": "object"
+        },
+        "space_id": {
+          "default": "",
+          "title": "Space Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reorder"
+      ],
+      "title": "reorder_board_itemsArguments",
+      "type": "object"
+    }
+  }
+]

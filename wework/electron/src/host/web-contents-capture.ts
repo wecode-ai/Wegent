@@ -13,6 +13,7 @@ export interface CaptureRect {
 
 export interface WebContentsCaptureOptions {
   rect?: CaptureRect
+  attemptTimeoutMs?: number
   preferDebugger?: boolean
   debuggerFromSurface?: boolean
 }
@@ -28,21 +29,23 @@ export async function captureWebContentsDataUrl(
     ? [
         {
           label: 'CDP Page.captureScreenshot',
-          capture: () => captureDebugger(contents, debuggerFromSurface, options.rect),
+          capture: () =>
+            captureDebugger(contents, debuggerFromSurface, options.rect, options.attemptTimeoutMs),
         },
         {
           label: 'Electron capturePage',
-          capture: () => captureNative(contents, options.rect),
+          capture: () => captureNative(contents, options.rect, options.attemptTimeoutMs),
         },
       ]
     : [
         {
           label: 'Electron capturePage',
-          capture: () => captureNative(contents, options.rect),
+          capture: () => captureNative(contents, options.rect, options.attemptTimeoutMs),
         },
         {
           label: 'CDP Page.captureScreenshot',
-          capture: () => captureDebugger(contents, debuggerFromSurface, options.rect),
+          capture: () =>
+            captureDebugger(contents, debuggerFromSurface, options.rect, options.attemptTimeoutMs),
         },
       ]
   const failures: string[] = []
@@ -59,7 +62,8 @@ export async function captureWebContentsDataUrl(
 async function captureDebugger(
   contents: WebContentsCaptureTarget,
   fromSurface: boolean,
-  rect?: CaptureRect
+  rect?: CaptureRect,
+  timeoutMs?: number
 ): Promise<string> {
   return withDebuggerSession(contents, async debugSession => {
     const result = (await withCaptureTimeout(
@@ -69,7 +73,8 @@ async function captureDebugger(
         fromSurface,
         ...(rect ? { clip: { ...rect, scale: 1 } } : {}),
       }),
-      'CDP Page.captureScreenshot'
+      'CDP Page.captureScreenshot',
+      timeoutMs
     )) as { data?: unknown }
     if (typeof result.data === 'string' && result.data.length > 0) {
       return `data:image/png;base64,${result.data}`
@@ -80,9 +85,14 @@ async function captureDebugger(
 
 async function captureNative(
   contents: WebContentsCaptureTarget,
-  rect?: CaptureRect
+  rect?: CaptureRect,
+  timeoutMs?: number
 ): Promise<string> {
-  const image = await withCaptureTimeout(contents.capturePage(rect), 'Electron capturePage')
+  const image = await withCaptureTimeout(
+    contents.capturePage(rect),
+    'Electron capturePage',
+    timeoutMs
+  )
   if (!image.isEmpty()) {
     const dataUrl = image.toDataURL()
     if (dataUrl.length > 'data:image/png;base64,'.length) return dataUrl
@@ -90,11 +100,15 @@ async function captureNative(
   throw new Error('Electron returned an empty screenshot')
 }
 
-function withCaptureTimeout<T>(promise: Promise<T>, operation: string): Promise<T> {
+function withCaptureTimeout<T>(
+  promise: Promise<T>,
+  operation: string,
+  timeoutMs = CAPTURE_ATTEMPT_TIMEOUT_MS
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timeout = setTimeout(() => {
-      reject(new Error(`${operation} timed out after ${CAPTURE_ATTEMPT_TIMEOUT_MS}ms`))
-    }, CAPTURE_ATTEMPT_TIMEOUT_MS)
+      reject(new Error(`${operation} timed out after ${timeoutMs}ms`))
+    }, timeoutMs)
     promise.then(resolve, reject).finally(() => clearTimeout(timeout))
   })
 }

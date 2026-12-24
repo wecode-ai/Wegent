@@ -23,8 +23,12 @@ pub struct ConnectorAppAdminResponse {
     pub visibility: String,
     pub allowed_roles: Vec<String>,
     pub auth_type: String,
+    pub oauth_scope: Option<String>,
+    pub oauth_client_registered: bool,
     pub transport: String,
     pub mcp_url: String,
+    pub tool_loading_mode: String,
+    pub keywords: Vec<String>,
     pub provider_header_names: Vec<String>,
     pub provider_headers_configured: bool,
     pub forward_user_context_headers: bool,
@@ -83,8 +87,12 @@ mod tests {
             visibility: "all".to_string(),
             allowed_roles: Vec::new(),
             auth_type: "none".to_string(),
+            oauth_scope: None,
+            oauth_client_registered: false,
             transport: "streamable-http".to_string(),
             mcp_url: "http://example.invalid/mcp".to_string(),
+            tool_loading_mode: "static".to_string(),
+            keywords: Vec::new(),
             provider_header_names: Vec::new(),
             provider_headers_configured: false,
             forward_user_context_headers: true,
@@ -97,7 +105,7 @@ mod tests {
         let body = serde_json::to_string(&response).unwrap();
         assert_eq!(
             body,
-            r#"{"id":7,"slug":"example-app","name":"Example App","description":"d","icon_url":null,"enabled":true,"visibility":"all","allowed_roles":[],"auth_type":"none","transport":"streamable-http","mcp_url":"http://example.invalid/mcp","provider_header_names":[],"provider_headers_configured":false,"forward_user_context_headers":true,"tool_allowlist":[],"http_tools":[],"connection_count":0,"created_at":"2026-01-02T03:04:05","updated_at":"2026-02-03T04:05:06"}"#
+            r#"{"id":7,"slug":"example-app","name":"Example App","description":"d","icon_url":null,"enabled":true,"visibility":"all","allowed_roles":[],"auth_type":"none","oauth_scope":null,"oauth_client_registered":false,"transport":"streamable-http","mcp_url":"http://example.invalid/mcp","tool_loading_mode":"static","keywords":[],"provider_header_names":[],"provider_headers_configured":false,"forward_user_context_headers":true,"tool_allowlist":[],"http_tools":[],"connection_count":0,"created_at":"2026-01-02T03:04:05","updated_at":"2026-02-03T04:05:06"}"#
         );
     }
 }

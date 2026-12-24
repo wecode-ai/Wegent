@@ -3,9 +3,9 @@
 
 """Schemas for Wework feedback submissions."""
 
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PositiveInt
 
 
 class FeedbackCreate(BaseModel):
@@ -20,3 +20,14 @@ class FeedbackResponse(BaseModel):
     project_id: str
     item_id: str
     duplicate: bool
+    attachment_error: Literal["too_large", "failed", "unsupported"] | None = None
+
+
+class FeedbackReporters(BaseModel):
+    """Additional authenticated submitters for the configured feedback board."""
+
+    mode: Literal["members", "authenticated", "selected"] = "members"
+    user_ids: list[PositiveInt] = Field(default_factory=list)
+    workspace_ids: list[Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")]] = Field(
+        default_factory=list
+    )

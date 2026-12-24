@@ -6,8 +6,8 @@ mod state;
 mod timing;
 
 use crate::plugins_installed::write_coordination::{
-    self, NativeAdmissionError, NativeAdmissionTiming, NativeWriteAdmission, PluginWriteLease,
-    complete_native_write, complete_plugin_write,
+    self, ActivePluginWriteGuard, NativeAdmissionError, NativeAdmissionTiming,
+    NativeWriteAdmission, PluginWriteLease, complete_native_write, complete_plugin_write,
 };
 use crate::{PluginState, http_compat::FastApiError};
 use brz_http_server::{HttpResponse, StatusCode};
@@ -98,16 +98,25 @@ async fn exchange(
         && !read_only(&body.operation, &body.data);
     let timing = ExchangeTiming::new(request_id, &body.operation, short_admission);
     if short_admission {
+        let tracker = Arc::clone(&app.write_tracker);
         let app = Arc::clone(app);
         let capability = ResultCapability::from_header(result_capability);
-        complete_native_write(|liveness| async move {
+        complete_native_write(&tracker, move |liveness, guard| async move {
             let is_cancelled = || liveness.is_closed();
-            execute_exchange(&app, body, Some(&is_cancelled), capability, timing).await
+            execute_exchange(
+                &app,
+                body,
+                Some(&is_cancelled),
+                capability,
+                timing,
+                Some(&guard),
+            )
+            .await
         })
         .await
         .map_err(|_| safe_error(fail("plugin_write_unavailable")))?
     } else {
-        execute_exchange(app, body, None, ResultCapability::Legacy, timing).await
+        execute_exchange(app, body, None, ResultCapability::Legacy, timing, None).await
     }
 }
 
@@ -117,9 +126,10 @@ async fn execute_exchange(
     is_cancelled: Option<&(dyn Fn() -> bool + Sync)>,
     capability: ResultCapability,
     mut timing: ExchangeTiming,
+    guard: Option<&ActivePluginWriteGuard>,
 ) -> Result<HttpResponse<Value>, FastApiError> {
     if body.operation != "session" {
-        return exchange_authorization(app, body, is_cancelled, capability, timing).await;
+        return exchange_authorization(app, body, is_cancelled, capability, timing, guard).await;
     }
     let result = if crate::plugins_installed::local_sync_enabled() {
         session::open(app, body.data, &mut timing)
@@ -184,6 +194,7 @@ async fn exchange_authorization(
     is_cancelled: Option<&(dyn Fn() -> bool + Sync)>,
     capability: ResultCapability,
     mut timing: ExchangeTiming,
+    guard: Option<&ActivePluginWriteGuard>,
 ) -> Result<HttpResponse<Value>, FastApiError> {
     let action = body
         .operation
@@ -191,7 +202,7 @@ async fn exchange_authorization(
         .unwrap_or("")
         .replace('.', "_");
     let (principal, admission) =
-        match prepare_authorization(app, &body, &action, is_cancelled, &mut timing).await {
+        match prepare_authorization(app, &body, &action, is_cancelled, guard, &mut timing).await {
             Ok(prepared) => prepared,
             Err(error) => return finish_exchange(Err(error), capability, &timing),
         };
@@ -200,9 +211,10 @@ async fn exchange_authorization(
     } else if admission.is_some() {
         exchange_write(app, &principal, &body, &action, admission, &mut timing).await
     } else {
+        let tracker = Arc::clone(&app.write_tracker);
         let app = Arc::clone(app);
         // Legacy writes keep their lease through cancellation once admitted here.
-        return complete_plugin_write(async move {
+        return complete_plugin_write(&tracker, async move {
             let result = exchange_write(&app, &principal, &body, &action, None, &mut timing).await;
             Ok(finish_exchange(result, capability, &timing))
         })
@@ -217,6 +229,7 @@ async fn prepare_authorization<'a>(
     body: &ExchangeRequest,
     action: &str,
     is_cancelled: Option<&'a (dyn Fn() -> bool + Sync)>,
+    guard: Option<&'a ActivePluginWriteGuard>,
     timing: &mut ExchangeTiming,
 ) -> Result<(session::Principal, Option<NativeWriteAdmission<'a>>), ExchangeFailure> {
     timing.failure_stage = Some("validate_request");
@@ -228,6 +241,7 @@ async fn prepare_authorization<'a>(
     let admission = is_cancelled.map(|is_cancelled| NativeWriteAdmission {
         deadline: Instant::now() + SHORT_ADMISSION_BUDGET,
         is_cancelled,
+        guard,
     });
     let deadline = admission.map(|admission| admission.deadline);
     timing.failure_stage = Some("verify_active_mysql");
@@ -457,6 +471,24 @@ async fn ensure_policy(
     result
 }
 
+/// MySQL 1568 rejects SET TRANSACTION on a contaminated checkout. brz-mysql
+/// discards it. Replace it once, only before the write callback has started.
+macro_rules! with_checkout_recovery {
+    ($entered:ident, $attempt:block) => {{
+        let mut $entered = false;
+        let mut replaced = false;
+        loop {
+            let result = (async $attempt).await;
+            if !replaced && !$entered && matches!(&result, Err(MysqlError::Database { code: Some(1568), .. })) {
+                tracing::warn!("Discarded MySQL checkout with active transaction before native authorization");
+                replaced = true;
+                continue;
+            }
+            break result;
+        }
+    }};
+}
+
 async fn write_transaction(
     app: &PluginState,
     principal: &session::Principal,
@@ -469,20 +501,27 @@ async fn write_transaction(
     let mut transaction_end = None;
     timing.failure_stage = Some("auth_begin_mysql");
     let outcome = lease
-        .within_budget(
-            app.mysql.with_transaction_options(
-                MysqlTransactionOptions::default()
-                    .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-                async |tx| {
-                    timing.transaction.begin_mysql_ms = Some(started.elapsed().as_millis() as u64);
-                    let result =
-                        apply_authorization_write(tx, principal, body, targets, lease, timing)
+        .within_budget(async {
+            with_checkout_recovery!(entered, {
+                app.mysql
+                    .with_transaction_options(
+                        MysqlTransactionOptions::default()
+                            .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
+                        async |tx| {
+                            entered = true;
+                            timing.transaction.begin_mysql_ms =
+                                Some(started.elapsed().as_millis() as u64);
+                            let result = apply_authorization_write(
+                                tx, principal, body, targets, lease, timing,
+                            )
                             .await;
-                    transaction_end = Some((Instant::now(), result.is_ok()));
-                    result
-                },
-            ),
-        )
+                            transaction_end = Some((Instant::now(), result.is_ok()));
+                            result
+                        },
+                    )
+                    .await
+            })
+        })
         .await;
     // The MySQL wrapper starts the transaction before the callback and
     // finalizes it after the callback returns.
@@ -705,6 +744,43 @@ mod tests {
     use brz_http_server::{Handler, NoAuthenticator, Request, Response, Server};
 
     const RESULT_HEADER: &str = "x-wegent-plugin-auth-result";
+
+    #[tokio::test]
+    async fn checkout_recovery_never_replays_an_authorization_write() {
+        for (setup_failures, fail_after_write, expected_attempts, expected_writes) in
+            [(1, false, 2, 1), (2, false, 2, 0), (0, true, 1, 1)]
+        {
+            let mut attempts = 0;
+            let mut grants = Vec::new();
+            let rejected = || MysqlError::Database {
+                code: Some(1568),
+                sql_state: Some("25001".into()),
+                message: "Transaction already active".into(),
+            };
+            let result = with_checkout_recovery!(entered, {
+                attempts += 1;
+                if attempts <= setup_failures {
+                    return Err(rejected());
+                }
+                entered = true;
+                grants.push("desktop");
+                if fail_after_write {
+                    return Err(rejected());
+                }
+                Ok("granted")
+            });
+            assert_eq!(attempts, expected_attempts);
+            assert_eq!(grants.len(), expected_writes);
+            assert_eq!(
+                result.map_err(|e| e.database_code()),
+                if setup_failures == 1 {
+                    Ok("granted")
+                } else {
+                    Err(Some(1568))
+                }
+            );
+        }
+    }
 
     struct AdmissionFailureProbe;
 

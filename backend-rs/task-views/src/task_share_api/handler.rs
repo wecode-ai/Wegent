@@ -10,14 +10,16 @@
 //! The route reads the caller's membership, then re-reads the task to reuse its
 //! owner for the persisted opaque share token. Every task read is the active-task
 //! projection (`id = ? AND kind = 'Task' AND is_active IN (1, 2)`): the access
-//! store's `_get_accessible_task` and the store's `get_task_by_states` render
+//! store's `_get_active_task_any_owner` and the store's `get_task_by_states` render
 //! the same statement, so this handler reuses
-//! [`TaskStore::get_accessible_task`](wegent_task_store::task_store::TaskStore::get_accessible_task)
+//! [`TaskStore::get_active_task_any_owner`](wegent_task_store::task_store::TaskStore::get_active_task_any_owner)
 //! for both.
 
 use brz_http_server::StatusCode;
+use brz_mysql::{MysqlService, MysqlTransaction};
 use chrono::Duration;
 use tracing::warn;
+use wegent_backend_persistence::sql_support::quote_sql_literal as quote;
 
 use crate::TaskViewsState;
 use wegent_http_compat::FastApiError;
@@ -43,7 +45,7 @@ const APPROVED_MEMBERSHIP_QUERY: &str = "SELECT resource_members.id AS resource_
 const INSERT_SHARE_LINK_QUERY: &str = "INSERT INTO share_links \
      (resource_type, resource_id, share_token, token_hash, token_version, require_approval, \
      default_role, expires_at, created_by_user_id, is_active, created_at, updated_at) \
-     VALUES ('TaskShare', ?, ?, ?, 2, false, 'Reporter', ?, ?, true, NOW(6), NOW(6))";
+     VALUES ('TaskShare', ";
 
 /// `task_member_service.is_member` over `task_access_store.is_member`: the
 /// viewer owns the active task, or holds an approved membership in it.
@@ -54,14 +56,18 @@ pub(crate) async fn is_member(
     user_id: i64,
 ) -> Result<bool, FastApiError> {
     let task = task_store
-        .get_accessible_task(task_id)
+        .get_active_task_any_owner(task_id)
         .await
         .map_err(|error| internal(&error))?;
     let Some(task) = task else {
         return Ok(false);
     };
     let owner: i64 = task
-        .get_required("user_id")
+        .get_required(
+            task.columns()
+                .find(|label| label.ends_with("_user_id"))
+                .unwrap_or("user_id"),
+        )
         .map_err(|error| internal(&error))?;
     if owner == user_id {
         return Ok(true);
@@ -97,29 +103,43 @@ pub(super) async fn share_task(
     // the task owner's user id, not the viewer's.
     let task = state
         .task_store
-        .get_accessible_task(task_id)
+        .get_active_task_any_owner(task_id)
         .await
         .map_err(|error| internal(&error))?;
     let Some(task) = task else {
         return Err(not_found(TASK_NOT_FOUND));
     };
     let owner: i64 = task
-        .get_required("user_id")
-        .map_err(|error| internal(&error))?;
-    let share_token = generate_share_token().map_err(|()| FastApiError::unhandled())?;
-    let expires_at = chrono::Utc::now().naive_utc() + Duration::days(365 * 100);
-    state
-        .mysql
-        .execute(
-            INSERT_SHARE_LINK_QUERY,
-            (
-                task_id,
-                share_token.as_str(),
-                token_hash(&share_token),
-                expires_at,
-                owner,
-            ),
+        .get_required(
+            task.columns()
+                .find(|label| label.ends_with("_user_id"))
+                .unwrap_or("user_id"),
         )
+        .map_err(|error| internal(&error))?;
+    create_share_link(&state.mysql, task_id, owner).await
+}
+
+async fn create_share_link(
+    mysql: &MysqlService,
+    task_id: i64,
+    owner: i64,
+) -> Result<TaskShareResponse, FastApiError> {
+    let share_token = generate_share_token().map_err(|()| FastApiError::unhandled())?;
+    let issued = chrono::Utc::now();
+    let expires_at = issued.naive_utc() + Duration::days(365 * 100);
+    let sql = format!(
+        "{INSERT_SHARE_LINK_QUERY}{task_id}, {}, {}, 2, 0, 'Reporter', '{}', {owner}, 1, now(), now())",
+        quote(&share_token),
+        quote(&token_hash(&share_token)),
+        expires_at.format("%Y-%m-%d %H:%M:%S%.6f")
+    );
+    // Return the issued token only after its write commits. A read-pool refresh
+    // can miss this row before replication and turn a committed link into a 500.
+    mysql
+        .with_transaction(async |tx| {
+            tx.execute(sql, ()).await?;
+            Ok(())
+        })
         .await
         .map_err(|error| internal(&error))?;
     let share_url = generate_share_url(&share_token);
@@ -144,11 +164,100 @@ fn internal(error: &impl std::fmt::Display) -> FastApiError {
 }
 
 #[cfg(test)]
-mod purpose_tests {
-    use super::INSERT_SHARE_LINK_QUERY;
+mod tests {
+    use super::*;
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, TextWriteReply, Value};
 
     #[test]
     fn read_only_task_issuance_uses_a_separate_link_type() {
         assert!(INSERT_SHARE_LINK_QUERY.contains("VALUES ('TaskShare'"));
+    }
+
+    #[tokio::test]
+    async fn committed_share_is_returned_before_replication() {
+        let writer = MysqlRows::start_results_with_text_writes(
+            |_| (Vec::new(), Vec::new()),
+            |sql| {
+                sql.starts_with("INSERT ")
+                    .then_some(TextWriteReply::Inserted)
+            },
+        )
+        .await;
+        let reader = MysqlRows::start_results(|_| {
+            (
+                vec![("share_links_share_token", Value::Text(String::new()))],
+                Vec::new(),
+            )
+        })
+        .await;
+        let mysql = MysqlService::connect_lazy_read_write_with_options(
+            &writer.url,
+            &reader.url,
+            brz_mysql::MysqlServiceOptions::default().with_max_connections(1),
+        )
+        .unwrap();
+
+        let response = create_share_link(&mysql, 42, 7).await.unwrap();
+
+        let requests = writer.requests();
+        let writes = requests
+            .iter()
+            .filter(|query| query.sql.starts_with("INSERT "))
+            .collect::<Vec<_>>();
+        assert_eq!(writes.len(), 1);
+        assert!(writes[0].sql.contains(&quote(&response.share_token)));
+        assert!(
+            response
+                .share_url
+                .ends_with(&format!("?token={}", response.share_token))
+        );
+        assert!(requests.iter().any(|query| query.sql == "COMMIT"));
+        assert!(reader.queries().is_empty());
+        mysql.close().await;
+    }
+
+    #[tokio::test]
+    async fn failed_persistence_does_not_return_a_share_link() {
+        let fixture = MysqlRows::start_results(|_| (Vec::new(), Vec::new())).await;
+        fixture.mysql.close().await;
+
+        let error = create_share_link(&fixture.mysql, 42, 7)
+            .await
+            .err()
+            .unwrap();
+
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(fixture.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejected_insert_or_commit_does_not_return_a_share_link() {
+        for rejected in ["INSERT ", "COMMIT"] {
+            let fixture = MysqlRows::start_results_with_text_writes(
+                |_| (Vec::new(), Vec::new()),
+                move |sql| {
+                    if sql.starts_with(rejected) {
+                        Some(TextWriteReply::Rejected)
+                    } else {
+                        sql.starts_with("INSERT ")
+                            .then_some(TextWriteReply::Inserted)
+                    }
+                },
+            )
+            .await;
+
+            let error = create_share_link(&fixture.mysql, 42, 7)
+                .await
+                .expect_err("a rejected write must not issue a share link");
+
+            assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(
+                fixture
+                    .requests()
+                    .iter()
+                    .any(|query| query.sql.starts_with(rejected))
+            );
+            fixture.mysql.close().await;
+        }
     }
 }

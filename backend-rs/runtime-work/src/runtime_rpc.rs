@@ -30,7 +30,7 @@ use base64::Engine as _;
 use brz_json::adapters::python_truthy;
 use serde_json::{Map, Value, json};
 
-use crate::device_identity::{DeviceType, resolve_runtime_route_identity};
+use crate::device_identity::{DeviceType, identity_from_device, resolve_session_device};
 use crate::device_online_state::read_online_state;
 use crate::{
     RuntimeCallError, RuntimeRequestServices, call_runtime_method_envelope,
@@ -38,7 +38,7 @@ use crate::{
 };
 
 use super::mcp_app_ownership;
-use super::runtime_rpc_policy::{self, STAND_IN_ROLE_START_METHOD, TaskGrant};
+use super::runtime_rpc_policy::{self, STAND_IN_ROLE_START_METHOD, TaskGrant, TaskScope};
 
 /// `DEFAULT_RUNTIME_RPC_TIMEOUT_SECONDS`.
 const DEFAULT_TIMEOUT_SECONDS: i64 = 30;
@@ -50,10 +50,12 @@ const SOCKET_ACK_GRACE_SECONDS: i64 = 5;
 pub(crate) const REMOTE_CONTROL_DISABLED_MESSAGE: &str =
     "Remote control is disabled for this app device";
 /// `RUNTIME_MODEL_CONFIG_METHODS`.
-const RUNTIME_MODEL_CONFIG_METHODS: [&str; 9] = [
+const RUNTIME_MODEL_CONFIG_METHODS: [&str; 11] = [
     "runtime.text.generate",
+    "runtime.text.predict_reply",
     "runtime.tasks.create",
     "runtime.tasks.send",
+    CREATE_FROM_INTENT,
     "runtime.tasks.compact",
     "runtime.tasks.rollback",
     "runtime.tasks.interrupt_and_send",
@@ -74,6 +76,7 @@ const COMPRESSION_THRESHOLD_BYTES: usize = 512 * 1024;
 /// `RUNTIME_RPC_MAX_ENCODED_BYTES`.
 const MAX_ENCODED_BYTES: usize = 980_000;
 /// `RUNTIME_MODEL_CONFIG_METHODS`' task-create member.
+const CREATE_FROM_INTENT: &str = "runtime.tasks.create_from_intent";
 const RUNTIME_TASK_CREATE_METHOD: &str = "runtime.tasks.create";
 /// `__runtimeRpcEncoding`'s browser-visible proxy path.
 const MODEL_GATEWAY_PATH: &str = "/api/runtime-work/llm-responses-proxy";
@@ -163,33 +166,65 @@ pub(crate) async fn resolve_route(
     user_id: i64,
     submitted_device_id: &str,
 ) -> Result<Route, CallFailure> {
-    let identity = resolve_runtime_route_identity(app.mysql, user_id, submitted_device_id)
+    resolve_route_with_control(app, user_id, submitted_device_id, false)
+        .await
+        .map_err(|error| *error)
+}
+
+async fn resolve_route_with_control(
+    app: &RuntimeRequestServices<'_>,
+    user_id: i64,
+    submitted_device_id: &str,
+    subscription_control: bool,
+) -> Result<Route, Box<CallFailure>> {
+    let device = resolve_session_device(app.mysql, user_id, submitted_device_id)
         .await
         .map_err(|error| {
             tracing::error!(%error, user_id, "runtime route identity read failed");
             CallFailure::Internal
         })?;
+    let identity = match device {
+        Some(device) if subscription_control => {
+            Some(device.control_identity().ok_or_else(|| {
+                CallFailure::Rpc(rpc_error(
+                    "remote_control_disabled",
+                    REMOTE_CONTROL_DISABLED_MESSAGE,
+                ))
+            })?)
+        }
+        Some(device) => identity_from_device(&device),
+        None => None,
+    };
     let Some(identity) = identity else {
-        return Err(CallFailure::Rpc(rpc_route_error(
+        return Err(Box::new(CallFailure::Rpc(rpc_route_error(
             "device_not_found",
             "Device not found, access denied, or ambiguous historical identity; \
              select a specific device",
             false,
             submitted_device_id,
-        )));
+        ))));
     };
+    online_route(app, user_id, identity).await
+}
+
+pub(crate) async fn online_route(
+    app: &RuntimeRequestServices<'_>,
+    user_id: i64,
+    identity: crate::device_identity::RuntimeRouteIdentity,
+) -> Result<Route, Box<CallFailure>> {
     let online =
         read_online_state::<Value>(app.transport.redis, user_id, &identity.runtime_device_id)
             .await
             .map_err(|_| CallFailure::Internal)?;
-    // `if not isinstance(online_info, dict)` renders the offline route.
+    let device = &identity.logical_device_id;
+    let unavailable = |code: &str, reason: &str| {
+        let message = format!("Device '{device}' {reason}");
+        Box::new(CallFailure::Rpc(rpc_route_error(
+            code, message, true, device,
+        )))
+    };
     let Some(Value::Object(online)) = online else {
-        return Err(CallFailure::Rpc(rpc_route_error(
-            "device_offline",
-            format!("Device '{}' is offline", identity.logical_device_id),
-            true,
-            &identity.logical_device_id,
-        )));
+        return Err(unavailable("device_offline", "is offline"));
     };
     let Some(socket_id) = online
         .get("socket_id")
@@ -197,26 +232,16 @@ pub(crate) async fn resolve_route(
         .map(str::trim)
         .filter(|socket_id| !socket_id.is_empty())
     else {
-        return Err(CallFailure::Rpc(rpc_route_error(
+        return Err(unavailable(
             "runtime_route_missing",
-            format!(
-                "Device '{}' has no current Runtime socket",
-                identity.logical_device_id
-            ),
-            true,
-            &identity.logical_device_id,
-        )));
+            "has no current Runtime socket",
+        ));
     };
     if !runtime_instance_matches(&identity.runtime_instance_id, &online) {
-        return Err(CallFailure::Rpc(rpc_route_error(
+        return Err(unavailable(
             "runtime_route_missing",
-            format!(
-                "Device '{}' reported a stale Runtime route",
-                identity.logical_device_id
-            ),
-            true,
-            &identity.logical_device_id,
-        )));
+            "reported a stale Runtime route",
+        ));
     }
     Ok(Route {
         logical_device_id: identity.logical_device_id,
@@ -248,11 +273,45 @@ pub async fn call(
         method,
         payload,
         timeout_seconds,
-        allow_app_device_task_reading,
+        TaskScope::for_read(allow_app_device_task_reading),
         authenticated_login,
         None,
+        false,
+        false,
     )
     .await
+}
+
+/// Send only the server-built answer to the task recorded at IM delivery.
+/// Never derive this scope from a field on a public RPC or HTTP request.
+pub async fn send_im_question_answer(
+    app: &RuntimeRequestServices<'_>,
+    user_id: i64,
+    address: &Value,
+    payload: Value,
+) -> Result<Value, Box<CallFailure>> {
+    let device = address["deviceId"].as_str().ok_or(CallFailure::Internal)?;
+    if address["taskId"].as_str().is_none_or(str::is_empty)
+        || payload["taskId"] != address["taskId"]
+        || payload["deviceId"] != device
+    {
+        return Err(CallFailure::Internal.into());
+    }
+    call_with_device_read(
+        app,
+        user_id,
+        device,
+        "runtime.tasks.send",
+        payload,
+        600,
+        TaskScope::ImQuestionAnswer,
+        None,
+        None,
+        false,
+        false,
+    )
+    .await
+    .map_err(Box::new)
 }
 
 #[allow(clippy::result_large_err, clippy::too_many_arguments)]
@@ -263,12 +322,48 @@ pub(super) async fn call_with_device_read(
     method: &str,
     payload: Value,
     timeout_seconds: i64,
-    allow_app_device_task_reading: bool,
+    scope: TaskScope,
     authenticated_login: Option<(&str, i64)>,
     personal_device_read: Option<i64>,
+    compiled_continuation: bool,
+    via_control_task: bool,
+) -> Result<Value, CallFailure> {
+    let subscription_control =
+        wegent_devices::device_command::ObservationCommand::is_subscription_method(method);
+    let route = resolve_route_with_control(app, user_id, submitted_device_id, subscription_control)
+        .await
+        .map_err(|error| *error)?;
+    call_routed(
+        app,
+        user_id,
+        route,
+        method,
+        payload,
+        timeout_seconds,
+        scope,
+        authenticated_login,
+        personal_device_read,
+        compiled_continuation,
+        via_control_task,
+    )
+    .await
+}
+
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
+pub(super) async fn call_routed(
+    app: &RuntimeRequestServices<'_>,
+    user_id: i64,
+    route: Route,
+    method: &str,
+    payload: Value,
+    timeout_seconds: i64,
+    scope: TaskScope,
+    authenticated_login: Option<(&str, i64)>,
+    personal_device_read: Option<i64>,
+    compiled_continuation: bool,
+    via_control_task: bool,
 ) -> Result<Value, CallFailure> {
     let normalized_timeout = normalize_timeout(timeout_seconds);
-    let route = resolve_route(app, user_id, submitted_device_id).await?;
     if method == "runtime.tasks.permissions.set" && payload["userId"].as_i64() != Some(user_id) {
         return Err(CallFailure::Rpc(rpc_error(
             "permission_denied",
@@ -276,15 +371,15 @@ pub(super) async fn call_with_device_read(
         )));
     }
 
-    let grant = runtime_rpc_policy::authorize(&route, method, allow_app_device_task_reading)
-        .ok_or_else(|| {
-            CallFailure::Rpc(rpc_route_error(
-                "remote_control_disabled",
-                REMOTE_CONTROL_DISABLED_MESSAGE,
-                false,
-                &route.logical_device_id,
-            ))
-        })?;
+    let consent = scope.consent_method(method, compiled_continuation);
+    let grant = scope.authorize(&route, consent, &payload).ok_or_else(|| {
+        CallFailure::Rpc(rpc_route_error(
+            "remote_control_disabled",
+            REMOTE_CONTROL_DISABLED_MESSAGE,
+            false,
+            &route.logical_device_id,
+        ))
+    })?;
     if (grant == TaskGrant::AssistantShareDefinition && payload["userId"].as_i64() != Some(user_id))
         || (grant == TaskGrant::StandInOwner && !stand_in_owner_payload(method, user_id, &payload))
     {
@@ -300,9 +395,9 @@ pub(super) async fn call_with_device_read(
         resolve_route(app, user_id, source_route).await?;
     }
 
-    let payload = if method == RUNTIME_TASK_CREATE_METHOD {
-        negotiate_runtime_task_create_payload(payload, route.online.get("runtime_features"))
-            .map_err(|features| {
+    let payload = if matches!(method, RUNTIME_TASK_CREATE_METHOD | CREATE_FROM_INTENT) {
+        payload::negotiate_create(method, payload, route.online.get("runtime_features")).map_err(
+            |features| {
                 let message = format!(
                     "Connected Executor does not support runtime task-create features: {}",
                     features.join(", ")
@@ -316,7 +411,8 @@ pub(super) async fn call_with_device_read(
                         "features": features,
                     })),
                 })
-            })?
+            },
+        )?
     } else {
         payload
     };
@@ -362,6 +458,19 @@ pub(super) async fn call_with_device_read(
     let accepts_null_result = accepts_null_result(method, &payload);
     let mut request = runtime_request_envelope(method, payload, user_id, &route.runtime_device_id)
         .map_err(|message| CallFailure::Rpc(rpc_error("bad_request", message)))?;
+    if matches!(method, RUNTIME_TASK_CREATE_METHOD | CREATE_FROM_INTENT)
+        && let Some(token) = request["payload"]["executionRequest"]["auth_token"].as_str()
+        && crate::require_personal_control(
+            app.auth,
+            user_id.try_into().map_err(|_| CallFailure::Internal)?,
+            true,
+            Some(token),
+        )
+        .is_ok()
+    {
+        request["personalRuntimeControl"] = json!(true);
+        request["personalRuntimeContinuationUserId"] = json!(user_id);
+    }
     if matches!(
         method,
         "runtime.connections.temporary.approval.list"
@@ -391,8 +500,23 @@ pub(super) async fn call_with_device_read(
             request["personalDeviceReadUserId"] = json!(owner);
         }
     }
+    if via_control_task && method == "runtime.tasks.send" {
+        request["personalRuntimeControl"] = json!(true);
+        request["personalRuntimeContinuationUserId"] = json!(user_id);
+    }
+    if compiled_continuation
+        && matches!(
+            method,
+            "runtime.tasks.send" | "runtime.tasks.interrupt_and_send"
+        )
+    {
+        request["compiledContinuation"] =
+            json!({"actorUserId":user_id,"taskId":request["payload"]["taskId"]});
+    }
     match grant {
-        TaskGrant::ProjectRead => request["appTaskAccessScope"] = json!("project-session"),
+        TaskGrant::ProjectRead | TaskGrant::ImQuestionAnswer => {
+            request["appTaskAccessScope"] = json!("project-session")
+        }
         TaskGrant::StandInRole => request["appTaskAccessScope"] = json!("stand-in-role-task"),
         TaskGrant::AssistantShareDefinition => {
             request["appTaskAccessScope"] = json!("assistant-share-definition")
@@ -429,6 +553,24 @@ pub(super) async fn call_with_device_read(
         accepts_null_result,
     )
     .map_err(|error| CallFailure::Rpc(*error))
+}
+
+/// Backend-only read after environment visibility has been checked. App
+/// devices also allow this method, without granting arbitrary remote control.
+#[allow(clippy::result_large_err)]
+pub async fn runner_catalog(
+    state: &crate::RuntimeWorkState,
+    user: i64,
+    device: &str,
+) -> Result<Value, CallFailure> {
+    let app = crate::runtime_work_http::services(state);
+    let route = resolve_route(&app, user, device).await?;
+    let method = "runtime.runner.catalog";
+    let request = serde_json::json!({"method":method,"payload":{"backendReport":true}});
+    let ack = call_runtime_method_envelope(app.transport, user, &route.socket_id, request, 30)
+        .await
+        .map_err(|e| CallFailure::Rpc(classify_call_error(e, method, &route, 30)))?;
+    decode_response(ack).map_err(CallFailure::Rpc)
 }
 
 /// Forward a scheduling hint received on an authenticated device session.
@@ -868,311 +1010,11 @@ pub(crate) fn encode_response(response: Value, method: &str) -> Result<Value, Ru
     Ok(envelope)
 }
 
-/// `FEATURE_FIELDS`: the payload field whose use requires each create feature.
-const FEATURE_FIELDS: [(&str, &str); 7] = [
-    ("attachments", "attachments"),
-    ("goal", "initialGoal"),
-    ("permissionMode", "runtimePermissionMode"),
-    ("projectPlugins", "projectPlugins"),
-    ("standaloneWorkspace", "standaloneChatWorkspace"),
-    ("supervisor", "initialSupervisor"),
-    ("workspaceInheritance", "workspaceSourceTask"),
-];
-
-/// `negotiate_runtime_task_create_payload`: select V2 or a lossless V1
-/// representation for one connected Runtime. The failure carries the
-/// unsupported feature names in the source's fixed order.
-fn negotiate_runtime_task_create_payload(
-    payload: Value,
-    runtime_features: Option<&Value>,
-) -> Result<Value, Vec<String>> {
-    let requested_version = payload
-        .get("schemaVersion")
-        .and_then(positive_int)
-        .unwrap_or(1);
-    if requested_version == 1 {
-        return Ok(without_schema_version(payload));
-    }
-    let protocol = runtime_features
-        .and_then(|features| features.get("runtimeTaskCreate"))
-        .filter(|value| value.is_object());
-    let supported_versions = supported_versions(protocol);
-    let advertised_features = advertised_features(protocol);
-    let required_features = required_features(&payload);
-
-    if supported_versions.contains(&2) {
-        let unsupported: Vec<String> = required_features
-            .iter()
-            .filter(|feature| advertised_features.get(*feature) == Some(&Value::Bool(false)))
-            .cloned()
-            .collect();
-        if !unsupported.is_empty() {
-            return Err(unsupported);
-        }
-        return Ok(payload);
-    }
-    if !required_features.is_empty() {
-        return Err(required_features);
-    }
-    if !supported_versions.is_empty() && !supported_versions.contains(&1) {
-        return Err(vec!["schemaVersion:2".to_string()]);
-    }
-    Ok(without_schema_version(payload))
-}
-
-/// `_supported_versions`.
-fn supported_versions(protocol: Option<&Value>) -> Vec<i64> {
-    protocol
-        .and_then(|protocol| protocol.get("schemaVersions"))
-        .and_then(Value::as_array)
-        .map(|versions| versions.iter().filter_map(positive_int).collect())
-        .unwrap_or_default()
-}
-
-/// `_advertised_features`.
-fn advertised_features(protocol: Option<&Value>) -> Map<String, Value> {
-    protocol
-        .and_then(|protocol| protocol.get("features"))
-        .and_then(Value::as_object)
-        .map(|features| {
-            features
-                .iter()
-                .filter(|(_, value)| value.is_boolean())
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// `_required_features`.
-fn required_features(payload: &Value) -> Vec<String> {
-    let mut required: Vec<String> = FEATURE_FIELDS
-        .iter()
-        .filter(|(_, field)| field_is_used(payload, field))
-        .map(|(feature, _)| (*feature).to_string())
-        .collect();
-    if uses_skills(payload) {
-        required.push("skills".to_string());
-    }
-    if uses_worktree(payload) {
-        required.push("worktree".to_string());
-    }
-    required
-}
-
-/// `_field_is_used`: present and not `None`, `False`, `[]` or `{}`.
-fn field_is_used(payload: &Value, field: &str) -> bool {
-    match payload.get(field) {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::Array(items)) => !items.is_empty(),
-        Some(Value::Object(object)) => !object.is_empty(),
-        Some(_) => true,
-    }
-}
-
-/// `_uses_skills`.
-fn uses_skills(payload: &Value) -> bool {
-    payload
-        .get("executionRequest")
-        .filter(|request| request.is_object())
-        .is_some_and(|request| field_is_used(request, "preload_skills"))
-}
-
-/// `_uses_worktree`.
-fn uses_worktree(payload: &Value) -> bool {
-    payload
-        .get("execution")
-        .filter(|execution| execution.is_object())
-        .and_then(|execution| execution.get("workspace"))
-        .filter(|workspace| workspace.is_object())
-        .and_then(|workspace| workspace.get("source"))
-        .and_then(Value::as_str)
-        == Some("git_worktree")
-}
-
-/// `_without_schema_version`.
-fn without_schema_version(payload: Value) -> Value {
-    let Value::Object(mut object) = payload else {
-        return payload;
-    };
-    object.remove("schemaVersion");
-    object.remove("schema_version");
-    Value::Object(object)
-}
-
-/// `_positive_int`: a non-boolean integer of at least one.
-fn positive_int(value: &Value) -> Option<i64> {
-    value.as_i64().filter(|value| *value >= 1)
-}
-
-/// `_enforce_remote_runtime_proxy`: cloud and remote model configurations use
-/// the account proxy unless the backend owns the model gateway.
-async fn enforce_remote_runtime_proxy(
-    app: &RuntimeRequestServices<'_>,
-    user_id: i64,
-    device_type: DeviceType,
-    method: &str,
-    mut payload: Value,
-) -> Result<Value, ()> {
-    if !needs_account_runtime_proxy(device_type, method, &payload) {
-        return Ok(payload);
-    }
-    let proxy_url = app
-        .proxy
-        .execution_proxy_url(app.mysql, i32::try_from(user_id).map_err(|_| ())?)
-        .await
-        .ok_or(())?;
-    apply_runtime_proxy(&mut payload, &proxy_url);
-    tracing::info!(
-        user_id,
-        method,
-        configured = !proxy_url.is_empty(),
-        "runtime RPC account proxy policy applied"
-    );
-    Ok(payload)
-}
-
-fn needs_account_runtime_proxy(device_type: DeviceType, method: &str, payload: &Value) -> bool {
-    REMOTE_RUNTIME_DEVICE_TYPES.contains(&device_type)
-        && RUNTIME_MODEL_CONFIG_METHODS.contains(&method)
-        && next_payload_has_model_configs(payload)
-}
-
-/// `if not model_configs`: whether any model configuration is addressable.
-fn next_payload_has_model_configs(payload: &Value) -> bool {
-    match payload {
-        Value::Array(items) => items.iter().any(next_payload_has_model_configs),
-        Value::Object(object) => object.iter().any(|(key, item)| {
-            if RUNTIME_MODEL_CONFIG_KEYS.contains(&key.as_str()) && item.is_object() {
-                return true;
-            }
-            next_payload_has_model_configs(item)
-        }),
-        _ => false,
-    }
-}
-
-/// `_runtime_model_configs` over `_set_runtime_proxy`: apply the proxy to every
-/// `model_config`/`modelConfig` object without descending into it.
-fn apply_runtime_proxy(payload: &mut Value, proxy_url: &str) {
-    walk_model_configs(payload, &mut |model_config| {
-        set_runtime_proxy(model_config, proxy_url)
-    });
-}
-
-fn walk_model_configs(value: &mut Value, apply: &mut impl FnMut(&mut Map<String, Value>)) {
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                walk_model_configs(item, apply);
-            }
-        }
-        Value::Object(object) => {
-            for (key, item) in object.iter_mut() {
-                if RUNTIME_MODEL_CONFIG_KEYS.contains(&key.as_str())
-                    && let Value::Object(model_config) = item
-                {
-                    apply(model_config);
-                    continue;
-                }
-                walk_model_configs(item, apply);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// `_set_runtime_proxy`.
-fn set_runtime_proxy(model_config: &mut Map<String, Value>, proxy_url: &str) {
-    let proxy_url = if uses_backend_model_gateway(model_config) {
-        ""
-    } else {
-        proxy_url
-    };
-    model_config.remove("proxy_url");
-    model_config.remove("proxyUrl");
-    if proxy_url.is_empty() {
-        model_config.remove("proxy");
-    } else {
-        model_config.insert("proxy".to_string(), json!({"url": proxy_url}));
-    }
-
-    let runtime_config = model_config
-        .remove("runtimeConfig")
-        .filter(Value::is_object)
-        .or_else(|| {
-            model_config
-                .get("runtime_config")
-                .filter(|v| v.is_object())
-                .cloned()
-        })
-        .unwrap_or_else(|| json!({}));
-    let mut runtime_config = runtime_config.as_object().cloned().unwrap_or_default();
-    let mut codex = runtime_config
-        .get("codex")
-        .filter(|value| value.is_object())
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    codex.insert("use_proxy".to_string(), Value::Bool(!proxy_url.is_empty()));
-    codex.insert(
-        "proxy_configured".to_string(),
-        Value::Bool(!proxy_url.is_empty()),
-    );
-    runtime_config.insert("codex".to_string(), Value::Object(codex));
-    model_config.insert("runtime_config".to_string(), Value::Object(runtime_config));
-}
-
-/// `_uses_backend_model_gateway`: the backend already owns the provider
-/// connection, so device traffic must not use the account proxy.
-fn uses_backend_model_gateway(model_config: &Map<String, Value>) -> bool {
-    let Some(headers) = model_config
-        .get("default_headers")
-        .filter(|v| v.is_object())
-    else {
-        return false;
-    };
-    let Some(base_url) = model_config
-        .get("base_url")
-        .filter(|value| python_truthy(value))
-        .or_else(|| {
-            model_config
-                .get("baseUrl")
-                .filter(|value| python_truthy(value))
-        })
-        .and_then(Value::as_str)
-    else {
-        return false;
-    };
-    url_path(base_url).is_some_and(|path| path == MODEL_GATEWAY_PATH)
-        && headers.as_object().is_some_and(|headers| {
-            headers
-                .keys()
-                .any(|key| key.to_lowercase() == "x-wegent-model-type")
-        })
-}
-
-/// `urlsplit(base_url).path.rstrip("/")`; `None` is the source's `ValueError`.
-fn url_path(base_url: &str) -> Option<String> {
-    let after_scheme = match base_url.split_once("://") {
-        Some((_, rest)) => rest,
-        None => base_url,
-    };
-    // A URL without an authority (`//host/path`) keeps the source's split.
-    let path = match after_scheme.find('/') {
-        Some(index) => &after_scheme[index..],
-        None => return Some(String::new()),
-    };
-    let path = path.split(['?', '#']).next().unwrap_or(path);
-    let trimmed = path.trim_end_matches('/');
-    // `urlsplit` rejects a netloc that cannot be parsed; the relay only ever
-    // sees absolute model base URLs, so an empty result stays the root path.
-    Some(if trimmed.is_empty() {
-        String::new()
-    } else {
-        trimmed.to_string()
-    })
-}
+#[path = "runtime_rpc_payload.rs"]
+mod payload;
+use payload::enforce_remote_runtime_proxy;
+#[cfg(test)]
+use payload::{apply_runtime_proxy, needs_account_runtime_proxy, set_runtime_proxy, url_path};
 
 #[cfg(test)]
 #[path = "runtime_rpc_tests.rs"]

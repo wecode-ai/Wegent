@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { lazy, Suspense } from 'react'
+import { canManageSources } from './project-integrations/contract'
 import type {
   collaborationMessages,
   createCollaborationTranslator,
@@ -26,6 +28,8 @@ import {
   ProjectSettingsShell,
 } from './project-manage'
 
+const IntegrationSettings = lazy(() => import('./project-integrations/IntegrationSettings'))
+
 interface SettingsInput {
   api: SharedWorkspaceApi
   project: CollaborationProject
@@ -39,7 +43,6 @@ interface SettingsInput {
   commands: CollaborationWorkspaceController['commands']
   settingsSectionId: ProjectSettingsSectionId
   setSettingsSectionId(section: ProjectSettingsSectionId): void
-  onProjectChange?(project: CollaborationProject): void
 }
 
 export function renderCollaborationAppSettings({
@@ -55,7 +58,6 @@ export function renderCollaborationAppSettings({
   commands,
   settingsSectionId,
   setSettingsSectionId,
-  onProjectChange,
 }: SettingsInput) {
   function navigateToSettings(id: string) {
     const section = id as ProjectSettingsSectionId
@@ -91,6 +93,38 @@ export function renderCollaborationAppSettings({
             />
           ),
         },
+        ...(host.integrationDevice && canManageSources(project)
+          ? [
+              {
+                id: 'integrations',
+                testId: 'collaboration-project-settings-integrations',
+                label: locale === 'en' ? 'System integrations' : '系统接入',
+                content: (
+                  <Suspense fallback={null}>
+                    <IntegrationSettings
+                      load={host.integrationDevice}
+                      api={api}
+                      project={project}
+                      locale={locale}
+                      changed={commands.mergeIssues}
+                      openIssue={issueId =>
+                        host.navigate({ projectId: project.id, issueId, view: 'board' })
+                      }
+                    />
+                  </Suspense>
+                ),
+              },
+            ]
+          : []),
+        ...(host.workbenchSettings
+          ? [
+              {
+                id: 'workbenches',
+                testId: 'collaboration-project-settings-workbenches',
+                ...host.workbenchSettings,
+              },
+            ]
+          : []),
         ...createProjectParticipantSections({
           translate: translate,
           membersContent: (
@@ -132,10 +166,7 @@ export function renderCollaborationAppSettings({
               onManageDevices={
                 host.manageResource ? () => host.manageResource?.('environments') : undefined
               }
-              onProjectChange={nextProject => {
-                commands.replaceProject(nextProject)
-                onProjectChange?.(nextProject)
-              }}
+              onProjectChange={commands.replaceProject}
               project={project}
               translate={translate}
             />

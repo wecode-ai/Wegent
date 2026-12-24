@@ -377,6 +377,8 @@ class WorkspaceExecutionEnvironmentListResponse(BaseModel):
 
 
 class PersonalAgentResource(BaseModel):
+    technical_name: str | None = None
+    completed_tasks_30d: int = 0
     runtime: str | None = None
     example: str | None = None
     capability_description: str | None = None

@@ -5,12 +5,21 @@
 
 use std::collections::BTreeMap;
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{
     FromMysqlRow, Json, Mysql, MysqlResult, MysqlTransaction, MysqlValue, MysqlValueWriter,
 };
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+
+/// Automation writes fence existing rows by primary key, locks and versions.
+/// A waiting record lock at REPEATABLE READ can inherit the gap on an InnoDB
+/// page split and block the very candidate insert holding the rule lock.
+pub fn automation_write_options() -> brz_mysql::MysqlTransactionOptions {
+    brz_mysql::MysqlTransactionOptions::default()
+        .with_isolation_level(brz_mysql::MysqlIsolationLevel::ReadCommitted)
+}
+pub mod scheduled;
 
 pub const UNSET: &str = "1970-01-01 00:00:01";
 pub const LIVE: &str =
@@ -77,13 +86,39 @@ pub fn iso(now: NaiveDateTime) -> String {
     now.format("%Y-%m-%dT%H:%M:%S%.f").to_string()
 }
 
+// Keep the ordinary event index separate from webhook worker ownership.
+pub fn subscription_rule_path(event: &str, subscription: &str) -> String {
+    format!("event-rule:{event}:{subscription}")
+}
+
+// Task events can be selected before the internal hook exists. Both explicitly
+// scoped and implicit rules have an empty path, including project-owned rules.
+pub const TASK_RULE_PATH: &str = "(path IS NULL OR path='')";
+
+/// Index ordinary receipts for the existing hybrid worker, outside the
+/// shared GitHub range. Keep in sync with project_event_queue.py.
+pub fn ordinary_event_key(public_id: &str) -> String {
+    format!("evt:py:0:{public_id}")
+}
+
+/// Read both naive UTC and offset-aware metadata written by Python and Rust.
+pub fn parse_iso_datetime(value: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
+        .ok()
+        .or_else(|| {
+            chrono::DateTime::parse_from_rfc3339(value)
+                .ok()
+                .map(|value| value.naive_utc())
+        })
+}
+
 pub async fn get(mysql: &impl Mysql, kind: &str, id: &str) -> MysqlResult<Option<Node>> {
     let mut query = mysql;
     get_on(&mut query, kind, id).await
 }
 
 pub async fn get_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     kind: &str,
     id: &str,
 ) -> MysqlResult<Option<Node>> {

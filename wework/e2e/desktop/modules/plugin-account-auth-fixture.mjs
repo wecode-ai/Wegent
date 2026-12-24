@@ -52,6 +52,7 @@ from pathlib import Path
 source = Path.home() / "account-auth-synthetic.json"
 assert os.environ.get("WEGENT_PLUGIN_AUTH_BROKER"), "Local auth did not receive the broker"
 if sys.argv[1:] == ["login"]:
+    (Path.home() / "account-auth-login-attempted").touch()
     source.write_text(json.dumps({"username":"alice@example.test","password":"${secret}-updated"}))
 elif sys.argv[1:] == ["logout"]:
     if (Path.home() / "account-auth-fail-logout").exists():
@@ -470,19 +471,66 @@ raise SystemExit(result)
 }
 
 async function createManagedBrowserFixture(root, home) {
+  // A previous transfer left an account receipt, but this device has no grant.
+  await writeFile(join(home, 'isolated-receipt'), 'isolated@example.test')
+  await writeFile(
+    join(root, 'scripts/isolated-probe.py'),
+    `import json
+from pathlib import Path
+from wegent_plugin_auth import AuthError, error_result, run_account_command
+account = (Path.home() / "isolated-receipt").read_text()
+try:
+    run_account_command(Path(__file__).resolve().parents[1], "isolated", ["health"], account_id=account)
+except AuthError as error:
+    result = error_result(error, stage="source_probe")
+    assert result["code"] == "plugin_auth_device_not_granted", result["code"]
+    result.update(localAvailable=None, managedState="unavailable", probeOutcome="confirmed")
+    print(json.dumps(result))
+    (Path.home() / "isolated-denied").touch()
+else:
+    raise AssertionError("Unbound device unexpectedly executed a managed command")
+`
+  )
   await writeFile(
     join(root, 'scripts/isolated-login.mjs'),
-    `import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+    `import { execFileSync } from 'node:child_process'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const home = ${JSON.stringify(home)}
 const context = JSON.parse(process.env.WEGENT_PLUGIN_AUTH_CONTEXT ?? '{}')
 const directory = context.source_configuration?.AUTH_DIR
 const source = directory && join(directory, 'credential.json')
 const action = process.argv[2]
-if (action === 'start') {
+if (action === 'health' && !source && existsSync(join(home, 'isolated-receipt'))) {
+  execFileSync(process.platform === 'win32' ? 'python' : 'python3',
+    [join(import.meta.dirname, 'isolated-probe.py')], { stdio: 'inherit' })
+  process.exit(1)
+}
+const save = (path, origin) => writeFileSync(path, JSON.stringify({
+  account: 'isolated@example.test',
+  access_token: 'synthetic-' + origin + '-access',
+  refresh_token: 'synthetic-' + origin + '-refresh',
+  expires_at: Date.now() / 1000 + 3600,
+}), { mode: 0o600 })
+// Only a separately provisioned local profile supports ordinary CLI login.
+const profile = join(home, 'isolated-local')
+const local = !source && !context.attempt_id && context.action_scope !== 'managed' && existsSync(profile)
+if (local) {
+  const session = join(profile, 'credential.json')
+  if (action === 'start') {
+    appendFileSync(join(profile, 'starts'), 'start\\n')
+    save(session, 'local')
+  }
+  if (action === 'logout') rmSync(session, { force: true })
+  const ready = existsSync(session)
+  console.log(JSON.stringify(action === 'health' ? {
+    status: ready ? 'ok' : 'need_login', actionScope: 'local', localAvailable: ready,
+    probeOutcome: ready ? 'confirmed' : 'reauth_required',
+  } : { status: 'ok' }))
+} else if (action === 'start') {
   if (!source || context.purpose !== 'managed_recovery') throw new Error('Missing isolated authorization context')
   mkdirSync(directory, { recursive: true })
-  writeFileSync(source, JSON.stringify({ account: 'isolated@example.test', access_token: 'synthetic-isolated-access', refresh_token: 'synthetic-isolated-refresh', expires_at: Date.now() / 1000 + 3600 }))
+  save(source, 'isolated')
   appendFileSync(join(home, 'isolated-browser-events.jsonl'), JSON.stringify({ attemptId: context.attempt_id, source }) + '\\n')
   const gate = join(home, 'isolated-browser-held')
   const deadline = Date.now() + 10_000
@@ -493,7 +541,7 @@ if (action === 'start') {
 }
 if (action === 'logout' && source) rmSync(source, { force: true })
 const ready = source && existsSync(source) && JSON.parse(readFileSync(source, 'utf8')).expires_at > Date.now() / 1000
-console.log(JSON.stringify({ status: ready || action === 'logout' ? 'ok' : 'need_login', oauth_ready: !!ready, account_id: 'isolated@example.test', attempt_id: context.attempt_id }))
+if (!local) console.log(JSON.stringify({ status: ready || action === 'logout' ? 'ok' : 'need_login', oauth_ready: !!ready, account_id: 'isolated@example.test', attempt_id: context.attempt_id }))
 `
   )
   await writeFile(
@@ -502,7 +550,10 @@ console.log(JSON.stringify({ status: ready || action === 'logout' ? 'ok' : 'need
 from pathlib import Path
 from wegent_plugin_auth import AccountAuthAdapter, AuthError, authorization_context
 def source():
-    directory = authorization_context().get("source_configuration", {}).get("AUTH_DIR")
+    context = authorization_context()
+    if not context:
+        return Path.home() / "isolated-local" / "credential.json"
+    directory = context.get("source_configuration", {}).get("AUTH_DIR")
     if not directory:
         raise AuthError("plugin_auth_source_missing", credential_effect="none")
     return Path(directory) / "credential.json"
@@ -527,9 +578,14 @@ def detach(migration_id, credential):
     if path.exists():
         assert json.loads(path.read_text()) == credential
         path.unlink()
+        if not authorization_context():
+            path.with_suffix(".detached").write_text(migration_id)
+def revoke(credential):
+    assert credential["account"] == "isolated@example.test"
+    Path(${JSON.stringify(join(home, 'isolated-revoked'))}).write_text("revoked")
 adapter = AccountAuthAdapter(connector_slug="isolated", credential_type="oauth2", export=export,
     account_id=lambda value:value["account"], execute=lambda value,args:0, allowed_commands=("read",),
-    authorize=export, revoke=lambda value:None, detach=detach)
+    authorize=export, revoke=revoke, detach=detach)
 raise SystemExit(adapter.main(sys.argv[1:]))
 `
   )
@@ -538,14 +594,26 @@ raise SystemExit(adapter.main(sys.argv[1:]))
 async function createQrScopeFixture(root, home, secret) {
   await writeFile(
     join(root, 'scripts/scoped-qr.mjs'),
-    `import { existsSync, writeFileSync, rmSync } from 'node:fs'
+    `import { existsSync, writeFileSync, rmSync, watchFile, unwatchFile } from 'node:fs'
 const approved = ${JSON.stringify(join(home, 'scoped-qr-approved'))}
 const action = process.argv[2]
 if (action === 'start') console.log(JSON.stringify({ status: 'waiting_scan' }))
 else {
   if (action === 'poll') writeFileSync(approved, process.env.WEGENT_PLUGIN_AUTH_CONTEXT ?? 'local')
   if (action === 'logout') rmSync(approved, { force: true })
-  console.log(JSON.stringify({ status: existsSync(approved) || action === 'logout' ? 'ok' : 'need_login' }))
+  const status = existsSync(approved) || action === 'logout' ? 'ok' : 'need_login'
+  const gate = approved + '.hold'
+  if (action === 'poll' && existsSync(gate)) {
+    await new Promise(resolve => {
+      watchFile(gate, { interval: 25 }, stats => {
+        if (stats.nlink) return
+        unwatchFile(gate)
+        resolve()
+      })
+      writeFileSync(gate, 'ready', { flag: 'r+' })
+    })
+  }
+  console.log(JSON.stringify({ status }))
 }
 `
   )

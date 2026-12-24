@@ -16,11 +16,7 @@
 //! 1. `get_current_user_jwt_apikey_tasktoken` — the flexible JWT / API-key /
 //!    task-token dependency with the labeled `users` by-name lookup;
 //! 2. `require_workspace_role(db, workspace_id, user_id)` with the default
-//!    `Reporter` role — the active `CollaborationWorkspace` `kinds` row, then
-//!    the caller's approved `Workspace`/`user` membership row. A missing kind
-//!    or membership is `404 {"detail": "Workspace not found"}`, an unknown
-//!    role string is `403 "Invalid Workspace role"`, and a role above
-//!    `Reporter` is `403 "Insufficient permission"`;
+//!    Viewer role. Owners skip membership lookup. Missing or invalid grants return 404.
 //! 3. the approved `Device` grants joined with `kinds`, ordered by
 //!    `resource_members.created_at, resource_members.id`;
 //! 4. `execution_environment_statuses` — one Redis `MGET` of the per-device
@@ -75,20 +71,18 @@ const RESOURCE_MEMBER_COLUMNS: &str = "resource_members.id AS resource_members_i
      resource_members.created_at AS resource_members_created_at, \
      resource_members.updated_at AS resource_members_updated_at";
 
-/// The `Reporter` role level from `app.schemas.base_role.ROLE_HIERARCHY`
-/// (lower is more privileged); a role above this level cannot list
-/// environments.
-const REPORTER_LEVEL: u8 = 3;
-
 /// `WorkspaceExecutionEnvironmentResponse` (`app.schemas.workspace`), rendered
 /// in the source schema field order. Snowflake ids serialize as strings; the
 /// numeric `device_id` stays numeric.
 #[derive(Debug, serde::Serialize)]
 struct ExecutionEnvironmentItem {
+    can_use: bool,
+    unavailable_reason: Option<String>,
     id: String,
     workspace_id: String,
     device_id: i64,
     device_key: String,
+    app_device_id: Option<String>,
     name: String,
     kind: String,
     device_type: String,
@@ -115,6 +109,7 @@ struct ExecutionEnvironmentListResponse {
 /// recorded exchange. Only the fields consumed by the response are typed.
 #[derive(Debug, FromMysqlRow)]
 struct EnvironmentGrantRow {
+    #[allow(dead_code, reason = "selected to match the source projection")]
     #[mysql(rename = "resource_members_role")]
     role: String,
     #[mysql(rename = "resource_members_invited_by_user_id")]
@@ -140,10 +135,16 @@ struct EnvironmentGrantRow {
 struct DeviceEnvironmentInput {
     #[serde(rename = "deviceType")]
     device_type: Option<String>,
+    #[serde(rename = "deploymentLocation")]
+    deployment_location: Option<String>,
     #[serde(rename = "displayName")]
     display_name: Option<String>,
     #[serde(rename = "deviceId")]
     device_id: Option<String>,
+    #[serde(rename = "appDeviceId")]
+    app_device_id: Option<String>,
+    #[serde(rename = "workspaceOwnerId")]
+    workspace_owner_id: Option<serde_json::Value>,
     #[serde(rename = "cloudConfig")]
     cloud_config: Option<CloudConfigInput>,
     #[serde(rename = "bindShell")]
@@ -207,6 +208,38 @@ impl DeviceEnvironmentInput {
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
             })
+    }
+
+    /// `execution_environment_values`'s `kind`: `spec.deploymentLocation`
+    /// when present, else `spec.deviceType` (`cloud`/`remote` are hosts).
+    fn environment_kind(&self) -> String {
+        self.deployment_location
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map_or_else(
+                || self.kind_type().as_str().to_string(),
+                ToString::to_string,
+            )
+    }
+
+    /// `spec.appDeviceId` as a string when present.
+    fn app_device_id(&self) -> Option<String> {
+        self.app_device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    }
+
+    /// `spec.workspaceOwnerId` formatted like Python's `str(value)`.
+    fn workspace_owner_id(&self) -> Option<String> {
+        match self.workspace_owner_id.as_ref()? {
+            serde_json::Value::String(value) if !value.is_empty() => Some(value.clone()),
+            serde_json::Value::Number(value) if value.as_i64() != Some(0) => {
+                Some(value.to_string())
+            }
+            _ => None,
+        }
     }
 
     /// `spec.runtimeInstanceId` as a non-empty string, else `None`.
@@ -274,20 +307,6 @@ enum DeviceKindType {
     Remote,
 }
 
-/// `get_workspace_kind`: the active `CollaborationWorkspace` row for the id.
-fn workspace_kind_sql(workspace_id: i64) -> String {
-    format!(
-        "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.id = {workspace_id} AND kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true \n LIMIT 1"
-    )
-}
-
-/// The caller's approved `Workspace`/`user` membership row for the id.
-fn membership_sql(workspace_id: i64, user_id: i32) -> String {
-    format!(
-        "SELECT {RESOURCE_MEMBER_COLUMNS} \nFROM resource_members \nWHERE resource_members.resource_type = 'Workspace' AND resource_members.resource_id = {workspace_id} AND resource_members.entity_type = 'user' AND resource_members.entity_id = '{user_id}' AND resource_members.status = 'approved' \n LIMIT 1"
-    )
-}
-
 /// The approved `Device` grants joined with `kinds`, ordered by
 /// `resource_members.created_at, resource_members.id`.
 fn environment_grants_sql(workspace_id: i64) -> String {
@@ -314,20 +333,6 @@ fn owner_user_sql(user_id: i32) -> String {
          users.preferences, users.created_at, users.updated_at \
          FROM users WHERE users.id = {user_id}",
     )
-}
-
-/// `BaseRole` string -> `ROLE_HIERARCHY` level; an unknown string is `None`,
-/// mirroring the source `BaseRole(role)` `ValueError`.
-fn role_level(role: &str) -> Option<u8> {
-    match role {
-        "Owner" => Some(0),
-        "Maintainer" => Some(1),
-        "Developer" => Some(2),
-        "Reporter" => Some(3),
-        "Viewer" => Some(4),
-        "RestrictedAnalyst" => Some(5),
-        _ => None,
-    }
 }
 
 /// `execution_environment_kind`: `cloud_host` for cloud/remote, else
@@ -406,47 +411,6 @@ fn raw_status(online: Option<&serde_json::Value>) -> &str {
     }
 }
 
-/// `require_workspace_role(db, workspace_id, user_id)` with the default
-/// `Reporter` role. Both reads keep the recorded statement shapes; the kind
-/// row proves existence and the membership row resolves the effective role.
-async fn require_workspace_role<M: Mysql>(
-    mysql: &M,
-    workspace_id: i64,
-    user_id: i32,
-) -> Result<(), FastApiError> {
-    #[derive(Debug, FromMysqlRow)]
-    struct KindRow {
-        #[mysql(rename = "kinds_id")]
-        #[allow(dead_code, reason = "existence proves the Workspace")]
-        id: i64,
-    }
-    #[derive(Debug, FromMysqlRow)]
-    struct MembershipRow {
-        #[mysql(rename = "resource_members_role")]
-        role: String,
-    }
-    let kind: Option<KindRow> = mysql
-        .fetch_optional(workspace_kind_sql(workspace_id), ())
-        .await
-        .map_err(internal_error)?;
-    kind.ok_or_else(workspace_not_found)?;
-    let membership: Option<MembershipRow> = mysql
-        .fetch_optional(membership_sql(workspace_id, user_id), ())
-        .await
-        .map_err(internal_error)?;
-    let membership = membership.ok_or_else(workspace_not_found)?;
-    let level = role_level(&membership.role)
-        .ok_or_else(|| FastApiError::forbidden("Invalid Workspace role"))?;
-    if level > REPORTER_LEVEL {
-        return Err(FastApiError::forbidden("Insufficient permission"));
-    }
-    Ok(())
-}
-
-fn workspace_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Workspace not found")
-}
-
 fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "workspace execution-environments dependency failure");
     FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
@@ -503,23 +467,25 @@ async fn owner_values<M: Mysql>(
     mysql: &M,
     owner_names: &mut std::collections::HashMap<i32, String>,
     row: &EnvironmentGrantRow,
-    workspace_id: i64,
 ) -> Result<(String, String, String, Option<i32>), FastApiError> {
-    if row.role == "Owner" {
+    // `owner_identity`: a Device is workspace-owned only through its own
+    // `spec.workspaceOwnerId`; the grant role is deliberately ignored.
+    if let Some(workspace_owner_id) = row.spec().workspace_owner_id() {
         #[derive(Debug, FromMysqlRow)]
         struct KindNameRow {
             name: String,
         }
-        let kind: Option<KindNameRow> = mysql
-            .fetch_optional(workspace_entity_sql(workspace_id), ())
-            .await
-            .map_err(internal_error)?;
-        return Ok((
-            "workspace".to_string(),
-            workspace_id.to_string(),
-            kind.map(|kind| kind.name).unwrap_or_default(),
-            None,
-        ));
+        let name = match workspace_owner_id.parse::<i64>() {
+            Ok(id) => {
+                let kind: Option<KindNameRow> = mysql
+                    .fetch_optional(workspace_entity_sql(id), ())
+                    .await
+                    .map_err(internal_error)?;
+                kind.map(|kind| kind.name).unwrap_or_default()
+            }
+            Err(_) => String::new(),
+        };
+        return Ok(("workspace".to_string(), workspace_owner_id, name, None));
     }
     let owner_user_id = row.device_user_id;
     let owner_name = match owner_names.get(&owner_user_id) {
@@ -584,7 +550,8 @@ async fn execution_environments(
     user_id: i32,
     user_name: &str,
 ) -> Result<ExecutionEnvironmentListResponse, FastApiError> {
-    require_workspace_role(&state.mysql, workspace_id, user_id).await?;
+    crate::workspace_members::require_workspace_role(&state.mysql, workspace_id, user_id, "Viewer")
+        .await?;
 
     let rows: Vec<EnvironmentGrantRow> = state
         .mysql
@@ -606,17 +573,20 @@ async fn execution_environments(
         let spec = row.spec();
         let device_type = spec.kind_type().as_str().to_string();
         let (owner_type, owner_id, owner_name, owner_user_id) =
-            owner_values(&state.mysql, &mut owner_names, row, workspace_id).await?;
+            owner_values(&state.mysql, &mut owner_names, row).await?;
         items.push(ExecutionEnvironmentItem {
+            can_use: true,
+            unavailable_reason: None,
             id: row.id.to_string(),
             workspace_id: workspace_id_text.clone(),
             device_id: row.id,
             device_key: runtime_device_route_id(row),
+            app_device_id: spec.app_device_id(),
             name: spec
                 .display_name
                 .clone()
                 .unwrap_or_else(|| row.name.clone()),
-            kind: execution_environment_kind(&device_type),
+            kind: execution_environment_kind(&spec.environment_kind()),
             device_type,
             runtime_instance_id: spec.runtime_instance_id(),
             capabilities: spec.capabilities_values(),
@@ -652,7 +622,7 @@ impl DeviceKindType {
 
 /// Pydantic naive-datetime rendering: `YYYY-MM-DDTHH:MM:SS` plus fractional
 /// seconds when nonzero.
-fn datetime_value(value: NaiveDateTime) -> String {
+pub(super) fn datetime_value(value: NaiveDateTime) -> String {
     let base = value.format("%Y-%m-%dT%H:%M:%S").to_string();
     if value.and_utc().timestamp_subsec_nanos() == 0 {
         base
@@ -664,6 +634,7 @@ fn datetime_value(value: NaiveDateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace_members::{membership_sql, role_level, workspace_kind_sql};
 
     fn normalize(sql: &str) -> String {
         sql.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -683,7 +654,7 @@ mod tests {
         let sql = membership_sql(201, 301);
         assert!(sql.contains("resource_members.resource_id = 201"));
         assert!(sql.contains("resource_members.entity_id = '301'"));
-        assert!(sql.contains("resource_members.status = 'approved' \n LIMIT 1"));
+        assert!(sql.ends_with("resource_members.status = 'approved' AND resource_members.`role` IN ('Owner', 'Maintainer', 'Developer', 'Viewer', 'Reporter') \n LIMIT 1"));
     }
 
     #[test]
@@ -822,10 +793,13 @@ mod tests {
     fn response_serializes_schema_order() {
         let response = ExecutionEnvironmentListResponse {
             items: vec![ExecutionEnvironmentItem {
+                can_use: true,
+                unavailable_reason: None,
                 id: "101".to_string(),
                 workspace_id: "201".to_string(),
                 device_id: 101,
                 device_key: "00000000-0000-4000-8000-000000000002".to_string(),
+                app_device_id: None,
                 name: "example-env-v1".to_string(),
                 kind: "cloud_host".to_string(),
                 device_type: "remote".to_string(),
@@ -847,10 +821,13 @@ mod tests {
         assert_eq!(
             item.as_object().unwrap().keys().collect::<Vec<_>>(),
             [
+                "can_use",
+                "unavailable_reason",
                 "id",
                 "workspace_id",
                 "device_id",
                 "device_key",
+                "app_device_id",
                 "name",
                 "kind",
                 "device_type",

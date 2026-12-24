@@ -11,8 +11,10 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactNode,
 } from 'react'
+import { useElementHeight } from '../dom-events'
 import { ModelSelectorDesktopSources } from './ModelSelectorDesktopSources'
 import { ModelSelectorEmptyState } from './ModelSelectorEmptyState'
 import { ModelSelectorMobileControl } from './ModelSelectorMobileControl'
@@ -70,6 +72,7 @@ const MAIN_MENU_WIDTH = 320
 export type ModelSelectorHostProps = {
   translate: CollaborationTranslate
   isMobile: boolean
+  hideProviderWhenClosed?: boolean
   persistentModeEnabled?: boolean
   shortcut?: string | null
   onOpenCloudConnections?: () => void
@@ -79,6 +82,7 @@ export type ModelSelectorHostProps = {
     anchor: HTMLElement | null,
     onUpdate: () => void,
   ) => (() => void) | undefined
+  catalogNotice?: ReactNode
 } & (
   | { onOpenModelSettings: () => void; emptyState?: ReactNode }
   | { onOpenModelSettings?: undefined; emptyState: ReactNode }
@@ -91,6 +95,7 @@ export function ModelSelector({
   shortcut: modelSelectorShortcut,
   onOpenModelSettings,
   emptyState,
+  catalogNotice,
   onOpenCloudConnections,
   onFlyoutOpenChange,
   getViewportRightBoundary,
@@ -99,6 +104,7 @@ export function ModelSelector({
   models,
   getModelOptionId,
   selectedModel,
+  hideProviderWhenClosed = false,
   selectedModelOptions: receivedOptions,
   parallelSelection,
   nextTurn = false,
@@ -269,11 +275,13 @@ export function ModelSelector({
   const desktopMenuWrapperRef = useRef<HTMLDivElement>(null)
 
   const emptyModelLabel = t('workbench.no_models', 'No models available')
+  const hideProvider = hideProviderWhenClosed && !open
   const selectedModelLabel = selectedModel
     ? getSelectedModelDisplayLabel(
         selectedModel,
         selectedModelOptions,
         (key, fallback) => t(key, fallback),
+        !hideProvider,
       )
     : familyGroups.length === 0
       ? (emptyTriggerLabel ?? emptyModelLabel)
@@ -337,13 +345,17 @@ export function ModelSelector({
           model: selectedModelLabel,
         })
       : selectedModelLabel)
-  const buttonAriaLabel = [
+  const tooltipLabel = [
     buttonLabelOverride ?? t('workbench.model_selector', 'Model selector'),
     selectedModel ? buttonLabel : null,
     fastModeState.enabled ? t('workbench.speed_fast', '快速') : null,
   ]
     .filter(Boolean)
     .join(', ')
+  const buttonAriaLabel =
+    hideProvider && !parallelLabel && selectedModelSourceLabel
+      ? `${tooltipLabel}, ${selectedModelSourceLabel}`
+      : tooltipLabel
 
   const normalizedMobileQuery = mobileQuery.trim().toLowerCase()
   const resolveControlLabel = useCallback(
@@ -659,6 +671,18 @@ export function ModelSelector({
     if (defaultPowerPreset) selectPowerPreset(defaultPowerPreset)
   }
 
+  const [simplePanelHeight, observeSimplePanelHeight] =
+    useElementHeight<HTMLDivElement>(
+      open && !isMobile && advancedReasoningAvailable,
+    )
+  const attachSimplePanel = useCallback(
+    (node: HTMLDivElement | null) => {
+      simplePanelRef.current = node
+      return observeSimplePanelHeight(node)
+    },
+    [observeSimplePanelHeight],
+  )
+
   return (
     <Popover
       open={open && !isMobile}
@@ -689,6 +713,7 @@ export function ModelSelector({
             onBlockedModelSelect={onBlockedModelSelect}
             handleSelectModel={selectExplicitModel}
             closeMenu={closeMenu}
+            catalogNotice={catalogNotice}
             emptyState={
               emptyState ?? (
                 <ModelSelectorEmptyState
@@ -766,11 +791,19 @@ export function ModelSelector({
                     }
                   />
                 ))}
+              {desktopModels.length > 0 && catalogNotice}
               {desktopModels.length > 0 || parallelActive ? (
                 <div
                   className={styles.viewContainer}
                   data-model-picker-view={resolvedDesktopMenuView}
                   data-model-picker-switchable={advancedReasoningAvailable}
+                  style={
+                    simplePanelHeight > 0
+                      ? ({
+                          '--model-selector-simple-height': `${simplePanelHeight}px`,
+                        } as CSSProperties)
+                      : undefined
+                  }
                 >
                   {advancedReasoningAvailable ? (
                     <div
@@ -783,7 +816,8 @@ export function ModelSelector({
                     >
                       <ModelSelectorSimplePanel
                         translate={t}
-                        panelRef={simplePanelRef}
+                        panelActive={resolvedDesktopMenuView === 'simple'}
+                        panelRef={attachSimplePanel}
                         maxHeight={desktopMenuMaxHeight}
                         sourceLabel={selectedModelSourceLabel}
                         modelName={selectedModelName}
@@ -962,12 +996,16 @@ export function ModelSelector({
           highlightedLabel={isMobile ? undefined : highlightedLabel}
           shortcut={modelSelectorShortcut}
           ariaLabel={buttonAriaLabel}
-          tooltipLabel={buttonAriaLabel}
+          tooltipLabel={tooltipLabel}
           modelProviderId={modelProviderId(selectedModel)}
           buttonClassName={buttonClassName}
           buttonTestId={buttonTestId}
           maxClosedWidth={maxClosedWidth}
-          openWidth={open && !isMobile && menuAlign === 'end' ? openTriggerWidth : undefined}
+          openWidth={
+            open && !isMobile && menuAlign === 'end' && !hideProviderWhenClosed
+              ? openTriggerWidth
+              : undefined
+          }
           onToggle={() => {
             if (disabled) return
             if (open) {

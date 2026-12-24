@@ -7,6 +7,9 @@ use crate::task_runtime::stand_in_projection::{
 };
 use std::collections::BTreeSet;
 
+mod personal_review;
+pub(super) use personal_review::{personal_review_policy, personal_review_source};
+
 fn denied() -> AppIpcError {
     AppIpcError::new(
         "permission_denied",
@@ -135,6 +138,7 @@ fn source_scope(source: &Value) -> Value {
 enum ReadTaskScope {
     Listed(BTreeSet<String>),
     DelegationBranch { root: String },
+    PersonalReview(personal_review::Review),
 }
 
 pub(super) struct ReadScope {
@@ -159,6 +163,9 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         after: Option<(i64, &str)>,
     ) -> ContextSearchCandidate {
+        if matches!(&scope.tasks, Some(ReadTaskScope::PersonalReview(_))) {
+            return ContextSearchCandidate::Exhausted;
+        }
         let visible =
             |link: &RuntimeTaskLink| self.context_search_visible(link, identity, scope, store);
         if let Some(ReadTaskScope::Listed(ids)) = &scope.tasks {
@@ -368,9 +375,21 @@ impl RuntimeWorkRpcHandler {
             if role["enabled"] != true {
                 return Err(denied());
             }
-            let entry = self
-                .scheduled_read_automation(&actor, identity)
+            let (entry, run) = self
+                .scheduled_read_binding(&actor, identity)
                 .ok_or_else(denied)?;
+            if super::automation_rpc::has_rolling_grant(&entry)
+                || crate::task_runtime::memory_policy::PersonalReviewGrant::requested(origin)
+            {
+                let review = self.personal_review_grant(&entry, &run, origin, role, store)?;
+                return Ok(ReadScope {
+                    source: None,
+                    role: Value::Null,
+                    tasks: Some(ReadTaskScope::PersonalReview(review)),
+                    can_orchestrate: false,
+                    window: None,
+                });
+            }
             let ids = entry.task_request["standInCalendar"]["historyTaskIds"]
                 .as_array()
                 .ok_or_else(denied)?;
@@ -593,16 +612,18 @@ impl RuntimeWorkRpcHandler {
             source[key] = work["source"][key].clone();
         }
         source.as_object_mut().ok_or_else(denied)?.remove("scope");
+        // Only the live binding selects a resource. Caller fields can only constrain it.
         if source["id"] == "*"
             || (!requested.is_null()
                 && (!requested.is_object()
-                    || ["providerId", "profile", "kind", "id"]
-                        .iter()
-                        .any(|key| requested[*key] != source[*key])
                     || requested.get("scope").is_some()
-                    || requested
-                        .get("transport")
-                        .is_some_and(|transport| transport != &source["transport"])))
+                    || ["providerId", "profile", "kind", "id", "transport"]
+                        .iter()
+                        .any(|key| {
+                            requested
+                                .get(*key)
+                                .is_some_and(|value| value != &source[*key])
+                        })))
         {
             return Err(denied());
         }
@@ -626,6 +647,8 @@ impl RuntimeWorkRpcHandler {
         let origin = &link.runtime_handle["origin"];
         if let Some(tasks) = &scope.tasks {
             let in_scope = match tasks {
+                // A rolling review may only use the bounded, time-filtered projection below.
+                ReadTaskScope::PersonalReview(_) => false,
                 ReadTaskScope::Listed(ids) => ids.contains(&link.local_task_id),
                 ReadTaskScope::DelegationBranch { root } => {
                     link.local_task_id == identity.task_id
@@ -831,6 +854,11 @@ impl RuntimeWorkRpcHandler {
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
         let scope = self.conversation_scope(identity, &store)?;
+        if let Some(ReadTaskScope::PersonalReview(review)) = &scope.tasks {
+            return self
+                .read_personal_review(identity, review, &store, name, args)
+                .await;
+        }
         for key in [
             "cursor",
             "beforeCursor",
@@ -1516,6 +1544,20 @@ mod tests {
         assert!(handler
             .authorize_work_source_read(&identity, &source)
             .is_ok());
+        for field in ["providerId", "profile", "kind", "id", "transport"] {
+            let mut hint = source.clone();
+            hint.as_object_mut().unwrap().remove(field);
+            assert_eq!(
+                handler
+                    .authorize_work_source_read(&identity, &hint)
+                    .unwrap(),
+                bound
+            );
+            hint[field] = json!("foreign");
+            assert!(handler
+                .authorize_work_source_read(&identity, &hint)
+                .is_err());
+        }
         assert!(handler
             .authorize_work_source_read(&identity, &other)
             .is_err());

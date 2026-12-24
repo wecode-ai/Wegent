@@ -89,6 +89,7 @@ const DEFAULT_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const APP_IPC_REQUEST_TIMEOUT_SECONDS: u64 = 75;
 const TRANSCRIPT_EXPORT_TIMEOUT_SECONDS: u64 = 10 * 60;
 const RESTORE_ACCOUNT_NATIVE: &str = "runtime.tasks.transcript.restore_account_native";
+const ASSISTANT_SCHEDULE_CONFIRMATION: &str = "runtime.assistant_schedule.confirmation";
 // Python provisioning (uv + CPython) precedes the adapter's own action deadline.
 const PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS: u64 =
     crate::python_runtime::PYTHON_RUNTIME_ENSURE_TIMEOUT_SECONDS + 5 * 60;
@@ -333,6 +334,7 @@ pub struct AppIpcServer {
     event_hub: ExecutorEventHub,
     bundled_plugin_marketplace: Arc<BlockingSingleFlight<BundledPluginMarketplace>>,
     project_listing: Arc<Mutex<()>>,
+    project_import: Arc<Mutex<()>>,
     task_store_pool: Arc<crate::task_runtime::LocalTaskStorePool>,
     history_read_admission: Arc<ReadAdmission>,
     connection_read_admission: Arc<ReadAdmission>,
@@ -357,6 +359,7 @@ impl Default for AppIpcServer {
             event_hub,
             bundled_plugin_marketplace: Arc::new(BlockingSingleFlight::default()),
             project_listing: Arc::new(Mutex::new(())),
+            project_import: Arc::new(Mutex::new(())),
             task_store_pool: Arc::default(),
             history_read_admission: new_history_read_admission(),
             connection_read_admission: new_connection_read_admission(),
@@ -1092,6 +1095,9 @@ impl AppIpcServer {
                 .open(&LocalTaskStore::default_path())
                 .map_err(task_runtime_error)?;
             let runtime = TaskRuntime::new(store).map_err(task_runtime_error)?;
+            if method == "projects.import_code_project" {
+                return project_listing::import(self.project_import.clone(), runtime, params).await;
+            }
             let result = handle_task_runtime_request(&runtime, method, params).await?;
             if should_reconcile_after {
                 if let (Some(handler), Some(device_id), Some(task_id)) = (
@@ -1136,6 +1142,13 @@ impl AppIpcServer {
                 "runtime.tasks.sync_account_scope" => handler.sync_account_scope(params),
                 _ => handler.scoped_portable_feed(params),
             };
+        }
+
+        if method == ASSISTANT_SCHEDULE_CONFIRMATION {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Calendar confirmation requires the desktop owner stream",
+            ));
         }
 
         if method == RESTORE_ACCOUNT_NATIVE {
@@ -1451,6 +1464,7 @@ impl AppIpcServer {
                 writer,
                 APP_IPC_BULK_WRITE_BUFFER_CAPACITY,
                 authentication.receive_events,
+                authentication.assistant_schedule_confirmation,
                 role,
             )
             .await
@@ -1500,6 +1514,7 @@ impl AppIpcServer {
             writer,
             bulk_write_buffer_capacity,
             true,
+            false,
             LocalEndpointRole::Client,
         )
         .await
@@ -1511,6 +1526,7 @@ impl AppIpcServer {
         writer: W,
         bulk_write_buffer_capacity: usize,
         receive_events: bool,
+        assistant_schedule_confirmation: bool,
         role: LocalEndpointRole,
     ) -> Result<(), String>
     where
@@ -1523,6 +1539,16 @@ impl AppIpcServer {
             mpsc::channel::<Result<Vec<u8>, serde_json::Error>>(APP_IPC_WRITE_BUFFER_CAPACITY);
         let (event_write_tx, mut event_write_rx) =
             mpsc::channel::<Value>(bulk_write_buffer_capacity);
+        // The socket owns the live confirmation capability. Neither the shared
+        // event hub nor another endpoint can answer on its behalf.
+        let calendar_owner = if role == LocalEndpointRole::Owner
+            && receive_events
+            && assistant_schedule_confirmation
+        {
+            RuntimeWorkRpcHandler::attach_assistant_schedule_owner(&self.event_tx, &event_write_tx)
+        } else {
+            None
+        };
         let mut writer_task = tokio::spawn(async move {
             let mut writer = writer;
             loop {
@@ -1596,8 +1622,26 @@ impl AppIpcServer {
                         && request_id.is_some() && self.private_endpoint_scope().is_none()
                     {
                         match method.as_deref() {
+                            Some(ASSISTANT_SCHEDULE_CONFIRMATION) => {
+                                let result = serde_json::from_str::<serde_json::Map<String, Value>>(&request_line)
+                                    .map_err(|_| AppIpcError::new("bad_request", "Invalid calendar confirmation"))
+                                    .and_then(|message| request_from_message(&message))
+                                    .and_then(|(_, params)| calendar_owner.as_ref()
+                                        .ok_or_else(|| AppIpcError::new("permission_denied", "Calendar confirmation is unavailable on this stream"))?
+                                        .respond(&params));
+                                let response = match result {
+                                    Ok(value) => json!({"type":"response","id":request_id,"ok":true,"result":value}),
+                                    Err(error) => error_message(request_id.as_deref(),&error),
+                                };
+                                response_tx.send(serde_json::to_vec(&response)).await
+                                    .map_err(|_| "failed to deliver calendar confirmation response".to_owned())?;
+                                continue;
+                            }
                             Some("runtime.tasks.sync_account_scope") => {
                                 // Invalidation must be ordered with respect to accepted send frames.
+                                if let Some(owner) = &calendar_owner {
+                                    owner.invalidate();
+                                }
                                 if let Some(response) = self.handle_authenticated_line(&request_line, role).await {
                                     response_tx.send(serde_json::to_vec(&response.header)).await
                                         .map_err(|error| format!("failed to acknowledge scope update: {error}"))?;
@@ -2053,6 +2097,15 @@ impl AppIpcServer {
         )
         .round() as usize;
         let native_args = string_list(params.get("args")).unwrap_or_default();
+        if super::git_commands::review::supports(command_key) && !native_args.is_empty() {
+            let path = native_path
+                .as_deref()
+                .ok_or_else(|| AppIpcError::new("bad_request", "Workspace required"))?;
+            return serde_json::to_value(
+                super::git_commands::review::read(command_key, path, &native_args).await,
+            )
+            .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+        }
         let native_result = match command_key {
             "git_clone" => Some(
                 super::git_access::execute_clone(
@@ -2172,7 +2225,11 @@ impl AppIpcServer {
                     command_key,
                     path,
                     args,
-                    string_field(&params, "stdin"),
+                    // File content must be saved exactly; `string_field` trims it.
+                    params
+                        .get("stdin")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                 )
                 .await,
             )
@@ -2249,6 +2306,7 @@ struct LocalEndpointAuthentication {
     after_sequence: u64,
     replay_existing: bool,
     receive_events: bool,
+    assistant_schedule_confirmation: bool,
 }
 
 async fn authenticate_local_endpoint<S>(
@@ -2304,6 +2362,9 @@ where
         receive_events: request
             .as_ref()
             .is_none_or(|request| request.receive_events),
+        assistant_schedule_confirmation: request
+            .as_ref()
+            .is_some_and(|request| request.assistant_schedule_confirmation),
     }))
 }
 
@@ -2335,6 +2396,7 @@ struct LocalEndpointAuthRequest {
     after_sequence: u64,
     replay_existing: bool,
     receive_events: bool,
+    assistant_schedule_confirmation: bool,
 }
 
 fn parse_auth_request(frame: &[u8]) -> Option<LocalEndpointAuthRequest> {
@@ -2366,6 +2428,7 @@ fn parse_auth_request(frame: &[u8]) -> Option<LocalEndpointAuthRequest> {
             .get("receive_events")
             .and_then(Value::as_bool)
             .unwrap_or(true),
+        assistant_schedule_confirmation: value["assistant_schedule_confirmation"] == true,
     })
 }
 
@@ -2456,31 +2519,6 @@ async fn handle_task_runtime_request(
             let input = serde_json::from_value::<ProjectCreate>(params)
                 .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
             serialize_task_value(runtime.create_project(input).map_err(task_runtime_error)?)
-        }
-        "projects.import_code_project" => {
-            let project_key = required_task_string(&params, "project_key")?;
-            let name = required_task_string(&params, "name")?;
-            let roots = params
-                .get("roots")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|root| !root.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            if roots.is_empty() {
-                return Err(AppIpcError::new(
-                    "bad_request",
-                    "roots must contain at least one workspace path",
-                ));
-            }
-            serialize_task_value(
-                runtime
-                    .import_code_project(project_key, name, &roots)
-                    .map_err(task_runtime_error)?,
-            )
         }
         "milestones.list" => serialize_task_value(
             runtime
@@ -2906,6 +2944,11 @@ async fn handle_task_runtime_request(
                             start_at: optional_nullable_task_string(todo, "start_at")?.flatten(),
                             due_at: optional_nullable_task_string(todo, "due_at")?.flatten(),
                             personal_task: todo["personal_task"].as_bool().unwrap_or(false),
+                            assignment_pending:
+                                crate::task_runtime::TaskCreateOptions::parse_assignment_pending(
+                                    todo,
+                                )
+                                .map_err(|error| AppIpcError::new("bad_request", error))?,
                             request_id: optional_nullable_task_string(todo, "request_id")?
                                 .flatten(),
                         },
@@ -3066,6 +3109,15 @@ async fn handle_task_runtime_request(
                     )
                     .map_err(task_runtime_error)?,
             )
+        }
+        "todos.comment.delete" => {
+            let project = required_task_string(&params, "project_id")?;
+            let task = required_task_string(&params, "task_id")?;
+            let message = required_task_string(&params, "message_id")?;
+            let changed = runtime
+                .delete_comment(project, task, message)
+                .map_err(task_runtime_error)?;
+            Ok(json!({"badges_changed": changed}))
         }
         "todos.comment.create" => {
             let create = task_input::<LocalCommentCreate>(&params, "comment")?;
@@ -3701,6 +3753,9 @@ fn task_runtime_error(error: crate::task_runtime::TaskRuntimeError) -> AppIpcErr
         crate::task_runtime::TaskRuntimeError::ProjectNotFound
         | crate::task_runtime::TaskRuntimeError::TaskNotFound => "not_found",
         crate::task_runtime::TaskRuntimeError::VersionConflict => "version_conflict",
+        crate::task_runtime::TaskRuntimeError::AutomationHistoryIndexing => {
+            "automation_history_indexing"
+        }
         crate::task_runtime::TaskRuntimeError::MemorySuppressed => "memory_suppressed",
         crate::task_runtime::TaskRuntimeError::UnsupportedProvider(_) => "provider_unavailable",
         crate::task_runtime::TaskRuntimeError::ProviderRequest(_) => "provider_request_failed",
@@ -4516,7 +4571,7 @@ mod tests {
     use super::{
         app_ipc_request_metadata, app_ipc_request_timeout_seconds, is_bulk_app_ipc_event,
         local_app_command, AppIpcRequestMetadata, AppIpcServer, BlockingSingleFlight,
-        APP_IPC_RENDERER_METHODS, APP_IPC_REQUEST_TIMEOUT_SECONDS,
+        APP_IPC_RENDERER_METHODS, APP_IPC_REQUEST_TIMEOUT_SECONDS, ASSISTANT_SCHEDULE_CONFIRMATION,
     };
     use crate::runtime_work::CONTEXT_COMPACTION_ACTION_BUDGET_SECONDS;
 
@@ -4535,7 +4590,8 @@ mod tests {
             });
             let (read, mut write) = split(client);
             let mut reader = BufReader::new(read);
-            let hello = json!({"type":"authenticate","protocol_version":1,"token":auth_token});
+            let hello = json!({"type":"authenticate","protocol_version":1,"token":auth_token,
+                "assistant_schedule_confirmation":true});
             write
                 .write_all(format!("{hello}\n").as_bytes())
                 .await
@@ -4550,6 +4606,7 @@ mod tests {
                 "runtime.tasks.transcript.portable_feed",
                 "runtime.tasks.send_personal_scoped",
                 "runtime.tasks.sync_account_scope",
+                ASSISTANT_SCHEDULE_CONFIRMATION,
             ] {
                 let request = json!({"type":"request","id":"test","method":method,"params":{}});
                 write
@@ -4560,12 +4617,51 @@ mod tests {
                 reader.read_line(&mut line).await.unwrap();
                 assert_eq!(
                     serde_json::from_str::<Value>(&line).unwrap()["error"]["code"],
-                    expected
+                    if method == ASSISTANT_SCHEDULE_CONFIRMATION {
+                        // A client cannot self-assert Owner support. Even the
+                        // real Owner cannot authorize a nonexistent prompt.
+                        "permission_denied"
+                    } else {
+                        expected
+                    }
                 );
             }
             drop(write);
             drop(reader);
             server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn saving_a_workspace_file_keeps_its_exact_text() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let target = directory.path().join("notes.txt");
+        std::fs::write(&target, "original\n").expect("seed file");
+        let server = AppIpcServer::new();
+        let run = |command_key: &str, args: Value, stdin: Option<&str>| {
+            server.handle_device_command(json!({
+                "command_key": command_key,
+                "path": directory.path(),
+                "args": args,
+                "stdin": stdin,
+            }))
+        };
+
+        for content in ["  indented\nlast line \n\n", "\n", ""] {
+            let read = run("workspace_read_text_file", json!(["notes.txt"]), None)
+                .await
+                .expect("read file");
+            let revision = &read["stdout"]["revision"];
+            let saved = run(
+                "workspace_write_text_file",
+                json!(["notes.txt", revision]),
+                Some(content),
+            )
+            .await
+            .expect("save file");
+
+            assert_eq!(saved["success"], true, "{saved}");
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), content);
         }
     }
 

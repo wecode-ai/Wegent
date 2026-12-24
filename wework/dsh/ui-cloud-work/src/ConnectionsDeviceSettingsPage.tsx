@@ -14,7 +14,6 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Cloud, Code2, LogOut, Plus, Server } from 'lucide-react'
 import { useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { AddCloudDeviceDialog } from '@/components/settings/AddCloudDeviceDialog'
-import { ConnectorConnectionsSection } from './ConnectorConnectionsSection'
 import { DefaultRunnerSetting } from '@/components/settings/DefaultRunnerSetting'
 import { DeviceGitSyncSection } from './DeviceGitSyncSection'
 import { DeviceSection } from './DeviceSection'
@@ -259,11 +258,6 @@ export default function ConnectionsDeviceSettingsPage({
           {cloudConnection.isConnected && (
             <>
               <ConnectionCloudModelsSection cloudConnection={cloudConnection} />
-
-              <ConnectorConnectionsSection
-                apiBaseUrl={cloudConnection.apiBaseUrl ?? null}
-                token={cloudConnection.token}
-              />
 
               <div className="rounded-lg border border-border bg-background p-5">
                 <div className="mb-4 flex items-center justify-between">

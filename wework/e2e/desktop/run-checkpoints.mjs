@@ -9,6 +9,7 @@ import {
   CHECKPOINT_RESOURCE_BUDGETS,
   SCENARIO_ONLY_CHECKPOINTS,
   DESKTOP_CHECKPOINTS,
+  MACOS_ONLY_CHECKPOINTS,
   DESKTOP_CHECKPOINT_CI_HOSTS,
   CODEX_FREE_ONLY_CHECKPOINTS,
   DESKTOP_CHECKPOINT_GROUPS,
@@ -44,7 +45,7 @@ import {
   assertCodexFreeDesktopBuild,
   prepareCodexFreeLinuxCheckpoint,
 } from '../../scripts/lib/codex-free-installation.mjs'
-import { prepareBundledRuntimeCache } from './modules/bundled-runtime-cache.mjs'
+import { prepareSharedHarnessRuntime } from './modules/bundled-runtime-cache.mjs'
 
 const HEARTBEAT_INTERVAL_MS = 30_000
 const DEFAULT_CHECKPOINT_TIMEOUT_MS = 15 * 60_000
@@ -53,7 +54,9 @@ const DEFAULT_PARALLEL_CHECKPOINTS = 1
 const COMPOSITE_CHECKPOINTS = DESKTOP_CHECKPOINT_GROUPS
 const DEFAULT_DESKTOP_CHECKPOINTS = DESKTOP_CHECKPOINTS.filter(
   checkpoint =>
-    !COMPOSITE_CHECKPOINTS.has(checkpoint) && !CODEX_FREE_ONLY_CHECKPOINTS.has(checkpoint)
+    !MACOS_ONLY_CHECKPOINTS.has(checkpoint) &&
+    !COMPOSITE_CHECKPOINTS.has(checkpoint) &&
+    !CODEX_FREE_ONLY_CHECKPOINTS.has(checkpoint)
 )
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const weworkDir = resolve(scriptDir, '..', '..')
@@ -425,14 +428,6 @@ async function sharedBuildEnvironment(
     WEWORK_E2E_CODEX_BIN: codexBinary,
     WEWORK_E2E_EXECUTOR_BIN: build.executorBinary,
   }
-}
-
-async function prepareSharedHarnessRuntime(appBinary, parentDirectory) {
-  const resources = resolve(
-    dirname(appBinary),
-    ...(process.platform === 'darwin' ? ['..', 'Resources'] : ['resources'])
-  )
-  return prepareBundledRuntimeCache(resources, join(parentDirectory, 'harness-runtime'))
 }
 
 function requestedCheckpointRange(args) {

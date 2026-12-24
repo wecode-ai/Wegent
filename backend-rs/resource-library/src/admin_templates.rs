@@ -12,8 +12,8 @@
 //!
 //! Flow: the session user must be an admin (`app.core.security.get_admin_user`,
 //! `403 {"detail": ...}` for a non-admin role); the optional `category` query
-//! parameter is a plain string. The service loads every `kinds` row with
-//! `kind = 'Template' AND is_active = true` ordered by `created_at` descending,
+//! parameter is a plain string. The service loads active system templates
+//! outside the collaboration category ordered by `created_at` descending,
 //! filters by the stored `spec.category` in Python when a category is given,
 //! and renders each row as a `TemplateResponse` wrapped in a
 //! `TemplateListResponse` (`app/schemas/template.py`).
@@ -255,17 +255,23 @@ async fn list_templates(
     })
 }
 
-/// `db.query(Kind).filter(kind == "Template", is_active == True)
-/// .order_by(Kind.created_at.desc()).all()`.
+/// Load active system templates, including those without a category.
 async fn fetch_templates<M: Mysql>(mysql: &M) -> MysqlResult<Vec<KindRow>> {
     mysql.fetch_all(templates_sql(), ()).await
 }
 
 /// The template-scan statement the source session renders.
 fn templates_sql() -> String {
+    // SQLAlchemy maps both absent categories and explicit JSON null to SQL NULL.
+    const CATEGORY_JSON: &str =
+        r#"JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$.\"spec\"'), '$.\"category\"')"#;
+    let category = format!(
+        "CASE {CATEGORY_JSON} WHEN 'null' THEN NULL ELSE JSON_UNQUOTE({CATEGORY_JSON}) END"
+    );
     format!(
         "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.kind = '{TEMPLATE_KIND}' \
-         AND kinds.is_active = true ORDER BY kinds.created_at DESC"
+         AND kinds.user_id = 0 AND kinds.namespace = 'system' AND kinds.is_active = true \
+         AND ({category} IS NULL OR {category} != 'collaboration') ORDER BY kinds.created_at DESC"
     )
 }
 
@@ -553,7 +559,14 @@ mod tests {
              kinds_kind, kinds.name AS kinds_name, kinds.namespace AS kinds_namespace, \
              kinds.json AS kinds_json, kinds.is_active AS kinds_is_active, kinds.created_at AS \
              kinds_created_at, kinds.updated_at AS kinds_updated_at \nFROM kinds \nWHERE \
-             kinds.kind = 'Template' AND kinds.is_active = true ORDER BY kinds.created_at DESC"
+             kinds.kind = 'Template' AND kinds.user_id = 0 AND kinds.namespace = 'system' \
+             AND kinds.is_active = true AND (CASE JSON_EXTRACT(JSON_EXTRACT(kinds.json, \
+             '$.\\\"spec\\\"'), '$.\\\"category\\\"') WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(\
+             JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$.\\\"spec\\\"'), '$.\\\"category\\\"')) END IS NULL OR \
+             CASE JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$.\\\"spec\\\"'), '$.\\\"category\\\"') \
+             WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(JSON_EXTRACT(kinds.json, \
+             '$.\\\"spec\\\"'), '$.\\\"category\\\"')) END != 'collaboration') ORDER BY kinds.created_at DESC"
         );
     }
 }
+mod update;

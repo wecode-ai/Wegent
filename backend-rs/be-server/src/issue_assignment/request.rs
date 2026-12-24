@@ -49,6 +49,9 @@ pub(super) struct Position {
 /// to `notify_assignee`, so this handler never consults the caller's value.
 #[derive(Debug, Deserialize)]
 pub(super) struct AssignmentInput {
+    /// Set only by the combined PATCH writer. Clients cannot bypass status handling.
+    #[serde(skip)]
+    pub(super) preserve_status: bool,
     #[serde(alias = "runnerSelection")]
     pub(super) runner_selection: Option<Value>,
     #[serde(default = "notify_by_default", alias = "notifyAssignee")]
@@ -78,6 +81,16 @@ fn field_error(field: &str, error_type: &str, message: &str, value: &Value) -> F
 }
 
 impl AssignmentInput {
+    pub(super) fn direct_user(&self) -> bool {
+        self.assignee_type == AssigneeType::User
+            && self
+                .workflow_step
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .is_empty()
+    }
+
     pub(super) fn parse(body: Value) -> Result<Self, FastApiError> {
         let mut input: Self = serde_json::from_value(body.clone()).map_err(|error| {
             FastApiError::request_validation([json!({

@@ -31,17 +31,23 @@ const INSTALLER_FUNCTIONS = [
   'verify_installation',
 ]
 
+function packageCloudRuntime(runtimes, directory) {
+  const client = process.env.WEWORK_E2E_SOCKET_IO_CLIENT
+  return packageDeviceConnectionRuntime(
+    runtimes,
+    process.execPath,
+    join(directory, 'connection-runtime'),
+    client && join(dirname(client), 'collectors')
+  )
+}
+
 async function installPackagedProcessRuntime({ binary, dwsSource, runtimes, delivery, resultDir }) {
   const staging = join(resultDir, 'cloud-device-runtime-stage')
   const archive = join(resultDir, 'wegent-executor-runtime-e2e.tar.gz')
   const checksumPath = `${archive}.sha256`
   await mkdir(staging, { recursive: true })
   try {
-    await packageDeviceConnectionRuntime(
-      runtimes,
-      process.execPath,
-      join(staging, 'connection-runtime')
-    )
+    await packageCloudRuntime(runtimes, staging)
     await copyFile(binary, join(staging, basename(binary)))
     await copyFile(dwsSource, join(staging, 'dws'))
     await writeFile(join(staging, 'release.json'), JSON.stringify({ version: 'e2e' }) + '\n')
@@ -126,11 +132,7 @@ export async function prepareCloudConnectionExecutor(binary, resultDir) {
   const dws = process.platform === 'win32' ? 'dws.exe' : 'dws'
   const dwsSource = join(dirname(binary), dws)
   if (process.platform === 'win32') {
-    await packageDeviceConnectionRuntime(
-      runtimes,
-      process.execPath,
-      join(delivery, 'connection-runtime')
-    )
+    await packageCloudRuntime(runtimes, delivery)
     await copyFile(binary, executable)
     await copyFile(dwsSource, join(delivery, dws))
     return executable

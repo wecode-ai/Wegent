@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { CLOUD_DEVICE_ID, commandOutput, redisCliBinary, stopProcessGroup } from './shared.mjs'
 import { until } from './plugin-regression-fixture.mjs'
-import { holdDeviceRegistrationRow } from './plugin-write-lease.mjs'
+import { holdDeviceRegistrationRow, holdPluginCoordinationFault } from './plugin-write-lease.mjs'
 
 export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
   const startedAt = Date.now()
@@ -28,6 +27,7 @@ export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
       `device:identity-lock:${ownerId}`,
     ]).trim() === '1'
   let rowLock
+  let observer
   let deletion
   try {
     rowLock = await holdDeviceRegistrationRow(cloud, ownerId, recordId)
@@ -41,6 +41,8 @@ export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
       Boolean,
       'Cloud registration did not lock its database-to-online transition'
     )
+    // Subscribe after registration holds the lock and before deletion attempts to acquire it.
+    observer = await holdPluginCoordinationFault(cloud, 'observe-device-identity', ownerId)
     const requestId = `device-delete-race-${process.pid}-${recordId}`
     const response = fetch(
       `${cloud.backendUrl}/api/devices/records/${recordId}?offline_only=true`,
@@ -54,12 +56,7 @@ export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
       value => ({ value }),
       error => ({ error })
     )
-    await until(
-      () => readFile(cloud.backendLogPath, 'utf8'),
-      log =>
-        log.split('\n').some(line => line.includes(requestId) && line.includes('request : DELETE')),
-      'The competing deletion never reached the real Python handler'
-    )
+    await observer.waitFor('lease-set', 3000)
     // This negative observation window proves removal cannot finish while registration is held.
     const completedWhileHeld = await Promise.race([
       deletion.then(() => true),
@@ -72,6 +69,7 @@ export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
       'Registration released its identity lock before publication'
     )
     await rowLock.release()
+    await observer.release()
     const result = await deletion
     if (result.error) throw result.error
     assert.equal(
@@ -96,6 +94,7 @@ export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
     )
   } finally {
     await rowLock?.release()
+    await observer?.release()
     if (deletion) await deletion
   }
 }

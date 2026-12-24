@@ -24,7 +24,6 @@ router = APIRouter(
 
 
 @trace_sync("download_attachment", "attachments.internal")
-@router.get("/{attachment_id}/download")
 def download_attachment(attachment_id: int, db: Session = Depends(get_db)) -> Response:
     """Download attachment binary content for converter service.
 

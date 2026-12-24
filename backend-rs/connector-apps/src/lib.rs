@@ -8,7 +8,7 @@
 
 use std::{future::Future, sync::Arc};
 use wegent_backend_config as config;
-use wegent_http_compat as http_compat;
+use wegent_http_compat::{self as http_compat, log_safe_request_id};
 use wegent_identity::{auth, jwt_compat, sensitive_data, task_token};
 use wegent_python_compat::json_compat;
 
@@ -19,6 +19,8 @@ mod admin_connector_apps;
 mod apps_catalog;
 mod apps_installed;
 mod connector_runtime;
+mod connector_status;
+pub use connector_status::{ConnectorStatus, connector_status};
 mod execution_apps;
 pub mod external_authorization;
 mod mcp_server;
@@ -53,15 +55,6 @@ async fn with_request_id<T>(
         .await
 }
 
-fn log_safe_request_id(value: &str) -> Option<&str> {
-    (!value.is_empty()
-        && value.len() <= 128
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte)))
-    .then_some(value)
-}
-
 fn request_id() -> Option<String> {
     REQUEST_ID.try_with(Clone::clone).ok().flatten()
 }
@@ -89,10 +82,12 @@ mod request_id_tests {
 }
 
 pub use apps_installed::connection::{ConnectorCredentialError, connected_access_token};
+pub use apps_installed::db::has_connector_history;
+pub use apps_installed::mcp::list_tools_for_transport;
 pub use apps_installed::service::ConnectorApp;
 pub use execution_apps::{
     ConnectorAppAvailability, ExecutionApp, ExecutionApps, connector_app_availability,
-    execution_apps, mcp_endpoint_key,
+    execution_apps, mcp_endpoint_key, subscription_apps,
 };
 
 #[cfg(feature = "test-support")]

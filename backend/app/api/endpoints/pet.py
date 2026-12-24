@@ -18,7 +18,6 @@ router = APIRouter()
 
 
 @trace_async()
-@router.get("", response_model=PetResponse)
 async def get_current_user_pet(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),
@@ -32,7 +31,6 @@ async def get_current_user_pet(
 
 
 @trace_async()
-@router.put("", response_model=PetResponse)
 async def update_current_user_pet(
     pet_update: PetUpdate,
     db: Session = Depends(get_db),
@@ -52,7 +50,6 @@ async def update_current_user_pet(
 
 
 @trace_async()
-@router.post("/reset", response_model=PetResponse)
 async def reset_current_user_pet(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),

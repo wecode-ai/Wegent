@@ -3,12 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    cell::OnceCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::PathBuf,
     str::FromStr,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{Arc, Mutex},
 };
 
 use chrono::{DateTime, Datelike, Duration, Utc};
@@ -18,24 +17,33 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+mod index;
 mod stand_in_memory;
 mod stand_in_review;
+mod storage;
+use index::CalendarIndex;
 pub use stand_in_memory::{memory_review, MEMORY_REVIEW_INSTRUCTIONS, MEMORY_REVIEW_TEMPLATE};
 pub use stand_in_review::{weekly_review, WEEKLY_REVIEW_INSTRUCTIONS, WEEKLY_REVIEW_TEMPLATE};
+use storage::prune_runs;
+#[cfg(test)]
+use storage::{migrate_automation_state, read_state};
 
 const AUTOMATION_STORE_VERSION: u64 = 2;
 const DEFAULT_TIMEZONE: &str = "UTC";
 const MAX_RUNS_PER_AUTOMATION: usize = 100;
-type SharedAutomationState = Arc<Mutex<AutomationState>>;
-type AutomationStateRegistry = Mutex<HashMap<PathBuf, Weak<Mutex<AutomationState>>>>;
-
-static AUTOMATION_STATE_REGISTRY: OnceLock<AutomationStateRegistry> = OnceLock::new();
 
 #[derive(Clone)]
 pub struct AutomationStore {
     path: PathBuf,
     state: Arc<Mutex<AutomationState>>,
-    calendar_owner: Option<i64>,
+    scope: ScheduleScope,
+}
+
+#[derive(Clone, Copy)]
+enum ScheduleScope {
+    Runtime,
+    Personal,
+    Calendar(i64),
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -47,7 +55,7 @@ struct AutomationState {
     #[serde(skip)]
     run_positions: BTreeMap<String, usize>,
     #[serde(skip)]
-    calendar_index: OnceCell<Arc<CalendarIndex>>,
+    calendar_index: CalendarIndex,
     #[serde(skip)]
     restored_active_run_ids: HashSet<String>,
     #[serde(skip)]
@@ -56,6 +64,8 @@ struct AutomationState {
     stand_in_memory_initialized: std::collections::HashSet<i64>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pending_memory_evaluations: BTreeMap<i64, BTreeSet<String>>,
+    #[serde(skip)]
+    evaluation_cursors: BTreeMap<i64, String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -64,49 +74,6 @@ struct StoredRun {
     run: AutomationRun,
     #[serde(skip)]
     position: usize,
-}
-
-impl AutomationState {
-    fn push_run(&mut self, run: AutomationRun) {
-        self.calendar_index.take();
-        let position = self.runs.len();
-        self.run_positions.insert(run.id.clone(), position);
-        self.runs.push(StoredRun { run, position });
-    }
-}
-
-#[derive(Default)]
-struct CalendarIndex {
-    by_owner: HashMap<i64, Vec<String>>,
-    runs_by_automation: HashMap<String, Vec<usize>>,
-}
-
-impl AutomationState {
-    fn calendar_index(&self) -> &CalendarIndex {
-        self.calendar_index.get_or_init(|| {
-            let mut index = CalendarIndex::default();
-            for item in self.automations.values() {
-                if let Some(owner) = item.task_request["standInOwner"]["userId"].as_i64() {
-                    index
-                        .by_owner
-                        .entry(owner)
-                        .or_default()
-                        .push(item.id.clone());
-                }
-            }
-            for (position, stored) in self.runs.iter().enumerate() {
-                let run = &stored.run;
-                if run.coordination.is_some() {
-                    index
-                        .runs_by_automation
-                        .entry(run.automation_id.clone())
-                        .or_default()
-                        .push(position);
-                }
-            }
-            Arc::new(index)
-        })
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -290,70 +257,41 @@ pub enum AutomationRunStatus {
 }
 
 impl AutomationStore {
-    pub fn new(path: PathBuf) -> Self {
-        let state = shared_state(&path);
-        Self {
-            path,
-            state,
-            calendar_owner: None,
-        }
-    }
-
     /// Scope remote operations to the verified owner's assistant calendars.
     pub fn for_assistant_calendar(&self, owner: i64) -> Self {
         Self {
-            calendar_owner: Some(owner),
+            scope: ScheduleScope::Calendar(owner),
+            ..self.clone()
+        }
+    }
+
+    /// Assistant calendars must use the verified role's calendar operations.
+    pub fn for_personal_automations(&self) -> Self {
+        Self {
+            scope: ScheduleScope::Personal,
             ..self.clone()
         }
     }
 
     fn permits(&self, automation: &Automation) -> bool {
-        self.calendar_owner.is_none_or(|owner| {
-            let identity = &automation.task_request["standInOwner"];
-            automation.task_request["standInCalendar"].is_object()
-                && identity["userId"].as_i64() == Some(owner)
-                && identity["roleId"].as_str().is_some_and(|id| !id.is_empty())
-                && matches!(automation.conversation_mode, ConversationMode::Independent)
-                && automation.continuation_payload.is_none()
-        })
+        match self.scope {
+            ScheduleScope::Runtime => true,
+            ScheduleScope::Personal => !automation.task_request["standInOwner"].is_object(),
+            ScheduleScope::Calendar(owner) => {
+                let identity = &automation.task_request["standInOwner"];
+                automation.task_request["standInCalendar"].is_object()
+                    && identity["userId"].as_i64() == Some(owner)
+                    && identity["roleId"].as_str().is_some_and(|id| !id.is_empty())
+                    && matches!(automation.conversation_mode, ConversationMode::Independent)
+                    && automation.continuation_payload.is_none()
+            }
+        }
     }
 
     fn require_permitted(&self, automation: &Automation) -> Result<(), String> {
         self.permits(automation)
             .then_some(())
             .ok_or_else(|| "automation not found".to_owned())
-    }
-
-    pub fn list(&self) -> Vec<Automation> {
-        let Ok(state) = self.state.lock() else {
-            return Vec::new();
-        };
-        let mut items: Vec<_> = if let Some(owner) = self.calendar_owner {
-            state
-                .calendar_index()
-                .by_owner
-                .get(&owner)
-                .into_iter()
-                .flatten()
-                .filter_map(|id| state.automations.get(id))
-                .filter(|item| self.permits(item))
-                .cloned()
-                .collect()
-        } else {
-            state.automations.values().cloned().collect()
-        };
-        items.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
-        items
-    }
-
-    pub fn get(&self, automation_id: &str) -> Option<Automation> {
-        self.state
-            .lock()
-            .ok()?
-            .automations
-            .get(automation_id)
-            .filter(|item| self.permits(item))
-            .cloned()
     }
 
     pub fn create(&self, mut automation: Automation) -> Result<Automation, String> {
@@ -378,11 +316,11 @@ impl AutomationStore {
         if stand_in_review::duplicate_review(&state, &automation) {
             return Err("This stand-in review template already exists for the account".into());
         }
-        state.calendar_index.take();
-        state
-            .automations
-            .insert(automation.id.clone(), automation.clone());
-        self.write_state(&state)?;
+        state.put_automation(automation.clone());
+        if let Err(error) = self.write_state(&state) {
+            state.remove_automation(&automation.id);
+            return Err(error);
+        }
         Ok(automation)
     }
 
@@ -417,14 +355,9 @@ impl AutomationStore {
         } else {
             initial_next_run_checked(&next.schedule, &next.timezone, now)?
         };
-        if existing.task_request["standInOwner"]["userId"]
-            != next.task_request["standInOwner"]["userId"]
-        {
-            state.calendar_index.take();
-        }
-        state.automations.insert(next.id.clone(), next.clone());
+        state.put_automation(next.clone());
         if let Err(error) = self.write_state(&state) {
-            state.automations.insert(existing.id.clone(), existing);
+            state.put_automation(existing);
             return Err(error);
         }
         Ok(next)
@@ -435,12 +368,11 @@ impl AutomationStore {
         if let Some(item) = state.automations.get(automation_id) {
             self.require_permitted(item)?;
         }
-        let Some(existing) = state.automations.remove(automation_id) else {
+        let Some(existing) = state.remove_automation(automation_id) else {
             return Ok(false);
         };
-        state.calendar_index.take();
         if let Err(error) = self.write_state(&state) {
-            state.automations.insert(automation_id.to_owned(), existing);
+            state.put_automation(existing);
             return Err(error);
         }
         Ok(true)
@@ -555,7 +487,7 @@ impl AutomationStore {
                     updated.next_run_at = next;
                 }
             }
-            state.automations.insert(automation_id, updated.clone());
+            state.put_automation(updated.clone());
             state.push_run(run.clone());
             if status == AutomationRunStatus::Pending {
                 due.push((updated, run));
@@ -693,38 +625,6 @@ impl AutomationStore {
         automation_id
     }
 
-    pub fn list_runs(&self, automation_id: Option<&str>) -> Vec<AutomationRun> {
-        if let Some(owner) = self.calendar_owner {
-            let (Some(id), Ok(state)) = (automation_id, self.state.lock()) else {
-                return Vec::new();
-            };
-            if !state
-                .automations
-                .get(id)
-                .is_some_and(|item| self.permits(item))
-            {
-                return Vec::new();
-            }
-            let mut runs: Vec<_> = state
-                .calendar_index()
-                .runs_by_automation
-                .get(id)
-                .into_iter()
-                .flatten()
-                .map(|position| &state.runs[*position].run)
-                .filter(|run| {
-                    run.coordination
-                        .as_ref()
-                        .is_some_and(|binding| binding.user_id == owner)
-                })
-                .cloned()
-                .collect();
-            runs.sort_by_key(|run| std::cmp::Reverse(run.created_at));
-            return runs;
-        }
-        self.list_matching_runs(|run| automation_id.is_none_or(|id| run.automation_id == id))
-    }
-
     pub fn reconcile_interrupted_runs(
         &self,
         resumable_run_ids: &HashSet<&str>,
@@ -784,34 +684,6 @@ impl AutomationStore {
         next.interrupted_run_ids.clear();
         *state = next;
         Ok(reconciled)
-    }
-
-    pub fn list_matching_runs(
-        &self,
-        matches_run: impl Fn(&AutomationRun) -> bool,
-    ) -> Vec<AutomationRun> {
-        let Ok(state) = self.state.lock() else {
-            return Vec::new();
-        };
-        let mut runs = state
-            .runs
-            .iter()
-            .map(|stored| &stored.run)
-            .filter(|run| matches_run(run))
-            .cloned()
-            .collect::<Vec<_>>();
-        runs.sort_by_key(|run| std::cmp::Reverse(run.created_at));
-        runs
-    }
-
-    pub fn get_run(&self, id: &str) -> Option<AutomationRun> {
-        let state = self.state.lock().ok()?;
-        state
-            .runs
-            .get(*state.run_positions.get(id)?)
-            .map(|stored| &stored.run)
-            .filter(|run| run.id == id)
-            .cloned()
     }
 
     pub fn settle_coordinated_run(
@@ -896,31 +768,14 @@ impl AutomationStore {
             }
             return Err(error);
         }
+        let AutomationState {
+            calendar_index,
+            runs,
+            ..
+        } = &mut *state;
+        calendar_index.update_active_run(&runs[position].run);
         Ok(())
     }
-
-    fn lock_state(&self) -> Result<std::sync::MutexGuard<'_, AutomationState>, String> {
-        self.state
-            .lock()
-            .map_err(|_| "automation store lock is poisoned".to_owned())
-    }
-
-    fn write_state(&self, state: &AutomationState) -> Result<(), String> {
-        write_state_file(&self.path, state)
-    }
-}
-
-fn shared_state(path: &PathBuf) -> SharedAutomationState {
-    let registry = AUTOMATION_STATE_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
-    let Ok(mut states) = registry.lock() else {
-        return Arc::new(Mutex::new(read_state(path)));
-    };
-    if let Some(state) = states.get(path).and_then(Weak::upgrade) {
-        return state;
-    }
-    let state = Arc::new(Mutex::new(read_state(path)));
-    states.insert(path.clone(), Arc::downgrade(&state));
-    state
 }
 
 fn initial_next_run(
@@ -1130,124 +985,6 @@ fn validate_automation(automation: &Automation) -> Result<(), String> {
         AutomationSchedule::OneTime { .. } | AutomationSchedule::Interval { .. } => {}
     }
     Ok(())
-}
-
-fn prune_runs(state: &mut AutomationState) {
-    let run_count = state.runs.len();
-    if state.calendar_index.get().is_some()
-        && state
-            .runs
-            .windows(2)
-            .any(|runs| runs[0].run.created_at < runs[1].run.created_at)
-    {
-        state.calendar_index.take();
-    }
-    let mut counts = HashMap::<String, usize>::new();
-    state
-        .runs
-        .sort_by_key(|stored| std::cmp::Reverse(stored.run.created_at));
-    let mut position = 0;
-    state.runs.retain_mut(|stored| {
-        let run = &stored.run;
-        let evaluation_pending = run
-            .coordination
-            .as_ref()
-            .and_then(|binding| state.pending_memory_evaluations.get(&binding.user_id))
-            .is_some_and(|ids| ids.contains(&run.id));
-        let keep = if evaluation_pending
-            || matches!(
-                run.status,
-                AutomationRunStatus::Pending | AutomationRunStatus::Running
-            ) {
-            true
-        } else {
-            let count = counts.entry(run.automation_id.clone()).or_default();
-            *count += 1;
-            *count <= MAX_RUNS_PER_AUTOMATION
-        };
-        if keep {
-            if stored.position != position {
-                if let Some(indexed) = state
-                    .run_positions
-                    .get_mut(&run.id)
-                    .filter(|indexed| **indexed == stored.position)
-                {
-                    *indexed = position;
-                }
-                stored.position = position;
-            }
-            position += 1;
-        } else if state.run_positions.get(&run.id) == Some(&stored.position) {
-            state.run_positions.remove(&run.id);
-        }
-        keep
-    });
-    if state.runs.len() != run_count {
-        state.calendar_index.take();
-    }
-}
-
-fn read_state(path: &PathBuf) -> AutomationState {
-    let mut state = fs::read(path)
-        .ok()
-        .and_then(|payload| serde_json::from_slice(&payload).ok())
-        .unwrap_or_else(|| AutomationState {
-            version: AUTOMATION_STORE_VERSION,
-            ..AutomationState::default()
-        });
-    if migrate_automation_state(&mut state, Utc::now()) {
-        let _ = write_state_file(path, &state);
-    }
-    for (position, stored) in state.runs.iter_mut().enumerate() {
-        state
-            .run_positions
-            .entry(stored.run.id.clone())
-            .or_insert(position);
-        stored.position = position;
-    }
-    // Only runs read from disk can belong to a stopped Executor. Multiple
-    // handlers can share this store with a scheduler already running.
-    state.restored_active_run_ids = state
-        .runs
-        .iter()
-        .map(|stored| &stored.run)
-        .filter(|run| {
-            matches!(
-                run.status,
-                AutomationRunStatus::Pending | AutomationRunStatus::Running
-            ) && run.coordination.is_none()
-                && !state
-                    .automations
-                    .get(&run.automation_id)
-                    .is_some_and(|automation| automation.task_request["standInOwner"].is_object())
-        })
-        .map(|run| run.id.clone())
-        .collect();
-    state
-}
-
-fn migrate_automation_state(state: &mut AutomationState, now: DateTime<Utc>) -> bool {
-    if state.version >= AUTOMATION_STORE_VERSION {
-        return false;
-    }
-    for automation in state.automations.values_mut() {
-        if automation.enabled && matches!(&automation.schedule, AutomationSchedule::Cron { .. }) {
-            automation.next_run_at =
-                initial_next_run(&automation.schedule, &automation.timezone, now);
-        }
-    }
-    state.version = AUTOMATION_STORE_VERSION;
-    true
-}
-
-fn write_state_file(path: &PathBuf, state: &AutomationState) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let payload = serde_json::to_vec_pretty(state).map_err(|error| error.to_string())?;
-    let temp_path = path.with_extension("json.tmp");
-    fs::write(&temp_path, payload).map_err(|error| error.to_string())?;
-    fs::rename(temp_path, path).map_err(|error| error.to_string())
 }
 
 fn default_timezone() -> String {

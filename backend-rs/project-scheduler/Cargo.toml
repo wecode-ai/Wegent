@@ -27,3 +27,7 @@ wegent-project-polling = { workspace = true }
 wegent-protocol = { workspace = true }
 wegent-python-compat = { workspace = true }
 wegent-storage = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+wegent-backend-test-support.workspace = true

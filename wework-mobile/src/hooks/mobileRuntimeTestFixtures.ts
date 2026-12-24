@@ -23,7 +23,8 @@ const mocks = vi.hoisted(() => ({
   lifecycleSubscribe: vi.fn(),
   conversationSubscribe: vi.fn(),
   subscribeReady: vi.fn(),
-  setGoal: vi.fn(),
+  randomUUID: vi.fn(() => 'user-message-id'),
+  guideTask: vi.fn(),
   sendMessage: vi.fn(),
   cachedDevices: [] as DeviceInfo[],
   streamInventory: vi.fn(),
@@ -31,7 +32,7 @@ const mocks = vi.hoisted(() => ({
 }))
 export { mocks }
 export const emptyWork = { projects: [], chats: [], totalTasks: 0 }
-vi.mock('expo-crypto', () => ({ randomUUID: () => 'user-message-id' }))
+vi.mock('expo-crypto', () => ({ randomUUID: mocks.randomUUID }))
 vi.mock('@/services/phoneLocalProfile', () => ({
   PHONE_LOCAL_USER: { id: 0, user_name: 'local', email: 'local@wework.local' },
 }))
@@ -73,9 +74,9 @@ vi.mock('@/services/runtimeApi', () => ({
     getTranscript = mocks.transcript
     preflightWorkspace = mocks.preflight
     createConversation = mocks.create
-    setGoal = mocks.setGoal
     getHomeDirectory = mocks.homeDirectory
     createDirectory = mocks.createDirectory
+    guideTask = mocks.guideTask
     sendMessage = mocks.sendMessage
   },
 }))
@@ -201,7 +202,7 @@ export function resetMobileRuntimeMocks() {
   mocks.lifecycleSubscribe.mockClear()
   mocks.conversationSubscribe.mockClear()
   mocks.subscribeReady.mockReset().mockResolvedValue(undefined)
-  mocks.setGoal.mockReset().mockResolvedValue({ accepted: true })
+  mocks.guideTask.mockReset().mockResolvedValue({ accepted: true })
   mocks.sendMessage.mockReset().mockResolvedValue({ accepted: true })
   mocks.homeDirectory.mockReset().mockImplementation(async () => {
     mocks.order.push('home_dir')

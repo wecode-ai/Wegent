@@ -24,57 +24,29 @@ fn main() -> Result<(), wegent_backend_rs::BoxError> {
 }
 
 async fn run() -> Result<(), wegent_backend_rs::BoxError> {
-    let mut args = std::env::args().skip(1);
-    let mut command = Vec::new();
-    while let Some(arg) = args.next() {
-        if arg == "--env-file" {
-            args.next();
-        } else if !arg.starts_with("--env-file=") {
-            command.push(arg);
-        }
-    }
+    let command = wegent_backend_rs::migrations::command_args();
     if !command.is_empty() {
-        return database_command(&command).await;
+        return wegent_backend_rs::migrations::database_command(&command).await;
     }
     let config = HybridConfig::from_env()?;
     let state = Arc::new(build_prepared_app_state().await?);
     use wegent_backend_rs::dingtalk_chatbot_runtime::{DefaultStaffMapper, serve_with_dingtalk};
-    let application = Application::build(Arc::clone(&state)).await?;
+    let application = Application::build(Arc::clone(&state))
+        .await?
+        .with_background_jobs(|registry| {
+            let observations =
+                wegent_backend_rs::config::env_or_dotenv("WEGENT_RS_RUNTIME_OBSERVATIONS_ENABLED")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+            wegent_backend_rs::background_jobs::register_standalone_jobs(
+                registry,
+                state.clone(),
+                observations,
+            )
+        })?;
     serve_with_dingtalk(
         state,
         |_| Ok(DefaultStaffMapper),
         run_hybrid(config, application),
     )
     .await
-}
-
-async fn database_command(command: &[String]) -> Result<(), wegent_backend_rs::BoxError> {
-    use wegent_backend_rs::{config::DatabaseConfig, migrations};
-    if command.iter().map(String::as_str).eq(["db", "validate"]) {
-        let graph = migrations::graph::Graph::load()?;
-        println!(
-            "{} migrations; latest revision {}",
-            graph.revisions.len(),
-            graph.head
-        );
-        return Ok(());
-    }
-    let config = DatabaseConfig::from_env()?;
-    let mysql = migrations::connect(&config.mysql_url())?;
-    match command.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["db", "status" | "current"] => {
-            migrations::status(&mysql).await?;
-            println!("current: {:?}; latest: {}",migrations::current(&mysql).await?,migrations::graph::Graph::load()?.head);
-        }
-        ["db", "upgrade"] => migrations::upgrade(&mysql).await?,
-        ["db", "downgrade", target] => migrations::downgrade(&mysql, target).await?,
-        ["db", "init"] => {
-            wegent_backend_rs::initialization::yaml(&mysql).await?;
-            wegent_backend_rs::initialization::plugins(&mysql).await?;
-            wegent_backend_rs::initialization::cloud_plugins(&mysql).await?;
-        }
-        _ => return Err("usage: wegent-backend-rs [--env-file PATH] [db status|upgrade|downgrade REVISION|init]".into()),
-    }
-    mysql.close().await;
-    Ok(())
 }

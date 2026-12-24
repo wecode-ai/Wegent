@@ -11,7 +11,19 @@
 //! [`IntoHttpError`] to keep the recorded response bodies byte-compatible.
 #![deny(unsafe_code)]
 
+pub mod validation;
+
 use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response, StatusCode};
+
+/// Keep untrusted correlation headers bounded and safe for structured logs.
+pub fn log_safe_request_id(value: &str) -> Option<&str> {
+    (!value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte)))
+    .then_some(value)
+}
 
 /// A mapped FastAPI-style HTTP failure: status, JSON body, and extra headers.
 #[derive(Debug)]

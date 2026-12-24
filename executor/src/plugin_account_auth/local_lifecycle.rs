@@ -10,7 +10,7 @@ use crate::local::backend::LocalBackendTransport;
 use serde_json::{json, Value};
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -22,11 +22,61 @@ use tokio::{
     task::JoinHandle,
 };
 
+mod admission;
+mod background;
+mod outbox;
+pub(crate) use admission::CommandPermit;
+pub(crate) use background::queue_logout;
+pub(super) use background::resume;
+pub(crate) use background::{login_pending, prepare_login, queue_login, PreparedLogin};
+pub(crate) use outbox::cleanup::finish as finish_logout;
+pub(super) use outbox::logged_out;
+pub(crate) use outbox::pending_at;
+
 pub(super) struct Request {
     payload: Value,
     account_scope: Option<Value>,
+    projection: Option<StatusProjection>,
+    ticket: Option<watch::Receiver<()>>,
     reply: oneshot::Sender<Result<Value, AuthError>>,
 }
+
+struct StatusProjection {
+    scope: AuthorizationScope,
+    root: PathBuf,
+    slug: String,
+    unbound_query: bool,
+}
+
+impl StatusProjection {
+    async fn apply(self, id: u64, response: Value) -> Result<Value, AuthError> {
+        self.scope.ensure_current()?;
+        if self.unbound_query {
+            if let Some((logins, revision)) = super::broker::authorization_epoch() {
+                self.scope.ensure_current()?;
+                logins.observe_status(revision, id, &self.slug, &response);
+            }
+        }
+        if response["probeOutcome"] != "confirmed"
+            || response["managedState"] == "disabled"
+            || !response["connection_id"].is_string()
+        {
+            return Ok(response);
+        }
+        // Serialize the binding write with the next logout, including slow disk I/O.
+        authorization::blocking(move || {
+            self.scope.ensure_current()?;
+            if let (Some(home), Some(account)) = (&self.scope.home, &self.scope.account) {
+                authorization::remember(id, &self.slug, &self.root, &response, home, account)?;
+            }
+            Ok(response)
+        })
+        .await
+    }
+}
+
+const MAX_REQUESTS: usize = 16;
+const MAX_QUEUED_PER_INSTALLATION: usize = 4;
 
 pub(super) fn start<T: super::PluginAuthTransport>(
     transport: T,
@@ -35,70 +85,140 @@ pub(super) fn start<T: super::PluginAuthTransport>(
     reconcile: mpsc::Sender<ReconciliationRequest>,
     pending_logins: Arc<super::automation::PendingLogins>,
 ) -> (mpsc::Sender<Request>, JoinHandle<()>) {
-    let (sender, mut receiver) = mpsc::channel::<Request>(16);
+    use futures_util::{stream::FuturesUnordered, StreamExt};
+    use std::collections::{HashMap, VecDeque};
+
+    let (sender, mut receiver) = mpsc::channel::<Request>(MAX_REQUESTS);
     let task = tokio::spawn(async move {
+        // Keep writes ordered per installation without serializing unrelated plugins.
+        let mut queues = HashMap::<u64, VecDeque<Request>>::new();
+        let mut active = FuturesUnordered::new();
+        let mut outstanding = 0;
         loop {
-            let mut request = tokio::select! {
+            let (id, request) = tokio::select! {
+                biased;
                 _ = cancelled.changed() => break,
-                request = receiver.recv() => match request { Some(value) => value, None => break },
-            };
-            if request.reply.is_closed() {
-                continue;
-            }
-            if transport.account_scope() != request.account_scope {
-                let _ = request
-                    .reply
-                    .send(Err(AuthError("plugin_auth_execution_cancelled")));
-                continue;
-            }
-            let installed_id = request.payload["installed_plugin_id"].as_u64();
-            let action = request.payload["action"].as_str();
-            let scoped = if let Some(id) = installed_id {
-                transport.for_plugin(id, true)
-            } else {
-                transport.clone()
-            };
-            // Native login publishes its targeted registration while holding the write reservation.
-            let target = installed_id.filter(|_| action == Some("logout"));
-            let login_target =
-                installed_id.filter(|_| action == Some("login") && !scoped.uses_native_http());
-            let login_slug = request.payload["connector_slug"]
-                .as_str()
-                .map(str::to_owned);
-            let result = if transport.account_scope() != request.account_scope
-                || scoped.account_scope() != request.account_scope
-            {
-                Err(AuthError("plugin_auth_execution_cancelled"))
-            } else if !transport.available(connected.load(Ordering::Acquire)) {
-                Err(AuthError("plugin_auth_backend_unavailable"))
-            } else {
-                let gateway = NativeAuthGateway::new(scoped);
-                tokio::select! {
-                    biased;
-                    _ = cancelled.changed() => break,
-                    _ = request.reply.closed() => continue,
-                    result = gateway.call(
-                        "plugin.auth.local_lifecycle", request.payload
-                    ) => result,
+                Some(id) = active.next(), if !active.is_empty() => {
+                    outstanding -= 1;
+                    let queue = queues.get_mut(&id).expect("active installation");
+                    let Some(request) = queue.pop_front() else {
+                        queues.remove(&id);
+                        continue;
+                    };
+                    (id, request)
+                }
+                incoming = receiver.recv(), if outstanding < MAX_REQUESTS => {
+                    let Some(request) = incoming else { break };
+                    let Some(id) = request.payload["installed_plugin_id"].as_u64() else {
+                        let _ = request.reply.send(Err(AuthError("plugin_auth_invalid_request")));
+                        continue;
+                    };
+                    if let Some(queue) = queues.get_mut(&id) {
+                        // Reserve the final slot for disconnect. It may pass pending
+                        // reads, but never an earlier write for this installation.
+                        let logout = request.payload["action"] == "logout";
+                        let limit = MAX_QUEUED_PER_INSTALLATION - usize::from(!logout);
+                        if queue.len() >= limit {
+                            let _ = request.reply.send(Err(AuthError("plugin_auth_busy_retry_later")));
+                            continue;
+                        }
+                        if logout {
+                            let position = queue.iter()
+                                .rposition(|prior| prior.payload["action"] != "status")
+                                .map_or(0, |index| index + 1);
+                            queue.insert(position, request);
+                        } else {
+                            queue.push_back(request);
+                        }
+                        outstanding += 1;
+                        continue;
+                    }
+                    outstanding += 1;
+                    queues.insert(id, VecDeque::new());
+                    (id, request)
                 }
             };
-            let result = if transport.account_scope() != request.account_scope {
-                Err(AuthError("plugin_auth_execution_cancelled"))
-            } else {
-                result
-            };
-            if result.as_ref().is_ok_and(|result| result["status"] == "ok") {
-                if let (Some(id), Some(slug)) = (login_target, login_slug) {
-                    pending_logins.submit(id, slug);
-                }
-                if let Some(id) = target {
-                    let _ = reconcile.try_send(ReconciliationRequest::Target(id));
-                }
-            }
-            let _ = request.reply.send(result);
+            active.push(dispatch(
+                id,
+                request,
+                &transport,
+                &connected,
+                &reconcile,
+                &pending_logins,
+            ));
         }
     });
     (sender, task)
+}
+
+async fn dispatch<T: super::PluginAuthTransport>(
+    id: u64,
+    request: Request,
+    transport: &T,
+    connected: &AtomicBool,
+    reconcile: &mpsc::Sender<ReconciliationRequest>,
+    pending_logins: &super::automation::PendingLogins,
+) -> u64 {
+    let Request {
+        payload,
+        account_scope,
+        projection,
+        ticket,
+        mut reply,
+    } = request;
+    if reply.is_closed() || ticket.is_some_and(|ticket| ticket.has_changed().is_err()) {
+        return id;
+    }
+    let scoped = transport.for_plugin(id, true);
+    let action = payload["action"].as_str();
+    let logout = (action == Some("logout")).then(|| {
+        (
+            pending_logins.revision(),
+            payload["connector_slug"].as_str().map(str::to_owned),
+        )
+    });
+    let read_only = action == Some("status");
+    // Native login publishes registration while holding the write reservation.
+    let login = (action == Some("login") && !scoped.uses_native_http())
+        .then(|| payload["connector_slug"].as_str().map(str::to_owned))
+        .flatten();
+    let result =
+        if transport.account_scope() != account_scope || scoped.account_scope() != account_scope {
+            Err(AuthError("plugin_auth_execution_cancelled"))
+        } else if !transport.available(connected.load(Ordering::Acquire)) {
+            Err(AuthError("plugin_auth_backend_unavailable"))
+        } else {
+            let gateway = NativeAuthGateway::new(scoped);
+            // A submitted login must finish before a subsequent logout can be sent.
+            tokio::select! {
+                _ = reply.closed(), if read_only => return id,
+                result = tokio::time::timeout(Duration::from_secs(15), gateway.call(
+                    "plugin.auth.local_lifecycle", payload
+                )) => result.unwrap_or(Err(AuthError("plugin_auth_timeout"))),
+            }
+        };
+    let result = if transport.account_scope() != account_scope {
+        Err(AuthError("plugin_auth_execution_cancelled"))
+    } else {
+        result
+    };
+    if result.as_ref().is_ok_and(|result| result["status"] == "ok") {
+        if let Some(slug) = login {
+            pending_logins.submit(id, slug);
+        }
+        if let Some((revision, slug)) = logout {
+            if let Some(slug) = slug {
+                pending_logins.disconnect(revision, (id, slug));
+            }
+            let _ = reconcile.try_send(ReconciliationRequest::Target(id));
+        }
+    }
+    let result = match (projection, result) {
+        (Some(projection), Ok(response)) => projection.apply(id, response).await,
+        (_, result) => result,
+    };
+    let _ = reply.send(result);
+    id
 }
 
 /// Return None only for a connector without a managed account adapter.
@@ -116,7 +236,37 @@ pub async fn exchange_target(
         let Some(connector) = resolve(root, slug, action == "logout", true).await? else {
             return Ok(None);
         };
-        connector.exchange(action, target, None).await.map(Some)
+        if action == "logout" {
+            background::cancel(root, slug);
+        }
+        let mut status = connector.exchange(action, target, None).await?;
+        if action == "status"
+            && (super::broker::authorization_epoch()
+                .is_some_and(|(logins, _)| logins.registering(connector.id, slug))
+                || target["purpose"] == "managed_recovery"
+                    && outbox::device_login(connector.id, slug)
+                        .await
+                        .is_ok_and(|device| device.login_pending))
+        {
+            status["localSyncPending"] = json!(true);
+        }
+        connector.scope.ensure_current()?;
+        if action == "status"
+            && target["purpose"] == "managed_recovery"
+            && target["accountId"].is_null()
+            && target["connectionId"].is_null()
+            && status["localSyncPending"] != true
+            && status["probeOutcome"] == "confirmed"
+        {
+            if let Some((logins, revision)) = &connector.scope.epoch {
+                logins.observe_connection(
+                    *revision,
+                    (connector.id, slug.to_owned()),
+                    status["reasonCode"] == "plugin_auth_disconnected",
+                );
+            }
+        }
+        Ok(Some(status))
     })
     .await
 }
@@ -144,7 +294,14 @@ pub(crate) async fn register(
             let connector = resolve(root, slug, false, true)
                 .await?
                 .ok_or(AuthError("plugin_auth_package_sync_required"))?;
+            let _hold = background::Delivery::hold(root, slug);
+            let revision = outbox::revision(&connector.scope, connector.id, slug, true).await?;
+            if proof.is_none() {
+                authorization::mark_login(connector.id, slug, connector.scope.clone(), None)
+                    .await?;
+            }
             connector.exchange("login", target, proof).await?;
+            outbox::clear(&connector.scope, revision).await?;
             Ok(connector)
         })
         .await?;
@@ -167,15 +324,23 @@ pub(crate) async fn revoke(
         let Some(connector) = resolve(root, slug, true, true).await? else {
             return Ok(None);
         };
+        scope.ensure_current()?;
+        let hold = background::Delivery::hold(root, slug);
+        let revision = outbox::revision(&connector.scope, connector.id, slug, false).await?;
         let cleanup = authorization::prepare_disconnect(connector.id, slug, scope).await?;
         let response = connector.exchange("logout", &Value::Null, None).await?;
-        Ok(Some((response, cleanup)))
+        Ok(Some((response, cleanup, connector.scope, revision, hold)))
     })
     .await?;
-    let Some((response, cleanup)) = revoked else {
+    let Some((response, cleanup, scope, revision, _hold)) = revoked else {
         return Ok(None);
     };
-    Ok(Some((response, authorization::disconnect(cleanup).await?)))
+    // Keep the generation fenced until its binding has been retired.
+    let unchanged = authorization::disconnect(cleanup).await?;
+    if unchanged {
+        outbox::clear(&scope, revision).await?;
+    }
+    Ok(Some((response, unchanged)))
 }
 
 struct ResolvedConnector<'a> {
@@ -260,14 +425,31 @@ impl ResolvedConnector<'_> {
         target: &Value,
         proof: Option<&AuthorizedAttempt>,
     ) -> Result<Value, AuthError> {
-        let (id, root, slug) = (self.id, self.root, self.slug);
         let payload = self.payload(action, target, proof).await?;
+        let response = self.send(payload, None).await?;
+        project_managed_response(&response, action)
+    }
+
+    async fn send(
+        &self,
+        payload: Value,
+        ticket: Option<watch::Receiver<()>>,
+    ) -> Result<Value, AuthError> {
+        self.scope.ensure_current()?;
         let sender = super::broker::lifecycle_sender()?;
         let (reply, result) = oneshot::channel();
         sender
             .try_send(Request {
+                projection: (payload["action"] == "status").then(|| StatusProjection {
+                    scope: self.scope.clone(),
+                    root: self.root.to_owned(),
+                    slug: self.slug.to_owned(),
+                    unbound_query: payload["account_id"].is_null()
+                        && payload["connection_id"].is_null(),
+                }),
                 payload,
                 account_scope: self.scope.account.clone(),
+                ticket,
                 reply,
             })
             .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
@@ -275,24 +457,7 @@ impl ResolvedConnector<'_> {
             .await
             .map_err(|_| AuthError("plugin_auth_backend_unavailable"))??;
         self.scope.ensure_current()?;
-        let projected = project_managed_response(&response, action)?;
-        if response["probeOutcome"] == "confirmed" && response["managedState"] != "disabled" {
-            if let (Some(home), Some(scope)) = (&self.scope.home, &self.scope.account) {
-                let (home, scope, root, slug, response) = (
-                    home.clone(),
-                    scope.clone(),
-                    root.to_owned(),
-                    slug.to_owned(),
-                    response.clone(),
-                );
-                super::authorization::blocking(move || {
-                    super::authorization::remember(id, &slug, &root, &response, &home, &scope)
-                })
-                .await?;
-                self.scope.ensure_current()?;
-            }
-        }
-        Ok(projected)
+        Ok(response)
     }
 }
 
@@ -325,6 +490,62 @@ fn project_managed_response(response: &Value, action: &str) -> Result<Value, Aut
         })),
         _ => Err(AuthError("plugin_auth_invalid_response")),
     }
+}
+
+#[derive(Default)]
+pub(crate) struct DeviceStatus<'a> {
+    pub login_pending: bool,
+    pub disconnected: bool,
+    pub needs_reconnect: bool,
+    transferred: Option<ResolvedConnector<'a>>,
+}
+
+impl DeviceStatus<'_> {
+    // A completed transfer can leave only the managed binding. This is a
+    // display and logout target, never proof for credential access.
+    pub async fn transferred_account(&self) -> Result<Option<Value>, AuthError> {
+        let Some(connector) = &self.transferred else {
+            return Ok(None);
+        };
+        let binding = connector.payload("status", &Value::Null, None).await?;
+        if binding["connection_id"].is_null() {
+            return Ok(None);
+        }
+        let current = outbox::device_login(connector.id, connector.slug).await?;
+        connector.scope.ensure_current()?;
+        if current.revoking || current.login_pending {
+            return Ok(None);
+        }
+        Ok(Some(json!({
+            "status":"ok", "actionScope":"managed", "localAvailable":false,
+            "accountId":binding["account_id"], "connectionId":binding["connection_id"]
+        })))
+    }
+}
+
+pub(crate) async fn device_state<'a>(
+    root: &'a Path,
+    slug: &'a str,
+) -> Result<DeviceStatus<'a>, AuthError> {
+    if AuthorizationScope::capture().account.is_none() {
+        return Ok(Default::default());
+    }
+    let Some(connector) = resolve(root, slug, true, true).await? else {
+        return Ok(Default::default());
+    };
+    let state = outbox::device_login(connector.id, slug).await?;
+    connector.scope.ensure_current()?;
+    Ok(DeviceStatus {
+        login_pending: state.login_pending,
+        disconnected: state.login == Some(false),
+        needs_reconnect: !state.login_pending
+            && connector
+                .scope
+                .epoch
+                .as_ref()
+                .is_some_and(|(logins, _)| logins.needs_reconnect(connector.id, slug)),
+        transferred: (!state.login_pending && !state.revoking).then_some(connector),
+    })
 }
 
 /// Resolve a managed installation ID for any connector with `accountAuth`,

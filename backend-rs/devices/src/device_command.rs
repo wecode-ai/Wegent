@@ -43,6 +43,9 @@ use crate::device_identity::{DeviceKindRow, resolve_owned_device_alias};
 use crate::device_online_state::read_online_state;
 use crate::http_compat::FastApiError;
 
+mod observation;
+pub use observation::{ObservationCommand, ObservationRpc};
+
 /// `DeviceNamespace("/local-executor")`.
 const LOCAL_EXECUTOR_NAMESPACE: &str = "/local-executor";
 /// `LocalDeviceCommandService.execute_command`'s event name.
@@ -106,12 +109,27 @@ async fn execute_device_command(
     #[auth] user: SessionUser,
 ) -> Result<DeviceCommandResponse, FastApiError> {
     let request = DeviceCommandRequest::validated(&body)?;
+    // Observation commands are owned Runtime operations, never shell commands.
+    // The Runtime resolves the owner and the live installation in one lookup.
+    if let Some(command) = ObservationCommand::parse(&request)? {
+        return command
+            .execute(state, i64::from(user.0.id), &device_id)
+            .await;
+    }
     let services = DeviceCommandServices {
         mysql: &state.mysql,
         redis: state.redis.as_ref(),
         socketio_rpc: state.socketio_rpc.as_deref(),
     };
-    execute_owned_command(&services, i64::from(user.0.id), &device_id, request, false).await
+    execute_owned_command(
+        &services,
+        i64::from(user.0.id),
+        &device_id,
+        request,
+        CommandOrigin::Public,
+    )
+    .await
+    .and_then(response_from_result)
 }
 
 /// Internal artifact delivery is a bounded, read-only owner operation. It does
@@ -137,9 +155,134 @@ pub async fn task_artifact(
             timeout_seconds: 60,
             max_output_bytes: 2 * 1024 * 1024,
         },
-        true,
+        CommandOrigin::Artifact,
     )
     .await
+    .and_then(response_from_result)
+}
+
+/// Internal Project folder preparation. Only the service-selected operations
+/// can use the App route. Public requests retain their remote-control gate.
+pub async fn workspace_command(
+    state: &DevicesState,
+    user_id: i64,
+    device_id: &str,
+    request: DeviceCommandRequest,
+) -> Result<Value, FastApiError> {
+    let services = DeviceCommandServices {
+        mysql: &state.mysql,
+        redis: state.redis.as_ref(),
+        socketio_rpc: state.socketio_rpc.as_deref(),
+    };
+    execute_owned_command(
+        &services,
+        user_id,
+        device_id,
+        request,
+        CommandOrigin::Workspace,
+    )
+    .await
+    .map(Value::Object)
+}
+
+#[derive(Clone, Copy)]
+enum CommandOrigin {
+    Public,
+    Artifact,
+    Workspace,
+    GitSync,
+}
+
+fn check_git_target(device: &DeviceKindRow) -> Result<(), FastApiError> {
+    if !matches!(
+        device_kind_type(device)?,
+        Some(DeviceType::Remote | DeviceType::Cloud)
+    ) {
+        return Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "Only cloud or remote devices support Git credential synchronization",
+        ));
+    }
+    if device
+        .json
+        .pointer("/spec/bindShell")
+        .is_some_and(|v| v != "claudecode")
+    {
+        return Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "Only ClaudeCode devices support Git credential synchronization",
+        ));
+    }
+    Ok(())
+}
+
+pub async fn require_git_target(
+    state: &DeviceCommandServices<'_>,
+    user_id: i64,
+    device_id: &str,
+) -> Result<(), FastApiError> {
+    let device = resolve_owned_device_alias(state.mysql, user_id, device_id)
+        .await
+        .map_err(|_| unhandled())?
+        .ok_or_else(|| FastApiError::not_found("Device not found or access denied"))?;
+    check_git_target(&device)?;
+    let route = if device_kind_type(&device)? == Some(DeviceType::Cloud) {
+        device
+            .json
+            .pointer("/spec/cloudConfig/deviceId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(device_id)
+    } else {
+        device_id
+    };
+    if !read_online_state::<Value>(state.redis, user_id, route)
+        .await?
+        .is_some_and(|s| s["status"] == "online")
+    {
+        return Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "The selected device must be online and idle",
+        ));
+    }
+    Ok(())
+}
+
+/// Dedicated owner-only operation. The public command route cannot supply this origin.
+pub async fn sync_git_accounts(
+    state: &DeviceCommandServices<'_>,
+    user_id: i64,
+    device_id: &str,
+    payload: String,
+) -> Result<Map<String, Value>, FastApiError> {
+    execute_owned_command(
+        state,
+        user_id,
+        device_id,
+        DeviceCommandRequest {
+            command_key: "sync_git_credentials".into(),
+            path: None,
+            args: Vec::new(),
+            cwd: None,
+            env: vec![("WEGENT_SECRET_GIT_CREDENTIALS".into(), payload)],
+            timeout_seconds: 90,
+            max_output_bytes: 65536,
+        },
+        CommandOrigin::GitSync,
+    )
+    .await
+}
+
+fn workspace_operation(key: &str) -> bool {
+    matches!(
+        key,
+        "project_folder_status"
+            | "mkdir_p"
+            | "git_clone"
+            | "git_fetch"
+            | "git_checkout"
+            | "git_config"
+    )
 }
 
 async fn execute_owned_command(
@@ -147,8 +290,14 @@ async fn execute_owned_command(
     user_id: i64,
     device_id: &str,
     request: DeviceCommandRequest,
-    artifact_read: bool,
-) -> Result<DeviceCommandResponse, FastApiError> {
+    origin: CommandOrigin,
+) -> Result<Map<String, Value>, FastApiError> {
+    let allow_app = match origin {
+        CommandOrigin::Public | CommandOrigin::GitSync => false,
+        CommandOrigin::Artifact => app_artifact_read_allowed(true, &request.command_key),
+        CommandOrigin::Workspace if workspace_operation(&request.command_key) => true,
+        CommandOrigin::Workspace => return Err(unhandled()),
+    };
     // `device_service.get_device_by_device_id`.
     let device = resolve_owned_device_alias(state.mysql, user_id, device_id)
         .await
@@ -163,7 +312,9 @@ async fn execute_owned_command(
 
     let device_type = device_kind_type(&device)?;
 
-    if is_internal_command_key(&request.command_key) {
+    if matches!(origin, CommandOrigin::GitSync) {
+        check_git_target(&device)?;
+    } else if is_internal_command_key(&request.command_key) {
         return Err(device_command_error(format!(
             "Device command key '{}' is not available through the command API",
             request.command_key
@@ -186,7 +337,7 @@ async fn execute_owned_command(
         &request,
         &device,
         device_type,
-        artifact_read,
+        allow_app,
     )
     .await?;
 
@@ -259,7 +410,7 @@ async fn execute_owned_command(
         exit_code = ?result.get("exit_code"),
         "device command completed"
     );
-    response_from_result(result)
+    Ok(result)
 }
 
 /// `_resolve_dispatch_device_id`: the remote-control policy, registered
@@ -271,7 +422,7 @@ async fn resolve_dispatch_device_id(
     request: &DeviceCommandRequest,
     device: &DeviceKindRow,
     device_type: Option<DeviceType>,
-    artifact_read: bool,
+    allow_app: bool,
 ) -> Result<String, FastApiError> {
     let Some(device_type) = device_type else {
         return Err(device_command_error(
@@ -280,9 +431,7 @@ async fn resolve_dispatch_device_id(
     };
 
     // `not allow_app_device and not remote_control_is_enabled(device_type)`.
-    if device_type == DeviceType::App
-        && !app_artifact_read_allowed(artifact_read, &request.command_key)
-    {
+    if device_type == DeviceType::App && !allow_app {
         return Err(device_command_error(REMOTE_CONTROL_DISABLED_MESSAGE));
     }
 
@@ -493,7 +642,12 @@ fn command_payload(
         "max_output_bytes".to_string(),
         Value::Number(max_output_bytes.into()),
     );
-    add_executor_command_key(&mut payload, &request.command_key, native_git);
+    let home = crate::device_commands::native_home_query(
+        &request.command_key,
+        request.args.is_empty(),
+        request.env.is_empty(),
+    );
+    add_executor_command_key(&mut payload, &request.command_key, native_git || home);
     Value::Object(payload)
 }
 
@@ -547,6 +701,21 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn workspace_commands_are_limited_to_folder_preparation() {
+        assert!(workspace_operation("project_folder_status"));
+        assert!(workspace_operation("git_clone"));
+        for key in [
+            "task_artifact",
+            "environment_prepare",
+            "sync_git_credentials",
+            "workspace_tree",
+            "pwd",
+        ] {
+            assert!(!workspace_operation(key));
+        }
+    }
+
     fn request() -> DeviceCommandRequest {
         DeviceCommandRequest {
             command_key: "workspace_tree".to_string(),
@@ -589,6 +758,19 @@ mod tests {
         request.cwd = None;
         let payload = command_payload(&request, "pwd", &["pwd".to_string()], 60, 1024, false);
         assert_eq!(payload["cwd"], Value::Null);
+    }
+
+    #[test]
+    fn home_query_preserves_arguments_and_environment() {
+        let mut req = request();
+        req.command_key = "home_dir".into();
+        let build = |r: &DeviceCommandRequest| command_payload(r, "sh", &[], 10, 4096, false);
+        assert_eq!(build(&req)["command_key"], "home_dir");
+        req.args.push("arg".into());
+        assert!(build(&req).get("command_key").is_none());
+        req.args.clear();
+        req.env.push(("LANG".into(), "C".into()));
+        assert!(build(&req).get("command_key").is_none());
     }
 
     #[test]

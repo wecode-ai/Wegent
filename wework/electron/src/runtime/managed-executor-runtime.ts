@@ -7,6 +7,19 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { RuntimeSupervisor } from './runtime-supervisor.js'
 import { HostCapabilityError } from '../host/capability-router.js'
 import { recordReleaseDiagnostic } from './release-diagnostics.js'
+import { AssistantScheduleApproval } from './assistant-schedule-approval.js'
+
+export interface ExecutorEndpointConfig {
+  endpoint: string
+  token: string
+}
+
+export function createExecutorEndpointConfig(): ExecutorEndpointConfig {
+  return {
+    endpoint: localExecutorEndpoint(),
+    token: randomBytes(32).toString('base64url'),
+  }
+}
 
 export interface ManagedExecutorRuntimeOptions {
   command: string
@@ -16,13 +29,15 @@ export interface ManagedExecutorRuntimeOptions {
   logDirectory: string
   deviceId: string
   deviceName: string
+  endpoint?: string
+  token?: string
   onEvent?: (event: string, payload: Record<string, unknown>) => void
   onRestarted?: () => void
 }
 
 export class ManagedExecutorRuntime {
   private readonly endpoint: string
-  private readonly token = randomBytes(32).toString('base64url')
+  private readonly token: string
   private readonly ownerToken = randomBytes(32).toString('base64url')
   private readonly process: RuntimeSupervisor
   private ownerConnection: ExecutorConnection | null = null
@@ -31,7 +46,8 @@ export class ManagedExecutorRuntime {
   private gracefulShutdownChild: ChildProcess | null = null
 
   constructor(private readonly options: ManagedExecutorRuntimeOptions) {
-    this.endpoint = localExecutorEndpoint()
+    this.endpoint = options.endpoint ?? localExecutorEndpoint()
+    this.token = options.token ?? randomBytes(32).toString('base64url')
     const environment = prepareManagedExecutorEnvironment(options)
     this.process = new RuntimeSupervisor({
       command: options.command,
@@ -59,7 +75,8 @@ export class ManagedExecutorRuntime {
           this.endpoint,
           this.ownerToken,
           this.options.onEvent ?? (() => undefined),
-          signal
+          signal,
+          true
         )
         if (signal.aborted || this.process.current() !== child) {
           owner.close()
@@ -357,7 +374,8 @@ function connectExecutorSocket(
   endpoint: string,
   token: string,
   onEvent: (event: string, payload: Record<string, unknown>) => void,
-  signal: AbortSignal
+  signal: AbortSignal,
+  owner = false
 ): Promise<ExecutorConnection> {
   return new Promise((resolve, reject) => {
     recordReleaseDiagnostic('executor-socket', { phase: 'create-start' }, true)
@@ -370,12 +388,14 @@ function connectExecutorSocket(
     const pending = new Map<string, (error?: Error, result?: unknown) => void>()
     const failPending = (error: Error) => {
       connectionError ??= error
+      calendar?.dismiss()
       for (const finish of pending.values()) finish(connectionError)
     }
     const connection: ExecutorConnection = {
       request(method, params, signal) {
         if (connectionError) return Promise.reject(connectionError)
         if (signal.aborted) return Promise.reject(signal.reason)
+        if (method === 'runtime.tasks.sync_account_scope') calendar?.dismiss()
         const id = randomUUID()
         const wire = `${JSON.stringify({ type: 'request', id, method, params })}\n`
         return new Promise((resolve, reject) => {
@@ -403,6 +423,7 @@ function connectExecutorSocket(
         socket.destroy()
       },
     }
+    const calendar = owner ? new AssistantScheduleApproval(connection) : undefined
     const onAbort = () => {
       socket.destroy()
       if (!settled) reject(signal.reason)
@@ -421,6 +442,7 @@ function connectExecutorSocket(
           type: 'authenticate',
           protocol_version: 1,
           token,
+          assistant_schedule_confirmation: owner || undefined,
         })}\n`
       )
       recordReleaseDiagnostic('executor-socket', { phase: 'authenticate-write-finish' }, true)
@@ -482,7 +504,7 @@ function connectExecutorSocket(
             !Array.isArray(message.payload)
               ? (message.payload as Record<string, unknown>)
               : {}
-          onEvent(message.event, payload)
+          if (!calendar?.consume(message.event, payload)) onEvent(message.event, payload)
         } catch (error) {
           socket.destroy(error instanceof Error ? error : new Error(String(error)))
         }

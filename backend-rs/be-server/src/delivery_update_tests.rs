@@ -171,16 +171,7 @@ fn protects_fulfillment_asset_references() {
 }
 
 #[test]
-fn update_route_is_selected_and_registered() {
-    let config = crate::hybrid::load_routes_config(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml"),
-    )
-    .unwrap();
-    assert!(
-        crate::RouteTable::compile(config)
-            .unwrap()
-            .matches(&http::Method::PATCH, "/api/v1/deliveries/d1")
-    );
+fn update_route_is_registered() {
     const PATCH: u16 = 1 << 4;
     assert!(
         brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>()

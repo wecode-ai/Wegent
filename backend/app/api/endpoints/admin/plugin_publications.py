@@ -27,7 +27,6 @@ from app.services.plugin_publication_service import plugin_publication_service
 router = APIRouter(prefix="/plugins/publication-requests")
 
 
-@router.get("", response_model=PluginPublicationRequestListResponse)
 def list_plugin_publication_requests(
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
@@ -56,7 +55,6 @@ def list_plugin_publication_requests(
     )
 
 
-@router.get("/{request_id}", response_model=PluginPublicationRequestDetail)
 def get_plugin_publication_request(
     request_id: int,
     revision: int | None = Query(default=None, ge=1),
@@ -73,7 +71,6 @@ def get_plugin_publication_request(
     )
 
 
-@router.post("/{request_id}/return", response_model=PluginPublicationRequestDetail)
 def return_plugin_publication_request(
     request_id: int,
     request: ReturnPluginPublicationRequest,
@@ -101,7 +98,6 @@ def return_plugin_publication_request(
     )
 
 
-@router.post("/{request_id}/accept", response_model=PluginPublicationRequestDetail)
 def accept_plugin_publication_request(
     request_id: int,
     request: AcceptPluginPublicationRequest,
@@ -129,7 +125,6 @@ def accept_plugin_publication_request(
     )
 
 
-@router.post("/{request_id}/reconcile", response_model=PluginPublicationRequestDetail)
 def reconcile_plugin_publication_request(
     request_id: int,
     request: ReconcilePluginPublicationRequest,

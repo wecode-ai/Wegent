@@ -2,22 +2,25 @@ import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type { CloudProject } from '@/api/deliveries'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import type { QuickPhrase } from '@/desktop/appPreferences'
-import type { QuickPhraseGroup } from '@wegent/chat-core/composer-quick-phrases'
+import type { MessageSequenceMenu } from '@wegent/collaboration/composer/QuickPhraseMenu'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
   restrictedRuntimePermissionModes,
+  runtimeCommandApprovalAiHelp,
   supportedRuntimeCommandApprovals,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
 } from '@/features/workbench/runtimePermissionMode'
 import { useTranslation } from '@/hooks/useTranslation'
 import { resolveStoredWorkspacePaths } from '@/lib/workspace-path-transfer'
+import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import type {
   Attachment,
   LocalDeviceApp,
   LocalDeviceSkill,
   ModelOptions,
+  RuntimeTaskAddress,
   UnifiedModel,
 } from '@/types/api'
 import type { CodeCommentContext, WorkspaceFileApi, WorkspaceTarget } from '@/types/workspace-files'
@@ -25,7 +28,11 @@ import { ComposerErrorBanner } from '@wegent/collaboration/composer'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
 import { applyQuickPhrase } from '@wegent/collaboration/composer/applyQuickPhrase'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
-import { readElementSizeRect, useElementGeometry } from '@wegent/collaboration/dom-events'
+import {
+  readElementSizeRect,
+  useElementGeometry,
+  useElementWidth,
+} from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ArrowUp,
@@ -71,6 +78,7 @@ import {
 } from './composerTextareaTypes'
 import { ComposerModePill, GoalDraftPill } from './GoalDraftPill'
 import { ModelSelector } from './ModelSelector'
+import { RuntimeTokenMetricsIndicator } from './RuntimeTokenMetricsIndicator'
 import { PermissionModeSelector } from './PermissionModeSelector'
 import { QuickPhraseMenu } from './QuickPhraseMenu'
 import { useAutoResizeTextarea } from './useAutoResizeTextarea'
@@ -78,6 +86,7 @@ import { useComposerDrawing } from './useComposerDrawing'
 import { useComposerModelSelector } from './useComposerModelSelector'
 
 interface CompactChatComposerProps {
+  runtimeTokenMetricsAddress?: RuntimeTaskAddress | null
   value: string
   onChange: (value: string) => void
   onBlur?: () => void
@@ -120,6 +129,7 @@ interface CompactChatComposerProps {
   models?: UnifiedModel[]
   selectedModel?: UnifiedModel | null
   activeModel?: UnifiedModel | null
+  hasConversationContext?: boolean
   selectedModelOptions?: ModelOptions
   permissionControls?: ComposerPermissionControls | null
   onSelectModel?: (model: UnifiedModel | null) => boolean | void
@@ -132,7 +142,7 @@ interface CompactChatComposerProps {
   showPauseButton?: boolean
   onPause?: () => void
   projectPhrases?: QuickPhrase[]
-  onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
+  sequenceMenu?: MessageSequenceMenu
   sendKey?: 'enter' | 'cmd_enter'
   followUpBehavior?: ComposerFollowUpBehavior
 }
@@ -140,6 +150,7 @@ interface CompactChatComposerProps {
 export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactChatComposerProps>(
   function CompactChatComposer(
     {
+      runtimeTokenMetricsAddress,
       value,
       onChange,
       onBlur,
@@ -182,6 +193,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       models = [],
       selectedModel,
       activeModel,
+      hasConversationContext,
       selectedModelOptions = {},
       permissionControls,
       onSelectModel,
@@ -194,13 +206,16 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       showPauseButton = true,
       onPause,
       projectPhrases,
-      onSelectQuickPhraseGroup,
+      sequenceMenu,
       sendKey = 'enter',
       followUpBehavior = 'queue',
     },
     ref
   ) {
     const { t } = useTranslation('common')
+    const appPreferences = useAppPreferencesState()
+    const runtimeTokenMetricsEnabled =
+      appPreferences?.preferences.runtimeTokenMetricsEnabled === true
     const { openDrawing, drawingDialog } = useComposerDrawing(onFileSelect, disabled)
     const imageInputRef = useRef<HTMLInputElement>(null)
     const cameraInputRef = useRef<HTMLInputElement>(null)
@@ -209,6 +224,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
     const fullscreenModelSelectorControl = useComposerModelSelector()
     const fullscreenComposerRef = useRef<ComposerTextareaHandle>(null)
     const textareaRef = useAutoResizeTextarea(value, 128)
+    const [composerWidth, observeComposerWidth] = useElementWidth<HTMLDivElement>()
     const fullscreenInputRef = useRef<HTMLElement>(null)
     const [contextSheetOpen, setContextSheetOpen] = useState(false)
     const [fullscreenInputOpen, setFullscreenInputOpen] = useState(false)
@@ -224,6 +240,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
     const permissionModel = selectedModel ?? activeModel
     const supportedPermissionModes = restrictedRuntimePermissionModes(permissionModel)
     const commandApprovals = supportedRuntimeCommandApprovals(permissionModel)
+    const aiCommandApprovalHelp = runtimeCommandApprovalAiHelp(permissionModel, t)
     const selectedPermissionControls: ComposerPermissionControls | null | undefined =
       permissionControls === undefined && onSelectModelOption
         ? {
@@ -360,9 +377,13 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
     }
 
     const canExpandInput = explicitLineCount > 4 || (geometry?.elements[0]?.scrollHeight ?? 0) > 124
+    const showRuntimeTokenMetrics = Boolean(
+      runtimeTokenMetricsEnabled && runtimeTokenMetricsAddress && composerWidth >= 640
+    )
 
     const renderModelSelector = (control: ReturnType<typeof useComposerModelSelector>) => (
       <ModelSelector
+        hasConversationContext={hasConversationContext}
         openSignal={control.openSignal}
         onOpenChange={control.onOpenChange}
         models={models}
@@ -378,7 +399,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
     )
 
     return (
-      <div className="w-full">
+      <div ref={observeComposerWidth} className="w-full" data-testid="compact-composer">
         {drawingDialog}
         <ComposerErrorBanner error={phraseError} />
         <AttachmentBadges
@@ -433,11 +454,19 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
         ) : null}
         {!fullscreenInputOpen &&
           (modelSelectorOverride === undefined ? (
-            <div className="mb-2 flex min-w-0 justify-end">
+            <div className="mb-2 flex min-w-0 items-center justify-end gap-2">
+              {showRuntimeTokenMetrics && (
+                <RuntimeTokenMetricsIndicator address={runtimeTokenMetricsAddress} compact />
+              )}
               {renderModelSelector(modelSelectorControl)}
             </div>
           ) : (
-            modelSelectorOverride
+            <div className="mb-2 flex min-w-0 items-center justify-end gap-2">
+              {showRuntimeTokenMetrics && (
+                <RuntimeTokenMetricsIndicator address={runtimeTokenMetricsAddress} compact />
+              )}
+              {modelSelectorOverride}
+            </div>
           ))}
         <form
           className="flex w-full items-end gap-2"
@@ -482,7 +511,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
             disabled={disabled}
             projectPhrases={projectPhrases}
             onSelect={handleQuickPhraseSelect}
-            onSelectGroup={onSelectQuickPhraseGroup}
+            messageSequence={sequenceMenu}
           />
           <div
             data-testid="compact-input-pill"
@@ -724,6 +753,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                       supportedPermissionModes ?? selectedPermissionControls.supportedModes
                     }
                     supportedCommandApprovals={commandApprovals}
+                    aiCommandApprovalHelp={aiCommandApprovalHelp}
                     onCommandApprovalChange={
                       commandApprovals?.length === 0
                         ? undefined

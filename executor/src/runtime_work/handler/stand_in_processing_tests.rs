@@ -523,6 +523,19 @@ async fn empty_intake_and_future_events_do_not_prepare_or_start_a_model() {
         .await
         .unwrap();
     assert_eq!(empty["events"], json!([]));
+    // An unchanged snapshot must finish while a conversation owns the writer slot.
+    let mut writer = rusqlite::Connection::open(store.path()).unwrap();
+    let binding = writer
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert_eq!(
+        handler
+            .coordination_snapshot_for_test(&store, 7)
+            .await
+            .unwrap(),
+        empty
+    );
+    binding.rollback().unwrap();
     let mut event = connection_event();
     event["notBefore"] = json!("2099-01-01T00:00:00Z");
     let event = store
@@ -829,13 +842,18 @@ fn feedback_attention_reports_partial_read_failures_and_recovers() {
     assert_eq!(partial["dingTalkDeletedCount"], 0);
     write_metadata(&follow, Some(follow.to_string()));
 
-    let events = rusqlite::Connection::open(
-        handler
-            .store
-            .index_path()
-            .with_file_name("conversation-event-subscriptions.sqlite"),
-    )
-    .unwrap();
+    let event_path = handler
+        .store
+        .index_path()
+        .with_file_name("conversation-event-subscriptions.sqlite");
+    assert!(
+        !event_path.try_exists().unwrap(),
+        "idle reads created a store"
+    );
+    let events = rusqlite::Connection::open(event_path).unwrap();
+    // Initialize a valid store before simulating an unsupported schema version.
+    handler.prepare_connection_event_store();
+    assert_eq!(attention(), healthy);
     events.pragma_update(None, "user_version", 2).unwrap();
     let partial = attention();
     assert_eq!(partial["errors"]["dingTalk"], "control_storage_failed");

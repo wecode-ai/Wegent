@@ -4,12 +4,16 @@
 //! External providers own the assignee label. Their local task row is an
 //! index for history, dispatch and notifications, without a local edit cycle.
 
+#[path = "external_labels.rs"]
+pub(super) mod labels;
+
 use brz_http::RequestHttp;
 use brz_mysql::{Json, MysqlTransaction, MysqlTransactionService as Tx};
 use serde_json::json;
 use wegent_project_coordination::{
     board_snapshot::{external_provider as provider, repository::ProjectRow},
     cloud_projects::{members::ProjectEntityRow, role_for_priority},
+    loop_item_pages::projection::selected_issue_response_on,
     loop_item_pages::{PageIssue, get_issue, projection::issue_response_with_on},
     loop_tasks::loop_repository::split_external_item_id,
 };
@@ -25,8 +29,9 @@ pub(super) struct Saved {
     role: &'static str,
     actor: UserRow,
     issue: PageIssue,
-    effects: Effects,
+    pub(super) effects: Effects,
     named_recipient: Option<NamedRecipient>,
+    cancelled: Option<archive::Effects>,
 }
 
 enum NamedRecipient {
@@ -39,8 +44,8 @@ impl Saved {
         self,
         state: &Arc<AppState>,
     ) -> Result<LoopItemResponse, FastApiError> {
-        if let Some(notice) = self.effects.human_notice {
-            crate::issue_notification::deliver(state, vec![notice]);
+        if let Some(cancelled) = self.cancelled {
+            cancelled.publish(state).await;
         }
         if let Some(notification) = self.effects.notification {
             let state = Arc::clone(state);
@@ -51,18 +56,28 @@ impl Saved {
         if let Some(execution) = self.effects.queued {
             crate::background_jobs::robot::wake_after_enqueue(state, execution).await;
         }
-        let projected = issue_response_with_on(
-            &mut &state.mysql,
-            &self.project,
-            self.role,
-            self.actor.id,
-            &self.issue,
-            true,
-            true,
-            Some((self.actor.id, &self.actor.user_name)),
-        )
-        .await
-        .map_err(assignment_write_error)?;
+        // Commit expires the provider project. Resolve its current key and
+        // metadata before starting the independent notification delivery.
+        let projected = async {
+            let project = refresh_project(state, &self.project.id).await?;
+            issue_response_with_on(
+                &mut &state.mysql,
+                &project,
+                self.role,
+                self.actor.id,
+                &self.issue,
+                true,
+                true,
+                // Commit expired the authenticated user in the Source session.
+                None,
+            )
+            .await
+        }
+        .await;
+        if let Some(notice) = self.effects.human_notice {
+            crate::issue_notification::deliver(state, vec![notice]);
+        }
+        let projected = projected.map_err(assignment_write_error)?;
         let mut response = projected.into_loop_items();
         match self.named_recipient {
             Some(NamedRecipient::Team(id, name)) => {
@@ -77,6 +92,21 @@ impl Saved {
         }
         Ok(response)
     }
+}
+
+async fn refresh_project(state: &AppState, id: &str) -> MysqlResult<ProjectRow> {
+    use wegent_backend_persistence::sql_support::quote_sql_literal;
+    use wegent_project_coordination::cloud_projects::{LOOP_ITEMS_COLUMNS, WORKSPACE_ID_COLUMN};
+    let sql = format!(
+        "SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
+         WHERE loop_items.id = {} AND loop_items.resource_type IN ('project')",
+        quote_sql_literal(id),
+    );
+    state
+        .mysql
+        .fetch_optional(sql, ())
+        .await?
+        .ok_or(MysqlError::RowNotFound)
 }
 
 fn invalid(reason: &str) -> FastApiError {
@@ -99,8 +129,12 @@ fn replacement_labels(
         tags.push(format!("wegent:priority:{priority}"));
     }
     tags.push(format!("wegent:status:{status}"));
-    tags.push(format!("wegent:assignee:{kind}:{id}"));
-    tags.push(format!("wegent:security:{security}"));
+    if !kind.is_empty() && !id.is_empty() {
+        tags.push(format!("wegent:assignee:{kind}:{id}"));
+    }
+    if !security.is_empty() {
+        tags.push(format!("wegent:security:{security}"));
+    }
     let mut seen = std::collections::HashSet::new();
     tags.retain(|tag| seen.insert(tag.clone()));
     tags
@@ -113,12 +147,32 @@ async fn write_labels(
     number: i64,
     labels: &[String],
 ) -> Result<PageIssue, FastApiError> {
+    write_fields(
+        http,
+        key,
+        project,
+        number,
+        provider::IssueUpdate {
+            labels: Some(labels),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+async fn write_fields(
+    http: &RequestHttp<'_>,
+    key: &str,
+    project: &ProjectRow,
+    number: i64,
+    fields: provider::IssueUpdate<'_>,
+) -> Result<PageIssue, FastApiError> {
     let provider = project.task_provider();
     let conflict = |reason| FastApiError::detail(StatusCode::CONFLICT, reason);
     let (config, token) = provider::resolve_provider_config(key, project).map_err(conflict)?;
     let repo = provider::provider_repository(&config).map_err(conflict)?;
     let url = provider::issue_get_url(&provider, &config, &repo, number);
-    let updated = provider::replace_issue_labels(http, &token, &provider, &url, labels)
+    let updated = provider::update_issue(http, &token, &provider, &url, fields)
         .await
         .map_err(provider::RequestError::into_fastapi)?;
     serde_json::from_value(updated).map_err(|_| HttpError::internal_detail().into_fastapi())
@@ -149,6 +203,7 @@ impl Recipient {
 
 async fn human(
     tx: &mut Tx,
+    actor: &UserRow,
     project: &ProjectEntityRow,
     mode: &str,
     id: &str,
@@ -166,6 +221,16 @@ async fn human(
     .await?;
     if !participants.contains(&id) {
         return Ok(Err(invalid("Assignee is not a member of this project")));
+    }
+    // Before commit, db.get(User, actor.id) reuses the authenticated row.
+    if id == actor.id {
+        return Ok(Ok(Recipient::Human(
+            id,
+            repository::User {
+                user_name: actor.user_name.clone(),
+                preferences: Some(actor.preferences.clone()),
+            },
+        )));
     }
     let Some(user) = repository::active_assignee(tx, id).await? else {
         return Ok(Err(invalid("Assignee does not exist")));
@@ -205,19 +270,28 @@ fn snapshot(scope: &Scope<'_>, current: &LoopItemResponse) -> store::Node {
     }
 }
 
+fn apply_index(node: &mut store::Node, index: &store::Node) -> Result<(), FastApiError> {
+    if index.cloud_project_id != node.cloud_project_id {
+        return Err(HttpError::todo_not_found().into_fastapi());
+    }
+    node.metadata.0 = index.meta();
+    node.metadata.0["external_index"] = json!(true);
+    node.version = index.version;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn assign(
     tx: &mut Tx,
-    state: &AppState,
+    state: &Arc<AppState>,
     http: &RequestHttp<'_>,
     actor: UserRow,
+    project: ProjectRow,
     item_id: &str,
     input: &AssignmentInput,
+    notify_self: bool,
+    edit: Option<&Value>,
 ) -> MysqlResult<Result<Saved, FastApiError>> {
-    // The endpoint detects the provider, then assign resolves the project
-    // again by key before checking the requester’s role.
-    let Some(project) = find_external_project_on(&mut &mut *tx, item_id).await? else {
-        return Ok(Err(HttpError::todo_not_found().into_fastapi()));
-    };
     let Some((_, number)) = split_external_item_id(item_id) else {
         return Ok(Err(HttpError::todo_not_found().into_fastapi()));
     };
@@ -227,27 +301,103 @@ pub(super) async fn assign(
     let Some(access) = project_access_details_on(&mut &mut *tx, project_id, actor.id).await? else {
         return Ok(Err(HttpError::cloud_project_not_found().into_fastapi()));
     };
-    let Some(entity) = members::project_entity_on(&mut &mut *tx, project_id).await? else {
-        return Ok(Err(HttpError::cloud_project_not_found().into_fastapi()));
-    };
     let Some(role) =
         role_for_priority(access.priority).filter(|r| members::has_permission(r, "Viewer"))
     else {
         return Ok(Err(HttpError::insufficient_permission().into_fastapi()));
     };
+    if let Some(body) = edit {
+        if !body["position"].is_null() {
+            return Ok(Err(FastApiError::detail(
+                StatusCode::CONFLICT,
+                "Manual ordering is not supported by this Issue provider",
+            )));
+        }
+        if !body["start_at"].is_null() || !body["due_at"].is_null() {
+            return Ok(Err(FastApiError::detail(
+                StatusCode::CONFLICT,
+                "Scheduling is not supported by this Issue provider",
+            )));
+        }
+        if body.get("security_level").is_some() && !members::has_permission(role, "Maintainer") {
+            return Ok(Err(HttpError::insufficient_permission().into_fastapi()));
+        }
+        if body.get("archived").is_some() {
+            return Ok(Err(invalid("Use project archive actions")));
+        }
+    }
+    let entity = access.into_entity();
+    // Serialize the provider read, label replacement and local journal together.
+    // Otherwise concurrent writers both observe the previous provider assignee
+    // and each records a fresh return to the same recipient.
+    let prior = store::locked(tx, "task", item_id).await?;
+    let reserve = prior.is_none();
+    let index = if let Some(index) = prior {
+        index
+    } else {
+        // READ COMMITTED does not lock an absent key. The unique Issue id
+        // serializes concurrent creators without locking the entire project.
+        tx.execute("SAVEPOINT external_assignment_index", ())
+            .await?;
+        store::insert_once(tx, "task", json!({
+            "id":item_id,"cloud_project_id":project.id,"metadata":{"external_index":true,"tags":[]}
+        })).await?;
+        store::locked(tx, "task", item_id)
+            .await?
+            .ok_or(MysqlError::RowNotFound)?
+    };
+    let outcome = assign_locked(
+        tx,
+        state,
+        http,
+        actor,
+        project,
+        item_id,
+        input,
+        notify_self,
+        edit,
+        role,
+        number,
+        entity,
+        index,
+    )
+    .await?;
+    // Domain failures return Ok(Err(...)), so the outer transaction would
+    // otherwise commit an empty index for an unauthorized or missing issue.
+    if reserve && outcome.is_err() {
+        tx.execute("ROLLBACK TO SAVEPOINT external_assignment_index", ())
+            .await?;
+    }
+    Ok(outcome)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn assign_locked(
+    tx: &mut Tx,
+    state: &Arc<AppState>,
+    http: &RequestHttp<'_>,
+    actor: UserRow,
+    project: ProjectRow,
+    item_id: &str,
+    input: &AssignmentInput,
+    notify_self: bool,
+    edit: Option<&Value>,
+    role: &'static str,
+    number: i64,
+    entity: ProjectEntityRow,
+    index: store::Node,
+) -> MysqlResult<Result<Saved, FastApiError>> {
     let issue = match get_issue(http, &state.auth.jwt_key, &project, number).await {
         Ok(issue) => issue,
         Err(error) => return Ok(Err(error)),
     };
-    let current = issue_response_with_on(
+    let current = selected_issue_response_on(
         &mut &mut *tx,
         &project,
         role,
         actor.id,
+        &actor.user_name,
         &issue,
-        true,
-        true,
-        Some((actor.id, &actor.user_name)),
     )
     .await?
     .into_loop_items();
@@ -266,18 +416,36 @@ pub(super) async fn assign(
         actor: actor.id,
     };
     let mut node = snapshot(&scope, &current);
-    let existing = store::get_on(&mut &mut *tx, "task", item_id).await?;
-    if let Some(index) = &existing {
-        if index.cloud_project_id != project.id {
-            return Ok(Err(HttpError::todo_not_found().into_fastapi()));
+    if let Some(body) = edit {
+        if !current.can_edit {
+            return Ok(Err(HttpError::insufficient_permission().into_fastapi()));
         }
-        node.metadata.0 = index.meta();
-        node.metadata.0["external_index"] = json!(true);
-        node.version = index.version;
+        if let Some(value) = body["priority"].as_str() {
+            node.priority = value.into();
+        }
+        if let Some(value) = body["status"].as_str().filter(|s| !s.is_empty()) {
+            node.status = value.into();
+        }
+        if let Some(value) = body["title"].as_str() {
+            node.title = value.into();
+        }
+        if let Some(value) = body["description"].as_str() {
+            node.description = value.into();
+        }
+    }
+    if let Err(error) = apply_index(&mut node, &index) {
+        return Ok(Err(error));
     }
     let recipient = match input.assignee_type {
         AssigneeType::User => {
-            human(tx, &entity, project.membership_mode(), &input.assignee_id).await?
+            human(
+                tx,
+                &actor,
+                &entity,
+                project.membership_mode(),
+                &input.assignee_id,
+            )
+            .await?
         }
         AssigneeType::Agent | AssigneeType::Team => {
             runner::resolve(tx, state, &scope, &node, input, runner::Origin::External)
@@ -293,10 +461,16 @@ pub(super) async fn assign(
                 &input.assignee_id,
                 i64::from(actor.id),
                 runner::context(input),
+                groups::AdmissionPolicy::OnAssignmentChange,
             )
             .await
             {
                 Ok(assignment) => Ok(Recipient::Group(Box::new((project_node, assignment)))),
+                Err(error)
+                    if error.is::<crate::background_jobs::project::routing::DeferredChoice>() =>
+                {
+                    Err(runner::routing_error(tx, state, actor.id, error).await?)
+                }
                 Err(_) => Err(invalid("Collaboration group is not in this project")),
             }
         }
@@ -306,20 +480,40 @@ pub(super) async fn assign(
         Err(error) => return Ok(Err(error)),
     };
     let (kind, id, name) = recipient.details();
-    let labels = issue.labels();
-    let creator = labels.iter().find(|tag| tag.starts_with("wegent:creator:"));
-    let labels = replacement_labels(
-        current.tags,
-        creator,
-        &current.priority,
-        &current.status,
-        current.security_level,
-        kind,
-        &id,
-    );
-    let issue = match write_labels(http, &state.auth.jwt_key, &project, number, &labels).await {
+    let write = if let Some(body) = edit {
+        write_combined(
+            http,
+            &state.auth.jwt_key,
+            &project,
+            number,
+            body,
+            &current,
+            &issue,
+            (kind, &id),
+        )
+        .await
+    } else {
+        let labels = issue.labels();
+        let creator = labels.iter().find(|tag| tag.starts_with("wegent:creator:"));
+        let labels = replacement_labels(
+            current.tags,
+            creator,
+            &current.priority,
+            &current.status,
+            current.security_level,
+            kind,
+            &id,
+        );
+        write_labels(http, &state.auth.jwt_key, &project, number, &labels).await
+    };
+    let issue = match write {
         Ok(issue) => issue,
         Err(error) => return Ok(Err(error)),
+    };
+    let cancelled = if edit.is_some() {
+        Some(archive::cancel_reassigned(tx, state, item_id).await?)
+    } else {
+        None
     };
     state.issue_page_cache.invalidate_project(&project.id);
     // The shared page projection resolves user and agent labels. Team and
@@ -349,12 +543,22 @@ pub(super) async fn assign(
         &actor,
         &entity,
         node,
-        existing.is_some(),
+        &index,
         recipient,
         input,
+        notify_self,
     )
     .await?;
+    if edit.is_some_and(|body| body.get("title").is_some() || body.get("description").is_some()) {
+        let content = format!(
+            "{}\n{}",
+            issue.title().unwrap_or_default(),
+            issue.raw_body(&project.task_provider())
+        );
+        labels::persist_badges(tx, &project.id, item_id, &content).await?;
+    }
     Ok(Ok(Saved {
+        cancelled,
         named_recipient,
         project,
         role,
@@ -364,38 +568,76 @@ pub(super) async fn assign(
     }))
 }
 
-fn update_metadata(meta: &mut Value, actor: i32, kind: &str, id: &str, name: &str) {
+async fn save_human_index(
+    tx: &mut Tx,
+    node: &mut store::Node,
+    prior: &store::Node,
+) -> MysqlResult<crate::issue_write_schema::LoopNodeSchema> {
+    use crate::issue_write_schema::{LoopNodeSchema, json_literal};
+    use wegent_backend_persistence::sql_support::quote_sql_literal;
+    let meta = node
+        .metadata
+        .0
+        .as_object_mut()
+        .ok_or(MysqlError::RowNotFound)?;
+    crate::project_activity_comments::protect_runner_binding(tx, &node.id, meta).await?;
+    let schema = LoopNodeSchema::load(tx).await?;
+    let mut changes = Vec::new();
+    if prior.assignee_user_id != node.assignee_user_id {
+        changes.push(format!("assignee_user_id={}", node.assignee_user_id));
+    }
+    if !prior.assignee_agent_id.is_empty() {
+        changes.push("assignee_agent_id=''".to_owned());
+    }
+    if prior.assignee_team_id != 0 {
+        changes.push(format!(
+            "assignee_team_id={}",
+            schema.unset("assignee_team_id", "0")
+        ));
+    }
+    changes.push(format!("metadata={}", json_literal(&node.metadata.0)));
+    tx.execute(
+        format!(
+            "UPDATE loop_items SET {}, updated_at=now() WHERE loop_items.id = {}",
+            changes.join(", "),
+            quote_sql_literal(&node.id)
+        ),
+        (),
+    )
+    .await?;
+    Ok(schema)
+}
+
+async fn update_metadata(
+    meta: &mut Value,
+    actor: i32,
+    kind: &str,
+    id: &str,
+    name: &str,
+) -> MysqlResult<()> {
     meta["external_index"] = json!(true);
     if let Some(fields) = meta.as_object_mut() {
         fields.remove("collaboration_group");
         fields.remove("collaboration_group_assignment_key");
     }
-    assignments::history(meta, i64::from(actor), kind, id, name);
+    let at = chrono::Utc::now();
+    assignments::history_at(meta, i64::from(actor), kind, id, name, at.naive_utc());
+    Ok(())
 }
 
-async fn save_index(tx: &mut Tx, node: &store::Node, exists: bool, group: bool) -> MysqlResult<()> {
-    if !exists {
-        let mut values = json!({
-            "id":node.id,"cloud_project_id":node.cloud_project_id,"version":1,
-            "assignee_user_id":node.assignee_user_id,"assignee_agent_id":node.assignee_agent_id,
-            "assignee_team_id":node.assignee_team_id,"metadata":node.metadata.0
-        });
-        if group {
-            values["title"] = json!(node.title);
-            values["description"] = json!(node.description);
-            values["priority"] = json!(node.priority);
-            values["status"] = json!(node.status);
-        }
-        store::insert(tx, "task", values).await?;
-    } else if group {
+async fn save_index(tx: &mut Tx, node: &store::Node, group: bool) -> MysqlResult<()> {
+    // The in-memory projection uses zero for an absent team. The stored
+    // foreign key must reference a real Kind or be NULL.
+    let team_id = (node.assignee_team_id != 0).then_some(node.assignee_team_id);
+    if group {
         tx.execute(
-            "UPDATE loop_items SET assignee_user_id=0,assignee_agent_id='',assignee_team_id=0,metadata=?,title=?,description=?,priority=?,status=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND resource_type='task'",
+            "UPDATE loop_items SET assignee_user_id=0,assignee_agent_id='',assignee_team_id=NULL,metadata=?,title=?,description=?,priority=?,status=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND resource_type='task'",
             (Json(&node.metadata.0),node.title.as_str(),node.description.as_str(),node.priority.as_str(),node.status.as_str(),node.id.as_str()),
         ).await?;
     } else {
         tx.execute(
             "UPDATE loop_items SET assignee_user_id=?,assignee_agent_id=?,assignee_team_id=?,metadata=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND resource_type='task'",
-            (node.assignee_user_id,node.assignee_agent_id.as_str(),node.assignee_team_id,Json(&node.metadata.0),node.id.as_str()),
+            (node.assignee_user_id,node.assignee_agent_id.as_str(),team_id,Json(&node.metadata.0),node.id.as_str()),
         ).await?;
     }
     Ok(())
@@ -409,21 +651,36 @@ async fn persist(
     actor: &UserRow,
     project: &ProjectEntityRow,
     mut node: store::Node,
-    exists: bool,
+    prior: &store::Node,
     mut recipient: Recipient,
     input: &AssignmentInput,
+    notify_self: bool,
 ) -> MysqlResult<Effects> {
     let previous = node.assignee_user_id;
     node.assignee_user_id = 0;
+    let next_key = match &recipient {
+        Recipient::Group(pair) => Some(pair.1.key.as_str()),
+        _ => None,
+    };
+    let changed = groups::replace_dispatch_on(
+        tx,
+        scope.project,
+        scope.issue,
+        &node.metadata.0,
+        next_key,
+        None,
+    )
+    .await?;
     match &mut recipient {
         Recipient::Group(pair) => {
             let (project, assignment) = pair.as_mut();
             node.metadata = assignment.issue.metadata.clone();
             node.metadata.0["collaboration_group"] = assignment.group.clone();
             assignment.issue = node;
-            save_index(tx, &assignment.issue, exists, true).await?;
+            save_index(tx, &assignment.issue, true).await?;
             groups::record_coordination_on(tx, project, assignment).await?;
-            return runner::finish_group(tx, state, project, assignment, input, None, None).await;
+            return runner::finish_group(tx, state, project, assignment, input, None, changed)
+                .await;
         }
         Recipient::Human(id, _) => node.assignee_user_id = i64::from(*id),
         Recipient::Runner(target) => {
@@ -435,9 +692,14 @@ async fn persist(
         }
     }
     let (kind, id, name) = recipient.details();
-    update_metadata(&mut node.metadata.0, actor.id, kind, &id, name);
-    save_index(tx, &node, exists, false).await?;
-    let (event, _) = journal::record(
+    update_metadata(&mut node.metadata.0, actor.id, kind, &id, name).await?;
+    let schema = if let Recipient::Human(..) = &recipient {
+        Some(save_human_index(tx, &mut node, prior).await?)
+    } else {
+        save_index(tx, &node, false).await?;
+        None
+    };
+    let (event, _) = journal::record_with_context(
         tx,
         scope,
         &NewAssignment {
@@ -447,8 +709,17 @@ async fn persist(
             workflow_step: input.workflow_step.as_deref().unwrap_or_default(),
             notify: input.notify_assignee,
             trigger: input.trigger.as_str(),
-            redeliver: false,
+            repeat: if input.direct_user() && previous != node.assignee_user_id {
+                journal::Repeat::ProviderChange
+            } else {
+                journal::Repeat::Reuse
+            },
         },
+        match &recipient {
+            Recipient::Human(_, user) => Some(user),
+            _ => None,
+        },
+        schema.map(std::sync::Arc::new),
     )
     .await?;
     let mut effects = Effects::default();
@@ -466,17 +737,19 @@ async fn persist(
                 tx,
                 &node,
                 None,
-                &format!("project_{origin}:{}", node.id),
+                queue::IntentScope::Reusable(&format!("project_{origin}:{}", node.id)),
                 target.admission.as_ref().ok_or(MysqlError::RowNotFound)?,
             )
             .await?;
             effects.track_execution(&execution);
         }
-        Recipient::Human(id, user) if input.notify_assignee && previous != i64::from(id) => {
-            let advance = inbox::stage(tx, scope, id, &event.id).await?;
-            let mut item = repository::item_on(&mut &mut *tx, scope.issue, false)
-                .await?
-                .ok_or(MysqlError::RowNotFound)?;
+        Recipient::Human(id, user)
+            if input.notify_assignee
+                && (notify_self || actor.id != id)
+                && previous != i64::from(id) =>
+        {
+            let (advance, row) = inbox::stage_assignment(tx, scope, id, &event.id).await?;
+            let mut item = repository::item_from_row(row)?;
             item.entity.title = Some(node.title);
             item.entity.description = Some(node.description);
             item.entity.status = Some(node.status);
@@ -535,11 +808,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn index_history_preserves_ai_state_without_local_content_revision() {
+    #[tokio::test]
+    async fn index_history_preserves_ai_state_without_local_content_revision() {
         let mut metadata = json!({"collaboration_group":{"id":"3"},
             "collaboration_group_assignment_key":"abc","ai_state":{"status":"waiting"}});
-        update_metadata(&mut metadata, 9, "agent", "robot", "Robot");
+        update_metadata(&mut metadata, 9, "agent", "robot", "Robot")
+            .await
+            .unwrap();
         assert_eq!(metadata["external_index"], true);
         assert_eq!(metadata["ai_state"]["status"], "waiting");
         assert_eq!(metadata["assignment_history"][0]["to_id"], "robot");
@@ -547,4 +822,62 @@ mod tests {
         assert!(metadata.get("collaboration_group").is_none());
         assert!(metadata.get("collaboration_group_assignment_key").is_none());
     }
+}
+
+fn replace_target(labels: &mut Vec<String>, kind: &str, id: &str) {
+    labels.retain(|label| !label.starts_with("wegent:assignee:"));
+    let index = labels
+        .iter()
+        .position(|s| s.starts_with("wegent:security:"))
+        .unwrap_or(labels.len());
+    labels.insert(index, format!("wegent:assignee:{kind}:{id}"));
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn write_combined(
+    http: &RequestHttp<'_>,
+    key: &str,
+    project: &ProjectRow,
+    number: i64,
+    body: &Value,
+    current: &LoopItemResponse,
+    issue: &PageIssue,
+    target: (&str, &str),
+) -> Result<PageIssue, FastApiError> {
+    let mut labels = labels::labels(
+        body,
+        &issue.labels(),
+        current.tags.clone(),
+        &current.priority,
+        &current.status,
+        current.security_level,
+    )?;
+    replace_target(&mut labels, target.0, target.1);
+    let fields = provider::IssueUpdate {
+        title: content::text_field(body, "title")?,
+        description: labels::description(body, &current.description, current.parent_id.as_deref())?,
+        labels: Some(&labels),
+        reopen: body.get("status").is_some(),
+    };
+    write_fields(http, key, project, number, fields).await
+}
+
+#[test]
+fn changing_recipient_in_a_content_edit_preserves_security_and_tags() {
+    let mut labels = vec![
+        "tag".into(),
+        "wegent:status:pending".into(),
+        "wegent:assignee:user:4".into(),
+        "wegent:security:related".into(),
+    ];
+    replace_target(&mut labels, "group", "7");
+    assert_eq!(
+        labels,
+        [
+            "tag",
+            "wegent:status:pending",
+            "wegent:assignee:group:7",
+            "wegent:security:related"
+        ]
+    );
 }

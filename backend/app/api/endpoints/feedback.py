@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Weibo, Inc.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Authenticated Wework feedback endpoint."""
+"""Wework feedback endpoint."""
 
 import json
 
@@ -23,6 +23,8 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_db
 from app.core.config import settings
 from app.core.rate_limit import get_limiter
+from app.core.security import get_current_user_optional
+from app.models.user import User
 from app.schemas.feedback import FeedbackCreate, FeedbackResponse
 from app.services.feedback_service import feedback_service
 
@@ -30,25 +32,52 @@ router = APIRouter()
 limiter = get_limiter()
 
 
-@router.post("", response_model=FeedbackResponse, status_code=status.HTTP_201_CREATED)
-@limiter.limit(settings.WEWORK_FEEDBACK_RATE_LIMIT)
+def _feedback_user(
+    request: Request,
+    preview: bool = False,
+    current_user: User | None = Depends(get_current_user_optional),
+) -> User | None:
+    if "authorization" in request.headers and current_user is None:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED, "Invalid feedback credentials"
+        )
+    host = request.client.host if request.client else "unknown"
+    # FastAPI resolves the same boolean for the limiter and the operation.
+    request.state.feedback_key = f"{'preview' if preview else 'submit'}:{host}"
+    return current_user
+
+
+def _feedback_key(request: Request) -> str:
+    return request.state.feedback_key
+
+
+def _feedback_limit(key: str) -> str:
+    return (
+        "60/minute"
+        if key.startswith("preview:")
+        else settings.WEWORK_FEEDBACK_RATE_LIMIT
+    )
+
+
+@limiter.limit(_feedback_limit, key_func=_feedback_key)
 def submit_feedback(
     request: Request,
     preview: bool = False,
-    report_id: str = Form(""),
+    report_id: str = Form("", max_length=64),
+    receipt_token: str | None = Form(None, pattern=r"^[a-f0-9]{64}$"),
     title: str = Form(""),
     description: str = Form(""),
     context: str = Form("{}"),
     bundle: UploadFile | None = File(None),
     expected_project_id: str | None = Form(None),
     db: Session = Depends(get_db),
+    current_user: User | None = Depends(_feedback_user),
 ) -> FeedbackResponse | Response:
     if preview:
-        project_id = feedback_service.destination(db)
         return JSONResponse(
-            {"state": "configured", "project_id": project_id}
-            if project_id is not None
-            else {"state": "unconfigured"}
+            feedback_service.destination(
+                db, current_user, expected_project_id, report_id, receipt_token
+            )
         )
     if bundle is None and expected_project_id is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "bundle is required")
@@ -66,4 +95,11 @@ def submit_feedback(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "context must be an object"
         )
-    return feedback_service.submit(db, values, bundle, expected_project_id)
+    return feedback_service.submit(
+        db,
+        values,
+        bundle,
+        expected_project_id,
+        reporter=current_user,
+        receipt_token=receipt_token,
+    )

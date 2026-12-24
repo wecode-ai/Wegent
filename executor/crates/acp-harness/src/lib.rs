@@ -5,10 +5,15 @@
 //! ACP v1 client for Executor-owned Harness processes.
 
 mod models;
+mod modes;
 mod prompt;
 
 mod providers;
-pub use providers::AntigravityLogin;
+pub use providers::{
+    antigravity_model_matches_planner, antigravity_orchestrator_planner_key,
+    is_antigravity_orchestrator_model_id, retain_available_antigravity_models, AntigravityLogin,
+    ApprovalMetadata, ApprovalMode,
+};
 mod transport;
 
 use std::{collections::BTreeMap, fs::File, io, path::PathBuf, sync::Arc, time::Duration};
@@ -20,6 +25,7 @@ use tokio::{sync::mpsc, time::timeout};
 
 use models::{config_options, Models};
 pub use models::{SessionModel, SessionModelEffort, SessionModelFamily};
+use modes::SessionModes;
 use providers::SessionProfile;
 use transport::Transport;
 
@@ -32,6 +38,7 @@ pub struct Launch {
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
     profile: SessionProfile,
+    gemini_proxy: bool,
     mcp_servers: Arc<Vec<ConfiguredMcpServer>>,
     read_only: Option<ReadOnlyProcess>,
 }
@@ -55,6 +62,7 @@ impl Launch {
             cwd,
             env: BTreeMap::new(),
             profile: SessionProfile::Standard,
+            gemini_proxy: false,
             mcp_servers: Arc::default(),
             read_only: None,
         }
@@ -225,6 +233,10 @@ pub enum AcpError {
     UnsupportedProtocol,
     #[error("This ACP agent cannot restore an existing session")]
     ResumeUnavailable,
+    #[error("This ACP agent does not support session forks. Update the agent to use side chat.")]
+    ForkUnavailable,
+    #[error("The source conversation changed. Open a new side chat.")]
+    ForkSourceChanged,
     #[error("The selected model was not advertised by the ACP session")]
     ModelUnavailable,
     #[error("The ACP connection is closed")]
@@ -254,6 +266,7 @@ pub enum Event {
         request_id: u64,
         tool_call: Value,
         options: Vec<PermissionOption>,
+        approval_metadata: Option<ApprovalMetadata>,
     },
     PermissionSettled {
         request_id: u64,
@@ -278,11 +291,22 @@ pub struct AcpSession {
     initialization: Value,
     metadata: Value,
     models: Models,
+    modes: SessionModes,
     profile: SessionProfile,
     session_id: String,
     live_mcp: Option<Arc<Vec<ConfiguredMcpServer>>>,
     next_permission_id: u64,
     ready: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum SessionStart<'a> {
+    New,
+    Resume(&'a str),
+    Fork {
+        parent: &'a str,
+        is_current: &'a (dyn Fn(&str) -> bool + Sync),
+    },
 }
 
 impl AcpSession {
@@ -294,7 +318,18 @@ impl AcpSession {
         launch: &Launch,
         resume_session_id: Option<&str>,
     ) -> Result<Self, AcpError> {
+        Self::open(
+            launch,
+            resume_session_id.map_or(SessionStart::New, SessionStart::Resume),
+        )
+        .await
+    }
+
+    pub async fn open(launch: &Launch, start: SessionStart<'_>) -> Result<Self, AcpError> {
         let (mut transport, initialization) = initialize(launch).await?;
+        if launch.gemini_proxy {
+            providers::authenticate_gemini(&mut transport, &initialization).await?;
+        }
         if launch
             .read_only
             .as_ref()
@@ -328,32 +363,53 @@ impl AcpSession {
             .to_str()
             .ok_or(AcpError::InvalidResponse("workspace path must be UTF-8"))?;
         let mut params = json!({"cwd": cwd, "mcpServers": mcp_servers});
-        let method = if let Some(session_id) = resume_session_id {
-            params["sessionId"] = json!(session_id);
-            resume_method(capabilities).ok_or(AcpError::ResumeUnavailable)?
-        } else {
-            "session/new"
+        let method = match start {
+            SessionStart::New => "session/new",
+            SessionStart::Resume(id) => {
+                params["sessionId"] = json!(id);
+                resume_method(capabilities).ok_or(AcpError::ResumeUnavailable)?
+            }
+            SessionStart::Fork { parent, is_current } => {
+                if !capabilities["sessionCapabilities"]["fork"].is_object() {
+                    return Err(AcpError::ForkUnavailable);
+                }
+                // Keychain access and ACP initialization may have suspended this operation.
+                if !is_current(cwd) {
+                    return Err(AcpError::ForkSourceChanged);
+                }
+                params["sessionId"] = json!(parent);
+                "session/fork"
+            }
         };
         let mut updates = Value::Null;
         let mut metadata = complete_request(&mut transport, method, params, |frame| {
             remember_setup_update(&mut updates, frame);
         })
         .await?;
-        let returned_session = metadata.get("sessionId");
-        if resume_session_id.is_some_and(|expected| {
-            returned_session.is_some_and(|actual| actual.as_str() != Some(expected))
-        }) {
-            return Err(AcpError::InvalidResponse(
-                "provider returned a different session ID",
-            ));
+        let returned = metadata.get("sessionId");
+        let session_id = match start {
+            SessionStart::Resume(expected) => {
+                if returned.is_some_and(|actual| actual.as_str() != Some(expected)) {
+                    return Err(AcpError::InvalidResponse(
+                        "provider returned a different session ID",
+                    ));
+                }
+                Some(expected)
+            }
+            SessionStart::Fork { parent, .. } => Some(
+                returned
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty() && *id == id.trim() && *id != parent)
+                    .ok_or(AcpError::InvalidResponse("invalid fork session ID"))?,
+            ),
+            SessionStart::New => returned.and_then(Value::as_str),
         }
-        let session_id = resume_session_id
-            .or_else(|| returned_session.and_then(Value::as_str))
-            .filter(|value| !value.is_empty())
-            .ok_or(AcpError::InvalidResponse("missing session ID"))?
-            .to_owned();
+        .filter(|value| !value.is_empty())
+        .ok_or(AcpError::InvalidResponse("missing session ID"))?
+        .to_owned();
         apply_setup_updates(&mut metadata, updates, &session_id);
         let models = launch.profile.models(&metadata);
+        let modes = SessionModes::from_metadata(&metadata);
         Ok(Self {
             live_mcp: resume_method(capabilities)
                 .is_none()
@@ -362,6 +418,7 @@ impl AcpSession {
             initialization,
             metadata,
             models,
+            modes,
             profile: launch.profile,
             session_id,
             next_permission_id: 0,
@@ -401,6 +458,47 @@ impl AcpSession {
 
     pub fn session_metadata(&self) -> &Value {
         &self.metadata
+    }
+
+    pub fn supports_auto_review(&self) -> bool {
+        self.profile
+            .supports_auto_review(self.agent_capabilities(), &self.modes)
+    }
+
+    /// Translate a Wework approval mode into the provider's native ACP session mode.
+    pub async fn configure_approval_mode(&mut self, mode: ApprovalMode) -> Result<(), AcpError> {
+        if !self.ready {
+            return Err(AcpError::Closed);
+        }
+        let Some(target) =
+            self.profile
+                .approval_mode_id(mode, self.agent_capabilities(), &self.modes)
+        else {
+            return Ok(());
+        };
+        if self.modes.current_mode_id() == Some(target) {
+            return Ok(());
+        }
+        let (method, mut params) = self.modes.select_request(target);
+        params["sessionId"] = json!(self.session_id);
+        let response = match complete_request(&mut self.transport, method, params, |_| {}).await {
+            Ok(response) => response,
+            Err(error) => {
+                self.close();
+                return Err(error);
+            }
+        };
+        if method == "session/set_config_option" {
+            if let Some(options) = config_options(&response) {
+                self.refresh_config_options_for_mode_change(options.clone(), target);
+            } else {
+                self.modes.set_config_current_mode(target);
+            }
+        } else {
+            self.metadata["modes"]["currentModeId"] = json!(target);
+            self.modes.set_current_mode(target);
+        }
+        Ok(())
     }
 
     pub async fn select_model(&mut self, model_id: &str) -> Result<(), AcpError> {
@@ -463,6 +561,22 @@ impl AcpSession {
         }
         self.metadata["configOptions"] = options;
         self.models = self.profile.models(&self.metadata);
+        self.modes.refresh_config(&self.metadata);
+    }
+
+    fn refresh_config_options_for_mode_change(&mut self, options: Value, target_mode: &str) {
+        if let Some(metadata) = self.metadata.as_object_mut() {
+            metadata.remove("config_options");
+        }
+        self.metadata["configOptions"] = options;
+        self.models = self.profile.models(&self.metadata);
+        self.modes
+            .refresh_config_for_mode_change(&self.metadata, target_mode);
+    }
+
+    fn set_current_mode(&mut self, mode_id: &str) {
+        self.metadata["modes"]["currentModeId"] = json!(mode_id);
+        self.modes.set_current_mode(mode_id);
     }
 }
 
@@ -536,8 +650,10 @@ fn frame_is_request(frame: &Value) -> bool {
 
 fn response(method: &'static str, mut frame: Value) -> Result<Value, AcpError> {
     if let Some(code) = frame["error"]["code"].as_i64() {
-        if matches!(method, "session/new" | "session/resume" | "session/load")
-            && code == -32000
+        if matches!(
+            method,
+            "session/new" | "session/resume" | "session/load" | "session/fork"
+        ) && code == -32000
             && frame["error"]["message"].as_str() == Some("Authentication required")
         {
             return Err(AcpError::AuthenticationRequired);
@@ -568,6 +684,12 @@ fn remember_setup_update(updates: &mut Value, mut params: Value) {
             updates["sessionId"] = json!(session_id);
             updates["availableCommands"] = params["update"]["availableCommands"].take();
         }
+        Some("current_mode_update") => {
+            if let Some(mode_id) = params["update"]["currentModeId"].as_str() {
+                updates["sessionId"] = json!(session_id);
+                updates["currentModeId"] = json!(mode_id);
+            }
+        }
         _ => {}
     }
 }
@@ -585,6 +707,11 @@ fn apply_setup_updates(metadata: &mut Value, mut updates: Value, session_id: &st
         };
         if !updates[key].is_null() && missing {
             metadata[key] = updates[key].take();
+        }
+    }
+    if let Some(mode_id) = updates["currentModeId"].as_str() {
+        if metadata["modes"]["currentModeId"].is_null() {
+            metadata["modes"]["currentModeId"] = json!(mode_id);
         }
     }
 }

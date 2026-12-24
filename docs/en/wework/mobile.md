@@ -77,11 +77,19 @@ Projects with the same name remain separate for each device and workspace. Gray 
 
 Tap **Ask Wework (向 Wework 提问)** at the bottom of the home screen to open a new conversation. Once the page transition finishes and the composer is available, it receives focus and opens the keyboard so you can type immediately. Choose a device and project above the composer. After selecting a workspace, you can use the existing workspace or create a Git worktree. Starting a conversation requires an online device in the current scope that supports task creation.
 
-After selecting a project, tap **Work locally → New worktree (在本地工作 → 新建工作树)**, then tap the branch row to open **Starting branch (启动分支)** and search existing branches. The current branch is the default. Sending the first message creates an independent worktree without checking out another branch in the original directory. Follow-up messages continue in that worktree. Selecting another project or device, or starting a new conversation, resets the launch mode and branch selection.
+After selecting a project, tap **Work locally → New worktree (在本地工作 → 新建工作树)**, then tap the branch row to open **Starting branch (启动分支)** and search existing branches. The current branch is the default. Sending the first message creates an independent worktree without checking out another branch in the original directory. Follow-up messages continue in that worktree. The phone remembers the work mode and starting branch for each device, project and workspace, with separate preferences for each remote account. Choosing the current branch follows the repository’s current branch on subsequent launches. Working locally preserves the previous worktree choice. Existing conversations are unaffected.
 
 The workspace-owning device checks worktree capabilities, the repository, and write access using the same rules as PC Wework. An unavailable **New worktree** option displays the reason. Failed reads can be explicitly retried, and current-workspace execution remains available. Phone-local execution and authorized remote devices use the same worktree protocol.
 
 Tap the composer to expand its toolbar, enter a message, and tap the up arrow to send. Use **Follow up (跟进)** to continue an existing conversation. While it runs, the square stop button cancels the current response. The top-left back button returns to the list; the compose icon at the top right of a conversation starts another conversation.
+
+<a id="mobile-reply-suggestions"></a>
+
+## Reply suggestions
+
+After Codex finishes a reply, a gray suggestion may appear in the empty composer. Press Space or tap **Accept (采纳)** to insert it as a draft. Edit it and tap the up arrow to send. Typing something else hides the suggestion.
+
+Suggestions are on by default and use the current conversation’s model and allowance. Turn them off on the home screen under **Wework ▾ → Settings → Input → Predict the next reply (预测下一条回复)**. A connected computer must support predictions and have [remote task access](./devices.md) enabled.
 
 ## Voice input
 

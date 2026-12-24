@@ -21,17 +21,43 @@ use brz_mysql::{Mysql, MysqlResult, MysqlRow};
 use crate::task_store_project_summaries::count_active_project_task_summaries_read;
 use crate::task_store_statements::{StatementArg, TASKS_TABLE};
 
+/// Physical source for one owner's project deletion. The optional filter
+/// restricts the existence check to this source's visible tasks. Detachment
+/// still visits every owned row, including copies, on the same transaction.
+pub struct ProjectDeletionSource {
+    pub table: String,
+    pub filter: Option<String>,
+    pub detach: DetachMode,
+}
+
+#[derive(Clone, Copy)]
+pub enum DetachMode {
+    /// Avoid locking a range by writing the selected primary keys in order.
+    ById,
+    /// Synchronize the matching primary keys before one bulk update.
+    Bulk,
+}
+
 /// `task_store.count_active_project_tasks`: how many active tasks belong to
 /// `project_id`, optionally owned by `owner_user_id`, scoped to a client
 /// origin, and matching the `title` keywords.
 #[async_trait]
 pub trait TaskStoreProjectCount: Send + Sync {
+    fn project_deletion_sources(&self, _owner: i64) -> Vec<ProjectDeletionSource> {
+        vec![ProjectDeletionSource {
+            table: TASKS_TABLE.into(),
+            filter: None,
+            detach: DetachMode::ById,
+        }]
+    }
+
     async fn count_active_project_tasks(
         &self,
         project_id: i64,
         owner_user_id: Option<i64>,
         client_origin: Option<&str>,
         title: Option<&str>,
+        include_pending_cleanup: bool,
     ) -> MysqlResult<i64>;
 
     /// `task_store.count_active_tasks_by_project`: the active-task count of
@@ -144,9 +170,17 @@ pub async fn count_active_project_tasks_read<M: Mysql>(
     owner_user_id: Option<i64>,
     client_origin: Option<&str>,
     title: Option<&str>,
+    include_pending_cleanup: bool,
 ) -> MysqlResult<i64> {
-    count_active_project_task_summaries_read(mysql, project_id, owner_user_id, client_origin, title)
-        .await
+    count_active_project_task_summaries_read(
+        mysql,
+        project_id,
+        owner_user_id,
+        client_origin,
+        title,
+        include_pending_cleanup,
+    )
+    .await
 }
 
 #[async_trait]
@@ -157,6 +191,7 @@ impl<M: Mysql> TaskStoreProjectCount for crate::task_store_default::DefaultTaskS
         owner_user_id: Option<i64>,
         client_origin: Option<&str>,
         title: Option<&str>,
+        include_pending_cleanup: bool,
     ) -> MysqlResult<i64> {
         count_active_project_tasks_read(
             &self.mysql,
@@ -164,6 +199,7 @@ impl<M: Mysql> TaskStoreProjectCount for crate::task_store_default::DefaultTaskS
             owner_user_id,
             client_origin,
             title,
+            include_pending_cleanup,
         )
         .await
     }

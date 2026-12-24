@@ -3,6 +3,7 @@ import { LOCAL_USER } from '@/api/local/localSession'
 import {
   assistantDefinitionName,
   type PersonalAssistantAccount,
+  type PersonalAssistantDefinition,
 } from '@/api/personalAssistantAccount'
 import { Button } from '@/components/ui/button'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
@@ -365,6 +366,7 @@ function AccountStandInWorkspace({
     settingsRequest,
   ])
   const [dashboardOpen, setDashboardOpen] = useState(false)
+  const [reportOpen, setReportOpen] = useState(false)
   const [pendingStarter, setPendingStarter] = useState<StandInStarterRequest>()
   // The workspace survives account updates that remount the overview on a new Executor.
   const [openedSettingsRequest, setOpenedSettingsRequest] = useState<string>()
@@ -469,6 +471,33 @@ function AccountStandInWorkspace({
   )
   const [noDefinitionBackups, setNoDefinitionBackups] = useState(false)
   const [deviceRecovery, setDeviceRecovery] = useState<{ pending: boolean; error?: unknown }>()
+  const roleLifecycleActions = useMemo(
+    () =>
+      publishAccount &&
+      ((definition: PersonalAssistantDefinition) => (
+        <StandInRoleLifecycle
+          key={definition.roleId}
+          definition={definition}
+          userId={ownerId}
+          localDeviceId={localDeviceId}
+          primaryDeviceId={deviceId}
+          devices={devices}
+          services={services}
+          publishAccount={publishAccount}
+        />
+      )),
+    [publishAccount, ownerId, localDeviceId, deviceId, devices, services]
+  )
+  const stoppedRoles = useMemo(
+    () =>
+      new Map(
+        account?.definitions
+          .filter(row => row.stopped || row.startPending)
+          .map(row => [row.roleId, roleLifecycleActions?.(row)])
+      ),
+    [account?.definitions, roleLifecycleActions]
+  )
+
   const definitionBackupAction = account ? (
     <div className="flex flex-wrap items-center gap-2">
       <ControlButton
@@ -649,6 +678,7 @@ function AccountStandInWorkspace({
               onOpenTask={onOpenTask}
               settings={settings}
               account={account}
+              roleLifecycleActions={roleLifecycleActions}
               isKnownAssistantDevice={isKnownAssistantDevice}
               projects={homeProjects}
               collaborationWork={collaborationWork}
@@ -680,9 +710,7 @@ function AccountStandInWorkspace({
             devices={devices}
             onSelectDevice={bindDevice}
             stoppedContent={recoveryContent}
-            stoppedRoleIds={account?.definitions
-              .filter(row => row.stopped || row.startPending)
-              .map(row => row.roleId)}
+            stoppedRoles={stoppedRoles}
             rightWorkspaceAction={rightWorkspaceAction}
             onOpenWelcome={starterHome ? () => setDashboardOpen(false) : undefined}
             onClose={onClose}
@@ -713,21 +741,7 @@ function AccountStandInWorkspace({
             linkedRole={independentRole?.profileId}
             directoryErrorForDevice={directory?.errorForDevice}
             primarySettingsActions={definitionBackupAction}
-            roleLifecycleActions={
-              publishAccount &&
-              (definition => (
-                <StandInRoleLifecycle
-                  key={definition.roleId}
-                  definition={definition}
-                  userId={ownerId}
-                  localDeviceId={localDeviceId}
-                  primaryDeviceId={deviceId}
-                  devices={devices}
-                  services={services}
-                  publishAccount={publishAccount}
-                />
-              ))
-            }
+            roleLifecycleActions={roleLifecycleActions}
             isKnownAssistantDevice={isKnownAssistantDevice}
             account={account}
             onBindDevice={
@@ -767,6 +781,8 @@ function AccountStandInWorkspace({
             onSelectAssistantDevice={independentRole ? undefined : bindDevice}
             initialProfileId={pendingSettingsRequest ? roleLocation?.roleId : undefined}
             initialSelectedRoleId={roleLocation?.roleId}
+            reportOpen={reportOpen}
+            onReportChange={setReportOpen}
             starterHome={starterHome}
             pendingStarter={pendingStarter}
             onStarterRequestChange={setPendingStarter}

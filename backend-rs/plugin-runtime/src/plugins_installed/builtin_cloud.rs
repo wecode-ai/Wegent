@@ -13,6 +13,7 @@ use crate::plugins_marketplace::db::{
 };
 use crate::sql_support::StatementArg::{Int, Str};
 use crate::{PluginState, auth::RuntimeAccount, http_compat::FastApiError};
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{
     FromMysqlRow, Mysql, MysqlIsolationLevel, MysqlResult, MysqlTransaction,
     MysqlTransactionOptions,
@@ -21,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 const OFFICIAL_CATALOG: &str = "wework-official";
 
@@ -94,6 +94,7 @@ async fn reconcile_builtin_plugins(
 }
 
 /// The ordinary device reconcile is also used by already deployed cloud Runtimes.
+#[cfg(test)]
 pub(crate) async fn reconcile_bound(
     mysql: brz_mysql::MysqlService,
     redis: Option<brz_redis::RedisService>,
@@ -107,6 +108,7 @@ pub(crate) async fn reconcile_bound(
     reconcile_owned(
         mysql,
         redis,
+        std::sync::Arc::default(),
         user_id,
         ReconcileRequest {
             device_id: binding.canonical_id().to_owned(),
@@ -129,6 +131,7 @@ async fn reconcile_or_defer(
     let result = reconcile_owned(
         state.mysql.clone(),
         state.redis.clone(),
+        std::sync::Arc::clone(&state.write_tracker),
         user_id,
         body.clone(),
         request_id,
@@ -167,7 +170,13 @@ async fn owned_binding(
 /// Account admission and cancellation are owned by the existing Socket.IO workers.
 #[tracing::instrument(name = "plugins.builtin_history.refresh", skip_all, fields(user_id))]
 pub async fn refresh_builtin_history(state: &PluginState, user_id: i64) -> MysqlResult<bool> {
-    history_cache::refresh(&state.mysql, state.redis.as_ref(), user_id).await
+    let tracker = std::sync::Arc::clone(&state.write_tracker);
+    let mysql = state.mysql.clone();
+    let redis = state.redis.clone();
+    super::write_coordination::complete_plugin_write(&tracker, async move {
+        history_cache::refresh(&mysql, redis.as_ref(), user_id).await
+    })
+    .await
 }
 
 /// A deferred device retains its exact owned record identity across the cold scan.
@@ -181,12 +190,16 @@ pub async fn reconcile_builtin_for_device(
         .await?
         .filter(|binding| binding.is_cloud() && binding.canonical_id() == device_id)
         .ok_or_else(|| coordination_error("device_binding_changed"))?;
-    reconcile_bound(
+    reconcile_owned(
         state.mysql.clone(),
         state.redis.clone(),
+        std::sync::Arc::clone(&state.write_tracker),
         user_id,
-        &binding,
-        "builtin-history-ready",
+        ReconcileRequest {
+            device_id: binding.canonical_id().to_owned(),
+            device_record_id: binding.record_id(),
+        },
+        "builtin-history-ready".to_owned(),
     )
     .await
     .map(|_| ())
@@ -216,6 +229,7 @@ pub(crate) async fn reconcile_state_bound(
 async fn reconcile_owned(
     mysql: brz_mysql::MysqlService,
     redis: Option<brz_redis::RedisService>,
+    write_tracker: std::sync::Arc<super::write_coordination::PluginWriteTracker>,
     user_id: i64,
     body: ReconcileRequest,
     request_id: String,
@@ -225,7 +239,7 @@ async fn reconcile_owned(
     } else {
         format!("{:x}", Sha256::digest(request_id.as_bytes()))
     };
-    super::write_coordination::complete_plugin_write(async move {
+    super::write_coordination::complete_plugin_write(&write_tracker, async move {
         let started = Instant::now();
         tracing::info!(
             %request_id_hash, user_id, device_record_id = body.device_record_id,
@@ -272,7 +286,7 @@ fn valid_device_target(body: &ReconcileRequest) -> bool {
         && body.device_record_id > 0
 }
 
-async fn owned_cloud_record<Q: MysqlQuery>(
+async fn owned_cloud_record<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -281,7 +295,7 @@ async fn owned_cloud_record<Q: MysqlQuery>(
     read_cloud_record(query, user_id, device_id, record_id, false).await
 }
 
-async fn read_cloud_record<Q: MysqlQuery>(
+async fn read_cloud_record<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -307,7 +321,7 @@ async fn read_cloud_record<Q: MysqlQuery>(
 }
 
 /// These callers already hold a canonical Device name; do not resolve every account alias again.
-pub(super) async fn indexed_cloud_target<Q: MysqlQuery>(
+pub(super) async fn indexed_cloud_target<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -337,7 +351,7 @@ struct Snapshot {
     history: history_cache::History,
 }
 
-async fn load_snapshot<Q: MysqlQuery>(
+async fn load_snapshot<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> MysqlResult<Option<Snapshot>> {
@@ -664,7 +678,7 @@ struct OfficialId {
 }
 
 /// Validate the server marker against authoritative catalog ownership in one read.
-pub(super) async fn hidden_installations<Q: MysqlQuery>(
+pub(super) async fn hidden_installations<Q: MysqlExecutor>(
     query: &mut Q,
     target_is_cloud: bool,
     marked: BTreeMap<i64, i64>,
@@ -693,7 +707,7 @@ pub(super) async fn hidden_installations<Q: MysqlQuery>(
 }
 
 /// Keep target selection identical for pending rows, legacy receipts and payloads.
-pub(super) async fn hidden_for_target<Q: MysqlQuery>(
+pub(super) async fn hidden_for_target<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     canonical_device_id: &str,

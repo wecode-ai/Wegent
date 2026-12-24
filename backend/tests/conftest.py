@@ -692,8 +692,19 @@ def python_reference_routes(test_app):
     )
     from app.api.endpoints.internal import workspace_archives
     from app.core.config import settings
+    from tests.reference_http_routes import install_reference_routes
 
     refs = APIRouter(dependency_overrides_provider=test_app)
+    install_reference_routes(refs)
+    from app.api.endpoints import sites
+
+    refs.add_api_route(
+        settings.API_PREFIX + "/sites/{siteid}/access",
+        sites.update_site_access_policy,
+        methods=["PUT"],
+        response_model=sites.SiteAccessPolicy,
+        response_model_exclude_none=True,
+    )
     for module, prefix in (
         (cloud_projects, "/v1/cloud-projects"),
         (connector_apps, "/connector-apps"),
@@ -719,3 +730,18 @@ def python_reference_routes(test_app):
     finally:
         test_app.router.routes = original
         test_app.openapi_schema = schema
+
+
+@pytest.fixture(autouse=True)
+def knowledge_ipc(request, monkeypatch):
+    """Keep unit tests local. IPC contract tests provide their own transport."""
+    if request.path.stem != "test_ipc_auth" and not os.getenv("WEGENT_IPC_SOCKET"):
+        from tests import ipc_auth
+
+        ipc_auth.install(monkeypatch)
+    if "ipc" in request.path.stem or os.getenv("WEGENT_IPC_SOCKET"):
+        return
+    from tests import ipc_launch, ipc_models, ipc_roles, ipc_subscriptions
+
+    for module in (ipc_launch, ipc_models, ipc_roles, ipc_subscriptions):
+        module.install(monkeypatch)

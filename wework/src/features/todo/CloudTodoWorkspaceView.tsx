@@ -14,7 +14,6 @@ import { isDefaultWorkItemProject } from '@/api/deliveries'
 import {
   CollaborationProjectViewShell,
   ProjectBoardSettingsDialog,
-  ProjectCreateDialog,
   projectCreateLabels,
   type CollaborationIssue,
   type CollaborationProject,
@@ -32,6 +31,7 @@ import { CloudProjectManageView } from './CloudProjectManageView'
 import { projectSpaceKey, projectSpaceRef, sameProjectSpace } from './projectSpaceSelection'
 import { ProjectSpaceChatSidebar } from './ProjectSpaceChatSidebar'
 import { GlobalTodoSearch } from './GlobalTodoSearch'
+import { CloudProjectCreateDialog } from '@/features/todo/CloudProjectCreateDialog'
 import { parseDingTalkAITableLink } from './projectProviderConfig'
 import { TaskSearchPanel } from './TaskSearchPanel'
 import { TodoEditor } from './TodoEditor'
@@ -59,7 +59,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
     cloudWorkspace,
     projectSpaceApis,
     localProjectManageApi,
-    availableProjectSpaceApis,
+    createCloudProject,
     projects,
     replaceProject,
     prependProject,
@@ -93,7 +93,6 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
     setBoardSettingsOpen,
     selectedItem,
     setSelectedItem,
-    setLocalProjectMembers,
     items,
     backgroundTaskItemId,
     createProjectOpen,
@@ -342,6 +341,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                           }
                           side="bottom"
                           align="end"
+                          onlyWhenTruncated
                         >
                           <ControlButton
                             variant="unstyled"
@@ -373,6 +373,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                             }
                             side="bottom"
                             align="end"
+                            onlyWhenTruncated
                           >
                             <ControlButton
                               variant="unstyled"
@@ -600,9 +601,8 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
           />
         )}
         {createProjectOpen && (
-          <ProjectCreateDialog
-            targets={availableProjectSpaceApis}
-            defaultLocation={projectSpaceApis.defaultLocation}
+          <CloudProjectCreateDialog
+            create={createCloudProject}
             allowDingTalkAITable
             labels={projectCreateLabels[i18n.language.startsWith('zh') ? 'zh-CN' : 'en']}
             host={{
@@ -625,24 +625,14 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
               },
             }}
             onClose={() => setCreateProjectOpen(false)}
-            onCreated={(project, location) => {
+            onCreated={project => {
               const weworkProject = toWeworkCloudProject(project)
               const locatedProject: LocatedCloudProject = {
                 ...weworkProject,
-                project_store: location === 'local' ? 'local' : 'backend',
-                location,
+                project_store: 'backend',
+                location: 'cloud',
               }
               prependProject(locatedProject)
-              const membersRequest =
-                location === 'local'
-                  ? projectSpaceApis.local?.listCloudProjectMembers(weworkProject.id)
-                  : undefined
-              if (membersRequest) {
-                const spaceKey = projectSpaceKey(projectSpaceRef(locatedProject))
-                void membersRequest.then(members =>
-                  setLocalProjectMembers(current => ({ ...current, [spaceKey]: members }))
-                )
-              }
               applyProjectSelection(locatedProject)
               onActiveProjectChange?.(locatedProject)
               setCreateProjectOpen(false)
@@ -659,7 +649,6 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                 ? { sharedApi: cloudWorkspaceApi! }
                 : { api: createTodoApi! })}
               projectChatAgentApi={selectedProjectAgentApi}
-              teamApi={services.teamApi}
               project={createTodoProject}
               deviceNamesById={deviceNamesById}
               onAddAssigneeMember={

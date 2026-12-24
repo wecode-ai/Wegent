@@ -41,11 +41,6 @@
 //! on session creation, where the source's own `raise HTTPException(500)`
 //! makes a failed first write the `500 {"detail":"Failed to create
 //! authorization session"}` response.
-//!
-//! The recorded Redis payloads embed freshly minted JWTs (`exp`, `jti`) and
-//! request-time timestamps, so they cannot byte-match the recording at replay
-//! time; the recordings are structural references, not literal value
-//! fixtures.
 use base64::Engine as _;
 use brz_redis::{Redis, RedisBytes, SetExpiration, SetOptions};
 use serde::Serialize;
@@ -55,7 +50,7 @@ use sha2::{Digest as _, Sha256};
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
-use crate::wework_auth_tokens::{access_claims, create_token, refresh_claims};
+use crate::wework_auth_tokens::{access_claims, refresh_claims, sign_approval_token, uuid4_hex};
 
 /// `SESSION_KEY_PREFIX` (`app.api.endpoints.wework_auth`).
 const SESSION_KEY_PREFIX: &str = "wework_auth_session:";
@@ -568,13 +563,9 @@ async fn approve_session(
     // Mint the access token: device-bound carries `token_use=wework_access`
     // with `WEWORK_ACCESS_TOKEN_EXPIRE_MINUTES`; legacy carries neither with
     // `ACCESS_TOKEN_EXPIRE_MINUTES`.
-    let access_token = if uses_device_bound_refresh {
-        let claims = access_claims(&user.user_name, user.id, true)?;
-        create_token(&state.auth.jwt_key, &state.auth.algorithm, claims)?
-    } else {
-        let claims = access_claims(&user.user_name, user.id, false)?;
-        create_token(&state.auth.jwt_key, &state.auth.algorithm, claims)?
-    };
+    let issued = chrono::Utc::now();
+    let claims = access_claims(&user.user_name, user.id, uses_device_bound_refresh, issued)?;
+    let access_token = sign_approval_token(&state.auth.jwt_key, &state.auth.algorithm, claims)?;
 
     // The in-place `session_data.update({...})`: insert in the same order the
     // source dict lists the fields, appending after any pre-existing keys.
@@ -588,13 +579,18 @@ async fn approve_session(
     );
     session.insert("approved_at".to_string(), now.into());
     if uses_device_bound_refresh {
-        let refresh_token = create_token(
+        let candidate = uuid4_hex()?;
+        let jti = candidate;
+        let issued = chrono::Utc::now();
+        let refresh_token = sign_approval_token(
             &state.auth.jwt_key,
             &state.auth.algorithm,
             refresh_claims(
                 &user.user_name,
                 user.id,
                 device_thumbprint.as_deref().expect("checked device-bound"),
+                jti,
+                issued,
             )?,
         )?;
         session.insert("refresh_token".to_string(), refresh_token.into());

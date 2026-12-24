@@ -3,9 +3,9 @@
 //! Read comments after authorizing a specific Issue.
 
 use brz_http_server::{Query, StatusCode};
+use brz_mysql::MysqlExecutor;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_identity::auth::UserRow;
 use wegent_identity::flexible_auth::{
     DeferredFlexibleUser, DeferredUserError, deferred_user_in_transaction,
@@ -162,7 +162,7 @@ async fn list_activity_comments(
 }
 
 async fn read_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     state: &AppState,
     http: &brz_http::RequestHttp<'_>,
     project_id: &str,
@@ -171,7 +171,7 @@ async fn read_on(
     page: CommentPage<'_>,
 ) -> Result<Vec<Value>, FastApiError> {
     let project_number = project_id.parse().map_err(|_| cloud_project_not_found())?;
-    authorize(
+    authorize_comments(
         query,
         state,
         http,
@@ -194,15 +194,25 @@ async fn read_on(
     Ok(views.iter().map(activity_comment_response).collect())
 }
 
-async fn authorize(
-    query: &mut impl MysqlQuery,
+pub(super) enum CommentBadges {
+    Native(super::read_repository::IssueScope),
+    External { may_have_badges: bool },
+}
+
+pub(super) struct CommentAccess {
+    pub(super) maintainer: bool,
+    pub(super) badges: CommentBadges,
+}
+
+pub(super) async fn authorize_comments(
+    query: &mut impl MysqlExecutor,
     state: &AppState,
     http: &brz_http::RequestHttp<'_>,
     project_number: i64,
     project_id: &str,
     item_id: &str,
     user: &UserRow,
-) -> Result<(), FastApiError> {
+) -> Result<CommentAccess, FastApiError> {
     let point = access_point_on(query, project_number, user.id)
         .await
         .map_err(internal_error)?;
@@ -218,7 +228,10 @@ async fn authorize(
             .await
             .map_err(internal_error)?
         {
-            Ok(())
+            Ok(CommentAccess {
+                maintainer: false,
+                badges: CommentBadges::Native(item),
+            })
         } else {
             Err(cloud_project_not_found())
         };
@@ -231,7 +244,7 @@ async fn authorize(
         .await
         .map_err(internal_error)?
         .ok_or_else(cloud_project_not_found)?;
-    viewer_role(point.priority)?;
+    let project_role = viewer_role(point.priority)?;
     let project_metadata = project
         .metadata
         .as_ref()
@@ -248,7 +261,13 @@ async fn authorize(
             Some(&user.user_name),
         )
         .await
-        .map(|_| ());
+        .map(|issue| CommentAccess {
+            maintainer: members::has_permission(project_role, "Maintainer"),
+            badges: CommentBadges::External {
+                // Invitation-only access can hide the stored badge list.
+                may_have_badges: !issue.can_view_detail || !issue.badges.is_empty(),
+            },
+        });
     }
 
     let item = issue_scope(query, item_id, Some(project_id))
@@ -262,11 +281,14 @@ async fn authorize(
     let role = viewer_role(access.priority)?;
     if !members::has_permission(role, "Developer")
         && user.is_active != 0
-        && super::read_repository::viewer_invited(query, &item.project_id, item_id, user.id)
+        && permits_read_on(query, item_id, user.id)
             .await
             .map_err(internal_error)?
     {
-        return Ok(());
+        return Ok(CommentAccess {
+            maintainer: false,
+            badges: CommentBadges::Native(item),
+        });
     }
     let security = item
         .metadata
@@ -283,11 +305,14 @@ async fn authorize(
     {
         return Err(todo_not_found());
     }
-    Ok(())
+    Ok(CommentAccess {
+        maintainer: members::has_permission(role, "Maintainer"),
+        badges: CommentBadges::Native(item),
+    })
 }
 
 pub(super) async fn visible_external(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     state: &AppState,
     http: &brz_http::RequestHttp<'_>,
     project_id: &str,
@@ -316,6 +341,9 @@ pub(super) async fn visible_external(
     let issue =
         crate::loop_item_pages::get_issue(http, &state.auth.jwt_key, &provider_project, number)
             .await?;
+    if issue.number() != number {
+        return Err(todo_not_found());
+    }
     let projected = issue_response_with_on(
         query,
         &provider_project,
@@ -328,7 +356,11 @@ pub(super) async fn visible_external(
     )
     .await
     .map_err(internal_error)?;
-    if !projected.can_view_detail() {
+    if !projected.can_view_detail()
+        && !permits_read_on(query, item_id, user_id)
+            .await
+            .map_err(internal_error)?
+    {
         return Err(todo_not_found());
     }
     Ok(projected.into_loop_items())
@@ -346,6 +378,32 @@ fn todo_not_found() -> FastApiError {
 
 fn project_task_not_found() -> FastApiError {
     FastApiError::detail(StatusCode::NOT_FOUND, "Project task not found")
+}
+
+/// MCP reads share the HTTP endpoint's Issue access and redaction policy.
+pub(crate) async fn board_comments(
+    state: &AppState,
+    user: &UserRow,
+    project_id: &str,
+    item_id: &str,
+    after_sequence: i64,
+    limit: i64,
+) -> Result<Vec<Value>, FastApiError> {
+    let context = brz_http_server::Context::current();
+    let http = state.attachment_http.with_context(&context);
+    read_on(
+        &mut &state.mysql,
+        state,
+        &http,
+        project_id,
+        item_id,
+        user,
+        CommentPage::Window {
+            after_sequence,
+            limit,
+        },
+    )
+    .await
 }
 
 #[cfg(test)]

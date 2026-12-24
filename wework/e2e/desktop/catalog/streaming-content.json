@@ -37,6 +37,17 @@
     "packages/chat-core/src/runtime-turn-updates.ts",
     "packages/chat-core/src/workbench-message-reducer*",
     "executor/src/runtime_work/events.rs",
-    "executor/src/local/event_stream.rs"
+    "executor/src/local/event_stream.rs",
+    "packages/chat-core/src/runtime-token-metrics*",
+    "packages/collaboration/src/composer/RuntimeTokenMetricsIndicator*",
+    "wework/src/components/chat/composer/ComposerToolbar*",
+    "wework/src/components/chat/composer/CompactChatComposer*",
+    "wework/src/components/chat/composer/RuntimeTokenMetricsIndicator*",
+    "wework/src/features/app-preferences/**",
+    "wework/dsh/ui-core-settings/src/GeneralSettingsPage*",
+    "wework/src/features/workbench/workbenchSessionStreams*",
+    "wework/src/features/workbench/runtimeConversationStreamCoordinator*",
+    "wework/e2e/desktop/modules/runtime-token-metrics.mjs",
+    "wework/e2e/desktop/modules/preferences-automation-flows.mjs"
   ]
 }

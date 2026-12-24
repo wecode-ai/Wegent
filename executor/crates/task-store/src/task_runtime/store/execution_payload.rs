@@ -3,56 +3,67 @@ use super::*;
 pub(super) fn cancel_active_executions(
     connection: &Connection,
     item_id: &str,
+    priority: Option<&str>,
     note: &str,
     active_error: &str,
 ) -> Result<(), TaskRuntimeError> {
-    let delivered: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM loop_item_executions
+    let delivered: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM loop_item_executions
          WHERE loop_item_id = ?1
            AND status IN ('claimed', 'running', 'cancel_requested')
-           AND start_requested_at IS NOT NULL",
+           AND start_requested_at IS NOT NULL)",
         params![item_id],
         |row| row.get(0),
     )?;
-    if delivered > 0 {
+    if delivered {
         return Err(TaskRuntimeError::Invalid(active_error.to_owned()));
     }
-    let active: Vec<i64> = {
+    let now = now();
+    let cancelled = {
+        // Keep the outgoing assignment's last effective weight, even if the
+        // same edit also changes the priority of its replacement.
         let mut statement = connection.prepare(
-            "SELECT id FROM loop_item_executions
-             WHERE loop_item_id = ?1
-               AND (status IN ('pending_approval', 'queued', 'waiting_runtime')
-                    OR (status = 'claimed' AND start_requested_at IS NULL))",
+            "UPDATE loop_item_executions
+             SET status = 'cancelled', completed_at = ?1,
+                 priority_weight = CASE WHEN status = 'claimed' OR started_at IS NOT NULL
+                                        THEN priority_weight ELSE ?4 END,
+                 observed_state = 'cancelled', sync_state = 'in_sync', observed_at = ?1,
+                 execution_note = ?2, termination_reason = 'cancelled_before_start',
+                 version = version + 1, updated_at = ?1
+             WHERE loop_item_id = ?3
+               AND status IN ('pending_approval', 'queued', 'waiting_runtime', 'claimed')
+               AND (status <> 'claimed' OR start_requested_at IS NULL)
+             RETURNING id",
         )?;
-        let rows = statement.query_map(params![item_id], |row| row.get(0))?;
+        let rows = statement.query_map(
+            params![
+                now,
+                note,
+                item_id,
+                priority_weight(priority.unwrap_or("none"))
+            ],
+            |row| row.get::<_, i64>(0),
+        )?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
-    if active.is_empty() {
-        return Ok(());
+    match cancelled.as_slice() {
+        [] => Ok(()),
+        [id] => update_agent_comment(connection, *id, "cancelled", note, &now),
+        ids => {
+            // Update the affected execution comments and reconcile the Issue badges once.
+            let ids = serde_json::to_string(ids)
+                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+            let mut statement = connection.prepare(
+                "UPDATE loop_item_comments
+                 SET status = ?1, content = ?2, updated_at = ?3
+                 WHERE task_id = ?4 AND deleted_at IS NULL AND json_valid(metadata)
+                   AND json_extract(metadata, '$.execution_id') IN (SELECT value FROM json_each(?5))
+                 RETURNING task_id, message_id",
+            )?;
+            let comments = statement.query(params!["cancelled", note, now, item_id, ids])?;
+            update_comment_badges(connection, comments, note)
+        }
     }
-    let now = now();
-    let placeholders = vec!["?"; active.len()].join(",");
-    let sql = format!(
-        "UPDATE loop_item_executions
-         SET status = 'cancelled', completed_at = ?1,
-             observed_state = 'cancelled', sync_state = 'in_sync', observed_at = ?1,
-             execution_note = ?2,
-             termination_reason = 'cancelled_before_start',
-             version = version + 1, updated_at = ?1
-         WHERE id IN ({placeholders})"
-    );
-    connection.execute(
-        &sql,
-        rusqlite::params_from_iter(
-            [now.clone(), note.to_owned()]
-                .into_iter()
-                .chain(active.iter().map(|id| id.to_string())),
-        ),
-    )?;
-    for execution_id in active {
-        update_agent_comment(connection, execution_id, "cancelled", note, &now)?;
-    }
-    Ok(())
 }
 
 pub(super) fn update_agent_comment(
@@ -62,27 +73,58 @@ pub(super) fn update_agent_comment(
     content: &str,
     updated_at: &str,
 ) -> Result<(), TaskRuntimeError> {
-    connection.execute(
+    // A plain cancellation of empty placeholders cannot add or remove a PR badge.
+    // Only inspect prior content when the caller holds the write transaction.
+    let reconcile_badges = status != "cancelled"
+        || content.contains("://")
+        || connection.is_autocommit()
+        || connection
+            .prepare_cached(
+                "SELECT EXISTS (
+                    SELECT 1 FROM loop_item_comments
+                    WHERE task_id = (SELECT loop_item_id FROM loop_item_executions WHERE id = ?1)
+                      AND deleted_at IS NULL AND json_valid(metadata)
+                      AND json_extract(metadata, '$.execution_id') = ?1
+                      AND (status <> 'pending' OR content <> '')
+                )",
+            )?
+            .query_row([execution_id], |row| row.get::<_, bool>(0))?;
+    let mut statement = connection.prepare_cached(
         "UPDATE loop_item_comments
          SET status = ?1, content = ?2, updated_at = ?3
-         WHERE deleted_at IS NULL
-           AND json_extract(metadata, '$.execution_id') = ?4",
-        params![status, content, updated_at, execution_id],
+         WHERE task_id = (SELECT loop_item_id FROM loop_item_executions WHERE id = ?4)
+           AND deleted_at IS NULL AND json_valid(metadata)
+           AND json_extract(metadata, '$.execution_id') = ?4
+         RETURNING task_id, message_id",
     )?;
-    let mut statement = connection.prepare("SELECT task_id, message_id FROM loop_item_comments WHERE deleted_at IS NULL AND json_extract(metadata, '$.execution_id') = ?1")?;
-    let comments = statement.query_map([execution_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    for comment in comments {
-        let (task_id, message_id) = comment?;
-        issue_badges::update_stored_source(
-            connection,
-            &task_id,
-            &format!("comment:{message_id}"),
-            content,
-        )?;
+    let mut comments = statement.query(params![status, content, updated_at, execution_id])?;
+    if reconcile_badges {
+        return update_comment_badges(connection, comments, content);
     }
+    while comments.next()?.is_some() {}
     Ok(())
+}
+
+fn update_comment_badges(
+    connection: &Connection,
+    mut comments: rusqlite::Rows<'_>,
+    content: &str,
+) -> Result<(), TaskRuntimeError> {
+    // Both UPDATE statements restrict the returned rows to a single Issue.
+    let Some(first) = comments.next()? else {
+        return Ok(());
+    };
+    let task_id: String = first.get(0)?;
+    let mut keys = vec![format!("comment:{}", first.get::<_, String>(1)?)];
+    while let Some(comment) = comments.next()? {
+        keys.push(format!("comment:{}", comment.get::<_, String>(1)?));
+    }
+    issue_badges::update_stored_sources(
+        connection,
+        &task_id,
+        keys.iter().map(String::as_str),
+        content,
+    )
 }
 
 /// The saved single-Bot topology is distinct from the native single-agent policy.

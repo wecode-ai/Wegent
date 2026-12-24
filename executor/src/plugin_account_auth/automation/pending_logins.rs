@@ -4,6 +4,7 @@
 use super::{retry_delay, DISCOVERY_BATCH_SIZE};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    path::PathBuf,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -13,11 +14,16 @@ use tokio::{
 };
 
 pub(super) type Target = (u64, String);
+type LocalTarget = (PathBuf, String);
+const LOCAL_TARGET_LIMIT: usize = 256;
 
 pub(in crate::plugin_account_auth) struct PendingLogins {
     state: Mutex<PendingLoginState>,
     ready: Notify,
+    pub(in crate::plugin_account_auth) sync_ready: Notify,
+    pub(in crate::plugin_account_auth) cleanup_ready: Notify,
     owner: watch::Sender<u64>,
+    pub(in crate::plugin_account_auth) retry_local: watch::Sender<()>,
 }
 
 impl Default for PendingLogins {
@@ -25,7 +31,10 @@ impl Default for PendingLogins {
         Self {
             state: Mutex::default(),
             ready: Notify::new(),
+            sync_ready: Notify::new(),
+            cleanup_ready: Notify::new(),
             owner: watch::channel(0).0,
+            retry_local: watch::channel(()).0,
         }
     }
 }
@@ -136,7 +145,13 @@ impl Drop for ActionGate {
 struct PendingLoginState {
     revision: u64,
     entries: HashMap<Target, PendingLogin>,
+    local: HashMap<LocalTarget, (watch::Sender<()>, bool)>,
+    probes: HashMap<LocalTarget, watch::Sender<()>>,
+    unbound: BTreeMap<Target, Instant>,
+    disconnected: BTreeSet<Target>,
     processing: HashSet<Target>,
+    // A cancelled batch still owns its slot until finish/drop releases it.
+    cancelled: HashSet<Target>,
     actions: HashMap<u64, Weak<ActionState>>,
     registered: BTreeMap<Target, Instant>,
     registered_expiry: BTreeSet<(Instant, Target)>,
@@ -146,6 +161,9 @@ struct PendingLoginState {
     // The owner revision scopes this index; waiters remove their last weak entry.
     completed: HashMap<Target, Weak<Notify>>,
 }
+
+mod local;
+pub(in crate::plugin_account_auth) use local::LocalProbe;
 
 struct RegistrationWait<'a> {
     logins: &'a PendingLogins,
@@ -176,6 +194,11 @@ struct PendingLogin {
 }
 
 impl PendingLoginState {
+    fn registering(&self, key: &Target) -> bool {
+        self.entries.contains_key(key)
+            || (self.processing.contains(key) && !self.cancelled.contains(key))
+    }
+
     fn occupies_installation(&self, key: &Target) -> bool {
         self.processing.contains(key) || self.entries.get(key).is_some_and(|entry| entry.reserved)
     }
@@ -242,6 +265,7 @@ impl PendingLoginState {
         let changed = if processing {
             self.processing.insert(key.clone())
         } else {
+            self.cancelled.remove(key);
             self.processing.remove(key)
         };
         if changed {
@@ -278,7 +302,12 @@ impl PendingLoginState {
 
     fn clear(&mut self) {
         self.entries.clear();
+        self.local.clear();
+        self.probes.clear();
+        self.unbound.clear();
+        self.disconnected.clear();
         self.processing.clear();
+        self.cancelled.clear();
         self.actions.clear();
         self.registered.clear();
         self.registered_expiry.clear();
@@ -327,7 +356,7 @@ impl PendingLoginBatch {
             return;
         }
         // A newer login already queued for this target takes precedence.
-        if !state.entries.contains_key(key) {
+        if !state.entries.contains_key(key) && !state.cancelled.contains(key) {
             let now = Instant::now();
             match outcome {
                 LoginOutcome::Finished => {}
@@ -373,9 +402,104 @@ impl Drop for PendingLoginBatch {
 }
 
 impl PendingLogins {
+    // Never reuse a targeted or inconclusive lookup as proof of an empty account set.
+    pub(in crate::plugin_account_auth) fn observe_status(
+        &self,
+        revision: u64,
+        id: u64,
+        slug: &str,
+        response: &serde_json::Value,
+    ) {
+        let mut state = self.state.lock().expect("pending plugin logins");
+        if state.revision != revision {
+            return;
+        }
+        let key = (id, slug.to_owned());
+        state.unbound.remove(&key);
+        if response
+            .get("status")
+            .is_some_and(serde_json::Value::is_null)
+            || response["managedState"] == "disabled" && response["probeOutcome"] == "confirmed"
+        {
+            // Eviction simply requires a fresh status probe. Never scan on a detail refresh.
+            if state.unbound.len() == LOCAL_TARGET_LIMIT {
+                state.unbound.pop_first();
+            }
+            state
+                .unbound
+                .insert(key, Instant::now() + Duration::from_secs(15));
+        }
+    }
+
+    pub(in crate::plugin_account_auth) fn take_unbound(&self, id: u64, slug: &str) -> bool {
+        self.state
+            .lock()
+            .expect("pending plugin logins")
+            .unbound
+            .remove(&(id, slug.to_owned()))
+            .is_some_and(|until| until > Instant::now())
+    }
+
+    // Only an explicit, confirmed account status can request reconnection.
+    // Keep this display hint separate from login permits and unbound proofs.
+    pub(in crate::plugin_account_auth) fn observe_connection(
+        &self,
+        revision: u64,
+        key: Target,
+        disconnected: bool,
+    ) {
+        let mut state = self.state.lock().expect("pending plugin logins");
+        if state.revision != revision || state.registering(&key) {
+            return;
+        }
+        if disconnected {
+            if state.disconnected.len() == LOCAL_TARGET_LIMIT && !state.disconnected.contains(&key)
+            {
+                state.disconnected.pop_first();
+            }
+            state.disconnected.insert(key);
+        } else {
+            state.disconnected.remove(&key);
+        }
+    }
+
+    pub(in crate::plugin_account_auth) fn needs_reconnect(&self, id: u64, slug: &str) -> bool {
+        self.state
+            .lock()
+            .expect("pending plugin logins")
+            .disconnected
+            .contains(&(id, slug.to_owned()))
+    }
+
+    pub(in crate::plugin_account_auth) fn registering(&self, id: u64, slug: &str) -> bool {
+        let state = self.state.lock().expect("pending plugin logins");
+        state.registering(&(id, slug.to_owned()))
+    }
+
+    pub(in crate::plugin_account_auth) fn disconnect(&self, revision: u64, key: Target) {
+        let mut state = self.state.lock().expect("pending plugin logins");
+        if state.revision != revision {
+            return;
+        }
+        state.remove_entry(&key);
+        state.remove_registered(&key);
+        state.unbound.remove(&key);
+        state.notify_completed(&key);
+        if state.processing.contains(&key) {
+            state.cancelled.insert(key);
+        }
+    }
+
+    pub(super) fn registration_cancelled(&self, key: &Target) -> bool {
+        let state = self.state.lock().expect("pending plugin logins");
+        state.cancelled.contains(key)
+    }
+
     pub(in crate::plugin_account_auth) fn submit(&self, installed_id: u64, connector_slug: String) {
         let mut state = self.state.lock().expect("pending plugin logins");
         let key = (installed_id, connector_slug);
+        state.unbound.remove(&key);
+        state.disconnected.remove(&key);
         state.remove_registered(&key);
         state.set_entry(
             key,
@@ -392,7 +516,13 @@ impl PendingLogins {
         self.ready.notified().await;
     }
 
-    pub(in crate::plugin_account_auth) fn wake(&self) {
+    pub(in crate::plugin_account_auth) fn wake(&self, transport_restored: bool) {
+        // A new route can deliver an old failure immediately. Ordinary queue
+        // inserts and routine token renewals must respect the existing backoff.
+        if transport_restored {
+            self.retry_local.send_replace(());
+        }
+        self.sync_ready.notify_one();
         self.ready.notify_one();
     }
 
@@ -459,7 +589,7 @@ impl PendingLogins {
                 {
                     return Ok(());
                 }
-                if !state.entries.contains_key(key) && !state.processing.contains(key) {
+                if !state.registering(key) {
                     return Err(super::super::AuthError("plugin_auth_reconnect_required"));
                 }
                 if !state.processing.contains(key)
@@ -593,6 +723,75 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
         task::{Context, Poll, Wake, Waker},
     };
+
+    #[test]
+    fn disconnect_invalidates_an_inflight_reuse_only_for_its_connector() {
+        let logins = Arc::new(PendingLogins::default());
+        let key = (PathBuf::from("plugin"), "mail".into());
+        let other = (key.0.clone(), "calendar".into());
+        let stale = logins.probe_local(0, key.clone(), true).unwrap();
+        let current = logins.probe_local(0, other, true).unwrap();
+        assert!(!logins.local_pending(&key));
+        logins.finish_local(&key, None);
+        let fresh = logins.probe_local(0, key.clone(), true).unwrap();
+        assert!(logins.begin_local(0, &stale, false).is_none());
+        drop(stale);
+        assert!(logins.begin_local(0, &current, false).is_some());
+        let active = logins.begin_local(0, &fresh, false).unwrap();
+        assert!(logins.probe_local(0, key.clone(), true).is_none());
+        assert!(active.has_changed().is_ok());
+        logins.finish_local(&key, None);
+        assert!(active.has_changed().is_err());
+    }
+
+    #[test]
+    fn only_verified_interactive_login_can_replace_an_active_delivery() {
+        let logins = Arc::new(PendingLogins::default());
+        let key = (PathBuf::from("plugin"), "mail".into());
+        let first = logins.probe_local(0, key.clone(), false).unwrap();
+        assert!(logins.probe_local(0, key.clone(), true).is_none());
+        let active = logins.begin_local(0, &first, false).unwrap();
+        drop(logins.probe_local(0, key.clone(), false).unwrap());
+        let next = logins.probe_local(0, key.clone(), false).unwrap();
+        assert!(active.has_changed().is_ok());
+        let replacement = logins.begin_local(0, &next, false).unwrap();
+        assert!(active.has_changed().is_err());
+        logins.finish_local(&key, Some(&active));
+        assert!(replacement.has_changed().is_ok());
+    }
+
+    #[test]
+    fn replay_never_replaces_a_device_action_even_during_logout() {
+        let logins = Arc::new(PendingLogins::default());
+        let key = (PathBuf::from("plugin"), "mail".to_owned());
+        let logout = logins.probe_local(0, key.clone(), false).unwrap();
+        assert!(logins.resume_local(0, &key, false).is_none());
+        let ticket = logins.begin_local(0, &logout, true).unwrap();
+        assert!(logins.resume_local(0, &key, false).is_none());
+        assert!(ticket.has_changed().is_ok());
+        logins.finish_local(&key, Some(&ticket));
+        assert!(logins.resume_local(0, &key, true).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn empty_status_is_single_use_and_scoped_to_owner_installation_and_connector() {
+        let logins = PendingLogins::default();
+        let empty = serde_json::json!({"status":null});
+        for slug in ["mail", "calendar"] {
+            logins.observe_status(0, 42, slug, &empty);
+        }
+        assert!(!logins.take_unbound(43, "mail"));
+        assert!(logins.take_unbound(42, "mail"));
+        assert!(!logins.take_unbound(42, "mail"));
+        assert!(logins.take_unbound(42, "calendar"));
+        logins.observe_status(0, 42, "mail", &empty);
+        tokio::time::advance(Duration::from_secs(16)).await;
+        assert!(!logins.take_unbound(42, "mail"));
+        logins.observe_status(0, 42, "mail", &empty);
+        logins.clear_owner();
+        logins.observe_status(0, 42, "mail", &empty);
+        assert!(!logins.take_unbound(42, "mail"));
+    }
 
     #[derive(Default)]
     struct CountWake(AtomicUsize);

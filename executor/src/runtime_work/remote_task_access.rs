@@ -29,6 +29,8 @@ pub(crate) const TASK_METHODS: &[&str] = &[
     "runtime.tasks.permissions.set",
     "runtime.tasks.guidance",
     "runtime.tasks.cancel",
+    "runtime.text.predict_reply",
+    "runtime.text.cancel",
     "runtime.tasks.sequence.get",
     "runtime.tasks.sequence.append",
     "runtime.tasks.sequence.change",
@@ -183,6 +185,46 @@ impl RemoteTaskAccess {
         self.changed.notified().await;
     }
 
+    pub(crate) fn authorize_request(
+        &self,
+        method: &str,
+        envelope: &mut Value,
+    ) -> Result<(), AppIpcError> {
+        // Scoped grants are issued by the Backend after validating the caller.
+        let scope = envelope.get("appTaskAccessScope").and_then(Value::as_str);
+        let consent_method = match method {
+            // Only Backend-compiled continuations may replace a personal turn.
+            // The dispatcher verifies the live socket and its authenticated task binding.
+            "runtime.tasks.interrupt_and_send"
+                if envelope.get("appTaskAccessScope").is_none()
+                    && envelope["compiledContinuation"]["actorUserId"]
+                        .as_i64()
+                        .is_some_and(|id| id > 0)
+                    && envelope["compiledContinuation"]["taskId"]
+                        .as_str()
+                        .is_some_and(|id| !id.trim().is_empty())
+                    && envelope["compiledContinuation"]["taskId"]
+                        == envelope["payload"]["taskId"] =>
+            {
+                "runtime.tasks.send"
+            }
+            "runtime.stand_in.role_task.start"
+                if envelope["payload"]["intent"]["roleId"] == "@primary" =>
+            {
+                "runtime.tasks.create"
+            }
+            "runtime.runner.catalog" if envelope["payload"].get("codeProjects").is_some() => {
+                "runtime.tasks.list"
+            }
+            _ => method,
+        };
+        self.authorize(consent_method, scope)?;
+        if matches!(method, "runtime.text.predict_reply" | "runtime.text.cancel") {
+            scope_prediction(method, &mut envelope["payload"])?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn authorize(
         &self,
         method: &str,
@@ -231,6 +273,24 @@ impl RemoteTaskAccess {
     }
 }
 
+// App task access only controls predictions it started, never local text generation.
+pub(crate) const APP_PREDICTION_PREFIX: &str = "remote-app:reply-prediction-";
+
+fn scope_prediction(method: &str, params: &mut Value) -> Result<(), AppIpcError> {
+    let field = match method {
+        "runtime.text.predict_reply" => "requestId",
+        "runtime.text.cancel" => "taskId",
+        _ => return Ok(()),
+    };
+    let id = params[field]
+        .as_str()
+        .and_then(|id| id.strip_prefix("reply-prediction-"))
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| AppIpcError::new("bad_request", "Expected a reply prediction ID"))?;
+    params[field] = Value::String(format!("{APP_PREDICTION_PREFIX}{id}"));
+    Ok(())
+}
+
 fn access_error(message: String) -> AppIpcError {
     AppIpcError::new("remote_task_access_failed", message)
 }
@@ -239,6 +299,19 @@ fn access_error(message: String) -> AppIpcError {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn remote_cancellation_only_targets_remote_predictions() {
+        let mut request = json!({"requestId":"reply-prediction-1"});
+        let mut cancel = json!({"taskId":"reply-prediction-1"});
+        scope_prediction("runtime.text.predict_reply", &mut request).unwrap();
+        scope_prediction("runtime.text.cancel", &mut cancel).unwrap();
+        assert_eq!(request["requestId"], cancel["taskId"]);
+        assert_ne!(cancel["taskId"], "reply-prediction-1");
+        assert!(
+            scope_prediction("runtime.text.cancel", &mut json!({"taskId":"generation"})).is_err()
+        );
+    }
 
     #[test]
     fn owner_assistant_scope_requires_current_consent() {
@@ -297,6 +370,40 @@ mod tests {
     }
 
     #[test]
+    fn interrupt_requires_consent_and_an_unscoped_compiled_turn_for_the_same_task() {
+        let root = tempfile::tempdir().unwrap();
+        let access = RemoteTaskAccess::new(root.path().join("settings.json"));
+        let method = "runtime.tasks.interrupt_and_send";
+        let mut request = json!({
+            "payload": {"taskId": "t"},
+            "compiledContinuation": {"taskId": "t", "actorUserId": 7}
+        });
+        assert!(access.authorize_request(method, &mut request).is_err());
+        access.update(json!({"enabled":true})).unwrap();
+        assert!(access.authorize(method, None).is_err());
+        assert!(access.authorize_request(method, &mut request).is_ok());
+        request["appTaskAccessScope"] = json!("project-session");
+        assert!(access.authorize_request(method, &mut request).is_err());
+        request
+            .as_object_mut()
+            .unwrap()
+            .remove("appTaskAccessScope");
+        for compiled in [
+            json!({"taskId": "other", "actorUserId": 7}),
+            json!({"taskId": "t"}),
+            Value::Null,
+        ] {
+            request["compiledContinuation"] = compiled;
+            assert!(access.authorize_request(method, &mut request).is_err());
+        }
+        request
+            .as_object_mut()
+            .unwrap()
+            .remove("compiledContinuation");
+        assert!(access.authorize_request(method, &mut request).is_err());
+    }
+
+    #[test]
     fn task_creation_and_guidance_require_current_consent_on_the_target_installation() {
         let root = tempfile::tempdir().unwrap();
         let access = RemoteTaskAccess::new(root.path().join("a/settings.json"));
@@ -307,6 +414,8 @@ mod tests {
             "runtime.tasks.guidance",
             "runtime.tasks.permissions.set",
             "runtime.tasks.goal.clear",
+            "runtime.text.predict_reply",
+            "runtime.text.cancel",
             "runtime.worktrees.capabilities",
             "runtime.worktrees.preflight",
             "runtime.projects.upsert_local",
@@ -342,6 +451,7 @@ mod tests {
             "executor.remote_task_access.update",
             "executor.backend.configure",
             "runtime.settings.update",
+            "runtime.text.generate",
             "runtime.codex.app_server.request",
             "runtime.runner.acp_provider.auth.verify_account",
             "runtime.tasks.transcript.portable_turn",

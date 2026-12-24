@@ -5,6 +5,7 @@
 
 import secrets
 from datetime import datetime
+from typing import Any, NamedTuple
 
 from sqlalchemy import (
     JSON,
@@ -22,11 +23,15 @@ from sqlalchemy import (
     inspect,
     or_,
     select,
+    text,
 )
 from sqlalchemy.engine import Connection
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import column_property
+from sqlalchemy.schema import CreateIndex
 from sqlalchemy.sql import func
+from sqlalchemy.sql.compiler import DDLCompiler
 
 from app.core.provider_credentials import mask_provider_config
 from app.db.base import Base
@@ -56,6 +61,19 @@ def project_parent_relationships(project_id: int | None = None):
     if project_id is not None:
         parents = parents.where(ResourceMember.resource_id == project_id)
     return parents
+
+
+_STATUS_INDEX = Index("idx_loop_items_status", "status")
+
+
+@compiles(CreateIndex, "mysql")
+def _compile_mysql_index(ddl: CreateIndex, compiler: DDLCompiler, **kwargs: Any) -> str:
+    sql = compiler.visit_create_index(ddl, **kwargs)
+    # Fresh databases stamp head without running the migration. Only the
+    # bootstrap index should roll back to the name required by older workers.
+    if ddl.element is _STATUS_INDEX:
+        return sql + " COMMENT 'a48dce2fe173:replaced'"
+    return sql
 
 
 class LoopNode(Base):
@@ -108,7 +126,7 @@ class LoopNode(Base):
     user_id = Column(Integer, nullable=True, index=True)
     added_by_user_id = Column(Integer, nullable=True)
     source = Column(String(20), nullable=True)
-    status = Column(String(32), nullable=True, index=True)
+    status = Column(String(32), nullable=True)
     priority = Column(String(20), nullable=True)
     start_at = Column(DateTime, nullable=True)
     due_at = Column(DateTime, nullable=True)
@@ -173,6 +191,17 @@ class LoopNode(Base):
 
     __mapper_args__ = {"polymorphic_on": resource_type, "polymorphic_identity": "node"}
     __table_args__ = (
+        Index(
+            "idx_agent_projects",
+            "resource_type",
+            text(
+                "(CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR(24)))"
+            ),
+            "status",
+            "id",
+            "cloud_project_id",
+        ).ddl_if(dialect="mysql"),
+        _STATUS_INDEX,
         Index("idx_loop_items_project_type", "cloud_project_id", "resource_type"),
         Index("idx_loop_items_parent_type", "parent_id", "resource_type", "sort_order"),
         Index(
@@ -191,6 +220,55 @@ class LoopNode(Base):
     )
 
 
+# Rust owns these resources. Register their discriminators for LoopNode reads.
+class WorkbenchRelease(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_release"}
+
+
+class WorkbenchAsset(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_asset"}
+
+
+class WorkbenchGrant(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_grant"}
+
+
+class WorkbenchPreference(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_preference"}
+
+
+class WorkbenchInstall(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_install"}
+
+
+class WorkbenchArchive(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_archive"}
+
+
+class WorkbenchSession(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_session"}
+
+
+class WorkbenchData(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_data"}
+
+
+class WorkbenchLink(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_link"}
+
+
+class WorkbenchAudit(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_audit"}
+
+
+class WorkbenchOperation(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_operation"}
+
+
+class WorkbenchAction(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_action"}
+
+
 class ProjectMilestone(LoopNode):
     """Project delivery milestone stored as a unified node."""
 
@@ -201,6 +279,18 @@ class LoopItemActiveAssignment(LoopNode):
     """Current-assignment index nodes; parent is the Issue, loop item is the event."""
 
     __mapper_args__ = {"polymorphic_identity": "assignment_index"}
+
+
+class FeedbackReceiptIndex(LoopNode):
+    """Reporter-scoped lookup for a committed local or external feedback Issue."""
+
+    __mapper_args__ = {"polymorphic_identity": "feedback_receipt"}
+
+
+class LoopItemChangeRequestIndex(LoopNode):
+    """Exact project PR lookup. The parent is the authoritative task binding."""
+
+    __mapper_args__ = {"polymorphic_identity": "change_request_index"}
 
 
 class StandInIssueInbox(LoopNode):
@@ -631,13 +721,18 @@ def adapt_loop_node_values_for_dialect(
     return adapted
 
 
-def loop_node_non_nullable_attributes(connection: Connection) -> frozenset[str]:
-    """Return model attributes backed by NOT NULL columns in this MySQL schema."""
+class LoopNodeSchema(NamedTuple):
+    non_nullable: frozenset[str] = frozenset()
+    generated_prefix: bool = False
+
+
+def loop_node_schema(connection: Connection) -> LoopNodeSchema:
+    """Share one reflection per MySQL connection across queue reads and writes."""
     if connection.dialect.name != "mysql":
-        return frozenset()
-    cache_key = "loop_node_non_nullable_attributes"
+        return LoopNodeSchema()
+    cache_key = "loop_node_schema"
     cached = connection.info.get(cache_key)
-    if isinstance(cached, frozenset):
+    if isinstance(cached, LoopNodeSchema):
         return cached
     columns = {
         column["name"]: column
@@ -650,8 +745,14 @@ def loop_node_non_nullable_attributes(connection: Connection) -> frozenset[str]:
             "nullable"
         ]
     )
-    connection.info[cache_key] = attributes
-    return attributes
+    generated = columns.get("unique_storage_prefix")
+    schema = LoopNodeSchema(attributes, bool(generated and generated.get("computed")))
+    connection.info[cache_key] = schema
+    return schema
+
+
+def loop_node_non_nullable_attributes(connection: Connection) -> frozenset[str]:
+    return loop_node_schema(connection).non_nullable
 
 
 def loop_datetime_is_unset(column: object) -> object:

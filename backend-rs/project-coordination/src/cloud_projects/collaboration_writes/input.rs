@@ -18,6 +18,8 @@ pub(super) struct Member {
     name: String,
     #[serde(default)]
     responsibility: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<Value>,
 }
 
 fn snowflake<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
@@ -144,7 +146,7 @@ impl Input {
                 }
             }
         }
-        let input: Self = Self::deserialize(&body)
+        let mut input: Self = Self::deserialize(&body)
             .map_err(|e| invalid(&body, None, "value_error", &e.to_string()))?;
         if update
             && input.name.is_none()
@@ -224,7 +226,10 @@ impl Input {
                     !(1..=100).contains(&stage.id.chars().count())
                         || !(1..=100).contains(&stage.name.chars().count())
                         || stage.description.chars().count() > 20_000
-                        || stage.assignee.as_ref().is_some_and(|m| !check_member(m))
+                        || stage
+                            .assignee
+                            .as_ref()
+                            .is_some_and(|m| !check_member(m) || m.model_override.is_some())
                 })
         }) {
             return Err(invalid(
@@ -245,6 +250,14 @@ impl Input {
                 "too_long",
                 "List should have at most 50 items after validation",
             ));
+        }
+        for member in input.members.iter_mut().flatten() {
+            if let Some(model) = &mut member.model_override {
+                super::super::runner_selection::model_identity(
+                    model,
+                    &["body", "members", "model_override"],
+                )?;
+            }
         }
         Ok((input, version))
     }
@@ -270,6 +283,16 @@ impl Input {
             Some(m) => m,
             None => old_members(current.ok_or_else(FastApiError::internal)?)?,
         };
+        if leader.model_override.is_some()
+            || members.iter().any(|m| {
+                m.model_override.is_some()
+                    && (m.kind != "agent" || super::identity(m) == super::identity(&leader))
+            })
+        {
+            return Err(super::invalid(
+                "Only agent collaborators can select a model",
+            ));
+        }
         let stages = match (self.stages, current) {
             (Some(s), _) => s,
             (None, Some(old)) => old_stages(old)?,

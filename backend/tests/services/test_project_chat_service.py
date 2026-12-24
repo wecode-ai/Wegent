@@ -2146,6 +2146,7 @@ def test_task_agent_failure_updates_task_ai_state(
     ai_state = task.metadata_json["ai_state"]
     assert failed.status == "failed"
     assert failed.metadata["run_status"] == "failed"
+    assert task.status == "in_progress"
     assert ai_state["status"] == "failed"
     assert ai_state["last_error"] == "Runtime failed"
 

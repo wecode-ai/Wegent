@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import { type PlatformMessages } from './platformMessages'
 import { ProjectCreationAction } from './ProjectCreationAction'
+import { CollaborationCollapsedSidebarControl } from './CollaborationSidebarControl'
 import { type CollaborationLocale } from '../i18n'
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import type { CollaborationIssue, CollaborationProject, CollaborationWorkspace } from '../types'
@@ -44,9 +45,12 @@ export function PageHeader({
 }) {
   return (
     <header className="collaboration-platform-page-header">
-      <div>
-        <h1>{title}</h1>
-        <p>{subtitle}</p>
+      <div className="flex items-start gap-2">
+        <CollaborationCollapsedSidebarControl />
+        <div>
+          <h1>{title}</h1>
+          <p>{subtitle}</p>
+        </div>
       </div>
       {action}
     </header>
@@ -466,13 +470,11 @@ function WorkItemRow({
 
 export function FirstWorkStarter({
   messages,
-  supportsLocalImport,
   onCreate,
   onCreateIssue,
 }: {
   messages: PlatformMessages
-  supportsLocalImport: boolean
-  onCreate(mode: 'blank' | 'folder' | 'existing'): void
+  onCreate(opener: HTMLButtonElement): void
   onCreateIssue?(): void
 }) {
   const title = onCreateIssue ? messages.firstIssueHomeTitle : messages.firstProjectHomeTitle
@@ -521,8 +523,7 @@ export function FirstWorkStarter({
         <ProjectCreationAction
           className="collaboration-primary-button collaboration-first-project-create"
           messages={messages}
-          onSelect={mode => onCreate(mode)}
-          supportsLocalImport={supportsLocalImport}
+          onSelect={onCreate}
           testId="collaboration-first-project-create"
         />
       )}

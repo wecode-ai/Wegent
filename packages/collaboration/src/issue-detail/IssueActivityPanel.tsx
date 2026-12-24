@@ -7,7 +7,7 @@ import { BrowserIssueExecution } from './BrowserIssueExecution'
 import { BrowserIssueReplies } from './BrowserIssueReplies'
 import type { SharedIssueDetailTaskBinding } from './createSharedIssueDetailPort'
 import { IssueActivityContent } from './IssueActivityContent'
-import { IssueActivityFeed } from './IssueActivityFeed'
+import { IssueActivityFeed, IssueActivityItems } from './IssueActivityFeed'
 import { IssueActivityMarkdown } from './IssueActivityMarkdown'
 import { groupIssueTimelineThreads } from './IssueActivityThread'
 import { IssueCommentChildAction } from './IssueCommentChildAction'
@@ -44,7 +44,7 @@ import type {
 } from '../types'
 import { taskExecutionStatusLabel } from './taskBindingPresentation'
 
-import { activityDisplayBody } from './activityDisplayBody'
+import { activityDisplayBody, executionErrorText } from './activityDisplayBody'
 import { issueActivityEntries } from './issueActivityEntries'
 
 export function IssueActivityPanel({
@@ -73,7 +73,7 @@ export function IssueActivityPanel({
   commentActions?: import('./issueCommentActions').CommentIssueActions
   commentAssignment?: import('./useCommentAssignment').CommentAssignment
   api: Pick<SharedWorkspaceApi, 'assignments' | 'comments' | 'activity'> &
-    Partial<Pick<SharedWorkspaceApi, 'attachments' | 'runtime' | 'taskBindings' | 'issues'>>
+    Partial<Pick<SharedWorkspaceApi, 'attachments' | 'runtime' | 'taskBindings' | 'issues' | 'executions'>>
   issue: CollaborationIssue
   project?: CollaborationProject
   onTaskUpdated?(issue: CollaborationIssue): void
@@ -93,6 +93,7 @@ export function IssueActivityPanel({
   onOpenAttachment?(id: string, filename: string): void
   onOpenExecution?(target: RuntimeExecutionTarget): void
 }) {
+  const queue = api.executions
   const memberNames = useMemo(
     () =>
       project?.project_store === 'local'
@@ -167,6 +168,22 @@ export function IssueActivityPanel({
     () => (api.activity ? [] : issueActivityEntries(assignments, comments, executions)),
     [api.activity, assignments, comments, executions]
   )
+  const timeline = useMemo(
+    () =>
+      [
+        ...threads.map(thread => ({
+          kind: 'thread' as const,
+          at: issueThreadActivityTimestamp(thread),
+          thread,
+        })),
+        ...entries,
+      ].sort(
+        (left, right) =>
+          compareIssueTimestamps(left.at, right.at) ||
+          Number(left.kind === 'thread') - Number(right.kind === 'thread')
+      ),
+    [threads, entries]
+  )
   const content = (
     <IssueMarkdownProvider
       attachments={api.attachments}
@@ -177,6 +194,7 @@ export function IssueActivityPanel({
         testId="collaboration-issue-activity"
         listTestId="collaboration-comments"
         listRef={scroll.listRef}
+        onOrderChange={scroll.checkVisibleRead}
         translate={translate}
         count={entries.length + chat.messages.length}
         loading={chat.loading}
@@ -192,6 +210,11 @@ export function IssueActivityPanel({
           <div className="flex items-center gap-2">
             {api.issues ? (
               <BrowserIssueActivityTools
+                loadQueue={
+                  queue && !issue.invited_only
+                    ? () => queue.list(issue.cloud_project_id, { issueId: issue.id, status: 'queued' })
+                    : undefined
+                }
                 key={issue.id}
                 api={{ ...api, issues: api.issues }}
                 issue={issue}
@@ -236,7 +259,7 @@ export function IssueActivityPanel({
               onMessages={chat.merge}
               onCommentPersisted={message => {
                 scroll.followCard(message.messageId)
-                scroll.scrollTaskCommentsToBottom()
+                scroll.scrollToLatestActivity()
               }}
               onTaskUpdated={onTaskUpdated}
             />
@@ -267,20 +290,8 @@ export function IssueActivityPanel({
         }
       >
         <div className="flex flex-col">
-          {[
-            ...threads.map(thread => ({
-              kind: 'thread' as const,
-              at: issueThreadActivityTimestamp(thread),
-              thread,
-            })),
-            ...entries,
-          ]
-            .sort(
-              (left, right) =>
-                compareIssueTimestamps(left.at, right.at) ||
-                Number(left.kind === 'thread') - Number(right.kind === 'thread')
-            )
-            .map(entry => {
+          <IssueActivityItems items={timeline}>
+            {entry => {
               if (entry.kind === 'thread')
                 return (
                   <IssueProjectChatThread
@@ -424,7 +435,7 @@ export function IssueActivityPanel({
                             className="text-error"
                             data-testid={`collaboration-run-error-${entry.run.id}`}
                           >
-                            {entry.run.error_message}
+                            {executionErrorText(entry.run.error_message, translate)}
                           </p>
                         ) : null}
                       </>
@@ -461,7 +472,8 @@ export function IssueActivityPanel({
                   ) : null}
                 </IssueActivityCard>
               )
-            })}
+            }}
+          </IssueActivityItems>
         </div>
       </IssueActivityFeed>
     </IssueMarkdownProvider>

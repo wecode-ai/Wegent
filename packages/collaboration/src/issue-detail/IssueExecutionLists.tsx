@@ -16,6 +16,7 @@ import {
   taskExecutionDotClass,
   taskExecutionStatusLabel,
 } from './taskBindingPresentation'
+import { Tooltip } from '../controls/Tooltip'
 
 const PREVIEW_LIMIT = 2
 
@@ -112,7 +113,9 @@ function ExecutionListSection({
               >
                 {expanded
                   ? translate('todo.collapse', '收起')
-                  : translate('todo.view_all_count', '查看全部 {{count}} 个', { count })}
+                  : translate('todo.view_all_count', '查看全部 {{count}} 个', {
+                      count,
+                    })}
               </ControlButton>
             ) : null}
           </>
@@ -307,22 +310,26 @@ export function IssueLinkedTasks({
                 className={`task-detail-flat-task-dot ${state ? taskExecutionDotClass(state.status) : selected ? 'is-selected' : 'is-idle'}`}
               />
               <span className="min-w-0 flex-1">
-                <span
-                  className="block truncate text-sm font-medium text-text-primary"
-                  title={task.task_title || task.task_id}
+                <Tooltip
+                  label={(task.task_title || task.task_id) ?? ''}
+                  onlyWhenTruncated="not-full"
                 >
-                  {task.task_title || task.task_id}
-                </span>
-                <span className="mt-0.5 block truncate text-xs text-text-muted" title={deviceLabel}>
-                  {deviceLabel} ·{' '}
-                  {pending
-                    ? translate('todo.assistant_task_pending', '等待助理处理')
-                    : selected
-                      ? translate('todo.current_conversation', '当前会话')
-                      : state?.waitingForUserInput && onOpenTaskConversation
-                        ? translate('todo.open_conversation_to_reply', '打开会话回复')
-                        : translate('todo.expand_conversation', '点击展开会话')}
-                </span>
+                  <span className="block truncate text-sm font-medium text-text-primary">
+                    {task.task_title || task.task_id}
+                  </span>
+                </Tooltip>
+                <Tooltip label={deviceLabel ?? ''} onlyWhenTruncated="not-full">
+                  <span className="mt-0.5 block truncate text-xs text-text-muted">
+                    {deviceLabel} ·{' '}
+                    {pending
+                      ? translate('todo.assistant_task_pending', '等待助理处理')
+                      : selected
+                        ? translate('todo.current_conversation', '当前会话')
+                        : state?.waitingForUserInput && onOpenTaskConversation
+                          ? translate('todo.open_conversation_to_reply', '打开会话回复')
+                          : translate('todo.expand_conversation', '点击展开会话')}
+                  </span>
+                </Tooltip>
               </span>
               {state ? (
                 <span

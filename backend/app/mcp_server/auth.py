@@ -2,30 +2,28 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Authentication primitives shared by MCP servers.
+"""Authenticate MCP sessions and task identities through the private socket."""
 
-This module re-exports task token functions from the centralized auth service.
-For new code, prefer importing directly from app.services.auth.
-
-Example:
-    from app.services.auth import create_task_token, verify_task_token
-"""
-
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Literal, Optional
 
+from fastapi import HTTPException
 from jose import jwt
+
+from app.ipc.auth import is_project_group_task, session_identity, verify_task_token
+from app.schemas.task_token import TaskTokenInfo
 
 # Re-export from centralized auth service for backward compatibility
 from app.services.auth.task_token import (
     TaskTokenData,
-    TaskTokenInfo,
     create_task_token,
     extract_token_from_header,
-    get_user_from_task_token,
-    verify_task_token,
 )
-from app.services.chat.access.auth import verify_jwt_token
+
+
+def get_user_from_task_token(token: str) -> int | None:
+    identity = verify_task_token(token)
+    return identity.user_id if identity else None
 
 
 @dataclass(frozen=True)
@@ -40,6 +38,10 @@ class MCPAuthInfo:
     project_group_execution: bool | None = False
     project_knowledge_base_ids: frozenset[int] = frozenset()
     device_manager_execution_id: int | None = None
+    dispatch_id: str | None = None
+    dispatch_role: str | None = None
+    manager_agent_id: str | None = None
+    task_identity: TaskTokenInfo | None = field(default=None, repr=False, compare=False)
 
 
 def authenticate_mcp_token(
@@ -64,16 +66,23 @@ def authenticate_mcp_token(
             subtask_id=token_info.subtask_id,
             project_group_execution=token_info.project_group_execution,
             device_manager_execution_id=token_info.device_manager_execution_id,
+            dispatch_id=token_info.dispatch_id,
+            dispatch_role=token_info.dispatch_role,
+            manager_agent_id=token_info.manager_agent_id,
+            task_identity=token_info,
         )
 
     if not allow_user_token:
         return None
 
-    user = verify_jwt_token(token)
-    if user is None or not user.is_active:
+    try:
+        user = session_identity(token)
+    except HTTPException as exc:
+        if exc.status_code != 401:
+            raise
         return None
     return MCPAuthInfo(
-        user_id=user.id,
+        user_id=user.user_id,
         user_name=user.user_name,
         auth_type="user",
     )
@@ -81,7 +90,6 @@ def authenticate_mcp_token(
 
 def scope_personal_resources(server_name: str, auth: MCPAuthInfo) -> MCPAuthInfo | None:
     from app.db.session import SessionLocal
-    from app.services.auth.task_token import is_project_group_task
 
     if auth.task_id is None or auth.task_id <= 0:
         return (
@@ -94,16 +102,12 @@ def scope_personal_resources(server_name: str, auth: MCPAuthInfo) -> MCPAuthInfo
             return auth
         if server_name != "knowledge":
             return None
-        from app.services.chat.task_default_knowledge_bases import (
-            resolve_task_default_knowledge_base_ids,
-        )
+        from app.ipc.tasks import default_ids
         from app.services.knowledge.task_knowledge_base_service import (
             task_knowledge_base_service,
         )
 
-        ids = frozenset(
-            resolve_task_default_knowledge_base_ids(db, auth.task_id, auth.user_id)
-        )
+        ids = frozenset(default_ids(auth.task_id, auth.user_id))
         ids = ids.union(
             task_knowledge_base_service.get_bound_knowledge_base_ids(db, auth.task_id)
         )

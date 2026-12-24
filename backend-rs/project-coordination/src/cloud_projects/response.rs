@@ -440,6 +440,9 @@ pub fn project_response(
     CloudProjectBody {
         id: project.id.clone(),
         workspace_id: workspace.map(|workspace| workspace.id.clone()),
+        membership_mode: metadata
+            .map_or("inherit", |m| m.membership_mode())
+            .to_owned(),
         workspace_context: workspace.map(|workspace| WorkspaceContext {
             id: workspace.id.clone(),
             public_id: workspace.public_id.clone(),
@@ -484,8 +487,12 @@ pub fn project_response(
         public_access: all_user_role.map(|role| PublicAccessGrant {
             role: role.to_owned(),
         }),
+        feedback_reporters: metadata
+            .filter(|_| matches!(access_role, "Owner" | "Maintainer"))
+            .and_then(|meta| meta.feedback_reporters.as_ref())
+            .map(|value| brz_json::to_raw_value(value).unwrap()),
         default_issue_security: default_issue_security_value(metadata),
-        created_by_user_id: project.created_by_user_id,
+        created_by_user_id: project.created_by_user_id.unwrap_or_default(),
         current_user_id,
         current_user_name: current_user_name.to_owned(),
         access_role: access_role.to_owned(),
@@ -502,6 +509,7 @@ pub fn project_response(
 pub struct CloudProjectBody {
     id: String,
     workspace_id: Option<String>,
+    membership_mode: String,
     workspace_context: Option<WorkspaceContext>,
     public_id: String,
     project_key: String,
@@ -523,6 +531,8 @@ pub struct CloudProjectBody {
     execution_environment: ExecutionEnvironment,
     visibility: &'static str,
     public_access: Option<PublicAccessGrant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feedback_reporters: Option<RawJson>,
     default_issue_security: String,
     created_by_user_id: i32,
     current_user_id: i32,
@@ -652,7 +662,7 @@ mod tests {
             project_key: Some("EXAMPLEPROJECT1".to_string()),
             name: Some("Example Project".to_string()),
             description: Some("Description".to_string()),
-            created_by_user_id: 101,
+            created_by_user_id: Some(101),
             status: "active".to_string(),
             version: 4,
             created_at: NaiveDateTime::parse_from_str("2026-07-28 15:44:57", "%Y-%m-%d %H:%M:%S")
@@ -928,6 +938,16 @@ mod tests {
         .unwrap();
         assert_eq!(value["visibility"], json!("public"));
         assert_eq!(value["public_access"], json!({"role": "Viewer"}));
+    }
+
+    #[test]
+    fn feedback_reporters_are_visible_only_to_managers() {
+        let scope = json!({"mode":"selected", "user_ids":[42], "workspace_ids":["123"]});
+        let project = row(json!({"feedback_reporters": scope}));
+        let owner = project_response(&project, 1, "u", "Maintainer");
+        assert_eq!(owner["feedback_reporters"], scope);
+        let member = project_response(&project, 2, "v", "Developer");
+        assert!(member.get("feedback_reporters").is_none());
     }
 
     #[test]

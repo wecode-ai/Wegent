@@ -25,6 +25,7 @@ import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
   restrictedRuntimePermissionModes,
+  runtimeCommandApprovalAiHelp,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
   supportedRuntimeCommandApprovals,
@@ -42,6 +43,7 @@ export interface ComposerToolbarProps {
   showPermissionSummary?: boolean
   renderFeatureMenus?: (compact: boolean, permissionSelector: ReactNode) => ReactNode
   renderTrailingActions?: (compact: boolean) => ReactNode
+  statusActions?: ReactNode
   contextUsageIndicator?: ReactNode
   workspaceMenu?: ReactNode
   renderModelSelector: (
@@ -93,11 +95,13 @@ export interface ComposerToolbarProps {
 }
 
 const COMPACT_TOOLBAR_WIDTH = 475
+const LOW_PRIORITY_STATUS_ACTIONS_HIDE_WIDTH = 640
 
 export function ComposerToolbar({
   translate: t,
   renderFeatureMenus,
   renderTrailingActions,
+  statusActions,
   hideFeatureActions = false,
   showActionHints = false,
   showPermissionSummary = showActionHints,
@@ -148,6 +152,7 @@ export function ComposerToolbar({
 }: ComposerToolbarProps) {
   const toolbarRef = useRef<HTMLDivElement>(null)
   const [compact, setCompact] = useState(false)
+  const [hideLowPriorityStatusActions, setHideLowPriorityStatusActions] = useState(false)
   const modelChangePending = Boolean(
     activeModel &&
     (!selectedModel ||
@@ -170,11 +175,14 @@ export function ComposerToolbar({
   useLayoutEffect(() => {
     const toolbar = toolbarRef.current
     if (!toolbar || typeof ResizeObserver === 'undefined') return
-    const updateCompact = (width: number) => setCompact(width < COMPACT_TOOLBAR_WIDTH)
-    updateCompact(toolbar.getBoundingClientRect().width)
+    const updateLayout = (width: number) => {
+      setCompact(width < COMPACT_TOOLBAR_WIDTH)
+      setHideLowPriorityStatusActions(width < LOW_PRIORITY_STATUS_ACTIONS_HIDE_WIDTH)
+    }
+    updateLayout(toolbar.getBoundingClientRect().width)
     const observer = new ResizeObserver(entries => {
       const entry = entries[0]
-      if (entry) updateCompact(entry.contentRect.width)
+      if (entry) updateLayout(entry.contentRect.width)
     })
     observer.observe(toolbar)
     return () => observer.disconnect()
@@ -183,6 +191,7 @@ export function ComposerToolbar({
   const permissionModel = selectedModel ?? activeModel
   const supportedPermissionModes = restrictedRuntimePermissionModes(permissionModel)
   const commandApprovals = supportedRuntimeCommandApprovals(permissionModel)
+  const aiCommandApprovalHelp = runtimeCommandApprovalAiHelp(permissionModel, t)
   const selectedPermissionControls: ComposerPermissionControls | null =
     permissionControls === undefined
       ? {
@@ -213,6 +222,7 @@ export function ComposerToolbar({
         {...selectedPermissionControls}
         supportedModes={supportedPermissionModes ?? selectedPermissionControls.supportedModes}
         supportedCommandApprovals={commandApprovals}
+        aiCommandApprovalHelp={aiCommandApprovalHelp}
         onCommandApprovalChange={
           commandApprovals?.length === 0
             ? undefined
@@ -228,6 +238,9 @@ export function ComposerToolbar({
       data-testid="composer-toolbar"
       data-action-hints={showActionHints || undefined}
       data-compact={compact ? 'true' : 'false'}
+      data-low-priority-status-actions={
+        hideLowPriorityStatusActions ? 'hidden' : 'visible'
+      }
       className={cn(
         'mt-auto flex min-h-7 min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-1 max-md:min-h-11 max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11',
         className
@@ -285,6 +298,7 @@ export function ComposerToolbar({
         data-composer-toolbar-group="actions"
         className="ml-auto flex min-w-40 flex-1 items-center justify-end gap-1.5"
       >
+        {showExecutionTools && !hideLowPriorityStatusActions ? statusActions : null}
         {showExecutionTools ? contextUsageIndicator : null}
         {showModelSelector
           ? (modelSelectorOverride ??

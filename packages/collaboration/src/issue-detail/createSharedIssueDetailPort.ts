@@ -103,6 +103,7 @@ export interface SharedIssueDetailAgent {
   name: string;
   status?: string;
   teamId?: number;
+  canUse?: boolean
 }
 
 export interface SharedIssueDetailCreateInput {
@@ -118,6 +119,7 @@ export interface SharedIssueDetailCreateInput {
   tags?: string[];
   local_project_id?: number | null;
   local_project_name?: string | null;
+  assignment_pending?: boolean;
   assignee_user_id?: number | null;
   assignee_agent_id?: string | null;
   assignee_group_id?: string | null;
@@ -369,6 +371,7 @@ export function createSharedIssueDetailPort(
           ...(input.local_project_name !== undefined
             ? { localProjectName: input.local_project_name }
             : {}),
+          ...(input.assignment_pending ? { assignmentPending: true } : {}),
           ...(input.assignee_user_id !== undefined
             ? { assigneeUserId: input.assignee_user_id }
             : {}),
@@ -443,6 +446,7 @@ export function createSharedIssueDetailPort(
           agents.map((agent) => ({
             id: agent.id,
             runtime: agent.runtime,
+            ...((agent.canUse ?? agent.can_use) === false ? { canUse: false } : {}),
             name: String(agent.displayName || agent.display_name || agent.name),
             status: typeof agent.status === "string" ? agent.status : undefined,
             ...((agent.team_id ?? agent.wegentTeamId ?? agent.wegent_team_id) ==

@@ -5,6 +5,7 @@ export function createBrowserSessionDom() {
   const addressInputRef: { current: HTMLInputElement | null } = { current: null }
   const rootRef = { current: document.documentElement }
   return {
+    readPanel: () => browserPanelRef.current,
     readHost: () => browserHostRef.current,
     readAddressInput: () => addressInputRef.current,
     browserPanelRef,

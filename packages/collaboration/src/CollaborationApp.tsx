@@ -53,6 +53,8 @@ import { renderCollaborationAppCreateDialogs } from './collaborationAppCreateDia
 import { ProjectIssueTable, useIssueAssignmentsByIssueId } from './platform'
 import { renderCollaborationAppSettings } from './collaborationAppSettings'
 
+const emptyIssues: CollaborationIssue[] = []
+
 export function CollaborationApp({
   participationUserId,
   parentGroupingEnabled = false,
@@ -80,6 +82,7 @@ export function CollaborationApp({
     api,
     location: host.location,
     initialProject,
+    onProjectChange,
     messages,
     myWorkEnabled: host.capabilities.myWork === true,
     loadDefaultIssueCollections: !renderIssueDetail,
@@ -91,8 +94,8 @@ export function CollaborationApp({
     myWork,
     projectItems,
     projectMembers,
-    project,
-    issues,
+    project: loadedProject,
+    issues: loadedIssues,
     members,
     agents,
     selectedIssue,
@@ -104,6 +107,10 @@ export function CollaborationApp({
     loading,
     error,
   } = state
+  const issueUnavailable =
+    selectedIssueLoad?.status === 'unavailable' && selectedIssueLoad.issueId === host.location.issueId
+  const project = issueUnavailable ? null : loadedProject
+  const issues = issueUnavailable ? emptyIssues : loadedIssues
   const openingIssue =
     !selectedIssue && selectedIssueLoad?.issueId === host.location.issueId
       ? selectedIssueLoad
@@ -150,6 +157,15 @@ export function CollaborationApp({
     project,
   })
   const scheduleView = useProjectScheduleViewOptions(project)
+  function restoreScheduleOptions() {
+    if (!project) return
+    void scheduleView
+      .restore(async () => {
+        const latest = await api.projects.get(project.id)
+        if (latest.version > project.version) commands.replaceProject(latest)
+      })
+      .catch(() => host.notify?.(messages.loadFailed, 'error'))
+  }
   const {
     createProjectOpen,
     setCreateProjectOpen,
@@ -204,9 +220,7 @@ export function CollaborationApp({
     issueId: string
     sequence: number
   } | null>(null)
-  const openIssue = (
-    next: Parameters<typeof host.navigate>[0] & { issueId: string }
-  ) => {
+  const openIssue = (next: Parameters<typeof host.navigate>[0] & { issueId: string }) => {
     setIssueOpenRequest(current => ({
       issueId: next.issueId,
       sequence: (current?.sequence ?? 0) + 1,
@@ -309,9 +323,13 @@ export function CollaborationApp({
         emptyLabel={options.emptyLabel ?? messages.noIssues}
         issueLabel={messages.issueTitle}
         statusLabel={messages.issueStatus}
-        priorityColumn={{ label: messages.issuePriority, values: issuePriorityLabels(translate) }}
+        priorityColumn={{
+          label: messages.issuePriority,
+          values: issuePriorityLabels(translate),
+        }}
         assignmentsLabel={messages.assignments}
         executionLabel={messages.executionStatus}
+        translate={translate}
         updatedLabel={messages.updatedAt}
         startAtLabel={messages.startTime}
         dueAtLabel={messages.endTime}
@@ -346,8 +364,7 @@ export function CollaborationApp({
                 { version: issue.version, status },
                 { throwOnError: true }
               ),
-            error =>
-              runnerEnvironmentError(error, translate) ?? messages.saveFailed
+            error => runnerEnvironmentError(error, translate) ?? messages.saveFailed
           )
         }
         statusName={status =>
@@ -376,6 +393,27 @@ export function CollaborationApp({
           })
         }
       />
+    )
+  }
+
+  if (issueUnavailable) {
+    return (
+      <section className="collaboration-app" data-testid={collaborationTestIds.root}>
+        <div className="collaboration-empty-project" data-testid="issue-unavailable" role="status">
+          <div className="collaboration-empty-project-content">
+            <h2>{messages.issueUnavailable}</h2>
+            <p>{messages.issueUnavailableHint}</p>
+            <ControlButton
+              type="button"
+              variant="outline"
+              data-testid="issue-unavailable-home"
+              onClick={() => host.navigate({ projectId: null, issueId: null, view: 'board', rootView: 'home' })}
+            >
+              {messages.projects}
+            </ControlButton>
+          </div>
+        </div>
+      </section>
     )
   }
 
@@ -552,7 +590,7 @@ export function CollaborationApp({
                       hasPersonalViewOptions={scheduleView.hasPersonalOverride}
                       savingProjectViewOptions={savingScheduleView}
                       onViewOptionsChange={scheduleView.changeOptions}
-                      onResetViewOptions={scheduleView.resetOptions}
+                      onResetViewOptions={restoreScheduleOptions}
                       onSaveProjectViewOptions={canSaveScheduleView ? saveScheduleView : undefined}
                       onOpen={issue =>
                         openIssue({
@@ -582,7 +620,7 @@ export function CollaborationApp({
                       hasPersonalViewOptions={scheduleView.hasPersonalOverride}
                       savingProjectViewOptions={savingScheduleView}
                       onViewOptionsChange={scheduleView.changeOptions}
-                      onResetViewOptions={scheduleView.resetOptions}
+                      onResetViewOptions={restoreScheduleOptions}
                       onSaveProjectViewOptions={canSaveScheduleView ? saveScheduleView : undefined}
                       onOpen={issue =>
                         openIssue({
@@ -609,7 +647,8 @@ export function CollaborationApp({
               assistantOpen={false}
               backAction={
                 showProjectBack ? (
-                  <ControlButton variant="unstyled"
+                  <ControlButton
+                    variant="unstyled"
                     type="button"
                     className="relative z-10 mr-2 flex h-8 items-center rounded-lg px-2 text-sm text-text-secondary hover:bg-muted hover:text-text-primary"
                     data-testid="collaboration-project-back"
@@ -648,13 +687,13 @@ export function CollaborationApp({
                 <>
                   {host.renderProjectHeaderAction?.(project)}
                   {hasHeaderCreateAction ? (
-                    <ControlButton variant="primary"
+                    <ControlButton
+                      variant="primary"
                       ref={actionRefs.add}
                       type="button"
                       className="relative z-10 ml-2 flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-text-primary px-3 text-sm font-medium text-background"
                       data-testid={collaborationTestIds.createIssue}
                       aria-label={messages.createIssue}
-                      title={messages.createIssue}
                       onClick={requestIssueCreate}
                     >
                       <span aria-hidden="true">＋</span>
@@ -662,12 +701,12 @@ export function CollaborationApp({
                     </ControlButton>
                   ) : null}
                   {host.projectActions?.map(action => (
-                    <ControlButton variant="outline"
+                    <ControlButton
+                      variant="outline"
                       type="button"
                       className="relative z-10 ml-2 flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-sm text-text-primary hover:bg-muted"
                       data-testid={action.testId}
                       aria-label={action.label}
-                      title={action.label}
                       key={action.id}
                       onClick={() => action.invoke(project)}
                     >
@@ -698,7 +737,8 @@ export function CollaborationApp({
                             </span>
                             <h2>{messages.emptyProjectTitle}</h2>
                             <p>{messages.emptyProjectHint}</p>
-                            <ControlButton variant="unstyled"
+                            <ControlButton
+                              variant="unstyled"
                               type="button"
                               className="collaboration-primary-button"
                               data-testid="collaboration-empty-project-create"
@@ -893,7 +933,6 @@ export function CollaborationApp({
                   commands,
                   settingsSectionId,
                   setSettingsSectionId,
-                  onProjectChange,
                 }),
               }}
             />
@@ -929,7 +968,9 @@ export function CollaborationApp({
                   issue: selectedIssue,
                   allIssues: issues,
                   assignments,
-                  taskBindings: taskBindings.filter(binding => binding.issueId === selectedIssue.id),
+                  taskBindings: taskBindings.filter(
+                    binding => binding.issueId === selectedIssue.id
+                  ),
                   defaultAssistant: host.defaultAssistant,
                   onClose: () => {
                     commands.clearSelectedIssue()
@@ -942,7 +983,10 @@ export function CollaborationApp({
                   onChange: commands.replaceIssue,
                   onRead: commands.confirmIssueRead,
                   onOpenRelatedIssue: related => {
-                    if (related.can_view_detail === false || related.cloud_project_id !== project.id)
+                    if (
+                      related.can_view_detail === false ||
+                      related.cloud_project_id !== project.id
+                    )
                       return
                     openIssue({
                       projectId: project.id,
@@ -961,7 +1005,9 @@ export function CollaborationApp({
                         setCreateIssueOpen(true)
                       }
                     : undefined,
-                  onCreateTask: onCreateTask ? () => onCreateTask(project, selectedIssue) : undefined,
+                  onCreateTask: onCreateTask
+                    ? () => onCreateTask(project, selectedIssue)
+                    : undefined,
                   onDelete:
                     issueArchiveAvailable && canEditCollaborationIssue(selectedIssue)
                       ? () => requestIssueArchive(selectedIssue)
@@ -1009,7 +1055,9 @@ export function CollaborationApp({
                     commands.replaceAssignments(selectedIssue.id, nextAssignments)
                     replaceIssueAssignments(selectedIssue.id, nextAssignments)
                   }}
-                  onCreateTask={onCreateTask ? () => onCreateTask(project, selectedIssue) : undefined}
+                  onCreateTask={
+                    onCreateTask ? () => onCreateTask(project, selectedIssue) : undefined
+                  }
                   onDelete={
                     issueArchiveAvailable && canEditCollaborationIssue(selectedIssue)
                       ? () => requestIssueArchive(selectedIssue)

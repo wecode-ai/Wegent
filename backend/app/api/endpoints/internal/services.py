@@ -13,18 +13,13 @@ import asyncio
 import logging
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.models.task import TaskResource
+from app.core.config import settings
 from app.services.auth import verify_internal_service_token
-from app.services.chat.webpage_ws_chat_emitter import (
-    get_extended_emitter,
-    get_main_event_loop,
-)
-from app.stores.tasks import task_store
 
 logger = logging.getLogger(__name__)
 
@@ -66,16 +61,30 @@ class HealthResponse(BaseModel):
     service: str = "internal-services"
 
 
+class LocalChatStopRequest(BaseModel):
+    timeout: float = Field(gt=0, le=5)
+
+
+# @router.post("/tasks/{task_id}/stop-local-chat", status_code=204)
+def stop_local_chat(task_id: int, body: LocalChatStopRequest) -> Response:
+    """Acknowledge exit of the Chat run owned by this standalone process."""
+    if not settings.STANDALONE_MODE:
+        raise HTTPException(status_code=404, detail="Standalone Chat is unavailable")
+    from app.services.execution.inprocess_chat import stop_inprocess_chat
+
+    if not stop_inprocess_chat(task_id, timeout=body.timeout):
+        raise HTTPException(status_code=409, detail="Standalone Chat is still stopping")
+    return Response(status_code=204)
+
+
 # ==================== API Endpoints ====================
 
 
-@router.get("/health", response_model=HealthResponse)
 async def health_check():
     """Health check endpoint for internal services API."""
     return HealthResponse(status="ok")
 
 
-@router.post("/update", response_model=ServiceResponse)
 def update_task_services(
     request: ServiceUpdateRequest,
     db: Session = Depends(get_db),
@@ -93,6 +102,13 @@ def update_task_services(
     Returns:
         ServiceResponse with updated app data
     """
+    from app.models.task import TaskResource
+    from app.services.chat.webpage_ws_chat_emitter import (
+        get_extended_emitter,
+        get_main_event_loop,
+    )
+    from app.stores.tasks import task_store
+
     task = task_store.get_task_by_states(
         db,
         task_id=request.task_id,
@@ -143,7 +159,6 @@ def update_task_services(
     return ServiceResponse(success=True, app=app_data)
 
 
-@router.get("/{task_id}", response_model=ServiceResponse)
 def get_task_services(
     task_id: int,
     db: Session = Depends(get_db),
@@ -160,6 +175,9 @@ def get_task_services(
     Returns:
         ServiceResponse with app data
     """
+    from app.models.task import TaskResource
+    from app.stores.tasks import task_store
+
     task = task_store.get_task_by_states(
         db,
         task_id=task_id,

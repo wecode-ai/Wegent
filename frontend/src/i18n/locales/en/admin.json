@@ -1,4 +1,19 @@
 {
+  "managed_plugins": {
+    "previous": "Previous",
+    "next": "Next",
+    "title": "Desktop plugin access",
+    "description": "Grant plugins to {{name}}. Local choices override these defaults. Versions follow the server.",
+    "on": "Allowed, on by default",
+    "optional": "Allowed, off by default",
+    "off": "No access",
+    "loading": "Loading plugins…",
+    "empty": "No plugins have been published.",
+    "load_error": "Could not load plugin access.",
+    "save_error": "Could not save access. Reload to check for version or grant changes.",
+    "reload": "Reload",
+    "missing": "Unavailable"
+  },
   "title": "System Administration",
   "description": "Manage users, roles, and public models",
   "tabs": {

@@ -44,7 +44,6 @@ async fn related_item_permission_is_checked_before_assignee_lookup() {
         project_key: Some("PROJ".into()),
         name: None,
         description: None,
-        created_by_user_id: 10,
         status: "active".into(),
         version: 1,
         created_at: None,
@@ -69,7 +68,7 @@ async fn related_item_permission_is_checked_before_assignee_lookup() {
                 include_description: false,
                 include_badges: false,
                 assignee_caller: None,
-                check_related_access: true,
+                read_scope: ReadScope::Related,
             },
         )
         .await
@@ -94,6 +93,62 @@ async fn related_item_permission_is_checked_before_assignee_lookup() {
         );
         assert!(queries[1].sql.contains("WHERE users.id = 20"));
         assert!(queries[2].sql.contains("FROM loop_item_executions"));
+    }
+}
+
+#[tokio::test]
+async fn external_issue_permissions_follow_edit_capability() {
+    let project = ProjectRow {
+        id: "1".into(),
+        public_id: None,
+        project_key: Some("PROJ".into()),
+        name: None,
+        description: None,
+        status: "active".into(),
+        version: 1,
+        created_at: None,
+        updated_at: None,
+        metadata: None,
+    };
+    let issue: PageIssue = serde_json::from_value(serde_json::json!({
+        "number": 7,
+        "labels": ["wegent:security:open"]
+    }))
+    .unwrap();
+
+    for (role, can_edit) in [
+        ("Viewer", false),
+        ("Reporter", false),
+        ("Developer", true),
+        ("Maintainer", true),
+    ] {
+        let mysql = crate::sql_test_support::KindQueryCapture::default();
+        let response = project_issue(
+            &mut &mysql,
+            &project,
+            role,
+            30,
+            &issue,
+            IssueProjection {
+                include_description: false,
+                include_badges: false,
+                assignee_caller: None,
+                read_scope: ReadScope::Project,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.can_edit, can_edit, "{role}");
+        assert_eq!(response.permissions.edit_content, can_edit, "{role}");
+        assert_eq!(response.permissions.comment, can_edit, "{role}");
+        assert_eq!(response.permissions.assign, can_edit, "{role}");
+        assert_eq!(response.permissions.execute, can_edit, "{role}");
+
+        let shared = response.into_loop_items();
+        assert_eq!(shared.permissions.edit_content, can_edit, "{role}");
+        assert_eq!(shared.permissions.comment, can_edit, "{role}");
+        assert_eq!(shared.permissions.assign, can_edit, "{role}");
+        assert_eq!(shared.permissions.execute, can_edit, "{role}");
     }
 }
 
@@ -596,4 +651,97 @@ fn empty_datetime_serializes_as_empty_string_not_null() {
         !serialized.contains(r#""created_at":null"#),
         "created_at must not be null for an empty raw value: {serialized}"
     );
+}
+
+#[tokio::test]
+async fn selected_issue_reads_execution_then_badges_and_returns_full_detail() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let project = ProjectRow {
+        id: "42".into(),
+        public_id: None,
+        project_key: Some("TEST".into()),
+        name: None,
+        description: None,
+        status: "active".into(),
+        version: 1,
+        created_at: None,
+        updated_at: None,
+        metadata: None,
+    };
+    let issue: PageIssue = serde_json::from_value(serde_json::json!({
+        "iid": 6, "title": "One", "description": " body ",
+        "created_at": "2025-01-01T12:30:00.123+08:00",
+        "labels": ["topic", "wegent:creator:5:author", "wegent:status:inbox"]
+    }))
+    .unwrap();
+    let view = selected_issue_response(&mysql, &project, "Developer", 5, "author", &issue)
+        .await
+        .unwrap()
+        .into_loop_items();
+    assert!(view.detail_loaded && view.can_view_detail && view.can_edit);
+    assert_eq!(view.description, "body");
+    assert_eq!(view.status, "inbox");
+    assert_eq!(view.tags, ["topic"]);
+    assert_eq!(view.created_at, "2025-01-01T12:30:00.123000+08:00");
+    let queries = mysql.queries();
+    assert_eq!(queries.len(), 2);
+    assert!(
+        queries[0]
+            .sql
+            .contains("loop_item_executions.status AS loop_item_executions_status")
+    );
+    assert!(queries[0].sql.split_whitespace().collect::<Vec<_>>().join(" ").ends_with("WHERE loop_item_executions.loop_item_id = 'TEST-6' ORDER BY loop_item_executions.id DESC LIMIT 1"));
+    assert!(
+        queries[1].sql.ends_with(
+            "WHERE loop_items.id IN ('TEST-6') AND loop_items.resource_type IN ('task')"
+        )
+    );
+}
+
+#[tokio::test]
+async fn assignment_projection_reads_the_previous_user_before_execution_and_badges() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let project = ProjectRow {
+        id: "42".into(),
+        public_id: None,
+        project_key: Some("TEST".into()),
+        name: None,
+        description: None,
+        status: "active".into(),
+        version: 1,
+        created_at: None,
+        updated_at: None,
+        metadata: None,
+    };
+    let issue: PageIssue = serde_json::from_value(serde_json::json!({
+        "iid": 7,
+        "labels": ["wegent:creator:5:author", "wegent:assignee:user:9", "wegent:security:related"]
+    }))
+    .unwrap();
+    let response =
+        selected_issue_response_on(&mut &mysql, &project, "Developer", 5, "author", &issue)
+            .await
+            .unwrap()
+            .into_loop_items();
+    assert!(response.can_view_detail && response.can_edit);
+    assert_eq!(response.assignee_user_id, Some(9));
+    let queries = mysql.queries();
+    assert_eq!(queries.len(), 3);
+    assert!(
+        queries[0]
+            .sql
+            .contains("users.user_name AS users_user_name")
+    );
+    assert!(
+        queries[0]
+            .sql
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .ends_with("FROM users WHERE users.id = 9")
+    );
+    assert!(queries[1].sql.contains("loop_item_executions.status"));
+    assert!(queries[2].sql.starts_with(
+        "SELECT loop_items.id AS loop_items_id, loop_items.metadata AS loop_items_metadata"
+    ));
 }

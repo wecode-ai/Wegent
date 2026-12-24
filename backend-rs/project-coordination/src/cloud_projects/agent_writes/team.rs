@@ -25,14 +25,27 @@ pub(super) async fn get(mysql: &impl Mysql, id: i64) -> Result<Option<KindRow>, 
         .map_err(internal_error)
 }
 
-async fn share(
+pub(super) async fn get_supported(
+    mysql: &impl Mysql,
+    id: i64,
+) -> Result<Option<KindRow>, FastApiError> {
+    mysql
+        .fetch_optional(
+            crate::project_authority::collaboration_team_statement(),
+            (id,),
+        )
+        .await
+        .map_err(internal_error)
+}
+
+pub(super) async fn share(
     mysql: &impl Mysql,
     user: i32,
     project_id: i64,
     workspace: i64,
     team_id: i64,
     project_only: bool,
-) -> Result<(), FastApiError> {
+) -> Result<(), WriteError> {
     let (target, target_id) = if project_only {
         ("project", project_id)
     } else {
@@ -49,7 +62,7 @@ async fn share(
             (),
         )
         .await
-        .map_err(internal_error)?
+        .map_err(write_mysql_error)?
         .as_ref()
         .is_some_and(approved)
     {
@@ -62,11 +75,11 @@ async fn share(
         if workspace_kind.user_id != i64::from(user)
             && !members::approved_membership(mysql, "Workspace", workspace, user)
                 .await
-                .map_err(internal_error)?
+                .map_err(write_mysql_error)?
                 .as_ref()
                 .is_some_and(approved)
         {
-            return Err(FastApiError::forbidden("Insufficient permission"));
+            return Err(FastApiError::forbidden("Insufficient permission").into());
         }
     }
     let unavailable = || unprocessable("Agent is not available to this user");
@@ -77,9 +90,9 @@ async fn share(
     if team.user_id != 0 && team.user_id != i64::from(user) {
         let permission = members::approved_membership(mysql, "Team", team_id, user)
             .await
-            .map_err(internal_error)?;
+            .map_err(write_mysql_error)?;
         if !permission.is_some_and(|m| has_permission(&m.role, "Maintainer")) {
-            return Err(FastApiError::forbidden("No permission to add members"));
+            return Err(FastApiError::forbidden("No permission to add members").into());
         }
     }
     mysql
@@ -96,13 +109,13 @@ async fn share(
             (),
         )
         .await
-        .map_err(internal_error)?;
+        .map_err(write_mysql_error)?;
     let locked: members::MembershipRow = mysql
         .fetch_one(format!("{lookup} FOR UPDATE"), ())
         .await
-        .map_err(internal_error)?;
+        .map_err(write_mysql_error)?;
     if !approved(&locked) {
-        return Err(revoked());
+        return Err(revoked().into());
     }
     Ok(())
 }
@@ -111,7 +124,7 @@ async fn active_kind(
     mysql: &impl Mysql,
     id: i64,
     kind: &str,
-) -> Result<Option<KindRow>, FastApiError> {
+) -> Result<Option<KindRow>, WriteError> {
     mysql
         .fetch_optional(
             format!(
@@ -122,18 +135,17 @@ async fn active_kind(
             (),
         )
         .await
-        .map_err(internal_error)
+        .map_err(write_mysql_error)
 }
 
 pub(super) async fn binding(
     mysql: &impl Mysql,
     project_id: i64,
     workspace_id: Option<i64>,
-    team: Option<i64>,
-    loaded: Option<KindRow>,
+    team: KindRow,
     project_only: bool,
 ) -> Result<KindRow, FastApiError> {
-    let id = team.ok_or_else(revoked)?;
+    let id = team.id;
     let wk = workspace_id.ok_or_else(|| FastApiError::not_found("Project not found"))?;
 
     members::workspace_kind(mysql, Some(wk))
@@ -147,12 +159,6 @@ pub(super) async fn binding(
         permissions::team_grant(mysql, id, wk).await
     }
     .map_err(internal_error)?;
-    let team = match loaded {
-        Some(row) if row.id == id => Some(row),
-        _ => get(mysql, id).await?,
-    }
-    .filter(|k| k.kind == "Team" && k.is_active != 0)
-    .ok_or_else(revoked)?;
     if let Some(grant) = grant {
         if !approved(&grant) {
             return Err(revoked());
@@ -191,7 +197,7 @@ pub(super) async fn authorize_binding(
     workspace_id: Option<i64>,
     meta: &Value,
     input: &Input,
-) -> Result<KindRow, FastApiError> {
+) -> Result<KindRow, WriteError> {
     let id = meta["wegent_team_id"].as_i64();
     let project_only = meta["authorization_version"] == 3;
     if input.share_with_workspace || input.share_with_project {
@@ -206,18 +212,25 @@ pub(super) async fn authorize_binding(
         .await?;
     }
     // Recheck authorization under execution scope after any grant mutations.
-    binding(mysql, project_id, workspace_id, id, None, project_only).await
+    let team = get_supported(mysql, id.ok_or_else(revoked)?)
+        .await?
+        .ok_or_else(revoked)?;
+    binding(mysql, project_id, workspace_id, team, project_only)
+        .await
+        .map_err(WriteError::from)
 }
 
 pub(super) async fn authorize(
     mysql: &impl Mysql,
     scope: &Scope<'_>,
+    grantor: i32,
     meta: &Value,
     input: &Input,
-) -> Result<(), FastApiError> {
+    offered_model: Option<i64>,
+) -> Result<(), WriteError> {
     let team = authorize_binding(
         mysql,
-        scope.user.id,
+        grantor,
         scope.project_id,
         scope.workspace_id,
         meta,
@@ -228,11 +241,20 @@ pub(super) async fn authorize(
         .as_array()
         .ok_or_else(|| invalid(format!("Team '{}' configuration is invalid", team.name)))?;
     if members.is_empty() {
-        return Err(invalid(format!("Team '{}' has no members", team.name)));
+        return Err(invalid(format!("Team '{}' has no members", team.name)).into());
     }
     let store = KindStore {
         mysql,
         redis: scope.state.redis.as_ref(),
+    };
+    let offered = match offered_model {
+        Some(id) => Some(
+            get(mysql, id)
+                .await?
+                .filter(|row| row.kind == "Model")
+                .ok_or_else(revoked)?,
+        ),
+        None => None,
     };
     let mut checked = HashSet::new();
     for member in members {
@@ -259,26 +281,44 @@ pub(super) async fn authorize(
         if !ghost_row.json.0["spec"].is_object() {
             return Err(invalid(format!(
                 "Bot '{label}' Ghost '{gn}/{ghost}' configuration is invalid"
-            )));
+            ))
+            .into());
         }
         let shell_row = resolve_shell(mysql, team.user_id, sn, shell)
             .await
-            .map_err(internal_error)?
+            .map_err(write_mysql_error)?
             .ok_or_else(|| invalid(format!("Bot '{label}' Shell '{sn}/{shell}' is unavailable")))?;
         if !shell_row["spec"].is_object() {
             return Err(invalid(format!(
                 "Bot '{label}' Shell '{sn}/{shell}' configuration is invalid"
-            )));
+            ))
+            .into());
         }
-        if spec["execution_policy"].is_null() {
+        if input.changes_policy() {
+            if members.len() != 1 || team.json.0["spec"]["collaborationModel"] != "solo" {
+                return Err(invalid("Runner policies require a single native executor").into());
+            }
+            let runtime = match shell_row["spec"]["shellType"].as_str() {
+                Some("Codex") => "codex",
+                Some("ClaudeCode") => "claude_code",
+                Some("ACP") => "acp",
+                _ => return Err(invalid("Runner policies require a native executor").into()),
+            };
+            binding::validate_policies(mysql, scope, meta, &json!(runtime)).await?;
+        }
+        if spec["execution_policy"].is_null() && meta["execution_policy"].is_null() {
             let unavailable =
                 |message: String| invalid(format!("Bot '{label}' model is unavailable: {message}"));
             let model = resolve_model_name(spec, false, None)
                 .ok_or_else(|| unavailable(format!("Bot {name} has no model configured")))?;
-            let row = models::resolve(mysql, scope, &model)
-                .await
-                .map_err(internal_error)?
-                .ok_or_else(|| unavailable(format!("Model {model} not found")))?;
+            let row = if let Some(offered) = offered.as_ref().filter(|row| row.name == model) {
+                offered.clone()
+            } else {
+                models::resolve(mysql, scope, &model)
+                    .await
+                    .map_err(write_mysql_error)?
+                    .ok_or_else(|| unavailable(format!("Model {model} not found")))?
+            };
             extract_model_config(&row.json.0["spec"]).map_err(|e| unavailable(e.to_string()))?;
         }
     }

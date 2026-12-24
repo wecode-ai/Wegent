@@ -11,6 +11,7 @@ Projects are containers for organizing tasks. Each task can belong to one projec
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
+from pydantic import Field
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
@@ -30,13 +31,14 @@ from app.schemas.project import (
     ProjectTaskCreate,
     ProjectTaskDeletionCount,
     ProjectTaskDeletionScope,
+    ProjectTaskDeletionStatus,
     ProjectTaskListResponse,
     ProjectWithTasksResponse,
     ProjectWorktreeDeleteResponse,
     ProjectWorktreeListResponse,
     RemoveTaskFromProjectResponse,
 )
-from app.schemas.task import TaskArchiveBatchResponse
+from app.schemas.task import MAX_TASK_DELETE_BATCH_SIZE, TaskArchiveBatchResponse
 from app.services import (
     project_device_session_service,
     project_service,
@@ -54,7 +56,6 @@ ClientOriginQuery = Annotated[
 ]
 
 
-@router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 def create_project_endpoint(
     project_create: ProjectCreate,
     current_user: User = Depends(get_current_user),
@@ -77,11 +78,6 @@ def create_project_endpoint(
         )
 
 
-@router.post(
-    "/git-workspace",
-    response_model=GitWorkspaceProjectResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 async def create_git_workspace_project_endpoint(
     project_create: GitWorkspaceProjectCreate,
     current_user: User = Depends(get_current_user),
@@ -103,10 +99,6 @@ async def create_git_workspace_project_endpoint(
         )
 
 
-@router.post(
-    "/archive-chats",
-    response_model=TaskArchiveBatchResponse,
-)
 def archive_all_project_chats_endpoint(
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
     current_user: User = Depends(get_current_user),
@@ -127,7 +119,6 @@ def archive_all_project_chats_endpoint(
         )
 
 
-@router.get("/worktrees", response_model=ProjectWorktreeListResponse)
 async def list_project_worktrees_endpoint(
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
     current_user: User = Depends(get_current_user),
@@ -149,10 +140,6 @@ async def list_project_worktrees_endpoint(
         )
 
 
-@router.delete(
-    "/worktrees/{device_id}/{worktree_id}",
-    response_model=ProjectWorktreeDeleteResponse,
-)
 async def delete_project_worktree_endpoint(
     device_id: str = Path(..., description="Local execution device ID"),
     worktree_id: str = Path(..., description="Task ID worktree directory"),
@@ -180,7 +167,6 @@ async def delete_project_worktree_endpoint(
         )
 
 
-@router.get("/{project_id}", response_model=ProjectWithTasksResponse)
 def get_project_endpoint(
     project_id: int = Path(..., description="Project ID"),
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
@@ -206,7 +192,6 @@ def get_project_endpoint(
     return project
 
 
-@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_project_endpoint(
     project_id: int = Path(..., description="Project ID"),
     require_empty: bool = Query(
@@ -239,11 +224,6 @@ def delete_project_endpoint(
         )
 
 
-@router.post(
-    "/{project_id}/conversations",
-    response_model=ProjectConversationResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def create_project_conversation_endpoint(
     project_id: int = Path(..., description="Project ID"),
     conversation_data: ProjectConversationCreate = Body(...),
@@ -273,10 +253,6 @@ def create_project_conversation_endpoint(
         )
 
 
-@router.post(
-    "/{project_id}/archive-chats",
-    response_model=TaskArchiveBatchResponse,
-)
 def archive_project_chats_endpoint(
     project_id: int = Path(..., description="Project ID"),
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
@@ -301,10 +277,6 @@ def archive_project_chats_endpoint(
         )
 
 
-@router.post(
-    "/{project_id}/terminal",
-    response_model=ProjectDeviceSessionResponse,
-)
 async def start_project_terminal_session_endpoint(
     project_id: int = Path(..., description="Project ID"),
     payload: ProjectDeviceSessionCreate | None = Body(default=None),
@@ -324,10 +296,6 @@ async def start_project_terminal_session_endpoint(
     )
 
 
-@router.post(
-    "/{project_id}/code-server",
-    response_model=ProjectDeviceSessionResponse,
-)
 async def start_project_code_server_session_endpoint(
     project_id: int = Path(..., description="Project ID"),
     payload: ProjectDeviceSessionCreate | None = Body(default=None),
@@ -352,12 +320,6 @@ async def start_project_code_server_session_endpoint(
 # ============================================================================
 
 
-@router.get(
-    "/{project_id}/tasks",
-    response_model=ProjectTaskListResponse
-    | ProjectTaskDeletionScope
-    | ProjectTaskDeletionCount,
-)
 def list_project_tasks_endpoint(
     project_id: int = Path(..., description="Project ID"),
     page: int = Query(1, ge=1, description="Page number"),
@@ -367,14 +329,26 @@ def list_project_tasks_endpoint(
     include_total: bool = Query(
         True, description="Whether to count all matching tasks"
     ),
-    deletion_scope: Literal["count", "ids"] | None = Query(
-        None, description="Preview or capture the task deletion scope as project owner"
+    include_pending_cleanup: bool = Query(
+        False, description="Include the owner's tasks awaiting deletion cleanup"
+    ),
+    deletion_scope: Literal["count", "ids", "status"] | None = Query(
+        None, description="Preview, capture, or verify deletion as project owner"
+    ),
+    task_id: list[Annotated[int, Field(gt=0, le=2**63 - 1)]] | None = Query(
+        None, min_length=1, max_length=MAX_TASK_DELETE_BATCH_SIZE
     ),
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """List one page of active tasks in an accessible project."""
+    if deletion_scope == "status":
+        if not task_id:
+            raise HTTPException(status_code=422, detail="Task IDs are required")
+        return project_service.project_task_deletion_status(
+            db, project_id, current_user.id, client_origin, task_id
+        )
     if deletion_scope is not None:
         if deletion_scope == "ids" and cursor is not None:
             raise HTTPException(
@@ -398,14 +372,10 @@ def list_project_tasks_endpoint(
         title=title,
         client_origin=client_origin,
         include_total=include_total,
+        include_pending_cleanup=include_pending_cleanup,
     )
 
 
-@router.post(
-    "/{project_id}/tasks",
-    response_model=AddTaskToProjectResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 def add_task_to_project_endpoint(
     project_id: int = Path(..., description="Project ID"),
     task_data: ProjectTaskCreate = Body(...),
@@ -437,10 +407,6 @@ def add_task_to_project_endpoint(
         )
 
 
-@router.delete(
-    "/{project_id}/tasks/{task_id}",
-    response_model=RemoveTaskFromProjectResponse,
-)
 def remove_task_from_project_endpoint(
     project_id: int = Path(..., description="Project ID"),
     task_id: int = Path(..., description="Task ID"),

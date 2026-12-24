@@ -90,34 +90,38 @@ async fn prune_record<T: MysqlTransaction, R: Redis>(
     if device.json["spec"]["deviceType"].as_str() == Some(CLOUD_DEVICE_TYPE) {
         return Ok(false);
     }
-    if !matches!(
-        require_offline_and_idle(tx, redis, user_id, &device, tables).await?,
-        GuardDecision::Offline
-    ) || has_active_project_execution(tx, user_id, &device).await?
-    {
-        return Ok(false);
-    }
-    if expired(&device.json, now) {
-        tx.execute(UPDATE_DEVICE_INACTIVE_QUERY, (now.naive_utc(), record_id))
-            .await?;
-        return Ok(true);
-    }
-    if device.json["status"]["lastSeenAt"]
-        .as_str()
-        .and_then(crate::device_presence::parse_observed_time)
-        .is_none()
-        && device.json["status"]["offlineSince"]
+    let is_expired = expired(&device.json, now);
+    let needs_offline_since = !is_expired
+        && device.json["status"]["lastSeenAt"]
             .as_str()
             .and_then(crate::device_presence::parse_observed_time)
             .is_none()
-    {
-        let mut document = device.json;
-        if !document["status"].is_object() {
-            document["status"] = json!({});
-        }
-        document["status"]["offlineSince"] = json!(now.to_rfc3339());
-        tx.execute("UPDATE kinds SET json=? WHERE id=? AND user_id=? AND kind='Device' AND namespace='default' AND is_active=true", (Json(document),record_id,user_id)).await?;
+        && device.json["status"]["offlineSince"]
+            .as_str()
+            .and_then(crate::device_presence::parse_observed_time)
+            .is_none();
+    if !is_expired && !needs_offline_since {
+        return Ok(false);
     }
+    if !matches!(
+        require_offline_and_idle(tx, redis, user_id, &device, tables).await?,
+        GuardDecision::Offline
+    ) || has_active_project_execution(tx, user_id, &device, now.naive_utc()).await?
+    {
+        return Ok(false);
+    }
+    if is_expired {
+        let update = tx
+            .execute(UPDATE_DEVICE_INACTIVE_QUERY, (record_id,))
+            .await?;
+        return Ok(update.rows_affected == 1);
+    }
+    let mut document = device.json;
+    if !document["status"].is_object() {
+        document["status"] = json!({});
+    }
+    document["status"]["offlineSince"] = json!(now.to_rfc3339());
+    tx.execute("UPDATE kinds SET json=? WHERE id=? AND user_id=? AND kind='Device' AND namespace='default' AND is_active=true", (Json(document),record_id,user_id)).await?;
     Ok(false)
 }
 

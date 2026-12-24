@@ -23,6 +23,7 @@ pub use read::{
 pub mod response;
 pub(crate) mod workflow_definition;
 
+pub(crate) use access::work_projects_statement;
 pub use access::{
     LOOP_ITEMS_COLUMNS, WORKSPACE_ID_COLUMN, WORKSPACE_ID_EXPRESSION, entity_columns,
     project_access_point_statement, project_permission_statement, provider_access_statement,
@@ -70,6 +71,7 @@ pub struct CloudMetadataInput {
     pub legacy_device_revocations: Option<OpaqueJson>,
     pub visibility: Option<String>,
     pub task_provider: Option<String>,
+    pub feedback_reporters: Option<OpaqueJson>,
     pub default_issue_security: Option<String>,
     pub provider_config: Option<OpaqueJson>,
     pub card_display: Option<OpaqueJson>,
@@ -131,7 +133,7 @@ pub struct ProjectListRow {
     #[mysql(rename = "loop_items_description")]
     pub description: Option<String>,
     #[mysql(rename = "loop_items_created_by_user_id")]
-    pub created_by_user_id: i32,
+    pub created_by_user_id: Option<i32>,
     #[mysql(rename = "loop_items_status")]
     pub status: String,
     #[mysql(rename = "loop_items_version")]
@@ -150,12 +152,24 @@ mod agent_deletion_mysql_tests;
 mod agent_writes;
 mod archive;
 pub(crate) mod collaboration_groups;
+pub use collaboration_groups::{
+    CollaborationGroupCandidate, CollaborationGroupListResponse, project_group_candidates,
+    workspace_groups,
+};
 mod collaboration_writes;
 mod execution_environments;
 mod leader_agent;
+mod runner_policies;
 mod runner_selection;
+pub use runner_policies::validate_bot_policies;
 mod task_files;
 pub(crate) mod update;
+mod workbenches;
+pub use workbenches::{
+    WorkbenchPublisher, link_created_issue, process_pending_actions, workbench_channels,
+};
 mod write_input;
-pub use runner_selection::normalize_runner_selection;
-pub use update::metadata_board_statuses;
+pub use runner_selection::{
+    inherit_runner_policies, normalize_runner_selection, project_member_model,
+};
+pub use update::{create_for_user, metadata_board_statuses, update_project};

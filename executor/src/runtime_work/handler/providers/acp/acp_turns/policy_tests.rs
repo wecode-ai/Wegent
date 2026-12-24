@@ -118,9 +118,23 @@ async fn replacing_an_acp_binding_terminates_a_turn_waiting_for_approval() {
     let lease = handler.live_acp_sessions.acquire(&binding.0, &binding.1);
     let turn = with_current_acp_binding(
         &lease,
+        None,
         handler.run_acp_turn(
-            "task", generation, &request, launch, None, "", cancel_rx, &builder, &sink, &lease,
-            &binding, false, None,
+            "task",
+            generation,
+            &request,
+            launch,
+            SessionStart::New,
+            "",
+            cancel_rx,
+            &builder,
+            &sink,
+            &lease,
+            &binding,
+            false,
+            None,
+            None,
+            None,
         ),
     );
     tokio::pin!(turn);
@@ -396,4 +410,35 @@ fn acp_private_primary_acceptance_requires_trusted_owner_and_keeps_restrictions(
         ..Default::default()
     });
     assert!(validate_acp_execution_policy(&request, true, false).is_err());
+}
+
+#[test]
+fn acp_approval_mode_routes_full_access_command_approval_choices() {
+    use wegent_acp_harness::ApprovalMode;
+
+    let mut request = ExecutionRequest::default();
+    assert_eq!(acp_approval_mode(false, &request), ApprovalMode::Default);
+    // Default full-access command approval is AI review.
+    assert_eq!(acp_approval_mode(true, &request), ApprovalMode::AutoReview);
+
+    request
+        .extra
+        .insert("runtime_command_approval".into(), json!("manual"));
+    assert_eq!(
+        acp_approval_mode(true, &request),
+        ApprovalMode::WorkspaceEdits
+    );
+
+    request
+        .extra
+        .insert("runtime_command_approval".into(), json!("automatic"));
+    assert_eq!(
+        acp_approval_mode(true, &request),
+        ApprovalMode::WorkspaceEdits
+    );
+
+    request
+        .extra
+        .insert("runtime_command_approval".into(), json!("ai"));
+    assert_eq!(acp_approval_mode(true, &request), ApprovalMode::AutoReview);
 }

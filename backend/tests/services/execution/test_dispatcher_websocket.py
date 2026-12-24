@@ -152,6 +152,36 @@ async def test_project_device_close_uses_confirmation_only_for_capable_online_de
         release_fence.assert_not_awaited()
 
 
+async def test_project_device_routes_reuse_lookup_after_waiter_cancellation():
+    started = asyncio.Event()
+    complete = asyncio.Event()
+
+    async def load(_operation):
+        started.set()
+        await complete.wait()
+        return {}
+
+    routes = ProjectDeviceRoutes()
+    with (
+        patch(
+            "app.services.device_service.device_service.get_device_online_info",
+            AsyncMock(return_value=None),
+        ),
+        patch(
+            "app.services.device.plugin_sync_io.run_plugin_sync_db",
+            AsyncMock(side_effect=load),
+        ) as lookup,
+    ):
+        first = asyncio.create_task(routes.online(9, "legacy-device"))
+        await started.wait()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        complete.set()
+        assert await routes.online(9, "legacy-device") is None
+        lookup.assert_awaited_once()
+
+
 @pytest.mark.parametrize("current_device_id", ["a-capable", "z-legacy"])
 async def test_project_device_close_uses_current_device_for_legacy_guard(
     current_device_id,

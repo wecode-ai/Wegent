@@ -79,6 +79,62 @@ describe('Web adapter for the PC activity tools', () => {
     )
   }
 
+  it.each(['Missing authentication credentials', 'Could not validate credentials'])(
+    'explains "%s" in the live activity status',
+    async reason => {
+      props.issue = {
+        ...issue,
+        execution_state: 'failed',
+        execution_error: `401 Unauthorized: ${reason}`,
+      }
+      await mount()
+      await act(async () => button('execution-status')!.click())
+      const details = document.querySelector(
+        `[data-testid="cloud-task-activity-execution-error-${issue.id}"]`
+      )
+      expect(details?.textContent).toContain('在执行设备上')
+      expect(details?.textContent).not.toContain('Unauthorized')
+    }
+  )
+
+  it('looks up only the current queue reason when the status opens', async () => {
+    props.issue = {
+      ...issue,
+      execution_state: 'queued',
+      execution_id: 42,
+      execution_note: 'RUNNER_BUSY: waiting',
+    }
+    props.loadQueue = vi.fn(async () => [
+      { id: 41, execution_note: 'RUNNER_BUSY: waiting' },
+      { id: 42, execution_note: 'RUNNER_OFFLINE: waiting' },
+    ])
+    await mount()
+    expect(props.loadQueue).not.toHaveBeenCalled()
+    await act(async () => button('execution-status')!.click())
+    expect(document.body.textContent).toContain('符合条件的设备均离线')
+    await act(async () => button('execution-status')!.click())
+    vi.mocked(props.loadQueue).mockResolvedValueOnce([
+      { id: 42, execution_note: 'RUNNER_BUSY: waiting' },
+    ])
+    await act(async () => button('execution-status')!.click())
+    expect(document.body.textContent).toContain('等待在线设备有空闲执行名额')
+    expect(document.body.textContent).not.toContain('符合条件的设备均离线')
+    await act(async () => button('execution-status')!.click())
+    vi.mocked(props.loadQueue).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([])
+    await act(async () => button('execution-status')!.click())
+    expect(document.body.textContent).toContain('刷新执行状态失败')
+    expect(document.body.textContent).toContain('等待在线设备有空闲执行名额')
+    await act(async () =>
+      document.querySelector<HTMLElement>('[data-testid^="queue-refresh-retry-"]')!.click()
+    )
+    expect(document.body.textContent).not.toContain('刷新执行状态失败')
+    expect(document.body.textContent).toContain('等待在线设备有空闲执行名额')
+    await act(async () => button('execution-status')!.click())
+    vi.mocked(props.loadQueue).mockResolvedValueOnce([{ id: 42, execution_note: null }])
+    await act(async () => button('execution-status')!.click())
+    expect(document.body.textContent).not.toContain('等待在线设备有空闲执行名额')
+  })
+
   it('approves the owning project and current version, coalesces clicks and displays retryable failure', async () => {
     let reject!: (reason: Error) => void
     vi.mocked(props.api.issues.approveRun).mockImplementationOnce(

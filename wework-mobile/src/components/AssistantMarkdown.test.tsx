@@ -11,17 +11,20 @@ const nativeRender = vi.hoisted(() => vi.fn())
 const appearance = vi.hoisted(() => ({ colors: { elevation: { level1: '#fff', level2: '#eee' } } }))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('@/services/errorAlerts', () => ({
   showErrorAlert: vi.fn(),
   copyErrorDetails: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('react-native', () => ({
+  Platform: { OS: 'android' },
   Pressable: 'Pressable',
   View: 'View',
   Alert: { alert: vi.fn() },
   Linking: { openURL: vi.fn().mockResolvedValue(undefined) },
   StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1 },
 }))
+vi.mock('react-native-webview', () => ({ WebView: 'WebView' }))
 vi.mock('react-native-enriched-markdown', () => ({
   EnrichedMarkdownText: (props: Record<string, unknown>) => {
     nativeRender(props)
@@ -30,6 +33,7 @@ vi.mock('react-native-enriched-markdown', () => ({
 }))
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('react-native-paper', () => ({
+  ActivityIndicator: 'Spinner',
   Text: 'Text',
   useTheme: () => appearance,
 }))
@@ -46,12 +50,15 @@ describe('AssistantMarkdown preview links', () => {
   async function render(
     context: MobileFilePreviewActions | null = null,
     content = '[file](src/main.ts) ![external](https://images.example/test.png)',
-    onOutputCopied?: (kind: 'assistant_message' | 'code_block') => void
+    onOutputCopied?: (kind: 'assistant_message' | 'code_block') => void,
+    streaming = false
   ) {
     await act(() => {
       renderer = create(
         <FilePreviewContext.Provider value={context}>
-          <AssistantMarkdown onOutputCopied={onOutputCopied}>{content}</AssistantMarkdown>
+          <AssistantMarkdown streaming={streaming} onOutputCopied={onOutputCopied}>
+            {content}
+          </AssistantMarkdown>
         </FilePreviewContext.Provider>
       )
     })
@@ -70,13 +77,18 @@ describe('AssistantMarkdown preview links', () => {
     'provides deduplicated file-image preview entries without network work during streaming (%s)',
     async available => {
       const openLink = vi.fn()
+      const acquireImage = vi.fn()
       await render(
         {
+          acquireImage,
           target: available ? { deviceId: 'cloud', path: '/workspace' } : null,
           openLink,
         } as unknown as MobileFilePreviewActions,
-        '![绝对图](/workspace/output.png) ![相对图](<images/a b.webp>) ![重复](/workspace/output.png) ![外部图](https://images.example/test.png)'
+        '![绝对图](/workspace/output.png) ![相对图](<images/a b.webp>) ![重复](/workspace/output.png) ![外部图](https://images.example/test.png)',
+        undefined,
+        true
       )
+      expect(acquireImage).not.toHaveBeenCalled()
       const buttons = renderer!.root.findAll(node => node.type === ('Pressable' as never))
       expect(buttons).toHaveLength(2)
       expect(openLink).not.toHaveBeenCalled()
@@ -89,6 +101,81 @@ describe('AssistantMarkdown preview links', () => {
         expect(openLink.mock.calls).toEqual([['/workspace/output.png'], ['images/a b.webp']])
     }
   )
+  it('loads completed images in place once and leaves code, links and other sections alone', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    const acquireImage = vi.fn(() => pending.promise)
+    const release = vi.fn()
+    const context = {
+      target: { deviceId: 'desktop', path: '/repo' },
+      acquireImage,
+    } as unknown as MobileFilePreviewActions
+    const content = [
+      '## 1. 建模',
+      '![](/repo/model.png)',
+      '## 2. 测量',
+      '![重复](/repo/model.png)',
+      '`![code](secret.png)` [链接](file.png) ![web](https://example.test/a.png)',
+    ].join('\n\n')
+    const tree = (streaming: boolean) => (
+      <FilePreviewContext.Provider value={context}>
+        <AssistantMarkdown streaming={streaming}>{content}</AssistantMarkdown>
+      </FilePreviewContext.Provider>
+    )
+    await act(() => {
+      renderer = create(tree(true))
+    })
+    expect(acquireImage).not.toHaveBeenCalled()
+    await act(() => renderer!.update(tree(false)))
+    expect(acquireImage).toHaveBeenCalledExactlyOnceWith('/repo/model.png', expect.anything())
+    const blocks = () => renderer!.root.findAllByType('Markdown' as never)
+    expect(blocks().map(node => node.props.markdown)).toContain('图片加载中…')
+    nativeRender.mockClear()
+    await act(async () =>
+      pending.resolve({ document: { uri: 'file:///cache/model.png' }, release })
+    )
+    expect(nativeRender.mock.calls.map(([props]) => props.markdown)).toEqual([
+      '![](<file:///cache/model.png>)',
+      '![重复](<file:///cache/model.png>)',
+    ])
+    expect(blocks().at(-1)!.props.markdown).toContain('![web](https://example.test/a.png)')
+    await act(() => blocks()[0]!.props.contextMenuItems[0].onPress())
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(content)
+    await act(() => renderer!.unmount())
+    renderer = undefined
+    expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('discards late device results and retries only the failed image', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    const previous = vi.fn(() => pending.promise)
+    const release = vi.fn()
+    const next = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ document: { uri: 'file:///cache/new.png' }, release: vi.fn() })
+    const tree = (acquireImage: unknown) => (
+      <FilePreviewContext.Provider value={{ acquireImage } as MobileFilePreviewActions}>
+        <AssistantMarkdown>{'![图][id]\n\n[id]: <images/a b.png>'}</AssistantMarkdown>
+      </FilePreviewContext.Provider>
+    )
+    await act(() => {
+      renderer = create(tree(previous))
+    })
+    await act(() => renderer!.update(tree(next)))
+    expect(previous).toHaveBeenCalledWith(
+      'images/a b.png',
+      expect.objectContaining({ aborted: true })
+    )
+    await act(async () => pending.resolve({ document: { uri: 'file:///cache/old.png' }, release }))
+    expect(release).toHaveBeenCalledOnce()
+    const markdown = () => renderer!.root.findByType('Markdown' as never).props.markdown
+    expect(markdown()).toContain('图片加载失败')
+    await act(async () =>
+      renderer!.root.findByProps({ testID: 'markdown-image-error-0-retry' }).props.onPress()
+    )
+    expect(markdown()).toContain('![图](<file:///cache/new.png>)')
+    expect(next).toHaveBeenCalledTimes(2)
+  })
   it('opens safe external links without a workspace and shows native open errors', async () => {
     const markdown = await render()
     await act(() => markdown.props.onLinkPress({ url: 'https://example.test' }))
@@ -167,6 +254,49 @@ describe('AssistantMarkdown preview links', () => {
       expect(blocks).toHaveLength(1)
       expect(blocks[0]!.props.markdown).toBe(content)
     }
+  })
+
+  it('only renders complete diagrams, preserves surrounding links and copies original code', async () => {
+    const code = 'flowchart LR\n A[运行中的会话] --> B[加入队列]\n A --> D[引导]'
+    const fence = ['~~~Mermaid', code, '~~~'].join('\n')
+    const partial = '前文\n~~~Mermaid\n' + code
+    const original = await render(null, partial, undefined, true)
+    expect(original.props.markdown).toBe(partial)
+    const message = ['[详情][ref]', fence, '后文', '', '[ref]: https://example.test'].join('\n')
+    await act(() => renderer!.update(<AssistantMarkdown>{message}</AssistantMarkdown>))
+    const native = () =>
+      renderer!.root.findAllByType('Markdown' as never).map(node => node.props.markdown)
+    expect(native()).toEqual([
+      expect.stringContaining('[ref]: https://example.test'),
+      expect.stringContaining('后文'),
+    ])
+    const viewer = () => renderer!.root.findByType('WebView' as never)
+    expect(viewer().props.injectedJavaScript).toContain(JSON.stringify(code))
+    expect(viewer().props.source.uri).toMatch(/wework-preview\/diagram.html$/)
+    await act(() =>
+      viewer().props.onMessage({
+        nativeEvent: { data: 'data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E' },
+      })
+    )
+    expect(viewer().props.javaScriptEnabled).toBe(false)
+    await act(() => renderer!.root.findByProps({ testID: 'mermaid-copy' }).props.onPress())
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(code)
+    await act(() => renderer!.root.findByProps({ testID: 'mermaid-toggle-source' }).props.onPress())
+    expect(native()).toContain(fence)
+    expect(renderer!.root.findAllByType('WebView' as never)).toHaveLength(0)
+  })
+
+  it('serializes multiple diagrams and keeps rejected source available without interpreting nested examples', async () => {
+    const example = ['~~~~md', '~~~mermaid', 'graph LR', '~~~', '~~~~'].join('\n')
+    const invalid = '~~~mmd\nbad input\n~~~'
+    await render(null, [example, invalid, '~~~mermaid\ngraph LR\nA-->B\n~~~'].join('\n'))
+    const views = () => renderer!.root.findAllByType('WebView' as never)
+    expect(views()).toHaveLength(1)
+    await act(() => views()[0]!.props.onMessage({ nativeEvent: { data: 'error' } }))
+    expect(views()).toHaveLength(1)
+    expect(
+      renderer!.root.findAllByType('Markdown' as never).map(node => node.props.markdown.trim())
+    ).toEqual([example, invalid])
   })
 
   it('reports a clipboard failure through the existing native error boundary', async () => {

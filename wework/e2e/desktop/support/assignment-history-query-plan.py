@@ -1,78 +1,42 @@
-"""Compare the assignment-history SELECT plans on an isolated CI fixture."""
+"""Compare assignment-history SELECT plans on an isolated CI fixture."""
 
 import json
 import os
 import sys
-from typing import Any
 
-from sqlalchemy import create_engine
+from sqlalchemy import bindparam, create_engine, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.orm import Session, load_only
-from sqlalchemy.sql import Select
-from sqlalchemy.sql.compiler import SQLCompiler
-from sqlalchemy.sql.expression import ClauseElement, Executable
 
-from app.models.delivery import (
-    CloudProject,
-    LoopItem,
-    LoopItemComment,
-    loop_datetime_is_unset,
-)
-from app.services.collaboration_human_assignments import _human_binding_items
-from app.services.issue_assignments import (
-    ASSIGNMENT_EVENT_TYPE,
-    issue_assignment_service,
-)
+UNSET = "(deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))"
 
 
-class Explain(Executable, ClauseElement):
-    inherit_cache = False
+def compare_plans(db, issue_ids: list[str]) -> dict:
+    # Mirror assignment_query in project-coordination/src/loop_tasks/loop_repository.rs.
+    narrow = "id, resource_type, loop_item_id, description, created_by_user_id, metadata, created_at, updated_at"
 
-    def __init__(self, statement: Select[Any]) -> None:
-        self.statement = statement
+    def plan(columns, hint=""):
+        query = text(
+            f"""
+            EXPLAIN FORMAT=JSON SELECT {hint} {columns} FROM loop_items
+            WHERE loop_item_id IN :ids AND {UNSET}
+              AND CASE JSON_EXTRACT(metadata, '$."event_type"') WHEN 'null' THEN NULL
+                  ELSE JSON_UNQUOTE(JSON_EXTRACT(metadata, '$."event_type"')) END = 'assignment'
+              AND resource_type IN ('comment')
+            ORDER BY created_at, id
+        """
+        ).bindparams(bindparam("ids", expanding=True))
+        return json.loads(db.execute(query, {"ids": issue_ids}).scalar_one())
 
-
-@compiles(Explain, "mysql")
-def compile_explain(element: Explain, compiler: SQLCompiler, **kwargs: Any) -> str:
-    return "EXPLAIN FORMAT=JSON " + compiler.process(element.statement, **kwargs)
-
-
-def compare_plans(db: Session, issue_ids: list[str]) -> dict:
-    comment = LoopItemComment
-    full = (
-        db.query(comment)
-        .filter(
-            comment.loop_item_id.in_(issue_ids),
-            loop_datetime_is_unset(comment.deleted_at),
-            comment.metadata_json["event_type"].as_string() == ASSIGNMENT_EVENT_TYPE,
-        )
-        .order_by(comment.created_at, comment.id)
+    hint = (
+        "/*+ JOIN_INDEX(loop_items ix_loop_items_loop_item_id) */"
+        if len(issue_ids) > 1
+        else ""
     )
-    narrow = full.options(
-        load_only(
-            comment.loop_item_id,
-            comment.created_by_user_id,
-            comment.description,
-            comment.created_at,
-            comment.updated_at,
-            comment.metadata_json,
-            raiseload=True,
-        )
-    )
-    current = issue_assignment_service._assignment_history_query(db, issue_ids)
-    connection = db.connection()
     return {
         "issueCount": len(issue_ids),
-        "fullProjection": json.loads(
-            connection.execute(Explain(full.statement)).scalar_one()
-        ),
-        "narrowProjection": json.loads(
-            connection.execute(Explain(narrow.statement)).scalar_one()
-        ),
-        "currentQuery": json.loads(
-            connection.execute(Explain(current.statement)).scalar_one()
-        ),
+        "fullProjection": plan("*"),
+        "narrowProjection": plan(narrow),
+        "currentQuery": plan(narrow, hint),
     }
 
 
@@ -81,35 +45,47 @@ def main() -> None:
     if url.host != "127.0.0.1" or not (url.database or "").startswith("wework_e2e_"):
         raise ValueError("Assignment plans require isolated E2E MySQL")
     project_id, user_id_arg = sys.argv[1:]
-    user_id = int(user_id_arg)
-    engine = create_engine(url)
-    with Session(engine) as db:
-        connection = db.connection()
-        connection.exec_driver_sql(
-            "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY"
-        )
-        indexes = connection.exec_driver_sql("SHOW INDEX FROM loop_items").mappings()
-        relevant_fields = ("Key_name", "Seq_in_index", "Column_name", "Visible")
+    with create_engine(url).connect() as db:
+        db.exec_driver_sql("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+        indexes = db.exec_driver_sql("SHOW INDEX FROM loop_items").mappings()
+        fields = ("Key_name", "Seq_in_index", "Column_name", "Visible")
         index_columns = [
-            {field: row[field] for field in relevant_fields if field in row}
-            for row in indexes
+            {key: row[key] for key in fields if key in row} for row in indexes
         ]
-        project = db.get(CloudProject, project_id)
-        candidates = (
-            db.query(LoopItem)
-            .filter(
-                LoopItem.cloud_project_id == project_id,
-                LoopItem.assignee_user_id == user_id,
-                loop_datetime_is_unset(LoopItem.deleted_at),
-            )
-            .order_by(LoopItem.created_at, LoopItem.id)
-            .limit(100)
-            .all()
-        )
-        projects = [project] if project is not None else []
-        issue_ids = [
-            issue.id for issue in _human_binding_items(candidates, projects, user_id)
-        ]
+        project = db.execute(
+            text(
+                "SELECT metadata FROM loop_items WHERE id=:id AND resource_type='project'"
+            ),
+            dict(id=project_id),
+        ).first()
+        candidates = db.execute(
+            text(
+                f"""
+            SELECT id, metadata FROM loop_items
+            WHERE resource_type='task' AND cloud_project_id=:id AND assignee_user_id=:user AND {UNSET}
+            ORDER BY created_at, id LIMIT 100
+        """
+            ),
+            dict(id=project_id, user=int(user_id_arg)),
+        ).all()
+
+        def metadata(row):
+            data = json.loads(row.metadata or "{}")
+            return data if isinstance(data, dict) else {}
+
+        issue_ids = []
+        if project and metadata(project).get("task_provider") not in (
+            "github",
+            "gitlab",
+            "dingtalk_aitable",
+        ):
+            for row in candidates:
+                data = metadata(row)
+                if not any(
+                    data.get(key)
+                    for key in ("workflow", "external_index", "external_shadow")
+                ):
+                    issue_ids.append(row.id)
         result = {
             "measurement": "optimizer estimates",
             "batchSource": "eligible project fixture issues, capped at 100 candidates",

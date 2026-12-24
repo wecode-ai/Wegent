@@ -223,6 +223,7 @@ async fn group_member_role_reads_the_namespace_when_the_cache_misses() {
 #[derive(Default)]
 struct RecordingRequestSql {
     calls: std::sync::Mutex<Vec<(crate::request_sql::RouteKey, String, usize)>>,
+    optional_read_error: Option<brz_mysql::MysqlError>,
 }
 
 impl RecordingRequestSql {
@@ -259,7 +260,10 @@ impl crate::request_sql::RequestSql for RecordingRequestSql {
             .lock()
             .unwrap()
             .push((route, sql.to_string(), arguments.len()));
-        Ok(None)
+        match self.optional_read_error.take() {
+            Some(error) => Err(error),
+            None => Ok(None),
+        }
     }
 
     async fn fetch_all_rows(
@@ -501,4 +505,93 @@ async fn bot_cache_miss_reads_through_the_request_handle() {
         "{calls:?}"
     );
     assert!(mysql.queries().is_empty(), "{:?}", mysql.queries());
+}
+
+#[tokio::test]
+async fn bot_lookup_preserves_the_mysql_failure() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let store: KindCacheStore<'_, _> = KindCacheStore::sql(&mysql);
+    let mut sql = RecordingRequestSql {
+        optional_read_error: Some(brz_mysql::MysqlError::Database {
+            code: Some(1205),
+            sql_state: None,
+            message: "test lock timeout".into(),
+        }),
+        ..Default::default()
+    };
+
+    let result = store
+        .get_by_name_and_namespace_row_on(&mut sql, 1, "Bot", "default", "stage")
+        .await;
+
+    assert_eq!(result.unwrap_err().database_code(), Some(1205));
+}
+
+#[tokio::test]
+async fn background_member_uses_cache_then_escaped_text_for_missing_rows() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let redis = HitRedis {
+        entries: [
+            (
+                "kind:v2:idx:personal:Bot:17:default:agent".into(),
+                "99".into(),
+            ),
+            (
+                "kind:v2:data:Bot:99".into(),
+                serde_json::json!({
+                    "id":99, "user_id":17, "kind":"Bot", "name":"agent",
+                    "json":{"spec":{"ghostRef":{"name":"helper"}}}
+                })
+                .to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let reader = KindStore {
+        mysql: &mysql,
+        redis: Some(&redis),
+    };
+    let bot = reader
+        .get_by_name_and_namespace_text(17, "Bot", "default", "agent")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bot.json.0["spec"]["ghostRef"]["name"], "helper");
+    assert!(mysql.queries().is_empty());
+
+    let reader: KindStore<'_, _, HitRedis> = KindStore::sql(&mysql);
+    assert!(
+        reader
+            .get_by_name_and_namespace_text(17, "Ghost", "default", r"g'\h")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let queries = mysql.queries();
+    assert_eq!(queries.len(), 2);
+    assert!(
+        queries[0]
+            .sql
+            .contains("kinds.user_id = 17 AND kinds.kind = 'Ghost'")
+    );
+    assert!(queries[1].sql.contains("kinds.user_id = 0"));
+    for q in queries {
+        assert_eq!(q.args, 0);
+        assert!(
+            q.sql
+                .ends_with(r"kinds.name = 'g\'\\h' AND kinds.is_active = true LIMIT 1")
+        );
+    }
+    assert!(
+        reader
+            .get_team_by_owner(0, "default", "example")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let queries = mysql.queries();
+    let team = queries.last().unwrap();
+    assert_eq!(team.args, 0);
+    assert!(team.sql.ends_with("kinds.user_id = 0 AND kinds.kind = 'Team' AND kinds.namespace = 'default' AND kinds.name = 'example' AND kinds.is_active = true LIMIT 1"));
 }

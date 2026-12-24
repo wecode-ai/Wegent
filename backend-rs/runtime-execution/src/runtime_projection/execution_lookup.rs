@@ -34,10 +34,44 @@ const RUNTIME_EXECUTION_COLUMNS: &str = "loop_item_executions.id AS loop_item_ex
     loop_item_executions.approval_status AS loop_item_executions_approval_status, \
     loop_item_executions.approved_by_user_id AS loop_item_executions_approved_by_user_id, \
     loop_item_executions.approved_at AS loop_item_executions_approved_at, \
+    loop_item_executions.runtime_instance_id AS loop_item_executions_runtime_instance_id, \
     loop_item_executions.runtime_device_id AS loop_item_executions_runtime_device_id, \
     loop_item_executions.runtime_task_id AS loop_item_executions_runtime_task_id, \
     loop_item_executions.execution_payload AS loop_item_executions_execution_payload, \
     loop_item_executions.version AS loop_item_executions_version";
+
+/// Continuing a conversation reuses the task id but receives a new execution
+/// turn. Native turn ids are opaque. A queue turn, wherever it appears in
+/// the event, must identify the same task and execution as the locked attempt.
+pub(super) fn matches_claim_turn(
+    row: &ExecutionRow,
+    identity: &super::RuntimeIdentity<'_>,
+) -> bool {
+    let data = super::event_data(identity.payload);
+    let request = data
+        .and_then(|d| d.get("requestTurnId"))
+        .and_then(|id| id.as_str());
+    let native = data
+        .and_then(|d| d.get("turnId"))
+        .and_then(|id| id.as_str());
+    [
+        request,
+        native,
+        super::activity::runtime_turn_id(identity.payload),
+    ]
+    .into_iter()
+    .flatten()
+    .all(|turn| {
+        let Some((task, id)) = turn.rsplit_once("-execution-") else {
+            return true;
+        };
+        let Ok(id) = id.parse::<i64>() else {
+            return true;
+        };
+        id == row.id
+            && (Some(task) == row.runtime_task_id.as_deref() || task == identity.runtime_task_id)
+    })
+}
 
 /// Device/task identities are bound; only placeholder counts are structural.
 pub fn execution_statement(
@@ -88,9 +122,95 @@ pub fn runtime_task_ids(task_id: &str, include_initial_manager: bool) -> Vec<Str
     task_ids
 }
 
+// An acknowledgement or revocation can win between lookup and lock.
+// Accept the same attempt's terminal observation against the locked row.
+// A revoked row can only settle as cancelled, irrespective of Runtime success.
+pub(super) fn can_finish_lookup(before: &ExecutionRow, locked: &ExecutionRow) -> bool {
+    if locked.last_event_seq != before.last_event_seq {
+        return false;
+    }
+    if locked.version == before.version {
+        return locked.status == before.status;
+    }
+    let accepted = before.status_or_empty() == "claimed"
+        && locked.status == before.status
+        && locked.observed_state.as_deref() == Some("accepted");
+    let revoked = locked.status_or_empty() == "cancel_requested" && locked.authorization_revoked();
+    (accepted || revoked)
+        && before
+            .version
+            .zip(locked.version)
+            .is_some_and(|(old, new)| old.checked_add(1) == Some(new))
+        && locked.id == before.id
+        && locked.executor_owner_user_id == before.executor_owner_user_id
+        && locked.runtime_device_id == before.runtime_device_id
+        && locked.runtime_instance_id == before.runtime_instance_id
+        && locked.runtime_task_id == before.runtime_task_id
+        && locked.attempt_no == before.attempt_no
+        && locked.retry_attempt == before.retry_attempt
+        && locked.cloud_project_id == before.cloud_project_id
+        && locked.loop_item_id == before.loop_item_id
+        && locked.execution_scope == before.execution_scope
+        && locked.agent_id == before.agent_id
+        && locked.team_id == before.team_id
+        && locked.assigner_user_id == before.assigner_user_id
+        && locked.automation_run_id == before.automation_run_id
+        && locked.execution_device_id == before.execution_device_id
+        && locked.execution_environment == before.execution_environment
+        && locked.execution_payload == before.execution_payload
+}
+
 pub fn execution_matches_runtime_task(row: &ExecutionRow, runtime_task_id: &str) -> bool {
     row.runtime_task_id.as_deref() == Some(runtime_task_id)
         || execution_conversation_task_id(row) == runtime_task_id
+}
+
+/// A planning event does not update the parent aggregate. Only a direct
+/// binding or a stop on its parent needs full identity and intent validation.
+pub(super) async fn event_execution(
+    tx: &mut impl MysqlTransaction,
+    devices: &[String],
+    owner: i64,
+    identity: &super::RuntimeIdentity<'_>,
+) -> MysqlResult<Option<ExecutionRow>> {
+    let task = identity.runtime_task_id.as_str();
+    if let Some(base) = task.strip_suffix("-manager-initial")
+        && !identity.cancels_initial_manager()
+    {
+        let markers = vec!["?"; devices.len()].join(", ");
+        let mut args = devices
+            .iter()
+            .cloned()
+            .map(StatementArg::Str)
+            .collect::<Vec<_>>();
+        args.extend([
+            StatementArg::Int(owner),
+            StatementArg::Str(task.to_owned()),
+            StatementArg::Str(base.to_owned()),
+        ]);
+        let candidate: Option<i64> = tx
+            .fetch_optional(
+                format!(
+                    "SELECT id FROM loop_item_executions
+                     WHERE runtime_device_id IN ({markers}) AND executor_owner_user_id=?
+                     AND ((runtime_task_id=? AND status IN ({CAPACITY_STATUSES}))
+                          OR (runtime_task_id=? AND status='cancel_requested')) LIMIT 1"
+                ),
+                args,
+            )
+            .await?;
+        if candidate.is_none() {
+            return Ok(None);
+        }
+    }
+    execution_for_runtime(
+        tx,
+        devices,
+        task,
+        Some(owner),
+        task.ends_with("-manager-initial"),
+    )
+    .await
 }
 
 pub async fn execution_for_runtime<T: MysqlTransaction>(

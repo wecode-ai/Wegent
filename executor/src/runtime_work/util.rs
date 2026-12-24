@@ -19,10 +19,14 @@ pub(crate) fn model_provider_routing(runtime: &str) -> Option<&'static str> {
     is_codex_runtime(runtime).then_some("thread")
 }
 
-pub(crate) fn execution_request(payload: &Value) -> Option<ExecutionRequest> {
+fn execution_request_value(payload: &Value) -> Option<&Value> {
     payload
         .get("executionRequest")
         .or_else(|| payload.get("execution_request"))
+}
+
+pub(crate) fn execution_request(payload: &Value) -> Option<ExecutionRequest> {
+    execution_request_value(payload)
         .cloned()
         .and_then(|value| serde_json::from_value::<ExecutionRequest>(value).ok())
 }
@@ -236,6 +240,8 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
             .extra
             .insert("client_user_message_id".to_owned(), client_user_message_id);
     }
+    // A saved execution request may describe the previous turn.
+    request.extra.remove("runtime_generated_user_message");
     if let Some(generated_user_message) = runtime_generated_user_message(payload) {
         request.extra.insert(
             "runtime_generated_user_message".to_owned(),
@@ -280,11 +286,18 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
 }
 
 pub(crate) fn is_private_discussion(request: &ExecutionRequest) -> bool {
-    request
-        .extra
-        .get("conversationContext")
-        .and_then(Value::as_str)
-        == Some("private_discussion")
+    private_context(&request.extra)
+}
+
+// The persisted request flattens extra fields. Status projection only needs this marker.
+pub(super) fn stored_private_discussion(handle: &Value) -> bool {
+    execution_request_value(handle)
+        .and_then(Value::as_object)
+        .is_some_and(private_context)
+}
+
+fn private_context(fields: &serde_json::Map<String, Value>) -> bool {
+    fields.get("conversationContext").and_then(Value::as_str) == Some("private_discussion")
 }
 
 pub(crate) fn set_runtime_task_title(request: &mut ExecutionRequest, title: &str) {
@@ -313,13 +326,16 @@ fn runtime_generated_user_message(payload: &Value) -> Option<Value> {
     let source = payload.get("source").filter(|value| value.is_object())?;
     if !matches!(
         string_field(source, "source").as_deref(),
-        Some("im" | "connection_event" | "connection_work")
+        Some("im" | "connection_event" | "connection_work" | "wework_control")
     ) {
         return None;
     }
     let id = string_field(payload, "clientUserMessageId")
         .or_else(|| string_field(payload, "client_user_message_id"))?;
-    let message = string_field(payload, "message").or_else(|| string_field(payload, "content"))?;
+    let message = ["message", "content"]
+        .into_iter()
+        .filter_map(|key| raw_string_field_ref(payload, key))
+        .find(|text| !text.trim().is_empty())?;
     let created_at = payload
         .get("createdAt")
         .or_else(|| payload.get("created_at"))
@@ -391,6 +407,19 @@ pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Va
     let Some(stored_origin) = runtime_origin(runtime_handle) else {
         return;
     };
+    if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(stored_origin) {
+        // An Issue continuation retains the original host-selected result recipient.
+        match runtime_handle.pointer("/executionRequest/standInReportTo") {
+            Some(report) => {
+                request
+                    .extra
+                    .insert("standInReportTo".into(), report.clone());
+            }
+            None => {
+                request.extra.remove("standInReportTo");
+            }
+        }
+    }
     if matches!(
         stored_origin["type"].as_str(),
         Some("dingtalk_work" | "connection_work")
@@ -1305,6 +1334,12 @@ mod tests {
             })
         );
         assert_eq!(request.prompt, "Internal event delivery payload");
+
+        apply_runtime_payload_metadata(
+            &mut request,
+            &json!({"clientUserMessageId": "manual", "message": "Next request"}),
+        );
+        assert!(!request.extra.contains_key("runtime_generated_user_message"));
     }
 
     #[test]
@@ -1317,10 +1352,19 @@ mod tests {
             &json!({"conversationContext":"private_discussion"}),
         );
         assert!(is_private_discussion(&request));
+        assert!(stored_private_discussion(
+            &json!({"executionRequest": request})
+        ));
+        assert!(stored_private_discussion(
+            &json!({"execution_request": request})
+        ));
         assert_eq!(request.extra["origin"], origin);
         assert!(!request.ephemeral);
         apply_runtime_payload_metadata(&mut request, &json!({"message":"Public follow-up"}));
         assert!(!is_private_discussion(&request));
+        assert!(!stored_private_discussion(
+            &json!({"executionRequest": request})
+        ));
         assert_eq!(request.extra["origin"], origin);
     }
 
@@ -1413,6 +1457,27 @@ mod tests {
         assert_eq!(request.extra["origin"], origin);
         assert_eq!(cloud_project_id(&request), Some(json!("assigned-project")));
         assert_eq!(saved_execution_origin(&handle).0, Some(&origin));
+    }
+
+    #[test]
+    fn issue_followup_preserves_the_original_result_recipient() {
+        let mut request = ExecutionRequest::default();
+        request.extra.insert(
+            "standInReportTo".into(),
+            json!({"userId":8,"taskId":"other"}),
+        );
+        let mut handle = json!({"origin":{"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"runtimeTaskId":"issue-chat","userId":7,"deviceId":"mac","standInId":"role","projectStore":"local","cloudProjectId":"project","loopItemId":"issue"},"executionRequest":{"standInReportTo":{"userId":7,"taskId":"role-chat","resolveIdentityConversation":true}}});
+        restore_origin(&mut request, &handle);
+        assert_eq!(
+            request.extra["standInReportTo"],
+            handle["executionRequest"]["standInReportTo"]
+        );
+        handle["executionRequest"]
+            .as_object_mut()
+            .unwrap()
+            .remove("standInReportTo");
+        restore_origin(&mut request, &handle);
+        assert!(!request.extra.contains_key("standInReportTo"));
     }
 
     #[test]

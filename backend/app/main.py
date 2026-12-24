@@ -20,16 +20,19 @@ import signal
 import sys
 import time
 import uuid
+from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 
 import redis
 import socketio
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.datastructures import QueryParams
+from starlette.types import Message
 
 from app.api.api import api_router
-from app.api.endpoints.health import probe_router
+from app.api.endpoints.health import health, probe_router
 from app.api.endpoints.oauth_provider import metadata_router as oauth_metadata_router
 from app.core.cache import cache_manager
 from app.core.config import settings
@@ -52,9 +55,12 @@ from app.services.auth.internal_service_token import (
     require_internal_service_token_configured,
 )
 from app.services.execution.package_runtime import IMAGE_EXECUTION_PATH
-from app.services.jobs import start_background_jobs, stop_background_jobs
 from app.services.plugin_write_resources import close_plugin_write_resources
 from shared.telemetry.context.large_data import log_json_body
+
+if TYPE_CHECKING:
+    from opentelemetry.trace import Span
+
 
 # Redis lock key for startup operations (migrations + YAML init)
 # Only used to prevent concurrent initialization, not to skip initialization
@@ -156,6 +162,34 @@ def _should_capture_http_body(path: str) -> bool:
     )
 
 
+async def _capture_response_body(
+    chunks: AsyncIterable[bytes | memoryview | Message], span: "Span", limit: int
+) -> AsyncIterator[bytes | memoryview | Message]:
+    """Observe a bounded prefix while forwarding each original chunk immediately."""
+    preview = bytearray()
+    total = 0
+    async for chunk in chunks:
+        if isinstance(chunk, dict):
+            # Starlette can pass through an ASGI http.response.pathsend message.
+            yield chunk
+            continue
+        total += len(chunk)
+        if len(preview) < limit:
+            preview.extend(chunk[: limit - len(preview)])
+        yield chunk
+
+    if total:
+        body = preview.decode("utf-8", errors="replace")
+        if total > limit:
+            body += f"... [truncated, total size: {total} bytes]"
+        try:
+            span.set_attribute("http.response.body", body)
+        except Exception:
+            logging.getLogger(__name__).debug(
+                "Failed to record response body", exc_info=True
+            )
+
+
 def _load_system_initialization_state(logger: logging.Logger) -> None:
     from app.services.admin_password_bootstrap import (
         load_admin_password_setup_state,
@@ -192,6 +226,14 @@ async def lifespan(app: FastAPI):
 
     await cache_manager.start()
     try:
+        if settings.LEGACY_API_ONLY:
+            # The active Python backend owns periodic work, recovery and IM consumers.
+            require_internal_service_token_configured()
+            _load_system_initialization_state(_logger)
+            async with chat_shell_clients.lifespan():
+                yield
+            return
+
         async with (
             chat_shell_clients.lifespan(),
             _application_lifespan(app),
@@ -411,18 +453,15 @@ async def _application_lifespan(app: FastAPI):
 
     # Load system initialization state once per process after startup data exists.
     _load_system_initialization_state(logger)
+    if settings.SERVICE_EXTENSION:
+        from app.services.readers.users import initialize_user_reader
+
+        await asyncio.to_thread(initialize_user_reader)
 
     from app.services.task_run_metric_hooks import task_run_metric_hooks
 
     task_run_metric_hooks.register()
     logger.info("✓ Task run metric transaction hooks registered")
-
-    if settings.SCHEDULED_TASKS_ENABLED:
-        logger.info("Starting background jobs...")
-        start_background_jobs(app)
-        logger.info("✓ Background jobs started")
-    else:
-        logger.info("Scheduled tasks are disabled; skipping background jobs")
 
     # Start scheduler backend (for Flow scheduling)
     # The scheduler backend is selected based on SCHEDULER_BACKEND config:
@@ -518,16 +557,6 @@ async def _application_lifespan(app: FastAPI):
     await get_pending_request_registry()
     logger.info("✓ PendingRequestRegistry initialized")
 
-    # Start device heartbeat monitor for local device support.
-    if settings.SCHEDULED_TASKS_ENABLED:
-        logger.info("Starting device heartbeat monitor...")
-        from app.services.device_monitor import start_device_monitor
-
-        start_device_monitor()
-        logger.info("✓ Device heartbeat monitor started")
-    else:
-        logger.info("Scheduled tasks are disabled; skipping device heartbeat monitor")
-
     # Initialize IM Channel Manager and start enabled channels
     # The Rust gateway starts DingTalk Stream independently.
     logger.info("Initializing IM Channel Manager...")
@@ -544,21 +573,6 @@ async def _application_lifespan(app: FastAPI):
         logger.warning(f"Failed to start IM channels: {e}")
     finally:
         db.close()
-
-    logger.info("Recovering in-progress video jobs...")
-    try:
-        from app.services.execution.agents.video.recovery import (
-            recover_video_jobs,
-            recover_video_jobs_after_stale_delay,
-        )
-
-        recovered_count = await recover_video_jobs()
-        logger.info("✓ Recovered %d in-progress video job(s)", recovered_count)
-        app.state.video_recovery_task = asyncio.create_task(
-            recover_video_jobs_after_stale_delay()
-        )
-    except Exception as e:
-        logger.warning("Failed to recover video jobs: %s", e, exc_info=True)
 
     logger.info("Starting terminal session invalidation listener...")
     from app.services.device.terminal_session_service import terminal_session_service
@@ -582,14 +596,6 @@ async def _application_lifespan(app: FastAPI):
         logger.info("=" * 60)
         logger.info("Graceful shutdown initiated...")
         logger.info("=" * 60)
-
-        video_recovery_task = getattr(app.state, "video_recovery_task", None)
-        if video_recovery_task and not video_recovery_task.done():
-            video_recovery_task.cancel()
-            try:
-                await video_recovery_task
-            except asyncio.CancelledError:
-                pass
 
         # Step 1: Initiate graceful shutdown (mark as shutting down)
         await shutdown_manager.initiate_shutdown()
@@ -631,10 +637,7 @@ async def _application_lifespan(app: FastAPI):
         stopped_count = await channel_manager.stop_all()
         logger.info(f"✓ IM Channel Manager stopped, {stopped_count} channels stopped")
 
-        # Step 4: Stop background jobs
-        await stop_background_jobs(app)
         task_run_metric_hooks.unregister()
-        logger.info("✓ Background jobs stopped")
 
         # Step 5: Stop scheduler backend
         from app.core.scheduler import get_active_scheduler, stop_scheduler
@@ -660,12 +663,6 @@ async def _application_lifespan(app: FastAPI):
         )
 
         external_loop_item_provider.close()
-
-        # Step 7: Stop device heartbeat monitor
-        from app.services.device_monitor import stop_device_monitor_async
-
-        await stop_device_monitor_async()
-        logger.info("✓ Device heartbeat monitor stopped")
 
         # Step 8: Shutdown OpenTelemetry
         from shared.telemetry.config import get_otel_config
@@ -704,6 +701,14 @@ def create_app():
     # the existing database-aware /health route must retain precedence.
     if settings.API_PREFIX:
         app.include_router(probe_router)
+    if settings.LEGACY_API_ONLY:
+        # Standalone Legacy has no Rust gateway to answer the startup probe.
+        app.add_api_route(
+            f"{settings.API_PREFIX}/startup",
+            health,
+            methods=["GET"],
+            include_in_schema=False,
+        )
 
     logger = _logger
 
@@ -758,8 +763,6 @@ def create_app():
 
     @app.middleware("http")
     async def log_requests(request: Request, call_next):
-        from starlette.responses import StreamingResponse
-
         # Skip logging for health check/probe requests (root path)
         if request.url.path == "/":
             return await call_next(request)
@@ -873,48 +876,20 @@ def create_app():
                                 f"http.response.header.{header_name}", header_value
                             )
 
-                    # Capture response body (only for non-streaming responses)
-                    if otel_config.capture_response_body and _should_capture_http_body(
-                        request.url.path
+                    # call_next wraps even ordinary responses in a stream. Preserve
+                    # the original headers, backpressure and disconnect handling.
+                    if (
+                        otel_config.capture_response_body
+                        and _should_capture_http_body(request.url.path)
+                        and not response.headers.get("content-type", "")
+                        .lower()
+                        .startswith("text/event-stream")
                     ):
-                        if not isinstance(response, StreamingResponse):
-                            try:
-                                # For regular responses, we need to read and reconstruct the body
-                                response_body_chunks = []
-                                async for chunk in response.body_iterator:
-                                    response_body_chunks.append(chunk)
-
-                                response_body = b"".join(response_body_chunks)
-
-                                # Limit body size
-                                max_body_size = otel_config.max_body_size
-                                if response_body:
-                                    if len(response_body) <= max_body_size:
-                                        body_str = response_body.decode(
-                                            "utf-8", errors="replace"
-                                        )
-                                    else:
-                                        body_str = (
-                                            response_body[:max_body_size].decode(
-                                                "utf-8", errors="replace"
-                                            )
-                                            + f"... [truncated, total size: {len(response_body)} bytes]"
-                                        )
-                                    current_span.set_attribute(
-                                        "http.response.body", body_str
-                                    )
-
-                                # Reconstruct the response with the body
-                                from starlette.responses import Response
-
-                                response = Response(
-                                    content=response_body,
-                                    status_code=response.status_code,
-                                    headers=dict(response.headers),
-                                    media_type=response.media_type,
-                                )
-                            except Exception as e:
-                                logger.debug(f"Failed to capture response body: {e}")
+                        response.body_iterator = _capture_response_body(
+                            response.body_iterator,
+                            current_span,
+                            otel_config.max_body_size,
+                        )
 
         # Post-request logging with request ID
         response_log_message = (
@@ -965,15 +940,29 @@ def create_app():
         app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
         logger.info("Rate limiting enabled for API endpoints")
 
+    # Rust streams image generation directly from this token-protected
+    # private upstream, outside the public API and Legacy forwarding path.
     from app.services.execution.package_runtime import mount_package_runtime
 
     mount_package_runtime(app)
-
-    # Include API routes
     app.include_router(oauth_metadata_router)
     app.include_router(api_router, prefix=settings.API_PREFIX)
     if not settings.API_PREFIX:
         app.include_router(probe_router)
+
+    if settings.LEGACY_API_ONLY:
+        return app
+
+    if settings.LEGACY_BACKEND_URL:
+        from app.core.legacy_backend import install_legacy_backend
+
+        install_legacy_backend(
+            app,
+            settings.LEGACY_BACKEND_URL,
+            settings.API_PREFIX,
+            # A local /{knowledge_base_id} would otherwise capture this slug.
+            prefer_paths={"/knowledge-bases/organization-namespace"},
+        )
 
     # Mount MCP Server endpoints
     # These provide system-level tools (silent_exit) and knowledge base tools
@@ -1044,4 +1033,4 @@ def create_socketio_asgi_app():
 
 
 # Combined ASGI app (Socket.IO + FastAPI)
-app = create_socketio_asgi_app()
+app = _fastapi_app if settings.LEGACY_API_ONLY else create_socketio_asgi_app()

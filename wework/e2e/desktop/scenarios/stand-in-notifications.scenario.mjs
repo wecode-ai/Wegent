@@ -24,6 +24,7 @@ import {
   createSse,
   handleEmptyReplyPrediction,
   handleModelMaintenanceRequest,
+  modelMessageText,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -80,6 +81,7 @@ export function createDesktopScenario({
   const failureRegression = createStandInFailureRegression()
   const subscriptionRegression = createSubscriptionConfigRegression()
   let followUpResponse
+  let followUpReleased = false
   let userId
   return {
     appEnvironment: { WEWORK_E2E_BACKGROUND_WINDOW: '0' },
@@ -113,7 +115,15 @@ export function createDesktopScenario({
       subscriptionRegression.acceptsModelRequest(request, url, body)
       if (failureRegression.handleHttp(body, response)) return true
       const id = `notification-${Date.now()}`
-      const isFollowUp = JSON.stringify(body).includes(FOLLOW_UP)
+      const messages = Array.isArray(body.messages)
+        ? body.messages
+        : Array.isArray(body.input)
+          ? body.input
+          : []
+      const latestUser = messages.filter(item => item.role === 'user').at(-1)
+      // Match the latest user prompt rather than the full JSON body so recalled
+      // excerpts in concurrent coordinator turns cannot hijack the parked response.
+      const isFollowUp = modelMessageText(latestUser).includes(FOLLOW_UP)
       const result = isFollowUp ? '已按补充要求完成检查。' : '已完成任务，等待检查。'
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
       const output = createSse([
@@ -121,7 +131,8 @@ export function createDesktopScenario({
         assistantMessage(result),
         responseCompleted(id),
       ])
-      if (isFollowUp) followUpResponse = { response, output }
+      if (isFollowUp && !followUpReleased && !followUpResponse)
+        followUpResponse = { response, output }
       else response.end(output)
       return true
     },
@@ -227,6 +238,7 @@ export function createDesktopScenario({
         await new Promise(resolve => setTimeout(resolve, 100))
       assert.ok(followUpResponse, 'The original session must receive the follow-up')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      followUpReleased = true
       followUpResponse.response.end(followUpResponse.output)
       await openCollaborationNotifications(control)
       await control.command('waitFor', selector(`notification-processing-${id}`), {
@@ -262,6 +274,21 @@ export function createDesktopScenario({
       )
 
       await reloadMainWindow(control, 'The stand-in notifications renderer did not reconnect')
+
+      // The restored local result belongs to Stand-in alerts and remains actionable in Issue history.
+      await control.command('clickWhenEnabled', selector('wework-notifications-button'))
+      await control.command('clickWhenEnabled', selector('wework-notifications-category-stand_in'))
+      await control.command(
+        'waitFor',
+        `${selector('wework-notifications-stand_in-list')} ${notificationRow}[data-unread="true"]`,
+        {
+          text: ISSUE_TITLE,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('clickWhenEnabled', selector('wework-notifications-button'))
+      await control.command('waitFor', selector('wework-notifications-popover'), { visible: false })
+
       await openCollaborationNotifications(control)
       await control.command('waitFor', selector(`notification-stand-in-status-${id}`), {
         text: '处理完毕',

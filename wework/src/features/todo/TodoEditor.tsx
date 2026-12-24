@@ -101,7 +101,6 @@ export type TodoEditorProps = TodoEditorApiProps & {
   commentBoard?: import('@wegent/collaboration').IssueCommentBoardContext
   aitableApi?: AITableApi
   projectChatAgentApi?: ReturnType<typeof createProjectChatAgentApi>
-  teamApi?: WorkbenchServices['teamApi']
   projectChatClient?: ProjectChatClient
   selfManagedExecution?: boolean
   currentUserId?: string | number
@@ -302,10 +301,6 @@ export function TodoEditor(props: TodoEditorProps) {
       }),
     []
   )
-  const loadTeams = useCallback(
-    () => props.teamApi?.listTeams() ?? Promise.resolve([]),
-    [props.teamApi]
-  )
 
   const extensions: SharedIssueDetailExtensions = {
     onDeliveryDetailViewed: reportDeliveryDetailViewed,
@@ -417,7 +412,7 @@ export function TodoEditor(props: TodoEditorProps) {
                   variant="unstyled"
                   type="button"
                   data-testid="cloud-todo-personal-task-start"
-                  title={`${t('todo.personal_task_title')} · ${t('todo.personal_task_description')}`}
+                  tooltip={`${t('todo.personal_task_title')} · ${t('todo.personal_task_description')}`}
                   onClick={onCreateTask}
                 >
                   <Plus aria-hidden="true" size={14} />
@@ -462,7 +457,6 @@ export function TodoEditor(props: TodoEditorProps) {
       if (shared !== key) return shared
       return fallback === undefined ? t(key, options) : t(key, fallback, options)
     },
-    loadTeams,
     allItems: props.allItems as SharedEditorIssue[],
     onClose: props.onClose,
     onEscape: props.onEscape,

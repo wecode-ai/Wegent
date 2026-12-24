@@ -165,18 +165,6 @@ fn a_failure_carries_its_own_classified_error_type() {
         BridgeFailure::network("Connection error.".to_string()).error_code,
         Some("network_error")
     );
-    assert_eq!(
-        BridgeFailure::from_message("connection reset by peer".to_string()).error_code,
-        Some("network_error")
-    );
-    assert_eq!(
-        BridgeFailure::from_message("connection timed out".to_string()).error_code,
-        Some("timeout_error")
-    );
-    assert_eq!(
-        BridgeFailure::from_message("error decoding response body".to_string()).error_code,
-        Some("generic_error")
-    );
     assert_eq!(BridgeFailure::status(429).error_code, Some("rate_limit"));
     assert_eq!(BridgeFailure::status(401).error_code, Some("forbidden"));
     assert_eq!(

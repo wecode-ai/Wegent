@@ -40,17 +40,82 @@ impl CloudModelReference {
 }
 
 pub(crate) struct RunnerCloudModels {
+    queue_scan: bool,
     mysql: brz_mysql::MysqlService,
     redis: Option<brz_redis::RedisService>,
     resolvers: crate::permissions::EntityResolvers,
 }
 
+impl wegent_teams::BotPolicyValidator for RunnerCloudModels {
+    fn validate<'a>(
+        &'a self,
+        user: &'a wegent_identity::auth::UserRow,
+        spec: &'a mut Value,
+        runtime: &'a str,
+    ) -> wegent_teams::PolicyCheck<'a> {
+        Box::pin(
+            wegent_project_coordination::cloud_projects::validate_bot_policies(
+                &self.mysql,
+                self,
+                user,
+                spec,
+                runtime,
+            ),
+        )
+    }
+}
+
 impl RunnerCloudModels {
     pub(crate) fn new(app: &AppState) -> Self {
         Self {
+            queue_scan: false,
             mysql: app.mysql.clone(),
             redis: app.redis.clone(),
             resolvers: app.entity_resolvers.clone(),
+        }
+    }
+
+    pub(crate) async fn model_choices(
+        &self,
+        mysql: &wegent_project_coordination::loop_item_executions::TransactionView<'_>,
+        user: &wegent_identity::auth::UserRow,
+    ) -> Result<Vec<Value>, crate::http_compat::FastApiError> {
+        let query = crate::models_unified::models::UnifiedQuery {
+            shell_type: None,
+            include_config: false,
+            scope: "all".into(),
+            group_name: None,
+            model_category_type: Some("llm".into()),
+            client_origin: Some("wework".into()),
+        };
+        let models = crate::models_unified::aggregation::list_available_model_resources_for_user(
+            mysql,
+            self.redis.as_ref(),
+            &self.resolvers,
+            user.id,
+            &user.user_name,
+            &query,
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!(%error,"runner selection model catalog lookup failed");
+            crate::http_compat::FastApiError::unhandled()
+        })?;
+        models
+            .into_iter()
+            .filter(|(m, _)| m.is_active && matches!(m.model_type, "public" | "user" | "group"))
+            .map(|(model, _)| {
+                let mut entry = serde_json::to_value(model.into_response(false))
+                    .map_err(|_| crate::http_compat::FastApiError::unhandled())?;
+                restrict_configuration(&mut entry);
+                Ok(entry)
+            })
+            .collect::<Result<_, crate::http_compat::FastApiError>>()
+    }
+    pub(crate) fn for_scan(app: &AppState) -> Self {
+        Self {
+            queue_scan: true,
+            ..Self::new(app)
         }
     }
 
@@ -78,38 +143,9 @@ impl wegent_project_coordination::RunnerCloudModels for RunnerCloudModels {
         authorized: &std::collections::HashSet<i64>,
     ) -> Result<(Vec<Value>, Vec<Value>), crate::http_compat::FastApiError> {
         let environments =
-            wegent_workspaces::selection_environments(mysql, user.id, devices, authorized).await?;
-        let query = crate::models_unified::models::UnifiedQuery {
-            shell_type: None,
-            include_config: false,
-            scope: "all".into(),
-            group_name: None,
-            model_category_type: Some("llm".into()),
-            client_origin: Some("wework".into()),
-        };
-        let models = crate::models_unified::aggregation::list_available_model_resources_for_user(
-            mysql,
-            self.redis.as_ref(),
-            &self.resolvers,
-            user.id,
-            &user.user_name,
-            &query,
-        )
-        .await
-        .map_err(|error| {
-            tracing::error!(%error,"runner selection model catalog lookup failed");
-            crate::http_compat::FastApiError::unhandled()
-        })?;
-        let cloud_models = models
-            .into_iter()
-            .filter(|(m, _)| m.is_active && matches!(m.model_type, "public" | "user" | "group"))
-            .map(|(model, _)| {
-                let mut entry = serde_json::to_value(model.into_response(false))
-                    .map_err(|_| crate::http_compat::FastApiError::unhandled())?;
-                restrict_configuration(&mut entry);
-                Ok(entry)
-            })
-            .collect::<Result<_, crate::http_compat::FastApiError>>()?;
+            wegent_workspaces::selection_environments(mysql, Some(user.id), devices, authorized)
+                .await?;
+        let cloud_models = self.model_choices(mysql, user).await?;
         Ok((environments, cloud_models))
     }
 
@@ -143,21 +179,34 @@ impl wegent_project_coordination::RunnerCloudModels for RunnerCloudModels {
             redis: self.redis.as_ref(),
             entity_resolvers: &resolvers,
         };
-        let (config, _, _) = crate::llm_proxy::resolve_model_config_with_spec(
-            &lookup,
-            user,
-            &reference.name,
-            &reference.model_type,
-            &reference.namespace,
-            reference.resource_user_id,
-            project_model_id.map(|kind_id| {
-                crate::llm_proxy::ModelInterfaceSelection::ProjectOffer {
-                    kind_id,
-                    preferred: None,
-                }
-            }),
-        )
-        .await
+        let config = if self.queue_scan && project_model_id.is_none() {
+            crate::llm_proxy::resolve_queue_model_config(
+                &lookup,
+                user,
+                &reference.name,
+                &reference.model_type,
+                &reference.namespace,
+                reference.resource_user_id,
+            )
+            .await
+        } else {
+            crate::llm_proxy::resolve_model_config_with_spec(
+                &lookup,
+                user,
+                &reference.name,
+                &reference.model_type,
+                &reference.namespace,
+                reference.resource_user_id,
+                project_model_id.map(|kind_id| {
+                    crate::llm_proxy::ModelInterfaceSelection::ProjectOffer {
+                        kind_id,
+                        preferred: None,
+                    }
+                }),
+            )
+            .await
+            .map(|(config, _, _)| config)
+        }
         .map_err(|_| CloudModelDenial::Denied)?;
         crate::llm_proxy::model_config::resolve_llm_proxy_protocol(&reference.name, &config)
             .map_err(|_| CloudModelDenial::Denied)?;

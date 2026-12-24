@@ -110,11 +110,6 @@ def _generated_video_url(context: SubtaskContext) -> Optional[str]:
     return video_url if isinstance(video_url, str) and video_url else None
 
 
-@router.post(
-    "/upload",
-    response_model=AttachmentResponse,
-    status_code=status.HTTP_201_CREATED,
-)
 @trace_async("upload_attachment_open", "attachments.api")
 async def upload_attachment_open(
     file: Annotated[UploadFile, File(...)],
@@ -258,7 +253,6 @@ async def upload_attachment_open(
         ) from e
 
 
-@router.get("/{attachment_id}/download")
 @trace_async("download_attachment_open", "attachments.api")
 async def download_attachment_open(
     attachment_id: int,

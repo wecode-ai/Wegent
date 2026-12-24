@@ -94,12 +94,12 @@ pub(super) fn seed(handler: &RuntimeWorkRpcHandler, task: &str) -> RuntimeTaskLi
 }
 
 pub(super) fn context(task: &str) -> ControlContext {
+    context_for_device("control-test-device", task)
+}
+
+pub(super) fn context_for_device(device: &str, task: &str) -> ControlContext {
     let mut request = ExecutionRequest::default();
-    crate::runtime_work::api_context::inject_current_session(
-        &mut request,
-        "control-test-device",
-        task,
-    );
+    crate::runtime_work::api_context::inject_current_session(&mut request, device, task);
     ControlContext::from_request(&request).unwrap()
 }
 
@@ -458,6 +458,7 @@ fn local_creation_binds_project_or_issue_and_preserves_personal_scope() {
             let _native: Vec<_> = [
                 "CODEX_HOME",
                 "WEGENT_CODEX_HOME",
+                "WEGENT_CLAUDE_HOME",
                 "WEGENT_WORKBENCH_HOME",
                 "WEGENT_CAPABILITIES_HOME",
                 "CODEX_SQLITE_HOME",

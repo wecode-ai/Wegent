@@ -6,6 +6,7 @@
 #![cfg(test)]
 
 use super::*;
+use crate::plugins_installed::write_coordination::coordination_error;
 use serde_json::json;
 
 #[test]
@@ -86,22 +87,29 @@ fn auto_update_blocked_matches_source_rules() {
         updated_at: chrono::NaiveDateTime::default(),
     };
     assert!(auto_update_blocked(&row, 5));
+    assert!(!InstallIntent::Reconcile.resets_attempts(&row, 5));
+    assert!(
+        !InstallIntent::Prepare {
+            reset_failures: false
+        }
+        .resets_attempts(&row, 5)
+    );
+    assert!(
+        InstallIntent::Prepare {
+            reset_failures: true
+        }
+        .resets_attempts(&row, 5)
+    );
     let mut other = row;
     other.attempt_count -= 1;
     assert!(!auto_update_blocked(&other, 5));
 }
 
 #[test]
-fn flush_orders_updates_by_identity_map_not_iteration() {
-    // The recorded sync-device cases prove the source's flush order: the
-    // iteration visits the desired installs in `_desired_installs` result
-    // order. Each UPDATE is emitted at `db.commit()` in identity-map
-    // order: the load order, primary key ascending.
-    // The flush must therefore sort by identity-map position.
+fn flush_orders_updates_by_primary_key_even_when_select_order_differs() {
     let mut identity_map = Vec::new();
     let mut flush = PendingFlush::default();
-    // load order: row 101 (kind 201) before 102 (kind 202).
-    for (id, kind) in [(101_i64, 201_i64), (102, 202)] {
+    for (id, kind) in [(102_i64, 202_i64), (101, 201), (103, 203)] {
         identity_map.push(PluginDeviceInstallationRow {
             id,
             installed_kind_id: kind,
@@ -117,37 +125,36 @@ fn flush_orders_updates_by_identity_map_not_iteration() {
             updated_at: chrono::NaiveDateTime::default(),
         });
     }
-    // Iteration visits 102 (identity-map index 1) before 101 (index 0);
-    // the flush must still emit 101 first because it follows the map.
-    flush.updates.push((1, vec!["state='pending'".to_string()]));
-    flush.updates.push((0, vec!["state='pending'".to_string()]));
-    flush.updates.sort_by_key(|(index, _)| *index);
+    for index in [2, 0, 1] {
+        flush
+            .updates
+            .push((index, vec!["state='pending'".to_string()]));
+    }
+    flush.order_updates(&identity_map);
     let order: Vec<i64> = flush
         .updates
         .iter()
         .map(|(index, _)| identity_map[*index].id)
         .collect();
-    assert_eq!(order, vec![101, 102]);
+    assert_eq!(order, vec![101, 102, 103]);
 }
 
 #[test]
-fn flush_update_statement_binds_updated_at() {
-    // Every flushed UPDATE of this table carries `updated_at` because
-    // `PluginDeviceInstallation.updated_at` declares `onupdate=datetime.now`
-    // (app/models/plugin_marketplace.py). The value is bound as a prepared
-    // statement parameter (like `catalog_write`'s reset UPDATE) so its
-    // current-time generation is comparable under the verification policy's
-    // time rules rather than baked into the SQL text.
-    let statement = format!(
-        "UPDATE plugin_device_installations SET {}, updated_at=? WHERE \
-         plugin_device_installations.id = ?",
-        "state='pending', error_code='', error_message=''"
-    );
-    assert!(statement.contains(
-        "SET state='pending', error_code='', error_message='', updated_at=? WHERE \
-         plugin_device_installations.id = ?"
-    ));
-    assert_eq!(flush_timestamp().len(), "YYYY-MM-DD HH:MM:SS.ffffff".len());
+fn flush_update_renders_each_rows_time() {
+    let fields = [
+        "state='pending'".to_owned(),
+        "error_code=''".to_owned(),
+        "error_message=''".to_owned(),
+    ];
+    for value in ["2026-01-01 12:00:00.123000", "2026-01-01 12:00:00"] {
+        let now = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f").unwrap();
+        assert_eq!(
+            pending_update(&fields, now, 42),
+            format!(
+                "UPDATE plugin_device_installations SET state='pending', error_code='', error_message='', updated_at='{value}' WHERE plugin_device_installations.id = 42"
+            )
+        );
+    }
 }
 
 #[test]
@@ -667,5 +674,104 @@ async fn shared_device_snapshot_reconciles_alias_rows_without_querying_devices()
             .iter()
             .any(|sql| sql.contains("kinds.kind = 'Device'")),
         "no Device kind query should be executed: {queries:#?}"
+    );
+}
+
+#[tokio::test]
+async fn bounded_installation_writes_caps_concurrency_and_drains_all_items() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let total = MAX_CONCURRENT_INSTALLATION_WRITES * 3;
+    let writes = (0..total).map(|index| {
+        let active = Arc::clone(&active);
+        let peak = Arc::clone(&peak);
+        (index, move |_| {
+            let active = Arc::clone(&active);
+            let peak = Arc::clone(&peak);
+            async move {
+                let current = active.fetch_add(1, Ordering::AcqRel) + 1;
+                peak.fetch_max(current, Ordering::AcqRel);
+                tokio::task::yield_now().await;
+                active.fetch_sub(1, Ordering::AcqRel);
+                if index % 5 == 0 {
+                    Err(coordination_error("plugin_write_busy"))
+                } else {
+                    Ok(index)
+                }
+            }
+        })
+    });
+
+    let outcomes = run_bounded_installation_writes(
+        writes,
+        Instant::now() + std::time::Duration::from_secs(20),
+        false,
+    )
+    .await;
+    assert_eq!(outcomes.len(), total);
+    assert_eq!(active.load(Ordering::Acquire), 0);
+    assert!(
+        peak.load(Ordering::Acquire) <= MAX_CONCURRENT_INSTALLATION_WRITES,
+        "peak concurrency {} exceeded cap {}",
+        peak.load(Ordering::Acquire),
+        MAX_CONCURRENT_INSTALLATION_WRITES
+    );
+    assert!(
+        peak.load(Ordering::Acquire) > 1,
+        "bounded installation writes should preserve parallel progress across independent plugins"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn busy_installation_retries_release_slots_for_free_installations() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    let blocked_attempts = Arc::new(AtomicUsize::new(0));
+    let free_started = Arc::new(AtomicBool::new(false));
+    let writes = (0..=MAX_CONCURRENT_INSTALLATION_WRITES).map(|index| {
+        let blocked_attempts = Arc::clone(&blocked_attempts);
+        let free_started = Arc::clone(&free_started);
+        (index, move |_| {
+            let blocked_attempts = Arc::clone(&blocked_attempts);
+            let free_started = Arc::clone(&free_started);
+            async move {
+                if index < MAX_CONCURRENT_INSTALLATION_WRITES {
+                    blocked_attempts.fetch_add(1, Ordering::AcqRel);
+                    if free_started.load(Ordering::Acquire) {
+                        Ok(0)
+                    } else {
+                        Err(coordination_error("plugin_write_busy"))
+                    }
+                } else {
+                    free_started.store(true, Ordering::Release);
+                    Ok(1)
+                }
+            }
+        })
+    });
+    let outcomes = run_bounded_installation_writes(
+        writes,
+        Instant::now() + std::time::Duration::from_secs(20),
+        true,
+    )
+    .await;
+    assert_eq!(outcomes.len(), MAX_CONCURRENT_INSTALLATION_WRITES + 1);
+    let free = outcomes
+        .iter()
+        .find(|(index, _)| *index == MAX_CONCURRENT_INSTALLATION_WRITES)
+        .expect("free installation outcome");
+    assert_eq!(free.1.as_ref().copied().unwrap(), 1);
+    assert!(outcomes.iter().all(|(_, outcome)| outcome.is_ok()));
+    assert!(
+        blocked_attempts.load(Ordering::Acquire) >= MAX_CONCURRENT_INSTALLATION_WRITES * 2,
+        "busy installations must release their slots and retry after the free one finishes"
     );
 }

@@ -14,7 +14,8 @@ RUN sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu#http://azure.arch
     && rm -rf /var/lib/apt/lists/*
 ENV PATH=/root/.cargo/bin:${PATH}
 # This runtime is for functional E2E. Keep release checks and use less optimization.
-ENV CARGO_PROFILE_RELEASE_OPT_LEVEL=0
+# Unoptimized nested async state machines can exhaust the Tokio worker stack.
+ENV CARGO_PROFILE_RELEASE_OPT_LEVEL=1
 ENV CARGO_PROFILE_RELEASE_STRIP=false
 ENV CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP=false
 WORKDIR /workspace/backend-rs
@@ -23,6 +24,9 @@ FROM toolchain AS dependency-sources
 COPY shared/rust /workspace/shared/rust
 COPY shared/assets/calendars /workspace/shared/assets/calendars
 COPY shared/data/builtin-connector-apps.json /workspace/shared/data/builtin-connector-apps.json
+COPY shared/protocol/wework_space_tools_v2.json /workspace/shared/protocol/wework_space_tools_v2.json
+COPY shared/data/collaboration-team.sql /workspace/shared/data/collaboration-team.sql
+COPY packages/smart-app-sdk/wegent.js /workspace/packages/smart-app-sdk/wegent.js
 COPY wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json /workspace/wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json
 COPY --exclude=be-server/src --exclude=be-server/examples --exclude=be-server/tests \
     --exclude=config --exclude=docs --exclude=init_data --exclude=migrations/reference --exclude=scripts backend-rs/ ./
@@ -44,6 +48,9 @@ COPY --exclude=config --exclude=docs --exclude=init_data \
     --exclude=migrations/reference --exclude=scripts backend-rs/ /source/backend-rs/
 COPY shared/assets/codex-models /source/shared/assets/codex-models
 COPY shared/data/builtin-connector-apps.json /source/shared/data/builtin-connector-apps.json
+COPY shared/protocol/wework_space_tools_v2.json /source/shared/protocol/wework_space_tools_v2.json
+COPY shared/data/collaboration-team.sql /source/shared/data/collaboration-team.sql
+COPY packages/smart-app-sdk/wegent.js /workspace/packages/smart-app-sdk/wegent.js
 COPY wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json /source/wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json
 RUN rsync -rlp --checksum --delete --exclude=/target/ /source/backend-rs/ ./ \
     && rsync -rlp --checksum --delete /source/shared/ /workspace/shared/ \

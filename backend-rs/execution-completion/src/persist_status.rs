@@ -8,7 +8,8 @@
 use brz_mysql::{Json, MysqlError, MysqlResult, MysqlRow, MysqlTransaction};
 use serde_json::{Map, Value, json};
 
-use super::sql;
+use super::{guarded_terminal, sql};
+
 use super::{
     CollaborationStatus, Delivery, collaboration_status, complete_task_model, delivery,
     local_datetime, local_isoformat, render_task_crd, subtask_column, task_column,
@@ -18,6 +19,20 @@ use wegent_task_store::task_store_statements::assistant_subtasks_by_task_stateme
 use wegent_task_store::task_store_subscription_reads::{
     assistant_membership_statement, latest_assistant_statement,
 };
+
+#[derive(Clone, Copy)]
+pub(super) enum StatusWrite {
+    Nonterminal,
+    Terminal,
+    Guarded(Option<wegent_task_store::task_store_edit::TaskLookup>),
+    SubscriptionRunning(Option<wegent_task_store::task_store_edit::TaskLookup>),
+}
+
+impl StatusWrite {
+    pub(super) fn guarded(self) -> bool {
+        matches!(self, Self::Guarded(_) | Self::SubscriptionRunning(_))
+    }
+}
 
 /// `_update_task_status_sync`'s `try/except` around the status reads
 /// (`app/services/chat/storage/db.py:207,285-287`): a store failure logs the
@@ -72,7 +87,7 @@ pub(crate) async fn update_task_status_on<T: MysqlTransaction>(
         task_id,
         changed_subtask_id,
         None,
-        false,
+        StatusWrite::Nonterminal,
         false,
         None,
         None,
@@ -102,7 +117,7 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
     task_id: i64,
     changed_subtask_id: i64,
     pending_delivery: Option<(Delivery<'_>, Option<&Value>)>,
-    terminal: bool,
+    write: StatusWrite,
     advance_only: bool,
     required_status: Option<&str>,
     terminal_result: Option<&Value>,
@@ -111,28 +126,57 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
     let task_json: Option<Value> = task_column::<Json<Value>>(&task, "json").map(|json| json.0);
     let is_subscription = task_column::<i64>(&task, "is_active") == Some(2);
 
-    let _owner: Vec<MysqlRow> = mysql
-        .fetch_all(
-            sql::owner_matches_task_id_statement(task_table),
-            (task_id, owner_user_id),
-        )
-        .await?;
-    let subtasks = read_assistants(mysql, subtask_table, task_id, is_subscription).await?;
+    let terminal = matches!(write, StatusWrite::Terminal | StatusWrite::Guarded(_));
+    let subtasks =
+        if let StatusWrite::Guarded(lookup) | StatusWrite::SubscriptionRunning(lookup) = write {
+            guarded_terminal::assistants(
+                mysql,
+                task_table,
+                subtask_table,
+                task_id,
+                owner_user_id,
+                is_subscription,
+                lookup,
+            )
+            .await?
+        } else {
+            let _owner: Vec<MysqlRow> = mysql
+                .fetch_all(
+                    sql::owner_matches_task_id_statement(task_table),
+                    (task_id, owner_user_id),
+                )
+                .await?;
+            read_assistants(mysql, subtask_table, task_id, is_subscription).await?
+        };
     let Some(last) = subtasks.last() else {
         return Ok(None);
     };
     let last_status = subtask_column::<String>(last, "status").unwrap_or_default();
-    let mut is_latest = subtask_column::<i64>(last, "id") == Some(changed_subtask_id);
-    if is_subscription && !is_latest {
-        is_latest = mysql
-            .fetch_optional::<_, _, (i64,)>(
-                assistant_membership_statement(subtask_table),
-                (changed_subtask_id, task_id),
-            )
-            .await?
-            .is_some();
-    }
-    if !is_latest && !terminal {
+    let is_latest = subtask_column::<i64>(last, "id") == Some(changed_subtask_id);
+    let recalculate = if is_subscription && !is_latest {
+        if write.guarded() {
+            guarded_terminal::changed_assistant(mysql, subtask_table, task_id, changed_subtask_id)
+                .await?
+        } else {
+            mysql
+                .fetch_optional::<_, _, (i64,)>(
+                    assistant_membership_statement(subtask_table),
+                    (changed_subtask_id, task_id),
+                )
+                .await?
+                .is_some()
+        }
+    } else {
+        // A terminal write can settle an earlier assistant (e.g. the stalled
+        // sweep). Source still derives the parent from the latest assistant.
+        // Only that latest assistant can trigger a pipeline handoff.
+        is_latest
+            || (terminal
+                && subtasks.iter().any(|assistant| {
+                    subtask_column::<i64>(assistant, "id") == Some(changed_subtask_id)
+                }))
+    };
+    if !recalculate && !terminal {
         return Ok(None);
     }
     if required_status.is_some_and(|required| {
@@ -152,14 +196,30 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
         });
     };
     let previous_status = status_object.get("status").and_then(Value::as_str);
-    let preserve_parent = !is_latest || matches!(previous_status, Some("CANCELLED" | "DELETE"));
-    let decision = if preserve_parent {
+    // An older assistant can settle while the latest one is still running or
+    // pending. Commit its terminal state without undoing the parent's
+    // cancellation.
+    let preserve_parent = !recalculate
+        || matches!(previous_status, Some("CANCELLED" | "DELETE"))
+        || (terminal
+            && !is_latest
+            && previous_status == Some("CANCELLING")
+            && matches!(last_status.as_str(), "RUNNING" | "PENDING"));
+    let mut decision = if preserve_parent {
         CollaborationStatus {
             status: previous_status.unwrap_or(&last_status).to_owned(),
             progress: status_object.get("progress").and_then(Value::as_i64),
             auto_advance: false,
         }
     } else {
+        if let StatusWrite::Guarded(Some(lookup)) | StatusWrite::SubscriptionRunning(Some(lookup)) =
+            write
+            && !lookup(task_id, owner_user_id, false)
+                .matches(mysql, task_table)
+                .await?
+        {
+            return Ok(None);
+        }
         collaboration_status(
             mysql,
             task_table,
@@ -168,9 +228,12 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
             last,
             &last_status,
             previous_status == Some("CANCELLING"),
+            write.guarded(),
         )
         .await?
     };
+    // A stale completion must never advance the latest assistant.
+    decision.auto_advance &= is_latest;
     let new_status = &decision.status;
     let progress = decision.progress;
 
@@ -182,7 +245,6 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
     {
         return Ok(None);
     }
-    let now = local_isoformat();
     if !preserve_parent {
         let mut updated = status_object;
         updated.insert("status".into(), Value::String(new_status.clone()));
@@ -196,10 +258,12 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
             new_status.as_str(),
             "COMPLETED" | "CANCELLED" | "PENDING_CONFIRMATION"
         ) {
-            updated.insert("completedAt".into(), Value::String(now.clone()));
+            let completed = local_isoformat(chrono::Local::now());
+            updated.insert("completedAt".into(), Value::String(completed));
         }
+        let stamp = local_isoformat(chrono::Local::now());
         if last_status == "COMPLETED" && new_status == "FAILED" {
-            updated.insert("completedAt".into(), Value::String(now.clone()));
+            updated.insert("completedAt".into(), Value::String(stamp.clone()));
             updated.insert(
                 "errorMessage".into(),
                 json!(wegent_task_store::task_store_pipeline::PIPELINE_UNAVAILABLE),
@@ -210,10 +274,11 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
                 subtask_column::<String>(last, "error_message").map_or(Value::Null, Value::String),
             );
         }
-        updated.insert("updatedAt".into(), Value::String(now.clone()));
+        updated.insert("updatedAt".into(), Value::String(stamp));
         payload.insert("status".into(), Value::Object(updated));
 
-        if last_status == "COMPLETED"
+        if is_latest
+            && last_status == "COMPLETED"
             && let Some(path) = terminal_result
                 .and_then(|result| result.get("standalone_chat_workspace_path"))
                 .filter(|path| !path.is_null())
@@ -243,10 +308,26 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
         };
     }
     let json_text = python_dumps(&document);
-    let row_updated_at = local_datetime();
+    // update_json assigns the timestamp. The status writer observes that
+    // same value again before persistence, without another clock read.
+    let updated_at = chrono::Local::now();
+    let row_updated_at = local_datetime(updated_at);
     let sql = sql::update_task_json_statement(task_table);
-    let written = mysql
-        .execute(sql, (json_text, row_updated_at, task_id))
-        .await?;
+    let written = if write.guarded() {
+        use wegent_backend_persistence::sql_support::{StatementArg, render_source_text};
+        let statement = render_source_text(
+            &sql,
+            &[
+                StatementArg::Str(json_text),
+                StatementArg::Str(row_updated_at),
+                StatementArg::Int(task_id),
+            ],
+        )?;
+        mysql.execute(statement, ()).await?
+    } else {
+        mysql
+            .execute(sql, (json_text, row_updated_at, task_id))
+            .await?
+    };
     Ok((required_status.is_none() || written.rows_affected != 0).then_some(decision))
 }

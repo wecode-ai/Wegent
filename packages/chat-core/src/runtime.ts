@@ -32,7 +32,15 @@ export interface RuntimeMessagePresentationReference {
   href: string;
 }
 
+export interface RuntimeQuestionReply {
+  questionItemId: string
+  questionId: string
+  interactionScope?: string
+  answer: string
+}
+
 export interface NormalizedRuntimeMessage {
+  questionReplies?: RuntimeQuestionReply[]
   id: string;
   clientUserMessageId?: string | null;
   client_user_message_id?: string | null;
@@ -142,6 +150,8 @@ export interface RuntimeTranscriptResponse {
 }
 
 export interface RuntimeTranscriptTurn {
+  /** Zero for the active session, negative for preceding sessions. */
+  sessionOffset?: number;
   /** Ordering witness only; never replaces the lifecycle of a loaded turn. */
   orderOnly?: boolean;
   id: string;
@@ -201,6 +211,7 @@ export interface RuntimeTranscriptRequest extends RuntimeTaskAddress {
 export interface RuntimeTranscriptSearchRequest extends RuntimeTaskAddress {
   query: string;
   limit?: number;
+  outcomeOnly?: boolean
 }
 
 export interface RuntimeTranscriptSearchMatch {
@@ -374,6 +385,7 @@ export interface RequestUserInputResponseAnswer {
 }
 
 export interface RequestUserInputResponse {
+  questionTargets?: Record<string, Omit<RuntimeQuestionReply, 'answer'>>
   delivery?: "async";
   requestId?: number | string;
   request_id?: number | string;

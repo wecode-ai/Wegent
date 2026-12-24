@@ -9,12 +9,12 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { initializeProjectExecutionEnvironment } from '../../utils/issue-dispatch-test-support'
-import { createProjectChatClient } from '../../../../packages/chat-core/src/project-chat'
 import {
-  chooseCollaborationOption,
-  selectCollaborationProjectView,
-} from '../../utils/collaboration-test-support'
+  confirmDispatchRunner,
+  initializeProjectExecutionEnvironment,
+} from '../../utils/issue-dispatch-test-support'
+import { createProjectChatClient } from '../../../../packages/chat-core/src/project-chat'
+import { selectCollaborationProjectView } from '../../utils/collaboration-test-support'
 import { createApiClient } from '../../utils/api-client'
 import { REGULAR_USER } from '../../config/test-users'
 import type { AssistantParticipation, AssistantParticipationWorkroom } from '@wegent/collaboration'
@@ -108,6 +108,7 @@ interface CollaborationExecution {
 }
 
 interface AgentCase {
+  deviceId: string
   agent: CollaborationAgent
   prompt: string
   nodeId: string
@@ -169,6 +170,58 @@ test.describe('Collaboration agent execution', () => {
     if (resources) await deleteProviderNativeResources(request, resources)
   })
 
+  test('lists unsupported Teams but rejects project binding', async ({ request }) => {
+    const headers = authHeaders(resources.token)
+    for (const shell of ['Dify', 'Agno']) {
+      const name = `${TEST_PREFIX}-${shell.toLowerCase()}`
+      const bot = await apiRequest<{ id: number }>(request, '/api/bots', {
+        method: 'POST',
+        data: {
+          name,
+          namespace: 'default',
+          shell_name: shell,
+          system_prompt: 'Unsupported collaboration runtime',
+          agent_config: { bind_model: resources.modelName, bind_model_type: 'user' },
+        },
+      })
+      try {
+        const team = await apiRequest<{ id: number }>(request, '/api/teams', {
+          method: 'POST',
+          data: {
+            name,
+            namespace: 'default',
+            bots: [{ bot_id: bot.id, role: 'worker' }],
+            bind_mode: ['chat'],
+          },
+        })
+        const catalog = await apiRequest<{ agents: Array<{ team_id: number }> }>(
+          request,
+          '/api/v1/resources?catalog=agents'
+        )
+        const ids = catalog.agents.map(agent => String(agent.team_id))
+        expect(ids).toContain(String(resources.teamId))
+        expect(ids).toContain(String(team.id))
+        const response = await request.post(
+          `${PROVIDER_NATIVE_API_URL}/api/v1/cloud-projects/${project!.id}/chat-agents`,
+          {
+            headers,
+            data: { name, runtime: 'wegent', wegent_team_id: team.id, share_with_workspace: true },
+          }
+        )
+        expect(response.status()).toBe(422)
+      } finally {
+        for (const kind of ['teams', 'bots']) {
+          await request.delete(
+            `${PROVIDER_NATIVE_API_URL}/api/v1/namespaces/default/${kind}/${name}`,
+            {
+              headers,
+            }
+          )
+        }
+      }
+    }
+  })
+
   test('creates and runs a Wegent agent with Skill, plugin, and MCP evidence', async ({
     page,
     request,
@@ -176,9 +229,10 @@ test.describe('Collaboration agent execution', () => {
     expect(project?.id).toBeTruthy()
     const projectId = project!.id
     await page.goto(`/collaboration/workspaces/${workspace!.id}/projects/${projectId}`)
-    await initializeProjectExecutionEnvironment(page)
+    const deviceId = await initializeProjectExecutionEnvironment(page)
     const agent = await createProjectAgentThroughUi(page, request, projectId)
     const agentCase: AgentCase = {
+      deviceId,
       agent,
       prompt: `${TEST_PREFIX} WEGENT_AGENT_CAPABILITY_EXECUTION`,
       nodeId: 'doc-d1',
@@ -412,9 +466,12 @@ test.describe('Collaboration agent execution', () => {
     const assignmentSaved = page.waitForResponse(
       response =>
         response.request().method() === 'PATCH' &&
+        response.request().postDataJSON()?.runner_selection?.model?.cloud_model?.name ===
+          resources.modelName &&
         new URL(response.url()).pathname === `/api/v1/loop-items/${issue.id}`
     )
     await page.getByTestId(`cloud-todo-detail-assignee-option-agent:${agentCase.agent.id}`).click()
+    await confirmDispatchRunner(page, agentCase.deviceId, resources.modelName)
     expect((await assignmentSaved).ok()).toBe(true)
     await expect(page.getByTestId('cloud-todo-save')).toHaveCount(0)
     await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
@@ -672,9 +729,8 @@ test.describe('Collaboration agent execution', () => {
     await page.getByTestId('project-agent-mode-create').click()
     await expect(page.getByTestId('web-agent-resource-creator')).toBeVisible()
     await page.getByTestId('web-agent-display-name').fill(displayName)
-    await chooseCollaborationOption(page, page.getByTestId('web-agent-model'), {
-      label: resources.modelName,
-    })
+    await expect(page.getByTestId('web-agent-model')).toHaveCount(0)
+    await expect(page.getByTestId('web-agent-runtime')).toContainText('Codex')
     page.off('request', observeCatalog)
     expect(prematureCatalogRequests).toEqual([])
     await page.getByTestId('web-agent-resource-creator-advanced-toggle').click()

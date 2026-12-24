@@ -34,7 +34,6 @@ def get_repository_user_context(
     yield user_context
 
 
-@router.post("/repositories/refresh")
 async def refresh_repositories(
     user_context: RepositoryUserContext = Depends(get_repository_user_context),
 ):
@@ -54,7 +53,6 @@ async def refresh_repositories(
     }
 
 
-@router.get("/repositories", response_model=List[RepositoryResult])
 async def get_repositories(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(
@@ -80,7 +78,6 @@ async def get_repositories(
     ]
 
 
-@router.get("/repositories/branches", response_model=List[Branch])
 async def get_branches(
     git_repo: str = Query(..., description="owner/repository_name"),
     type: str = Query(
@@ -98,7 +95,6 @@ async def get_branches(
     )
 
 
-@router.get("/repositories/diff")
 async def get_branch_diff(
     git_repo: str = Query(..., description="owner/repository_name"),
     source_branch: str = Query(..., description="Source branch name"),

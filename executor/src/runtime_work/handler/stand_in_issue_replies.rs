@@ -232,11 +232,9 @@ impl RuntimeWorkRpcHandler {
         if notification.method != "turn/started" && notification.method != "item/completed" {
             return;
         }
-        if self.store.read_task(task, |link| {
-            is_public_issue_origin(&link.runtime_handle["origin"])
-                && !super::super::util::is_private_discussion(&runtime_event_request_from_link(
-                    link,
-                ))
+        let Some((true, stand_in)) = self.store.read_task(task, |link| {
+            let eligible = is_public_issue_origin(&link.runtime_handle["origin"])
+                && !super::super::util::stored_private_discussion(&link.runtime_handle)
                 && crate::runtime_work::lifecycle::native_execution_state(link).is_none_or(
                     |state| {
                         state.latest_turn_id == codex_notification_turn_id(message)
@@ -244,11 +242,14 @@ impl RuntimeWorkRpcHandler {
                             && (notification.method != "turn/started"
                                 || state.native_sequence == message.sequence())
                     },
-                )
-        }) != Some(true)
-        {
+                );
+            (
+                eligible,
+                link.runtime_handle["origin"]["initiatedBy"] == "stand_in",
+            )
+        }) else {
             return;
-        }
+        };
         if notification.method == "turn/started" {
             let trigger_comment_id = self
                 .active_local_executions
@@ -315,6 +316,11 @@ impl RuntimeWorkRpcHandler {
         else {
             return;
         };
+        let text = if stand_in {
+            super::stand_in_outcome::Outcome::public_body(text)
+        } else {
+            text
+        };
         if text.trim().is_empty() {
             return;
         }
@@ -327,6 +333,8 @@ impl RuntimeWorkRpcHandler {
             let origin = &public_turn["origin"];
             if !is_public_issue_origin(origin)
                 || !is_public_issue_origin(&link.runtime_handle["origin"])
+                || (origin["initiatedBy"] == "stand_in") != stand_in
+                || (link.runtime_handle["origin"]["initiatedBy"] == "stand_in") != stand_in
                 || link.thread_id.as_deref() != Some(&thread)
                 || link.runtime_handle["lastTurnId"].as_str() != Some(&turn)
                 || public_turn["thread"] != thread

@@ -65,19 +65,32 @@ pub(super) fn has_result_recipient(link: &RuntimeTaskLink) -> bool {
         || request["standInReportTo"].is_object()
 }
 
-pub(super) fn pending_updated_at(task: &RuntimeTaskLink) -> Option<i64> {
+// Immediate reports keep newest-first ordering. Future checks sort after all
+// reports by ascending due time so a batch never visits the deferred suffix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum PendingAt {
+    Immediate(std::cmp::Reverse<i64>),
+    FollowUp(i64),
+}
+
+pub(super) fn pending_updated_at(task: &RuntimeTaskLink) -> Option<PendingAt> {
     let origin = &task.runtime_handle["origin"];
-    if task.status == "archived"
+    let result = &task.runtime_handle["standInResult"];
+    if (result["reportOnly"] == true && !result["followUpAt"].is_i64())
+        || task.status == "archived"
         || task.interaction_status.is_some()
-        || (origin["type"] == "stand_in_schedule" && origin["memoryReview"] == true)
+        || crate::task_runtime::memory_policy::isolated_review_tools(origin).is_some()
         || !has_result_recipient(task)
     {
         return None;
     }
     let (status, completed) = stand_in_result_completion(task)?;
+    if let Some(at) = result["followUpAt"].as_i64() {
+        return Some(PendingAt::FollowUp(at));
+    }
     (task.runtime_handle["standInResultReceipt"]
         != stand_in_result_command(task, completed, status))
-    .then_some(task.updated_at)
+    .then_some(PendingAt::Immediate(std::cmp::Reverse(task.updated_at)))
 }
 
 pub(super) fn delivery_snapshot(task: &RuntimeTaskLink) -> RuntimeTaskLink {

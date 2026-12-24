@@ -4,10 +4,12 @@ import { afterEach, expect, test, vi } from 'vitest'
 import type { RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/api'
 import {
   applyRuntimeConversationAction,
+  cacheRuntimeConversationQueuedMessages,
   clearRuntimeConversationCacheForTests,
   evictRuntimeConversation,
   getRuntimeConversationLoadedRanges,
   getRuntimeConversationTurns,
+  subscribeRuntimeConversation,
   syncRuntimeConversationDeviceAliases,
 } from './runtimeConversationCache'
 import {
@@ -168,6 +170,65 @@ test('matches superseded Claude turns against this window on ordinary pagination
   expect(getRuntimeConversationTurns(claude).map(turn => turn.id)).toEqual(['older'])
 })
 
+test('a retired turn cannot consume the next input or force a history scan for each summary', async () => {
+  const history = [1, 2, 3].map(position => ({
+    id: 'old-' + position,
+    status: 'done' as const,
+    position,
+    items: [],
+  }))
+  await synchronizeRuntimeConversation(
+    async () => ({ ...response(''), turns: history, supersededTurnIds: ['retired'] }),
+    address
+  )
+  const previous = getRuntimeConversationTurns(address)
+  const middle = previous[1]
+  const read = vi.fn(() => middle)
+  Object.defineProperty(previous, 1, { get: read })
+  const input = {
+    id: 'typed',
+    role: 'user' as const,
+    content: 'Manual',
+    status: 'done' as const,
+    createdAt: '',
+  }
+  applyRuntimeConversationAction(address, { type: 'user_added', message: input })
+  applyRuntimeConversationAction(address, {
+    type: 'assistant_error',
+    subtaskId: 'retired',
+    error: 'Late',
+  })
+  applyRuntimeConversationAction(address, {
+    type: 'assistant_started',
+    subtaskId: 'manual',
+    clientUserMessageId: input.id,
+  })
+  cacheRuntimeConversationQueuedMessages(address, [
+    { id: 'next', content: 'Next', createdAt: '', status: 'sending', deliveryMode: 'message' },
+  ])
+  for (const id of ['one', 'two']) {
+    const message = { ...input, id, content: 'Summary ' + id }
+    applyRuntimeConversationAction(address, { type: 'user_added', subtaskId: 'retired', message })
+    applyRuntimeConversationAction(address, { type: 'user_added', subtaskId: id, message })
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_started',
+      subtaskId: id,
+      clientUserMessageId: id,
+    })
+    const listener = vi.fn()
+    const unsubscribe = subscribeRuntimeConversation(address, listener)
+    applyRuntimeConversationAction(address, { type: 'user_added', subtaskId: id, message })
+    unsubscribe()
+    expect(listener).not.toHaveBeenCalled()
+  }
+  expect(read).not.toHaveBeenCalled()
+  expect(
+    getRuntimeConversationTurns(address)
+      .slice(-3)
+      .map(turn => turn.items[0]?.id)
+  ).toEqual(['typed', 'one', 'two'])
+})
+
 test('reads the committed edit after an older transcript refresh has started', async () => {
   const claude = { ...address, runtime: 'claude_code' }
   const pending = deferred<RuntimeTranscriptResponse>()
@@ -242,6 +303,50 @@ test('does not merge positions belonging to a replaced native thread', async () 
   next.turns[0].items[0].id = 'new-text'
   await synchronizeRuntimeConversation(async () => ({ ...next, threadId: 'new' }), address)
   expect(getRuntimeConversationTurns(address)[0].items.map(item => item.id)).toEqual(['new-text'])
+})
+
+test('an older assistant address cannot cancel or erase the latest page during rotation', async () => {
+  const assistant = { ...address, runtimeHandle: { origin: { type: 'stand_in_identity' } } }
+  const pending = deferred<RuntimeTranscriptResponse>()
+  const current = synchronizeRuntimeConversation(() => pending.promise, {
+    ...assistant,
+    threadId: 'current',
+  })
+  const older = response('Earlier')
+  older.turns[0] = { ...older.turns[0], id: 'earlier', sessionOffset: -1 }
+  older.turns[0].items[0].id = 'earlier-message'
+  const previous = synchronizeRuntimeConversation(
+    async () => ({ ...older, threadId: 'current' }),
+    { ...assistant, threadId: 'previous' },
+    { beforeCursor: 'previous-page' }
+  )
+  pending.resolve({ ...response('Latest'), threadId: 'current' })
+  await Promise.all([current, previous])
+  expect(getRuntimeConversationTurns(assistant).map(turn => turn.id)).toEqual(['earlier', 'turn'])
+})
+
+test('a cancelled assistant page cannot block or overwrite a new session', async () => {
+  const assistant = { ...address, runtimeHandle: { origin: { type: 'stand_in_identity' } } }
+  const controller = new AbortController()
+  const page = deferred<RuntimeTranscriptResponse>()
+  const read = vi.fn(() => page.promise)
+  const previous = synchronizeRuntimeConversation(
+    read,
+    { ...assistant, threadId: 'previous' },
+    { beforeCursor: 'previous-page', signal: controller.signal }
+  )
+  const cancelled = expect(previous).rejects.toMatchObject({ name: 'AbortError' })
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+  const current = synchronizeRuntimeConversation(
+    async () => ({ ...response('Latest'), threadId: 'current' }),
+    { ...assistant, threadId: 'current' }
+  )
+  controller.abort()
+  await cancelled
+  await current
+  page.resolve({ ...response('Stale'), threadId: 'previous' })
+  await page.promise
+  expect(getRuntimeConversationTurns(assistant)[0].items[0]).toMatchObject({ content: 'Latest' })
 })
 
 test('rejects an older in-flight read when a new thread identity takes its place', async () => {

@@ -11,6 +11,7 @@ import { Button as ControlButton } from '../markdown/Button'
 import type { ProjectAgentOwnerOption } from '../project-agent-config/types'
 import { TextInput, TextareaInput } from './AgentFormInputs'
 import { AgentManagementPage, AgentStudioContext } from './AgentManagementPage'
+import styles from './AgentManagementPage.module.css'
 import type { AgentMcpDraft } from './types'
 import { AgentMcpServices, AgentMcpTextInput } from './AgentMcpServices'
 
@@ -82,7 +83,6 @@ export function AgentFormDialog({
   loading,
   loadingLabel,
   mcp,
-  model,
   modelControl,
   executionControl,
   name,
@@ -118,7 +118,6 @@ export function AgentFormDialog({
   loading?: boolean
   loadingLabel?: string
   mcp?: AgentFormField<AgentMcpDraft>
-  model?: AgentFormSelectField
   modelControl?: ReactNode
   executionControl?: ReactNode
   name?: AgentFormField
@@ -145,21 +144,20 @@ export function AgentFormDialog({
   const titleId = `${testIds.dialog}-title`
   const identityField = displayName ?? name
   const hasCapabilities = Boolean(capabilityMode || capabilities || mcp)
-  const modelField = modelControl ?? (model ? <SelectInput busy={busy} field={model} /> : null)
   const runtimeControls = (
     <>
       {runtime ? <SelectInput busy={busy} field={runtime} /> : null}
       {executionControl}
-      {modelField}
+      {modelControl}
     </>
   )
 
   const studio = useContext(AgentStudioContext)
   const controls = (
     <>
-      {' '}
       {hasCapabilities ? (
         <ConfigurationDisclosure
+          inline={Boolean(studio)}
           title={labels.advanced}
           open={advancedOpen}
           busy={busy}
@@ -168,10 +166,14 @@ export function AgentFormDialog({
           summary={
             advancedSummary ? (
               <>
-                <span className="block text-sm text-text-primary">{advancedSummary.title}</span>
-                <span className="mt-1 block text-sm leading-5 text-text-secondary">
-                  {advancedSummary.description}
+                <span className={studio ? 'text-sm' : 'block text-sm text-text-primary'}>
+                  {advancedSummary.title}
                 </span>
+                {!studio && (
+                  <span className="mt-1 block text-sm leading-5 text-text-secondary">
+                    {advancedSummary.description}
+                  </span>
+                )}
               </>
             ) : (
               <span className="text-xs text-text-secondary">{labels.advancedDescription}</span>
@@ -199,6 +201,7 @@ export function AgentFormDialog({
       {runtimeSettings ? (
         <section>
           <ConfigurationDisclosure
+            inline={Boolean(studio)}
             title={runtimeSettings.label}
             open={runtimeOpen}
             busy={busy}
@@ -206,18 +209,26 @@ export function AgentFormDialog({
             testId={`${testIds.dialog}-tab-runtime`}
             panelId={`${testIds.dialog}-panel-runtime`}
             summary={
-              <span className="block space-y-1" data-testid={`${testIds.dialog}-runtime-summary`}>
-                {[runtimeSettings.environment, runtimeSettings.model]
-                  .filter(Boolean)
-                  .map((field, index) => (
-                    <span
-                      className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 text-sm"
-                      key={index}
-                    >
-                      <span className="text-text-secondary">{field!.label}</span>
-                      <span className="min-w-0 break-words text-text-primary">{field!.value}</span>
-                    </span>
-                  ))}
+              <span
+                className={
+                  studio
+                    ? styles.runtimeSummary
+                    : 'grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-sm'
+                }
+                data-testid={`${testIds.dialog}-runtime-summary`}
+              >
+                {[runtimeSettings.environment, runtimeSettings.model].map(
+                  field =>
+                    field && (
+                      <span
+                        className={studio ? 'inline-flex min-w-0 gap-1.5' : 'contents'}
+                        key={field.label}
+                      >
+                        <span className="shrink-0 text-text-secondary">{field.label}</span>
+                        <span className="min-w-0 break-words text-text-primary">{field.value}</span>
+                      </span>
+                    )
+                )}
               </span>
             }
             onToggle={() => {
@@ -327,7 +338,7 @@ export function AgentFormDialog({
           </>
         }
         controls={
-          runtimeSettings || hasCapabilities || modelField || runtime || executionControl
+          runtimeSettings || hasCapabilities || modelControl || runtime || executionControl
             ? controls
             : null
         }
@@ -378,7 +389,6 @@ export function AgentFormDialog({
           <ControlButton
             variant="unstyled"
             aria-label={labels.close}
-            title={labels.close}
             showTooltip={false}
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted disabled:opacity-40 md:h-8 md:w-8"
             data-testid={testIds.close}
@@ -472,6 +482,7 @@ export function AgentFormDialog({
 }
 
 function ConfigurationDisclosure({
+  inline,
   title,
   open,
   busy,
@@ -482,6 +493,7 @@ function ConfigurationDisclosure({
   children,
   keepMounted = false,
 }: {
+  inline: boolean
   title: string
   open: boolean
   busy: boolean
@@ -493,23 +505,28 @@ function ConfigurationDisclosure({
   keepMounted?: boolean
 }) {
   return (
-    <section>
+    <section className={inline ? styles.disclosure : undefined}>
       <ControlButton
         variant="unstyled"
         aria-expanded={open}
         aria-controls={panelId}
         aria-labelledby={`${panelId}-heading`}
+        aria-describedby={open ? undefined : `${panelId}-summary`}
         className="flex min-h-11 w-full items-start gap-2 rounded-lg py-3 text-left hover:bg-muted/40 disabled:opacity-50"
         data-testid={testId}
         disabled={busy}
         onClick={onToggle}
         type="button"
       >
-        <span className="min-w-0 flex-1">
+        <span className={inline ? styles.configurationRow : 'min-w-0 flex-1'}>
           <span className="block text-base font-medium text-text-primary" id={`${panelId}-heading`}>
             {title}
           </span>
-          {!open ? <span className="mt-2 block">{summary}</span> : null}
+          {!open && (
+            <span id={`${panelId}-summary`} className={inline ? styles.summary : 'mt-2 block'}>
+              {summary}
+            </span>
+          )}
         </span>
         <ChevronRight
           aria-hidden="true"
@@ -548,7 +565,10 @@ const OwnerSelect = memo(function OwnerSelect({
   options,
   busy,
   ...field
-}: AgentFormField & { options: readonly ProjectAgentOwnerOption[]; busy: boolean }) {
+}: AgentFormField & {
+  options: readonly ProjectAgentOwnerOption[]
+  busy: boolean
+}) {
   const choices = useMemo(
     () => options.map(({ label, namespace }) => ({ label, value: namespace })),
     [options]

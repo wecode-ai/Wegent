@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn issue_comment_wake_does_not_grant_preparation_but_direct_owner_input_does() {
+    let (_root, handler, _identity) = fixture();
+    let mut request: ExecutionRequest=serde_json::from_value(json!({"origin":{"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"runtimeTaskId":"issue-chat","userId":7,"deviceId":"mac","standInId":"role","projectStore":"local","cloudProjectId":"project","loopItemId":"issue","trigger":"mention","triggerCommentId":"comment","humanAssignmentId":"mention:comment","coordinationAssignmentId":"issue-1"},"runtime_command_id":"owner-message"})).unwrap();
+    handler
+        .stamp_stand_in_owner_request("issue-chat", &mut request, false, true)
+        .unwrap();
+    assert!(!request.extra.contains_key(ISSUE_COORDINATION_COMMAND));
+    handler.stamp_direct_issue_coordination(&mut request);
+    assert_eq!(request.extra[ISSUE_COORDINATION_COMMAND], "owner-message");
+    handler
+        .stamp_stand_in_owner_request("issue-chat", &mut request, true, false)
+        .unwrap();
+    assert!(!request.extra.contains_key(ISSUE_COORDINATION_COMMAND));
+}
+
 fn fixture() -> (tempfile::TempDir, RuntimeWorkRpcHandler, StandInMcpIdentity) {
     let root = tempfile::tempdir().unwrap();
     let mut handler = {
@@ -550,6 +566,39 @@ async fn submitted_interface_rpc_replays_the_owner_command_with_its_original_mod
     assert_eq!(
         scheduler.queued_turns[0].request.model_config["api_key"],
         "original"
+    );
+}
+
+#[tokio::test]
+async fn queued_handoff_keeps_the_child_and_run_without_replacing_the_owner_request() {
+    let (_root, handler, identity) = fixture();
+    let owner = owner_input(&handler, &identity, "owner-1").await;
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: "child".into(),
+        status: "failed".into(),
+        completed_at: Some(123),
+        runtime_handle: json!({
+            "origin":{"type":"connection_work","initiatedBy":"stand_in","userId":7,"deviceId":"mac"},
+            "executionRequest":{"user_id":7,"standInReportTo":{"userId":7,"taskId":identity.task_id}},
+            "standInTiming":{"start":100,"wait":0}
+        }),
+        ..Default::default()
+    });
+    handler.record_stand_in_completion_outbox("child", "failed");
+    handler.flush_stand_in_task_results().await;
+
+    let turns =
+        super::super::turns::read_runtime_turn_queue(handler.turn_queue_path.as_ref()).unwrap();
+    assert_eq!(turns.len(), 2);
+    let result = turns.back().unwrap();
+    assert_eq!(result.local_task_id, identity.task_id);
+    assert_eq!(
+        result.send_payload.as_ref().unwrap()["source"],
+        json!({"source":"stand_in_activity","taskId":"child","handoffAt":123})
+    );
+    assert_eq!(
+        handler.current_stand_in_owner_request(&identity.task_id),
+        Some(owner)
     );
 }
 

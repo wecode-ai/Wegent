@@ -27,7 +27,7 @@
 //!    caller and projected with the already-resolved access.
 use serde::Serialize;
 
-pub(crate) use super::agents::{AgentView, agent_to_view, agent_visible_to_user};
+use super::agents::{AgentView, visible_agents};
 use super::members::{self, BoardMember};
 use super::repository::{BoardSnapshotRepository, has_permission};
 use crate::ProjectState;
@@ -48,6 +48,16 @@ async fn get_project_board_snapshot(
     #[auth] current_user: SessionUser,
 ) -> Result<ProjectBoardSnapshotResponse, FastApiError> {
     board_snapshot(state, &http, project_id, &current_user).await
+}
+
+#[brz_http_server::get("/api/v1/projects/:project_id/board-snapshot", group = project_coordination)]
+async fn get_project_board_snapshot_alias(
+    #[inject(state)] state: &ProjectState,
+    #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
+    project_id: &str,
+    #[auth] current_user: SessionUser,
+) -> Result<ProjectBoardSnapshotResponse, FastApiError> {
+    get_project_board_snapshot(state, http, project_id, current_user).await
 }
 
 /// The `ProjectBoardSnapshotResponse` payload returned by the source.
@@ -126,35 +136,20 @@ async fn board_snapshot(
     .await
     .map_err(internal_error)?;
 
-    // `project_chat_service.list_agents_for_access`: active chat-agent rows,
-    // filtered by visibility against the caller. `include_archived` stays
-    // false, so the helper's `Maintainer` guard cannot fire.
-    let agents = repository
-        .list_agents(&project_id, false)
-        .await
-        .map_err(internal_error)?;
-    let mut visible_agents: Vec<AgentView> = Vec::new();
-    for agent in agents
-        .iter()
-        .filter(|agent| agent_visible_to_user(agent, current_user.id))
-    {
-        visible_agents.push(
-            agent_to_view(
-                state,
-                agent,
-                current_user.id,
-                &current_user.user_name,
-                &access,
-            )
-            .await?,
-        );
-    }
+    let agents = visible_agents(
+        state,
+        &access,
+        current_user.id,
+        &current_user.user_name,
+        false,
+    )
+    .await?;
 
     Ok(ProjectBoardSnapshotResponse {
         items,
         task_bindings: bindings.iter().map(binding_response).collect(),
         members,
-        agents: visible_agents,
+        agents,
     })
 }
 
@@ -212,7 +207,6 @@ async fn list_item_views(
         number: project_number,
         visibility: &visibility,
         provider_is_local: project.task_provider() == "local",
-        created_by_user_id: project.created_by_user_id,
         default_issue_security,
     };
     response_values_many(

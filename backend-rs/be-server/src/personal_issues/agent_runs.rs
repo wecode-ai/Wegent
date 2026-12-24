@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A shared agent permits one Issue turn, never general control of another account.
+pub(super) mod binding;
 use super::*;
 use crate::{
     background_jobs::project::{agents, runtime_rpc},
@@ -35,12 +36,21 @@ struct Run {
 }
 
 impl Run {
-    fn matches(&self, offer: &AgentOffer) -> bool {
-        (offer.device.is_some() || offer.model.is_some())
-            && self.device_grant_id == offer.device.map(|d| d.grant.to_string())
-            && self.model_grant_id == offer.model.as_ref().map(|m| m.grant.to_string())
-            && self.device_id.is_some() != offer.device.is_some()
-            && self.model.is_some() != offer.model.is_some()
+    fn selected_offer(&self, mut offer: AgentOffer) -> Option<AgentOffer> {
+        if self.device_id.is_some() == self.device_grant_id.is_some()
+            || self.model.is_some() == self.model_grant_id.is_some()
+        {
+            return None;
+        }
+        if self.device_grant_id.is_none() {
+            offer.device = None;
+        }
+        if self.model_grant_id.is_none() {
+            offer.model = None;
+        }
+        (self.device_grant_id == offer.device.map(|d| d.grant.to_string())
+            && self.model_grant_id == offer.model.as_ref().map(|m| m.grant.to_string()))
+        .then_some(offer)
     }
 
     fn selection(&self, offer: &AgentOffer, user: i32) -> Result<Value, FastApiError> {
@@ -101,17 +111,7 @@ impl Scope {
         &self,
         tx: &mut impl MysqlTransaction,
     ) -> brz_mysql::MysqlResult<Option<AgentOffer>> {
-        let invited = collaborator_exists("loop_items.id", "?");
-        let agent = ResourceInvitation {
-            kind: "agent".into(),
-            id: self.team,
-        };
-        let row:Option<(i32,)> = tx.fetch_optional(format!(
-                "SELECT 1 FROM loop_items WHERE id=? AND {LIVE}
-                 AND status<>'completed' AND COALESCE(JSON_EXTRACT(metadata,'$.archived'),false)=false
-                 AND (created_by_user_id=? OR {invited}) AND JSON_CONTAINS(metadata,?,'$.resource_participants') FOR SHARE"
-            ),(self.issue.as_str(),self.actor,self.actor,Json(&agent))).await?;
-        if row.is_none() {
+        if !binding::participates(tx, self.actor, &self.issue, &[self.team], true).await? {
             return Ok(None);
         }
         personal_offer(tx, self.team, self.actor).await
@@ -144,14 +144,14 @@ pub(crate) fn check_issue_grant<'a>(
         let Some(offer) = scope.authority_on(tx).await? else {
             return Ok(false);
         };
-        Ok(offer.device.map(|d| d.grant) == run.device_grant
-            && match offer.model {
-                Some(m) => {
-                    Some(m.grant) == run.model_grant
-                        && m.resource == model
-                        && m.grantor == principal
-                }
-                None => run.model_grant.is_none() && principal == run.actor,
+        Ok(run
+            .device_grant
+            .is_none_or(|id| offer.device.is_some_and(|d| d.grant == id))
+            && match run.model_grant {
+                Some(id) => offer.model.is_some_and(|m| {
+                    m.grant == id && m.resource == model && m.grantor == principal
+                }),
+                None => principal == run.actor,
             })
     })
 }
@@ -324,10 +324,12 @@ impl Turn {
         let Ok(offer) = self.scope.authority(state).await else {
             return false;
         };
-        self.body.matches(&offer)
-            && device(state, self.scope.actor, &self.body, &offer)
-                .await
-                .is_ok_and(|(owner, route)| owner == self.owner && route == self.route)
+        let Some(offer) = self.body.selected_offer(offer) else {
+            return false;
+        };
+        device(state, self.scope.actor, &self.body, &offer)
+            .await
+            .is_ok_and(|(owner, route)| owner == self.owner && route == self.route)
     }
 
     async fn payload(&self, state: &AppState, offer: &AgentOffer) -> Result<Value, FastApiError> {
@@ -356,6 +358,7 @@ impl Turn {
                 model_grant: offer.model.as_ref().map(|m| m.grant),
                 device_grant: offer.device.map(|d| d.grant),
             }),
+            None,
         )
         .await
         .map_err(|_| invalid("Cloud model unavailable"))?;
@@ -522,13 +525,14 @@ async fn start(
         team: team_id,
         issue: issue_id.to_owned(),
     };
-    let offer = scope.authority(state).await?;
-    if !body.matches(&offer) {
-        return Err(execution_error(
-            "agent_offer_changed",
-            "Agent resource authorization changed",
-        ));
-    }
+    let offer = body
+        .selected_offer(scope.authority(state).await?)
+        .ok_or_else(|| {
+            execution_error(
+                "agent_offer_changed",
+                "Agent resource authorization changed",
+            )
+        })?;
     let (owner, route) = device(state, user.id, &body, &offer).await?;
     let turn = Turn {
         scope,
@@ -665,6 +669,7 @@ pub(super) async fn verify_receipt_recovery(
     issue: &str,
     user: fn(i32) -> SessionUser,
 ) {
+    binding::tests::verify(state, issue, user).await;
     let issue_user = || user(7);
     let submit = async |id: &str| {
         state
@@ -765,18 +770,23 @@ mod tests {
             "device_grant_id":"51","model_grant_id":"52","message":"review"
         }))
         .unwrap();
-        assert!(body.matches(&offer));
+        assert!(body.selected_offer(offer.clone()).is_some());
         assert_eq!(
             body.selection(&offer, 9).unwrap()["options"]["weworkCloudModelResourceUserId"],
             "8"
         );
         body.device_id = Some("other".into());
-        assert!(!body.matches(&offer));
+        assert!(body.selected_offer(offer.clone()).is_none());
+        body.device_grant_id = None;
+        let personal_device = body.selected_offer(offer.clone()).unwrap();
+        assert!(personal_device.device.is_none());
+        assert_eq!(personal_device.model.unwrap().grant, 52);
+        body.device_grant_id = Some("51".into());
         body.device_id = None;
         offer.model.as_mut().unwrap().grant = 53;
-        assert!(!body.matches(&offer));
+        assert!(body.selected_offer(offer.clone()).is_none());
         offer.model = None;
-        assert!(!body.matches(&offer));
+        assert!(body.selected_offer(offer.clone()).is_none());
         assert!(serde_json::from_value::<Run>(json!({"message":"review","model":{"name":"x","type":"user","namespace":"default","api_key":"x"}})).is_err());
     }
 }

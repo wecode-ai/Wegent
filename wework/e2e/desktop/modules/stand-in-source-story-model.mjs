@@ -142,7 +142,7 @@ export function createSourceStoryModel({ marker, roleId, providerId, mode, expec
         )
         assert.ok(readMcpToolOutput(body, reply))
         state.cancellationReported = true
-        const cancellation = '本次回复已取消，未发送。'
+        const cancellation = '【已处理】【无需接手】本次回复已取消，未发送。'
         return [
           assistantMessage(followupOutcome ? `${cancellation}\n${followupOutcome}` : cancellation),
         ]
@@ -155,7 +155,7 @@ export function createSourceStoryModel({ marker, roleId, providerId, mode, expec
       )
       assert.ok(receipt.result?.openMessageId)
       state.replies.push({ phase, receipt: receipt.result.openMessageId })
-      return [assistantMessage(value.fact)]
+      return [assistantMessage('【已处理】【无需接手】' + value.fact)]
     }
     if (!has(body, read)) return call(body, read, 'read_work', {})
     const work = storyToolOutput(body, read)
@@ -202,7 +202,7 @@ export function createSourceStoryModel({ marker, roleId, providerId, mode, expec
         recordId: message.recordId,
         messageId: message.id,
       })
-    if (mode === 'project') return [assistantMessage(value.fact)]
+    if (mode === 'project') return [assistantMessage('【已处理】【无需接手】' + value.fact)]
     if (value.imageResourceId) {
       const images = `${read}-images`
       if (!has(body, images))
@@ -272,7 +272,7 @@ export function createSourceStoryModel({ marker, roleId, providerId, mode, expec
             state.phase === 2 && !state.cancellationReported && has(body, `${marker}-work-2-reply`)
           events = cancellationInThisTurn
             ? worker(body, followup.outcome)
-            : [assistantMessage(followup.outcome)]
+            : [assistantMessage('【已处理】【无需接手】' + followup.outcome)]
         } else if (JSON.stringify(body.input ?? []).includes(marker)) events = worker(body)
         else return false
       }

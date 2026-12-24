@@ -4,7 +4,6 @@ import {
 } from '@wegent/chat-core/runtime-model-selection'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 
-import { ActionMenu } from '@/components/common/ActionMenu'
 import { WorkbenchSplitActionsPortal } from '@/components/topnav/TitlebarActionsPortal'
 import { TitlebarTooltip } from '@/components/topnav/TitlebarTooltip'
 import { useRuntimeTaskLifecycle } from '@/features/workbench/runtimeTaskLifecycle'
@@ -15,6 +14,7 @@ import {
   type WorkbenchComposerFocusDetail,
 } from '@/lib/workbenchComposerFocus'
 import { useTranslation } from '@/hooks/useTranslation'
+import { CONVERSATION_FIND_OPENED_EVENT } from '@/lib/embedded-browser'
 import { cn } from '@/lib/utils'
 import type { DeviceInfo, RuntimeWorkListResponse, UnifiedModel } from '@/types/api'
 import {
@@ -59,6 +59,8 @@ import {
   WorkbenchPanePortal,
   type WorkbenchPanePresentation,
 } from './workbenchPanePresentation'
+import { PANE_HEADER_BUTTON_CLASS } from './paneHeaderStyles'
+import { WorkbenchPaneMenu } from './WorkbenchPaneMenu'
 import styles from './workbenchPaneStack.module.css'
 import {
   collectWorkbenchPaneKeys,
@@ -70,9 +72,6 @@ import {
   type WorkbenchSplitDirection,
   type WorkbenchSplitNode,
 } from './workbenchSplitLayout'
-
-const PANE_HEADER_BUTTON_CLASS =
-  'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary'
 
 const MIN_PANE_WIDTH = 320
 const MIN_PANE_HEIGHT = 240
@@ -119,11 +118,6 @@ interface DropTarget {
 }
 
 interface LayoutLabels {
-  paneMenu: string
-  splitLeft: string
-  splitRight: string
-  splitUp: string
-  splitDown: string
   closePane: string
   focusTask: string
   restoreSplit: string
@@ -185,11 +179,6 @@ export function SplitWorkbenchPaneStack({
   const [focusedViewPaneId, setFocusedViewPaneId] = useState<string | null>(null)
 
   const labels: LayoutLabels = {
-    paneMenu: t('workbench.split_pane_menu', '分屏操作'),
-    splitLeft: t('workbench.split_left', '向左分屏'),
-    splitRight: t('workbench.split_right', '向右分屏'),
-    splitUp: t('workbench.split_up', '向上分屏'),
-    splitDown: t('workbench.split_down', '向下分屏'),
     closePane: t('workbench.close_split_pane', '关闭分屏'),
     focusTask: t('workbench.focus_split_task', '单独查看此任务'),
     restoreSplit: t('workbench.restore_split_view', '返回分屏'),
@@ -407,7 +396,6 @@ export function SplitWorkbenchPaneStack({
           <WorkbenchPaneMenu
             paneId={panes[0].id}
             canClose={false}
-            labels={labels}
             onSplit={splitPane}
             onClose={closePane}
           />
@@ -678,6 +666,12 @@ function WorkbenchPaneView({
 }) {
   const identity = pane.paneKey ? resolvePane(pane.paneKey) : null
   const host = pane.paneKey ? getPaneHost(pane.paneKey) : null
+  // Portal content bubbles through a different React tree from the pane header.
+  useDOMEvent(host, 'pointerdown', () => onFocus(pane.id), {
+    capture: true,
+    enabled: !focused,
+  })
+  useDOMEvent(host, CONVERSATION_FIND_OPENED_EVENT, () => onFocus(pane.id), { enabled: !focused })
   const revealFocusedPane = useCallback((element: HTMLElement | null) => {
     if (!element) return
     const frame = requestAnimationFrame(() =>
@@ -695,8 +689,8 @@ function WorkbenchPaneView({
         'relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
         showWorkbenchBackground ? 'bg-transparent' : 'bg-background'
       )}
-      onPointerDown={() => {
-        if (!focused) onFocus(pane.id)
+      onPointerDown={event => {
+        if (!focused && !host?.contains(event.target as Node)) onFocus(pane.id)
       }}
     >
       {totalPanes > 1 ? (
@@ -739,7 +733,6 @@ function WorkbenchPaneView({
           <WorkbenchPaneMenu
             paneId={pane.id}
             canClose={totalPanes > 1}
-            labels={labels}
             onSplit={onSplit}
             onClose={onClose}
           />
@@ -784,63 +777,6 @@ function WorkbenchPaneView({
         />
       ) : null}
     </section>
-  )
-}
-
-function WorkbenchPaneMenu({
-  paneId,
-  canClose,
-  labels,
-  onSplit,
-  onClose,
-}: {
-  paneId: string
-  canClose: boolean
-  labels: LayoutLabels
-  onSplit: (paneId: string, direction: WorkbenchSplitDirection) => void
-  onClose: (paneId: string) => void
-}) {
-  return (
-    <ActionMenu
-      ariaLabel={labels.paneMenu}
-      testId={`workbench-pane-menu-${paneId}`}
-      placement="bottom-end"
-      density="dense"
-      triggerClassName="flex items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary"
-      items={[
-        {
-          label: labels.splitLeft,
-          icon: PanelLeft,
-          testId: `workbench-split-left-${paneId}`,
-          onSelect: () => onSplit(paneId, 'left'),
-        },
-        {
-          label: labels.splitRight,
-          icon: PanelRight,
-          testId: `workbench-split-right-${paneId}`,
-          onSelect: () => onSplit(paneId, 'right'),
-        },
-        {
-          label: labels.splitUp,
-          icon: PanelTop,
-          testId: `workbench-split-up-${paneId}`,
-          onSelect: () => onSplit(paneId, 'up'),
-        },
-        {
-          label: labels.splitDown,
-          icon: PanelBottom,
-          testId: `workbench-split-down-${paneId}`,
-          onSelect: () => onSplit(paneId, 'down'),
-        },
-        {
-          label: labels.closePane,
-          icon: X,
-          testId: `workbench-close-pane-menu-${paneId}`,
-          disabled: !canClose,
-          onSelect: () => onClose(paneId),
-        },
-      ]}
-    />
   )
 }
 
@@ -980,18 +916,15 @@ function WorkbenchPaneTitle({
     <ControlButton
       variant="unstyled"
       type="button"
-      showTooltip={false}
       data-testid={`workbench-pane-title-${paneId}`}
       className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-sm font-medium text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/70"
-      title={title}
-      aria-label={splitModelLabel ? `${title} ${splitModelLabel}` : undefined}
+      aria-label={splitModelLabel ? `${title} ${splitModelLabel}` : title}
       onClick={() => onFocus(paneId)}
     >
       <span className="min-w-0 truncate">{title}</span>
       {address && splitModelLabel && (
         <span
           data-testid={`runtime-local-task-split-model-${address.taskId}`}
-          title={splitModelLabel}
           className="max-w-[50%] shrink-0 truncate text-xs text-text-secondary"
         >
           {splitModelLabel}

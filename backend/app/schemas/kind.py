@@ -112,6 +112,14 @@ class EmbeddingConfig(BaseModel):
         description="Additional supported input modalities beyond the implicit "
         "text default (e.g., ['image']). Do not include 'text' in this list.",
     )
+    send_dimensions: Optional[bool] = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="Whether to send the declared dimensions to the provider as "
+        "the request 'dimensions' parameter. Defaults to true; set false for "
+        "providers with a fixed output size that reject the parameter. The "
+        "declared dimensions still validate vectors.",
+    )
 
 
 class RerankConfig(BaseModel):

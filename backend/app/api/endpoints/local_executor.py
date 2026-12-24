@@ -27,10 +27,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["local-executor"])
 
 
-@router.post(
-    "/devices/{device_id}/capabilities/sync",
-    response_model=DeviceCapabilitySyncResponse,
-)
 async def sync_device_capabilities(
     device_id: str,
     request: DeviceCapabilitySyncRequest,

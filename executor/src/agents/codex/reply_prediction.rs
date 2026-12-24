@@ -93,9 +93,13 @@ impl CodexAppServerClient {
         source_thread_id: &str,
         expected_turn_id: Option<&str>,
         request: &ExecutionRequest,
-        cancellation: oneshot::Receiver<()>,
+        mut cancellation: oneshot::Receiver<()>,
     ) -> Result<Value, String> {
-        let launch_config = prepare_codex_fork_launch_config(request, source_thread_id).await?;
+        let launch_config = tokio::select! {
+            biased;
+            _ = &mut cancellation => return Ok(json!({"suggestion": null})),
+            launch = prepare_codex_fork_launch_config(self, request, source_thread_id) => launch?,
+        };
         self.ensure_process_for_launch_config(&launch_config)
             .await?;
         self.predict_reply_with_launch_config(
@@ -117,6 +121,8 @@ impl CodexAppServerClient {
         launch_config: Option<&CodexLaunchConfig>,
     ) -> Result<Value, String> {
         let started = Instant::now();
+        // Keep the process alive between fork RPCs and the cold parent's thread/closed.
+        let preparation = self.state.lock().await.preparing_turns.begin();
         let notification_hub = self.ensure_process().await?.notifications;
         // A new parent turn can start while the fork is being prepared.
         let mut parent_notifications = notification_hub.subscribe_thread(source_thread_id);
@@ -135,6 +141,7 @@ impl CodexAppServerClient {
         let mut fork_notifications = notification_hub.subscribe_thread(&thread_id);
         drop(notification_hub);
         self.mark_thread_active(&thread_id).await;
+        drop(preparation);
         let result = async {
             let _prediction_route = launch_config
                 .and_then(|config| config.local_proxy_registration.as_deref())
@@ -444,7 +451,6 @@ mod tests {
     #[cfg(unix)]
     impl Fixture {
         fn new(mode: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt;
             let environment = LaunchEnvironment::new();
             let directory = tempfile::tempdir().unwrap();
             let binary = directory.path().join("codex");
@@ -481,7 +487,7 @@ while IFS= read -r line; do
       fi ;;
     *'"method":"turn/start"'*)
       printf '{"id":%s,"result":{"turn":{"id":"prediction-turn","status":"inProgress"}}}\n' "$id"
-      if [ '__MODE__' = 'complete' ] || [ '__MODE__' = 'concurrent-traffic' ]; then
+      if [ '__MODE__' = 'complete' ] || [ '__MODE__' = 'concurrent-traffic' ] || [ '__MODE__' = 'hold-close' ]; then
         printf '%s\n' '{"method":"item/completed","params":{"threadId":"unrelated","item":{"type":"agentMessage","text":"wrong"}}}'
         printf '%s\n' '{"method":"item/completed","params":{"threadId":"prediction","turnId":"prediction-turn","item":{"type":"agentMessage","text":"{\"suggestion\":\"请继续\"}"}}}'
         printf '%s\n' '{"method":"turn/completed","params":{"threadId":"prediction","turn":{"id":"prediction-turn","status":"completed"}}}'
@@ -489,22 +495,24 @@ while IFS= read -r line; do
         printf '%s\n' '{"method":"turn/started","params":{"threadId":"source","turn":{"id":"new-parent-turn"}}}'
       fi ;;
     *'"method":"turn/interrupt"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
-    *'"method":"thread/unsubscribe"'*) printf '{"id":%s,"result":{"status":"notLoaded"}}\n' "$id" ;;
+    *'"method":"thread/unsubscribe"'*)
+      if [ '__MODE__' = 'hold-close' ]; then
+        printf '{"id":%s,"result":{"status":"unsubscribed"}}\n' "$id"
+        printf '%s\n' '{"method":"test/unsubscribed","params":{"threadId":"source"}}'
+      else printf '{"id":%s,"result":{"status":"notLoaded"}}\n' "$id"; fi ;;
   esac
 done
 "#;
-            fs::write(
+            crate::test_env::write_codex_fixture(
                 &binary,
-                crate::test_env::with_codex_bundled_catalog(script)
+                &script
                     .replace("__LOG__", &log.to_string_lossy())
                     .replace(
                         "__GLOBAL_CAPACITY__",
                         &CODEX_GLOBAL_NOTIFICATION_CAPACITY.to_string(),
                     )
                     .replace("__MODE__", mode),
-            )
-            .unwrap();
-            fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+            );
             let client = CodexAppServerClient {
                 binary: binary.to_string_lossy().to_string(),
                 home: Some(directory.path().join("home")),
@@ -726,9 +734,27 @@ done
     #[cfg(unix)]
     #[tokio::test]
     async fn prediction_releases_a_cold_parent_before_starting_its_fork() {
-        let fixture = Fixture::new("complete");
+        let fixture = Fixture::new("hold-close");
+        let hub = fixture.client.ensure_process().await.unwrap().notifications;
+        let mut events = hub.subscribe_thread("source");
         let (_cancel, receiver) = oneshot::channel();
-        fixture.predict(None, receiver).await.unwrap();
+        let prediction = fixture.predict(None, receiver);
+        tokio::pin!(prediction);
+        // The unsubscribe RPC has returned, but the parent still owns the native writer.
+        tokio::select! {
+            result = &mut prediction => panic!("Prediction skipped the parent close: {result:?}"),
+            event = timeout(Duration::from_secs(5), events.recv()) => {
+                assert_eq!(event.unwrap().unwrap()["method"], "test/unsubscribed");
+            }
+        }
+        assert_eq!(fixture.client.restart_if_idle().await, Err((1, 0)));
+        hub.send(json!({"method":"thread/closed","params":{"threadId":"source"}}))
+            .await;
+        timeout(Duration::from_secs(5), prediction)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fixture.client.restart_if_idle().await, Ok(()));
         let calls = fixture.calls();
         let release = calls
             .iter()
