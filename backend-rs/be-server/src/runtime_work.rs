@@ -62,6 +62,31 @@ fn runtime_work_handlers_are_registered_once() {
         (Method::POST, POST, "/api/runtime-work/goal/get"),
         (Method::POST, POST, "/api/runtime-work/goal/set"),
         (Method::POST, POST, "/api/runtime-work/goal/clear"),
+        (
+            Method::POST,
+            POST,
+            "/api/runtime-work/archived-conversations/delete-bulk",
+        ),
+        (
+            Method::POST,
+            POST,
+            "/api/runtime-work/archived-conversations/delete",
+        ),
+        (
+            Method::POST,
+            POST,
+            "/api/runtime-work/archived-conversations/archive-project",
+        ),
+        (
+            Method::POST,
+            POST,
+            "/api/runtime-work/archived-conversations/archive",
+        ),
+        (
+            Method::POST,
+            POST,
+            "/api/runtime-work/archived-conversations/list",
+        ),
         (Method::GET, GET, "/api/runtime-work/im-notifications"),
         (
             Method::PUT,

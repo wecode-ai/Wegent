@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
 from app.models.system_config import SystemConfig
-from app.schemas.kind import resolve_model_category
 from shared.knowledge_module import (
     MODEL_RESOURCE_KIND,
     RETRIEVER_RESOURCE_KIND,
@@ -18,6 +17,7 @@ from shared.knowledge_module import (
     RetrievalResource,
     evaluate_profile,
 )
+from shared.utils.model_category import resolve_model_category
 
 KNOWLEDGE_BASE_RETRIEVAL_PROFILE_KEY = "knowledge_base_retrieval_profile"
 

@@ -6,11 +6,13 @@ sidebar_position: 4
 
 <a id="task-controls"></a>
 
-<a id="platform-task-continuation"></a>
+<a id="device-overview"></a>
 
-## Continue a device task in Wework
+## Device overview and resource management
 
-Open a device task in the Wegent web app and select **Continue in Wework** above the conversation. Wegent task cards in Issue activity also offer this action alongside **Open in task page**. Connect Wework to the same backend and sign in with the same account. The original conversation opens when you have access to the execution device, it is online, and the task has a resumable session.
+In Wegent on desktop, open **My devices** at the top of a chat or device task to see online, busy and offline devices. Busy devices count as online. When the list is empty, you can download Wework. The link icon on your own device task or an Issue activity task card copies its web address without granting access.
+
+In the Wework desktop composer, open the project and device picker and choose **Manage devices** for cloud connections. When models and a settings action are available, choose **Manage models** in the model picker to open model settings.
 
 ## Individual composer controls
 

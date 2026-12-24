@@ -7,6 +7,7 @@ import test from 'node:test'
 
 import { expandDesktopCheckpoints } from '../../wework/e2e/desktop/checkpoints.mjs'
 import {
+  balanceSelectedMatrix,
   balanceWindowsMatrix,
   checkpointSeconds,
   selectWindowsCheckpoints,
@@ -52,17 +53,24 @@ const checkpoints = matrix =>
 const measuredLoad = shard =>
   shard.segments.split(',').reduce((total, segment) => total + (checkpointSeconds(segment) ?? 0), 0)
 
-test('Windows preserves Core coverage except the Unix-only reciprocal delegation checkpoint', () => {
-  const unixScenario = 'stand-in-role-delegation-cross-device'
+test('Linux Core retains all three platform-specific checkpoints and Windows runs the rest', () => {
+  const linuxOnly = [
+    'stand-in-role-delegation-cross-device',
+    'harness-app-lifecycle',
+    'harness-app-models',
+  ]
   const classified = segments(classifiedMatrix)
-  assert.ok(classified.includes(unixScenario), 'The Linux Core checkpoint must remain classified')
+  for (const name of linuxOnly) {
+    assert.ok(classified.includes(name), name + ' must remain in Linux Core')
+  }
   assert.deepEqual(
     segments(balanceWindowsMatrix(classifiedMatrix)).sort(),
-    classified.filter(segment => segment !== unixScenario).sort()
+    classified.filter(segment => !linuxOnly.includes(segment)).sort()
   )
-  assert.deepEqual(balanceWindowsMatrix({ include: [{ id: 'core-7', segments: unixScenario }] }), {
-    include: [],
-  })
+  assert.deepEqual(
+    balanceWindowsMatrix({ include: [{ id: 'core-7', segments: linuxOnly.join(',') }] }),
+    { include: [] }
+  )
 })
 
 test('an unmeasured checkpoint stays put without pinning unrelated measured work', () => {
@@ -291,6 +299,8 @@ test('balancing never multiplies expensive conditional preparation from the orig
   const balancedLoads = preparationLoads(balanced)
   const completeOriginalLoads = preparationLoads(completeMatrix)
   const completeBalancedLoads = preparationLoads(completeBalanced)
+  let measuredSavings = 0
+  let completeSavings = 0
   for (const name of [
     'Install local harness CLIs',
     'Build real object storage',
@@ -317,17 +327,20 @@ test('balancing never multiplies expensive conditional preparation from the orig
     const count = matrix =>
       matrix.include.filter(shard => triggers.some(segment => shard.segments.includes(segment)))
         .length
+    const weight = preparationWeights[name] ?? 0
+    measuredSavings += (count(original) - count(balanced)) * weight
+    completeSavings += (count(completeMatrix) - count(completeBalanced)) * weight
     assert.ok(count(balanced) <= count(original), `${name}: preparation count increased`)
     assert.ok(count(completeBalanced) <= count(completeMatrix), `${name}: full preparation count increased`)
   }
   assert.equal(
     balancedLoads.reduce((a, b) => a + b),
-    originalLoads.reduce((a, b) => a + b)
+    originalLoads.reduce((a, b) => a + b) - measuredSavings
   )
   assert.ok(Math.max(...balancedLoads) < Math.max(...originalLoads))
   assert.equal(
     completeBalancedLoads.reduce((a, b) => a + b),
-    completeOriginalLoads.reduce((a, b) => a + b)
+    completeOriginalLoads.reduce((a, b) => a + b) - completeSavings
   )
   assert.ok(Math.max(...completeBalancedLoads) <= Math.max(...completeOriginalLoads))
   const testStep = steps.find(step => step.name === 'Run Windows Wework desktop Core shard E2E')
@@ -402,7 +415,7 @@ function assertDeadlineReplay(replay) {
     })),
   }
   const covered = []
-  for (const shard of balanceWindowsMatrix(historicalMatrix).include) {
+  for (const shard of balanceSelectedMatrix(historicalMatrix).include) {
     if (['core-9', 'core-10'].includes(shard.id)) continue
     covered.push(...expandDesktopCheckpoints(shard.segments.split(',')))
     const seconds = replayedShardSeconds(shard, observed, replay.runnerOverheadSeconds)

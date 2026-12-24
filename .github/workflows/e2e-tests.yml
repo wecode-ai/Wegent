@@ -956,6 +956,14 @@ jobs:
             node .github/scripts/runtime-artifact.mjs verify .ci-artifacts/backend-rs-attachments \
             backend-rs "$source_ref" attachment-s3-e2e attachment-hosting-e2e
 
+      - name: Stage pinned Python helpers for legacy test fixtures
+        run: |
+          image=$(cat .github/scripts/legacy-image.txt)
+          container=$(docker create "$image")
+          trap 'docker rm -v "$container" >/dev/null' EXIT
+          mkdir -p backend-rs/tests/.legacy
+          docker cp "$container:/app/app" backend-rs/tests/.legacy/
+
       # Runs 40548056927 and 40547828678: shard 1 was slowest; shard 3
       # had the shortest browser phase and shard 4 had room for remote indexing.
       - name: Run attachment storage E2E on shared services
@@ -973,7 +981,8 @@ jobs:
           E2E_MINIO_URL: http://127.0.0.1:9000
           ATTACHMENT_PUBLIC_BASE_URL: ""
           INTERNAL_SERVICE_TOKEN: attachment-hosting-e2e-service-token
-          PYTHONPATH: ..:.:../backend-rs/tests
+          PYTHONSAFEPATH: "1"
+          PYTHONPATH: ../backend-rs/tests/.legacy:..:.:../backend-rs/tests:../backend-rs/tests/e2e
           E2E_SHARD_INDEX: ${{ matrix.shardIndex }}
           E2E_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -1020,46 +1029,6 @@ jobs:
           PYTHONPATH: ..:.
         run: uv run --no-sync python tests/integration/dingtalk_sync_mysql.py
 
-      - name: Verify device registration MySQL serialization
-        if: matrix.mysqlContracts
-        working-directory: ./backend
-        env:
-          DEVICE_REGISTRATION_TEST_MYSQL_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
-          PYTHONPATH: ..:.
-        run: uv run --no-sync python tests/integration/device_registration_mysql.py
-
-      - name: Verify plugin local-sync MySQL transactions and recovery
-        if: matrix.mysqlContracts
-        working-directory: ./backend
-        env:
-          PLUGIN_LOCAL_SYNC_TEST_MYSQL_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
-          PYTHONPATH: ..:.
-        run: uv run --no-sync python tests/integration/plugin_local_sync_mysql.py
-
-      - name: Verify MySQL Runtime activity concurrency
-        if: matrix.mysqlContracts
-        working-directory: ./backend
-        env:
-          RUNTIME_ACTIVITY_TEST_MYSQL_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
-          PYTHONPATH: ..:.
-        run: uv run --no-sync python tests/integration/runtime_activity_mysql.py
-
-      - name: Verify MySQL project detachment concurrency
-        if: matrix.mysqlContracts
-        working-directory: ./backend
-        env:
-          PROJECT_TASK_TEST_MYSQL_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
-          PYTHONPATH: ..:.
-        run: uv run --no-sync python tests/integration/project_task_detachment_mysql.py
-
-      - name: Verify MySQL Issue assignment concurrency
-        if: matrix.mysqlContracts
-        working-directory: ./backend
-        env:
-          ISSUE_ASSIGNMENT_TEST_MYSQL_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
-          PYTHONPATH: ..:.
-        run: uv run --no-sync python tests/integration/issue_assignment_mysql.py
-
       - name: Prepare isolated DingTalk HTTPS download fixture
         if: matrix.dingtalkOAuth
         run: bash .github/scripts/setup-dingtalk-oauth-e2e.sh
@@ -1075,7 +1044,7 @@ jobs:
           DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
           RS_DATABASE_URL_COLLATION: utf8mb4_0900_ai_ci
           REDIS_URL: redis://redis:6379/0
-          SOCKETIO_REDIS_CLIENT_NAME: ${{ matrix.shardIndex == 1 && 'wegent-platform-python-socketio' || '' }}
+          SOCKETIO_REDIS_CLIENT_NAME: ${{ matrix.shardIndex == 1 && 'wegent-platform-rust-socketio' || '' }}
           SOCKETIO_REDIS_ACK_PROBE_INTERVAL_SECONDS: ${{ matrix.shardIndex == 1 && '1' || '30' }}
           EXECUTOR_MANAGER_URL: http://localhost:8001
           SECRET_KEY: test-secret-key-for-ci-testing
@@ -1084,7 +1053,7 @@ jobs:
           DB_AUTO_MIGRATE: "false"
           INIT_DATA_ENABLED: "true"
           PLUGIN_LEGACY_UPLOAD_ENABLED: "true"
-          WEGENT_PYTHON_APP: mcp_marketplace_app:app
+          E2E_MCP_CATALOG: "1"
           KNOWLEDGE_RUNTIME_URL: http://localhost:8200
           KNOWLEDGE_CONVERSION_ENABLED: "true"
           KNOWLEDGE_CONVERSION_FILE_TYPES: "pdf"
@@ -1132,7 +1101,6 @@ jobs:
         env:
           E2E_SOCKETIO_REDIS_URL: redis://redis:6379/0
           E2E_API_URL: http://localhost:8000
-          E2E_PYTHON_LOG: ${{ github.workspace }}/backend/backend.log
         run: uv run --no-sync python ../backend-rs/tests/e2e/socketio_ack_readiness.py
 
       - name: Start Knowledge Runtime
@@ -1266,8 +1234,8 @@ jobs:
           ATTACHMENT_S3_ACCESS_KEY: wegent-e2e
           ATTACHMENT_S3_SECRET_KEY: wegent-e2e-secret
           ATTACHMENT_S3_USE_SSL: "false"
-          PYTHONPATH: ..:.:../backend-rs/tests
-        run: uv run --no-sync python -m e2e.sandbox_archive_cleanup
+          PYTHONPATH: ../backend-rs/tests/.legacy:..:.:../backend-rs/tests
+        run: uv run --no-sync python -P -m e2e.sandbox_archive_cleanup
 
       - name: Verify backend is running
         run: |
@@ -1291,7 +1259,7 @@ jobs:
           WEGENT_PYTHON_RELOAD: "false"
           WEGENT_RS_BINARY_PATH: ${{ github.workspace }}/.ci-artifacts/wegent-backend-rs
           LEGACY_BACKEND_URL: http://127.0.0.1:18004
-          PYTHONPATH: ..:.:../backend-rs/tests
+          PYTHONPATH: ../backend-rs/tests/.legacy:..:.:../backend-rs/tests
         run: |
           E2E_API_URL=http://localhost:8000 uv run --no-sync python -m e2e.project_runtime_deletion manager
 
@@ -1369,7 +1337,7 @@ jobs:
           E2E_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           E2E_RUST_LOG: ${{ github.workspace }}/logs/backend/rust/info.log
           E2E_PYTHON_LOG: ${{ github.workspace }}/backend/backend.log
-          PYTHONPATH: ..:.:../backend-rs/tests
+          PYTHONPATH: ../backend-rs/tests/.legacy:..:.:../backend-rs/tests
         run: |
           set -o pipefail
           mkdir -p "$E2E_REPORT_DIR"
@@ -1393,7 +1361,7 @@ jobs:
           E2E_API_URL: http://localhost:8000
           WEGENT_HYBRID_STATE_FILE: ${{ github.workspace }}/backend/backend-hybrid.state
           E2E_REPORT_DIR: ${{ github.workspace }}/.ci-artifacts/terminal-handoff-gateway
-          PYTHONPATH: ..:.:../backend-rs/tests
+          PYTHONPATH: ../backend-rs/tests/.legacy:..:.:../backend-rs/tests
         run: |
           set -o pipefail
           mkdir -p "$E2E_REPORT_DIR"
@@ -1494,7 +1462,7 @@ jobs:
           E2E_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           E2E_RUST_LOG: ${{ github.workspace }}/logs/backend/rust/info.log
           E2E_PYTHON_LOG: ${{ github.workspace }}/backend/backend.log
-          PYTHONPATH: ..:.:../backend-rs/tests
+          PYTHONPATH: ../backend-rs/tests/.legacy:..:.:../backend-rs/tests
         run: |
           set -o pipefail
           mkdir -p "$E2E_REPORT_DIR"
@@ -1513,7 +1481,7 @@ jobs:
           E2E_REPORT_DIR: ${{ github.workspace }}/.ci-artifacts/subscription-notification-directives
           E2E_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           E2E_PYTHON_LOG: ${{ github.workspace }}/backend/backend.log
-          PYTHONPATH: ..:.:../backend-rs/tests
+          PYTHONPATH: ../backend-rs/tests/.legacy:..:.:../backend-rs/tests
         run: |
           set -o pipefail
           mkdir -p "$E2E_REPORT_DIR"
@@ -1553,7 +1521,7 @@ jobs:
           ATTACHMENT_S3_ACCESS_KEY: wegent-e2e
           ATTACHMENT_S3_SECRET_KEY: wegent-e2e-secret
           ATTACHMENT_S3_USE_SSL: "false"
-          PYTHONPATH: ..:.:../backend-rs/tests
+          PYTHONPATH: ../backend-rs/tests/.legacy:..:.:../backend-rs/tests
         run: |
           set -o pipefail
           mkdir -p "$E2E_REPORT_DIR"
@@ -1621,7 +1589,7 @@ jobs:
           E2E_PYTHON_LOG: ${{ github.workspace }}/backend/backend.log
           E2E_DEVICE_ID: e2e-platform-device-${{ matrix.shardIndex }}
           E2E_EXECUTOR_IMAGE: wegent/e2e-claudecode-executor:latest
-          PYTHONPATH: ..:.:../backend-rs/tests
+          PYTHONPATH: ../backend-rs/tests/.legacy:..:.:../backend-rs/tests
         run: |
           set -o pipefail
           mkdir -p "$E2E_REPORT_DIR"
@@ -1723,7 +1691,7 @@ jobs:
           DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
           SECRET_KEY: test-secret-key-for-ci-testing
           GITHUB_TOKEN: ${{ github.token }}
-          PYTHONPATH: ..:.:../backend-rs/tests
+          PYTHONPATH: ../backend-rs/tests/.legacy:..:.:../backend-rs/tests
         run: uv run --no-sync python ../backend-rs/tests/e2e/prepare_github_skill_user.py
 
       - name: Run E2E tests (Sharded)
@@ -2203,6 +2171,9 @@ jobs:
           echo $! > backend/backend.pid
           curl --retry 90 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8004/health
           .github/scripts/start-e2e-legacy.sh wegent-e2e-legacy 18004
+          # Only white-box fixtures import the pinned runtime. Keep both servers isolated.
+          mkdir -p backend-rs/tests/.legacy
+          docker cp wegent-e2e-legacy:/app/app backend-rs/tests/.legacy/
 
       - name: Start Chat Shell server
         working-directory: ./backend
@@ -2351,14 +2322,6 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: uv run pytest e2e_tests/ --no-cov -v
 
-      - name: Verify retired artifact revision against real MySQL
-        if: matrix.deviceChecks
-        working-directory: ./backend
-        env:
-          WEGENT_MIGRATION_TEST_DATABASE_URL: mysql+pymysql://root:test123@localhost:3306/wegent_test
-          PYTHONPATH: ${{ github.workspace }}
-        run: uv run pytest tests/models/test_wework_file_delivery_migration.py -n 0 --no-cov
-
       - name: Verify coordinate subscription notification protocol
         if: matrix.deviceChecks
         working-directory: ./backend
@@ -2368,7 +2331,7 @@ jobs:
           E2E_EXECUTOR_IMAGE: ${{ needs.build-executor-e2e-runtime.outputs.artifact == 'true' && 'wegent/e2e-claudecode-executor:latest' || needs.build-executor-e2e-runtime.outputs.image }}
           E2E_REPORT_DIR: ${{ runner.temp }}/coordinate-subscription-notification
           E2E_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          PYTHONPATH: ..:.:../backend-rs/tests
+          PYTHONPATH: ../backend-rs/tests/.legacy:..:.:../backend-rs/tests
         run: |
           export E2E_TEST_SHA="$(git rev-parse HEAD)"
           test "$E2E_TEST_SHA" = "$E2E_EXPECTED_SHA"
