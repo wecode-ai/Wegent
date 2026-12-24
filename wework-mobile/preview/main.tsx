@@ -13,6 +13,7 @@ import {
   MarkdownServicesProvider,
   browserMarkdownServices,
   markdownMessages,
+  type MarkdownFileOpenOptions,
 } from '../../packages/collaboration/src/markdown'
 import { XMindPreview } from '../../packages/collaboration/src/files/XMindPreview'
 import {
@@ -51,6 +52,8 @@ const reportError = (reason: unknown) =>
 const openLink = (href: string) => {
   if (isPreviewLinkAllowed(href)) post({ type: 'link', href })
 }
+const openMarkdownFile = (path: string, options?: MarkdownFileOpenOptions) =>
+  openLink(previewFileLink(path, options))
 const workerOptions = {
   workerFactory: () => new DiffWorker(),
   poolSize: 2,
@@ -159,7 +162,7 @@ function TextPreview({
             content={text}
             variant="document"
             sourceLineAnchors
-            onOpenFile={(path, options) => openLink(previewFileLink(path, options))}
+            onOpenFile={openMarkdownFile}
           />
         </div>
       </div>

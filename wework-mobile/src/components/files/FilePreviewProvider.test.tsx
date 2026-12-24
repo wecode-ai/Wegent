@@ -5,7 +5,7 @@ import { Linking } from 'react-native'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { LoadedMobileFile, MobileFileRequest } from '@/types/files'
-import { previewFileLink } from '../../../preview/protocol'
+import { isPreviewLinkAllowed, previewFileLink } from '../../../preview/protocol'
 import { FilePreviewProvider } from './FilePreviewProvider'
 import { useMobileFilePreview, type MobileFilePreviewActions } from './FilePreviewContext'
 
@@ -219,7 +219,16 @@ describe('FilePreviewProvider', () => {
     await act(() => actions.openBrowser())
     await act(() => modal().props.onLink('src/name#L5', target))
     expect(modal().props.location.request).toMatchObject({ target, path: '/repo/src/name#L5' })
+    const rootLink = previewFileLink('README.md', { lineStart: 12 })
+    expect(isPreviewLinkAllowed(rootLink)).toBe(true)
+    await act(() => modal().props.onLink(rootLink, target))
+    expect(modal().props.location.request).toMatchObject({
+      target,
+      path: '/repo/README.md',
+      lineStart: 12,
+    })
     const link = previewFileLink('src/name#L5', { lineStart: 2, lineEnd: 4 })
+    expect(isPreviewLinkAllowed(link)).toBe(true)
     await act(() => modal().props.onLink(link, target))
     expect(modal().props.location.request).toMatchObject({
       target,
