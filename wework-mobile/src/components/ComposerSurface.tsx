@@ -1,6 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -48,6 +49,11 @@ export function ComposerSurface({
   useLayoutEffect(() => {
     setEditing(undefined)
     setOpen(false)
+  }, [queue, !!first])
+
+  // The parent invalidates the old account's registry during layout cleanup.
+  // Releasing the edit can dispatch immediately, so wait until that cleanup has run.
+  useEffect(() => {
     return () => {
       if (claimed.current) queue?.finishEdit(claimed.current.id)
       claimed.current = undefined

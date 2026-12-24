@@ -6,6 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createReplyPredictions } from '@/services/replyPredictions'
 import { ChatComposer } from './ChatComposer'
+import { ComposerSurface } from './ComposerSurface'
+import { useMobileFollowUp, type MobileFollowUp } from '@/hooks/mobileFollowUp'
+import { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
 import type { MobileFilePreviewActions } from './files/FilePreviewContext'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -509,6 +512,56 @@ describe('ChatComposer', () => {
     expect(queue.expedite).not.toHaveBeenCalled()
     expect(queue.cancel).not.toHaveBeenCalled()
     expect(queue.startEdit).not.toHaveBeenCalled()
+  })
+
+  it('never flushes a paused remote edit under a different account', async () => {
+    const host = {
+      api: { sendMessage: vi.fn().mockResolvedValue({ accepted: true }), guideTask: vi.fn() },
+      lifecycle: new RuntimeTaskLifecycleProjection(),
+      publish: vi.fn(),
+      dispatch: vi.fn(),
+    }
+    let actions: MobileFollowUp
+    function Session({ account, running }: { account: string; running: boolean }) {
+      const { followUp } = useMobileFollowUp({
+        ...host,
+        address,
+        current: { current: address },
+        selection: { modelName: 'm', options: {} },
+        preference: 'queue',
+        running,
+        backendIdentity: account,
+        ownsLocal: () => false,
+        readMessages: () => [],
+      })
+      actions = followUp!
+      return (
+        <ComposerSurface
+          queue={actions.queue}
+          running={running}
+          canGuide
+          stopping={false}
+          expanded={false}
+          voiceActive={false}
+        >
+          {null}
+        </ComposerSurface>
+      )
+    }
+    await act(() => {
+      renderer = create(<Session account="a" running />)
+    })
+    await act(async () => {
+      await actions.submit('queue', 'private draft', [])
+    })
+    const id = actions!.queue!.getSnapshot()[0]!.id
+    await act(() => element('follow-up-row-' + id).props.onPress())
+    await act(() => element('follow-up-edit').props.onPress())
+    await act(() => renderer.update(<Session account="a" running={false} />))
+    expect(host.api.sendMessage).not.toHaveBeenCalled()
+    await act(() => renderer.update(<Session account="b" running={false} />))
+    expect(host.api.sendMessage).not.toHaveBeenCalled()
+    expect(actions!.queue!.getSnapshot()).toHaveLength(0)
   })
 
   it.each(['save', 'cancel', 'switch'] as const)(

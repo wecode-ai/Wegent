@@ -32,8 +32,14 @@ struct Guidance {
     additional_context: Option<Map<String, Value>>,
 }
 
+struct PreparedGuidance {
+    address: NormalizedAddress,
+    payload: Map<String, Value>,
+    attachment_ids: Vec<i64>,
+}
+
 impl Guidance {
-    fn prepare(self) -> Result<(NormalizedAddress, Map<String, Value>, Vec<i64>), FastApiError> {
+    fn prepare(self) -> Result<PreparedGuidance, FastApiError> {
         if self.message.trim().is_empty() && self.attachment_ids.is_empty() {
             return Err(validation_error(
                 &["body"],
@@ -64,7 +70,11 @@ impl Guidance {
             }
             payload.insert("additionalContext".into(), Value::Object(extra));
         }
-        Ok((address, payload, self.attachment_ids))
+        Ok(PreparedGuidance {
+            address,
+            payload,
+            attachment_ids: self.attachment_ids,
+        })
     }
 }
 
@@ -76,18 +86,22 @@ async fn guide(
     body: Value,
 ) -> Result<Value, FastApiError> {
     crate::require_personal_control(&state.auth, account.id, account.via_device_key, control)?;
-    let (address, mut payload, ids) = decode_request::<Guidance>(body)?.prepare()?;
+    let PreparedGuidance {
+        address,
+        mut payload,
+        attachment_ids,
+    } = decode_request::<Guidance>(body)?.prepare()?;
     let owner = i64::from(account.id);
     let target = message_target(state, owner, &address.device_id).await?;
     update_workspace_mapping(state, owner, &address).await?;
-    if !ids.is_empty() {
+    if !attachment_ids.is_empty() {
         let attachments = state
             .compiler
             .as_ref()
             .ok_or_else(FastApiError::internal)?
-            .attachments(owner, &ids)
+            .attachments(owner, &attachment_ids)
             .await?;
-        if !available(&ids, &attachments) {
+        if !available(&attachment_ids, &attachments) {
             return Ok(receipt(
                 &address.task_id,
                 json!({"success":false,
@@ -156,14 +170,17 @@ mod tests {
         })).unwrap().prepare()
             };
         assert!(request("  ", json!([])).is_err());
-        let (_, payload, ids) = request("", json!([5, 6])).unwrap();
+        let prepared = request("", json!([5, 6])).unwrap();
         assert_eq!(
-            Value::Object(payload),
+            Value::Object(prepared.payload),
             json!({"deviceId":"pc","taskId":"t","message":"",
             "clientGuidanceId":"g","conversationContext":"private_discussion"})
         );
-        assert!(!available(&ids, &[json!({"id":5})]));
-        assert!(available(&ids, &[json!({"id":6}), json!({"id":5})]));
+        assert!(!available(&prepared.attachment_ids, &[json!({"id":5})]));
+        assert!(available(
+            &prepared.attachment_ids,
+            &[json!({"id":6}), json!({"id":5})]
+        ));
     }
 
     #[test]
