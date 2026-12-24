@@ -1058,6 +1058,13 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   })
 
   const { openRightPanelTab, closeRightPanelTab, navigateRightWorkspace } = panelActions
+  const closePanelTab = useCallback<typeof closeRightPanelTab>(
+    (tab, closedNativeLabel) => {
+      if (tab === 'work-item') setIssueSelection(null)
+      return closeRightPanelTab(tab, closedNativeLabel)
+    },
+    [closeRightPanelTab]
+  )
   const openCloudIssue = useCallback(
     (issue: CloudIssueAddress) => {
       navigateRightWorkspace(() => {
@@ -1222,13 +1229,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       (draftEditorOverride ?? !hasPendingQuestion)
         ? panelActions.addSelectionToConversation
         : undefined,
-    closeRightPanelTab: (
-      tab: Parameters<typeof closeRightPanelTab>[0],
-      closedNativeLabel?: Parameters<typeof closeRightPanelTab>[1]
-    ) => {
-      if (tab === 'work-item') setIssueSelection(null)
-      return closeRightPanelTab(tab, closedNativeLabel)
-    },
+    closeRightPanelTab: closePanelTab,
     openCloudIssue,
     referencedCloudIssue,
     ...paneContext,

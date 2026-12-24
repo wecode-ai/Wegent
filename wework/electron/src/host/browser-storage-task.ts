@@ -29,6 +29,7 @@ export function writeBrowserStore<T>(
 
 export type StorageTask =
   | { kind: 'index'; path: string; table: 'bookmarks' | 'downloads' }
+  | { kind: 'clearDownloads'; path: string; since: number }
   | { kind: 'bookmarks'; path: string; rows: BrowserImportItem[] }
   | {
       kind: 'history'
@@ -40,7 +41,7 @@ export type StorageTask =
 
 export function runBrowserStorageTask(batch: Extract<StorageTask, { kind: 'index' }>): Promise<void>
 export function runBrowserStorageTask(
-  batch: Extract<StorageTask, { kind: 'bookmarks' }>
+  batch: Extract<StorageTask, { kind: 'bookmarks' | 'clearDownloads' }>
 ): Promise<number>
 export function runBrowserStorageTask(
   batch: Extract<StorageTask, { kind: 'history' }>
@@ -48,7 +49,7 @@ export function runBrowserStorageTask(
 export function runBrowserStorageTask(
   batch: StorageTask
 ): Promise<void | number | BrowserHistoryEntry[]> {
-  // Workers exist only for imports and first-time search index creation. No startup or idle cost.
+  // Create a worker only for bulk storage operations, never at startup or while idle.
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./browser-storage-worker.js', import.meta.url), {
       workerData: batch,

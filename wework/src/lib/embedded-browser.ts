@@ -940,9 +940,15 @@ export async function closeEmbeddedBrowser(
   })
 }
 
-export async function closeEmbeddedBrowsers(labels: string[]): Promise<void> {
-  if (labels.length === 0) return
-  await invokeDesktopHost<void>('browser.closeMany', { labels })
+export async function closeEmbeddedBrowsers(
+  browsers: Iterable<{ label: string; nativeLabel?: string | null }>
+): Promise<void> {
+  const targets: { label: string; nativeLabel: string }[] = []
+  for (const { label, nativeLabel } of browsers) {
+    // Unmount releases an unattached view. A logical label alone can refer to a replacement.
+    if (label && nativeLabel) targets.push({ label, nativeLabel })
+  }
+  if (targets.length) await invokeDesktopHost<void>('browser.closeMany', { targets })
 }
 
 export async function clearEmbeddedBrowserData(

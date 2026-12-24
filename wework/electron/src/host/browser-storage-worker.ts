@@ -113,11 +113,27 @@ function createIndex({ path, table }: Extract<StorageTask, { kind: 'index' }>) {
   }
 }
 
-const batch = workerData as StorageTask
-parentPort?.postMessage(
-  batch.kind === 'index'
-    ? createIndex(batch)
-    : batch.kind === 'bookmarks'
-      ? importBookmarks(batch)
-      : await importHistory(batch)
-)
+function clearDownloads({ path, since }: Extract<StorageTask, { kind: 'clearDownloads' }>) {
+  const db = new DatabaseSync(path)
+  try {
+    // SQLite deletes the matching search entries in the same statement via triggers.
+    return Number(db.prepare('DELETE FROM downloads WHERE startedAtMs>=?').run(since).changes)
+  } finally {
+    db.close()
+  }
+}
+
+function run(batch: StorageTask) {
+  switch (batch.kind) {
+    case 'index':
+      return createIndex(batch)
+    case 'clearDownloads':
+      return clearDownloads(batch)
+    case 'bookmarks':
+      return importBookmarks(batch)
+    case 'history':
+      return importHistory(batch)
+  }
+}
+
+parentPort?.postMessage(await run(workerData as StorageTask))

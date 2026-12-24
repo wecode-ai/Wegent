@@ -2706,8 +2706,8 @@ export class EmbeddedBrowserManager {
     )
   }
 
-  closeMany(labels: string[]): void {
-    for (const label of labels) this.close(label)
+  closeMany(targets: Iterable<{ label: string; nativeLabel: string }>): void {
+    for (const { label, nativeLabel } of targets) this.close(label, nativeLabel)
   }
 
   private scheduleAgentCursorHide(label: string): void {
@@ -2746,13 +2746,17 @@ export class EmbeddedBrowserManager {
     const downloads =
       clearAll || kinds.includes('downloads') ? this.downloads.clearHistory(since) : undefined
     const permissions = kinds?.includes('permissions')
-      ? this.profile.clearRules(since, this.activeCaptures()).then(changed => {
+      ? this.profile.clearRules(since, this.activeCaptures(), downloads).then(changed => {
           if (changed) this.emit('site-rules-cleared', {})
         })
       : undefined
     const clearHistory = clearAll || kinds.includes('history')
     if (clearHistory) this.historyGeneration += 1
-    await Promise.all([downloads, permissions, clearHistory && this.history.clear(since)])
+    await Promise.all([
+      downloads,
+      permissions,
+      clearHistory && this.history.clear(since, downloads),
+    ])
     const storages = kinds?.flatMap(kind => {
       if (kind === 'cookies') return ['cookies'] as const
       if (kind === 'cache') return ['serviceworkers', 'cachestorage', 'shadercache'] as const
@@ -2903,7 +2907,7 @@ export class EmbeddedBrowserManager {
     const profile = this.profile.close()
     for (const id of [...this.backgroundPages.keys()]) this.closeBackgroundPage(id)
     this.requestHeaderRules.clear()
-    this.closeMany([...this.entries.keys()])
+    this.closeMany([...this.entries.values()])
     this.viewportObservers.clear()
     this.rightPanelShortcuts.clear()
     for (const [label, waiters] of this.attachmentWaiters) {

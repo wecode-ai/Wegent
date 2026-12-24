@@ -220,8 +220,13 @@ export class BrowserProfileStore {
     })
   }
 
-  async clearRules(since: number, active: Iterable<ActiveGrant> = []) {
-    return writeBrowserStore(this.db(), () => {
+  async clearRules(
+    since: number,
+    active: Iterable<ActiveGrant> = [],
+    prerequisite?: Promise<void> | void
+  ) {
+    return writeBrowserStore(this.db(), async () => {
+      if (prerequisite) await prerequisite
       // Resolve live grants inside the write queue. A pending import may have
       // delayed this clear while tabs navigated or started capturing.
       const grants = Array.from(active)

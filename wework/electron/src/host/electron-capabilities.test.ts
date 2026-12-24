@@ -522,7 +522,7 @@ function createIsolatedClipboardRouter(
   },
   services?: Partial<ElectronDesktopServices>,
   storedPreferences: Record<string, unknown> = { workbenchMode: 'developer' },
-  browser?: Pick<EmbeddedBrowserManager, 'setActiveTab'>
+  browser?: Partial<Pick<EmbeddedBrowserManager, 'setActiveTab' | 'closeMany'>>
 ) {
   const notificationNavigation = {
     events: {
@@ -590,6 +590,32 @@ test('allows a foreground workspace with no selected browser tab and rejects mal
   await expect(
     router.invoke(WEWORK_APP_PRINCIPAL, 'browser.setActiveTab', { ...params, activeTabLabel: 42 })
   ).rejects.toThrow(/activeTabLabel/)
+})
+
+test('validates the entire browser close batch before closing any guest', async () => {
+  const closeMany = vi.fn()
+  const { router } = createIsolatedClipboardRouter(
+    true,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { closeMany }
+  )
+  const tab = { label: 'task-1', nativeLabel: 'guest-1' }
+  const invoke = (targets: unknown[]) =>
+    router.invoke(WEWORK_APP_PRINCIPAL, 'browser.closeMany', { targets })
+  for (const invalid of [
+    { label: 'task-2' },
+    { ...tab, label: ' task-1' },
+    { ...tab, nativeLabel: '' },
+  ]) {
+    await expect(invoke([tab, invalid])).rejects.toMatchObject({ code: 'invalid_params' })
+  }
+  expect(closeMany).not.toHaveBeenCalled()
+  const targets = [tab, { label: 'task-2', nativeLabel: 'guest-2' }]
+  await invoke(targets)
+  expect(closeMany).toHaveBeenCalledExactlyOnceWith(targets)
 })
 
 test('forwards browser open source through open, navigate, and reload capabilities', async () => {

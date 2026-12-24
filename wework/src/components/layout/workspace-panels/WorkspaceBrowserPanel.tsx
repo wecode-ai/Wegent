@@ -285,13 +285,7 @@ function WorkspaceBrowserSession({
     'window',
     'wework:browser-reload-request',
     event => {
-      if (
-        !active ||
-        !(event.target instanceof HTMLElement) ||
-        event.target.dataset.embeddedBrowserLabel !== label
-      ) {
-        return
-      }
+      if (!active || (event as CustomEvent<string>).detail !== label) return
       event.preventDefault()
       if (activePageUrl) handleReload(false)
     },

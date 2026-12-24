@@ -1,4 +1,8 @@
-import { writeBrowserStore, pendingBrowserWrites } from './browser-storage-task.js'
+import {
+  writeBrowserStore,
+  pendingBrowserWrites,
+  runBrowserStorageTask,
+} from './browser-storage-task.js'
 import type { downloadAttribution } from './browser-download-attribution.js'
 import {
   clearLibrarySearchIndexes,
@@ -245,7 +249,7 @@ export class BrowserDownloads {
         this.untrack(record)
         this.tracked.get(id)?.(record, cancelled)
         this.tracked.delete(id)
-        this.saveFinished(record)
+        return this.saveFinished(record)
       }
       this.publish({ ...record, revision: ++this.revision })
     }
@@ -261,22 +265,21 @@ export class BrowserDownloads {
 
   private saveFinished(record: BrowserDownloadRecord) {
     void writeBrowserStore(this.db, () => {
-      let db: DatabaseSync
       try {
-        db = this.database()
+        const db = this.database()
         db.exec('BEGIN')
         const rowid = insertDownload(db.prepare(insertSql), record)
         syncLibraryShortTerms(db, 'downloads', rowid, record.startedAtMs, [record.fileName])
         db.exec('COMMIT')
+        this.restoreUnsaved(db)
       } catch (error) {
         if (this.db?.isTransaction) this.db.exec('ROLLBACK')
         this.unsaved.set(record.id, record)
         console.warn('[downloads] Failed to save completed download to history', error)
-        this.publishHistoryStatus()
-        return
       }
-      this.restoreUnsaved(db)
       this.publishHistoryStatus()
+      // A completion queued behind a clear must also reach the renderer after that clear.
+      this.publish({ ...record, revision: ++this.revision })
     })
   }
 
@@ -344,7 +347,6 @@ export class BrowserDownloads {
     } catch (error) {
       record.status = 'failed'
       this.saveFinished(record)
-      this.publish({ ...record, revision: ++this.revision })
       throw error
     }
     this.publish({ ...record, status: 'deleted', revision: ++this.revision })
@@ -368,19 +370,26 @@ export class BrowserDownloads {
   }
 
   clearHistory(since = 0) {
-    return writeBrowserStore(this.db, () => {
-      if (since > 0) {
-        const { changes } = this.database()
-          .prepare('DELETE FROM downloads WHERE startedAtMs>=?')
-          .run(since)
+    if (since > 0) {
+      const db = this.database()
+      return writeBrowserStore(db, async () => {
+        // The start-time index can answer an empty range without launching a worker.
+        const match = db.prepare('SELECT 1 FROM downloads WHERE startedAtMs>=? LIMIT 1').get(since)
+        let changes = 0
+        if (match) {
+          const path = db.location()
+          if (!path) throw new Error('Browser storage path is unavailable')
+          changes = await runBrowserStorageTask({ kind: 'clearDownloads', path, since })
+        }
         const pendingCount = this.unsaved.size
         for (const [id, record] of this.unsaved)
           if (record.startedAtMs >= since) this.unsaved.delete(id)
         if (!changes && this.unsaved.size === pendingCount) return
         this.publishHistoryStatus()
         this.publish({ cleared: true, revision: ++this.revision })
-        return
-      }
+      })
+    }
+    return writeBrowserStore(this.db, () => {
       try {
         const db = this.database()
         db.exec('BEGIN')

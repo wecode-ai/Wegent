@@ -35,7 +35,7 @@ import {
 import { focusComposerAtEnd, requestWorkbenchComposerFocus } from '@/lib/workbenchComposerFocus'
 import type { ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
-import { closeEmbeddedBrowser } from '@/lib/embedded-browser'
+import { closeEmbeddedBrowser, closeEmbeddedBrowsers } from '@/lib/embedded-browser'
 import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { SubagentBlock } from '@/types/workbench'
@@ -547,10 +547,10 @@ export function useDesktopPanePanelActions({
   const closeBrowserTabs = async (anchor: RightWorkspaceBrowserTab, scope: 'others' | 'right') => {
     const removed = await removeBrowserTabs(anchor, scope, confirmDownload)
     if (!removed) return
-    for (const [tab, browser] of removed) {
-      trackPanelRemoval(tab)
-      closeNativeBrowser(browser)
-    }
+    for (const tab of removed.keys()) trackPanelRemoval(tab)
+    await closeEmbeddedBrowsers(removed.values()).catch(error => {
+      console.error('Failed to close embedded browser tabs:', error)
+    })
   }
   const closeOtherBrowserTabs = useStableEvent(
     (tab: RightWorkspaceBrowserTab) => closeBrowserTabs(tab, 'others'),

@@ -2236,27 +2236,18 @@ function installApplicationMenu(): void {
           `(() => {
             const active = document.activeElement
             if (!(active instanceof Element)) return false
-            let panel = null
-            if (active.tagName === 'WEBVIEW') {
-              const label = active.getAttribute('data-wework-browser-label')
-              if (label) {
-                for (const candidate of document.querySelectorAll('[data-testid="workspace-browser-panel"]:not(.hidden)')) {
-                  if (candidate.getAttribute('data-embedded-browser-label') === label) {
-                    panel = candidate
-                    break
-                  }
-                }
-              }
-            } else {
-              panel = active.closest('[data-testid="workspace-browser-panel"]')
-              if (!panel && active.closest('[data-testid="workspace-browser-find-bar"]')) {
-                panel = document.querySelector('[data-testid="workspace-browser-panel"]:not(.hidden)')
-              }
-            }
-            if (!panel) return false
-            return !panel.dispatchEvent(
-              new CustomEvent('wework:browser-reload-request', { bubbles: true, cancelable: true })
+            const findBar = active.closest('[data-testid="workspace-browser-find-bar"]')
+            const label = findBar
+              ? findBar.getAttribute('data-browser-find-owner')
+              : active.tagName === 'WEBVIEW'
+                ? active.getAttribute('data-wework-browser-label')
+                : active.closest('[data-testid="workspace-browser-panel"]')?.getAttribute('data-embedded-browser-label')
+            // A detached find owner must never redirect a refresh to the entire workbench.
+            if (!label) return Boolean(findBar)
+            const handled = !window.dispatchEvent(
+              new CustomEvent('wework:browser-reload-request', { detail: label, cancelable: true })
             )
+            return handled || Boolean(findBar)
           })()`,
           true
         )

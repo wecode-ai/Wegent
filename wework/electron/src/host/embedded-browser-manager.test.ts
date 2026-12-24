@@ -1955,6 +1955,23 @@ describe('EmbeddedBrowserManager lifecycle', () => {
 
     expect(previousContents.close).toHaveBeenCalledOnce()
     expect(currentState.nativeLabel).not.toBe(previousState.nativeLabel)
+    const sibling = new FakeWebContents()
+    manager.attach('sibling', sibling as unknown as WebContents)
+    const siblingState = await manager.open({
+      label: 'sibling',
+      url: 'https://sibling.example/',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      visible: false,
+      navigateExisting: true,
+    })
+    const targets = [
+      { label: 'smart-app:test', nativeLabel: previousState.nativeLabel },
+      { label: 'sibling', nativeLabel: siblingState.nativeLabel },
+    ]
+    manager.closeMany(targets)
+    manager.closeMany(targets)
+    expect(sibling.close).toHaveBeenCalledOnce()
+    expect(currentContents.close).not.toHaveBeenCalled()
     manager.close('smart-app:test', previousState.nativeLabel)
     expect(manager.state('smart-app:test')).toMatchObject({
       nativeLabel: currentState.nativeLabel,

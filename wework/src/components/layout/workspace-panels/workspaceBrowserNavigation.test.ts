@@ -7,8 +7,8 @@ import {
   createTabSearchSource,
 } from '@/features/browser-tabs/browserMentions'
 import { normalizeBrowserUrl } from '@/lib/browser-url'
+import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import {
-  closeEmbeddedBrowser,
   navigateEmbeddedBrowser,
   openEmbeddedBrowser,
   readEmbeddedBrowserPageState,
@@ -34,7 +34,6 @@ import {
 
 vi.mock('@/lib/embedded-browser', async importOriginal => ({
   ...(await importOriginal<typeof import('@/lib/embedded-browser')>()),
-  closeEmbeddedBrowser: vi.fn(async () => undefined),
   setEmbeddedBrowserActiveTab: vi.fn(async () => undefined),
   openEmbeddedBrowser: vi.fn(),
   navigateEmbeddedBrowser: vi.fn(async () => undefined),
@@ -43,6 +42,7 @@ vi.mock('@/lib/embedded-browser', async importOriginal => ({
   setEmbeddedBrowserBounds: vi.fn(async () => undefined),
 }))
 
+vi.mock('@/api/dsh/desktopHost', () => ({ invokeDesktopHost: vi.fn(async () => undefined) }))
 vi.mock('@/telemetry/client', () => ({ track: vi.fn() }))
 // These actions need only panel types. Keep the full desktop view out of this unit suite.
 vi.mock('./RightWorkspacePanel', () => ({}))
@@ -96,8 +96,8 @@ function browserPanel(count: number, confirmDownload?: () => Promise<boolean>) {
           { url: `https://example.test/${tab}`, title: 'Shared ' + tab },
           tab
         ),
-        nativeLabel: tab,
-        documentId: tab + '@doc',
+        nativeLabel: 'guest-' + tab,
+        documentId: 'guest-' + tab + '@doc',
       },
     ])
   )
@@ -135,7 +135,7 @@ function browserPanel(count: number, confirmDownload?: () => Promise<boolean>) {
     >[0])
     return { ...browser, ...panel }
   })
-  vi.mocked(closeEmbeddedBrowser).mockClear()
+  vi.mocked(invokeDesktopHost).mockClear()
   return { state, actions: result.current }
 }
 
@@ -155,7 +155,12 @@ test('publishes one batch closure and keeps both search indexes current through 
   await actions.closeOtherBrowserTabs('browser:1')
   stop()
   expect(publish).toHaveBeenCalledOnce()
-  expect(closeEmbeddedBrowser).toHaveBeenCalledTimes(65)
+  expect(invokeDesktopHost).toHaveBeenCalledExactlyOnceWith('browser.closeMany', {
+    targets: Array.from({ length: 65 }, (_, index) => ({
+      label: 'browser:' + (index + 2),
+      nativeLabel: 'guest-browser:' + (index + 2),
+    })),
+  })
   expect(state.getSnapshot().closedBrowserTabs).toHaveLength(20)
   expect(state.getSnapshot().rightPanelView).toBe('browser:1')
   actions.updateBrowserState('browser:1', { customTitle: 'Shared renamed' })
@@ -197,7 +202,7 @@ test('rechecks live targets and selection when a batch download confirmation is 
     actions.togglePinBrowserTab('browser:3')
     actions.updateBrowserState('browser:2', { hasActiveDownload: true })
     actions.updateBrowserState('browser:5', { browserSessionId: 'replacement' })
-    await actions.closeRightPanelTab('browser:6', 'browser:6')
+    await actions.closeRightPanelTab('browser:6', 'guest-browser:6')
     actions.selectRightPanelTab('browser:4')
   } finally {
     approval.resolve(true)
@@ -212,11 +217,13 @@ test('rechecks live targets and selection when a batch download confirmation is 
     'browser:5',
   ])
   expect(state.getSnapshot().rightPanelView).toBe('browser:4')
-  expect(vi.mocked(closeEmbeddedBrowser).mock.calls.map(([label]) => label)).toEqual([
-    'browser:7',
-    'browser:8',
-    'browser:9',
-  ])
+  expect(invokeDesktopHost).toHaveBeenCalledExactlyOnceWith('browser.closeMany', {
+    targets: [
+      { label: 'browser:7', nativeLabel: 'guest-browser:7' },
+      { label: 'browser:8', nativeLabel: 'guest-browser:8' },
+      { label: 'browser:9', nativeLabel: 'guest-browser:9' },
+    ],
+  })
 })
 
 function createNavigationModel() {

@@ -900,9 +900,17 @@ export function createElectronCapabilityRouter(
   router.register('browser.close', params =>
     browser.close(stringParam(params, 'label'), optionalStringParam(params, 'expectedNativeLabel'))
   )
-  router.register('browser.closeMany', params =>
-    browser.closeMany(stringArrayParam(params, 'labels') ?? [])
-  )
+  router.register('browser.closeMany', params => {
+    if (!Array.isArray(params.targets)) invalidParam('targets')
+    const targets = Array.from(params.targets, item => {
+      const target = objectValue(item, 'targets')
+      const label = stringParam(target, 'label')
+      const nativeLabel = stringParam(target, 'nativeLabel')
+      if (label !== target.label || nativeLabel !== target.nativeLabel) invalidParam('targets')
+      return { label, nativeLabel }
+    })
+    browser.closeMany(targets)
+  })
   router.register('browser.clearData', params =>
     browser.clearData(
       nullableStringArrayParam(params, 'dataKinds') ?? null,

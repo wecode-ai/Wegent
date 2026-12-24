@@ -108,6 +108,7 @@ function downloadFixtureHtml() {
     <a id="download-recovered-default" download="recovered-default.mp4" href="${DOWNLOAD_FILE_PATH}?name=recovered-default.mp4&body=RECOVERED_DEFAULT_BYTES">Download recovered default</a>
     <a id="download-ask-mode" download="ask-mode.mp4" href="${DOWNLOAD_FILE_PATH}?name=ask-mode.mp4&body=ASK_MODE_BYTES">Download ask mode</a>
     <a id="download-after-ask-mode" download="after-ask-mode.mp4" href="${DOWNLOAD_FILE_PATH}?name=after-ask-mode.mp4&body=AFTER_ASK_MODE_BYTES">Download after ask mode</a>
+    <a id="download-timed" download="hourly.txt" href="${DOWNLOAD_FILE_PATH}?name=hourly.txt&body=HOURLY">Download for timed clear</a>
   </body>
 </html>`
 }
@@ -629,6 +630,71 @@ async function verifyDownloadList(
   }
 }
 
+async function verifyTimedDownloadClear(control, bridgeCall, db, downloadsPath) {
+  const visible = { visible: true, timeoutMs: 5_000 }
+  await clickDownloadLink(bridgeCall, '#download-timed')
+  await settleDownloadNotifications(control, ['hourly.txt'])
+  await control.command('click', '[data-testid="settings-button"]')
+  await control.command('click', '[data-testid="settings-menu-button"]')
+  await control.command('click', '[data-testid="settings-nav-browser"]')
+  const manage = '[data-testid="browser-manage-download_history_title"]'
+  await control.command('waitFor', manage, { timeoutMs: 5_000 })
+  await control.command('scrollIntoView', manage)
+  await control.command('click', manage)
+  const query = '[data-testid="browser-collection-query"]'
+  await control.command('waitFor', query, { timeoutMs: 5_000 })
+  await control.command('scrollIntoView', query)
+  await control.command('fill', query, { value: 'nonexistent-filename' })
+  await control.command('click', '[data-testid="browser-collection-search"]')
+  const empty = { text: '没有匹配的记录', timeoutMs: 5_000 }
+  await control.command('waitFor', '[data-testid="browser-settings-page"]', empty)
+  await control.command('fill', query, { value: 'hourly' })
+  await control.command('click', '[data-testid="browser-collection-search"]')
+  const row = '[data-testid^="browser-download-record-"]'
+  await control.command('waitFor', row, { text: 'hourly.txt', timeoutMs: 5_000 })
+  const terms = () => db.prepare('SELECT count(*) AS n FROM downloads_short_grams').get().n
+  assert.ok(terms() > 0)
+  const clear = '[data-testid="browser-clear-data-button"]'
+  await control.command('scrollIntoView', clear)
+  await control.command('clickWhenEnabled', clear, visible)
+  await control.command('click', '[data-testid="browser-clear-range"]')
+  await control.command('clickWhenEnabled', '[data-testid="browser-clear-range-hour"]', visible)
+  await control.command('waitFor', '[data-testid="browser-clear-range"]', {
+    ...visible,
+    text: '最近一小时',
+  })
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    await control.command('clickWhenEnabled', '[data-testid="browser-clear-data-confirm"]', visible)
+    await control.command('waitFor', '[data-testid="browser-settings-status"]', {
+      text: '无法清除内置浏览器数据',
+      timeoutMs: 5_000,
+    })
+    assert.ok(terms() > 0)
+  } finally {
+    db.exec('ROLLBACK')
+  }
+  await control.command('click', '[data-testid="browser-clear-kind-history"]')
+  await control.command('clickWhenEnabled', '[data-testid="browser-clear-data-confirm"]', visible)
+  await control.command('waitFor', '[data-testid="browser-settings-status"]', {
+    text: '内置浏览器数据已清除',
+    timeoutMs: 5_000,
+  })
+  // A full clear would drop the index. A timed clear must keep it usable and remove matching entries.
+  assert.equal(terms(), 0)
+  assert.equal(
+    db
+      .prepare("SELECT count(*) AS n FROM downloads_search WHERE downloads_search MATCH 'hourly'")
+      .get().n,
+    0
+  )
+  await control.command('waitFor', '[data-testid="browser-settings-page"]', empty)
+  assert.equal(Number(await control.command('getElementCount', row)), 0)
+  assert.equal(await readFile(join(downloadsPath, 'hourly.txt'), 'utf8'), 'HOURLY')
+  await control.command('click', '[data-testid="settings-back-button"]')
+  await control.command('waitFor', DOWNLOAD_BUTTON, visible)
+}
+
 async function verifyClearBrowserData(
   control,
   db,
@@ -819,6 +885,7 @@ export async function verifyBrowserDownloadHistory({
         restartBrowser: () => restartBrowser(fixtureUrl),
       }
     )
+    await verifyTimedDownloadClear(control, bridgeCall, db, downloadsPath)
     await clickDownloadLink(bridgeCall, '#download-before-clear')
     const clearing = await verifyClearBrowserData(
       control,

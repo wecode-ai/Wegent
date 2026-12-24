@@ -255,8 +255,9 @@ export class BrowserHistoryStore {
     })
   }
 
-  clear(since = 0): Promise<void> {
+  clear(since = 0, prerequisite?: Promise<void> | void): Promise<void> {
     return this.run(async () => {
+      if (prerequisite) await prerequisite
       if (since > 0) {
         await this.load()
         const retained = this.entries.filter(entry => entry.visitTimeMs < since)

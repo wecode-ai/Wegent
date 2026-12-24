@@ -1,6 +1,6 @@
 import { recordBrowserStatesDelta } from '@/features/browser-tabs/browserMentions'
 import {
-  closeEmbeddedBrowser,
+  closeEmbeddedBrowsers,
   listenEmbeddedBrowserPanelShortcuts,
   listenEmbeddedBrowserPopupRequests,
   listenEmbeddedBrowserShortcuts,
@@ -293,10 +293,10 @@ export function createDesktopPaneBrowserService(
         )
         if (browser.developmentPreview) installations.add(browser.developmentPreview.installationId)
         delete next[tab]
-        void closeEmbeddedBrowser(browser.label, browser.nativeLabel ?? undefined).catch(error =>
-          console.error('Failed to close Smart app browser with its workspace tab:', error)
-        )
       }
+      void closeEmbeddedBrowsers(removed.map(([, browser]) => browser)).catch(error =>
+        console.error('Failed to close Smart app browsers with their workspace tabs:', error)
+      )
       const closedTabs = new Set(removed.map(([tab]) => tab))
       recordBrowserStatesDelta(states, next, [...closedTabs])
       const snapshot = state.getSnapshot()
@@ -336,6 +336,7 @@ export function createDesktopPaneBrowserService(
     disposePreviews() {
       if (!input) return
       const ids = new Set<string>()
+      const previews: RightWorkspaceBrowserState[] = []
       for (const [tab, browser] of Object.entries(state.getSnapshot().browserStates)) {
         if (!browser?.developmentPreview) continue
         ids.add(browser.developmentPreview.installationId)
@@ -344,10 +345,11 @@ export function createDesktopPaneBrowserService(
           key,
           (resources.smartAppDevelopmentPreviewRequestsRef.current.get(key) ?? 0) + 1
         )
-        void closeEmbeddedBrowser(browser.label, browser.nativeLabel ?? undefined).catch(error =>
-          console.error('Failed to close Smart app browser during workbench disposal:', error)
-        )
+        previews.push(browser)
       }
+      void closeEmbeddedBrowsers(previews).catch(error =>
+        console.error('Failed to close Smart app browsers during workbench disposal:', error)
+      )
       for (const id of ids)
         void stopHarnessAppDevelopmentRuntime(
           id,
