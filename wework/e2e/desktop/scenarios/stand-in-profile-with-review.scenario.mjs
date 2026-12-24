@@ -268,6 +268,15 @@ export function createDesktopScenario(options) {
       await ensureExperimentalFeaturesDisabled(control)
       await openAssistantEntry(control, '[data-testid="personal-stand-in-button"]')
       await verifyGuideExamples(control)
+      const tip = `${GUIDE} [data-testid="capability-tip"]`
+      await control.command('waitFor', tip, {
+        text: '我可以把任务交给你的其他电脑执行',
+        timeoutMs: 5000,
+      })
+      await control.command('clickWhenEnabled', `${tip} [data-testid="capability-tip-toggle"]`)
+      await control.command('waitFor', tip, { text: '允许远程访问本机任务', timeoutMs: 3000 })
+      await control.command('clickWhenEnabled', `${tip} [data-testid="capability-tip-dismiss"]`)
+      await control.command('waitFor', tip, { visible: false, timeoutMs: 3000 })
       await options.captureScreenshot(control, 'review-01-onboarding-desktop.png')
       await control.command('setMainWindowSize', 'body', {
         value: JSON.stringify({ width: 760, height: 850 }),
