@@ -30,18 +30,18 @@ from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.subtask_context import SubtaskContext
 from app.models.task import TaskResource
 from app.models.user import User
-from tests.e2e.terminal_handoff_cancel_protocol import (
+from e2e.terminal_handoff_cancel_protocol import (
     assert_cancel_intent_protocol,
     cancel_is_waiting,
     terminal_is_waiting,
 )
-from tests.e2e.terminal_handoff_frames import (
+from e2e.terminal_handoff_frames import (
     assert_intermediate_frames,
     assert_recovered_terminal_frames,
     publish_callback_probe,
 )
-from tests.e2e.terminal_pipeline_retry import assert_pipeline_retry
-from tests.e2e.terminal_response_attachments import assert_response_attachments
+from e2e.terminal_pipeline_retry import assert_pipeline_retry
+from e2e.terminal_response_attachments import assert_response_attachments
 
 T = TypeVar("T")
 

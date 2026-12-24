@@ -31,7 +31,7 @@ if __name__ == "__main__":
     )
     report = {
         "sha": os.environ["E2E_TEST_SHA"],
-        "command": "uv run --no-sync python tests/e2e/attachment_media_hosting.py",
+        "command": "uv run --no-sync python ../backend-rs/tests/e2e/attachment_media_hosting.py",
         "tests": result.testsRun,
         "failures": len(result.failures),
         "errors": len(result.errors),

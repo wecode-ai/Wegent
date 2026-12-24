@@ -17,8 +17,8 @@ from app.models.delivery import LoopItem, LoopItemCollaborator
 from app.schemas.delivery import LoopItemCreate
 from app.services.channels.dingtalk.sender import DingTalkRobotSender
 from app.services.loop_items.service import loop_item_service
-from tests.e2e._dingtalk_card_server import RecordingDingTalkServer
-from tests.e2e.dingtalk_notification_card_context import (
+from e2e._dingtalk_card_server import RecordingDingTalkServer
+from e2e.dingtalk_notification_card_context import (
     CHANNEL_ID,
     CUSTOM_TEMPLATE_ID,
     _cleanup,

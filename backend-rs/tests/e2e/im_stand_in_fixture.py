@@ -101,7 +101,7 @@ async def run() -> None:
             )
         )
     elif request["operation"] == "protocol":
-        from tests.e2e.dingtalk_ai_card_conversation import run as run_protocol
+        from e2e.dingtalk_ai_card_conversation import run as run_protocol
 
         await run_protocol()
         print(json.dumps({"verified": True}))
