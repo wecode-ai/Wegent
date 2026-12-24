@@ -322,7 +322,7 @@ pub(super) async fn verify(state: &AppState, issue: &str, user: fn(i32) -> Sessi
     assert!(matches!(submit(&mut first).await, Admission::Accepted));
     assert!(matches!(submit(&mut first).await, Admission::Replay));
     first.save(state, "completed", "need logs").await.unwrap();
-    receipts::verify(state, issue, &first.id, user).await;
+    receipts::verify(state, issue, &first.id, &address, user).await;
     let mut second = test_turn(issue, &address, "logs");
     assert!(matches!(submit(&mut second).await, Admission::Accepted));
     assert_eq!(
@@ -342,6 +342,7 @@ pub(super) async fn verify(state: &AppState, issue: &str, user: fn(i32) -> Sessi
         .unwrap()
         .unwrap();
     assert_ne!(address, new);
+    receipts::verify_retired(state, issue, &first.id, user(7)).await;
     assert!(
         instance::set(state, user(7), 3102, Some(address.clone()), false)
             .await

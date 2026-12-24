@@ -5,7 +5,7 @@ mod protocol;
 
 use brz_http_server::StatusCode;
 use brz_mysql::{Json, MysqlResult, MysqlTransaction};
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
@@ -158,9 +158,10 @@ pub(super) async fn dispatch(state: &AppState, cursor: &Mutex<String>) -> MysqlR
             .map(|(id, _)| async move { deliver(state, &id).await }),
     )
     .buffer_unordered(4)
-    .try_collect::<Vec<_>>()
-    .await?;
-    Ok(())
+    // Never drop another in-flight SendMessage on a sibling database error.
+    // The peer may already have accepted it and a replay would be unsafe.
+    .fold(Ok(()), |result, next| std::future::ready(result.and(next)))
+    .await
 }
 
 async fn claim_on(

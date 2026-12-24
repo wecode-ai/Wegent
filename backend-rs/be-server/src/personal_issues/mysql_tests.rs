@@ -266,8 +266,8 @@ async fn verify_assignment_auth(state: &std::sync::Arc<AppState>) -> anyhow::Res
 
 async fn verify_member_dispatch(state: &AppState, base: &str) -> anyhow::Result<()> {
     let db = &state.mysql;
-    db.execute("INSERT INTO loop_items(id,resource_type,status,name,title,project_key,description,metadata,version,next_item_number,created_by_user_id)
-        VALUES ('8123','project','active','Dispatch','Dispatch','DIRECT','',JSON_OBJECT('membership_mode','restricted','task_provider','local'),1,1,7)",()).await?;
+    db.execute("INSERT INTO loop_items(id,resource_type,status,name,title,project_key,description,metadata,version,next_item_number,created_by_user_id,due_at)
+        VALUES ('8123','project','active','Dispatch','Dispatch','DIRECT','',JSON_OBJECT('membership_mode','restricted','task_provider','local'),1,1,7,'1970-01-01 00:00:01')",()).await?;
     db.execute(
         "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,status,role)
         VALUES ('CloudProject',8123,'workspace','2001','approved','Owner'),
@@ -276,8 +276,8 @@ async fn verify_member_dispatch(state: &AppState, base: &str) -> anyhow::Result<
         (),
     )
     .await?;
-    db.execute("INSERT INTO loop_items(id,resource_type,cloud_project_id,user_id,status,description,metadata,version)
-        VALUES ('private-review','project_assistant_roster','8123',8,'active','',JSON_OBJECT('role_id','review','endpoint_ref','local_wework:8:review','display_name','Reviewer'),1)",()).await?;
+    db.execute("INSERT INTO loop_items(id,resource_type,cloud_project_id,user_id,status,description,metadata,version,due_at)
+        VALUES ('private-review','project_assistant_roster','8123',8,'active','',JSON_OBJECT('role_id','review','endpoint_ref','local_wework:8:review','display_name','Reviewer'),1,'1970-01-01 00:00:01')",()).await?;
     let owner = jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &json!({
@@ -2287,6 +2287,7 @@ async fn verify_assistant_reservation(
     let other_feed = crate::stand_in_comment_events::test_query(state, user(7), lookup).await;
     let other = &other_feed["sources"][0]["events"][0];
     assert_eq!(other["standIn"]["userId"], "8");
+    assert_eq!(other["answerToAssignment"], assignment);
     assert!(other["standIn"].get("roleId").is_none());
     assert!(other["standIn"]["deviceId"].is_null());
     assert!(other["standIn"]["taskId"].is_null());

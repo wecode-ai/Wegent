@@ -1,96 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Private readback of exact run receipts. A runtime poll never posts the
-//! result to the Issue and never needs a project or a comment subscription.
+//! A history read is private to its initiator. An active delivery also checks
+//! the current grant and exact publication generation, independently of comments.
 use super::*;
-use crate::collaboration_agent_access::authorization::agent_access;
-use crate::sql_support::{
-    StatementArg::{Int, Str},
-    placeholders,
+use crate::collaboration_agent_access::{
+    authorization::agent_access,
+    instance::{SLOT, SLOT_KEY},
 };
-use std::collections::HashMap;
 
-#[derive(Deserialize, Serialize, PartialEq, Eq, Hash)]
-#[serde(deny_unknown_fields)]
-struct Key {
-    issue_id: String,
-    team_id: i64,
-    run_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Batch {
-    runs: Vec<Key>,
-}
-
-#[derive(FromMysqlRow)]
-struct Entry {
-    issue_id: String,
-    team_id: i64,
-    run_id: String,
-    status: String,
-    output: String,
-    metadata: Json<Value>,
-}
-
-// Run history is the actor's own record. Automated handoff additionally
-// requires live Team access and a current invitation for that agent.
-async fn load(
-    state: &AppState,
-    actor: i32,
-    keys: &[Key],
-    handoff: bool,
-) -> Result<HashMap<Key, Value>, FastApiError> {
-    if keys.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let invited = collaborator_exists("loop_items.id", "?");
-    let output = if handoff {
-        "LEFT(r.description,4096)"
-    } else {
-        "r.description"
-    };
-    let access = if handoff {
-        let agent = agent_access(actor, false);
-        format!(
-            "AND JSON_CONTAINS(loop_items.metadata,
-            JSON_OBJECT('kind','agent','id',r.assignee_team_id),'$.resource_participants')
-            AND EXISTS (SELECT 1 FROM kinds k JOIN users u ON u.id=k.user_id AND u.is_active=TRUE
-                WHERE k.id=r.assignee_team_id AND {agent})"
-        )
-    } else {
-        String::new()
-    };
-    let ids = placeholders(keys.len());
-    let mut args: Vec<_> = keys.iter().map(|key| Str(key.run_id.clone())).collect();
-    args.extend((0..3).map(|_| Int(i64::from(actor))));
-    let rows:Vec<Entry> = state.mysql.fetch_all(
-        format!("SELECT r.id AS run_id,r.loop_item_id AS issue_id,r.assignee_team_id AS team_id,
-            IF(r.status='running' AND r.updated_at<{DATABASE_NOW_SQL} - INTERVAL 6 MINUTE,'failed',r.status) AS status,
-            {output} AS output,r.metadata FROM loop_items r
-            WHERE r.id IN ({ids}) AND r.resource_type='agent_run' AND r.created_by_user_id=?
-            AND EXISTS (SELECT 1 FROM loop_items WHERE loop_items.id=r.loop_item_id AND {LIVE}
-                AND (created_by_user_id=? OR {invited}) {access})"),
-        args).await.map_err(internal)?;
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            let key = Key {
-                issue_id: row.issue_id,
-                team_id: row.team_id,
-                run_id: row.run_id,
-            };
-            let meta = row.metadata.0;
-            let mut data = json!({"run_id":key.run_id,"status":row.status,"output":row.output});
-            if meta["instance_id"].is_string() {
-                data["instance_id"] = meta["instance_id"].clone();
-                data["previous_run_id"] = meta["previous_run_id"].clone();
-            }
-            (key, data)
-        })
-        .collect())
+fn status_sql() -> String {
+    format!(
+        "IF(r.status='running' AND r.updated_at<{DATABASE_NOW_SQL} - INTERVAL 6 MINUTE,'failed',r.status)"
+    )
 }
 
 pub(super) async fn receipt(
@@ -100,15 +22,111 @@ pub(super) async fn receipt(
     team_id: i64,
     run_id: &str,
 ) -> Result<Value, FastApiError> {
-    let key = Key {
-        issue_id: issue_id.into(),
-        team_id,
-        run_id: run_id.into(),
-    };
-    load(state, actor, std::slice::from_ref(&key), false)
-        .await?
-        .remove(&key)
-        .ok_or_else(missing)
+    let invited = collaborator_exists("loop_items.id", "?");
+    let row:Option<(String,String,Json<Value>)> = state.mysql.fetch_optional(
+        format!("SELECT {},r.description,r.metadata FROM loop_items r WHERE r.id=? AND r.resource_type='agent_run'
+        AND r.created_by_user_id=? AND r.assignee_team_id=? AND r.loop_item_id=?
+        AND EXISTS (SELECT 1 FROM loop_items WHERE loop_items.id=r.loop_item_id AND {LIVE}
+            AND (created_by_user_id=? OR {invited}))",status_sql()),
+        (run_id,actor,team_id,issue_id,actor,actor)).await.map_err(internal)?;
+    let (status, output, Json(meta)) = row.ok_or_else(missing)?;
+    let mut data = json!({"run_id":run_id,"status":status,"output":output});
+    if meta["instance_id"].is_string() {
+        data["instance_id"] = meta["instance_id"].clone();
+        data["previous_run_id"] = meta["previous_run_id"].clone();
+    }
+    Ok(data)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reference {
+    issue_id: String,
+    team_id: i64,
+    run_id: Option<String>,
+    instance_id: Option<String>,
+    request_id: Option<String>,
+}
+
+impl Reference {
+    fn resolve(self, actor: i32) -> Result<Value, FastApiError> {
+        let invalid_key = || invalid("Invalid Issue run reference");
+        if self.issue_id.is_empty() || self.issue_id.len() > 64 || self.team_id <= 0 {
+            return Err(invalid_key());
+        }
+        let scope = Scope {
+            actor,
+            team: self.team_id,
+            issue: self.issue_id,
+            instance: self.instance_id,
+        };
+        let run = match (
+            self.run_id,
+            scope.instance.as_ref(),
+            self.request_id.as_deref(),
+        ) {
+            (Some(id), None, None) if !id.is_empty() && id.len() <= 64 => id,
+            (None, Some(_), Some(id)) => scope.run_id(Some(id))?,
+            _ => return Err(invalid_key()),
+        };
+        let mut key = json!({"run_id":run,"issue_id":scope.issue,"team_id":scope.team,"status":"unavailable"});
+        if let Some(request) = self.request_id {
+            key["instance_id"] = json!(scope.instance);
+            key["request_id"] = json!(request);
+        }
+        Ok(key)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Batch {
+    runs: Vec<Reference>,
+}
+
+#[derive(FromMysqlRow)]
+struct Entry {
+    position: i64,
+    instance_id: String,
+    status: String,
+    output: String,
+    truncated: i32,
+}
+
+// The caller can persist a wait before dispatch. Only a currently authorized
+// address can report 'pending' while the new receipt is not yet committed.
+async fn read_batch(
+    state: &AppState,
+    actor: i32,
+    runs: &[Value],
+) -> Result<Vec<Entry>, FastApiError> {
+    let invited = collaborator_exists("loop_items.id", "?");
+    let access = agent_access(actor, false);
+    let status = status_sql();
+    state.mysql.fetch_all(
+        format!("SELECT CAST(c.ord AS SIGNED) AS position,i.task_id AS instance_id,
+            IF(r.id IS NULL,'pending',{status}) AS status,
+            LEFT(COALESCE(r.description,''),4096) AS output,
+            IF(CHAR_LENGTH(LEFT(r.description,4097))>4096,1,0) AS truncated
+        FROM JSON_TABLE(?, '$[*]' COLUMNS(
+            ord FOR ORDINALITY, issue_id VARCHAR(64) PATH '$.issue_id', team_id BIGINT PATH '$.team_id',
+            run_id VARCHAR(64) PATH '$.run_id',instance_id VARCHAR(128) PATH '$.instance_id')) c
+        JOIN kinds k ON k.id=c.team_id
+        JOIN users u ON u.id=k.user_id AND u.is_active=TRUE
+        JOIN loop_items i ON i.id=SHA2(CONCAT('{SLOT_KEY}:',k.id),256) AND {SLOT}
+        LEFT JOIN loop_items r ON r.id=JSON_UNQUOTE(c.run_id)
+        WHERE {access}
+          AND EXISTS(SELECT 1 FROM loop_items WHERE loop_items.id=JSON_UNQUOTE(c.issue_id)
+            AND CAST(loop_items.id AS BINARY)=CAST(c.issue_id AS BINARY) AND {LIVE}
+            AND (created_by_user_id=? OR {invited})
+            AND JSON_CONTAINS(loop_items.metadata,JSON_OBJECT('kind','agent','id',k.id),'$.resource_participants'))
+          AND (c.instance_id IS NULL OR CAST(i.task_id AS BINARY)=CAST(c.instance_id AS BINARY))
+          AND ((r.id IS NULL AND c.instance_id IS NOT NULL) OR (
+            r.resource_type='agent_run' AND r.created_by_user_id=? AND r.assignee_team_id=k.id
+            AND CAST(r.id AS BINARY)=CAST(c.run_id AS BINARY)
+            AND CAST(r.loop_item_id AS BINARY)=CAST(c.issue_id AS BINARY)
+            AND CAST(r.metadata->>'$.instance_id' AS BINARY)=CAST(i.task_id AS BINARY)))"),
+        (Json(runs),actor,actor,actor)).await.map_err(internal)
 }
 
 #[brz_http_server::post("/api/v1/personal-issues/agent-run-receipts", api_log = false)]
@@ -117,31 +135,23 @@ async fn batch_receipts(
     #[auth] user: SessionUser,
     body: Batch,
 ) -> Result<Value, FastApiError> {
-    if body.runs.len() > 32
-        || body.runs.iter().any(|key| {
-            key.issue_id.is_empty()
-                || key.issue_id.len() > 64
-                || key.team_id <= 0
-                || key.run_id.is_empty()
-                || key.run_id.len() > 64
-        })
-    {
-        return Err(invalid("Invalid Issue run receipt request"));
+    if body.runs.len() > 32 {
+        return Err(invalid("Too many Issue run receipts"));
     }
-    let rows = load(state, user.id, &body.runs, true).await?;
-    let runs = body
+    let mut runs = body
         .runs
         .into_iter()
-        .map(|key| {
-            let mut value = rows
-                .get(&key)
-                .cloned()
-                .unwrap_or_else(|| json!({"run_id":key.run_id,"status":"unavailable"}));
-            value["issue_id"] = json!(key.issue_id);
-            value["team_id"] = json!(key.team_id);
-            value
-        })
-        .collect::<Vec<_>>();
+        .map(|key| key.resolve(user.id))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !runs.is_empty() {
+        for row in read_batch(state, user.id, &runs).await? {
+            let item = &mut runs[row.position as usize - 1];
+            item["instance_id"] = json!(row.instance_id);
+            item["status"] = json!(row.status);
+            item["output"] = json!(row.output);
+            item["output_truncated"] = json!(row.truncated != 0);
+        }
+    }
     Ok(json!({"runs":runs}))
 }
 
@@ -158,20 +168,49 @@ fn only_post_is_registered_for_private_run_readback() {
 }
 
 #[cfg(test)]
-pub(super) async fn verify(state: &AppState, issue: &str, run: &str, user: fn(i32) -> SessionUser) {
-    let request = |team_id| Key {
-        issue_id: issue.into(),
-        team_id,
-        run_id: run.into(),
+pub(super) async fn verify(
+    state: &AppState,
+    issue: &str,
+    run: &str,
+    address: &str,
+    user: fn(i32) -> SessionUser,
+) {
+    let request = |team_id| json!({"issue_id":issue,"team_id":team_id,"run_id":run});
+    let pending = |request| json!({"issue_id":issue,"team_id":3102,"instance_id":address,"request_id":request});
+    let batch = || {
+        serde_json::from_value(
+            json!({"runs":[request(3102),request(3101),pending("first"),pending("future")]}),
+        )
+        .unwrap()
     };
-    let batch = || Batch {
-        runs: vec![request(3102), request(3101)],
-    };
+    for invalid in [
+        json!({"issue_id":issue,"team_id":3102,"request_id":"first"}),
+        json!({"issue_id":issue,"team_id":3102,"request_id":"first","instance_id":address,"run_id":run}),
+    ] {
+        let mixed = serde_json::from_value(json!({"runs":[invalid]})).unwrap();
+        assert!(batch_receipts(state, user(7), mixed).await.is_err());
+    }
     let data = batch_receipts(state, user(7), batch()).await.unwrap();
     assert_eq!(data["runs"][0]["status"], "completed");
     assert_eq!(data["runs"][0]["output"], "need logs");
     assert_eq!(data["runs"][1]["status"], "unavailable");
+    assert_eq!(data["runs"][2]["run_id"], run);
+    assert_eq!(data["runs"][2]["request_id"], "first");
+    assert_eq!(data["runs"][2]["status"], "completed");
+    assert_eq!(data["runs"][3]["status"], "pending");
     let outsider = batch_receipts(state, user(8), batch()).await.unwrap();
     assert_eq!(outsider["runs"][0]["status"], "unavailable");
     assert!(outsider["runs"][0].get("output").is_none());
+}
+
+#[cfg(test)]
+pub(super) async fn verify_retired(state: &AppState, issue: &str, run: &str, user: SessionUser) {
+    let batch =
+        serde_json::from_value(json!({"runs":[{"issue_id":issue,"team_id":3102,"run_id":run}]}))
+            .unwrap();
+    let historical = receipt(state, user.id, issue, 3102, run).await.unwrap();
+    assert_eq!(historical["output"], "need logs");
+    let data = batch_receipts(state, user, batch).await.unwrap();
+    assert_eq!(data["runs"][0]["status"], "unavailable");
+    assert!(data["runs"][0].get("output").is_none());
 }

@@ -1141,6 +1141,7 @@ async fn write_comment(
     message.metadata["stand_in"] = json!({
         "user_id":author_id, "role_id":assistant.role,
         "device_id":assistant.device, "task_id":assistant.task, "binding_id":assistant.binding,
+        "assignment_id":issue.metadata.0.assignment_id,
     });
     insert_message_on(tx, &message).await?;
     crate::stand_in_comment_events::enqueue_comment_on(

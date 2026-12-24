@@ -155,6 +155,9 @@ pub async fn create_with_preferences_on(
     let pending = prepare(user, kind, title, body, payload, preferences);
     if pending.stored {
         let id = pending.id();
+        let title = pending.notification["title"]
+            .as_str()
+            .expect("notification title");
         let url = pending.notification["url"].as_str().unwrap_or_default();
         let now = Utc::now().naive_utc();
         tx.execute("INSERT INTO wework_notifications (id,user_id,actor_user_id,kind,title,body,url,payload,created_at,is_read,read_status_changed_at) VALUES (?,?,?,?,?,?,?,?,?,false,?)",(id,user,actor,kind,title,body,url,Json(pending.notification["payload"].clone()),now,now)).await?;
@@ -235,6 +238,12 @@ pub fn prepare_with_id(
         url.push_str("/comments/");
         url.push_str(&encode(comment));
     }
+    // The Issue title can already span 255 characters before adding an
+    // assignment prefix. Truncate the preview only, preserving the payload.
+    let title = title
+        .char_indices()
+        .nth(256)
+        .map_or(title, |(end, _)| &title[..end]);
     Pending {
         notification: json!({"id":id,"user_id":user,"kind":kind,"title":title,"body":body,"url":url,"payload":payload}),
         channels,
@@ -264,10 +273,7 @@ pub async fn stand_in_start_failure_on(
             "助理未能启动。请检查助理的运行环境后重试。",
         ),
     };
-    let notification_title = format!("助理启动失败：{title}")
-        .chars()
-        .take(256)
-        .collect::<String>();
+    let notification_title = format!("助理启动失败：{title}");
     create_on(
         tx,
         user,
@@ -818,6 +824,24 @@ mod tests {
         assert!(selected.system);
         assert!(!selected.im);
     }
+    #[test]
+    fn a_full_issue_title_still_fits_the_prefixed_inbox_notice() {
+        let title = "审".repeat(255);
+        let notice = prepare(
+            7,
+            "issue_dispatch_assignment",
+            &format!("新任务：{title}"),
+            "",
+            json!({"taskTitle": title}),
+            None,
+        );
+        assert_eq!(
+            notice.fields()["title"],
+            format!("新任务：{}", "审".repeat(252))
+        );
+        assert_eq!(notice.fields()["payload"]["taskTitle"], title);
+    }
+
     #[test]
     fn notification_ids_are_uuid4() {
         let id = uuid();

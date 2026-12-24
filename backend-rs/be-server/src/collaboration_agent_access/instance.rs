@@ -29,8 +29,8 @@ struct Publication {
     enabled: bool,
 }
 
-const SLOT_KEY: &str = "collaboration-instance";
-const SLOT: &str="i.resource_type='agent_instance'
+pub(crate) const SLOT_KEY: &str = "collaboration-instance";
+pub(crate) const SLOT: &str="i.resource_type='agent_instance'
             AND i.assignee_team_id=k.id AND i.created_by_user_id=k.user_id
             AND i.status='active' AND CAST(i.metadata->>'$.namespace' AS BINARY)=CAST(k.namespace AS BINARY)";
 

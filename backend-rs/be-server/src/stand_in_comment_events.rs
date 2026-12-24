@@ -366,6 +366,7 @@ struct Issue {
     tags: Option<Json<Value>>,
     status_history: Option<Json<Value>>,
     assignee_user_id: Option<i64>,
+    assignment_id: Option<String>,
     independent_access: bool,
     related: bool,
     participant: bool,
@@ -400,6 +401,8 @@ async fn read_issues(
             CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.security_level')),'null')
                 AS CHAR CHARACTER SET utf8mb4) AS security_level,
             status, JSON_EXTRACT(metadata,'$.tags') AS tags, {status_history} AS status_history, assignee_user_id,
+            CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.assignment_id')),'null')
+                AS CHAR CHARACTER SET utf8mb4) AS assignment_id,
             {invitation} AS participant,
             COALESCE((created_by_user_id={user} OR {invitation}),false) AS independent_access,
             COALESCE(({related}),false) AS related
@@ -532,6 +535,16 @@ fn render_event(
         Value::Null
     };
     let assistant = stand_in(row, viewer);
+    // An authenticated assignee publication is a directed answer only for the
+    // live assignment. Never use an assistant label or unverified mention.
+    let assignment = issue.assignment_id.as_ref().filter(|id| {
+        issue.project_id.is_none()
+            && row.sender_type == "agent"
+            && metadata["stand_in"]["assignment_id"].as_str() == Some(id.as_str())
+            && issue
+                .assignee_user_id
+                .is_some_and(|user| assistant["userId"] == user.to_string())
+    });
     let tags = issue
         .tags
         .as_ref()
@@ -547,6 +560,7 @@ fn render_event(
         "sequence":event.sequence, "automationDepth":event.metadata.0["automationDepth"].as_i64().unwrap_or(4), "projectStore": if issue.project_id.is_some() {"cloud"} else {"independent"},
         "projectId":issue.project_id, "issueId":issue.id, "commentId":row.message_id,
         "issueStatus":issue.status, "issueTags":tags, "assigneeUserId":issue.assignee_user_id, "isParticipant":issue.participant,
+        "answerToAssignment":assignment,
         "replyToCommentId":view["replyToMessageId"], "generationSource":view["generationSource"],
         "publicationSource":view["publicationSource"], "actorUserId":actor,
         "mentions":mentions, "standIn":assistant, "replyToStandIn":reply_to,
