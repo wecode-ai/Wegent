@@ -309,6 +309,22 @@ export function useEscapeKey(
   }, [enabled, scope]);
 }
 
+/** Apply an explicit focus request during commit, before a closing layer restores focus. */
+export function useCommitFocusRequest(
+  target: RefObject<HTMLElement | null>,
+  request?: string | number | object,
+  {
+    enabled = true,
+    preventScroll = false,
+  }: { enabled?: boolean; preventScroll?: boolean } = {},
+): void {
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    const node = target.current;
+    if (node?.isConnected) node.focus({ preventScroll });
+  }, [target, request, enabled, preventScroll]);
+}
+
 /** Apply an explicit UI focus request after commit, cancelling a deferred focus when replaced. */
 export function useFocusRequest(
   target: RefObject<HTMLElement | null>,

@@ -92,6 +92,50 @@ pub(crate) static MEDIA_TOOLS: &[Tool] = &[Tool {
     generated_docstring: true,
 }];
 
+#[brz_http_server::get("/mcp/media-understanding/sse", access = public)]
+async fn internal_media_understanding_sse_get(
+    #[inject(state)] state: &AppState,
+    #[header("authorization")] authorization: Option<McpHeader<'_>>,
+    #[header("host")] host: Option<McpHeader<'_>>,
+    #[header("accept")] accept: Option<McpHeader<'_>>,
+    #[header("mcp-protocol-version")] protocol_version: Option<McpHeader<'_>>,
+    #[header("last-event-id")] last_event_id: Option<McpHeader<'_>>,
+    #[header("origin")] origin: Option<McpHeader<'_>>,
+) -> Response {
+    media_understanding_sse_get(
+        state,
+        authorization,
+        host,
+        accept,
+        protocol_version,
+        last_event_id,
+        origin,
+    )
+    .await
+}
+
+#[brz_http_server::post("/mcp/media-understanding/sse", access = public)]
+async fn internal_media_understanding_sse_post(
+    #[inject(state)] state: &AppState,
+    #[header("accept")] accept: Option<&str>,
+    #[header("content-type")] content_type: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("authorization")] authorization: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+    body: &[u8],
+) -> Response {
+    media_understanding_sse_post(
+        state,
+        accept,
+        content_type,
+        protocol_version,
+        authorization,
+        origin,
+        body,
+    )
+    .await
+}
+
 /// Open the server-to-client stream for the stateless MCP transport.
 #[brz_http_server::get("/api/mcp/media-understanding/sse", access = public)]
 async fn media_understanding_sse_get(

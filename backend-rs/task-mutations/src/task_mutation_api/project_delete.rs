@@ -282,7 +282,7 @@ async fn cleanup(
         }
     }
 
-    if executors.is_empty() && !cleanup_chat_sandbox && (standalone || !devices.is_empty()) {
+    if (standalone || !devices.is_empty()) && executors.is_empty() && !cleanup_chat_sandbox {
         return Outcome::Deleted;
     }
 
@@ -885,8 +885,12 @@ mod tests {
         );
         assert!(cleanup_chat_sandbox);
         assert_eq!(
-            project_runtime_refs(true, refs[..2].to_vec(), true, false),
-            Err(Outcome::Queued)
+            project_runtime_refs(true, refs[..2].to_vec(), true, false).unwrap_err(),
+            Outcome::Queued
+        );
+        assert_eq!(
+            project_runtime_refs(true, refs[..2].to_vec(), false, true).unwrap(),
+            (vec![], false)
         );
         let device = (None, "device-route".into());
         assert_eq!(

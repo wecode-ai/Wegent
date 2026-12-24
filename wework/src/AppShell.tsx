@@ -125,6 +125,11 @@ function AppShellContent() {
             backendUrl: cloudConnection.backendUrl,
             socketBaseUrl: cloudConnection.socketBaseUrl,
             isConnected: cloudConnection.isConnected,
+            restorePluginScope:
+              cloudConnection.credentialMode === 'desktop_refresh' &&
+              (cloudConnection.status === 'restoring' ||
+                cloudConnection.status === 'error' ||
+                cloudConnection.status === 'connecting'),
             token: cloudConnection.token,
             user: cloudConnection.user,
             preferencesLoaded: appPreferences?.loaded ?? false,
@@ -137,6 +142,8 @@ function AppShellContent() {
       cloudConnection.backendUrl,
       cloudConnection.socketBaseUrl,
       cloudConnection.isConnected,
+      cloudConnection.credentialMode,
+      cloudConnection.status,
       cloudConnection.token,
       cloudConnection.user,
       appPreferences?.loaded,

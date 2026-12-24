@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { useOptionalAppearance } from '@/features/appearance/index'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { PluginPublicationRequestItem } from '@/types/api'
-import type { PluginConnectorAuthState } from '@/api/local/localConnectorAuth'
+import type { PluginDetailAuthState } from '@/api/local/localConnectorAuth'
 import { Switch } from '@wegent/collaboration/controls/Switch'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
@@ -72,7 +72,7 @@ interface PluginDetailViewProps {
   onSyncToAccount?: () => void
   syncToAccountDisabled?: boolean
   onManageConnector?: (slug: string, action?: 'logout') => void
-  connectorAuthBySlug?: Record<string, PluginConnectorAuthState>
+  connectorAuthBySlug?: Record<string, PluginDetailAuthState>
   connectorAuthBusySlug?: string | null
   onOpenConfiguration?: () => void
   configurationBusy?: boolean

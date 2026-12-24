@@ -67,6 +67,15 @@ export class PhoneLocalModelStore {
   private mutation: Promise<unknown> = Promise.resolve()
   private listeners = new Set<() => void>()
   private synchronizations = new WeakMap<object, Promise<void>>()
+  private syncedModels = new WeakMap<
+    object,
+    {
+      generation: number
+      model: string | undefined
+      providers: object
+      local: object
+    }
+  >()
   private appliedCatalogs = new WeakMap<object, { generation?: number; key: string }>()
 
   subscribe(listener: () => void): () => void {
@@ -98,13 +107,28 @@ export class PhoneLocalModelStore {
   }
 
   sync(
-    runtime: Pick<LocalRuntime, 'request'> & Partial<Pick<LocalRuntime, 'status'>>,
-    selectedModelId?: string
+    runtime: Pick<LocalRuntime, 'request'> & { status?: { generation: number } },
+    selectedModelId?: string,
+    reuseForQueue = false
   ): Promise<void> {
     const previous = this.synchronizations.get(runtime) ?? Promise.resolve()
     const operation = previous
       .catch(() => undefined)
       .then(async () => {
+        const generation = runtime.status?.generation
+        const providers = phoneModelProviders.configurationVersion
+        const local = this.mutation
+        const synced = this.syncedModels.get(runtime)
+        if (
+          reuseForQueue &&
+          generation !== undefined &&
+          synced?.generation === generation &&
+          synced.model === selectedModelId &&
+          synced.providers === providers &&
+          synced.local === local
+        )
+          return
+        this.syncedModels.delete(runtime)
         const configuration = await phoneModelProviders.runtimeConfiguration()
         // A pending provider edit must never prevent an existing standalone or official model from running.
         if (selectedModelId === undefined || configuration.catalogByModel.has(selectedModelId))
@@ -121,13 +145,15 @@ export class PhoneLocalModelStore {
             modelConfig: model.modelConfig,
           })),
         })
+        if (generation !== undefined && generation === runtime.status?.generation)
+          this.syncedModels.set(runtime, { generation, model: selectedModelId, providers, local })
       })
     this.synchronizations.set(runtime, operation)
     return operation
   }
 
   private async prepareProviderCatalog(
-    runtime: Pick<LocalRuntime, 'request'> & Partial<Pick<LocalRuntime, 'status'>>,
+    runtime: Pick<LocalRuntime, 'request'> & { status?: { generation: number } },
     catalogByModel: Map<string, Record<string, unknown>>
   ): Promise<void> {
     const models = [...catalogByModel.values()]

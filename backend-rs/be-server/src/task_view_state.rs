@@ -14,7 +14,7 @@ use wegent_task_mutations::ProjectDeletionEffects;
 
 impl ProjectDeletionEffects for AppState {
     fn standalone(&self) -> bool {
-        runs_standalone_package_chat(
+        can_stop_embedded_chat(
             env_or_dotenv("STANDALONE_MODE").as_deref(),
             &wegent_responses_streaming::routing::chat_shell_mode(),
         )
@@ -31,7 +31,7 @@ impl ProjectDeletionEffects for AppState {
     }
 }
 
-fn runs_standalone_package_chat(standalone: Option<&str>, chat_shell_mode: &str) -> bool {
+fn can_stop_embedded_chat(standalone: Option<&str>, chat_shell_mode: &str) -> bool {
     // HTTP Chat Shell owns its workers outside the embedded Python process.
     chat_shell_mode == "package"
         && standalone.is_some_and(|value| {
@@ -70,13 +70,13 @@ pub(crate) fn mutations(app: &AppState) -> wegent_task_mutations::TaskMutationsS
 
 #[cfg(test)]
 mod tests {
-    use super::runs_standalone_package_chat;
+    use super::can_stop_embedded_chat;
 
     #[test]
-    fn embedded_chat_requires_standalone_package_mode() {
-        assert!(runs_standalone_package_chat(Some(" TRUE "), "package"));
-        assert!(!runs_standalone_package_chat(Some("true"), "http"));
-        assert!(!runs_standalone_package_chat(Some("false"), "package"));
-        assert!(!runs_standalone_package_chat(None, "package"));
+    fn embedded_stop_is_used_only_for_standalone_package_mode() {
+        assert!(can_stop_embedded_chat(Some(" TRUE "), "package"));
+        assert!(!can_stop_embedded_chat(Some("true"), "http"));
+        assert!(!can_stop_embedded_chat(Some("false"), "package"));
+        assert!(!can_stop_embedded_chat(None, "package"));
     }
 }

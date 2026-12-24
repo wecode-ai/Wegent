@@ -183,6 +183,8 @@ test('reports disconnection before negotiation as retryable readiness instead of
     const disconnected = once(transport, 'close')
     fixture.disconnect()
     await disconnected
+    assert.throws(() => client.describe(), { code: 'runtime_not_ready' })
+    const identity = client.describe({ waitForReconnect: true })
     await assert.rejects(
       async () => client.request('executor.health'),
       error =>
@@ -190,7 +192,8 @@ test('reports disconnection before negotiation as retryable readiness instead of
         error.code === 'runtime_not_ready' &&
         error.retryable
     )
-    await waitFor(() => fixture.connectionCount() >= 2 && transport.authenticated)
+    assert.equal((await identity).device_id, 'local-device')
+    assert.ok(fixture.connectionCount() >= 2 && transport.authenticated)
     assert.deepEqual(await client.request('executor.health'), { healthy: true })
     assert.throws(() => client.request('untrusted.execute'), { code: 'method_not_allowed' })
   } finally {

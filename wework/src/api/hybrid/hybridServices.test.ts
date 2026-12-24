@@ -201,6 +201,37 @@ test('keeps an unresolved task off the relay and rediscovers the local device wh
   expect(remoteRequest).not.toHaveBeenCalled()
 })
 
+test('rejects a side chat before the remote App HTTP transport can discard the source', async () => {
+  status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
+  const app = {
+    id: 2,
+    device_id: 'remote',
+    device_type: 'app',
+    name: 'Remote',
+    status: 'online',
+    execution_target_id: 'remote-runtime',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+  }
+  const fetch = vi.fn(async (url: string) =>
+    url.endsWith('/runtime-work/create')
+      ? Response.json({ accepted: true, taskId: 'child', deviceId: app.execution_target_id })
+      : Response.json({ items: [app] })
+  )
+  vi.stubGlobal('fetch', fetch)
+  const { runtimeWorkApi, cloudBackgroundApi } = createServices()
+  const devices = await cloudBackgroundApi!.listDevices!()
+  expect(devices).toContainEqual(expect.objectContaining({ device_id: app.execution_target_id }))
+  const source = { ...task, deviceId: app.execution_target_id, runtime: 'acp' } as const
+  const create = { ...source, taskId: 'child', message: 'question', ephemeral: true }
+  await expect(
+    runtimeWorkApi!.createRuntimeTask({ ...create, sideSource: source })
+  ).rejects.toThrow('remote-app-side-source-unsupported')
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(remoteRequest).not.toHaveBeenCalled()
+  await expect(runtimeWorkApi!.createRuntimeTask(create)).resolves.toMatchObject({ accepted: true })
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
 test('refreshes an offline relay on demand and reuses the recovered route', async () => {
   status.mockResolvedValue({ running: false, deviceId: 'desktop' })
   const remote = { id: 2, device_id: 'remote', device_type: 'remote', name: 'Remote' }
@@ -211,7 +242,12 @@ test('refreshes an offline relay on demand and reuses the recovered route', asyn
   vi.stubGlobal('fetch', devices)
   remoteRequest.mockResolvedValue({ accepted: true })
   const { runtimeWorkApi, cloudBackgroundApi } = createServices()
-  await cloudBackgroundApi!.listDevices!()
+  const { signal } = new AbortController()
+  await cloudBackgroundApi!.listDevices!({ signal, deletedDeviceIds: ['old-host'] })
+  await expect(cloudBackgroundApi!.listRuntimeWork!({ signal })).resolves.toMatchObject({
+    projects: [],
+  })
+  expect(devices).toHaveBeenCalledTimes(1)
 
   const address = { ...task, deviceId: remote.device_id }
   for (const message of ['resume', 'continue']) {

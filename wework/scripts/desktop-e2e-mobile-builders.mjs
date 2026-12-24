@@ -23,3 +23,14 @@ export {
 } from '../electron/src/host/model-interface-runtime.ts'
 export { getProjectWorkPreferenceKey } from '../../packages/chat-core/src/project-work-preferences.ts'
 export { ProjectWorkPreferences } from '../../wework-mobile/src/services/projectWorkPreferences.ts'
+export { createDevicePinSessions } from '../../wework-mobile/src/services/devicePinSession.ts'
+export { RuntimeSessionCache } from '../../wework-mobile/src/services/runtimeSessionCache.ts'
+export { selectedOnlineDeviceId } from '../../wework-mobile/src/domain/deviceOrdering.ts'
+export {
+  FollowUpQueue,
+  FollowUpRegistry,
+  pendingMessage,
+} from '../../wework-mobile/src/domain/followUpQueue.ts'
+export { RuntimeTaskLifecycleProjection } from '../../wework-mobile/src/domain/runtimeTaskLifecycle.ts'
+export { remoteMessages } from '../../wework-mobile/src/services/remoteMessages.ts'
+export { hydrateRuntimeTranscript } from '../../wework-mobile/src/domain/runtimeTranscriptHydration.ts'

@@ -40,7 +40,13 @@ export async function runIsolatedDatabasePython(
         ...process.env,
         UV_NO_SYNC: '0',
         UV_NO_EDITABLE: '0',
-        PYTHONPATH: [join(repository, 'backend'), repository, process.env.PYTHONPATH]
+        PYTHONSAFEPATH: '1',
+        PYTHONPATH: [
+          join(repository, 'backend-rs/tests/.legacy'),
+          join(repository, 'backend'),
+          repository,
+          process.env.PYTHONPATH,
+        ]
           .filter(Boolean)
           .join(delimiter),
         ...(request ? { WEGENT_ISOLATED_DATABASE_REQUEST: JSON.stringify(request) } : {}),
@@ -65,7 +71,7 @@ export async function removeExecutorSessionProof(input: {
   user_id: number
 }): Promise<{ removed: number; sessions: Array<Record<string, unknown>> }> {
   const output = await runIsolatedDatabasePython(
-    'tests/e2e_remove_executor_session.py',
+    '../backend-rs/tests/e2e/e2e_remove_executor_session.py',
     input,
     30_000
   )
@@ -77,7 +83,7 @@ export async function inspectExecutorSessionProof(input: {
   user_id: number
 }): Promise<{ sessions: Array<Record<string, unknown>> }> {
   const output = await runIsolatedDatabasePython(
-    'tests/e2e_remove_executor_session.py',
+    '../backend-rs/tests/e2e/e2e_remove_executor_session.py',
     { ...input, operation: 'inspect' },
     30_000
   )

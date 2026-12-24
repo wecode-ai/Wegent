@@ -20,11 +20,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
 from app.models.kind import Kind
-from app.models.resource_member import ResourceMember
 from app.models.share_link import ResourceType
 from app.models.user import User
 from app.services.webhook_notification import Notification, webhook_notification_service
-from app.stores.tasks import task_store
 
 logger = logging.getLogger(__name__)
 
@@ -68,22 +66,6 @@ def _get_resource_info(
         if kb:
             spec = kb.json.get("spec", {})
             return spec.get("name", ""), kb.user_id
-    elif resource_type == ResourceType.TEAM.value:
-        team = (
-            db.query(Kind)
-            .filter(
-                Kind.id == resource_id,
-                Kind.kind == "Team",
-            )
-            .first()
-        )
-        if team:
-            spec = team.json.get("spec", {})
-            return spec.get("name", team.name), team.user_id
-    elif resource_type == ResourceType.TASK.value:
-        task = task_store.get_by_id(db, task_id=resource_id)
-        if task:
-            return task.name, task.user_id
 
     return None, None
 

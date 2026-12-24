@@ -118,6 +118,15 @@ pub async fn build_execution_request(
     request::build_execution_request(&services(state), input, preload_skills, generation).await
 }
 
+pub(crate) async fn prepare_chat_turn(
+    state: &AppState,
+    input: &BuildExecutionRequestInput<'_>,
+) -> Result<ExecutionRequest, FastApiError> {
+    authorize_pipeline_turn(state, input).await?;
+    let runtime_model = super::socket_runtime_model::resolve(state, input, None).await?;
+    request::prepare_chat_turn(&services(state), input, runtime_model).await
+}
+
 pub(crate) async fn build_chat_execution_request(
     state: &AppState,
     input: &BuildExecutionRequestInput<'_>,
@@ -173,6 +182,16 @@ pub(crate) async fn build_subscription_execution_request(
     preload_skills: &[Value],
 ) -> Result<ExecutionRequest, FastApiError> {
     request::build_subscription_execution_request(&services(state), input, preload_skills).await
+}
+
+/// The reservation handler already verified Team use access before committing
+/// this fresh turn. Compile the same Team snapshot, including pipeline stage 0.
+pub(crate) async fn prepare_reserved_turn(
+    state: &AppState,
+    input: &BuildExecutionRequestInput<'_>,
+) -> Result<ExecutionRequest, FastApiError> {
+    let model = super::socket_runtime_model::resolve(state, input, None).await?;
+    request::build_background_execution_request(&services(state), input, model).await
 }
 
 pub(crate) async fn build_background_execution_request(

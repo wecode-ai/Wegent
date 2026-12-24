@@ -262,7 +262,7 @@ pub(crate) fn request_reconcile(installed_id: Option<u64>) {
             let request = match installed_id {
                 Some(id) => ReconciliationRequest::Target(id),
                 None => {
-                    endpoint.pending_logins.wake();
+                    endpoint.pending_logins.wake(true);
                     ReconciliationRequest::Audit
                 }
             };
@@ -512,6 +512,9 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
     *endpoint()
         .lock()
         .expect("plugin broker endpoint lock poisoned") = Some(endpoint_value.clone());
+    if !cloud {
+        endpoint_value.pending_logins.sync_ready.notify_one();
+    }
     Ok(RunningBroker {
         endpoint: endpoint_value,
         cancel,
@@ -621,7 +624,16 @@ async fn run_authorized_request<T: super::PluginAuthTransport>(
     tokio::select! {
         result = async {
             let (request, checksum) = prepare.await?;
-            super::execution::execute_checked(transport, &home, request, checksum.as_deref(), admit).await
+            let permit = super::local_lifecycle::CommandPermit::acquire(
+                request.installed_plugin_id, &request.connector_slug
+            ).await?;
+            if permit.revoking {
+                return Err(AuthError("plugin_auth_disconnected"));
+            }
+            super::execution::execute_checked(transport, &home, request, checksum.as_deref(), &|| {
+                permit.check()?;
+                admit()
+            }).await
         } => result,
         _ = cancelled.changed() => Err(AuthError("plugin_auth_execution_cancelled")),
     }

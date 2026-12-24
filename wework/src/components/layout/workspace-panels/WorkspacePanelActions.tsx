@@ -5,6 +5,7 @@ import type { WorkspaceSessionApi } from '@/features/workbench/workbenchServices
 import { useLocalWorkspaceOpeners } from '@/hooks/useLocalWorkspaceOpeners'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
+  isAppDevice,
   supportsCloudSessions,
   supportsLocalTerminalLaunch,
   supportsRemoteCodeServerSessions,
@@ -22,7 +23,6 @@ import {
   pickLocalWorkspaceOpenerExe,
 } from '@/lib/local-terminal'
 import {
-  DEFAULT_LOCAL_WORKSPACE_OPENER_ID,
   LOCAL_WORKSPACE_OPENERS,
   localWorkspaceOpenerLabel,
   type LocalWorkspaceOpenerId,
@@ -56,14 +56,15 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
-import { DESKTOP_TOP_BAR_BUTTON_CLASS } from '../DesktopTopBar'
-import { LocalWorkspaceOpenerIcon, LocalWorkspaceOpenerPicker } from './LocalWorkspaceOpenerMenu'
+import { PANE_HEADER_BUTTON_CLASS } from '../paneHeaderStyles'
+import { LocalWorkspaceOpenerIcon, WorkspaceOpenerPicker } from './LocalWorkspaceOpenerMenu'
 
 interface WorkspaceTargetActionsProps {
   currentProject?: ProjectWithTasks | null
   devices?: DeviceInfo[]
   workspaceTarget?: WorkspaceTarget | null
   workspaceSessionApi?: WorkspaceSessionApi
+  onBrowseFiles?: () => void
 }
 
 export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
@@ -71,6 +72,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
   devices = [],
   workspaceTarget = null,
   workspaceSessionApi,
+  onBrowseFiles,
 }: WorkspaceTargetActionsProps) {
   const { t } = useTranslation('common')
   const [ideLoading, setIdeLoading] = useState(false)
@@ -84,6 +86,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
     : undefined
   const remoteWorkspaceSession = Boolean(
     workspaceTarget?.workspaceSource === 'remote' ||
+    (codeServerDevice && isAppDevice(codeServerDevice)) ||
     (codeServerDevice &&
       (supportsCloudSessions(codeServerDevice, codeServerProjectDeviceId) ||
         supportsRemoteSessions(codeServerDevice, codeServerProjectDeviceId)))
@@ -113,19 +116,19 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
   )
 
   const openers = useLocalWorkspaceOpeners(localWorkspaceEnabled)
-  const catalog = useMemo(
-    () => visibleWorkspaceOpeners(openers.data ?? [], openerDisplayPreferences),
-    [openers.data, openerDisplayPreferences]
-  )
-  const openerAvailability = catalog
-    ? Object.fromEntries(catalog.map(item => [item.id, item.available]))
-    : null
-  const openerLabels = Object.fromEntries(
-    (catalog ?? []).map(item => [item.id, localWorkspaceOpenerLabel(item, t)])
+  const availableOpeners = useMemo(
+    () =>
+      localWorkspaceEnabled
+        ? visibleWorkspaceOpeners(openers.data ?? [], openerDisplayPreferences).filter(
+            item => item.available
+          )
+        : [],
+    [localWorkspaceEnabled, openers.data, openerDisplayPreferences]
   )
   const refreshLocalWorkspaceOpeners = openers.refresh
-  const openerLoadError =
-    openers.status === 'error'
+  const openerLoadError = !localWorkspaceEnabled
+    ? null
+    : openers.status === 'error'
       ? String(openers.error)
       : workspaceOpenerShortcutErrorMessage(
           openers.data?.find(opener => opener.shortcutError)?.shortcutError,
@@ -138,28 +141,18 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
     }
   }
 
-  const availableOpenerIds = openerAvailability
-    ? (Object.keys(openerAvailability) as LocalWorkspaceOpenerId[]).filter(
-        id => openerAvailability[id] === true
-      )
-    : []
-  const defaultOpener = openerAvailability
-    ? resolveWorkspaceOpener(availableOpenerIds, preferredOpener)
-    : DEFAULT_LOCAL_WORKSPACE_OPENER_ID
-  const defaultFallbackOpener = LOCAL_WORKSPACE_OPENERS.find(
-    opener => opener.id === (defaultOpener ?? 'vscode')
+  const defaultOpener = resolveWorkspaceOpener(
+    availableOpeners.map(item => item.id),
+    preferredOpener
   )
-  const defaultOpenerIconDataUrl = catalog?.find(
-    opener => opener.id === (defaultOpener ?? 'vscode')
-  )?.iconDataUrl
-  const defaultOpenerLabel =
-    (defaultOpener != null ? openerLabels[defaultOpener] : undefined) ??
-    (defaultFallbackOpener ? localWorkspaceOpenerLabel(defaultFallbackOpener, t) : 'VS Code')
-
-  const ideTitle = localWorkspaceEnabled
-    ? t('workbench.open_project_ide_with', {
-        opener: defaultOpenerLabel,
-      })
+  const selectedApp = localWorkspaceEnabled
+    ? availableOpeners.find(item => item.id === defaultOpener)
+    : undefined
+  const showIdeShortcut = localWorkspaceEnabled
+    ? Boolean(selectedApp)
+    : Boolean(codeServerDevice && !isAppDevice(codeServerDevice))
+  const ideTitle = selectedApp
+    ? t('workbench.open_project_ide_with', { opener: localWorkspaceOpenerLabel(selectedApp, t) })
     : codeServerEnabled
       ? t('workbench.open_project_ide')
       : t('workbench.project_ide_unavailable_tooltip')
@@ -202,9 +195,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
     }
   }
 
-  const handleOpenLocalWorkspace = async (
-    opener: LocalWorkspaceOpenerId = defaultOpener ?? DEFAULT_LOCAL_WORKSPACE_OPENER_ID
-  ) => {
+  const handleOpenLocalWorkspace = async (opener: LocalWorkspaceOpenerId) => {
     if (!localWorkspacePath || ideLoading || !localWorkspaceEnabled) return
     setIdeLoading(true)
     try {
@@ -215,7 +206,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
       setPreferredWorkspaceOpener(localWorkspacePath, opener)
     } catch (error) {
       console.error('Failed to open local workspace:', error)
-      const catalogOpener = catalog.find(item => item.id === opener)
+      const catalogOpener = availableOpeners.find(item => item.id === opener)
       const fallbackOpener = LOCAL_WORKSPACE_OPENERS.find(item => item.id === opener)
       const label = catalogOpener
         ? localWorkspaceOpenerLabel(catalogOpener, t)
@@ -231,100 +222,65 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
 
   return (
     <>
-      {canOpenCodeServer && localWorkspaceEnabled && (
+      {canOpenCodeServer && (localWorkspaceEnabled || showIdeShortcut || onBrowseFiles) && (
         <div
-          data-testid="local-workspace-titlebar-control"
-          className={cn(
-            'group inline-flex h-8 shrink-0 items-center overflow-hidden rounded-full border border-border bg-surface text-text-secondary shadow-sm transition-colors hover:border-text-secondary/40 keyboard:focus-within:ring-2 keyboard:focus-within:ring-focus/70',
-            ideLoading && 'cursor-wait opacity-70'
-          )}
+          data-testid={
+            localWorkspaceEnabled
+              ? 'local-workspace-titlebar-control'
+              : 'remote-workspace-titlebar-control'
+          }
+          className="inline-flex shrink-0 items-center"
         >
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            data-testid="open-code-server-titlebar-button"
-            onClick={() => void handleOpenLocalWorkspace()}
-            disabled={ideLoading || (openerAvailability !== null && defaultOpener === null)}
-            className={cn(
-              'flex h-8 shrink-0 items-center gap-1.5 border-0 bg-transparent pl-2.5 pr-1 text-sm font-medium leading-[18px] text-text-primary transition-colors hover:bg-text-primary/[0.06] active:bg-text-primary/[0.10] focus-visible:outline-none disabled:cursor-wait',
-              ideLoading && 'cursor-wait opacity-70'
-            )}
-            aria-label={t('workbench.open_project_ide_with', {
-              opener: defaultOpenerLabel,
-            })}
-            tooltip={ideTitle}
-          >
-            {ideLoading ? (
-              <Loader2 className="animate-spin" />
-            ) : (
-              <LocalWorkspaceOpenerIcon
-                opener={defaultOpener ?? 'vscode'}
-                iconDataUrl={defaultOpenerIconDataUrl}
-                className="h-4 w-4"
-              />
-            )}
-            <span data-testid="open-workspace-location-label" className="whitespace-nowrap">
-              {t('workbench.open_workspace_location')}
-            </span>
-          </ControlButton>
-          <Tooltip
-            label={t('workbench.choose_project_ide')}
-            side="bottom"
-            align="end"
-            testId="open-local-workspace-picker-button-tooltip"
-          >
-            <LocalWorkspaceOpenerPicker
-              ariaLabel={t('workbench.choose_project_ide')}
-              buttonTestId="open-local-workspace-picker-button"
-              menuTestId="open-local-workspace-picker-menu"
-              optionTestIdPrefix="open-local-workspace-option"
+          {showIdeShortcut && (
+            <Tooltip
+              label={ideTitle}
+              side="bottom"
+              align="end"
+              testId="open-code-server-titlebar-button-tooltip"
+            >
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid="open-code-server-titlebar-button"
+                data-workspace-path={normalizedWorkspacePath || undefined}
+                onClick={() =>
+                  void (selectedApp
+                    ? handleOpenLocalWorkspace(selectedApp.id)
+                    : handleOpenCodeServer())
+                }
+                disabled={ideLoading || (!selectedApp && !codeServerEnabled)}
+                className={PANE_HEADER_BUTTON_CLASS}
+                aria-label={ideTitle}
+              >
+                {ideLoading ? (
+                  <Loader2 className="animate-spin" />
+                ) : (
+                  <LocalWorkspaceOpenerIcon
+                    opener={selectedApp?.id ?? 'vscode'}
+                    iconDataUrl={selectedApp?.iconDataUrl}
+                    className="size-4 rounded border-0 shadow-none"
+                  />
+                )}
+              </ControlButton>
+            </Tooltip>
+          )}
+          {(localWorkspaceEnabled || onBrowseFiles) && (
+            <WorkspaceOpenerPicker
+              local={localWorkspaceEnabled}
+              initialLoading={!openers.settled && openers.status === 'loading'}
               disabled={ideLoading}
-              buttonClassName={cn(
-                'flex h-8 w-7 shrink-0 items-center justify-center border-0 bg-transparent p-0 text-text-secondary transition-colors hover:bg-text-primary/[0.06] hover:text-text-primary active:bg-text-primary/[0.10] data-[open]:bg-muted focus-visible:outline-none disabled:cursor-wait [&_svg]:h-4 [&_svg]:w-4 [&_svg]:stroke-[2]',
-                ideLoading && 'cursor-wait opacity-70'
-              )}
-              catalog={catalog ?? []}
+              catalog={availableOpeners}
               currentOpener={defaultOpener}
+              onBrowseFiles={onBrowseFiles}
+              ideUnavailable={!localWorkspaceEnabled && !codeServerEnabled}
+              showFolder={!showIdeShortcut}
               onManage={() => navigateTo('/settings/coding/openers')}
               onChooseOther={handleChooseOther}
-              onOpen={refreshLocalWorkspaceOpeners}
+              onOpen={openers.status === 'loading' ? undefined : refreshLocalWorkspaceOpeners}
               onSelect={handleOpenLocalWorkspace}
             />
-          </Tooltip>
+          )}
         </div>
-      )}
-      {canOpenCodeServer && !localWorkspaceEnabled && (
-        <Tooltip
-          label={ideTitle}
-          side="bottom"
-          align="end"
-          testId="open-code-server-titlebar-button-tooltip"
-        >
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            data-testid="open-code-server-titlebar-button"
-            data-workspace-path={normalizedWorkspacePath || undefined}
-            onClick={() => void handleOpenCodeServer()}
-            disabled={ideLoading || !codeServerEnabled}
-            className={cn(
-              DESKTOP_TOP_BAR_BUTTON_CLASS,
-              !codeServerEnabled && 'cursor-not-allowed opacity-45',
-              ideLoading && 'cursor-wait opacity-70'
-            )}
-            aria-label={t('workbench.open_project_ide')}
-          >
-            {ideLoading ? (
-              <Loader2 className="animate-spin" />
-            ) : (
-              <LocalWorkspaceOpenerIcon
-                opener="vscode"
-                iconDataUrl={catalog?.find(opener => opener.id === 'vscode')?.iconDataUrl}
-                className="h-[18px] w-[18px]"
-              />
-            )}
-          </ControlButton>
-        </Tooltip>
       )}
       {localWorkspaceEnabled && openerLoadError && (
         <div
@@ -382,7 +338,7 @@ export function RightWorkspaceToggle({
         data-testid="toggle-right-workspace-panel-button"
         onClick={onToggle}
         className={cn(
-          DESKTOP_TOP_BAR_BUTTON_CLASS,
+          PANE_HEADER_BUTTON_CLASS,
           'disabled:opacity-50',
           open && 'bg-muted text-text-primary',
           className
@@ -431,7 +387,7 @@ export const WorkspacePanelToggles = memo(function WorkspacePanelToggles({
             data-testid="toggle-right-workspace-panel-expanded-button"
             onClick={onToggleRightPanelExpanded}
             className={cn(
-              DESKTOP_TOP_BAR_BUTTON_CLASS,
+              PANE_HEADER_BUTTON_CLASS,
               'disabled:opacity-50',
               rightPanelExpanded && 'bg-muted text-text-primary'
             )}
@@ -452,11 +408,9 @@ export const WorkspacePanelToggles = memo(function WorkspacePanelToggles({
           type="button"
           data-testid="toggle-bottom-workspace-panel-button"
           onClick={onToggleBottomPanel}
-          className={cn(
-            DESKTOP_TOP_BAR_BUTTON_CLASS,
-            bottomPanelOpen && 'bg-muted text-text-primary'
-          )}
+          className={cn(PANE_HEADER_BUTTON_CLASS, bottomPanelOpen && 'bg-muted text-text-primary')}
           aria-label={bottomPanelTitle}
+          aria-pressed={bottomPanelOpen}
         >
           <PanelBottom />
         </ControlButton>

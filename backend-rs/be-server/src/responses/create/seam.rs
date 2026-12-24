@@ -9,6 +9,7 @@
 //! Route the prepared turn to its executor, video worker, or SSE runtime.
 //! Synchronous SSE requests render their result from the persisted turn.
 mod background;
+pub(crate) use background::{dispatch_background_turn, dispatch_scheduled_executor};
 mod chat;
 mod device;
 mod video;

@@ -544,6 +544,8 @@ export function OwnedWorkbenchProvider({
     setRuntimeTaskSelectedModelAndOptions,
     setRuntimeTaskSelectedModelOption,
   } = useRuntimeTaskModelSelection({
+    devices: state.devices,
+    readCatalog: resolvedServices.standInApi?.catalog,
     userId: currentUser.id,
     resolveTask: resolveRuntimeTaskSummary,
     modelStore: modelSelection,
@@ -709,6 +711,8 @@ export function OwnedWorkbenchProvider({
 
   const openStandaloneWorkspace = useOpenStandaloneWorkspace({
     getSnapshot: stateSource.getSnapshot,
+    draftStore,
+    attachmentModel: attachmentSelection.model,
     workspaceTabId,
     projectSelectionStartedRef,
     state,

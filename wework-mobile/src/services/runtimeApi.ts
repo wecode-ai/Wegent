@@ -1,3 +1,4 @@
+import { remoteMessages } from './remoteMessages'
 import type { WorkspaceChangeSummary } from '@/types/workspaceGit'
 import { gitRelativePath } from '@/domain/mobileWorkspaceGit'
 import type {
@@ -76,6 +77,7 @@ import type {
   RuntimeAttachment,
   RuntimeInstalledPlugin,
   RuntimeUploadAsset,
+  RuntimeSendOptions,
   RuntimeSendResponse,
   RuntimeTaskCancelResponse,
   RuntimeTaskAddress,
@@ -577,42 +579,30 @@ export class RuntimeApi {
     return result
   }
 
+  private readonly remoteMessages = remoteMessages((path, init) => this.request(path, init))
+
   sendMessage(
     address: RuntimeTaskAddress,
     message: string,
     clientUserMessageId: string,
     modelSelection: ModelSelectionConfig,
-    attachmentIds: number[] = []
+    options: RuntimeSendOptions = {}
   ): Promise<RuntimeSendResponse> {
     if (this.local?.runtime.ownsDevice(address.deviceId))
-      return this.local.sendMessage(
-        address,
-        message,
-        clientUserMessageId,
-        modelSelection,
-        attachmentIds
-      )
-    if (attachmentIds.some(id => id <= 0))
-      throw new Error('本机附件不能发送到其他设备，请重新添加附件')
-    return this.request('/runtime-work/send', {
-      method: 'POST',
-      body: JSON.stringify({
-        address,
-        message,
-        clientUserMessageId,
-        modelSelection,
-        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-      }),
-    })
+      return this.local.sendMessage(address, message, clientUserMessageId, modelSelection, options)
+    return this.remoteMessages.sendMessage(
+      address,
+      message,
+      clientUserMessageId,
+      modelSelection,
+      options
+    )
   }
 
   cancelTask(address: RuntimeTaskAddress): Promise<RuntimeTaskCancelResponse> {
     if (this.local?.runtime.ownsDevice(address.deviceId))
       return this.local.runtime.request('runtime.tasks.cancel', { ...address })
-    return this.request('/runtime-work/cancel', {
-      method: 'POST',
-      body: JSON.stringify(address),
-    })
+    return this.remoteMessages.cancelTask(address)
   }
 
   respondToUserInput(
@@ -621,31 +611,29 @@ export class RuntimeApi {
   ): Promise<RuntimeSendResponse> {
     if (this.local?.runtime.ownsDevice(address.deviceId))
       return this.local.respondToUserInput(address, response)
-    return this.request('/runtime-work/send', {
-      method: 'POST',
-      body: JSON.stringify({
-        address,
-        message: requestUserInputResponseText(response),
-        requestUserInputResponse: response,
-      }),
+    return this.remoteMessages.sendRuntimeMessage({
+      address,
+      message: requestUserInputResponseText(response),
+      requestUserInputResponse: response,
     })
   }
 
   guideTask(
     address: RuntimeTaskAddress,
     message: string,
-    clientGuidanceId: string
+    clientGuidanceId: string,
+    attachmentIds: number[] = []
   ): Promise<RuntimeGuidanceResponse> {
     if (this.local?.runtime.ownsDevice(address.deviceId))
       return this.local.runtime.request('runtime.tasks.guidance', {
         address,
         message,
         clientGuidanceId,
+        ...(attachmentIds.length
+          ? { attachments: this.local.resolveAttachments(attachmentIds) }
+          : {}),
       })
-    return this.request('/runtime-work/guidance', {
-      method: 'POST',
-      body: JSON.stringify({ address, message, clientGuidanceId }),
-    })
+    return this.remoteMessages.guideTask(address, message, clientGuidanceId, attachmentIds)
   }
 
   async uploadAttachment(asset: RuntimeUploadAsset, deviceId?: string): Promise<RuntimeAttachment> {
@@ -759,24 +747,6 @@ export class RuntimeApi {
     const mime = types[path.split('.').at(-1)?.toLowerCase() ?? '']
     if (!mime) throw new Error('插件图标格式不受支持')
     return `data:${mime};base64,${base64.encode(content)}`
-  }
-
-  setGoal(address: RuntimeTaskAddress, objective: string): Promise<{ accepted: boolean }> {
-    if (this.local?.runtime.ownsDevice(address.deviceId))
-      return this.local.runtime.requestUserWork(
-        address.taskId,
-        objective,
-        'runtime.tasks.goal.set',
-        {
-          address,
-          objective,
-          status: 'active',
-        }
-      )
-    return this.request('/runtime-work/goal/set', {
-      method: 'POST',
-      body: JSON.stringify({ address, objective, status: 'active' }),
-    })
   }
 
   openWorkspace(input: {

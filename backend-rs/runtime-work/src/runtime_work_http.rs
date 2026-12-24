@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::auth::{RuntimeAccount, SessionUser};
+use crate::device_identity::{RuntimeRouteIdentity, resolve_runtime_route_identity};
 use crate::http_compat::FastApiError;
-use crate::runtime_work_transcript::{ensure_owned_device, touch_workspace_mapping};
+use crate::runtime_work_transcript::update_workspace_mapping;
 use crate::{CallFailure, NormalizedAddress, RuntimeRequestServices, RuntimeWorkState};
 
 pub(super) fn services(state: &RuntimeWorkState) -> RuntimeRequestServices<'_> {
@@ -18,6 +19,88 @@ pub(super) fn services(state: &RuntimeWorkState) -> RuntimeRequestServices<'_> {
         mysql: &state.devices.mysql,
         transport: state.devices.as_ref().into(),
         proxy: state.proxy.as_ref(),
+    }
+}
+
+pub(super) struct MessageTarget<'a> {
+    owner: i64,
+    device: &'a str,
+    route: RuntimeRouteIdentity,
+}
+
+impl MessageTarget<'_> {
+    pub(super) fn route_for(&self, user: i64, device: &str) -> Option<&RuntimeRouteIdentity> {
+        (self.owner == user && self.device == device).then_some(&self.route)
+    }
+}
+
+pub(super) async fn message_target<'a>(
+    state: &RuntimeWorkState,
+    owner: i64,
+    device: &'a str,
+) -> Result<MessageTarget<'a>, FastApiError> {
+    let route = resolve_runtime_route_identity(&state.devices.mysql, owner, device)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, owner, "message target lookup failed");
+            FastApiError::unhandled()
+        })?
+        .ok_or_else(|| {
+            FastApiError::detail(StatusCode::NOT_FOUND, "Device not found or access denied")
+        })?;
+    Ok(MessageTarget {
+        owner,
+        device,
+        route,
+    })
+}
+
+pub(super) async fn dispatch_message(
+    state: &RuntimeWorkState,
+    target: MessageTarget<'_>,
+    method: &str,
+    payload: Value,
+    compiled: bool,
+    via_control_task: bool,
+) -> Result<Value, FastApiError> {
+    let app = services(state);
+    let owner = target.owner;
+    // Share the owned device lookup, but check the live socket and consent at dispatch.
+    let route = crate::runtime_rpc::online_route(&app, owner, target.route)
+        .await
+        .map_err(|error| message_error(method, *error))?;
+    let reply = crate::runtime_rpc::call_routed(
+        &app,
+        owner,
+        route,
+        method,
+        payload,
+        600,
+        crate::runtime_rpc_policy::TaskScope::Personal,
+        None,
+        None,
+        compiled,
+        via_control_task,
+    )
+    .await
+    .map_err(|error| message_error(method, error))?;
+    if reply["accepted"] == false || reply["success"] == false {
+        tracing::warn!(
+            method,
+            code = reply["code"].as_str().unwrap_or("unknown"),
+            "runtime message rejected"
+        );
+    }
+    Ok(reply)
+}
+
+fn message_error(method: &str, error: CallFailure) -> FastApiError {
+    match error {
+        CallFailure::Internal => FastApiError::unhandled(),
+        CallFailure::Rpc(e) => {
+            tracing::warn!(method, code = %e.code, "runtime message RPC failed");
+            FastApiError::detail(StatusCode::BAD_GATEWAY, e.message)
+        }
     }
 }
 
@@ -131,6 +214,31 @@ async fn apply_user_message_identity(
     Ok(())
 }
 
+fn apply_send_options(
+    payload: &mut serde_json::Map<String, Value>,
+    body: &Value,
+) -> Result<(), FastApiError> {
+    let goal = &body["initialGoal"];
+    if !goal.is_null() {
+        if !body["requestUserInputResponse"].is_null()
+            || !goal["objective"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+            || (!goal["tokenBudget"].is_null()
+                && !goal["tokenBudget"].as_i64().is_some_and(|n| n > 0))
+            || (!goal["status"].is_null()
+                && crate::runtime_work_goal::GoalStatus::deserialize(&goal["status"]).is_err())
+        {
+            return Err(invalid("initialGoal"));
+        }
+        payload.insert("initialGoal".into(), goal.clone());
+    }
+    if body["queueIfBusy"] == true {
+        payload.insert("queueIfBusy".into(), json!(true));
+    }
+    Ok(())
+}
+
 #[brz_http_server::post("/api/runtime-work/send")]
 async fn send(
     #[inject(state)] state: &RuntimeWorkState,
@@ -151,6 +259,30 @@ async fn send(
             json!({"detail":"Device keys require an IM question answer"}),
         ));
     }
+    dispatch_send(state, account.id, body, SendMode::Send { via_control_task }).await
+}
+
+enum SendMode {
+    Send { via_control_task: bool },
+    Interrupt,
+}
+
+#[brz_http_server::post("/api/runtime-work/interrupt-and-send")]
+async fn interrupt_and_send(
+    #[inject(state)] state: &RuntimeWorkState,
+    #[auth] user: SessionUser,
+    body: Value,
+) -> Result<Value, FastApiError> {
+    dispatch_send(state, user.id, body, SendMode::Interrupt).await
+}
+
+async fn dispatch_send(
+    state: &RuntimeWorkState,
+    user_id: i32,
+    body: Value,
+    mode: SendMode,
+) -> Result<Value, FastApiError> {
+    let interrupt = matches!(mode, SendMode::Interrupt);
     let addr = &body["address"];
     let device = addr["deviceId"]
         .as_str()
@@ -165,7 +297,7 @@ async fn send(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| invalid("message"))?;
     let answer = &body["requestUserInputResponse"];
-    if !answer.is_null() && !answer.is_object() {
+    if !answer.is_null() && (interrupt || !answer.is_object()) {
         return Err(invalid("requestUserInputResponse"));
     }
     if !body["modelSelection"].is_null() && !body["modelSelection"].is_object() {
@@ -179,15 +311,15 @@ async fn send(
             serde_json::from_value::<Vec<i64>>(ids.clone()).map_err(|_| invalid("attachmentIds"))?
         }
     };
-    let owner = i64::from(account.id);
+    let owner = i64::from(user_id);
     let address = NormalizedAddress::new(
         device.to_owned(),
         addr["workspacePath"].as_str(),
         task,
         addr.get("runtimeHandle"),
     );
-    ensure_owned_device(state, owner, device).await?;
-    if !body["imQuestionAnswer"].is_null() {
+    let target = message_target(state, owner, device).await?;
+    if !interrupt && !body["imQuestionAnswer"].is_null() {
         return state
             .compiler
             .as_ref()
@@ -195,20 +327,20 @@ async fn send(
             .interpreted_answer(owner, &body)
             .await;
     }
-    touch_workspace_mapping(state, owner, &address).await?;
     let mut payload = address.payload();
     payload.insert("message".into(), json!(message));
-    if body["queueIfBusy"] == true {
-        payload.insert("queueIfBusy".into(), json!(true));
+    if !interrupt {
+        apply_send_options(&mut payload, &body)?;
     }
-    if !body["resourceEventKeys"].is_null() {
+    update_workspace_mapping(state, owner, &address).await?;
+    if !interrupt && !body["resourceEventKeys"].is_null() {
         payload.insert(
             "resourceEventKeys".into(),
             body["resourceEventKeys"].clone(),
         );
     }
     apply_user_message_identity(&mut payload, &body).await?;
-    if !body["guidanceCorrection"].is_null() {
+    if !interrupt && !body["guidanceCorrection"].is_null() {
         payload.insert(
             "guidanceCorrection".into(),
             body["guidanceCorrection"].clone(),
@@ -236,12 +368,13 @@ async fn send(
         }
     }
     if continuation || asynchronous {
-        let history = crate::owned_transcript(
+        let history = crate::runtime_work_transcript::read_owned_transcript(
             state,
-            account.id,
+            user_id,
             device,
             task,
             crate::TranscriptPurpose::Continuation,
+            Some(&target),
         )
         .await?;
         let handle = continuation_handle(&history, address.runtime_handle.as_ref(), continuation)?;
@@ -293,26 +426,19 @@ async fn send(
     if !body["modelSelection"].is_null() {
         payload.insert("modelSelection".into(), body["modelSelection"].clone());
     }
-    let reply = crate::runtime_rpc::call_with_device_read(
-        &services(state),
-        owner,
-        device,
-        "runtime.tasks.send",
+    let (method, via_control_task) = match mode {
+        SendMode::Interrupt => ("runtime.tasks.interrupt_and_send", false),
+        SendMode::Send { via_control_task } => ("runtime.tasks.send", via_control_task),
+    };
+    let reply = dispatch_message(
+        state,
+        target,
+        method,
         Value::Object(payload),
-        600,
-        crate::runtime_rpc_policy::TaskScope::Personal,
-        None,
-        None,
         continuation,
         via_control_task,
     )
-    .await
-    .map_err(|e| match e {
-        CallFailure::Internal => FastApiError::unhandled(),
-        CallFailure::Rpc(e) => {
-            FastApiError::json_body(StatusCode::BAD_GATEWAY, json!({"detail":e.message}))
-        }
-    })?;
+    .await?;
     let failed = reply["success"] == false;
     Ok(
         json!({"accepted":!failed && reply["accepted"].as_bool().unwrap_or(true),"taskId":reply["taskId"].as_str().unwrap_or(task),"status":reply["status"],"queuePosition":reply["queuePosition"],"turnId":reply.get("turnId").unwrap_or(&reply["turn_id"]),"guidanceId":reply.get("guidanceId").unwrap_or(&reply["guidance_id"]),"sequenceQueued":reply["sequenceQueued"],"sequenceRevision":reply["sequenceRevision"],"code":reply["code"],"error":if failed && reply["error"].is_null(){json!("Runtime send failed")}else{reply["error"].clone()}}),
@@ -390,6 +516,26 @@ fn continuation_handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_follow_up_routes_are_registered_once() {
+        const POST: u16 = 1 << 5;
+        let routes = crate::registered_routes();
+        for path in [
+            "/api/runtime-work/interrupt-and-send",
+            "/api/runtime-work/guidance",
+        ] {
+            assert_eq!(
+                routes
+                    .iter()
+                    .filter(|(p, methods)| *p == path && methods & POST != 0)
+                    .count(),
+                1,
+                "POST {path}"
+            );
+        }
+    }
+
     #[test]
     fn async_answers_reuse_owned_identity_without_crossing_project_boundaries() {
         let mut h = crate::OwnedTranscript {
@@ -435,6 +581,22 @@ mod tests {
             assert!(!is_cloud_board_task(&changed));
         }
     }
+    #[test]
+    fn continuation_preserves_goal_and_rejects_invalid_or_mixed_input() {
+        let mut payload = serde_json::Map::new();
+        let body = json!({"initialGoal":{"objective":"finish","status":"active","tokenBudget":null},"queueIfBusy":true});
+        apply_send_options(&mut payload, &body).unwrap();
+        assert_eq!(Value::Object(payload), body);
+        for invalid in [
+            json!({"initialGoal":{"objective":" "}}),
+            json!({"initialGoal":{"objective":"finish","tokenBudget":0}}),
+            json!({"initialGoal":{"objective":"finish","status":"unknown"}}),
+            json!({"initialGoal":{"objective":"finish"},"requestUserInputResponse":{}}),
+        ] {
+            assert!(apply_send_options(&mut serde_json::Map::new(), &invalid).is_err());
+        }
+    }
+
     #[tokio::test]
     async fn message_clock_requires_nonempty_client_identity() {
         let mut payload = serde_json::Map::new();

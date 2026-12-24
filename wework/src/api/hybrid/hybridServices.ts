@@ -677,6 +677,11 @@ export function createHybridWorkbenchServices(
           data: RuntimeTaskCreateRequest,
           beforeDispatch?: () => Promise<void>
         ) {
+          // The App HTTP create contract drops sideSource. Never bill a fresh
+          // conversation when the user asked to inherit the native ACP session.
+          if (data.sideSource?.runtime === 'acp') {
+            throw new Error('remote-app-side-source-unsupported')
+          }
           try {
             return await cloudServices.runtimeWorkApi!.createRuntimeTask(data, beforeDispatch)
           } catch (error) {
@@ -855,16 +860,18 @@ export function createHybridWorkbenchServices(
     signal?: AbortSignal,
     deletedDeviceIds?: readonly string[]
   ): Promise<DeviceInfo[]> => {
-    if (deletedDeviceIds && deletedDeviceIds.length > 0) {
-      return fetchCloudDevices(signal, deletedDeviceIds)
-    }
     if (signal) {
-      const existing = cloudDevicesRequestsBySignal.get(signal)
-      if (existing) return existing
-      const request = fetchCloudDevices(signal)
+      // Explicit deletion checks always read their requested IDs. The returned
+      // inventory also satisfies ordinary project discovery in the same refresh.
+      if (!deletedDeviceIds?.length) {
+        const existing = cloudDevicesRequestsBySignal.get(signal)
+        if (existing) return existing
+      }
+      const request = fetchCloudDevices(signal, deletedDeviceIds)
       cloudDevicesRequestsBySignal.set(signal, request)
       return request
     }
+    if (deletedDeviceIds?.length) return fetchCloudDevices(signal, deletedDeviceIds)
     if (unscopedCloudDevicesRequest) return unscopedCloudDevicesRequest
     const request = fetchCloudDevices().finally(() => {
       if (unscopedCloudDevicesRequest === request) {
@@ -1318,11 +1325,6 @@ export function createHybridWorkbenchServices(
   }
 
   const hybridRuntimeWorkApi: NonNullable<WorkbenchServices['runtimeWorkApi']> = {
-    async openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId) {
-      const api = await runtimeApiForDevice(deviceId)
-      if (!api.openPlatformTask) throw new Error('Platform task continuation is unavailable')
-      return api.openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId)
-    },
     async getRuntimeTask(address, options) {
       if (address.projectSession) return null
       const api = await runtimeApiForDevice(address.deviceId)

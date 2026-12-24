@@ -303,7 +303,7 @@ with SessionLocal() as db:
   }) => {
     const title = `${TEST_PREFIX}-history`
     const seedHistory = (taskId: number, segment: string, count: number) =>
-      runIsolatedDatabasePython('tests/e2e/seed_task_history.py', {
+      runIsolatedDatabasePython('../backend-rs/tests/e2e/seed_task_history.py', {
         task_id: taskId,
         team_id: chatShellTeam.id,
         title,
@@ -1895,12 +1895,12 @@ with SessionLocal() as db:
     ).toBe(true)
   })
 
-  test('ordinary device task exposes its own Wework continuation link', async ({
+  test('ordinary device task stays on the web and offers device management', async ({
     page,
     request,
   }, testInfo) => {
     await waitForWeworkDeviceOnline(request)
-    const prompt = makeContextToken('open_in_wework')
+    const prompt = makeContextToken('device_web_task')
     await configureTaskPagePreferences(page, deviceTeam.id, 'task')
     await page.goto('/devices', { waitUntil: 'domcontentloaded' })
     await page.getByTestId(`start-device-chat-${DEVICE_ID}`).click()
@@ -1914,24 +1914,12 @@ with SessionLocal() as db:
     await expect(page).toHaveURL(
       url => url.pathname === '/devices/chat' && url.searchParams.get('taskId') === String(taskId)
     )
-    const open = page.getByTestId('continue-platform-task-in-wework')
-    await expect(open).toBeVisible()
-    const owner = await getCurrentUser(request)
-    const config = await request.get(new URL('/runtime-config', page.url()).href)
-    expect(config.ok()).toBe(true)
-    const { publicApiUrl, apiUrl } = await config.json()
-    const backend = new URL(publicApiUrl || apiUrl || '/api', page.url())
-    const href = new URL((await open.getAttribute('href'))!)
-    expect(href.protocol).toBe('wework:')
-    expect(href.host).toBe('platform-tasks')
-    const segments = href.pathname.slice(1).split('/')
-    expect(segments.slice(1)).toEqual([String(owner.id), String(taskId)])
-    const target = new URL(decodeURIComponent(segments[0]))
-    expect(target.origin).toBe(backend.origin)
-    expect(target.pathname).toMatch(/\/api$/)
-    await open.scrollIntoViewIfNeeded()
-    await expect(open).toBeInViewport()
-    await testInfo.attach('ordinary-device-task-continuation', {
+    await expect(page.getByTestId('task-copy-web-link')).toBeVisible()
+    await page.getByTestId('device-overview').click()
+    await expect(page.getByTestId('device-overview-manage')).toHaveAttribute('href', '/devices')
+    await page.keyboard.press('Escape')
+    await expect(page.locator('a[href^="wework://platform-tasks/"]')).toHaveCount(0)
+    await testInfo.attach('ordinary-device-task-web', {
       body: await page.screenshot(),
       contentType: 'image/png',
     })

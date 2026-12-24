@@ -17,6 +17,7 @@ export interface LocalExecutorCloudConnection {
   backendUrl?: string
   socketBaseUrl?: string
   isConnected: boolean
+  restorePluginScope?: boolean
   token: string | null
   user?: { id: number; user_name?: string } | null
 }
@@ -80,7 +81,15 @@ async function issueRuntimeAuthToken(
 }
 
 export async function applyLocalExecutorCloudConnection(
-  { apiBaseUrl, backendUrl, socketBaseUrl, isConnected, token, user }: LocalExecutorCloudConnection,
+  {
+    apiBaseUrl,
+    backendUrl,
+    socketBaseUrl,
+    isConnected,
+    token,
+    user,
+    restorePluginScope,
+  }: LocalExecutorCloudConnection,
   options: LocalExecutorCloudConnectionOptions = {}
 ): Promise<LocalExecutorCloudConnectionResult> {
   if (!isCloudConnectionUiAvailable()) return { connected: false }
@@ -118,6 +127,9 @@ export async function applyLocalExecutorCloudConnection(
     }
   }
 
-  await commitConnection(disconnectLocalExecutorFromBackend, isCurrent)
+  // The stored desktop identity partitions local plugin work while refresh is unavailable.
+  const scope =
+    restorePluginScope && backendUrl && user ? { backendUrl, userId: user.id } : undefined
+  await commitConnection(() => disconnectLocalExecutorFromBackend(scope), isCurrent)
   return { connected: false }
 }

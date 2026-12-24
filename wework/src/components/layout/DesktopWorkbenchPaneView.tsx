@@ -459,7 +459,13 @@ export function DesktopWorkbenchPaneView({
                   : undefined
             }
           >
-            <div ref={setEnvironmentInfoPanelRef} className="flex min-h-0 max-h-full flex-col" />
+            <div
+              ref={setEnvironmentInfoPanelRef}
+              className={cn(
+                'relative right-3 w-[300px] min-h-0 self-end',
+                environmentInfoPanelVisible && 'flex-1'
+              )}
+            />
           </aside>
           {rightPanelOpen && rightPanelSettled && !rightPanelExpanded && (
             <RightPanelResizeHandle
@@ -504,6 +510,7 @@ export function DesktopWorkbenchPaneView({
                 currentProject={workspaceProject}
                 canBrowseFiles={canBrowseFiles}
                 currentRuntimeTask={currentRuntimeConversationSource}
+                projectChatOverride={model.paneProjectChat}
                 devices={devices}
                 workspaceTarget={workspacePanelTarget}
                 fileWorkspaceTarget={fileWorkspaceTarget}

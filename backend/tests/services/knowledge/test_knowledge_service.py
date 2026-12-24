@@ -63,7 +63,7 @@ class TestKnowledgeServiceReadUserResolution:
                 return_value=False,
             ),
             patch(
-                "app.services.chat.task_default_knowledge_bases.resolve_task_default_knowledge_base_read_user_id",
+                "app.ipc.tasks.read_user",
                 return_value=23,
             ) as resolve_owner,
         ):
@@ -304,6 +304,7 @@ class TestKnowledgeServiceDocumentCountSemantics:
             "app.services.knowledge.task_knowledge_base_service.task_member_service"
         ) as mock_member_service:
             mock_member_service.is_member.return_value = True
+            mock_member_service.snapshot.return_value = task.json
             bound = TaskKnowledgeBaseService().get_bound_knowledge_bases(
                 test_db, task.id, test_user.id
             )

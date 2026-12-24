@@ -87,6 +87,16 @@ async fn update_cloud_project(
     update_project(state, project_id, &current_user.0, &body).await
 }
 
+#[brz_http_server::patch("/api/v1/projects/:project_id", group = project_coordination)]
+async fn update_cloud_project_alias(
+    #[inject(state)] state: &ProjectState,
+    project_id: &str,
+    #[auth] current_user: SessionUser,
+    body: Value,
+) -> Result<CollaborativeProject, FastApiError> {
+    update_cloud_project(state, project_id, current_user, body).await
+}
+
 /// Marker carried on the sentinel error that ends a rejected transaction.
 const REJECTION_PREFIX: &str = "cloud-project update rejected: ";
 /// Marker carried on the sentinel error that ends a lost optimistic lock.

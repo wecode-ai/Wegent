@@ -11,6 +11,9 @@ export function bindStreamUser(
     message => message.role === 'user' && message.id === identity.clientUserMessageId
   )
   if (userIndex < 0) return state
+  // A continuation can echo its originating client ID without owning that user.
+  const boundTurn = state[userIndex].turnId ?? state[userIndex].subtaskId
+  if (boundTurn && boundTurn !== identity.subtaskId) return state
   const user = { ...state[userIndex], subtaskId: identity.subtaskId, turnId: identity.subtaskId }
   const assistantIndex = state.findIndex(
     message => message.role === 'assistant' && message.subtaskId === identity.subtaskId
@@ -33,7 +36,10 @@ export function bindStreamUser(
 }
 
 export function uniqueMessages(messages: ChatMessage[]): ChatMessage[] {
-  const unique = new Map<string, ChatMessage>()
+  return [...indexMessages(messages).values()]
+}
+
+function indexMessages(messages: ChatMessage[], unique = new Map<string, ChatMessage>()) {
   for (const message of messages) {
     const attachments = unique.get(message.id)?.attachments
     unique.set(
@@ -41,22 +47,51 @@ export function uniqueMessages(messages: ChatMessage[]): ChatMessage[] {
       !message.attachments && attachments ? { ...message, attachments } : message
     )
   }
-  return [...unique.values()]
+  return unique
 }
 
 export function mergeLatestMessages(state: ChatMessage[], snapshot: ChatMessage[]): ChatMessage[] {
   const canonical = uniqueMessages(snapshot)
-  const merged = new Map(
-    uniqueMessages([...state, ...canonical]).map(message => [message.id, message])
-  )
+  const merged = indexMessages(state)
   const canonicalIds = new Set(canonical.map(message => message.id))
-  const ordered = insertMissingOrderedEntries(state, canonical)
+  const ordered = insertSnapshotEntries(state, canonical, canonicalIds, merged)
+  indexMessages(canonical, merged)
   let canonicalIndex = 0
   // Keep cached neighbors in place, then correct the snapshot-owned slots to native order.
   return ordered.map(message => {
     const id = canonicalIds.has(message.id) ? canonical[canonicalIndex++].id : message.id
     return merged.get(id)!
   })
+}
+
+// A running page may omit an already displayed autonomous continuation.
+// Anchor the first new user after settled output, before any pending local send.
+function insertSnapshotEntries(
+  state: ChatMessage[],
+  canonical: ChatMessage[],
+  canonicalIds: ReadonlySet<string>,
+  local: ReadonlyMap<string, ChatMessage>
+) {
+  const overlap = state.findLastIndex(message => canonicalIds.has(message.id))
+  if (overlap < 0 || overlap === state.length - 1)
+    return insertMissingOrderedEntries(state, canonical)
+
+  let end = overlap + 1
+  while (
+    end < state.length &&
+    state[end].role === 'assistant' &&
+    (state[end].status === 'completed' || state[end].status === 'failed')
+  )
+    end++
+  if (end === overlap + 1) return insertMissingOrderedEntries(state, canonical)
+
+  const next = canonical.findLastIndex(message => local.has(message.id)) + 1
+  if (canonical[next]?.role !== 'user') return insertMissingOrderedEntries(state, canonical)
+  return insertMissingOrderedEntries(state, [
+    ...canonical.slice(0, next),
+    ...state.slice(overlap + 1, end),
+    ...canonical.slice(next),
+  ])
 }
 
 export interface StreamIdentity {

@@ -2,7 +2,8 @@ import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { getGeneratedImages } from '@wegent/chat-core/generated-images'
 import {
   isAsyncRequestUserInputPayload,
-  isDeliveredRequestUserInputReply,
+  isDeliveredHumanMessage,
+  requestUserInputPayloadKey,
 } from '@wegent/chat-core/runtime-user-input'
 import {
   getAssistantContentPresentation,
@@ -17,14 +18,24 @@ export function hideAnsweredQuestionSummaries(messages: WorkbenchMessage[]): Wor
   const visible = [...messages]
   const turnsWithResult = new Set<string>()
   let resultBeforeNextUser = false
-  let resultAfterNextAnswer = false
+  const answeredItemsWithResult = new Set<string>()
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
     if (message.role === 'user') {
-      if (isDeliveredRequestUserInputReply(message)) {
-        resultAfterNextAnswer =
-          !isHostActivityMessage(message) &&
-          (message.turnId ? turnsWithResult.has(message.turnId) : resultBeforeNextUser)
+      if (
+        message.questionReplies?.length &&
+        isDeliveredHumanMessage(message) &&
+        !isHostActivityMessage(message) &&
+        (message.turnId ? turnsWithResult.has(message.turnId) : resultBeforeNextUser)
+      ) {
+        for (const row of message.questionReplies) {
+          const key = requestUserInputPayloadKey({
+            kind: 'request_user_input',
+            itemId: row.questionItemId,
+            interactionScope: row.interactionScope,
+          })
+          if (key) answeredItemsWithResult.add(key)
+        }
       }
       resultBeforeNextUser = false
       continue
@@ -57,7 +68,7 @@ export function hideAnsweredQuestionSummaries(messages: WorkbenchMessage[]): Wor
           if (
             isAnsweredQuestion(block) &&
             (isAsyncRequestUserInputPayload(block.renderPayload)
-              ? resultAfterNextAnswer
+              ? answeredItemsWithResult.has(requestUserInputPayloadKey(block.renderPayload) ?? '')
               : resultFollows)
           ) {
             hiddenIds.add(block.id)
