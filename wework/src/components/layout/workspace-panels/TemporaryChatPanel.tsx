@@ -874,7 +874,8 @@ export function TemporaryChatPanel({
     address ?? sideDraft?.source,
     activeRuntimeHandle ?? sideDraft?.handle,
     projectChat.models,
-    toolSelection.useAppKey
+    toolSelection.useAppKey,
+    toolSelection.billingReady
   )
   const selectedModelFields = useMemo(() => {
     if (modelControls) {

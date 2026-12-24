@@ -144,11 +144,11 @@ export function withAntigravityBilling<T extends Picker>(
   handle = address?.runtimeHandle,
   catalog?: UnifiedModel[],
   open = true,
-  useAppKey: boolean | null | undefined = tools.get(appKey)?.use_for_new_chats
+  useAppKey = tools.get(appKey)?.use_for_new_chats,
+  billingReady = true
 ): T {
   if (
     !bound ||
-    useAppKey === undefined ||
     !followsAntigravityBilling(
       bound,
       address,
@@ -158,10 +158,10 @@ export function withAntigravityBilling<T extends Picker>(
     )
   )
     return controls
-  // undefined delegates to the supplied tools. null means the local read is unsettled.
-  if (useAppKey === null) return { ...controls, isModelSelectionReady: false }
+  if (useAppKey === undefined)
+    return billingReady ? controls : { ...controls, isModelSelectionReady: false }
   const active = tools.get(useAppKey ? appKey : subscription)
-  if (!active) return controls
+  if (!active) return { ...controls, isModelSelectionReady: false }
   const original = active.id === bound
   const provider = unqualifiedExecutionToolId(bound)
   const models = !open ? controls.models : original ? active.models : boundModels(active, provider)
@@ -177,7 +177,7 @@ export function withAntigravityBilling<T extends Picker>(
     ...controls,
     models,
     selectedModel,
-    isModelSelectionReady: Boolean(selectedModel),
+    isModelSelectionReady: billingReady && Boolean(selectedModel),
     setSelectedModelAndOptions: select ? selectVariant : undefined,
     setSelectedModelOption(id: string, value: string) {
       if (id === 'reasoning' && selectedModel && select) {
@@ -198,7 +198,8 @@ export function useAntigravityBillingPicker<
   address: RuntimeTaskAddress | null | undefined,
   handle: RuntimeTaskAddress['runtimeHandle'],
   catalog: UnifiedModel[],
-  useAppKey: boolean | null | undefined = tools.get(appKey)?.use_for_new_chats
+  useAppKey = tools.get(appKey)?.use_for_new_chats,
+  billingReady = true
 ): T {
   const [menu, setMenu] = useState<{ open: boolean; lastTool?: string }>({ open: false })
   return useMemo(() => {
@@ -210,26 +211,21 @@ export function useAntigravityBillingPicker<
       handle,
       catalog,
       menu.open,
-      useAppKey
+      useAppKey,
+      billingReady
     )
     if (resolved === controls) return controls
-    // Retain the displayed list during refresh or while closed. Only reuse a
-    // mapping that still belongs to the current catalog.
+    // Reuse the grouping while closed only when it belongs to this catalog.
     const last =
-      (!menu.open || useAppKey === null) && menu.lastTool && menu.lastTool !== bound
-        ? tools.get(menu.lastTool)
-        : undefined
+      !menu.open && menu.lastTool && menu.lastTool !== bound ? tools.get(menu.lastTool) : undefined
     const models = (last && remapped.get(last.models)) ?? resolved.models
     const onModelSelectorOpenChange: ProjectChatControls['onModelSelectorOpenChange'] = (
       next,
       reason
     ) => {
-      setMenu(previous => ({
-        open: next,
-        lastTool: useAppKey === null ? previous.lastTool : useAppKey ? appKey : subscription,
-      }))
+      setMenu({ open: next, lastTool: useAppKey ? appKey : subscription })
       controls.onModelSelectorOpenChange?.(next, reason)
     }
     return { ...resolved, models, onModelSelectorOpenChange }
-  }, [controls, tools, bound, address, handle, catalog, menu, useAppKey])
+  }, [controls, tools, bound, address, handle, catalog, menu, useAppKey, billingReady])
 }

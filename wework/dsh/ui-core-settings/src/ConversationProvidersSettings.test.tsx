@@ -360,7 +360,7 @@ test('one Antigravity row switches billing directly and remembers the configured
         onModelSelectorOpenChange: vi.fn(),
       }
       const side = renderHook(
-        (billing: boolean | null | undefined) =>
+        ({ useAppKey, billingReady }) =>
           useAntigravityBillingPicker(
             controls,
             tools,
@@ -368,18 +368,25 @@ test('one Antigravity row switches billing directly and remembers the configured
             draft.source,
             draft.handle,
             models,
-            billing
+            useAppKey,
+            billingReady
           ),
-        { initialProps: bound.result.current.useAppKey }
+        { initialProps: { useAppKey: bound.result.current.useAppKey, billingReady: true } }
       )
       act(() => side.result.current.onModelSelectorOpenChange(true))
       const visible = side.result.current.models
       expect(visible[0].modelId).toBe(onlyOnApp)
-      side.rerender(null)
+      side.rerender({ useAppKey: false, billingReady: true })
+      const subscriptionModels = side.result.current.models
+      expect(subscriptionModels).not.toBe(visible)
+      side.rerender({ useAppKey: false, billingReady: false })
+      expect(side.result.current.models).toBe(subscriptionModels)
+      side.rerender({ useAppKey: true, billingReady: true })
+      side.rerender({ useAppKey: true, billingReady: false })
       expect(side.result.current.models).toBe(visible)
       act(() => side.result.current.onModelSelectorOpenChange(false))
       expect(side.result.current.models).toBe(visible)
-      side.rerender(bound.result.current.useAppKey)
+      side.rerender({ useAppKey: bound.result.current.useAppKey, billingReady: true })
       expect(side.result.current.models).toBe(visible)
       expect(
         selectedModelExecutionFields(

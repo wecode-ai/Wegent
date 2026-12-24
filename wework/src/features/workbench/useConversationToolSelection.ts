@@ -180,7 +180,8 @@ function catalogForPane(device: string | null | undefined, read: ReadCatalog | u
 
 export interface ConversationToolCatalogState {
   instances: ConversationToolInstance[] | undefined
-  useAppKey: boolean | null | undefined
+  useAppKey: boolean | undefined
+  billingReady: boolean
   failed: boolean
   reload: () => void
   refreshInventory: (() => void) | undefined
@@ -217,9 +218,12 @@ export function useConversationToolCatalog(
     updated[data.appIndex] = { ...app, use_for_new_chats: data.useAppKey }
     return updated
   }, [snapshot.data, forNewChat])
+  const localBilling = enabled && deviceId && readCatalog ? catalogBilling(snapshot) : undefined
   return {
     instances,
-    useAppKey: enabled && deviceId && readCatalog ? catalogBilling(snapshot) : undefined,
+    // Retain the last displayed mode while a refresh blocks sending.
+    useAppKey: localBilling === null ? snapshot.data?.useAppKey : localBilling,
+    billingReady: localBilling !== null,
     failed: snapshot.status === 'error' || snapshot.data?.failed === true,
     reload,
     refreshInventory: enabled && snapshot.status !== 'loading' ? reload : undefined,
@@ -244,7 +248,8 @@ export interface UseConversationToolSelectionOptions {
 
 export interface ConversationToolSelectionResult {
   toolIndex: ReadonlyMap<string, ConversationExecutionTool>
-  useAppKey: boolean | null | undefined
+  useAppKey: boolean | undefined
+  billingReady: boolean
   conversationTools: ConversationExecutionTool[]
   conversationTool: ConversationExecutionTool | undefined
   selectedToolId: string | undefined
@@ -371,6 +376,7 @@ export function useConversationToolSelection({
   return {
     conversationTools,
     useAppKey: catalog.useAppKey,
+    billingReady: catalog.billingReady,
     conversationTool,
     selectedToolId,
     conversationToolLabel,

@@ -778,6 +778,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       ) : undefined,
     [paneModelCatalogError, paneModelCatalogLoading, paneModelDeviceId, refreshPaneModels]
   )
+  const retryBillingCatalog =
+    boundToolId && conversationToolCatalog.failed
+      ? conversationToolCatalog.refreshInventory
+      : undefined
   const composerControls = useMemo<ProjectChatControls>(
     () => ({
       ...paneContext.paneModelChat,
@@ -813,6 +817,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
           }
         : undefined,
       onModelSelectorOpenChange: (open, closeReason) => {
+        if (open) retryBillingCatalog?.()
         paneContext.paneModelChat.onModelSelectorOpenChange?.(open, closeReason)
         if (!open && closeReason !== 'selection') panelSession.clearPendingModelRetry()
       },
@@ -838,6 +843,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       paneContext.refinePluginTrialPrompt,
       modelSelectorOpenSignal,
       retryFailedMessageAfterModelSelect,
+      retryBillingCatalog,
       panelSession,
     ]
   )
@@ -848,7 +854,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneContext.currentRuntimeTask,
     paneContext.runtimeTaskSummary?.runtimeHandle ?? paneContext.currentRuntimeTask?.runtimeHandle,
     paneDeviceModels,
-    conversationToolCatalog.useAppKey
+    conversationToolCatalog.useAppKey,
+    conversationToolCatalog.billingReady
   )
   const branchNameApi = paneContext.services?.branchNameApi
   const composerWorkspaceDeviceId = workspaceTargets.composerWorkspaceTarget?.deviceId

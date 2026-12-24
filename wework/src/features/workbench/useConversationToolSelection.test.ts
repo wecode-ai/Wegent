@@ -91,7 +91,8 @@ describe('useConversationToolCatalog', () => {
         address,
         address.runtimeHandle,
         models,
-        catalog.useAppKey
+        catalog.useAppKey,
+        catalog.billingReady
       )
       return { catalog, ready: picker.isModelSelectionReady }
     })
