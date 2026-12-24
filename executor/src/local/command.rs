@@ -14,7 +14,7 @@ use std::{
 use serde_json::Value;
 use tokio::{process::Command, time};
 
-use crate::{local::native_git::apply_git_env, process_environment};
+use crate::{local::native_git::GitEnvironment, process_environment};
 
 pub(crate) const GIT_CURRENT_BRANCH_ARGV: &[&str] =
     &["git", "symbolic-ref", "--quiet", "--short", "HEAD"];
@@ -132,38 +132,24 @@ impl CommandHandler {
             return result;
         }
 
-        log_directory_command_phase(&request, "prepare_environment", started_at);
-        let inspect_git = request.command_key.as_deref().is_some_and(|key| {
-            key == "git_is_worktree" || is_git_workspace_inspection_command(key)
-        });
-        let mut command = process_command(&request, inspect_git);
-        let environment = build_env(&request.env);
-        if inspect_git {
-            if let Err(error) = apply_git_env(command.as_std_mut(), &environment) {
-                return CommandResult::error(error.to_string(), elapsed_seconds(started_at), false);
+        let run = async {
+            log_directory_command_phase(&request, "prepare_environment", started_at);
+            let mut command = prepare_command(&request).await?;
+            log_directory_command_phase(&request, "environment_ready", started_at);
+            if let Some(cwd) = request.cwd.as_deref() {
+                command.current_dir(cwd);
             }
-        } else {
-            command.env_clear().envs(environment);
-        }
-        log_directory_command_phase(&request, "environment_ready", started_at);
-        if let Some(cwd) = request.cwd.as_deref() {
-            command.current_dir(cwd);
-        }
-        command.stdin(Stdio::null());
-        command.stdout(Stdio::piped());
-        command.stderr(Stdio::piped());
-        command.kill_on_drop(true);
+            command.stdin(Stdio::null());
+            command.stdout(Stdio::piped());
+            command.stderr(Stdio::piped());
+            command.kill_on_drop(true);
 
-        let child = match command.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                return CommandResult::error(error.to_string(), elapsed_seconds(started_at), false);
-            }
+            let child = command.spawn()?;
+            log_directory_command_phase(&request, "spawned", started_at);
+            child.wait_with_output().await
         };
-        log_directory_command_phase(&request, "spawned", started_at);
-
         let timeout = Duration::from_secs_f64(request.timeout_seconds.max(0.001));
-        let output = match time::timeout(timeout, child.wait_with_output()).await {
+        let output = match time::timeout(timeout, run).await {
             Ok(Ok(output)) => output,
             Ok(Err(error)) => {
                 return CommandResult::error(error.to_string(), elapsed_seconds(started_at), false);
@@ -267,17 +253,21 @@ async fn execute_git_push_remote_url(
     }
 
     let environment = build_env(&request.env);
+    let git_env = match GitEnvironment::new(&environment) {
+        Ok(env) => env,
+        Err(error) => {
+            return CommandResult::error(error.to_string(), elapsed_seconds(started_at), false)
+        }
+    };
     let git = |args: Vec<String>| {
-        let mut command = Command::new("git");
-        crate::process::hide_windows_console(&mut command);
-        command
-            .args(args)
-            .current_dir(request.cwd.as_deref().expect("validated workspace"))
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
-        let configured = apply_git_env(command.as_std_mut(), &environment);
+        let git_env = &git_env;
         async move {
-            configured?;
+            let mut command = git_env.command().await?;
+            command
+                .args(args)
+                .current_dir(request.cwd.as_deref().expect("validated workspace"))
+                .stdin(Stdio::null())
+                .kill_on_drop(true);
             command.output().await
         }
     };
@@ -473,14 +463,33 @@ pub fn build_env(extra_env: &HashMap<String, String>) -> HashMap<String, String>
     )
 }
 
-fn process_command(request: &CommandRequest, inspect_git: bool) -> Command {
+async fn prepare_command(request: &CommandRequest) -> std::io::Result<Command> {
+    let environment = build_env(&request.env);
+    let inspect_git = request
+        .command_key
+        .as_deref()
+        .is_some_and(|key| key == "git_is_worktree" || is_git_workspace_inspection_command(key));
+    if !inspect_git {
+        let mut command = process_command(request);
+        command.env_clear().envs(environment);
+        return Ok(command);
+    }
+
+    let git = GitEnvironment::new(&environment)?;
+    if request.argv.first().is_some_and(|program| program == "git") {
+        let mut command = git.command().await?;
+        command.args(&request.argv[1..]);
+        return Ok(command);
+    }
+    // Explicitly configured commands keep their launcher and arguments.
+    let mut command = process_command(request);
+    git.apply(&mut command);
+    Ok(command)
+}
+
+fn process_command(request: &CommandRequest) -> Command {
     if let Some(program) = request.argv.first() {
-        let (program, prefix_args) = if inspect_git && program == "git" {
-            // Use the same filtered PATH as native Git instead of pre-resolving a Windows shim.
-            (program.into(), Vec::new())
-        } else {
-            crate::process::spawn_program_parts(program)
-        };
+        let (program, prefix_args) = crate::process::spawn_program_parts(program);
         let mut command = Command::new(program);
         crate::process::hide_windows_console(&mut command);
         command.args(prefix_args);
