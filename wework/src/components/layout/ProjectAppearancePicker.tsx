@@ -7,6 +7,7 @@ import { Popover, PopoverContent } from '@wegent/collaboration/controls/Popover'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { Check } from 'lucide-react'
 import {
+  useCallback,
   useRef,
   useState,
   type CSSProperties,
@@ -136,6 +137,12 @@ export function ProjectAppearancePicker({
   const { t } = useTranslation('common')
   const theme = useCollaborationPortalTheme()
   const rootRef = useRef<HTMLDivElement>(null)
+  // Focus while the popup commits so the closing menu sees focus moved into
+  // the picker and skips restoring focus to the page.
+  const setRoot = useCallback((node: HTMLDivElement | null) => {
+    rootRef.current = node
+    node?.focus({ preventScroll: true })
+  }, [])
   useEscapeKey(onClose, Boolean(anchor), rootRef)
 
   const options = FAN_OPTIONS.map((option, index) => {
@@ -231,14 +238,13 @@ export function ProjectAppearancePicker({
     >
       <PopoverContent
         {...theme}
-        ref={rootRef}
+        ref={setRoot}
         anchor={anchor}
         container={container ?? undefined}
         side="right"
         align="center"
         sideOffset={-16}
         collisionPadding={8}
-        initialFocus={() => rootRef.current}
         finalFocus={() => (anchor.isConnected ? (anchor.closest('button') ?? anchor) : null)}
         data-testid="project-appearance-picker"
         aria-label={t('workbench.change_project_appearance')}
