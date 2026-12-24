@@ -879,6 +879,8 @@ export function createDesktopScenario({
       const older = scroller + ' [data-testid="load-older-runtime-transcript-button"]'
       const measure = async selector =>
         JSON.parse(await control.command('getElementMetrics', selector))[0]
+      // Restoring the older-history control changes the scroll height before Find opens.
+      await control.command('waitFor', older, { timeoutMs: uiTimeoutMs })
       const viewport = await storyUntil(
         () => measure(scroller),
         area => area?.scrollTop > 0 && area.scrollHeight - area.scrollTop - area.clientHeight <= 1,

@@ -7,6 +7,7 @@ import { queueCloudQuotaGoals } from '../modules/cloud-quota-goal-recovery.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { verifyRestoredQueuedTask } from '../modules/interrupted-task-recovery.mjs'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
+import { ensureProjectExpandedInActiveSidebar } from '../modules/project-sidebar.mjs'
 import { queueTeamRestart } from '../modules/queue-team-restart.mjs'
 import { queueControlRestart } from '../modules/queued-control-restart.mjs'
 import {
@@ -346,6 +347,8 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
         usageHold = undefined
         releaseUsage()
       }
+      // RPC-created tasks can be queued while their project is collapsed.
+      await ensureProjectExpandedInActiveSidebar(control, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
       await control.command('waitFor', `[data-testid="runtime-local-task-row-${taskId}"]`)
       await control.command('click', `[data-testid="runtime-local-task-row-${taskId}"]`)
       await control.command('waitFor', '[data-testid="runtime-quota-wait-status"]')
@@ -372,7 +375,8 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
       ).processIds.at(-1)
       const ownerExecutorPid = cloud.remoteExecutor.pid
       const localApp = (await cloud.devices()).find(
-        device => device.device_type === 'app' && device.execution_target_id === teamRestart.deviceId
+        device =>
+          device.device_type === 'app' && device.execution_target_id === teamRestart.deviceId
       )
       assert.ok(localApp?.device_id, 'The local Team target must have a registered App record')
       assert.equal(localApp.status, 'online')
