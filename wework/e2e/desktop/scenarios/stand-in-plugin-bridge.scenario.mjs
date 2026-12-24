@@ -11,11 +11,13 @@ import { createProjectVersionStory } from '../modules/stand-in-project-version-s
 import { createSourceArchiveRegression } from '../modules/stand-in-source-archive.mjs'
 import {
   verifyStandInResourceScopes,
+  verifyStandInListProviderRetry,
   verifyStandInCalendarPolicy,
 } from '../modules/stand-in-resource-scope-flows.mjs'
 
 const PACKAGE = '@test/connection-source'
 const PROVIDER = `${PACKAGE}/records`
+const LIST_PROVIDER = `${PACKAGE}/feeds`
 const MARKET = 'connection-fixture'
 const PLUGIN = `source@${MARKET}`
 const ASSISTANCE = {
@@ -139,6 +141,17 @@ export function createDesktopScenario(options, { versionedEventTypes = [] } = {}
                   versionedEventTypes: ['record.received', ...versionedEventTypes],
                   assistance: ASSISTANCE,
                 },
+                {
+                  id: 'feeds',
+                  displayName: 'Connection list source',
+                  resourceSelection: 'list',
+                  uses: [],
+                  collectionModes: ['poll'],
+                  resourceKinds: ['feed', 'archive'],
+                  resourceLabels: { feed: 'Feeds', archive: 'Archives' },
+                  eventTypes: ['record.received'],
+                  versionedEventTypes: [],
+                },
               ],
             },
           },
@@ -212,6 +225,17 @@ export function createDesktopScenario(options, { versionedEventTypes = [] } = {}
         ])
       )
       await verifyStandInResourceScopes(control, rpc, PROVIDER)
+      await verifyStandInListProviderRetry(
+        control,
+        rpc,
+        LIST_PROVIDER,
+        join(
+          electronUserDataDirectory,
+          'dsh-core/profiles/wework-core/node_modules',
+          ...PACKAGE.split('/')
+        ),
+        uiTimeoutMs
+      )
       await verifyStandInCalendarPolicy(control, rpc)
       await assert.rejects(
         codex(control, 'plugin/uninstall', { pluginId: PLUGIN }),

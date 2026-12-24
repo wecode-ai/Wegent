@@ -27,6 +27,8 @@ export const name = 'wework-connection-host'
 export const inject = ['webServer', 'profileContext']
 export const BASE_PATH = '/wework/connections/v1/rpc'
 const HOST_HEARTBEAT_INTERVAL_MS = 5000
+const PACKAGE_POLL_INTERVAL_MS = 30_000
+const UNSET = Symbol('unset')
 const EMAIL_PACKAGE = '@wegent/dsh-connection-runtime'
 const EMAIL_PROVIDER = '@wegent/dsh-connection-runtime/email'
 const GIT_PACKAGE = '@wegent/dsh-connection-git'
@@ -42,6 +44,43 @@ const GIT_BRIDGE_METHODS = new Set([
 ])
 const EMAIL_SECURE_STORAGE_SCOPES = new Set(['email-accounts', 'email-outbox'])
 const SECURE_STORAGE_METHODS = new Set(['get', 'set', 'delete'])
+
+function extractHeartbeatRevisions(result) {
+  if (!result || typeof result !== 'object') return null
+  const accountKey = typeof result.accountKey === 'string' ? result.accountKey : undefined
+  const hasManagedRevision =
+    'managedRevision' in result ||
+    'managedFingerprint' in result ||
+    'managedPackagesRevision' in result
+  const hasAccountRevision =
+    'accountRevision' in result ||
+    'accountFingerprint' in result ||
+    'accountPackagesRevision' in result
+  if (!hasManagedRevision && !hasAccountRevision && accountKey === undefined) return null
+  const managedValue =
+    result.managedRevision ?? result.managedFingerprint ?? result.managedPackagesRevision ?? null
+  const accountValue =
+    result.accountRevision ?? result.accountFingerprint ?? result.accountPackagesRevision ?? null
+  return {
+    accountKey,
+    hasManagedRevision,
+    hasAccountRevision,
+    managedValue,
+    accountValue,
+    managedToken: hasManagedRevision
+      ? JSON.stringify([accountKey ?? null, managedValue])
+      : undefined,
+    accountToken: hasAccountRevision
+      ? JSON.stringify([accountKey ?? null, accountValue])
+      : undefined,
+  }
+}
+
+function matchesCurrentPackageState(packages, accountKey, revision) {
+  const current = packages.state()
+  if (accountKey !== undefined && current.owner !== accountKey) return false
+  return current.revision === revision
+}
 
 export async function apply(ctx) {
   const configuredOwner = process.env.WEWORK_CONNECTION_OWNER_ID
@@ -185,40 +224,63 @@ export async function apply(ctx) {
     }
   )
   let managedLoaded = false
+  let lastManagedRefreshAt = 0
   const refreshManaged = () =>
     managed
       .refresh()
-      .then(() => {
+      .then(result => {
         managedLoaded = true
+        lastManagedRefreshAt = Date.now()
+        return result
       })
       .catch(error => {
         console.warn('[wework-connections] managed package refresh failed', {
           code: error.code ?? 'connection_package_unavailable',
         })
       })
-  const ensureManagedLoaded = () => (managedLoaded ? Promise.resolve() : refreshManaged())
+  const ensureManagedLoaded = async () => {
+    if (managedLoaded) return false
+    await refreshManaged()
+    return managedLoaded
+  }
 
   const account = createAccountPackages(
-    payload =>
-      payload.accountOnly && desktopApprovals()
-        ? readDesktopAccount()
-        : client.request('runtime.connections.packages', { ...payload, ownerId: boundOwner }),
+    async payload => {
+      if (payload.accountOnly && desktopApprovals()) return readDesktopAccount()
+      const result = await client.request('runtime.connections.packages', {
+        ...payload,
+        ownerId: boundOwner,
+      })
+      if (desktopApprovals() && result?.accountKey !== undefined) {
+        packagesForDesktop(result.accountKey)
+      }
+      return result
+    },
     {
       allowActions: true,
       workerOptions: () => ({ bridge: createPackageBridge() }),
     }
   )
+  let accountLoaded = false
+  let lastAccountRefreshAt = 0
   const refreshAccount = (required = false) =>
-    account.refresh().catch(error => {
-      console.warn('[wework-connections] account package refresh failed', {
-        code: error.code ?? 'connection_package_unavailable',
+    account
+      .refresh()
+      .then(result => {
+        accountLoaded = true
+        lastAccountRefreshAt = Date.now()
+        return result
       })
-      if (required)
-        throw new ConnectionError(
-          'connection_package_unavailable',
-          'Current account connection inventory is unavailable'
-        )
-    })
+      .catch(error => {
+        console.warn('[wework-connections] account package refresh failed', {
+          code: error.code ?? 'connection_package_unavailable',
+        })
+        if (required)
+          throw new ConnectionError(
+            'connection_package_unavailable',
+            'Current account connection inventory is unavailable'
+          )
+      })
   const remoteApprovals =
     boundOwner === undefined
       ? undefined
@@ -323,8 +385,9 @@ export async function apply(ctx) {
     createError: (code, message) => new ConnectionError(code, message),
   })
   async function collect(providerId, input, signal) {
-    await ensureManagedLoaded()
-    if (!managed.has(providerId) && !registry.entries.has(providerId)) await refreshManaged()
+    const justLoadedManaged = await ensureManagedLoaded()
+    if (!justLoadedManaged && !managed.has(providerId) && !registry.entries.has(providerId))
+      await refreshManaged()
     if (managed.has(providerId))
       return managed.call(providerId, 'collectObservation', input, signal)
     if (!registry.entries.has(providerId)) {
@@ -513,11 +576,13 @@ export async function apply(ctx) {
               return { items: (await temporary?.catalog(packageScope, options, signal)) ?? [] }
             }
             await publishHost(false, signal)
+            const justLoadedManaged = await ensureManagedLoaded()
             if (providerId) {
-              await ensureManagedLoaded()
-              if (!managed.has(providerId)) await refreshManaged()
-            } else {
-              await ensureManagedLoaded()
+              if (!justLoadedManaged && !managed.has(providerId)) await refreshManaged()
+            } else if (
+              !justLoadedManaged &&
+              Date.now() - lastManagedRefreshAt >= HOST_HEARTBEAT_INTERVAL_MS
+            ) {
               void refreshManaged()
             }
             const managedItems = await managed.catalog(options, signal).catch(() => [])
@@ -629,8 +694,12 @@ export async function apply(ctx) {
                 'observation_owner_changed',
                 'Connection service belongs to another account'
               )
-            await ensureManagedLoaded()
-            if (!managed.has(body.providerId) && !registry.entries.has(body.providerId))
+            const justLoadedManaged = await ensureManagedLoaded()
+            if (
+              !justLoadedManaged &&
+              !managed.has(body.providerId) &&
+              !registry.entries.has(body.providerId)
+            )
               await refreshManaged()
             const callerTimeoutMs =
               typeof body.timeoutMs === 'number' &&
@@ -662,8 +731,12 @@ export async function apply(ctx) {
             return entry.implementation.manageAccounts(body.input ?? {}, signal, { deadlineAt })
           }
           if (body.providerId && body.method !== 'collectObservation') {
-            await ensureManagedLoaded()
-            if (!managed.has(body.providerId) && !registry.entries.has(body.providerId))
+            const justLoadedManaged = await ensureManagedLoaded()
+            if (
+              !justLoadedManaged &&
+              !managed.has(body.providerId) &&
+              !registry.entries.has(body.providerId)
+            )
               await refreshManaged()
             if (managed.has(body.providerId)) {
               if (
@@ -742,13 +815,91 @@ export async function apply(ctx) {
         }),
     })
     const hostProvider = 'executor-host'
-    void refreshManaged()
+    let lastPolledConnection = UNSET
+    let lastPolledAccountKey = UNSET
+    let lastPolledManagedToken = UNSET
+    let lastPolledAccountToken = UNSET
     runtime.events.registerProvider(hostProvider, {
       plan: entries => [{ key: 'heartbeat', query: null, entries }],
-      poll(_, signal) {
-        void refreshManaged()
-        void refreshAccount()
-        return publishHost(true, signal)
+      async poll(_, signal) {
+        const result = await publishHost(true, signal)
+        const connection = client.description
+        const reconnected = lastPolledConnection !== UNSET && connection !== lastPolledConnection
+        if (connection !== lastPolledConnection) {
+          lastPolledConnection = connection
+          lastPolledAccountKey = UNSET
+          lastPolledManagedToken = UNSET
+          lastPolledAccountToken = UNSET
+          if (reconnected) {
+            lastManagedRefreshAt = 0
+            lastAccountRefreshAt = 0
+          }
+        }
+        const revisions = extractHeartbeatRevisions(result)
+        const now = Date.now()
+        const accountChanged =
+          revisions?.accountKey !== undefined &&
+          lastPolledAccountKey !== UNSET &&
+          revisions.accountKey !== lastPolledAccountKey
+        if (revisions?.accountKey !== undefined) lastPolledAccountKey = revisions.accountKey
+
+        const needManaged = revisions?.hasManagedRevision
+          ? !managedLoaded ||
+            managed.hasDeadWorker() ||
+            (revisions.managedToken !== lastPolledManagedToken &&
+              !(
+                lastPolledManagedToken === UNSET &&
+                matchesCurrentPackageState(managed, revisions.accountKey, revisions.managedValue)
+              ))
+          : !managedLoaded ||
+            managed.hasDeadWorker() ||
+            accountChanged ||
+            now - lastManagedRefreshAt >= PACKAGE_POLL_INTERVAL_MS
+
+        if (needManaged) {
+          const token = revisions?.managedToken
+          void refreshManaged().then(refreshed => {
+            if (
+              refreshed !== undefined &&
+              token !== undefined &&
+              client.description === connection
+            ) {
+              lastPolledManagedToken = token
+            }
+          })
+        } else if (revisions?.hasManagedRevision && lastPolledManagedToken === UNSET) {
+          lastPolledManagedToken = revisions.managedToken
+        }
+
+        const needAccount = revisions?.hasAccountRevision
+          ? !accountLoaded ||
+            account.hasDeadWorker() ||
+            (revisions.accountToken !== lastPolledAccountToken &&
+              !(
+                lastPolledAccountToken === UNSET &&
+                matchesCurrentPackageState(account, revisions.accountKey, revisions.accountValue)
+              ))
+          : !accountLoaded ||
+            account.hasDeadWorker() ||
+            accountChanged ||
+            now - lastAccountRefreshAt >= PACKAGE_POLL_INTERVAL_MS
+
+        if (needAccount) {
+          const token = revisions?.accountToken
+          void refreshAccount().then(refreshed => {
+            if (
+              refreshed !== undefined &&
+              token !== undefined &&
+              client.description === connection
+            ) {
+              lastPolledAccountToken = token
+            }
+          })
+        } else if (revisions?.hasAccountRevision && lastPolledAccountToken === UNSET) {
+          lastPolledAccountToken = revisions.accountToken
+        }
+
+        return result
       },
       select: () => undefined,
     })

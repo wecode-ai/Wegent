@@ -4,6 +4,29 @@ import { join } from 'node:path'
 import { ConnectionError } from '@wegent/dsh-plugin-runtime/connections'
 import { createScopedPackages } from './scoped-packages.js'
 
+function snapshotFingerprint(accountKey, snapshot) {
+  const items = Array.isArray(snapshot?.items)
+    ? snapshot.items
+        .map(entry => [entry.key, entry.checksum, entry.version ?? ''])
+        .sort((left, right) =>
+          left[0] < right[0]
+            ? -1
+            : left[0] > right[0]
+              ? 1
+              : left[1] < right[1]
+                ? -1
+                : left[1] > right[1]
+                  ? 1
+                  : left[2] < right[2]
+                    ? -1
+                    : left[2] > right[2]
+                      ? 1
+                      : 0
+        )
+    : []
+  return JSON.stringify([accountKey ?? null, snapshot?.revision ?? null, items])
+}
+
 export function createAccountPackages(
   inventory,
   {
@@ -19,6 +42,8 @@ export function createAccountPackages(
   const providers = new Map()
   let desired = new Map()
   let owner
+  let lastRevision
+  let lastFingerprint
   let pending
   let disposed = false
 
@@ -54,6 +79,8 @@ export function createAccountPackages(
     active.clear()
     providers.clear()
     desired.clear()
+    lastRevision = undefined
+    lastFingerprint = undefined
     await Promise.all(previous.map(item => item.stop()))
   }
 
@@ -61,6 +88,7 @@ export function createAccountPackages(
     if (active.get(item.key) !== item) return
     active.delete(item.key)
     for (const id of item.providers) providers.delete(id)
+    lastFingerprint = undefined
     await item.stop()
   }
 
@@ -93,21 +121,51 @@ export function createAccountPackages(
   }
 
   async function reconcile() {
-    const accountKey = await currentOwner()
+    const snapshot = await inventory({})
+    const accountKey = snapshot?.accountKey || null
+    if (!accountKey) {
+      if (allowEmptyOwner) {
+        if (owner !== null) {
+          owner = null
+          await clear()
+        }
+        lastRevision = null
+        lastFingerprint = snapshotFingerprint(null, { revision: null, items: [] })
+        return { changed: false, accountKey: null, revision: null, fingerprint: lastFingerprint }
+      }
+      throw accountChanged()
+    }
+    let changed = false
     if (owner !== accountKey) {
       owner = accountKey
       await clear()
+      changed = true
     }
-    if (!accountKey && allowEmptyOwner) return
-    const snapshot = await inventory({})
-    if (snapshot.accountKey !== owner) throw accountChanged()
-    desired = new Map(snapshot.items.map(entry => [entry.key, entry.checksum]))
+    const nextFingerprint = snapshotFingerprint(accountKey, snapshot)
+    const nextRevision = snapshot?.revision ?? null
+    if (
+      !changed &&
+      lastFingerprint === nextFingerprint &&
+      active.size === desired.size &&
+      [...active.values()].every(item => item.alive())
+    ) {
+      lastRevision = nextRevision
+      return { changed: false, accountKey, revision: nextRevision, fingerprint: nextFingerprint }
+    }
+    desired = new Map(
+      (Array.isArray(snapshot?.items) ? snapshot.items : []).map(entry => [
+        entry.key,
+        entry.checksum,
+      ])
+    )
     for (const [key, current] of active) {
       if (desired.get(key) === current.checksum && current.alive()) continue
+      changed = true
       await retire(current)
     }
     for (const [key, checksum] of desired) {
       if (disposed || active.has(key)) continue
+      changed = true
       try {
         const next = await prepare(key, checksum, accountKey)
         try {
@@ -127,6 +185,12 @@ export function createAccountPackages(
         })
       }
     }
+    lastRevision = nextRevision
+    lastFingerprint =
+      active.size === desired.size && [...active.values()].every(item => item.alive())
+        ? nextFingerprint
+        : undefined
+    return { changed, accountKey, revision: nextRevision, fingerprint: nextFingerprint }
   }
 
   function find(id) {
@@ -191,6 +255,8 @@ export function createAccountPackages(
       return authenticatedOwner === accountKey && owner === accountKey ? pages.flat() : []
     },
     has: id => Boolean(find(id)),
+    hasDeadWorker: () => [...active.values()].some(item => !item.alive()),
+    state: () => ({ owner, revision: lastRevision, fingerprint: lastFingerprint }),
     async call(id, method, input, signal) {
       const item = find(id)
       if (!item) throw new ConnectionError('connection_unavailable', 'Connection is inactive')

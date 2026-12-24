@@ -202,7 +202,10 @@ pub(super) async fn try_run(
     args: &[String],
     admit: &ToolAdmission<'_>,
 ) -> Option<Result<Value, AppIpcError>> {
-    let explicit_account = account_id.is_some() || has_profile(args);
+    let explicit_account_id = account_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty());
+    let explicit_account = explicit_account_id || has_profile(args);
     if !broker::is_available() && !explicit_account {
         return None;
     }
@@ -268,7 +271,13 @@ pub(super) async fn try_run(
                 .await,
             )
         }
-        Ok(None) => None,
+        Ok(None) => explicit_account_id.then(|| {
+            Err(map_plugin_auth_error(
+                AuthError("plugin_auth_connection_not_found"),
+                "dingtalk",
+                connector_slug,
+            ))
+        }),
         Err(error) if explicit_account => Some(Err(map_plugin_auth_error(
             error,
             "dingtalk",

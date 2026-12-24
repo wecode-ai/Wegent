@@ -469,3 +469,275 @@ test('list provider keeps kind selector for multi-kind discovery and offers expl
     undefined
   )
 })
+
+test('TemporaryConnectionApprovals defensively filters non-string resourceKinds without throwing', async () => {
+  const api: TemporaryConnectionApprovalApi = {
+    list: vi.fn(async () => [
+      {
+        approvalId: 'approval-malformed-kinds',
+        name: '@example/untrusted-connector',
+        version: '0.1.0',
+        sha256: 'c'.repeat(64),
+        scope: 'task:2',
+        declaredCapabilities: {
+          dependencies: [
+            null,
+            42,
+            { alias: 'cli-dep', marketplaceId: 'm', pluginId: 'p' },
+          ] as never,
+          cliReadTools: [null, { alias: 'cli-dep', operations: [null, 123, 'read'] }] as never,
+          cliActionTools: [
+            null,
+            { alias: 'cli-dep', actions: { send: [null, { bad: true }, 'exec'] } },
+          ] as never,
+          actions: [
+            null,
+            99,
+            {
+              providerId: '@example/untrusted-connector/inbox',
+              id: 'send_email',
+              resourceKinds: [null, 123, { nested: true }, '  inbox  ', '', 'drafts'] as never,
+            },
+          ] as never,
+        },
+      },
+    ]),
+    resolve: vi.fn(async () => ({})),
+  }
+
+  render(
+    <TemporaryConnectionApprovals
+      api={api}
+      address={{ deviceId: 'cloud-1', taskId: 'task-2' }}
+      waiting={false}
+    />
+  )
+
+  const capabilities = await screen.findByTestId('temporary-connection-capabilities')
+  expect(capabilities).toHaveTextContent(
+    '@example/untrusted-connector/inbox · send_email (inbox, drafts)'
+  )
+  expect(capabilities).toHaveTextContent('cli-dep (m/p)')
+  expect(capabilities).toHaveTextContent('cli-dep: read')
+  expect(capabilities).toHaveTextContent('cli-dep: send (exec)')
+  expect(screen.getByTestId('temporary-connection-confirm')).toBeEnabled()
+})
+
+test('outbound confirmation policy follows provider.actions and uses channel for dialog copy', async () => {
+  const dynamicActionProvider: ConnectionProviderDescriptor = {
+    id: '@example/connection-chat/room',
+    displayName: 'Example Chat',
+    channel: 'message',
+    resourceSelection: 'list',
+    actions: [{ id: 'post_reply', resourceKinds: ['room'] }],
+    resourceKinds: ['room'],
+    resourceLabels: { room: 'Room' },
+    dependencies: [],
+    availability: { status: 'ready', accountName: 'Workspace Chat' },
+  }
+  const emailWithoutActions: ConnectionProviderDescriptor = createMetadataMailProvider({
+    id: '@example/connection-mail-readonly/mailbox',
+    displayName: 'Readonly Mail',
+    actions: [],
+  })
+  const dingTalkProvider: ConnectionProviderDescriptor = {
+    id: STAND_IN_DINGTALK_PROVIDER,
+    displayName: 'DingTalk',
+    channel: 'message',
+    resourceSelection: 'search',
+    resourceKinds: ['group', 'direct'],
+    dependencies: [],
+    availability: { status: 'ready', profile: 'acct-dt', accountName: 'DingTalk User' },
+  }
+
+  const api = {
+    searchConnectionResources: vi.fn(async () => ({ items: [], hasMore: false })),
+  } as unknown as StandInExecutorApi
+
+  // 1. Non-email provider with declared actions shows outbound confirmation switch with general copy.
+  const chatRole: StandInRole = {
+    ...newStandInPrimaryRole('local'),
+    connections: [
+      {
+        id: 'room-1',
+        name: 'Release Room',
+        kind: 'room',
+        profile: 'acct-chat',
+        providerId: dynamicActionProvider.id,
+        policy: { automatic: true, askBeforeAct: true, immediate: true },
+      },
+    ],
+  }
+  const { unmount: unmountChat } = render(
+    <StandInSourceConnections
+      role={chatRole}
+      provider={dynamicActionProvider}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+  fireEvent.click(screen.getByTestId('stand-in-processing-settings-toggle'))
+  const chatSwitch = screen.getByTestId(
+    `stand-in-connection-${dynamicActionProvider.id}-policy-room-1-confirm-replies`
+  )
+  expect(chatSwitch).toBeChecked()
+  fireEvent.click(chatSwitch)
+  const chatDialog = await screen.findByTestId(
+    `stand-in-connection-${dynamicActionProvider.id}-policy-room-1-authorization-dialog`
+  )
+  expect(chatDialog).not.toHaveTextContent(/new recipients|新收件人/i)
+  unmountChat()
+
+  // 2. Email-channel provider without actions does NOT show an invalid outbound switch.
+  const readonlyMailRole: StandInRole = {
+    ...newStandInPrimaryRole('local'),
+    connections: [
+      {
+        id: 'inbox-ro',
+        name: 'alerts@example.com',
+        kind: 'inbox',
+        profile: 'acct-ro',
+        providerId: emailWithoutActions.id,
+        policy: { automatic: true, askBeforeAct: true, immediate: true },
+      },
+    ],
+  }
+  const { unmount: unmountReadonlyMail } = render(
+    <StandInSourceConnections
+      role={readonlyMailRole}
+      provider={emailWithoutActions}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+  fireEvent.click(screen.getByTestId('stand-in-processing-settings-toggle'))
+  expect(
+    screen.getByTestId(`stand-in-connection-${emailWithoutActions.id}-policy-inbox-ro`)
+  ).toBeInTheDocument()
+  expect(
+    screen.queryByTestId(
+      `stand-in-connection-${emailWithoutActions.id}-policy-inbox-ro-confirm-replies`
+    )
+  ).not.toBeInTheDocument()
+  unmountReadonlyMail()
+
+  // 3. DingTalk without manifest actions preserves outbound confirmation policy UI.
+  const dingTalkRole: StandInRole = {
+    ...newStandInPrimaryRole('local'),
+    connections: [
+      {
+        id: 'chat-1',
+        name: 'Team Chat',
+        kind: 'group',
+        profile: 'acct-dt',
+        providerId: STAND_IN_DINGTALK_PROVIDER,
+        policy: { automatic: true, askBeforeAct: true, immediate: true },
+      },
+    ],
+  }
+  render(
+    <StandInSourceConnections
+      role={dingTalkRole}
+      provider={dingTalkProvider}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+  fireEvent.click(screen.getByTestId('stand-in-dingtalk-open-scope-group-chat-1'))
+  expect(screen.getByTestId('stand-in-dingtalk-policy-chat-1-confirm-replies')).toBeChecked()
+})
+
+test('Load More failure preserves failed cursor when clicking Retry instead of restarting from page 1', async () => {
+  const provider = createMetadataMailProvider()
+  const searchConnectionResources = vi
+    .fn<StandInExecutorApi['searchConnectionResources']>()
+    .mockResolvedValueOnce({
+      items: [
+        {
+          id: 'inbox-page-1',
+          name: 'page1@example.com',
+          kind: 'inbox',
+          profile: 'acct-1',
+          accountId: 'acct-1',
+          providerId: provider.id,
+        },
+      ],
+      hasMore: true,
+      nextCursor: 'cursor-page-2',
+    })
+    .mockRejectedValueOnce(new Error('Page 2 failed'))
+    .mockResolvedValueOnce({
+      items: [
+        {
+          id: 'inbox-page-2',
+          name: 'page2@example.com',
+          kind: 'inbox',
+          profile: 'acct-2',
+          accountId: 'acct-2',
+          providerId: provider.id,
+        },
+      ],
+      hasMore: false,
+    })
+
+  const api = {
+    searchConnectionResources,
+  } as unknown as StandInExecutorApi
+
+  render(
+    <StandInSourceConnections
+      role={{ ...newStandInPrimaryRole('local'), connections: [] }}
+      provider={provider}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+
+  const prefix = `stand-in-connection-${provider.id}`
+  await waitFor(() => {
+    expect(screen.getByTestId(`${prefix}-result-inbox-page-1`)).toBeInTheDocument()
+  })
+
+  // Trigger Load More which fails on cursor-page-2.
+  fireEvent.click(screen.getByTestId(`${prefix}-search-more`))
+  await waitFor(() => {
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(screen.getByTestId(`${prefix}-retry`)).toBeInTheDocument()
+  })
+  expect(searchConnectionResources).toHaveBeenNthCalledWith(
+    2,
+    'local',
+    provider.id,
+    'inbox',
+    '',
+    'cursor-page-2'
+  )
+
+  // Clicking Retry must retry from cursor-page-2 and append page-2 items to page-1 items.
+  fireEvent.click(screen.getByTestId(`${prefix}-retry`))
+  await waitFor(() => {
+    expect(screen.getByTestId(`${prefix}-result-inbox-page-2`)).toBeInTheDocument()
+  })
+  expect(screen.getByTestId(`${prefix}-result-inbox-page-1`)).toBeInTheDocument()
+  expect(searchConnectionResources).toHaveBeenCalledTimes(3)
+  expect(searchConnectionResources).toHaveBeenNthCalledWith(
+    3,
+    'local',
+    provider.id,
+    'inbox',
+    '',
+    'cursor-page-2'
+  )
+})

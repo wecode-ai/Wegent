@@ -32,6 +32,7 @@ struct ActionLeaseEntry {
     provider_id: String,
     action_id: String,
     expires_at: Instant,
+    consumed: bool,
     admit: AdmitCallback,
 }
 
@@ -120,6 +121,7 @@ pub(crate) fn mint(
             provider_id: provider_id.to_owned(),
             action_id: action_id.to_owned(),
             expires_at: now + LEASE_TTL,
+            consumed: false,
             admit,
         },
         now,
@@ -131,10 +133,47 @@ fn action_denied(message: &str) -> AppIpcError {
     AppIpcError::new("connection_action_denied", message)
 }
 
-fn verify_lease(
+/// Atomically verify and consume a one-time `actionToken` so each minted lease
+/// authorizes at most one external CLI action invocation.
+fn claim_lease(
     token: &str,
     provider_id: &str,
 ) -> Result<(i64, String, AdmitCallback), AppIpcError> {
+    if token.is_empty() || provider_id.is_empty() {
+        return Err(action_denied(
+            "Valid actionToken and providerId are required",
+        ));
+    }
+    let now = Instant::now();
+    let mut leases = lease_registry()
+        .lock()
+        .map_err(|_| action_denied("Action lease registry is unavailable"))?;
+    let Some(entry) = leases.entries.get_mut(token) else {
+        return Err(action_denied("Action token is missing or expired"));
+    };
+    if entry.expires_at <= now {
+        leases.remove(token);
+        return Err(action_denied("Action token is missing or expired"));
+    }
+    if entry.provider_id != provider_id {
+        return Err(action_denied(
+            "Action token does not match the requested provider",
+        ));
+    }
+    if entry.consumed {
+        return Err(action_denied("Action token has already been used"));
+    }
+    entry.consumed = true;
+    Ok((
+        entry.user,
+        entry.action_id.clone(),
+        Arc::clone(&entry.admit),
+    ))
+}
+
+/// Check that a previously claimed lease is still present (not revoked/dropped)
+/// and unexpired right before launching the external CLI tool.
+fn verify_claimed_lease_alive(token: &str, provider_id: &str) -> Result<(), AppIpcError> {
     if token.is_empty() || provider_id.is_empty() {
         return Err(action_denied(
             "Valid actionToken and providerId are required",
@@ -151,16 +190,10 @@ fn verify_lease(
         leases.remove(token);
         return Err(action_denied("Action token is missing or expired"));
     }
-    if entry.provider_id != provider_id {
-        return Err(action_denied(
-            "Action token does not match the requested provider",
-        ));
+    if entry.provider_id != provider_id || !entry.consumed {
+        return Err(action_denied("Action token is no longer active"));
     }
-    Ok((
-        entry.user,
-        entry.action_id.clone(),
-        Arc::clone(&entry.admit),
-    ))
+    Ok(())
 }
 
 fn valid_flag(flag: &str) -> bool {
@@ -365,7 +398,7 @@ where
     let provider_id = payload["providerId"]
         .as_str()
         .ok_or_else(|| action_denied("providerId is required"))?;
-    let (lease_user, action_id, admit) = verify_lease(token, provider_id)?;
+    let (lease_user, action_id, admit) = claim_lease(token, provider_id)?;
 
     let alias = payload["dependencyAlias"]
         .as_str()
@@ -394,7 +427,7 @@ where
         .ok_or_else(|| action_denied("Connector slug is unavailable"))?;
 
     let admission = || {
-        verify_lease(token, provider_id)?;
+        verify_claimed_lease_alive(token, provider_id)?;
         admit()
     };
 
@@ -739,28 +772,94 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lease_validates_provider_and_revokes_immediately_on_drop() {
+    fn lease_claims_once_passes_liveness_and_revokes_immediately_on_drop() {
         let guard = mint(7, "@pkg/mail/inbox", "send_email", Arc::new(|| Ok(())));
         let token = guard.token().to_owned();
-        let (user, action, _) = verify_lease(&token, "@pkg/mail/inbox").unwrap();
+
+        // Wrong provider or empty token are rejected without consuming the lease.
+        assert_eq!(
+            claim_lease(&token, "@other/mail/inbox").err().unwrap().code,
+            "connection_action_denied"
+        );
+        assert_eq!(
+            claim_lease("", "@pkg/mail/inbox").err().unwrap().code,
+            "connection_action_denied"
+        );
+
+        // First claim succeeds and passes pre-launch liveness admission.
+        let (user, action, admit) = claim_lease(&token, "@pkg/mail/inbox").unwrap();
         assert_eq!(user, 7);
         assert_eq!(action, "send_email");
+        assert!(verify_claimed_lease_alive(&token, "@pkg/mail/inbox").is_ok());
+        assert!(admit().is_ok());
 
+        // Second claim with the same token is rejected even while the outer guard is alive.
         assert_eq!(
-            verify_lease(&token, "@other/mail/inbox")
+            claim_lease(&token, "@pkg/mail/inbox").err().unwrap().code,
+            "connection_action_denied"
+        );
+
+        // Dropping the outer guard before launch fails pre-launch liveness admission.
+        drop(guard);
+        assert_eq!(
+            verify_claimed_lease_alive(&token, "@pkg/mail/inbox")
                 .err()
                 .unwrap()
                 .code,
             "connection_action_denied"
         );
-        assert_eq!(
-            verify_lease("", "@pkg/mail/inbox").err().unwrap().code,
-            "connection_action_denied"
-        );
+    }
 
+    #[tokio::test]
+    async fn handle_cli_action_consumes_token_atomically_on_first_call() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let guard = mint(7, "@pkg/mail/inbox", "send_email", Arc::new(|| Ok(())));
+        let token = guard.token().to_owned();
+        let lookup_calls = Arc::new(AtomicUsize::new(0));
+
+        let payload = json!({
+            "actionToken": token,
+            "providerId": "@pkg/mail/inbox",
+            "dependencyAlias": "mail",
+            "source": {"marketplaceId": "wework", "pluginId": "mail@wework"},
+            "tool": "send",
+            "arguments": {}
+        });
+
+        // First invocation claims the token and reaches lookup_action_tool.
+        let calls_first = Arc::clone(&lookup_calls);
+        let first_err = handle_cli_action(payload.clone(), None, move |_, _, _, _| {
+            calls_first.fetch_add(1, Ordering::SeqCst);
+            Err(AppIpcError::new(
+                "connection_action_denied",
+                "stop after claim",
+            ))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(first_err.code, "connection_action_denied");
+        assert_eq!(lookup_calls.load(Ordering::SeqCst), 1);
+
+        // Second invocation with the same live token fails closed before lookup_action_tool.
+        let calls_second = Arc::clone(&lookup_calls);
+        let second_err = handle_cli_action(payload, None, move |_, _, _, _| {
+            calls_second.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({}))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(second_err.code, "connection_action_denied");
+        assert_eq!(lookup_calls.load(Ordering::SeqCst), 1);
+
+        // Pre-launch liveness admission stays valid while guard is alive and fails once dropped.
+        assert!(verify_claimed_lease_alive(guard.token(), "@pkg/mail/inbox").is_ok());
+        let token_after_drop = guard.token().to_owned();
         drop(guard);
         assert_eq!(
-            verify_lease(&token, "@pkg/mail/inbox").err().unwrap().code,
+            verify_claimed_lease_alive(&token_after_drop, "@pkg/mail/inbox")
+                .unwrap_err()
+                .code,
             "connection_action_denied"
         );
     }

@@ -78,6 +78,7 @@ interface State {
   query: string
   results: Connection[]
   nextCursor: string | undefined
+  failedCursor: string | undefined
   busy: boolean
   error: { message: string; code?: unknown; source?: 'search' | 'prepare' } | null
   searched: boolean
@@ -107,6 +108,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     query: '',
     results: [],
     nextCursor: undefined,
+    failedCursor: undefined,
     busy: false,
     error: null,
     searched: false,
@@ -149,6 +151,9 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   const setNextCursor = (
     value: State['nextCursor'] | ((current: State['nextCursor']) => State['nextCursor'])
   ) => set('nextCursor', value)
+  const setFailedCursor = (
+    value: State['failedCursor'] | ((current: State['failedCursor']) => State['failedCursor'])
+  ) => set('failedCursor', value)
   const setBusy = (value: State['busy'] | ((current: State['busy']) => State['busy'])) =>
     set('busy', value)
   const setError = (value: State['error'] | ((current: State['error']) => State['error'])) =>
@@ -379,19 +384,22 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   const invalidateSearch = () => {
     searchSequence += 1
     setBusy(false)
+    setFailedCursor(undefined)
   }
   const resetSearch = () => {
     invalidateSearch()
     set('query', '')
     setResults([])
     setNextCursor(undefined)
+    setFailedCursor(undefined)
     setSearched(false)
     setError(null)
   }
-  const failSearch = (sequence: number, cause: unknown) => {
+  const failSearch = (sequence: number, cause: unknown, cursor?: string) => {
     if (!isCurrent(sequence)) return
     const code =
       cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : undefined
+    setFailedCursor(cursor)
     setError({
       message:
         code === 'connection_cli_request_unavailable' && input.cliUnavailableLabel
@@ -405,6 +413,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     const sequence = ++searchSequence
     setBusy(true)
     setError(null)
+    setFailedCursor(undefined)
     setSearched(false)
     try {
       const request = [input.deviceId, input.provider.id, state.kind, queryText, cursor] as const
@@ -422,7 +431,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       setNextCursor(result.hasMore ? result.nextCursor : undefined)
       setSearched(true)
     } catch (cause) {
-      failSearch(sequence, cause)
+      failSearch(sequence, cause, cursor)
     } finally {
       if (isCurrent(sequence)) setBusy(false)
     }

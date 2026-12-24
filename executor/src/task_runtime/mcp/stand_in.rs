@@ -897,8 +897,12 @@ fn list_visible_work(
                 || visible.work["id"] == origin["workId"]
                 || visible.work["taskId"] == origin["sourceTaskId"]
         }) {
-            *run =
-                sanitize_task_summary(run.clone(), &visible.work, visible.hidden_messages_removed);
+            *run = sanitize_task_summary(
+                run.clone(),
+                &visible.work,
+                &visible.messages,
+                visible.hidden_messages_removed,
+            );
         }
     }
     Ok(json!({

@@ -13,6 +13,9 @@ pub(super) async fn request(
     if !matches!(operation, "callTool" | "describe" | "listAccounts") {
         return Err(denied());
     }
+    if !declaration.is_object() {
+        return Err(denied());
+    }
     let (root, key, installed_id) = resolve_cli_dependency(&payload, account).await?;
     let key = key.as_str();
     let mut target = super::local_connector_auth::connection_auth_target(&root, key, &declaration)?;

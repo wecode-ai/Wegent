@@ -109,7 +109,6 @@ struct SlotCache {
     last_synced_state: Option<ManagedPackagesState>,
     disk_state: Option<Arc<CachedDiskState>>,
     verified_manifests: Option<(ManifestFingerprint, Vec<Value>)>,
-    manifests_published: bool,
 }
 
 struct AccountSyncSlot {
@@ -153,15 +152,19 @@ fn fingerprint_for(state: &ManagedPackagesState) -> ManifestFingerprint {
         .collect()
 }
 
-pub(crate) fn has_fresh_sync(base_dir: &Path, scope: &PluginAccountScope) -> bool {
+pub(crate) fn has_fresh_sync(
+    base_dir: &Path,
+    scope: &PluginAccountScope,
+    expected_generation: u64,
+) -> bool {
     let dir = account_dir(base_dir, scope);
+    if !super::connection_host::is_managed_account_published(expected_generation, &dir) {
+        return false;
+    }
     let slot = slot_for(&dir);
     let Ok(cache) = slot.cache.lock() else {
         return false;
     };
-    if !cache.manifests_published {
-        return false;
-    }
     let recent_check = cache
         .last_checked
         .is_some_and(|at| at.elapsed() < MIN_SYNC_INTERVAL);
@@ -171,22 +174,25 @@ pub(crate) fn has_fresh_sync(base_dir: &Path, scope: &PluginAccountScope) -> boo
     recent_check || recent_failure
 }
 
-pub(crate) fn mark_manifests_published(base_dir: &Path, scope: &PluginAccountScope) {
+/// Return the in-memory cached revision for the account's managed connection packages
+/// without performing disk or network I/O. Returns `None` before the account is loaded/synced.
+pub(crate) fn cached_revision(
+    base_dir: &Path,
+    scope: &PluginAccountScope,
+) -> Option<Option<String>> {
     let dir = account_dir(base_dir, scope);
-    let slot = slot_for(&dir);
-    if let Ok(mut cache) = slot.cache.lock() {
-        cache.manifests_published = true;
+    let slot = {
+        let slots = sync_slots().lock().ok()?;
+        Arc::clone(slots.get(&dir)?)
     };
-}
-
-pub(crate) fn mark_all_manifests_unpublished() {
-    if let Ok(slots) = sync_slots().lock() {
-        for slot in slots.values() {
-            if let Ok(mut cache) = slot.cache.lock() {
-                cache.manifests_published = false;
-            }
-        }
+    let cache = slot.cache.lock().ok()?;
+    if let Some(state) = cache.last_synced_state.as_ref() {
+        return Some(state.revision.clone());
     }
+    cache
+        .disk_state
+        .as_ref()
+        .map(|disk| disk.state.revision.clone())
 }
 
 pub(crate) fn default_base_dir() -> PathBuf {
@@ -904,11 +910,18 @@ mod tests {
             ..Default::default()
         };
 
+        // Before sync, cached_revision is None (no disk I/O).
+        assert_eq!(cached_revision(&base_dir, &scope), None);
+
         // First sync downloads and verifies archive
         let synced = sync_with_backend(&base_dir, &conn, &scope, true)
             .await
             .unwrap();
         assert_eq!(synced.revision.as_deref(), Some(revision.as_str()));
+        assert_eq!(
+            cached_revision(&base_dir, &scope),
+            Some(Some(revision.clone()))
+        );
         assert_eq!(synced.items.len(), 1);
         assert_eq!(synced.items[0].key, "@example/managed-mail");
         assert_eq!(server_state.catalog_hits.load(Ordering::SeqCst), 1);
@@ -1067,5 +1080,56 @@ mod tests {
             .unwrap()
             .is_none());
         handle.abort();
+    }
+
+    #[test]
+    fn has_fresh_sync_is_bound_to_account_generation_and_blocks_stale_publish() {
+        let _lock = crate::test_env::lock();
+        let temp = tempfile::tempdir().unwrap();
+        let base_dir = temp.path().join("managed-packages");
+        let scope = PluginAccountScope::new("https://example.test", 42).unwrap();
+        let dir = account_dir(&base_dir, &scope);
+        let slot = slot_for(&dir);
+        record_sync_success(&slot, &ManagedPackagesState::default());
+
+        crate::runtime_work::connection_host::clear_account_manifests();
+        let gen_a = crate::runtime_work::connection_host::account_generation();
+        assert!(!has_fresh_sync(&base_dir, &scope, gen_a));
+        assert!(
+            crate::runtime_work::connection_host::publish_managed_manifests_if_generation(
+                gen_a,
+                Some(dir.clone()),
+                Vec::new()
+            )
+        );
+        assert!(has_fresh_sync(&base_dir, &scope, gen_a));
+
+        // Account switch clears manifests and bumps generation atomically.
+        crate::runtime_work::connection_host::clear_account_manifests();
+        let gen_b = crate::runtime_work::connection_host::account_generation();
+        assert_ne!(gen_a, gen_b);
+        assert!(!has_fresh_sync(&base_dir, &scope, gen_a));
+        assert!(!has_fresh_sync(&base_dir, &scope, gen_b));
+
+        // A stale worker from gen_a cannot mark gen_b fresh.
+        assert!(
+            !crate::runtime_work::connection_host::publish_managed_manifests_if_generation(
+                gen_a,
+                Some(dir.clone()),
+                Vec::new()
+            )
+        );
+        assert!(!has_fresh_sync(&base_dir, &scope, gen_b));
+
+        // Publishing under gen_b marks gen_b fresh.
+        assert!(
+            crate::runtime_work::connection_host::publish_managed_manifests_if_generation(
+                gen_b,
+                Some(dir),
+                Vec::new()
+            )
+        );
+        assert!(has_fresh_sync(&base_dir, &scope, gen_b));
+        crate::runtime_work::connection_host::clear_account_manifests();
     }
 }

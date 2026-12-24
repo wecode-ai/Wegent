@@ -106,6 +106,7 @@ function StandInSourceConnectionsContent({
     query,
     results,
     nextCursor,
+    failedCursor,
     busy,
     error,
     searched,
@@ -121,6 +122,8 @@ function StandInSourceConnectionsContent({
     model.set('results', value)
   const setNextCursor = (value: Parameters<typeof model.set<'nextCursor'>>[1]) =>
     model.set('nextCursor', value)
+  const setFailedCursor = (value: Parameters<typeof model.set<'failedCursor'>>[1]) =>
+    model.set('failedCursor', value)
   const setSearched = (value: Parameters<typeof model.set<'searched'>>[1]) =>
     model.set('searched', value)
   const {
@@ -152,6 +155,7 @@ function StandInSourceConnectionsContent({
   const rows = allRows.filter(row => row.providerId === provider.id)
   const dingTalk = provider.id === STAND_IN_DINGTALK_PROVIDER
   const isEmailChannel = provider.channel === 'email'
+  const hasOutboundActions = dingTalk || (provider.actions?.length ?? 0) > 0
   const listSelection = provider.resourceSelection === 'list'
   const profile = provider.availability.profile
   const accountRows = rows.filter(row => !dingTalk || row.profile === profile)
@@ -389,7 +393,7 @@ function StandInSourceConnectionsContent({
     key: identity(row),
     name: combinePolicies ? t('standIn.workspace.dingtalk_every_message') : row.name,
     policy: row.policy,
-    outbound: isEmailChannel ? ('email' as const) : dingTalk,
+    outbound: hasOutboundActions ? (isEmailChannel ? ('email' as const) : true) : false,
     testId:
       row.scope === 'all'
         ? `${prefix}-policy-all-${combinePolicies ? 'messages' : row.kind}`
@@ -758,6 +762,7 @@ function StandInSourceConnectionsContent({
                           setKind(value)
                           setResults([])
                           setNextCursor(undefined)
+                          setFailedCursor(undefined)
                           setSearched(false)
                           if (listSelection) void loadResources('')
                         }}
@@ -785,6 +790,7 @@ function StandInSourceConnectionsContent({
                             setQuery(event.target.value)
                             setResults([])
                             setNextCursor(undefined)
+                            setFailedCursor(undefined)
                             setSearched(false)
                           }}
                           className="min-w-0 flex-1"
@@ -821,7 +827,7 @@ function StandInSourceConnectionsContent({
                         type="button"
                         data-testid={`${prefix}-retry`}
                         disabled={disabled}
-                        onClick={() => void loadResources('')}
+                        onClick={() => void loadResources('', failedCursor)}
                       >
                         {t('workbench.retry')}
                       </ControlButton>

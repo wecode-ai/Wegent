@@ -3,25 +3,11 @@ use super::*;
 
 mod temporary_package;
 use crate::local::plugin_import::PluginAccountScope;
-use std::sync::OnceLock;
-
-type AccountBundleFingerprint = (PluginAccountScope, Vec<(String, String)>);
-
-fn account_bundle_manifest_fingerprint() -> &'static Mutex<Option<AccountBundleFingerprint>> {
-    static CACHE: OnceLock<Mutex<Option<AccountBundleFingerprint>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
-}
-
-pub(super) fn clear_account_bundle_manifest_cache() {
-    if let Ok(mut guard) = account_bundle_manifest_fingerprint().lock() {
-        *guard = None;
-    }
-}
 
 fn account_bundle_fingerprint(
     scope: &PluginAccountScope,
     listed: &Value,
-) -> AccountBundleFingerprint {
+) -> super::super::connection_host::AccountBundleFingerprint {
     let mut pairs: Vec<(String, String)> = listed["items"]
         .as_array()
         .into_iter()
@@ -98,24 +84,17 @@ impl RuntimeWorkRpcHandler {
                 if package.is_none() {
                     if let Ok(ref value) = listed {
                         let fp = account_bundle_fingerprint(&scope, value);
-                        let unchanged = account_bundle_manifest_fingerprint()
-                            .lock()
-                            .ok()
-                            .is_some_and(|guard| guard.as_ref() == Some(&fp));
-                        if !unchanged {
+                        if !super::super::connection_host::has_account_bundle_fingerprint(
+                            account_gen,
+                            &fp,
+                        ) {
                             let (manifests, complete) =
                                 load_account_bundle_manifests(&store, &scope, value);
-                            let published =
-                                super::super::connection_host::set_account_bundle_manifests_if_generation(
-                                    account_gen,
-                                    manifests,
-                                );
-                            if complete && published {
-                                if let Ok(mut guard) = account_bundle_manifest_fingerprint().lock()
-                                {
-                                    *guard = Some(fp);
-                                }
-                            }
+                            super::super::connection_host::set_account_bundle_manifests_if_generation(
+                                account_gen,
+                                manifests,
+                                complete.then_some(fp),
+                            );
                         }
                     }
                 }
@@ -220,12 +199,11 @@ impl RuntimeWorkRpcHandler {
                 }));
             }
             let manifests = managed::load_verified_manifests_cached(&base_dir, &scope);
-            if super::super::connection_host::set_managed_manifests_if_generation(
+            super::super::connection_host::publish_managed_manifests_if_generation(
                 account_gen,
+                Some(managed::account_dir(&base_dir, &scope)),
                 manifests,
-            ) {
-                managed::mark_manifests_published(&base_dir, &scope);
-            }
+            );
             let state = managed::load_state(&managed::account_dir(&base_dir, &scope))
                 .ok()
                 .flatten()
@@ -266,7 +244,13 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         let base_dir = super::super::managed_connection_packages::default_base_dir();
-        if !force && super::super::managed_connection_packages::has_fresh_sync(&base_dir, &scope) {
+        if !force
+            && super::super::managed_connection_packages::has_fresh_sync(
+                &base_dir,
+                &scope,
+                account_gen,
+            )
+        {
             return;
         }
         runtime.spawn(async move {
@@ -288,17 +272,34 @@ impl RuntimeWorkRpcHandler {
                     super::super::managed_connection_packages::load_verified_manifests_cached(
                         &base_dir, &scope,
                     );
-                if super::super::connection_host::set_managed_manifests_if_generation(
+                super::super::connection_host::publish_managed_manifests_if_generation(
                     account_gen,
-                    manifests,
-                ) {
-                    super::super::managed_connection_packages::mark_manifests_published(
+                    Some(super::super::managed_connection_packages::account_dir(
                         &base_dir, &scope,
-                    );
-                }
+                    )),
+                    manifests,
+                );
             })
             .await;
         });
+    }
+
+    fn heartbeat_package_state(&self) -> (String, Option<Option<String>>) {
+        use super::super::managed_connection_packages as managed;
+
+        let Ok(Some(connection)) = self.backend_connection_snapshot() else {
+            return ("local".to_owned(), Some(None));
+        };
+        let Some(owner) = connection.authenticated_user_id.filter(|id| *id > 0) else {
+            return ("local".to_owned(), Some(None));
+        };
+        let Ok(scope) = PluginAccountScope::new(connection.backend_url, owner) else {
+            return ("local".to_owned(), Some(None));
+        };
+        let account_key = managed::account_hash(&scope);
+        let base_dir = managed::default_base_dir();
+        let managed_revision = managed::cached_revision(&base_dir, &scope);
+        (account_key, managed_revision)
     }
 
     pub(super) fn configure_connection_host(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -308,7 +309,15 @@ impl RuntimeWorkRpcHandler {
         if poll {
             self.schedule_connection_subscribers();
         }
-        Ok(json!({"success": true}))
+        let (account_key, managed_revision) = self.heartbeat_package_state();
+        let mut response = json!({
+            "success": true,
+            "accountKey": account_key,
+        });
+        if let Some(revision) = managed_revision {
+            response["managedRevision"] = json!(revision);
+        }
+        Ok(response)
     }
 
     pub(super) async fn connection_call(

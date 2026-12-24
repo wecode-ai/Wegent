@@ -1479,3 +1479,73 @@ async fn structural_account_id_forwards_to_dingtalk_execution_and_rejects_profil
         ));
     }
 }
+
+#[test]
+fn dingtalk_try_run_rejects_explicit_account_id_when_connector_missing_but_keeps_offline_fallback()
+{
+    let _lock = crate::test_env::lock();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let manifest = json!({
+                "name": "dingtalk",
+                "version": "1.0.0",
+                "connectors": [{
+                    "slug": "dingtalk-missing-connector",
+                    "accountAuth": {
+                        "protocolVersion": 1,
+                        "credentialType": "oauth2",
+                        "adapter": "scripts/account-auth.py"
+                    }
+                }]
+            });
+            fs::create_dir(root.join(".codex-plugin")).unwrap();
+            fs::write(root.join(".codex-plugin/plugin.json"), manifest.to_string()).unwrap();
+            assert_eq!(
+                local_lifecycle::installed_plugin_id_for_connector(
+                    root,
+                    "dingtalk-missing-connector"
+                )
+                .await,
+                Ok(None)
+            );
+            let args = vec!["chat".to_owned(), "search".to_owned()];
+
+            // Explicit accountId with no installed connector must fail closed (pre-delivery rejection).
+            let err = try_run(
+                root,
+                &manifest,
+                "dingtalk-missing-connector",
+                Some("corp-a:user-a".to_owned()),
+                &args,
+                &|| Ok(()),
+            )
+            .await
+            .expect("explicit accountId must not fall through to raw CLI")
+            .unwrap_err();
+            assert_eq!(err.code, "connector_auth_required");
+            assert!(
+                crate::runtime_work::connection_action_lease::is_pre_delivery_rejection(&err),
+                "missing connector for explicit accountId must be a pre-delivery rejection"
+            );
+
+            // Without explicit accountId, missing connector keeps offline/local dws fallback (Ok(None) -> None).
+            let fallback = try_run(
+                root,
+                &manifest,
+                "dingtalk-missing-connector",
+                None,
+                &args,
+                &|| Ok(()),
+            )
+            .await;
+            assert!(
+                fallback.is_none(),
+                "unbound offline DingTalk call should still fall back to local dws"
+            );
+        });
+}

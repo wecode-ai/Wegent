@@ -90,10 +90,19 @@ fn extract_declared_capabilities(manifest: &Value) -> Value {
         }
         for action in provider["actions"].as_array().into_iter().flatten() {
             if let Some(id) = action["id"].as_str() {
+                let resource_kinds: Vec<String> = action["resourceKinds"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|kind| !kind.is_empty())
+                    .map(str::to_owned)
+                    .collect();
                 actions.push(json!({
                     "providerId": provider_id,
                     "id": id,
-                    "resourceKinds": action["resourceKinds"].as_array().cloned().unwrap_or_default(),
+                    "resourceKinds": resource_kinds,
                 }));
             }
         }
@@ -522,6 +531,34 @@ mod tests {
         assert_eq!(
             caps["actions"],
             json!([{"providerId": "@example/cap-mail/inbox", "id": "send_email", "resourceKinds": ["inbox"]}])
+        );
+    }
+
+    #[test]
+    fn declared_capabilities_sanitizes_malformed_resource_kinds() {
+        let manifest = json!({
+            "name": "@example/malformed",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "providers": [{
+                        "id": "inbox",
+                        "actions": [{
+                            "id": "send_email",
+                            "resourceKinds": [null, 42, {}, true, " mailbox ", "", "   "]
+                        }]
+                    }]
+                }
+            }
+        });
+        let caps = extract_declared_capabilities(&manifest);
+        assert_eq!(
+            caps["actions"],
+            json!([{
+                "providerId": "@example/malformed/inbox",
+                "id": "send_email",
+                "resourceKinds": ["mailbox"]
+            }])
         );
     }
 }

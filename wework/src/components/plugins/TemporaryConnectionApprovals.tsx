@@ -18,19 +18,26 @@ interface CapabilitySection {
   items: string[]
 }
 
+function trimString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
 function formatDependency(
   entry: NonNullable<TemporaryConnectionDeclaredCapabilities['dependencies']>[number]
 ): string | null {
   if (typeof entry === 'string') return entry.trim() || null
-  const alias = entry.alias?.trim()
-  const source = [entry.marketplaceId?.trim(), entry.pluginId?.trim()].filter(Boolean).join('/')
+  if (!entry || typeof entry !== 'object') return null
+  const alias = trimString(entry.alias)
+  const source = [trimString(entry.marketplaceId), trimString(entry.pluginId)]
+    .filter(Boolean)
+    .join('/')
   if (alias && source && alias !== source) return `${alias} (${source})`
   return source || alias || null
 }
 
-function withProviderIdentity(providerId: string | undefined, label: string | null): string | null {
+function withProviderIdentity(providerId: unknown, label: string | null): string | null {
   if (!label) return null
-  const provider = providerId?.trim()
+  const provider = trimString(providerId)
   return provider ? `${provider} · ${label}` : label
 }
 
@@ -38,15 +45,20 @@ function formatCliReadTool(
   entry: NonNullable<TemporaryConnectionDeclaredCapabilities['cliReadTools']>[number]
 ): string | null {
   if (typeof entry === 'string') return entry.trim() || null
-  const alias = entry.alias?.trim()
-  const operations = (Array.isArray(entry.operations) ? entry.operations : entry.tools)
-    ?.map(item => (typeof item === 'string' ? item.trim() : ''))
-    .filter(Boolean)
+  if (!entry || typeof entry !== 'object') return null
+  const alias = trimString(entry.alias)
+  const rawOperations = Array.isArray(entry.operations)
+    ? entry.operations
+    : Array.isArray(entry.tools)
+      ? entry.tools
+      : undefined
+  const operations = rawOperations?.map(trimString).filter(Boolean)
   if (operations?.length) {
     const label = alias ? `${alias}: ${operations.join(', ')}` : operations.join(', ')
     return withProviderIdentity(entry.providerId, label)
   }
-  const target = entry.tool?.trim() || entry.toolId?.trim() || entry.connectorSlug?.trim()
+  const target =
+    trimString(entry.tool) || trimString(entry.toolId) || trimString(entry.connectorSlug)
   return withProviderIdentity(entry.providerId, [alias, target].filter(Boolean).join(':') || null)
 }
 
@@ -54,11 +66,10 @@ function formatCliActionTool(
   entry: NonNullable<TemporaryConnectionDeclaredCapabilities['cliActionTools']>[number]
 ): string | null {
   if (typeof entry === 'string') return entry.trim() || null
-  const alias = entry.alias?.trim()
+  if (!entry || typeof entry !== 'object') return null
+  const alias = trimString(entry.alias)
   if (Array.isArray(entry.actions)) {
-    const actions = entry.actions
-      .map(item => (typeof item === 'string' ? item.trim() : ''))
-      .filter(Boolean)
+    const actions = entry.actions.map(trimString).filter(Boolean)
     if (actions.length) {
       const label = alias ? `${alias}: ${actions.join(', ')}` : actions.join(', ')
       return withProviderIdentity(entry.providerId, label)
@@ -66,11 +77,9 @@ function formatCliActionTool(
   } else if (entry.actions && typeof entry.actions === 'object') {
     const formatted = Object.entries(entry.actions)
       .map(([actionId, ops]) => {
-        const cleanId = actionId.trim()
+        const cleanId = trimString(actionId)
         if (!cleanId) return null
-        const cleanOps = Array.isArray(ops)
-          ? ops.map(op => (typeof op === 'string' ? op.trim() : '')).filter(Boolean)
-          : []
+        const cleanOps = Array.isArray(ops) ? ops.map(trimString).filter(Boolean) : []
         return cleanOps.length ? `${cleanId} (${cleanOps.join(', ')})` : cleanId
       })
       .filter((item): item is string => Boolean(item))
@@ -79,8 +88,9 @@ function formatCliActionTool(
       return withProviderIdentity(entry.providerId, label)
     }
   }
-  const actionId = entry.actionId?.trim()
-  const target = entry.tool?.trim() || entry.toolId?.trim() || entry.connectorSlug?.trim()
+  const actionId = trimString(entry.actionId)
+  const target =
+    trimString(entry.tool) || trimString(entry.toolId) || trimString(entry.connectorSlug)
   return withProviderIdentity(
     entry.providerId,
     [alias, actionId, target].filter(Boolean).join(':') || null
@@ -91,42 +101,48 @@ function formatAction(
   entry: NonNullable<TemporaryConnectionDeclaredCapabilities['actions']>[number]
 ): string | null {
   if (typeof entry === 'string') return entry.trim() || null
-  const id = entry.id?.trim()
+  if (!entry || typeof entry !== 'object') return null
+  const id = trimString(entry.id)
   if (!id) return null
-  const kinds = entry.resourceKinds?.map(item => item.trim()).filter(Boolean)
+  const kinds = Array.isArray(entry.resourceKinds)
+    ? entry.resourceKinds
+        .filter((kind): kind is string => typeof kind === 'string')
+        .map(kind => kind.trim())
+        .filter(Boolean)
+    : undefined
   return withProviderIdentity(entry.providerId, kinds?.length ? `${id} (${kinds.join(', ')})` : id)
 }
 
 function buildCapabilitySections(
   capabilities?: TemporaryConnectionDeclaredCapabilities
 ): CapabilitySection[] {
-  if (!capabilities) return []
+  if (!capabilities || typeof capabilities !== 'object') return []
   const sections: CapabilitySection[] = [
     {
       key: 'dependencies',
       labelKey: 'workbench.temporary_connection_dependencies',
-      items: (capabilities.dependencies ?? [])
+      items: (Array.isArray(capabilities.dependencies) ? capabilities.dependencies : [])
         .map(formatDependency)
         .filter((item): item is string => Boolean(item)),
     },
     {
       key: 'cliReadTools',
       labelKey: 'workbench.temporary_connection_cli_read_tools',
-      items: (capabilities.cliReadTools ?? [])
+      items: (Array.isArray(capabilities.cliReadTools) ? capabilities.cliReadTools : [])
         .map(formatCliReadTool)
         .filter((item): item is string => Boolean(item)),
     },
     {
       key: 'cliActionTools',
       labelKey: 'workbench.temporary_connection_cli_action_tools',
-      items: (capabilities.cliActionTools ?? [])
+      items: (Array.isArray(capabilities.cliActionTools) ? capabilities.cliActionTools : [])
         .map(formatCliActionTool)
         .filter((item): item is string => Boolean(item)),
     },
     {
       key: 'actions',
       labelKey: 'workbench.temporary_connection_actions',
-      items: (capabilities.actions ?? [])
+      items: (Array.isArray(capabilities.actions) ? capabilities.actions : [])
         .map(formatAction)
         .filter((item): item is string => Boolean(item)),
     },

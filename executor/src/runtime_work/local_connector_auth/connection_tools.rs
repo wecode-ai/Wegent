@@ -271,7 +271,7 @@ pub(in crate::runtime_work) async fn run_connection_tool_checked(
             root,
             &manifest,
             connector_slug,
-            account_id,
+            account_id.clone(),
             args,
             admit,
         )
@@ -295,7 +295,7 @@ pub(in crate::runtime_work) async fn run_connection_tool_checked(
             &manifest,
             plugin_key,
             connector_slug,
-            account_id,
+            account_id.clone(),
             args,
             admit,
         )
@@ -303,6 +303,15 @@ pub(in crate::runtime_work) async fn run_connection_tool_checked(
         {
             return result;
         }
+    }
+    if account_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
+    {
+        return Err(AppIpcError::new(
+            "connector_auth_required",
+            format!("pluginKey={plugin_key} connectorSlug={connector_slug}"),
+        ));
     }
     prepare_connection_tool_from_manifest(root, &manifest, plugin_key, connector_slug)
         .await?
@@ -1128,5 +1137,65 @@ mod connection_tool_tests {
             assert_eq!(error.code, "connection_cli_request_failed");
             assert!(!error.message.contains("secret"));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn explicit_account_id_never_falls_back_to_unbound_local_auth_cli() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let marker = root.join("executed");
+        let script = root.join("local-tool.sh");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ntouch {}\nprintf '{{\"success\":true}}'\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir(root.join(".codex-plugin")).unwrap();
+        fs::write(
+            root.join(".codex-plugin/plugin.json"),
+            json!({
+                "name": "mail-plugin",
+                "connectors": [{
+                    "slug": "mail-local",
+                    "localAuth": {
+                        "kind": "cli",
+                        "health": ["health"],
+                        "start": ["login"],
+                        "tool": {"id": "mail-cli", "path": script.to_string_lossy()}
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let err = run_connection_tool_checked(
+            root,
+            "mail-plugin",
+            "mail-local",
+            Some("alice@example.com".to_owned()),
+            &[],
+            None,
+            None,
+            &|| Ok(()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "connector_auth_required");
+        assert!(
+            crate::runtime_work::connection_action_lease::is_pre_delivery_rejection(&err),
+            "failing closed on unbound explicit accountId must be a pre-delivery rejection"
+        );
+        assert!(
+            !marker.exists(),
+            "raw local CLI must not execute when explicit accountId cannot be bound"
+        );
     }
 }

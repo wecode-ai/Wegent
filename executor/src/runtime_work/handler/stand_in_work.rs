@@ -9,7 +9,7 @@ use crate::task_runtime::personal_stand_in::{
 };
 use crate::task_runtime::stand_in_projection::{
     message_visible_to_account, project_visible_work, sanitize_task_summary, visible_messages,
-    VisibleWork,
+    visible_source_providers, VisibleWork,
 };
 use sha2::{Digest, Sha256};
 
@@ -438,6 +438,7 @@ impl RuntimeWorkRpcHandler {
                     sanitize_task_summary(
                         local_task_json(task),
                         &visible.work,
+                        &visible.messages,
                         visible.hidden_messages_removed,
                     )
                 })
@@ -635,15 +636,7 @@ impl RuntimeWorkRpcHandler {
             .into_iter()
             .find(|role| role["id"] == work["roleId"])
             .ok_or_else(|| AppIpcError::new("role_removed", "Role no longer exists"))?;
-        let mut work_providers = Vec::new();
-        let mut seen_work_providers = std::collections::BTreeSet::new();
-        for message in &visible.messages {
-            let provider =
-                crate::task_runtime::personal_stand_in::source_provider(&message["source"]);
-            if seen_work_providers.insert(provider) {
-                work_providers.push(provider.to_owned());
-            }
-        }
+        let work_providers = visible_source_providers(&visible.messages);
         let pending =
             selected_pending_connection_messages(visible.messages, manual, selected_records)?;
         let task_id = work["taskId"]

@@ -245,7 +245,7 @@ impl AuthoritativeDeclarations {
                     let cli_action = provider["cliActionTools"]
                         .get(alias)
                         .filter(|v| !v.is_null());
-                    staged_references.push(json!({
+                    let mut reference = json!({
                         "providerId": provider_id,
                         "alias": alias,
                         "marketplaceId": marketplace,
@@ -254,7 +254,11 @@ impl AuthoritativeDeclarations {
                         "mcpRead": mcp.is_some() || (cli.is_none() && cli_action.is_none()),
                         "readTools": mcp.cloned().unwrap_or(json!([])),
                         "cliReadTools": cli,
-                    }));
+                    });
+                    if let Some(cli_action) = cli_action {
+                        reference["cliActionTools"] = cli_action.clone();
+                    }
+                    staged_references.push(reference);
                 }
             }
 
@@ -430,6 +434,11 @@ impl AuthoritativeDeclarations {
     }
 }
 
+pub(crate) type AccountBundleFingerprint = (
+    crate::local::plugin_import::PluginAccountScope,
+    Vec<(String, String)>,
+);
+
 struct AuthoritativeRegistry {
     executor_home: PathBuf,
     revision: u64,
@@ -438,6 +447,8 @@ struct AuthoritativeRegistry {
     static_delivery: Vec<Value>,
     account_bundles: Vec<Value>,
     temporary_approved: Vec<(String, Value)>,
+    account_bundle_fingerprint: Option<AccountBundleFingerprint>,
+    published_managed_accounts: BTreeSet<PathBuf>,
     merged: Arc<AuthoritativeDeclarations>,
 }
 
@@ -451,6 +462,8 @@ impl AuthoritativeRegistry {
             static_delivery: Vec::new(),
             account_bundles: Vec::new(),
             temporary_approved: Vec::new(),
+            account_bundle_fingerprint: None,
+            published_managed_accounts: BTreeSet::new(),
             merged: Arc::new(AuthoritativeDeclarations::default()),
         }
     }
@@ -463,6 +476,8 @@ impl AuthoritativeRegistry {
             self.static_delivery.clear();
             self.account_bundles.clear();
             self.temporary_approved.clear();
+            self.account_bundle_fingerprint = None;
+            self.published_managed_accounts.clear();
             self.rebuild();
         }
     }
@@ -555,8 +570,9 @@ pub(crate) fn set_managed_manifests(manifests: Vec<Value>) {
     }
 }
 
-pub(crate) fn set_managed_manifests_if_generation(
+pub(crate) fn publish_managed_manifests_if_generation(
     expected_generation: u64,
+    account_dir: Option<PathBuf>,
     manifests: Vec<Value>,
 ) -> bool {
     let home = crate::config::paths::executor_home();
@@ -571,7 +587,29 @@ pub(crate) fn set_managed_manifests_if_generation(
         guard.managed = manifests;
         guard.rebuild();
     }
+    if let Some(dir) = account_dir {
+        guard.published_managed_accounts.insert(dir);
+    }
     true
+}
+
+pub(crate) fn is_managed_account_published(
+    expected_generation: u64,
+    account_dir: &std::path::Path,
+) -> bool {
+    let home = crate::config::paths::executor_home();
+    if let Ok(guard) = authoritative_registry().read() {
+        if guard.executor_home == home {
+            return guard.account_generation == expected_generation
+                && guard.published_managed_accounts.contains(account_dir);
+        }
+    }
+    if let Ok(mut guard) = authoritative_registry().write() {
+        guard.ensure_home(&home);
+        return guard.account_generation == expected_generation
+            && guard.published_managed_accounts.contains(account_dir);
+    }
+    false
 }
 
 pub(crate) fn set_static_manifests(manifests: Vec<Value>) {
@@ -600,9 +638,29 @@ pub(crate) fn set_account_bundle_manifests(manifests: Vec<Value>) {
     }
 }
 
+pub(crate) fn has_account_bundle_fingerprint(
+    expected_generation: u64,
+    fingerprint: &AccountBundleFingerprint,
+) -> bool {
+    let home = crate::config::paths::executor_home();
+    if let Ok(guard) = authoritative_registry().read() {
+        if guard.executor_home == home {
+            return guard.account_generation == expected_generation
+                && guard.account_bundle_fingerprint.as_ref() == Some(fingerprint);
+        }
+    }
+    if let Ok(mut guard) = authoritative_registry().write() {
+        guard.ensure_home(&home);
+        return guard.account_generation == expected_generation
+            && guard.account_bundle_fingerprint.as_ref() == Some(fingerprint);
+    }
+    false
+}
+
 pub(crate) fn set_account_bundle_manifests_if_generation(
     expected_generation: u64,
     manifests: Vec<Value>,
+    fingerprint: Option<AccountBundleFingerprint>,
 ) -> bool {
     let home = crate::config::paths::executor_home();
     let Ok(mut guard) = authoritative_registry().write() else {
@@ -615,6 +673,9 @@ pub(crate) fn set_account_bundle_manifests_if_generation(
     if guard.account_bundles != manifests {
         guard.account_bundles = manifests;
         guard.rebuild();
+    }
+    if let Some(fp) = fingerprint {
+        guard.account_bundle_fingerprint = Some(fp);
     }
     true
 }
@@ -657,6 +718,8 @@ pub(crate) fn clear_account_manifests() {
     if let Ok(mut guard) = authoritative_registry().write() {
         guard.ensure_home(&home);
         guard.account_generation = guard.account_generation.wrapping_add(1).max(1);
+        guard.account_bundle_fingerprint = None;
+        guard.published_managed_accounts.clear();
         if guard.managed.is_empty()
             && guard.account_bundles.is_empty()
             && guard.temporary_approved.is_empty()
@@ -1264,6 +1327,17 @@ pub(crate) async fn call_scoped(
     if !host_is_live(&host) {
         return Err(unavailable());
     }
+    post_host_rpc(&host.url, &host.token, method, provider, input, scope).await
+}
+
+async fn post_host_rpc(
+    url: &str,
+    token: &str,
+    method: &str,
+    provider: Option<&str>,
+    input: Value,
+    scope: Option<&str>,
+) -> Result<Value, AppIpcError> {
     let timeout_secs = match method {
         "stageTemporary" => 920,
         "collectCloudObservation" => 420,
@@ -1286,24 +1360,41 @@ pub(crate) async fn call_scoped(
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|_| unavailable())?
-        .post(host.url.as_str())
-        .bearer_auth(&host.token)
+        .post(url)
+        .bearer_auth(token)
         .json(&payload)
         .send()
         .await
-        .map_err(transport_error)?;
-    let body: Value = response.json().await.map_err(transport_error)?;
+        .map_err(send_transport_error)?;
+    let body: Value = response.json().await.map_err(response_transport_error)?;
     if body["ok"] != true {
         return Err(response_error(method, &body["error"]));
     }
     Ok(body["result"].clone())
 }
 
-fn transport_error(error: reqwest::Error) -> AppIpcError {
+fn response_failed() -> AppIpcError {
+    AppIpcError::new(
+        "connection_host_response_failed",
+        "The Wework connection runtime closed or returned an invalid response",
+    )
+}
+
+fn send_transport_error(error: reqwest::Error) -> AppIpcError {
+    if error.is_timeout() {
+        AppIpcError::new("request_timeout", "Connection request timed out")
+    } else if error.is_connect() {
+        unavailable()
+    } else {
+        response_failed()
+    }
+}
+
+fn response_transport_error(error: reqwest::Error) -> AppIpcError {
     if error.is_timeout() {
         AppIpcError::new("request_timeout", "Connection request timed out")
     } else {
-        unavailable()
+        response_failed()
     }
 }
 
@@ -1311,7 +1402,10 @@ pub(super) fn collection_runtime_retry_after_ms(code: &str) -> Option<u64> {
     // A runtime read timeout is not a provider rejection or an action outcome.
     matches!(
         code,
-        "request_timeout" | "connection_timeout" | "connection_host_unavailable"
+        "request_timeout"
+            | "connection_timeout"
+            | "connection_host_unavailable"
+            | "connection_host_response_failed"
     )
     .then_some(30_000)
 }
@@ -1670,7 +1764,7 @@ mod tests {
             "invalid_connection_manifest"
         );
 
-        // Action-only alias must not grant MCP reads
+        // Action-only alias must not grant MCP reads, and must retain cliActionTools for CLI dependency resolution
         let grant = decl
             .grant(&json!({
                 "providerId": "@example/mail/inbox",
@@ -1679,6 +1773,8 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(grant["mcpRead"], false);
+        assert!(grant["cliReadTools"].is_null());
+        assert!(grant["cliActionTools"]["actions"]["send_email"].is_object());
     }
 
     #[test]
@@ -1822,7 +1918,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_account_generation_cannot_publish_manifests_after_clear() {
+    fn stale_account_generation_cannot_publish_manifests_or_caches_after_clear() {
         let _lock = crate::test_env::lock();
         clear_account_manifests();
         let gen_a = account_generation();
@@ -1836,30 +1932,182 @@ mod tests {
                 }
             }
         });
+        let scope_a =
+            crate::local::plugin_import::PluginAccountScope::new("https://example.test", 7)
+                .unwrap();
+        let fp_a: AccountBundleFingerprint = (
+            scope_a.clone(),
+            vec![("@example/acct-a".into(), "sha256:aaa".into())],
+        );
+        let dir_a = PathBuf::from("/tmp/managed-acct-a");
+
         // Account switches / disconnects before A's background sync finishes.
         clear_account_manifests();
         let gen_b = account_generation();
         assert_ne!(gen_a, gen_b);
 
-        assert!(!set_managed_manifests_if_generation(
+        assert!(!publish_managed_manifests_if_generation(
             gen_a,
+            Some(dir_a.clone()),
             vec![manifest_a.clone()]
         ));
+        assert!(!is_managed_account_published(gen_a, &dir_a));
+        assert!(!is_managed_account_published(gen_b, &dir_a));
+
         assert!(!set_account_bundle_manifests_if_generation(
             gen_a,
-            vec![manifest_a.clone()]
+            vec![manifest_a.clone()],
+            Some(fp_a.clone())
         ));
+        assert!(!has_account_bundle_fingerprint(gen_a, &fp_a));
+        assert!(!has_account_bundle_fingerprint(gen_b, &fp_a));
+
         assert!(!set_temporary_manifests_if_generation(
             gen_a,
             vec![("temporary-connection:old/".to_owned(), manifest_a.clone())]
         ));
         assert_eq!(provider_channel("@example/acct-a/inbox"), None);
 
-        assert!(set_managed_manifests_if_generation(gen_b, vec![manifest_a]));
+        // Current generation commits manifests and caches atomically.
+        assert!(publish_managed_manifests_if_generation(
+            gen_b,
+            Some(dir_a.clone()),
+            vec![manifest_a.clone()]
+        ));
+        assert!(is_managed_account_published(gen_b, &dir_a));
+        assert!(set_account_bundle_manifests_if_generation(
+            gen_b,
+            vec![manifest_a],
+            Some(fp_a.clone())
+        ));
+        assert!(has_account_bundle_fingerprint(gen_b, &fp_a));
         assert_eq!(
             provider_channel("@example/acct-a/inbox").as_deref(),
             Some("email")
         );
+
+        // Next clear atomically bumps generation and invalidates both caches.
         clear_account_manifests();
+        let gen_c = account_generation();
+        assert!(!is_managed_account_published(gen_b, &dir_a));
+        assert!(!is_managed_account_published(gen_c, &dir_a));
+        assert!(!has_account_bundle_fingerprint(gen_b, &fp_a));
+        assert!(!has_account_bundle_fingerprint(gen_c, &fp_a));
+    }
+
+    #[tokio::test]
+    async fn transport_errors_distinguish_pre_connect_from_dropped_or_truncated_responses() {
+        use crate::runtime_work::connection_action_lease::{
+            is_pre_delivery_rejection, ActionOutbox, EmailOutboxKey, OutboxReservation,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let temp = tempfile::tempdir().unwrap();
+        let outbox = ActionOutbox::new(temp.path().join("action-outbox"));
+        let make_key = |work_id: &str| {
+            ActionOutbox::key_for_email(&EmailOutboxKey {
+                user: 7,
+                provider: "@example/mail/inbox",
+                profile: &json!("acct-1"),
+                source_id: &json!("INBOX"),
+                message_id: &json!("msg-1"),
+                work_id,
+                to: &json!("bob@example.com"),
+                subject: &json!("Re: hi"),
+                text: &json!("body"),
+                reply: true,
+            })
+        };
+
+        // 1. Unreachable host (port refused before request transmission) -> pre-delivery rejection -> rolls back outbox.
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+        let key_refused = make_key("work-refused");
+        assert_eq!(
+            outbox.reserve_sending(&key_refused).unwrap(),
+            OutboxReservation::Reserved
+        );
+        let err = post_host_rpc(
+            &format!("http://{closed_addr}/wework/connections/v1/rpc"),
+            &"a".repeat(64),
+            "executeAction",
+            Some("@example/mail/inbox"),
+            json!({}),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "connection_host_unavailable");
+        assert!(is_pre_delivery_rejection(&err));
+        outbox.rollback_sending(&key_refused).unwrap();
+        assert!(outbox.check_duplicate(&key_refused).unwrap().is_none());
+
+        // 2. Server accepts request and drops connection without a response -> post-send failure -> retains sending.
+        let drop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let drop_addr = drop_listener.local_addr().unwrap();
+        let drop_server = tokio::spawn(async move {
+            let (mut socket, _) = drop_listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            drop(socket);
+        });
+        let key_dropped = make_key("work-dropped");
+        assert_eq!(
+            outbox.reserve_sending(&key_dropped).unwrap(),
+            OutboxReservation::Reserved
+        );
+        let err = post_host_rpc(
+            &format!("http://{drop_addr}/wework/connections/v1/rpc"),
+            &"a".repeat(64),
+            "executeAction",
+            Some("@example/mail/inbox"),
+            json!({}),
+            None,
+        )
+        .await
+        .unwrap_err();
+        drop_server.await.unwrap();
+        assert_eq!(err.code, "connection_host_response_failed");
+        assert!(!is_pre_delivery_rejection(&err));
+        assert_eq!(
+            outbox.reserve_sending(&key_dropped).unwrap_err().code,
+            "email_send_unknown"
+        );
+
+        // 3. Server accepts request and returns a truncated response body -> post-send failure -> retains sending.
+        let trunc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trunc_addr = trunc_listener.local_addr().unwrap();
+        let trunc_server = tokio::spawn(async move {
+            let (mut socket, _) = trunc_listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\n\r\n{\"ok\":true")
+                .await;
+            drop(socket);
+        });
+        let key_trunc = make_key("work-truncated");
+        assert_eq!(
+            outbox.reserve_sending(&key_trunc).unwrap(),
+            OutboxReservation::Reserved
+        );
+        let err = post_host_rpc(
+            &format!("http://{trunc_addr}/wework/connections/v1/rpc"),
+            &"a".repeat(64),
+            "executeAction",
+            Some("@example/mail/inbox"),
+            json!({}),
+            None,
+        )
+        .await
+        .unwrap_err();
+        trunc_server.await.unwrap();
+        assert_eq!(err.code, "connection_host_response_failed");
+        assert!(!is_pre_delivery_rejection(&err));
+        assert_eq!(
+            outbox.reserve_sending(&key_trunc).unwrap_err().code,
+            "email_send_unknown"
+        );
     }
 }
