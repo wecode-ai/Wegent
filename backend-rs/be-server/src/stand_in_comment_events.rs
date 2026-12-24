@@ -337,7 +337,7 @@ async fn read_streams(
     Ok((cursors, events, gaps))
 }
 
-async fn read_messages(
+pub(super) async fn read_messages(
     tx: &mut impl MysqlExecutor,
     ids: &BTreeSet<String>,
 ) -> MysqlResult<BTreeMap<String, MessageRow>> {
@@ -628,8 +628,18 @@ pub(super) async fn query_on(
     if let Some(discovery) = &query.discover {
         return discover_issues(tx, user, discovery, query.limit).await;
     }
+    Ok(query_with_messages_on(tx, user, query).await?.0)
+}
+
+/// Only rendered events have passed stream authorization. Point refreshes must
+/// still verify the project, Issue identity and visibility of each message.
+pub(super) async fn query_with_messages_on(
+    tx: &mut impl MysqlExecutor,
+    user: i32,
+    query: &CommentEventRequest,
+) -> MysqlResult<(Value, BTreeMap<String, MessageRow>)> {
     if query.sources.is_empty() {
-        return Ok(json!({"sources":[]}));
+        return Ok((json!({"sources":[]}), BTreeMap::new()));
     }
     let (cursors, mut raw_events, gaps) = read_streams(tx, query).await?;
     let comment_ids = raw_events
@@ -736,7 +746,7 @@ pub(super) async fn query_on(
         }
         pages.push(page);
     }
-    Ok(json!({"sources":pages}))
+    Ok((json!({"sources":pages}), messages))
 }
 
 #[cfg(test)]

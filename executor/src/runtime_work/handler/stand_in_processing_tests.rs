@@ -1429,3 +1429,52 @@ async fn private_personal_coordinator_routes_an_owned_event_and_denies_other_sco
         "permission_denied"
     );
 }
+
+#[tokio::test]
+async fn enabled_responsibilities_wake_a_quiet_coordinator_without_replaying_after_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut settings) = fixture(root.path());
+    settings["primary"]["prompt"] = json!("Track release readiness");
+    settings["primary"]["initiative"] = json!({"mode":"suggest","reviewIntervalMinutes":240,"maxConcurrentWork":3,"allowCreateIssue":false,"includeExistingIssues":false});
+    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    assert!(store.stand_in_has_due_work(7).unwrap());
+    let context = json!({"contextId":"personal:7","revision":LocalTaskStore::coordination_configuration_version(&settings)});
+    let snapshot = handler
+        .coordination_rpc("runtime.coordination.snapshot", context.clone())
+        .await
+        .unwrap();
+    let event = &snapshot["events"][0];
+    assert_eq!(event["kind"], "assistant_planning");
+    assert_eq!(event["processingMode"], "immediate");
+    assert!(event["dispatch"].is_null());
+    let reopened = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+
+    let pending = reopened.pending_stand_in_events(7).unwrap();
+    assert_eq!(pending.len(), 1);
+    let role = stand_in_identities(&settings).pop().unwrap();
+    assert!(handler
+        .dispatch_planned_work(
+            &reopened,
+            7,
+            &role,
+            &pending[0],
+            &json!({"title":"Unauthorized","message":"Work"})
+        )
+        .await
+        .is_err());
+    let mut resolved = pending[0].clone();
+    resolved["status"] = json!("handled");
+    reopened.save_stand_in_event(7, &resolved).unwrap();
+    let state = reopened.stand_in_processing_state(7).unwrap();
+    let entry = &state["planning"]["@primary"];
+    assert_ne!(entry["eventId"], resolved["id"]);
+    assert!(!reopened.stand_in_has_due_work(7).unwrap());
+    assert!(reopened.pending_stand_in_events(7).unwrap().is_empty());
+    assert!(reopened.save_stand_in_event(7, &resolved).is_err());
+    let mut disabled = settings;
+    disabled["primary"]["initiative"]["mode"] = json!("reactive");
+    let disabled = store.save_personal_stand_in(7, "mac", disabled).unwrap();
+    assert!(handler
+        .validate_intake_role(&stand_in_identities(&disabled).pop().unwrap(), &pending[0])
+        .is_err());
+}

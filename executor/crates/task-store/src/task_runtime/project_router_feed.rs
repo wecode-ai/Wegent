@@ -259,13 +259,19 @@ impl LocalTaskStore {
         let after = cursor(&state).unwrap_or(start).max(start);
         let changes = project_coordination_source::read_changes_after(&tx, project_id, after)?;
         state["sourceCursor"] = json!(changes.last().map_or(after, |change| change.sequence));
+        let mut views = HashMap::new();
+        let backlog_more =
+            planning::collect_local(&tx, &mut state, project_id, start, &item_view, &mut views)?;
         let live_more = changes.len() == PAGE_SIZE;
-        state["sourceMore"] = json!(historical_more || live_more);
+        state["sourceMore"] = json!(historical_more || live_more || backlog_more);
         let legacy_barrier = state["legacyFeedBarrier"].as_i64();
         for change in changes {
             let entity = Self::coordination_event_version(&json!([change.kind, change.entity_id]));
             let Some(item) = current_issue(&tx, project_id, &change.issue_id)? else {
                 drop_entity(&tx, &context, &entity)?;
+                if let Some(active) = state["activeWork"].as_object_mut() {
+                    active.remove(&change.issue_id);
+                }
                 if let Some(questions) = state["questions"].as_object_mut() {
                     questions.remove(&change.issue_id);
                 }
@@ -283,6 +289,8 @@ impl LocalTaskStore {
                 None
             };
             let view = item_view(&item);
+            planning::observe(&mut state, &view);
+            views.insert(change.issue_id.clone(), view.clone());
             if let Some(mut event) = make_event(Some(change.sequence), &view, comment.as_ref())? {
                 if legacy_barrier.is_some_and(|end| change.sequence <= end) {
                     let previous = make_event(None, &view, comment.as_ref())?;
@@ -327,11 +335,16 @@ impl LocalTaskStore {
                     .as_str()
                     .ok_or_else(|| invalid("Missing pending Issue"))?
                     .to_owned();
-                let Some(item) = current_issue(&tx, project_id, &issue)? else {
-                    stale.push(event["sourceEntity"].clone());
-                    continue;
+                let view = match views.get(&issue) {
+                    Some(view) => view.clone(),
+                    None => {
+                        let Some(item) = current_issue(&tx, project_id, &issue)? else {
+                            stale.push(event["sourceEntity"].clone());
+                            continue;
+                        };
+                        item_view(&item)
+                    }
                 };
-                let view = item_view(&item);
                 event["issue"] = view.clone();
                 event["binding"] = view["binding"].clone();
                 if let Some(id) = event["comment"]["id"].as_str() {
@@ -343,7 +356,7 @@ impl LocalTaskStore {
                     };
                     event["comment"] = comment_view(&comment);
                 }
-                issues.insert(item.id, view);
+                issues.insert(issue, view);
                 pending.push(event);
             }
         }

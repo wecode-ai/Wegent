@@ -685,6 +685,24 @@ fn valid_collaboration(source: &Value) -> bool {
         })
 }
 
+pub fn initiative_revision(role: &Value) -> Option<String> {
+    use wegent_protocol::initiative::{InitiativeMode, InitiativePolicy};
+    let policy = InitiativePolicy::parse(&role["initiative"]).ok()?;
+    if role["enabled"] != true
+        || policy.mode == InitiativeMode::Reactive
+        || role["prompt"].as_str()?.trim().is_empty()
+    {
+        return None;
+    }
+    Some(LocalTaskStore::coordination_event_version(&json!([
+        role["id"],
+        role["initiative"],
+        role["prompt"],
+        role["executionDeviceId"],
+        role["enabledAfter"]
+    ])))
+}
+
 pub fn stand_in_identities(settings: &Value) -> Vec<Value> {
     let mut identities = settings["roles"].as_array().cloned().unwrap_or_default();
     if settings["primary"].is_object() {

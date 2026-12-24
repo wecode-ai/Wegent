@@ -973,3 +973,6 @@ async fn active_legacy_local_router_preserves_receipts_and_admits_changes_across
         binding
     );
 }
+
+#[path = "project_router_planning_tests.rs"]
+mod planning;
