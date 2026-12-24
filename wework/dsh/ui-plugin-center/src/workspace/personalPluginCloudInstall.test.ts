@@ -606,15 +606,18 @@ test('account repair updates an otherwise unchanged author install and preserves
   account.spec.releaseId = 117
   account.spec.source.type = 'marketplace'
   const [missing] = mergeMarketplaceCatalog([listing], [], [local.raw])
-  const [healthy] = mergeMarketplaceCatalog(
-    [{ ...listing, installed: true, installedPluginId: 80 }],
-    [],
-    [local.raw]
-  )
   expect(missing.installed).toBe(true)
   expect(personalPluginRepairSource(missing, local.raw, local.raw)).toBe(local.raw)
-  expect(sameMarketplaceItems([missing], [healthy])).toBe(false)
-  expect(personalPluginRepairSource(healthy, local.raw, local.raw)).toBeUndefined()
+  // The source device has no materialized release, even with an active account install.
+  for (const installed of [false, true]) {
+    const [healthy] = mergeMarketplaceCatalog(
+      [{ ...listing, installed, installedPluginId: 80 }],
+      [],
+      [local.raw]
+    )
+    expect(personalPluginRepairSource(healthy, local.raw, local.raw)).toBeUndefined()
+    expect(sameMarketplaceItems([missing], [healthy])).toBe(false)
+  }
 
   account.spec.installState = 'not_installed'
   expect(personalPluginRepairSource(listing, undefined, account)).toBeUndefined()
