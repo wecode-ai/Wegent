@@ -308,8 +308,13 @@ async fn resolve_create_scope(
             ));
         }
     } else if team.json.0["spec"]["collaborationModel"] == "pipeline" {
-        crate::background_jobs::project::agents::readiness(
+        let mysql = wegent_backend_persistence::transaction_view::TransactionView::new(
+            transaction,
+            &state.mysql,
+        );
+        crate::background_jobs::project::agents::readiness_on(
             state,
+            &mysql,
             &team,
             user_id,
             model.model_id.as_deref(),

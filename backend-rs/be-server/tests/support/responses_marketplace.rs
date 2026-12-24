@@ -25,6 +25,7 @@ pub(super) async fn verify(fixture: &Fixture) {
 
     let mut state = build_app_state().await.unwrap();
     state.mysql = mysql.clone();
+    state.entity_resolvers = wegent_access::permissions::EntityResolvers::public(mysql.clone());
     state.task_store = Arc::new(DefaultTaskStore::new(mysql.clone()));
     state.user_reader = Arc::new(PublicUserReader::new(mysql.clone()));
     let (callback, stop, server) = http_e2e::start_callback_server(state).await;
@@ -63,6 +64,7 @@ pub(super) async fn verify(fixture: &Fixture) {
         "101"
     );
     assert_eq!(stored.0["spec"]["teamRef"]["user_id"], 8);
+    assert_eq!(stored.0["spec"]["currentStage"], 0);
 
     complete_fixture_turn(mysql, id).await;
     assert_eq!(create(OTHER_KEY, MODEL, Some(previous)).await.0, 404);
@@ -141,7 +143,7 @@ async fn confirm_bound_pipeline(
     mysql
         .execute(
             "UPDATE kinds SET json=JSON_ARRAY_APPEND(
-            JSON_SET(json,'$.spec.collaborationModel','pipeline'),
+            json,
             '$.spec.members',JSON_EXTRACT(json,'$.spec.members[0]')) WHERE id=101",
             (),
         )
@@ -213,7 +215,7 @@ async fn seed(mysql: &MysqlService) {
             "responses-market-agent",
             json!({
                 "members": [{"botRef": {"name": "marketplace-fixture-bot", "namespace": "default"}}],
-                "collaborationModel": "solo",
+                "collaborationModel": "pipeline",
             "capability": {"visibility": "public", "publishStatus": "published",
                 "allowPersonalInstall": true, "allowGroupInstall": true}
             }),
@@ -263,5 +265,19 @@ async fn seed(mysql: &MysqlService) {
     }
     mysql.execute(
         "INSERT INTO marketplace_resources (kind_id,owner_user_id,resource_type) VALUES (101,8,'agent')", (),
+    ).await.unwrap();
+    mysql
+        .execute(
+            "INSERT INTO namespace (id,name,owner_user_id,visibility,description,is_active)
+         VALUES (301,'marketplace-child',7,'private','',true),
+                (302,'marketplace-parent',8,'private','',true)",
+            (),
+        )
+        .await
+        .unwrap();
+    mysql.execute(
+        "INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,user_id,role,status,requested_at,created_at,updated_at)
+         VALUES ('Namespace',301,'user','7',7,'Reporter','approved',NOW(),NOW(),NOW()),
+                ('Namespace',302,'namespace','301',0,'Reporter','approved',NOW(),NOW(),NOW())", (),
     ).await.unwrap();
 }

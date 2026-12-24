@@ -519,7 +519,7 @@ async fn referenced_model_lookup<M: Mysql>(
 /// `_resolve_allowed_model_names` inspects a bound Model's metadata and passes
 /// `False`, while the executing resolution enforces the public-user whitelist.
 async fn find_visible_model<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     user_id: i64,
