@@ -198,6 +198,24 @@ async function retryTransientNetworkFailure<T>(operation: () => Promise<T>): Pro
   }
 }
 
+// Leave the exact cloud reference on the bot. Selecting a catalog row by name
+// would send an override and could resolve to a different owner.
+function fixedCloudDefault(bot?: BotSummary): string | undefined {
+  const policy = bot?.model_policy
+  if (!bot?.execution_policy || policy?.mode !== 'fixed' || bot.agent_config?.bind_model) {
+    return undefined
+  }
+  const model = policy.model
+  if (model?.source !== 'cloud' || !['codex', 'claude_code'].includes(model.runtime)) {
+    return undefined
+  }
+  const cloud = model.cloud_model
+  if (!cloud?.namespace || cloud.resource_user_id == null || !model.provider || !model.model_id) {
+    return undefined
+  }
+  return cloud.name?.trim() || undefined
+}
+
 /** Check if all bots in a team have predefined models */
 export function allBotsHavePredefinedModel(team: TeamWithBotDetails | null): boolean {
   if (!team || !team.bots || team.bots.length === 0) {
@@ -207,6 +225,7 @@ export function allBotsHavePredefinedModel(team: TeamWithBotDetails | null): boo
   return team.bots.every(botInfo => {
     const bot = botInfo.bot
     if (!bot) return false
+    if (fixedCloudDefault(bot)) return true
     if (!bot.agent_config) return false
     return isPredefinedModel(bot.agent_config as Record<string, unknown>)
   })
@@ -679,12 +698,14 @@ export function useModelSelection({
   }, [])
 
   /** Get bound model display names from team bots */
-  const getBoundModelDisplayNames = useCallback((): string[] => {
+  const boundModelDisplayNames = useMemo((): string[] => {
     if (!selectedTeam?.bots || selectedTeam.bots.length === 0) {
       return []
     }
     return selectedTeam.bots
       .map(botInfo => {
+        const fixed = fixedCloudDefault(botInfo.bot)
+        if (fixed) return fixed
         const config = botInfo.bot?.agent_config
         if (!config) return ''
         const modelName = getModelFromConfig(config as Record<string, unknown>)
@@ -694,6 +715,11 @@ export function useModelSelection({
       })
       .filter(Boolean)
   }, [selectedTeam?.bots, models])
+
+  const getBoundModelDisplayNames = useCallback(
+    () => boundModelDisplayNames,
+    [boundModelDisplayNames]
+  )
 
   /** Get display text for trigger button */
   const getDisplayText = useCallback((): string => {
@@ -707,8 +733,6 @@ export function useModelSelection({
       return t('common:task_submit.select_model', '选择模型')
     }
     if (selectedModel.name === DEFAULT_MODEL_NAME) {
-      const boundModelDisplayNames = getBoundModelDisplayNames()
-
       if (boundModelDisplayNames.length === 1) {
         return boundModelDisplayNames[0]
       } else if (boundModelDisplayNames.length > 1) {
@@ -717,19 +741,20 @@ export function useModelSelection({
       return t('common:task_submit.default_model', '默认')
     }
     return getModelDisplayTextHelper(selectedModel)
-  }, [selectedModel, isLoading, isModelRequired, getBoundModelDisplayNames, t])
+  }, [selectedModel, isLoading, isModelRequired, boundModelDisplayNames, t])
 
   // -------------------------------------------------------------------------
   // Return
   // -------------------------------------------------------------------------
-  const catalogSelection =
-    selectedModel &&
-    models.find(
+  const catalogSelection = useMemo(() => {
+    if (!selectedModel || selectedModel.name === DEFAULT_MODEL_NAME) return undefined
+    return models.find(
       model =>
         model.name === selectedModel.name &&
         model.type === selectedModel.type &&
         (model.namespace ?? 'default') === (selectedModel.namespace ?? 'default')
     )
+  }, [models, selectedModel])
 
   return {
     // State
@@ -749,7 +774,7 @@ export function useModelSelection({
     boundDefaultModel,
     displayModelGroup:
       selectedModel?.name === DEFAULT_MODEL_NAME
-        ? getBoundModelDisplayNames().length === 1
+        ? boundModelDisplayNames.length === 1
           ? boundDefaultModel?.modelGroup
           : undefined
         : (catalogSelection ?? selectedModel)?.modelGroup,

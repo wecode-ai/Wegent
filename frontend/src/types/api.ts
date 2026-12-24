@@ -222,7 +222,7 @@ export interface Team {
 }
 
 /** Bot summary with only necessary fields for team list */
-export interface BotSummary {
+export interface BotSummary extends Pick<Bot, 'execution_policy' | 'model_policy'> {
   agent_config?: Record<string, unknown>
   shell_type?: string
 }
