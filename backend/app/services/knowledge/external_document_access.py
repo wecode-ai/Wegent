@@ -13,6 +13,7 @@ import jwt
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.ipc.attachments import read_attachment
 from app.models.knowledge import KnowledgeDocument
 from app.models.subtask_context import ContextType, SubtaskContext
 from app.services.knowledge.document_text_sources import (
@@ -251,8 +252,6 @@ def load_document_file_or_raise(
     document_download_exempt: bool = False,
 ) -> ExternalDocumentFile:
     """Load a validated original document file for external download."""
-    from app.services.context.context_service import context_service
-
     access = get_document_file_or_raise(
         db,
         user_id=user_id,
@@ -260,10 +259,7 @@ def load_document_file_or_raise(
         disposition=disposition,
         document_download_exempt=document_download_exempt,
     )
-    binary_data = context_service.get_attachment_binary_data(
-        db=db,
-        context=access.attachment,
-    )
+    binary_data = read_attachment(db, access.attachment)
     if binary_data is None:
         raise ExternalDocumentAccessError(
             "Document file is unavailable", "file_unavailable"

@@ -42,41 +42,15 @@ def _make_mcp_result(data: object, *, is_error: bool = False) -> MagicMock:
 
 
 class TestIsConfigured:
-    """Tests for DingTalkWikiSpaceService.is_configured readiness semantics."""
-
-    @patch("app.services.dingtalk_wikispace_service.UserMCPService")
-    def test_requires_both_mcp_urls(self, mock_mcp_svc: MagicMock) -> None:
-        """WikiSpace-only configuration is not sync-ready without Docs MCP."""
-        mock_mcp_svc.get_provider_service_config.return_value = {
-            "enabled": True,
-            "url": "https://ws.mcp.example.com",
-        }
-
+    @pytest.mark.parametrize("wiki,docs", [(False, True), (True, False), (True, True)])
+    def test_requires_both_services(self, wiki, docs):
         with patch(
-            "app.services.dingtalk_wikispace_service.DingTalkDocService"
-            ".get_user_dingtalk_mcp_url",
-            return_value=None,
+            "app.services.dingtalk_wikispace_service.configured_services",
+            return_value={"docs": docs, "wikispace": wiki},
         ):
-            assert DingTalkWikiSpaceService.is_configured(MagicMock()) is False
-
-        with patch(
-            "app.services.dingtalk_wikispace_service.DingTalkDocService"
-            ".get_user_dingtalk_mcp_url",
-            return_value="https://docs.mcp.example.com",
-        ):
-            assert DingTalkWikiSpaceService.is_configured(MagicMock()) is True
-
-    @patch("app.services.dingtalk_wikispace_service.UserMCPService")
-    def test_not_ready_without_wikispace_url(self, mock_mcp_svc: MagicMock) -> None:
-        """Docs MCP alone is not sync-ready without the WikiSpace MCP."""
-        mock_mcp_svc.get_provider_service_config.return_value = {"enabled": False}
-
-        with patch(
-            "app.services.dingtalk_wikispace_service.DingTalkDocService"
-            ".get_user_dingtalk_mcp_url",
-            return_value="https://docs.mcp.example.com",
-        ):
-            assert DingTalkWikiSpaceService.is_configured(MagicMock()) is False
+            assert DingTalkWikiSpaceService.is_configured(MagicMock(), MagicMock()) is (
+                wiki and docs
+            )
 
 
 class TestSanitizeUrlForTelemetry:

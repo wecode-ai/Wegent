@@ -9,7 +9,7 @@ import { waitForBoardValue } from './collaboration-board-flows.mjs'
 import { randomBytes } from 'node:crypto'
 import { LocalPluginObjectStorage } from './local-plugin-object-storage.mjs'
 import { stageManagedConnectionPackages } from '../../../../scripts/stage-managed-connection-packages.mjs'
-import { rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 
@@ -478,8 +478,11 @@ class RealCloudEnvironment {
       this.managedConnectionPackagesCatalog = staged.catalog
     }
 
+    // Both processes use the same private auth socket across gateway restarts.
+    this.ipcDirectory = await mkdtemp(join(tmpdir(), 'wegent-ipc-'))
     const backendEnv = {
       ...process.env,
+      WEGENT_IPC_SOCKET: join(this.ipcDirectory, 'backend.sock'),
       DATABASE_URL: this.databaseUrl,
       CLOUD_DEVICE_RESTART_BASE_URL: '',
       CLOUD_DEVICE_RESTART_TOKEN: '',
@@ -509,6 +512,7 @@ class RealCloudEnvironment {
       PYTHONIOENCODING: 'utf-8',
       PYTHONUTF8: '1',
       WEWORK_E2E_SOCKET_ACK_DIAGNOSTICS: 'true',
+      DB_INITIALIZATION_OWNER: 'rust',
       DB_AUTO_MIGRATE: 'false',
       INIT_DATA_ENABLED: 'true',
       INIT_DATA_DIR: join(repoDir, 'backend-rs', 'init_data'),
@@ -531,8 +535,9 @@ class RealCloudEnvironment {
     await this.observePreparation('executor-version-seeding', () =>
       this.setExecutorLatestVersion('1.0.0')
     )
+    this.backendRsBinary ??= await resolveBackendRsBinary()
     await this.observePreparation('database-migrate', () =>
-      runChecked('uv', [...backendUvRunArgs, 'alembic', 'upgrade', 'head'], {
+      runChecked(this.backendRsBinary, ['db', 'upgrade'], {
         cwd: backendDirectory,
         env: backendEnv,
       })
@@ -2215,6 +2220,10 @@ class RealCloudEnvironment {
     await stopProcessGroup(this.remoteDockerExecutor)
     await Promise.all(this.generatedRemoteExecutors.map(executor => stopProcessGroup(executor)))
     await this.stopBackend()
+    if (this.ipcDirectory) {
+      await rm(this.ipcDirectory, { recursive: true, force: true })
+      this.ipcDirectory = null
+    }
     await this.pluginObjectStorage?.stop()
     await this.nevisSandboxService?.stop()
     await stopProcess(this.redis)

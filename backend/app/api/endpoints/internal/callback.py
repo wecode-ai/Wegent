@@ -19,15 +19,16 @@ For terminal events (DONE, ERROR, CANCELLED), StatusUpdatingEmitter handles:
 
 import json
 import logging
-from typing import Optional
+from typing import Any, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.core.async_utils import run_in_threadpool_with_cleanup
 from app.core.cache import cache_manager
 from app.db.session import SessionLocal
 from app.models.task import TaskResource
+from app.services.channels.callback import forward_event_to_channel_callbacks
 
 # Import channel callback modules to ensure they register with
 # ChannelCallbackRegistry in this worker process. Without these imports,
@@ -196,7 +197,7 @@ async def process_callback_event(
     return await _publish_callback(event, emitter.terminal_transition_lost)
 
 
-@router.post("/batch", response_model=CallbackResponse)
+# @router.post("/batch", response_model=CallbackResponse)
 async def handle_batch_callback(
     events: list[CallbackRequest],
 ) -> CallbackResponse:

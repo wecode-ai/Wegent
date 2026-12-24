@@ -605,8 +605,9 @@ jobs:
       - name: Verify populated legacy MySQL collaboration permission compatibility
         working-directory: backend
         env:
+          PYTHONPATH: .:..
           COLLABORATION_PERMISSION_MYSQL_TEST_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
-        run: uv run pytest integration_checks/test_collaboration_permission_mysql.py integration_checks/test_issue_comment_journal_mysql.py integration_checks/test_rust_collaboration_permissions_mysql.py integration_checks/test_rust_runtime_binding_identity_mysql.py -n 0
+        run: uv run pytest -c pytest.ini integration_checks/test_collaboration_permission_mysql.py integration_checks/test_issue_comment_journal_mysql.py ../backend-rs/tests/integration/test_rust_collaboration_permissions_mysql.py ../backend-rs/tests/integration/test_rust_runtime_binding_identity_mysql.py -n 0
 
   test-executor:
     name: Test Executor

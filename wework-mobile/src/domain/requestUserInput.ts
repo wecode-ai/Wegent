@@ -48,26 +48,48 @@ export function resolveMobileUserInput(messages: ChatMessage[]): ChatMessage[] {
   })
 }
 
+const pendingBySnapshot = new WeakMap<ChatMessage[], ReadonlyMap<string, RequestUserInputPayload>>()
+
+export function retainPendingMobileUserInput(previous: ChatMessage[], next: ChatMessage[]) {
+  const pending = pendingBySnapshot.get(previous)
+  if (pending) pendingBySnapshot.set(next, pending)
+}
+
 export function pendingMobileUserInput(
   messages: ChatMessage[]
-): Map<string, RequestUserInputPayload> {
+): ReadonlyMap<string, RequestUserInputPayload> {
+  const cached = pendingBySnapshot.get(messages)
+  if (cached) return cached
+  const pending = collectPendingInput(messages)
+  pendingBySnapshot.set(messages, pending)
+  return pending
+}
+
+function collectPendingInput(messages: ChatMessage[]): Map<string, RequestUserInputPayload> {
   const pending = new Map<string, RequestUserInputPayload>()
-  for (const message of [...messages].reverse()) {
+  let guidanceSeen = false
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!
     if (
       message.role === 'user' &&
       message.status === 'completed' &&
       !message.pendingDelivery &&
       message.content.trim()
-    )
-      break
-    for (const block of [...(message.blocks ?? [])].reverse()) {
+    ) {
+      if (!message.runtimeGuidance) break
+      guidanceSeen = true
+      continue
+    }
+    const blocks = message.blocks ?? []
+    for (let j = blocks.length - 1; j >= 0; j--) {
+      const block = blocks[j]!
       if (block.type !== 'tool' || !isPendingRequestUserInputBlock(block)) continue
       const key = requestUserInputPayloadKey(block.renderPayload)
       if (!key) continue
       if (!isAsyncRequestUserInputPayload(block.renderPayload)) {
         return new Map([[key, block.renderPayload]])
       }
-      pending.set(key, block.renderPayload)
+      if (!guidanceSeen) pending.set(key, block.renderPayload)
     }
   }
   return pending

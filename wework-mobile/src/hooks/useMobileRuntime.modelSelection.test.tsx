@@ -17,10 +17,14 @@ describe('PC task model synchronization', () => {
   afterEach(async () => {
     if (renderer) await act(() => renderer.unmount())
   })
-  async function mount() {
+  async function mount(selectCloud = false) {
     await act(() => {
       renderer = create(<Harness />)
     })
+    if (selectCloud) {
+      const cloud = state.models.find(model => model.name === 'public-model')!
+      await act(() => state.selectModel(cloud))
+    }
     expect(state.selectedModel?.name).toBe('public-model')
     await act(() => state.startNewConversation())
   }
@@ -52,7 +56,7 @@ describe('PC task model synchronization', () => {
             },
           ],
         })
-      await mount()
+      await mount(true)
       await act(() => state.openConversation(state.conversations[0]!))
       expect(state.selectedModel?.name).toBe(selection.modelName)
       expect(state.selectedModelOptions).toEqual(selection.options)
@@ -65,7 +69,7 @@ describe('PC task model synchronization', () => {
         'Continue the PC task',
         'user-message-id',
         { ...selection, options: { ...selection.options, permissionMode: 'full-access' } },
-        undefined
+        {}
       )
     }
   )
@@ -120,7 +124,7 @@ describe('PC task model synchronization', () => {
       'Continue legacy task',
       'user-message-id',
       expect.objectContaining({ modelName: 'public-model', modelType: 'public' }),
-      undefined
+      {}
     )
   })
 })

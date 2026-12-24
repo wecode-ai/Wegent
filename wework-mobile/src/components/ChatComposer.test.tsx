@@ -392,6 +392,52 @@ describe('ChatComposer', () => {
     }
   )
 
+  it('keeps the running draft on rejection and clears it after a single accepted follow-up', async () => {
+    const submit = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue('已加入队列')
+    const props = await render({ running: true, followUp: { canGuide: true, submit } })
+    expect(element('chat-guide')).toBeUndefined()
+    await act(() => element('chat-input').props.onChangeText('继续检查'))
+    await act(() => element('chat-guide').props.onPress())
+    expect(element('chat-input').props.value).toBe('继续检查')
+    await act(async () => {
+      const press = element('chat-queue').props.onPress
+      await Promise.all([press(), press()])
+    })
+    expect(submit.mock.calls).toEqual([
+      ['guide', '继续检查', []],
+      ['queue', '继续检查', []],
+    ])
+    expect(element('chat-input').props.value).toBe('')
+    expect(element('chat-follow-up-receipt')).toBeDefined()
+    expect(element('chat-stop')).toBeDefined()
+    expect(props.onStop).not.toHaveBeenCalled()
+  })
+
+  it('allows stopping and ignores a late queue receipt after switching conversations', async () => {
+    let finish!: (status: string) => void
+    const submit = () =>
+      new Promise<string>(resolve => {
+        finish = resolve
+      })
+    const props = await render({
+      conversationKey: 'first',
+      running: true,
+      followUp: { canGuide: false, submit },
+    })
+    await act(() => element('chat-input').props.onChangeText('later'))
+    expect(element('chat-guide')).toBeUndefined()
+    await act(() => {
+      void element('chat-queue').props.onPress()
+    })
+    expect(element('chat-stop').props.disabled).toBe(false)
+    await act(() => renderer.update(<ChatComposer {...props} conversationKey="second" />))
+    expect(element('chat-input').props.editable).toBe(true)
+    await act(() => element('chat-input').props.onChangeText('new draft'))
+    await act(() => finish('queued'))
+    expect(element('chat-input').props.value).toBe('new draft')
+    expect(element('chat-follow-up-receipt')).toBeUndefined()
+  })
+
   it('keeps stopping in the existing action slot and disables repeated cancellation', async () => {
     const props = await render({ running: true })
     expect(element('chat-stop').props.disabled).toBe(false)

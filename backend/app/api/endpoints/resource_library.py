@@ -35,6 +35,183 @@ def _parse_tags(tags: str | None) -> list[str]:
     return [item.strip() for item in (tags or "").split(",") if item.strip()]
 
 
+def search_managed_resources(
+    keyword: str = Query(..., min_length=1, max_length=200),
+    resource_type: Literal["agent"] = Query(default="agent"),
+    owned_only: bool = Query(default=False),
+    scope: Literal["personal", "group", "all"] = Query(default="all"),
+    group_name: str | None = Query(default=None, min_length=1, max_length=100),
+    group_names: list[str] | None = Query(default=None, max_length=100),
+    source_filter: Literal["all", "mine", "personal", "group", "system"] = Query(
+        default="all"
+    ),
+    mode: Literal["all", "chat", "code", "task", "knowledge", "video", "image"] = Query(
+        default="all"
+    ),
+    cursor: str | None = Query(default=None, max_length=512),
+    limit: int = Query(default=50, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+) -> ResourceSearchResponse:
+    """Search accessible agents by keyword with paginated results."""
+    return search_resources(
+        db,
+        user_id=current_user.id,
+        keyword=keyword,
+        owned_only=owned_only,
+        scope=scope,
+        group_name=group_name,
+        group_names=group_names,
+        source_filter=source_filter,
+        mode=mode,
+        cursor=cursor,
+        limit=limit,
+    )
+
+
+def get_resource_library_listing(
+    listing_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """Get one public capability."""
+    return resource_library_service.get_public_listing(
+        db, listing_id=listing_id, user_id=current_user.id
+    )
+
+
+def get_resource_library_publication(
+    listing_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """Get editable publication settings for an owned capability."""
+    return resource_library_service.get_manageable_publication(
+        db,
+        listing_id=listing_id,
+        current_user=current_user,
+    )
+
+
+def get_resource_library_publication_by_source(
+    resource_type: str = Query(
+        ..., pattern="^(agent|skill|model|shell|retriever|template)$"
+    ),
+    source_name: str = Query(..., min_length=1, max_length=100),
+    source_namespace: str = Query(default="default", min_length=1, max_length=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """Get sharing settings for an owned capability by source identity."""
+    return resource_library_service.get_manageable_publication_by_source(
+        db,
+        resource_type=resource_type,
+        source_name=source_name,
+        source_namespace=source_namespace,
+        current_user=current_user,
+    )
+
+
+def publish_resource_library_listing(
+    request: ResourceLibraryCreateListingRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """Set the sharing scope for an existing capability Kind."""
+    return resource_library_service.publish(
+        db, request=request, current_user=current_user
+    )
+
+
+def update_resource_library_publication(
+    listing_id: int,
+    request: ResourceLibraryPublicationUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """Update listing metadata, version, install rules, or status."""
+    return resource_library_service.update_publication(
+        db,
+        listing_id=listing_id,
+        request=request,
+        current_user=current_user,
+    )
+
+
+def archive_resource_library_listing(
+    listing_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """Archive a listing without removing existing installations."""
+    return resource_library_service.update_publication(
+        db,
+        listing_id=listing_id,
+        request=ResourceLibraryPublicationUpdateRequest(status="archived"),
+        current_user=current_user,
+    )
+
+
+def install_resource_library_listing(
+    listing_id: int,
+    request: ResourceLibraryInstallRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """Idempotently add a capability to the user or a writable group."""
+    return resource_library_service.install(
+        db,
+        listing_id=listing_id,
+        target_namespace=request.target_namespace,
+        current_user=current_user,
+    )
+
+
+def uninstall_resource_library_listing(
+    listing_id: int,
+    target_namespace: str = Query(default="default", min_length=1, max_length=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """Remove an Agent, model, executor, or retriever reference from a scope."""
+    resource_library_service.uninstall_kind_reference(
+        db,
+        listing_id=listing_id,
+        target_namespace=target_namespace,
+        current_user=current_user,
+    )
+
+
+def get_resource_library_reference_usage(
+    listing_id: int,
+    target_namespace: str = Query(default="default", min_length=1, max_length=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """List active resources that prevent a capability reference from being unbound."""
+    return resource_library_service.get_kind_reference_usage(
+        db,
+        listing_id=listing_id,
+        target_namespace=target_namespace,
+        current_user=current_user,
+    )
+
+
+def bind_agent_to_scope(
+    agent_id: int,
+    request: ResourceLibraryInstallRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """Publish an owned Agent to a personal or writable group scope by reference."""
+    return resource_library_service.bind_agent(
+        db,
+        agent_id=agent_id,
+        target_namespace=request.target_namespace,
+        current_user=current_user,
+    )
+
+
 def get_agent_bindings(
     agent_id: int,
     db: Session = Depends(get_db),
@@ -60,4 +237,75 @@ def sync_agent_bindings(
         agent_id=agent_id,
         group_names=request.group_names,
         current_user=current_user,
+    )
+
+
+def list_my_resource_library_installs(
+    resource_type: str | None = Query(
+        default=None, pattern="^(agent|skill|model|shell|retriever|template)$"
+    ),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """List personal managed agent installs and SkillBindings."""
+    return resource_library_service.list_installs(
+        db,
+        current_user=current_user,
+        resource_type=resource_type,
+        page=page,
+        limit=limit,
+    )
+
+
+def list_group_resource_library_installs_batch(
+    group_names: str = Query(..., min_length=1, max_length=10000),
+    resource_type: str | None = Query(
+        default=None, pattern="^(agent|skill|model|shell|retriever|template)$"
+    ),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=100),
+    keyword: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """List capabilities installed into multiple accessible groups."""
+    group_namespaces = list(
+        dict.fromkeys(name.strip() for name in group_names.split(",") if name.strip())
+    )
+    if len(group_namespaces) > 100:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="At most 100 groups can be queried at once",
+        )
+    return resource_library_service.list_group_installs_batch(
+        db,
+        group_namespaces=group_namespaces,
+        current_user=current_user,
+        resource_type=resource_type,
+        page=page,
+        limit=limit,
+        keyword=keyword,
+    )
+
+
+def list_group_resource_library_installs(
+    group_namespace: str,
+    resource_type: str | None = Query(
+        default=None, pattern="^(agent|skill|model|shell|retriever|template)$"
+    ),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """List capabilities installed into an accessible group."""
+    return resource_library_service.list_group_installs(
+        db,
+        group_namespace=group_namespace,
+        current_user=current_user,
+        resource_type=resource_type,
+        page=page,
+        limit=limit,
     )

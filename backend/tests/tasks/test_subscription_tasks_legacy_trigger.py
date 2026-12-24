@@ -64,10 +64,10 @@ def test_sync_code_wiki_dispatch_captures_trace_context() -> None:
 def test_code_wiki_execution_uses_subscription_timeout(
     test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from app.services.subscription.execution import background_execution_manager
+    from app.ipc import launch
 
     cancel_task = AsyncMock(return_value=True)
-    monkeypatch.setattr(background_execution_manager, "cancel_task_by_id", cancel_task)
+    monkeypatch.setattr(launch, "cancel", cancel_task)
     plan = Kind(
         user_id=test_user.id,
         kind="Subscription",
@@ -179,13 +179,13 @@ def test_timeout_policy_preserves_ordinary_subscription_deadline() -> None:
 
 
 def test_timed_out_task_cancellation_continues_after_a_failure() -> None:
-    from app.services.subscription.execution import background_execution_manager
+    from app.ipc import launch
     from app.tasks.subscription_tasks import _cancel_timed_out_code_wiki_tasks
 
     db = MagicMock()
     with patch.object(
-        background_execution_manager,
-        "cancel_task_by_id",
+        launch,
+        "cancel",
         new=AsyncMock(side_effect=[RuntimeError("unavailable"), True]),
     ) as cancel:
         _cancel_timed_out_code_wiki_tasks(db, [(123, 1), (124, 2)])

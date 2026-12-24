@@ -243,9 +243,7 @@ RUN cd /app/backend && uv pip install --system --no-cache -r pyproject.toml
 
 # Copy backend application code
 COPY backend/app /app/backend/app
-COPY backend/alembic /app/backend/alembic
 COPY backend-rs/migrations/reference/versions /app/backend-rs/migrations/reference/versions
-COPY backend/alembic.ini /app/backend/alembic.ini
 
 # Copy frontend build (standalone output)
 COPY --from=frontend-builder /app/frontend/.next/standalone /app

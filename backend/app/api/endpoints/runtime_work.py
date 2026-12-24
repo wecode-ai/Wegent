@@ -217,6 +217,20 @@ async def restore_runtime_worktree_endpoint(
     )
 
 
+def list_device_workspaces_endpoint(
+    project_id: int | None = Query(default=None, alias="project_id"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List central Device Workspace mappings for the current user."""
+
+    return runtime_work_service.list_device_workspaces(
+        db=db,
+        user_id=current_user.id,
+        project_id=project_id,
+    )
+
+
 def upsert_device_workspace_endpoint(
     payload: DeviceWorkspaceUpsert = Body(...),
     db: Session = Depends(get_db),
@@ -310,6 +324,20 @@ async def get_runtime_transcript_endpoint(
         user_id=current_user.id,
         address=address,
         **({"identity_only": True} if account.via_control_task else {}),
+    )
+
+
+async def revert_runtime_file_changes_endpoint(
+    request: RuntimeFileChangesRevertRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Revert a native runtime file-change artifact on the owning device."""
+
+    return await runtime_work_service.revert_runtime_file_changes(
+        db=db,
+        user_id=current_user.id,
+        request=request,
     )
 
 
@@ -531,6 +559,60 @@ async def archive_conversation_endpoint(
     )
 
 
+async def archive_project_conversations_endpoint(
+    request: RuntimeArchiveProjectConversationsRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Archive active conversations under one runtime project."""
+
+    return await runtime_work_service.archive_project_conversations(
+        db=db,
+        user_id=current_user.id,
+        request=request,
+    )
+
+
+async def archive_all_conversations_endpoint(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Archive all active device-local conversations."""
+
+    return await runtime_work_service.archive_all_conversations(
+        db=db,
+        user_id=current_user.id,
+    )
+
+
+async def unarchive_conversation_endpoint(
+    address: RuntimeTaskAddress,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_runtime_control_user),
+):
+    """Unarchive one device-local conversation."""
+
+    return await runtime_work_service.unarchive_conversation(
+        db=db,
+        user_id=current_user.id,
+        address=address,
+    )
+
+
+async def delete_archived_conversation_endpoint(
+    address: RuntimeTaskAddress,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete one archived device-local conversation."""
+
+    return await runtime_work_service.delete_archived_conversation(
+        db=db,
+        user_id=current_user.id,
+        address=address,
+    )
+
+
 async def delete_archived_conversations_bulk_endpoint(
     request: RuntimeArchivedConversationBulkRequest,
     db: Session = Depends(get_db),
@@ -642,6 +724,20 @@ async def remove_runtime_workspace_endpoint(
     """Remove a native runtime workspace project without deleting conversations."""
 
     return await runtime_work_service.remove_runtime_workspace(
+        db=db,
+        user_id=current_user.id,
+        request=request,
+    )
+
+
+async def fork_runtime_task_endpoint(
+    request: RuntimeTaskForkRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Fork a native runtime LocalTask to another device workspace."""
+
+    return await runtime_work_service.fork_runtime_task(
         db=db,
         user_id=current_user.id,
         request=request,

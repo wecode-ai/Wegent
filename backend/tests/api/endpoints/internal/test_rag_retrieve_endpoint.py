@@ -30,6 +30,7 @@ from shared.models import (
 
 @pytest.fixture(autouse=True)
 def configure_internal_service_token(monkeypatch):
+    monkeypatch.setattr("app.ipc.tasks.parent", lambda subtask_id: None)
     monkeypatch.setattr(settings, "INTERNAL_SERVICE_TOKEN", "test-internal-token")
 
 

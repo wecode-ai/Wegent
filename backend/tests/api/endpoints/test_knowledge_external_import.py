@@ -48,7 +48,7 @@ def import_client(test_db: Session, test_user: User):
 def configured_dingtalk(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "app.services.dingtalk_doc_service.DingTalkDocService.is_configured",
-        lambda user: True,
+        lambda user, db, service_id="docs": service_id == "docs",
     )
 
 
@@ -201,7 +201,7 @@ class TestImportExternalDocument:
     ) -> None:
         monkeypatch.setattr(
             "app.services.dingtalk_doc_service.DingTalkDocService.is_configured",
-            lambda user: False,
+            lambda user, db, service_id="docs": False,
         )
         kb_id = _create_kb(test_db, test_user.id)
         node = _create_synced_node(test_db, test_user.id, "d" * 32)

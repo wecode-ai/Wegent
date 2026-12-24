@@ -198,11 +198,6 @@ async fn claim(
             }
             let mut target = device::Target::from_payload(&task.payload);
             let runtime = project_deletion_executor_refs(tx, tables, id, owner).await?;
-            if !standalone && runtime.has_unfinished_chat {
-                // A cleared executor reference does not terminate the in-process run.
-                skipped = Outcome::Queued;
-                return Err(MysqlError::RowNotFound);
-            }
             let (refs, cleanup_chat_sandbox) = match project_runtime_refs(
                 standalone,
                 runtime.pending,
@@ -265,8 +260,7 @@ async fn cleanup(
     owner: i64,
     lease: &mut Lease,
     routes: &mut device::Routes,
-    deadline: Instant,
-    standalone: Option<&dyn crate::ProjectDeletionEffects>,
+    standalone: bool,
 ) -> Outcome {
     let (executors, devices) = project_cleanup_targets(std::mem::take(&mut lease.refs));
     let cleanup_chat_sandbox = lease.cleanup_chat_sandbox;
@@ -283,16 +277,7 @@ async fn cleanup(
         }
     }
 
-    if let Some(effects) = standalone {
-        let timeout = deadline
-            .saturating_duration_since(Instant::now())
-            .min(Duration::from_secs(5));
-        let result = effects.stop_local_chat(id, timeout).await;
-        if let Some(outcome) = local_chat_cleanup_outcome(result, executors.is_empty()) {
-            return outcome;
-        }
-    }
-    if !devices.is_empty() && executors.is_empty() && !cleanup_chat_sandbox {
+    if (standalone || !devices.is_empty()) && executors.is_empty() && !cleanup_chat_sandbox {
         return Outcome::Deleted;
     }
 
@@ -319,25 +304,20 @@ fn project_runtime_refs(
     has_unfinished_chat: bool,
     finished: bool,
 ) -> Result<(RuntimeRefs, bool), Outcome> {
+    // Keep the task visible until its in-process Chat run finishes.
+    if has_unfinished_chat {
+        return Err(Outcome::Queued);
+    }
     if standalone {
         let original_count = refs.len();
         refs.retain(|(_, name)| !INPROCESS_CHAT_EXECUTORS.contains(&name.as_str()));
         // A mixed history may have a task sandbox and a distinct executor.
-        let has_chat = has_unfinished_chat || refs.len() < original_count;
+        let has_chat = refs.len() < original_count;
         let cleanup_chat_sandbox =
             has_chat && refs.iter().any(|(_, name)| !name.starts_with("device-"));
         return Ok((refs, cleanup_chat_sandbox));
     }
     filter_inprocess_chat(refs, finished)
-}
-
-fn local_chat_cleanup_outcome(stopped: Result<bool, ()>, no_executors: bool) -> Option<Outcome> {
-    match stopped {
-        Ok(true) if no_executors => Some(Outcome::Deleted),
-        Ok(true) => None,
-        Ok(false) => Some(Outcome::Failed),
-        Err(()) => Some(Outcome::Unavailable),
-    }
 }
 
 fn filter_inprocess_chat(
@@ -464,7 +444,7 @@ async fn delete_one(
     };
     let attempted = cleanup_within_budget(
         *deadline,
-        cleanup(state, id, owner, &mut lease, routes, *deadline, standalone),
+        cleanup(state, id, owner, &mut lease, routes, standalone.is_some()),
     )
     .await;
     // If the claim used the remaining budget, no runtime cleanup was started.
@@ -733,9 +713,12 @@ mod tests {
         let manager = ExecutorManager::new(format!("http://{address}")).unwrap();
         let (refs, cleanup_chat_sandbox) = project_runtime_refs(
             true,
-            vec![(Some("worker".into()), "job-42".into())],
-            true,
+            vec![
+                (Some("worker".into()), "job-42".into()),
+                (None, "inprocess-chat".into()),
+            ],
             false,
+            true,
         )
         .unwrap();
         let (executors, _) = project_cleanup_targets(refs);
@@ -887,7 +870,7 @@ mod tests {
     }
 
     #[test]
-    fn standalone_filters_local_markers_and_requires_a_stop_acknowledgment() {
+    fn standalone_filters_local_markers() {
         let refs = vec![
             (None, "inprocess_chat".into()),
             (Some("standalone".into()), "inprocess-chat".into()),
@@ -901,26 +884,17 @@ mod tests {
         );
         assert!(cleanup_chat_sandbox);
         assert_eq!(
-            project_runtime_refs(true, refs[..2].to_vec(), true, false).unwrap(),
+            project_runtime_refs(true, refs[..2].to_vec(), true, false).unwrap_err(),
+            Outcome::Queued
+        );
+        assert_eq!(
+            project_runtime_refs(true, refs[..2].to_vec(), false, true).unwrap(),
             (vec![], false)
         );
         let device = (None, "device-route".into());
         assert_eq!(
-            project_runtime_refs(true, vec![refs[0].clone(), device.clone()], true, false).unwrap(),
+            project_runtime_refs(true, vec![refs[0].clone(), device.clone()], false, true).unwrap(),
             (vec![device], false)
-        );
-        assert_eq!(
-            local_chat_cleanup_outcome(Ok(true), true),
-            Some(Outcome::Deleted)
-        );
-        assert_eq!(local_chat_cleanup_outcome(Ok(true), false), None);
-        assert_eq!(
-            local_chat_cleanup_outcome(Ok(false), true),
-            Some(Outcome::Failed)
-        );
-        assert_eq!(
-            local_chat_cleanup_outcome(Err(()), true),
-            Some(Outcome::Unavailable)
         );
     }
 
