@@ -113,7 +113,8 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
   const runtime = useMobileRuntime(
     config,
     userId,
-    local.runtime ? { runtime: local.runtime, models: phoneLocalModels } : undefined
+    local.runtime ? { runtime: local.runtime, models: phoneLocalModels } : undefined,
+    auth.user?.preferences?.follow_up_behavior
   )
   useMobileTaskTelemetry({
     work: runtime.work,
