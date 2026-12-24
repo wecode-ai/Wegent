@@ -2,6 +2,8 @@ import { normalizeWorkspaceSeparators } from '@/lib/workspace-file-contract'
 import type { WorkspaceTextFileResponse } from '@/types/workspace-files'
 
 export interface UnsavedWorkspaceFile {
+  key: string
+  /** The latest version known to be on disk. */
   file: WorkspaceTextFileResponse
   content: string
   /** Set when the save failed, so the edits exist only here. */
@@ -25,22 +27,24 @@ export function saveClosingWorkspaceFile(
   content: string,
   activeSave: Promise<WorkspaceTextFileResponse> | null,
   write: (content: string, expectedRevision: string) => Promise<WorkspaceTextFileResponse>
-): void {
+): UnsavedWorkspaceFile {
   const key = fileKey(deviceId, file.path)
   const save = async () => {
     // The running save may hold older content; continue from the revision it produces.
     const saved = await activeSave?.catch(() => null)
     if (saved) unsaved.file = saved
     try {
-      if (unsaved.file.content !== content) await write(content, unsaved.file.revision)
+      if (unsaved.file.content !== content)
+        unsaved.file = await write(content, unsaved.file.revision)
       if (unsavedFiles.get(key) === unsaved) unsavedFiles.delete(key)
     } catch (error) {
       unsaved.error = error
     }
   }
-  const unsaved: UnsavedWorkspaceFile = { file, content, settled: Promise.resolve() }
+  const unsaved: UnsavedWorkspaceFile = { key, file, content, settled: Promise.resolve() }
   unsavedFiles.set(key, unsaved)
   unsaved.settled = save()
+  return unsaved
 }
 
 /** Waits for a closing editor's save and returns its edits if they could not be saved. */
@@ -60,6 +64,6 @@ export async function readUnsavedWorkspaceFile(
   return null
 }
 
-export function forgetUnsavedWorkspaceFile(deviceId: string, path: string): void {
-  unsavedFiles.delete(fileKey(deviceId, path))
+export function forgetUnsavedWorkspaceFile(unsaved: UnsavedWorkspaceFile): void {
+  if (unsavedFiles.get(unsaved.key) === unsaved) unsavedFiles.delete(unsaved.key)
 }

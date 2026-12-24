@@ -12,7 +12,7 @@ const callbacks = { t: ((key: string) => key) as unknown as FileWorkspaceCallbac
 const WRITE_MS = 20
 
 /** A disk that enforces revisions the way the executor does. */
-function createDisk(name: string, initial: string) {
+function createDisk(name: string, initial: string, writeMs = WRITE_MS) {
   const path = `/work/${name}`
   let content = initial
   const file = () => ({
@@ -34,7 +34,7 @@ function createDisk(name: string, initial: string) {
       next: string,
       revision: string
     ) => {
-      await new Promise(resolve => setTimeout(resolve, WRITE_MS))
+      await new Promise(resolve => setTimeout(resolve, writeMs))
       if (revision !== `rev:${content}`) throw new Error('Workspace file has changed on disk')
       content = next
       return file()
@@ -214,6 +214,33 @@ it('resumes autosave when the panel was hidden during a save', async () => {
   expect(disk.read()).toBe('first and second')
   expect(state.getSnapshot()).toMatchObject({ saving: false, dirty: false })
 })
+
+it.each(['saved', 'conflicting'])(
+  'keeps typing after a hidden panel returns during a slow save that ends %s',
+  async outcome => {
+    const disk = createDisk(`slow-${outcome}.txt`, 'original', 10_000)
+    const { state, leave } = await openEditor(disk)
+    state.edit('first')
+    void state.saveFile()
+    leave()
+    await vi.advanceTimersByTimeAsync(WRITE_MS)
+    if (outcome === 'conflicting') disk.changeElsewhere('theirs')
+
+    state.subscribe(() => undefined, callbacks)
+    state.edit('first and second')
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    const conflict = outcome === 'conflicting'
+    expect(disk.read()).toBe(conflict ? 'theirs' : 'first and second')
+    expect(state.getSnapshot()).toMatchObject({
+      editedContent: 'first and second',
+      saveConflict: conflict,
+      dirty: conflict,
+      saving: false,
+    })
+    expect(await readUnsavedWorkspaceFile('local', disk.path)).toBeNull()
+  }
+)
 
 it('waits for every closing editor of a file before restoring its edits', async () => {
   const disk = createDisk('twice.txt', 'original')
