@@ -285,6 +285,10 @@ async fn unreadable_credentials_are_configuration_faults_not_missing_authorizati
                 assert_eq!(read_spec(&mysql).await, before);
                 let user = user();
                 let apps = [app];
+                assert!(matches!(
+                    crate::mcp_server::list_tools_for_user(&mysql, &apps, &user, true).await,
+                    Err(crate::apps_installed::mcp::McpError::Transport(_))
+                ));
                 let connected = service::connected_apps(&mysql, &apps, &user).await.unwrap();
                 assert_eq!(connected.len(), 1);
                 let tools = crate::connector_runtime::list_connected_tools(

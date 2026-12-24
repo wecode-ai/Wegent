@@ -164,13 +164,16 @@ async fn shared_lazy_surface_enforces_current_visibility_and_grants_without_upst
     disabled.slug = "disabled".into();
     disabled.enabled = false;
     let apps = [allowed, hidden, pending, disabled];
-    let tools = deferred_tools_for_user(&fixture.mysql, &apps, &user(), None).await;
+    let tools = deferred_tools_for_user(&fixture.mysql, &apps, &user(), None)
+        .await
+        .unwrap();
     assert_eq!(tools.len(), 2);
     assert_eq!(tools[0]["name"], "_wegent_discover__reports__archive");
     assert_eq!(tools[1]["name"], "_wegent_call__reports__archive");
     assert!(
         deferred_tools_for_user(&fixture.mysql, &apps, &user(), Some("reports"))
             .await
+            .unwrap()
             .is_empty()
     );
 }
