@@ -728,12 +728,15 @@ impl RuntimeWorkRpcHandler {
         if !replayed && intent["sourceRoute"].is_null() {
             self.local_role_dispatch_wakeup.notify_one();
         }
-        if let Some(admission) = row["preparedCoordination"].get("admission") {
+        let response = if let Some(admission) = row["preparedCoordination"].get("admission") {
             let mut response = admission.clone();
             response["alreadyAccepted"] = json!(replayed);
-            return Ok(response);
-        }
-        Ok(self.role_submission_response(user, id, &row, replayed))
+            response
+        } else {
+            self.role_submission_response(user, id, &row, replayed)
+        };
+        self.remember_issue_delegation(actor, caller_command, intent, id, &response);
+        Ok(response)
     }
 
     pub(super) async fn list_prepared_role_coordination(

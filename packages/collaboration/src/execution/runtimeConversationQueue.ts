@@ -29,6 +29,9 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
   private listeners = new Set<() => void>();
   private blocked = new Map<string, Lifecycle>();
   private awaitingNextTurn: { lifecycle: Lifecycle } | null = null;
+  get size() {
+    return this.messages.size;
+  }
   getSnapshot = () => (this.snapshot ??= Array.from(this.messages.values()));
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -85,6 +88,18 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
     if (!message || message.status === "sending") return null;
     this.remove(id);
     return message;
+  }
+  revise(id: string, content?: string) {
+    const message = this.messages.get(id);
+    if (!message || message.status === "sending") return false;
+    if (content !== undefined && !content.trim()) return false;
+    this.blocked.delete(id);
+    this.patch(id, {
+      content: content ?? message.content,
+      status: "queued",
+      error: undefined,
+    });
+    return true;
   }
   cancel(id: string) {
     this.take(id);

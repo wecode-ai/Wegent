@@ -1,3 +1,4 @@
+import { UserMessageIndex, userMessageIndices } from './editableGuidance'
 import {
   applyRequestUserInputResponseToBlock,
   hasImplementationPlanText,
@@ -35,7 +36,9 @@ export function resolveMobileUserInput(messages: ChatMessage[]): ChatMessage[] {
     blocks: message.blocks?.filter((block): block is ChatToolBlock => block.type === 'tool'),
   }))
   const resolved = resolveAsyncRequestUserInputAnswers(projected)
-  return messages.map((message, index) => {
+  const users = new UserMessageIndex()
+  const next = messages.map((message, index) => {
+    users.add(message, index)
     const toolBlocks = resolved[index]?.blocks
     if (toolBlocks === projected[index]?.blocks) return message
     return {
@@ -46,11 +49,15 @@ export function resolveMobileUserInput(messages: ChatMessage[]): ChatMessage[] {
       }),
     }
   })
+  userMessageIndices.set(next, users)
+  return next
 }
 
 const pendingBySnapshot = new WeakMap<ChatMessage[], ReadonlyMap<string, RequestUserInputPayload>>()
 
 export function retainPendingMobileUserInput(previous: ChatMessage[], next: ChatMessage[]) {
+  const users = userMessageIndices.get(previous)
+  if (users) userMessageIndices.set(next, users)
   const pending = pendingBySnapshot.get(previous)
   if (pending) pendingBySnapshot.set(next, pending)
 }

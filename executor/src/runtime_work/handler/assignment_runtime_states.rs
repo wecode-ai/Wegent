@@ -2,6 +2,15 @@
 use super::stand_in::settings_error;
 use super::*;
 
+fn work_in_progress(handle: &Value) -> bool {
+    let result = &handle["standInResult"];
+    matches!(
+        result["businessOutcome"].as_str(),
+        Some("delegated" | "waiting_person" | "waiting_event" | "waiting_reply" | "tracking")
+    ) && result["turnId"].is_string()
+        && result["turnId"] == handle["lastTurnId"]
+}
+
 fn runtime_state(
     status: &str,
     running: bool,
@@ -11,7 +20,7 @@ fn runtime_state(
     if interaction {
         return ("waiting_user", "user_input_required", None);
     }
-    if running {
+    if running || (status == "done" && work_in_progress(handle)) {
         return ("running", "runtime_running", None);
     }
     match status {
@@ -72,18 +81,33 @@ fn observation(task: &RuntimeTaskLink) -> (&'static str, &'static str, Option<St
     (state, reason, result, signature)
 }
 
+// A native turn can be done while the assignment is waiting for CI.
+// Resolve its generation before the receipt projection drops the request.
+pub(in crate::runtime_work) fn receipt_runtime(task: &RuntimeTaskLink) -> (&str, bool) {
+    let status = super::stand_in_role_delegation::role_assignment_status(task);
+    (
+        status,
+        task.running || (task.status == "done" && status == "running"),
+    )
+}
+
 pub(in crate::runtime_work) fn receipt_input(task: &RuntimeTaskLink) -> Value {
     let handle = &task.runtime_handle;
-    json!([
-        task.status,
-        task.running,
+    let (status, running) = receipt_runtime(task);
+    let mut input = json!([
+        status,
+        running,
         task.interaction_status.is_some(),
         handle["origin"]["assignmentId"],
         handle["origin"]["humanAssignmentId"],
         handle["standInPublicTurn"],
         handle["lastTurnId"],
         handle["assignmentPublicResultRevision"],
-    ])
+    ]);
+    if work_in_progress(handle) {
+        input.as_array_mut().unwrap().push(json!("in_progress"));
+    }
+    input
 }
 
 pub(in crate::runtime_work) fn receipt_pending(task: &RuntimeTaskLink) -> bool {
@@ -229,6 +253,23 @@ mod tests {
         );
         assert_eq!(runtime_state("done", true, false, &handle).0, "running");
         assert_eq!(runtime_state("done", true, true, &handle).0, "waiting_user");
+        for outcome in [
+            "delegated",
+            "waiting_person",
+            "waiting_event",
+            "waiting_reply",
+            "tracking",
+        ] {
+            handle["standInResult"] = json!({"businessOutcome":outcome,"turnId":"current"});
+            assert_eq!(
+                runtime_state("done", false, false, &handle),
+                ("running", "runtime_running", None)
+            );
+        }
+        assert_eq!(
+            runtime_state("done", false, true, &handle).0,
+            "waiting_user"
+        );
         handle["lastTurnId"] = json!("next");
         assert_eq!(
             runtime_state("done", false, false, &handle).0,

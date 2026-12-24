@@ -38,6 +38,13 @@ pub(in crate::runtime_work::handler) fn is_ci_input(request: &ExecutionRequest) 
         })
 }
 
+pub(super) fn clear_pending_settlement(record: &mut Value) -> Result<(), AppIpcError> {
+    let fields = record.as_object_mut().ok_or_else(projection_error)?;
+    fields.remove("ci_settlement_pending");
+    fields.remove("ci_settlement_owner");
+    Ok(())
+}
+
 // A native turn can finish before its delivery is projected into the task.
 // Keep all terminal receipts recoverable; settlement checks the completed command.
 pub(super) fn settlement_status(record: &Value) -> Option<&'static str> {
@@ -84,6 +91,19 @@ pub(in crate::runtime_work::handler) fn waiting(link: &RuntimeTaskLink) -> bool 
         })
 }
 
+// An assignment can start another turn before an interrupted write is repaired.
+// Store only a digest, not the request or its delegation metadata, in the journal.
+pub(super) fn settlement_generation(link: &RuntimeTaskLink) -> Value {
+    let generation =
+        crate::runtime_work::stand_in_result::completion_generation(&link.runtime_handle);
+    json!(format!(
+        "{:x}",
+        Sha256::digest(wegent_protocol::connection_events::canonical_json(
+            &generation
+        ))
+    ))
+}
+
 pub(in crate::runtime_work::handler) fn pending_result(
     record: &Value,
     link: &RuntimeTaskLink,
@@ -91,6 +111,9 @@ pub(in crate::runtime_work::handler) fn pending_result(
 ) -> bool {
     let result = &link.runtime_handle["standInResult"];
     result["status"] == "waiting_ci"
+        && (require_command
+            || record["ci_settlement_pending"] != true
+            || record["ci_settlement_owner"] == settlement_generation(link))
         && (!require_command
             || (record["operation_id"].is_string()
                 && result["generation"]["commandId"] == record["operation_id"]))
@@ -301,7 +324,7 @@ impl RuntimeWorkRpcHandler {
         let projected = event_store::update_and_read(
             &self.event_subscription_path(),
             event_store::Scope::ActiveTaskWaits(task),
-            |state| {
+            |_, state| {
                 for record in state["operations"]
                     .as_object_mut()
                     .ok_or_else(denied)?

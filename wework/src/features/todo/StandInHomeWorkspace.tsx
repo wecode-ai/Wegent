@@ -1,4 +1,4 @@
-import { activityOutcome, reportGroup } from './standInReportModel'
+import { activityLabel, activityOutcome, reportGroup } from './standInReportModel'
 import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskReminders'
 import { roleIncludesProject, type PersonalStandInSettings } from '@/api/personalStandIn'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
@@ -295,7 +295,7 @@ export function StandInHomeWorkspace(props: Props) {
                       const Icon =
                         taskState === 'completed'
                           ? CheckCircle2
-                          : taskState === 'running'
+                          : taskState === 'running' || taskState === 'delegated'
                             ? LoaderCircle
                             : taskState === 'failed'
                               ? CircleAlert
@@ -305,7 +305,7 @@ export function StandInHomeWorkspace(props: Props) {
                         work && work.status !== 'sent'
                           ? t(`standIn.workspace.inbox_${work.status}`)
                           : outcome
-                            ? t(`standIn.report.${outcome}`)
+                            ? activityLabel(t, item, outcome)
                             : taskState === 'waiting'
                               ? t('personalHome.waitingInput')
                               : t(`standIn.personal.activity_${taskState}`)
@@ -326,7 +326,7 @@ export function StandInHomeWorkspace(props: Props) {
                           <span className="min-w-0 flex-1">
                             <span className="block truncate font-medium">{item.task.title}</span>
                             <span className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-text-secondary">
-                              <span className="shrink-0">{status}</span>
+                              <span className="min-w-0 [overflow-wrap:anywhere]">{status}</span>
                               {sourceName && (
                                 <>
                                   <span aria-hidden="true">·</span>

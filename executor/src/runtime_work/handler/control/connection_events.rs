@@ -356,6 +356,17 @@ impl RuntimeWorkRpcHandler {
         let mut persisted = record.clone();
         let task = record["task_id"].as_str().unwrap_or_default();
         mark_cloud_cancellation(&mut persisted);
+        // Snapshot before taking the event journal lock. Replays always use
+        // the original generation from the committed row.
+        let generation = ci::settlement_status(&persisted).and_then(|_| {
+            self.store
+                .read_task(task, ci::settlement_generation)
+                .or_else(|| {
+                    self.store
+                        .is_deleted_archived_task_id(task)
+                        .then(|| json!(false))
+                })
+        });
         let mut receipt = None;
         let scope = if superseded.is_empty() {
             event_store::Scope::Row("operations", id)
@@ -365,7 +376,7 @@ impl RuntimeWorkRpcHandler {
         let projected = event_store::update_and_read(
             &self.event_subscription_path(),
             scope,
-            |state| {
+            |transaction, state| {
                 for old_id in superseded {
                     let old = &mut state["operations"][*old_id];
                     old["status"] = json!("cancelled");
@@ -388,16 +399,36 @@ impl RuntimeWorkRpcHandler {
                     // Only a transition or an unfinished receipt can settle a wait.
                     // Replaying an old cancellation must not consume a later result.
                     let previous = &state["operations"][id];
-                    if previous["ci_settlement_pending"] == true
-                        || ci::settlement_status(previous) != Some(status)
-                    {
+                    let binding = persisted["ci_binding"]
+                        .as_str()
+                        .ok_or_else(ci::projection_error)?;
+                    let prior_status = ci::settlement_status(previous);
+                    if status == "cancelled" && matches!(prior_status, Some("failed" | "done")) {
+                        return Err(invalid("A completed CI delivery cannot be cancelled"));
+                    }
+                    // Every interrupted projection needs recovery. Only the wait
+                    // that closed the scope can also settle the assignment.
+                    let owner = if previous["ci_settlement_pending"] == true {
+                        let stored = &previous["ci_settlement_owner"];
+                        if !stored.is_string() && stored != false {
+                            return Err(ci::projection_error());
+                        }
+                        Some(stored.clone())
+                    } else if prior_status != Some(status) {
+                        if event_store::another_ci_wait(transaction, task, id, binding)? {
+                            Some(json!(false))
+                        } else {
+                            Some(generation.ok_or_else(ci::projection_error)?)
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(owner) = owner {
                         persisted["ci_settlement_pending"] = json!(true);
+                        persisted["ci_settlement_owner"] = owner;
                         receipt = Some((status, persisted.clone()));
                     } else {
-                        persisted
-                            .as_object_mut()
-                            .ok_or_else(ci::projection_error)?
-                            .remove("ci_settlement_pending");
+                        ci::clear_pending_settlement(&mut persisted)?;
                     }
                 }
                 state["operations"][id] = persisted;
@@ -414,7 +445,7 @@ impl RuntimeWorkRpcHandler {
                     return Err(ci::projection_error());
                 }
                 if let Some((status, expected)) = receipt {
-                    if persisted {
+                    if persisted && expected["ci_settlement_owner"].is_string() {
                         self.settle_delegated_ci_wait(task, &expected, status)?;
                     }
                     event_store::update(
@@ -423,10 +454,7 @@ impl RuntimeWorkRpcHandler {
                         |state| {
                             let current = &mut state["operations"][id];
                             if *current == expected {
-                                current
-                                    .as_object_mut()
-                                    .ok_or_else(ci::projection_error)?
-                                    .remove("ci_settlement_pending");
+                                ci::clear_pending_settlement(current)?;
                             }
                             Ok(())
                         },

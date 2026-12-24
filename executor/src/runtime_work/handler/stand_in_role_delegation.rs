@@ -1564,6 +1564,13 @@ impl RuntimeWorkRpcHandler {
                     )
                     .await?
                 {
+                    self.remember_issue_delegation(
+                        &actor,
+                        caller_command,
+                        saved_intent,
+                        &id,
+                        &response,
+                    );
                     return Ok(response);
                 }
                 previous = Some(reservation);
@@ -1632,7 +1639,7 @@ impl RuntimeWorkRpcHandler {
         }
         if let Some(task_id) = args.get("taskId") {
             intent["taskId"] = task_id.clone();
-            return super::dispatch::boxed_rpc(|| {
+            let result = super::dispatch::boxed_rpc(|| {
                 self.continue_role_task(
                     &actor,
                     &role,
@@ -1648,7 +1655,15 @@ impl RuntimeWorkRpcHandler {
                     },
                 )
             })
-            .await;
+            .await?;
+            self.remember_issue_delegation(
+                &actor,
+                caller_command,
+                &json!({"roleName":role["name"],"targetDevice":result["deviceId"]}),
+                required(args, "taskId")?,
+                &result,
+            );
+            return Ok(result);
         }
         let connection = if target == self.device_id {
             None
@@ -1691,6 +1706,13 @@ impl RuntimeWorkRpcHandler {
                 .replay_initial_role_submission(&store, &id, &actor, identity.user, &reservation)
                 .await?
             {
+                self.remember_issue_delegation(
+                    &actor,
+                    caller_command,
+                    &reservation["intent"],
+                    &id,
+                    &response,
+                );
                 return Ok(response);
             }
         }
@@ -1700,10 +1722,10 @@ impl RuntimeWorkRpcHandler {
         }
         if source_route.is_some() || intent["dependsOn"].is_array() {
             let status = remote_role_status(&reservation);
-            return Ok(
-                json!({"accepted":status != "failed","taskId":id,"deviceId":target,
-                "status":status,"alreadyAccepted":reservation["alreadyAccepted"] == true,"errorCode":reservation["terminalError"]}),
-            );
+            let response = json!({"accepted":status != "failed","taskId":id,"deviceId":target,
+                "status":status,"alreadyAccepted":reservation["alreadyAccepted"] == true,"errorCode":reservation["terminalError"]});
+            self.remember_issue_delegation(&actor, caller_command, intent, &id, &response);
+            return Ok(response);
         }
         let link = self.local_task_link(&id);
         let state = (|| {
@@ -1761,6 +1783,9 @@ impl RuntimeWorkRpcHandler {
             Err(error) => Err(error.code.as_str()),
         };
         self.record_local_role_attempt_outcome(&store, &id, identity.user, 0, intent, outcome)?;
+        if let Ok(response) = &result {
+            self.remember_issue_delegation(&actor, caller_command, intent, &id, response);
+        }
         result
     }
 

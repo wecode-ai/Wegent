@@ -403,10 +403,30 @@ pub(super) fn update<T>(
     Ok(result)
 }
 
+// Only the last wait for this assignment can settle it. Decide in the
+// journal transaction so replay order cannot change the assignment result.
+pub(super) fn another_ci_wait(
+    transaction: &Transaction<'_>,
+    task: &str,
+    id: &str,
+    binding: &str,
+) -> Result<bool, AppIpcError> {
+    transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM records WHERE section='operations' AND task=?1
+            AND status IN ('preparing','armed','pending') AND id<>?2
+            AND json_extract(metadata,'$.ci_binding')=?3
+            AND json_extract(metadata,'$.wait_for_event')=1)",
+            params![task, id, binding],
+            |row| row.get(0),
+        )
+        .map_err(storage)
+}
+
 pub(super) fn update_and_read(
     path: &Path,
     scope: Scope<'_>,
-    update: impl FnOnce(&mut Value) -> Result<(), AppIpcError>,
+    update: impl FnOnce(&Transaction<'_>, &mut Value) -> Result<(), AppIpcError>,
     projection: Scope<'_>,
 ) -> Result<Value, AppIpcError> {
     let _writer = lock_writer();
@@ -414,7 +434,7 @@ pub(super) fn update_and_read(
     let transaction = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(storage)?;
-    edit(&transaction, scope, update)?;
+    edit(&transaction, scope, |state| update(&transaction, state))?;
     let projected = load(&transaction, projection)?;
     transaction.commit().map_err(storage)?;
     Ok(projected)

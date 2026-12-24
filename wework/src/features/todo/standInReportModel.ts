@@ -1,3 +1,5 @@
+import type { TFunction } from 'i18next'
+import type { RuntimeTaskAddress } from '@/types/api'
 import { STAND_IN_DINGTALK_PROVIDER } from '@/api/personalStandIn'
 import { standInState } from '@/features/notifications/standInNotifications'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
@@ -19,7 +21,14 @@ type WorkSource = (typeof reportSources)[number]
 export type SourceFilter = 'all' | WorkSource
 
 export type Period = 'today' | 'yesterday' | 'week'
-const outcomes = ['needs_owner', 'risk', 'unconfirmed', 'waiting_reply', 'tracking'] as const
+const ongoing = [
+  'delegated',
+  'waiting_person',
+  'waiting_event',
+  'waiting_reply',
+  'tracking',
+] as const
+const outcomes = ['needs_owner', 'risk', 'unconfirmed', ...ongoing] as const
 type Outcome = (typeof outcomes)[number]
 type Status = ReturnType<typeof standInState>['status'] | 'queued' | 'sent' | Outcome
 const isOutcome = (value: unknown): value is Outcome => outcomes.some(status => value === status)
@@ -28,6 +37,8 @@ export type ReportRun = {
   end: number
   wait?: number
   status: Status
+  target?: string
+  delegation?: RuntimeTaskAddress
   current?: boolean
 }
 export type ReportRow = {
@@ -56,13 +67,43 @@ function validTime(value: unknown): value is number {
   return typeof value === 'number' && value > 0 && Number.isFinite(new Date(value).getTime())
 }
 
-// The executor retains bounded [start, completion, blocking wait, outcome] rows per task.
+function runTarget(status: Status, detail: unknown) {
+  if (!detail || typeof detail !== 'object') return {}
+  const { name, taskId, deviceId } = detail as Record<string, unknown>
+  const target = typeof name === 'string' ? name.trim() : undefined
+  const delegation =
+    status === 'delegated' &&
+    typeof taskId === 'string' &&
+    taskId &&
+    typeof deviceId === 'string' &&
+    deviceId
+      ? { taskId, deviceId }
+      : undefined
+  return { target, delegation }
+}
+
+export function runLabel(t: TFunction<'common'>, status: Status, name?: string) {
+  if (name && (status === 'delegated' || status === 'waiting_person' || status === 'waiting_event'))
+    return t(`standIn.report.${status}_named`, { name })
+  return t(`standIn.report.${status}`)
+}
+
+export function activityLabel(
+  t: TFunction<'common'>,
+  item: RuntimeTaskReminderItem,
+  outcome: Outcome
+) {
+  const last = item.task.runtimeHandle?.standInLastRun
+  return runLabel(t, outcome, Array.isArray(last) ? runTarget(outcome, last[4]).target : undefined)
+}
+
+// Bounded [start, completion, blocking wait, outcome, optional target] rows.
 function readRuns(value: unknown): ReportRun[] {
   if (!Array.isArray(value)) return []
   const runs: ReportRun[] = []
   for (const record of value) {
     if (!Array.isArray(record)) continue
-    const [start, end, wait, outcome] = record
+    const [start, end, wait, outcome, detail] = record
     if (
       !validTime(start) ||
       !validTime(end) ||
@@ -72,7 +113,13 @@ function readRuns(value: unknown): ReportRun[] {
     )
       continue
     if (outcome === 'done' || outcome === 'cancelled' || outcome === 'failed' || isOutcome(outcome))
-      runs.push({ start, end, wait, status: outcome === 'done' ? 'completed' : outcome })
+      runs.push({
+        start,
+        end,
+        wait,
+        status: outcome === 'done' ? 'completed' : outcome,
+        ...runTarget(outcome, detail),
+      })
   }
   return runs
 }
@@ -217,13 +264,7 @@ export const reportFilters = ['all', 'completed', 'running', 'waiting', 'failed'
 export type ReportFilter = (typeof reportFilters)[number]
 export function reportGroup(status: Status): Exclude<ReportFilter, 'all'> {
   if (status === 'needs_owner' || status === 'risk' || status === 'unconfirmed') return 'waiting'
-  if (
-    status === 'tracking' ||
-    status === 'waiting_reply' ||
-    status === 'queued' ||
-    status === 'sent'
-  )
-    return 'running'
+  if (isOutcome(status) || status === 'queued' || status === 'sent') return 'running'
   return status === 'cancelled' ? 'failed' : status
 }
 
@@ -293,7 +334,7 @@ export function buildReport(
     bySource.all++
     bySource[status]++
     if (row.latest.status === 'completed' && completed.length < 2) completed.push(row)
-    if (row.latest.status === 'running') current ??= row
+    if (row.latest.status === 'running' || row.latest.status === 'delegated') current ??= row
     truncated ||= row.truncated
     if (row.total == null) continue
     measured++

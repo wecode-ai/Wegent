@@ -360,7 +360,7 @@ fn failed_projection_rolls_back_subscription_and_collector_reference() {
     update_and_read(
         &path,
         Scope::Row("operations", "first"),
-        |state| {
+        |_, state| {
             state["operations"]["first"]["status"] = json!("cancelled");
             Ok(())
         },
@@ -627,4 +627,180 @@ fn fail_resuming_goal_operations_uses_operation_index_and_batches_projection() {
         .unwrap();
         assert_eq!(saved["status"], "resuming_goal");
     }
+}
+
+#[test]
+fn issue_assignment_receipts_follow_ci_settlement() {
+    let _lock = crate::test_env::lock();
+    for (terminal, expected) in [
+        ("delivered", "waiting_user"),
+        ("cancelled", "cancelled"),
+        ("needs_attention", "failed"),
+    ] {
+        verify_issue_ci_receipt(terminal, expected);
+    }
+}
+
+fn verify_issue_ci_receipt(terminal: &str, expected: &str) {
+    use crate::runtime_work::handler::{control::tests::EnvGuard, stand_in_outcome::Outcome};
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::home(root.path().to_str().unwrap());
+    let database = root.path().join("runtime.sqlite");
+    let open_handler = || {
+        let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        handler.store =
+            RuntimeWorkStore::open_device(root.path().join("runtime/index.json"), &database, true);
+        handler
+    };
+    let mut handler = open_handler();
+    let mut link = RuntimeTaskLink::new_pending(
+        "caller".into(),
+        root.path().to_string_lossy().into_owned(),
+        "Issue".into(),
+    );
+    link.runtime_handle = json!({
+        "origin":{"type":"issue_dispatch","initiatedBy":"stand_in","deviceId":handler.device_id,
+            "runtimeTaskId":"caller","loopItemId":"123","publicConversation":true,
+            "trigger":"assignment","projectStore":"cloud","userId":7,
+            "roundId":"direct","assignmentId":"assignment","humanAssignmentId":"assignment",
+            "cloudProjectId":"project","backendUrl":"https://backend.invalid"},
+        "lastTurnId":"native-turn","executionRequest":{"runtime_command_id":"original",
+            "standInReportTo":{"userId":7},"user_id":7}
+    });
+    let mut wait = json!({"task_id":"caller", "device_id":handler.device_id,
+        "ci_binding":ci::binding(&link).unwrap(),"wait_for_event":true,"status":"armed"});
+    handler.store.upsert_task(link);
+    handler.save_event_subscription("checks", &wait).unwrap();
+    let other = if terminal == "cancelled" { "a" } else { "z" };
+    if terminal != "delivered" {
+        handler.save_event_subscription(other, &wait).unwrap();
+    }
+    let finish_turn = |handler: &RuntimeWorkRpcHandler| {
+        let turn = handler.start_local_task_execution(
+            "caller".into(),
+            tokio::sync::oneshot::channel().0,
+            tokio::sync::oneshot::channel().1,
+        );
+        assert!(handler.finish_local_shell_task("caller", turn, "done", Outcome::Risk));
+    };
+    finish_turn(&handler);
+    let waiting = handler.store.get_task("caller").unwrap();
+    assert!(handler.stand_in_result_delivery(&waiting).is_none());
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let check_receipt = |handler: &RuntimeWorkRpcHandler, state: &str| {
+        handler
+            .queue_assignment_runtime_states("https://backend.invalid", 7, &store)
+            .unwrap();
+        let receipts = store.pending_assignment_receipts().unwrap();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].1["dispatch"]["state"], state);
+        store.complete_assignment_receipt(&receipts[0].0).unwrap();
+        handler
+            .queue_assignment_runtime_states("https://backend.invalid", 7, &store)
+            .unwrap();
+        assert!(store.pending_assignment_receipts().unwrap().is_empty());
+    };
+    check_receipt(&handler, "running");
+    let interrupt = "CREATE TRIGGER interrupt_write BEFORE UPDATE ON runtime_work_tasks
+                    BEGIN SELECT RAISE(ABORT, 'projection interrupted'); END;";
+    let sql = rusqlite::Connection::open(&database).unwrap();
+    if terminal == "delivered" {
+        // A cancellation from the first turn must not settle the next turn
+        // even if both terminal writes are interrupted and replayed oldest first.
+        let mut cancel = wait.clone();
+        cancel["status"] = json!("cancelled");
+        sql.execute_batch(interrupt).unwrap();
+        assert_eq!(
+            handler
+                .save_event_subscription("checks", &cancel)
+                .unwrap_err()
+                .code,
+            "control_storage_failed"
+        );
+        sql.execute_batch("DROP TRIGGER interrupt_write").unwrap();
+        handler
+            .store
+            .try_update_task("caller", |link| {
+                link.runtime_handle["executionRequest"]["runtime_command_id"] = json!("next");
+                link.runtime_handle["lastTurnId"] = json!("next-turn");
+            })
+            .unwrap();
+        handler.save_event_subscription("next", &wait).unwrap();
+        finish_turn(&handler);
+        wait["status"] = json!(terminal);
+        wait["reused_operation_id"] = json!("next");
+        sql.execute_batch(interrupt).unwrap();
+        assert_eq!(
+            handler
+                .save_event_subscription("next", &wait)
+                .unwrap_err()
+                .code,
+            "control_storage_failed"
+        );
+        sql.execute_batch("DROP TRIGGER interrupt_write").unwrap();
+        handler.save_event_subscription("checks", &cancel).unwrap();
+        assert_eq!(
+            handler.store.get_task("caller").unwrap().runtime_handle["standInResult"]["status"],
+            "waiting_ci"
+        );
+        handler.save_event_subscription("next", &wait).unwrap();
+    } else {
+        // Both journal transactions commit, but neither task projection does.
+        // Vary both the terminal status and the ordering of the operation keys.
+        sql.execute_batch(interrupt).unwrap();
+        let first = if terminal == "cancelled" {
+            "needs_attention"
+        } else {
+            "cancelled"
+        };
+        for (id, status) in [(other, first), ("checks", terminal)] {
+            wait["status"] = json!(status);
+            wait["delivery_rejected"] = json!(status == "needs_attention");
+            assert_eq!(
+                handler.save_event_subscription(id, &wait).unwrap_err().code,
+                "control_storage_failed"
+            );
+        }
+        read(
+            &handler.event_subscription_path(),
+            Scope::ActiveOperations,
+            |state| {
+                let operations = &state["operations"];
+                assert_eq!(operations.as_object().unwrap().len(), 2);
+                assert_eq!(operations[other]["ci_settlement_pending"], true);
+                assert_eq!(operations[other]["ci_settlement_owner"], false);
+                assert_eq!(operations["checks"]["ci_settlement_pending"], true);
+                assert!(operations["checks"]["ci_settlement_owner"].is_string());
+                Ok(())
+            },
+        )
+        .unwrap();
+        if terminal == "needs_attention" {
+            wait["status"] = json!("cancelled");
+            assert_eq!(
+                handler
+                    .save_event_subscription("checks", &wait)
+                    .unwrap_err()
+                    .code,
+                "invalid_event_subscription"
+            );
+        }
+        sql.execute_batch("DROP TRIGGER interrupt_write").unwrap();
+        drop(handler);
+        handler = open_handler();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(handler.dispatch_conversation_connection_events(true, false))
+            .unwrap();
+    }
+    check_receipt(&handler, expected);
+    let settled = handler.store.get_task("caller").unwrap();
+    let result = &settled.runtime_handle["standInResult"];
+    if terminal == "delivered" {
+        assert_eq!(result["businessOutcome"], "risk");
+        assert_eq!(result["status"], "done");
+    }
+    assert!(result.get("ciOutcome").is_none());
 }

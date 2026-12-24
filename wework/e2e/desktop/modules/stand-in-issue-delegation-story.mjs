@@ -661,6 +661,14 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
       await waitForOwnerDone(
         'The Issue parent must finish delegating before checking premature reporting'
       )
+      const { report } = await rpc('runtime.stand_in.work.list', {
+        userId: user.id,
+        roleId,
+        reportTaskIds: [parent],
+      })
+      const run = report[parent].at(-1)
+      assert.equal(run[3], 'delegated', 'Accepted AI work stays in progress after the parent turn')
+      assert.equal(run[4], undefined, 'Parallel specialists must not link to an arbitrary child')
       assert.equal(lastReport, undefined, 'The role main chat must wait while specialists run')
       const initial = await readBranches()
       for (const branch of branches) {

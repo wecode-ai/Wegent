@@ -271,6 +271,7 @@ describe('AssistantMarkdown preview links', () => {
       expect.stringContaining('后文'),
     ])
     const viewer = () => renderer!.root.findByType('WebView' as never)
+    expect(viewer().props.injectedJavaScript).toContain(JSON.stringify(code))
     expect(viewer().props.source.uri).toMatch(/wework-preview\/diagram.html$/)
     await act(() =>
       viewer().props.onMessage({
