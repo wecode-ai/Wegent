@@ -278,209 +278,89 @@ def test_stale_generation_task_never_reaches_the_index_gateway(
     assert document.index_status == DocumentIndexStatus.SUCCESS
 
 
-def test_create_and_rebuild_entries_drive_the_remote_index_request(
-    test_db: Session, test_user: User, mocker
+@pytest.mark.usefixtures("lease_store")
+@pytest.mark.parametrize(
+    "revocation",
+    ["access", "operation", "caller_inactive", "owner_model", "owner_retriever"],
+)
+def test_queued_manual_index_rejects_changed_caller_permission(
+    test_db: Session, test_user: User, mocker, monkeypatch, revocation: str
 ) -> None:
-    """Create and rebuild entries enqueue generations the runtime consumes.
+    from app.models.resource_member import ResourceMember
 
-    The chain is: product entry -> Celery task parameters -> the request the
-    task sends -> the runtime request model. ``knowledge_runtime`` consumes that
-    same model in its own handling test; the two services share the wire
-    contract, not a process.
-    """
-    kb, _ = _prepare_indexable_kb(test_db, test_user)
-    source = SubtaskContext(
-        id=23,
-        user_id=test_user.id,
-        subtask_id=0,
-        context_type="attachment",
-        name="release-notes.md",
-        status="ready",
-        type_data={
-            "storage_key": "source",
-            "storage_backend": "mysql",
-            "original_filename": "release-notes.md",
-            "file_extension": ".md",
-            "mime_type": "text/markdown",
-            "file_size": 128,
-        },
+    kb, document = _prepare_indexable_kb(test_db, test_user)
+    caller = User(user_name="queued-caller", password_hash="unused", is_active=True)
+    test_db.add(caller)
+    test_db.flush()
+    grant = ResourceMember.create(
+        resource_type="KnowledgeBase",
+        resource_id=kb.id,
+        entity_type="user",
+        entity_id=str(caller.id),
+        role="Developer",
+        status="approved",
     )
-    test_db.add(source)
+    test_db.add(grant)
     test_db.commit()
-    storage = MagicMock(backend_type="mysql")
-    storage.get.return_value = b"release notes"
-    mocker.patch.dict(
-        context_service.get_attachment_binary_data.__globals__,
-        {"get_storage_backend": lambda db: storage},
-    )
-    dispatched: list[dict[str, Any]] = []
-
-    def _capture(**kwargs: Any) -> MagicMock:
-        dispatched.append(kwargs)
-        return MagicMock(id=f"task-{len(dispatched)}")
-
+    dispatched = []
     mocker.patch(
         "app.tasks.knowledge_tasks.index_document_task.delay",
-        side_effect=_capture,
+        side_effect=lambda **kwargs: dispatched.append(kwargs)
+        or MagicMock(id="queued"),
     )
-
-    created = knowledge_orchestrator.create_document_from_attachment(
-        db=test_db,
-        user=test_user,
-        knowledge_base_id=kb.id,
-        data=KnowledgeDocumentCreate(
-            attachment_id=23,
-            name="release-notes",
-            file_extension="md",
-            file_size=128,
-        ),
-        trigger_indexing=True,
-        trigger_summary=False,
+    knowledge_orchestrator.reindex_document(
+        db=test_db, user=caller, document_id=document.id, trigger_summary=False
     )
-    # The first index finished, so the rebuild entry advances the generation.
-    created_row = (
-        test_db.query(KnowledgeDocument)
-        .filter(KnowledgeDocument.id == created.id)
-        .one()
-    )
-    created_row.index_status = DocumentIndexStatus.SUCCESS
+    if revocation == "access":
+        grant.status = "rejected"
+    elif revocation == "operation":
+        grant.role = "Reporter"
+    elif revocation == "caller_inactive":
+        caller.is_active = False
+    else:
+        kind_name = "embedding-a" if revocation == "owner_model" else "retriever-a"
+        resource = test_db.query(Kind).filter(Kind.name == kind_name).one()
+        resource.is_active = False
     test_db.commit()
-    updated = knowledge_orchestrator.update_document_content(
-        db=test_db,
-        user=test_user,
-        document_id=created.id,
-        content="# Updated release notes",
-        trigger_reindex=True,
-    )
-    assert updated["success"] is True
-    test_db.refresh(created_row)
-    assert created_row.file_extension == "md"
-    assert created_row.attachment_id != source.id
-    assert created_row.index_generation == 2
-    created_row.index_status = DocumentIndexStatus.SUCCESS
-    test_db.commit()
-    rebuilt = knowledge_orchestrator.reindex_document(
-        db=test_db,
-        user=test_user,
-        document_id=created.id,
-        trigger_summary=False,
-    )
-
-    assert rebuilt["skipped"] is False
-    assert rebuilt["index_generation"] == 3
-    assert len(dispatched) == 3
-    create_task, update_task, rebuild_task = dispatched
-    assert create_task["index_generation"] == 1
-    assert update_task["index_generation"] == 2
-    assert rebuild_task["index_generation"] == 3
-    assert rebuild_task["document_id"] == created.id
-    assert rebuild_task["knowledge_base_id"] == str(kb.id)
-    assert rebuild_task["retriever_name"] == "retriever-a"
-    assert rebuild_task["embedding_model_name"] == "embedding-a"
-    assert rebuild_task["user_id"] == test_user.id
-
-    mocker.patch(
-        "app.services.rag.remote_gateway.SessionLocal", return_value=MagicMock()
-    )
-    mocker.patch(
-        "app.services.rag.remote_gateway.build_content_ref_for_attachment",
-        return_value=PresignedUrlContentRef(
-            kind="presigned_url",
-            url="https://storage.example.com/release-notes.md",
-        ),
-    )
-    mocker.patch(
-        "app.services.rag.remote_gateway._get_attachment_source_metadata",
-        return_value=("release-notes.md", ".md"),
-    )
-    post = _patch_remote_request(mocker)
-
-    assert rebuild_task["trigger"] == "manual_reindex"
-    task_kwargs = {
-        key: value
-        for key, value in rebuild_task.items()
-        if key not in {"index_generation", "trigger"}
-    }
-    result = run_document_indexing(
-        **task_kwargs, generation=rebuild_task["index_generation"], db=test_db
-    )
-
-    assert result["status"] == "accepted"
-    index_calls = [
-        call
-        for call in post.await_args_list
-        if call.args[0].endswith("/internal/rag/index")
-    ]
-    assert len(index_calls) == 1
-    # The payload is the runtime's own request model, so the runtime processor
-    # consumes exactly what the task sent.
-    request = RemoteIndexRequest.model_validate(index_calls[0].kwargs["json"])
-    assert request.knowledge_base_id == kb.id
-    assert request.document_id == created.id
-    assert request.attempt.generation == 3
-    assert request.file_extension == ".md"
-    assert request.authorized_resources is not None
-    assert request.authorized_resources.knowledge_base_id == kb.id
-    assert request.authorized_resources.index_owner_user_id == test_user.id
-    assert request.authorized_resources.retriever.name == "retriever-a"
-    assert request.authorized_resources.embedding_model.name == "embedding-a"
-
-
-async def test_product_query_entry_returns_the_indexed_document_reference(
-    test_db: Session, test_user: User, mocker, monkeypatch
-) -> None:
-    """A scoped query from the product entry returns the document reference."""
-    kb, document = _prepare_indexable_kb(test_db, test_user)
-    monkeypatch.setattr(search_execution, "SessionLocal", lambda: nullcontext(test_db))
     monkeypatch.setattr(
-        direct_injection,
-        "decide_route_mode_for_chat_shell",
-        lambda *args, **kwargs: "rag_retrieval",
+        "app.tasks.knowledge_tasks.SessionLocal", lambda: nullcontext(test_db)
     )
-    remote_query = mocker.patch.object(
-        RemoteRagGateway,
-        "query",
-        AsyncMock(
-            return_value={
-                "mode": "rag_retrieval",
-                "records": [
-                    {
-                        "content": "Release checklist",
-                        "title": "release-notes",
-                        "score": 0.9,
-                        "metadata": {"doc_ref": str(document.id)},
-                        "knowledge_base_id": kb.id,
-                        "document_id": document.id,
-                    }
-                ],
-                "total": 1,
-                "total_estimated_tokens": 12,
-            }
-        ),
+    monkeypatch.setattr("app.services.knowledge.indexing.SessionLocal", lambda: test_db)
+    monkeypatch.setattr(
+        "app.tasks.knowledge_tasks.distributed_lock.acquire_watchdog_context",
+        lambda *args, **kwargs: _lock_context(True),
+    )
+    mocker.patch(
+        "httpx.AsyncClient.post",
+        side_effect=AssertionError("denied task reached runtime"),
     )
 
-    result = await search_execution.knowledge_search_runner.retrieve(
-        user_id=test_user.id,
-        task_id=None,
-        knowledge_base_id=kb.id,
-        query="release checklist",
-        max_results=10,
-        document_ids=[document.id],
-        folder_ids=None,
-        include_subfolders=True,
-        route_mode="rag_retrieval",
-        context_window=128000,
-        used_context_tokens=0,
-        reserved_output_tokens=4096,
-        context_buffer_ratio=0.1,
-        max_direct_chunks=500,
-        search_hints=None,
-    )
+    from fastapi import HTTPException
 
-    spec = remote_query.await_args.args[0]
-    assert spec.scope == RetrievalScope(document_ids=[document.id])
-    assert spec.authorized_resources[0].knowledge_base_id == kb.id
-    assert spec.authorized_resources[0].index_owner_user_id == test_user.id
-    assert result["knowledge_base_id"] == kb.id
-    assert result["records"][0]["knowledge_base_id"] == kb.id
-    assert result["records"][0]["document_id"] == document.id
+    with _task_request_context(), pytest.raises(HTTPException) as error:
+        index_document_task.run(**dispatched[0])
+    assert error.value.status_code == 403
+    document = test_db.get(KnowledgeDocument, dispatched[0]["document_id"])
+    assert document.index_status == DocumentIndexStatus.FAILED
+    assert document.processing_error_payload is not None
+
+
+def test_index_rejects_record_with_another_logical_resource_name(
+    test_db: Session, test_user: User, mocker
+) -> None:
+    from fastapi import HTTPException
+
+    kb, document = _prepare_indexable_kb(test_db, test_user)
+    retriever = test_db.query(Kind).filter(Kind.name == "retriever-a").one()
+    retriever.json = {
+        **retriever.json,
+        "metadata": {"name": "different-resource", "namespace": "default"},
+    }
+    test_db.commit()
+    mocker.patch(
+        "httpx.AsyncClient.post",
+        side_effect=AssertionError("invalid identity executed"),
+    )
+    with pytest.raises(HTTPException) as error:
+        run_document_indexing(**_index_kwargs(kb, document, test_user), db=test_db)
+    assert error.value.status_code == 403

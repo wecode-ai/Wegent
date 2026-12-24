@@ -17,7 +17,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 
 手机项目与会话管理：主页 **Wework ▾ → 新建项目 / 已归档会话**；项目行 **… → 置顶、重命名、归档全部聊天、移除**；会话行**左滑 → 归档**，**长按 → 置顶、重命名、复制 ID、归档**。移除项目保留文件和会话；永久删除仅在已归档会话中确认执行。详见 [Wework 手机版](./mobile.md)。
 
-网页设备任务和 Issue 活动任务卡的桌面续谈入口见[在 Wework 中续谈设备任务](./tasks.md#platform-task-continuation)。
+[云端项目和 Issue 的网页链接与跨端打开操作](./projects.md#project-controls) · [设备概览与模型、设备管理入口](./tasks.md#device-overview)
 
 ## 先认识界面
 

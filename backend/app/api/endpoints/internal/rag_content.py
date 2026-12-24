@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.api.endpoints.adapter.attachments import _build_content_disposition
 from app.models.subtask_context import ContextStatus, ContextType
 from app.services.auth import extract_token_from_header
 from app.services.auth.rag_download_token import verify_rag_download_token
@@ -23,6 +23,16 @@ from app.services.context import context_service
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/rag/content", tags=["internal-rag-content"])
+
+
+def _build_content_disposition(filename: str, disposition: str = "attachment") -> str:
+    """Use quoted printable ASCII or RFC 5987 UTF-8 for a filename parameter."""
+    if not all(32 <= ord(character) <= 126 for character in filename):
+        encoded = quote(filename, safe="")
+        return f"{disposition}; filename*=UTF-8''{encoded}"
+
+    escaped = filename.replace("\\", "\\\\").replace('"', '\\"')
+    return f'{disposition}; filename="{escaped}"'
 
 
 def _binary_stream(binary_data: bytes) -> Iterator[bytes]:

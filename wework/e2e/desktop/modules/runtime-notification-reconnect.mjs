@@ -99,7 +99,7 @@ export function createRuntimeNotificationReconnect({
         cwd: join(repoDir, 'backend'),
         env: {
           ...cloud.backendEnv,
-          PYTHONPATH: [repoDir, join(repoDir, 'backend')].join(delimiter),
+          PYTHONPATH: [repoDir, await cloud.legacyFixtureRoot()].join(delimiter),
           WEWORK_IM_RECONNECT_FIXTURE: JSON.stringify({ userId, ...payload }),
         },
       }

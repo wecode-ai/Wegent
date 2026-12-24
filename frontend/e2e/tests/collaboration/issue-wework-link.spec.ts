@@ -11,6 +11,12 @@ projectTest(
     // Keep the fixture page on Wegent for authenticated project cleanup.
     const page = await context.newPage()
     await page.goto(`${path}/issues/${encodeURIComponent(issueId)}`)
+    await expect(page.getByTestId('issue-copy-web-link')).toBeVisible()
+    await expect(page.getByTestId('project-copy-web-link')).toBeAttached()
+    await expect(page.getByTestId('project-open-in-wework')).toHaveAttribute(
+      'href',
+      'wework://boards/' + path.split('/').at(-1)
+    )
     const link = page.getByTestId('issue-open-in-wework')
     await expect(link).toBeVisible({ timeout: 10_000 })
     await expect(link).toHaveAttribute(
