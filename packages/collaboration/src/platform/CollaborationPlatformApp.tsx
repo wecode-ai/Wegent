@@ -502,12 +502,13 @@ function CollaborationPlatformAppContent({
     // home while the project's workspace is still on its way.
     content = (
       <div
-        className="collaboration-platform-panel relative flex min-h-32 items-center justify-center p-6 text-sm text-text-secondary"
+        className="collaboration-platform-panel relative flex min-h-32 items-center justify-center p-6"
         data-testid="collaboration-platform-opening-project"
-        role="status"
       >
+        <div className="flex items-center justify-center text-sm text-text-secondary" role="status">
+          {messages.loading}
+        </div>
         <CollaborationCollapsedSidebarControl className="absolute left-4 top-3 z-10" />
-        {messages.loading}
       </div>
     )
   } else if (
