@@ -1,6 +1,8 @@
 import { unqualifiedExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
 import { composerContextAction } from '@wegent/collaboration/controls/recipes'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 import { Bot, ChevronDown, ExternalLink, RefreshCw, Settings2 } from 'lucide-react'
+import { useState } from 'react'
 import { openExternalUrl } from '@/lib/external-links'
 import { navigateTo } from '@/lib/navigation'
 import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
@@ -37,7 +39,9 @@ export function WorkbenchHarnessSelector({
   onOpenChange,
 }: WorkbenchHarnessSelectorProps) {
   const { t } = useTranslation('common')
+  const [open, setOpen] = useState(false)
   const selectionLabel = t('workbench.harness_selector', '选择执行工具')
+  const triggerText = conversationToolLabel ?? selectionLabel
   const tools = conversationTools.filter(
     tool => tool.preferredModel || Boolean(nativeFallbackRuntimes?.has(tool.runtime))
   )
@@ -98,12 +102,17 @@ export function WorkbenchHarnessSelector({
       icon={Bot}
       triggerLabel={
         <>
-          <span className="max-w-36 truncate">{conversationToolLabel ?? selectionLabel}</span>
+          <Tooltip label={triggerText} disabled={open} onlyWhenTruncated>
+            <span className="max-w-36 truncate">{triggerText}</span>
+          </Tooltip>
           <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
         </>
       }
       placement="bottom-end"
-      onOpenChange={onOpenChange}
+      onOpenChange={nextOpen => {
+        setOpen(nextOpen)
+        onOpenChange?.(nextOpen)
+      }}
       density="dense"
       unstyledTrigger
       triggerClassName={`${composerContextAction} shrink-0`}

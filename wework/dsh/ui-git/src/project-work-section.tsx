@@ -152,7 +152,7 @@ export default function GitProjectWorkSection({ context }: GitProjectWorkSection
         <Tooltip label={context.branchName ?? ''} onlyWhenTruncated="not-full">
           <div
             data-testid="project-work-branch-readonly"
-            className="flex h-11 min-w-[5rem] max-w-72 shrink items-center gap-1.5 rounded-full px-2 text-sm font-normal leading-[18px] text-text-secondary md:h-7"
+            className="flex h-11 min-w-[6.5rem] max-w-72 shrink items-center gap-1.5 rounded-full px-2 text-sm font-normal leading-[18px] text-text-secondary md:h-7"
           >
             <GitBranch className="h-4 w-4 shrink-0" />
             <span className="truncate">{context.branchName}</span>

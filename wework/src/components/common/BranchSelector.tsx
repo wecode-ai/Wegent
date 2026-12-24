@@ -139,7 +139,7 @@ export function BranchSelector({
   }
 
   return (
-    <div className={variant === 'workbar' ? 'min-w-[5rem] max-w-72 shrink' : 'min-w-0 max-w-72'}>
+    <div className={variant === 'workbar' ? 'min-w-[6.5rem] max-w-72 shrink' : 'min-w-0 max-w-72'}>
       <BranchPicker
         closeSignal={revision}
         mobileSheet={mobileSheet}
