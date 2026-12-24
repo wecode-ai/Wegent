@@ -78,7 +78,8 @@ describe('creating a conversation on the only computer', () => {
     await actions.submit('queue', 'later', [attachment])
     const queue = actions.queue!
     const id = queue.getSnapshot()[0]!.id
-    expect(queue.startEdit(id)).toBe(true)
+    expect(queue.startEdit(id, 1)).toBe(false)
+    expect(queue.startEdit(id, 0)).toBe(true)
     expect(state.messages).toEqual([])
     await act(() => state.startNewConversation())
     await act(complete)

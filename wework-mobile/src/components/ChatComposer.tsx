@@ -1,9 +1,8 @@
-import { FollowUpPanel } from './FollowUpPanel'
+import { ComposerSurface } from './ComposerSurface'
 import { primaryComposerSubmitOptions } from '../../../packages/collaboration/src/composer/composerInputTypes'
 import { showErrorAlert } from '@/services/errorAlerts'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import * as DocumentPicker from 'expo-document-picker'
-import type { GlassColorScheme } from 'expo-glass-effect'
 import * as ImagePicker from 'expo-image-picker'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
@@ -31,7 +30,6 @@ import type {
   RuntimeUploadAsset,
 } from '@/types/runtime'
 import { ComposerContextMenu, type ComposerMenuAnchor } from './ComposerContextMenu'
-import { LiquidGlassGroup, LiquidGlassSurface } from './LiquidGlass'
 import { ModelDialIcon } from './ModelDialIcon'
 import { VoiceGlyph, VoiceInputBar } from './VoiceInputBar'
 import { useMobileFilePreview } from './files/FilePreviewContext'
@@ -92,7 +90,6 @@ const defaultTestIDs: ChatComposerTestIDs = {
 const emptyMenuAnchor: ComposerMenuAnchor = { x: 12, y: 120, width: 320, height: 56 }
 
 const COMPACT_COMPOSER_HEIGHT = 48
-const EXPANDED_COMPOSER_MIN_HEIGHT = 100
 const composerLineHeight = 24
 const compactInputVerticalInset = (COMPACT_COMPOSER_HEIGHT - composerLineHeight) / 2
 const compactTextOpticalOffset = Platform.OS === 'ios' ? 2 : 0
@@ -190,7 +187,6 @@ export function ChatComposer({
   const expanded =
     Boolean(receipt) ||
     chatComposerPresentation(active && focused, hasExpandedContext) === 'expanded'
-  const glassColorScheme: GlassColorScheme = theme.dark ? 'dark' : 'light'
   const resolvedTestIDs = { ...defaultTestIDs, ...testIDs }
   const selectedMode = planModeActive
     ? {
@@ -488,7 +484,7 @@ export function ChatComposer({
       accessibilityState={{ disabled: disabled || running }}
       disabled={disabled || running}
       onPress={startVoice}
-      style={({ pressed }) => [styles.voiceMicButton, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.actionButton, pressed && styles.pressed]}
       testID="composer-voice-mic"
     >
       <Ionicons color={theme.colors.onSurface} name="mic-outline" size={24} />
@@ -503,258 +499,239 @@ export function ChatComposer({
 
   return (
     <View collapsable={false} ref={wrapperRef}>
-      {active && followUp?.queue && (
-        <FollowUpPanel
-          key={conversationKey}
-          queue={followUp.queue}
-          canGuide={followUp.canGuide}
-          running={running}
-          stopping={stopping}
-        />
-      )}
-      <LiquidGlassGroup spacing={8} style={styles.composerGlassGroup}>
-        <LiquidGlassSurface
-          colorScheme={glassColorScheme}
-          fallbackStyle={{
-            backgroundColor: theme.colors.surface,
-            borderColor: theme.colors.outlineVariant,
-          }}
-          style={
-            voiceActive
-              ? styles.voiceSurface
-              : expanded
-                ? styles.expandedSurface
-                : styles.compactSurface
-          }
+      <ComposerSurface
+        queue={active && !voiceActive ? followUp?.queue : undefined}
+        canGuide={!!followUp?.canGuide}
+        running={running}
+        stopping={stopping}
+        expanded={expanded}
+        voiceActive={voiceActive}
+      >
+        <View
+          pointerEvents={voiceActive ? 'none' : 'auto'}
+          style={voiceActive ? styles.voiceHiddenContent : styles.composerBody}
         >
-          <View
-            pointerEvents={voiceActive ? 'none' : 'auto'}
-            style={voiceActive ? styles.voiceHiddenContent : styles.composerBody}
-          >
-            {running && receipt && !outgoingMessage ? (
-              <Text
-                accessibilityLiveRegion="polite"
-                testID="chat-follow-up-receipt"
-                numberOfLines={1}
-                style={{ color: theme.colors.onSurfaceVariant }}
-              >
-                {receipt}
-              </Text>
-            ) : null}
-            {selectedMode ? (
-              <View style={styles.modeRow}>
-                <View style={styles.selectionChip} testID={`${selectedMode.testID}-selection`}>
-                  <Ionicons
-                    color={theme.colors.onSurfaceVariant}
-                    name={selectedMode.icon}
-                    size={18}
-                  />
-                  <Text style={{ color: theme.colors.onSurfaceVariant }} variant="labelLarge">
-                    {selectedMode.label}
-                  </Text>
+          {running && receipt && !outgoingMessage ? (
+            <Text
+              accessibilityLiveRegion="polite"
+              testID="chat-follow-up-receipt"
+              numberOfLines={1}
+              style={{ color: theme.colors.onSurfaceVariant }}
+            >
+              {receipt}
+            </Text>
+          ) : null}
+          {selectedMode ? (
+            <View style={styles.modeRow}>
+              <View style={styles.selectionChip} testID={`${selectedMode.testID}-selection`}>
+                <Ionicons
+                  color={theme.colors.onSurfaceVariant}
+                  name={selectedMode.icon}
+                  size={18}
+                />
+                <Text style={{ color: theme.colors.onSurfaceVariant }} variant="labelLarge">
+                  {selectedMode.label}
+                </Text>
+                <Pressable
+                  accessibilityLabel={selectedMode.accessibilityLabel}
+                  hitSlop={6}
+                  onPress={selectedMode.onRemove}
+                  testID={`${selectedMode.testID}-remove`}
+                >
+                  <Ionicons color={theme.colors.onSurfaceVariant} name="close" size={17} />
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
+          {attachments.length || uploading ? (
+            <ScrollView
+              contentContainerStyle={styles.attachmentStrip}
+              horizontal
+              keyboardShouldPersistTaps="handled"
+              showsHorizontalScrollIndicator={false}
+            >
+              {attachments.map(attachment => (
+                <View key={attachment.id} style={styles.attachmentChip}>
                   <Pressable
-                    accessibilityLabel={selectedMode.accessibilityLabel}
-                    hitSlop={6}
-                    onPress={selectedMode.onRemove}
-                    testID={`${selectedMode.testID}-remove`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`预览 ${attachment.filename}`}
+                    disabled={!filePreview}
+                    onPress={() => filePreview?.openAttachment(attachment)}
+                    style={styles.attachmentOpen}
+                    testID={`composer-attachment-preview-${attachment.id}`}
                   >
-                    <Ionicons color={theme.colors.onSurfaceVariant} name="close" size={17} />
+                    {attachment.previewUri ? (
+                      <Image
+                        source={{ uri: attachment.previewUri }}
+                        style={styles.attachmentPreview}
+                      />
+                    ) : (
+                      <View style={styles.fileIcon}>
+                        <Ionicons
+                          color={theme.colors.onSurfaceVariant}
+                          name="document-outline"
+                          size={17}
+                        />
+                      </View>
+                    )}
+                    <Text numberOfLines={1} style={styles.attachmentName} variant="labelMedium">
+                      {attachment.filename}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityLabel={`移除 ${attachment.filename}`}
+                    hitSlop={6}
+                    onPress={() =>
+                      setAttachments(current => current.filter(item => item.id !== attachment.id))
+                    }
+                    testID={`composer-attachment-remove-${attachment.id}`}
+                  >
+                    <Ionicons color={theme.colors.onSurfaceVariant} name="close" size={16} />
                   </Pressable>
                 </View>
-              </View>
-            ) : null}
-            {attachments.length || uploading ? (
-              <ScrollView
-                contentContainerStyle={styles.attachmentStrip}
-                horizontal
-                keyboardShouldPersistTaps="handled"
-                showsHorizontalScrollIndicator={false}
-              >
-                {attachments.map(attachment => (
-                  <View key={attachment.id} style={styles.attachmentChip}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`预览 ${attachment.filename}`}
-                      disabled={!filePreview}
-                      onPress={() => filePreview?.openAttachment(attachment)}
-                      style={styles.attachmentOpen}
-                      testID={`composer-attachment-preview-${attachment.id}`}
-                    >
-                      {attachment.previewUri ? (
-                        <Image
-                          source={{ uri: attachment.previewUri }}
-                          style={styles.attachmentPreview}
-                        />
-                      ) : (
-                        <View style={styles.fileIcon}>
-                          <Ionicons
-                            color={theme.colors.onSurfaceVariant}
-                            name="document-outline"
-                            size={17}
-                          />
-                        </View>
-                      )}
-                      <Text numberOfLines={1} style={styles.attachmentName} variant="labelMedium">
-                        {attachment.filename}
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      accessibilityLabel={`移除 ${attachment.filename}`}
-                      hitSlop={6}
-                      onPress={() =>
-                        setAttachments(current => current.filter(item => item.id !== attachment.id))
-                      }
-                      testID={`composer-attachment-remove-${attachment.id}`}
-                    >
-                      <Ionicons color={theme.colors.onSurfaceVariant} name="close" size={16} />
-                    </Pressable>
-                  </View>
-                ))}
-                {uploading ? (
-                  <View style={styles.attachmentChip}>
-                    <ActivityIndicator color={theme.colors.onSurfaceVariant} size={14} />
-                    <Text variant="labelMedium">正在上传</Text>
-                  </View>
-                ) : null}
-              </ScrollView>
-            ) : null}
-            {selectedApps.length ? (
-              <View style={styles.selectedApps}>
-                {selectedApps.map(app => {
-                  const logoUrl = composerLogoUrl(app.logoUrl)
-                  return (
-                    <Pressable
-                      accessibilityHint="轻点移除"
-                      accessibilityLabel={`已选择技能 ${app.name}`}
-                      accessibilityRole="button"
-                      key={app.reference}
-                      onPress={() =>
-                        setSelectedApps(current =>
-                          current.filter(item => item.reference !== app.reference)
-                        )
-                      }
-                      style={({ pressed }) => [styles.selectedAppRow, pressed && styles.pressed]}
-                      testID={`composer-selected-app-${app.id}`}
-                    >
-                      {logoUrl ? (
-                        <Image source={{ uri: logoUrl }} style={styles.selectedAppLogo} />
-                      ) : (
-                        <Ionicons color="#81c7b4" name="extension-puzzle-outline" size={21} />
-                      )}
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.selectedAppName,
-                          { color: theme.dark ? '#81c7b4' : '#267a69' },
-                        ]}
-                        variant="titleMedium"
-                      >
-                        {app.name}
-                      </Text>
-                    </Pressable>
-                  )
-                })}
-              </View>
-            ) : null}
-            <View
-              style={[styles.inputRow, expanded ? styles.expandedInputRow : styles.compactInputRow]}
-            >
-              {expanded ? null : attachmentButton}
-              <View style={styles.inputContainer}>
-                <TextInput
-                  nativeID="chat-input"
-                  accessibilityLabel="消息"
-                  editable={!disabled}
-                  multiline
-                  onBlur={() => setFocused(false)}
-                  onChangeText={changeMessage}
-                  onFocus={() => setFocused(true)}
-                  accessibilityHint={suggestion ? '按空格采纳建议，采纳后可编辑' : undefined}
-                  placeholder={
-                    suggestion ? '' : prediction?.pending ? '正在生成建议…' : placeholder
-                  }
-                  placeholderTextColor={theme.colors.onSurfaceVariant}
-                  ref={inputRef}
-                  scrollEnabled={expanded}
-                  textAlignVertical={expanded ? 'top' : 'center'}
-                  style={[
-                    styles.input,
-                    suggestion && expanded && styles.predictionInput,
-                    expanded ? styles.expandedInput : styles.compactInput,
-                    { color: theme.colors.onSurface },
-                  ]}
-                  testID={resolvedTestIDs.input}
-                  value={message}
-                />
-                {suggestion ? (
-                  <Text
-                    pointerEvents="none"
-                    accessible={false}
-                    numberOfLines={expanded ? 4 : 1}
-                    style={[
-                      styles.prediction,
-                      expanded ? styles.expandedPrediction : styles.compactPrediction,
-                      { color: theme.colors.onSurfaceVariant },
-                    ]}
-                    testID="composer-prediction"
-                  >
-                    {suggestion}
-                  </Text>
-                ) : null}
-              </View>
-              {suggestion ? (
-                <Pressable
-                  accessibilityLabel={`采纳建议，${suggestion}`}
-                  accessibilityHint="填入输入框，可编辑后发送"
-                  accessibilityRole="button"
-                  onPress={acceptSuggestion}
-                  style={({ pressed }) => [styles.acceptPrediction, pressed && styles.pressed]}
-                  testID="composer-accept-prediction"
-                >
-                  <Text variant="labelLarge" style={{ color: theme.colors.primary }}>
-                    {expanded ? '空格采纳' : '采纳'}
-                  </Text>
-                </Pressable>
-              ) : expanded ? null : (
-                micButton
-              )}
-              {expanded ? null : primaryAction}
-            </View>
-            {expanded ? (
-              <View style={styles.actions}>
-                {attachmentButton}
-                {secondaryLeadingAction}
-                <View style={styles.actionSpacer} />
-                <Pressable
-                  accessibilityLabel={`选择模型，当前 ${modelLabel}`}
-                  accessibilityRole="button"
-                  onPress={onSelectModel}
-                  style={({ pressed }) => [styles.modelButton, pressed && styles.modelPressed]}
-                  testID={resolvedTestIDs.model}
-                >
-                  <ModelDialIcon progress={modelDialProgress} />
-                </Pressable>
-                {micButton}
-                {primaryAction}
-              </View>
-            ) : null}
-          </View>
-          {voiceActive ? (
-            <VoiceInputBar
-              errorMessage={voice.errorMessage}
-              levels={voice.levels}
-              onCancel={voice.cancel}
-              onRetry={() => {
-                keyboardWasVisibleRef.current = Keyboard.isVisible()
-                void voice.retry()
-              }}
-              onSend={voice.requestSend}
-              onStop={() => voice.stop(false)}
-              state={voice.state === 'idle' ? 'starting' : voice.state}
-            />
+              ))}
+              {uploading ? (
+                <View style={styles.attachmentChip}>
+                  <ActivityIndicator color={theme.colors.onSurfaceVariant} size={14} />
+                  <Text variant="labelMedium">正在上传</Text>
+                </View>
+              ) : null}
+            </ScrollView>
           ) : null}
-        </LiquidGlassSurface>
-      </LiquidGlassGroup>
+          {selectedApps.length ? (
+            <View style={styles.selectedApps}>
+              {selectedApps.map(app => {
+                const logoUrl = composerLogoUrl(app.logoUrl)
+                return (
+                  <Pressable
+                    accessibilityHint="轻点移除"
+                    accessibilityLabel={`已选择技能 ${app.name}`}
+                    accessibilityRole="button"
+                    key={app.reference}
+                    onPress={() =>
+                      setSelectedApps(current =>
+                        current.filter(item => item.reference !== app.reference)
+                      )
+                    }
+                    style={({ pressed }) => [styles.selectedAppRow, pressed && styles.pressed]}
+                    testID={`composer-selected-app-${app.id}`}
+                  >
+                    {logoUrl ? (
+                      <Image source={{ uri: logoUrl }} style={styles.selectedAppLogo} />
+                    ) : (
+                      <Ionicons color="#81c7b4" name="extension-puzzle-outline" size={21} />
+                    )}
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.selectedAppName,
+                        { color: theme.dark ? '#81c7b4' : '#267a69' },
+                      ]}
+                      variant="titleMedium"
+                    >
+                      {app.name}
+                    </Text>
+                  </Pressable>
+                )
+              })}
+            </View>
+          ) : null}
+          <View
+            style={[styles.inputRow, expanded ? styles.expandedInputRow : styles.compactInputRow]}
+          >
+            {expanded ? null : attachmentButton}
+            <View style={styles.inputContainer}>
+              <TextInput
+                nativeID="chat-input"
+                accessibilityLabel="消息"
+                editable={!disabled}
+                multiline
+                onBlur={() => setFocused(false)}
+                onChangeText={changeMessage}
+                onFocus={() => setFocused(true)}
+                accessibilityHint={suggestion ? '按空格采纳建议，采纳后可编辑' : undefined}
+                placeholder={suggestion ? '' : prediction?.pending ? '正在生成建议…' : placeholder}
+                placeholderTextColor={theme.colors.onSurfaceVariant}
+                ref={inputRef}
+                scrollEnabled={expanded}
+                textAlignVertical={expanded ? 'top' : 'center'}
+                style={[
+                  styles.input,
+                  suggestion && expanded && styles.predictionInput,
+                  expanded ? styles.expandedInput : styles.compactInput,
+                  { color: theme.colors.onSurface },
+                ]}
+                testID={resolvedTestIDs.input}
+                value={message}
+              />
+              {suggestion ? (
+                <Text
+                  pointerEvents="none"
+                  accessible={false}
+                  numberOfLines={expanded ? 4 : 1}
+                  style={[
+                    styles.prediction,
+                    expanded ? styles.expandedPrediction : styles.compactPrediction,
+                    { color: theme.colors.onSurfaceVariant },
+                  ]}
+                  testID="composer-prediction"
+                >
+                  {suggestion}
+                </Text>
+              ) : null}
+            </View>
+            {suggestion ? (
+              <Pressable
+                accessibilityLabel={`采纳建议，${suggestion}`}
+                accessibilityHint="填入输入框，可编辑后发送"
+                accessibilityRole="button"
+                onPress={acceptSuggestion}
+                style={({ pressed }) => [styles.acceptPrediction, pressed && styles.pressed]}
+                testID="composer-accept-prediction"
+              >
+                <Text variant="labelLarge" style={{ color: theme.colors.primary }}>
+                  {expanded ? '空格采纳' : '采纳'}
+                </Text>
+              </Pressable>
+            ) : expanded ? null : (
+              micButton
+            )}
+            {expanded ? null : primaryAction}
+          </View>
+          {expanded ? (
+            <View style={styles.actions}>
+              {attachmentButton}
+              {secondaryLeadingAction}
+              <View style={styles.actionSpacer} />
+              <Pressable
+                accessibilityLabel={`选择模型，当前 ${modelLabel}`}
+                accessibilityRole="button"
+                onPress={onSelectModel}
+                style={({ pressed }) => [styles.modelButton, pressed && styles.modelPressed]}
+                testID={resolvedTestIDs.model}
+              >
+                <ModelDialIcon progress={modelDialProgress} />
+              </Pressable>
+              {micButton}
+              {primaryAction}
+            </View>
+          ) : null}
+        </View>
+        {voiceActive ? (
+          <VoiceInputBar
+            errorMessage={voice.errorMessage}
+            levels={voice.levels}
+            onCancel={voice.cancel}
+            onRetry={() => {
+              keyboardWasVisibleRef.current = Keyboard.isVisible()
+              void voice.retry()
+            }}
+            onSend={voice.requestSend}
+            onStop={() => voice.stop(false)}
+            state={voice.state === 'idle' ? 'starting' : voice.state}
+          />
+        ) : null}
+      </ComposerSurface>
 
       {modeAnchor && chooseMode && canSend && (
         <Menu visible anchor={modeAnchor} onDismiss={() => setModeAnchor(null)}>
@@ -852,27 +829,6 @@ function mimeTypeFromName(name: string): string {
 }
 
 const styles = StyleSheet.create({
-  composerGlassGroup: { position: 'relative' },
-  compactSurface: {
-    marginHorizontal: 36,
-    height: COMPACT_COMPOSER_HEIGHT,
-    borderRadius: COMPACT_COMPOSER_HEIGHT / 2,
-    paddingHorizontal: 2,
-  },
-  expandedSurface: {
-    marginHorizontal: 12,
-    minHeight: EXPANDED_COMPOSER_MIN_HEIGHT,
-    borderRadius: 28,
-    paddingHorizontal: 6,
-    paddingTop: 8,
-    paddingBottom: 4,
-  },
-  voiceSurface: {
-    marginHorizontal: 12,
-    height: 48,
-    borderRadius: 24,
-    paddingHorizontal: 0,
-  },
   composerBody: { width: '100%' },
   voiceHiddenContent: {
     position: 'absolute',
@@ -921,21 +877,15 @@ const styles = StyleSheet.create({
   actions: { height: 44, flexDirection: 'row', alignItems: 'center' },
   actionSpacer: { flex: 1 },
   modelButton: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },
   modelPressed: {
     backgroundColor: 'rgba(10,132,255,0.12)',
     transform: [{ scale: 0.92 }],
-  },
-  voiceMicButton: {
-    width: 34,
-    height: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   voicePrimaryButton: {
     width: 34,

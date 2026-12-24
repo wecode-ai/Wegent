@@ -39,6 +39,9 @@ vi.mock('expo-speech-recognition', () => ({
   },
 }))
 
+vi.mock('@expo/ui/community/bottom-sheet', () => ({
+  BottomSheet: 'BottomSheet',
+}))
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('react-native-svg', () => ({ __esModule: true, default: 'Svg', Circle: 'Circle' }))
 vi.mock('react-native-reanimated', () => {
@@ -72,8 +75,19 @@ vi.mock('react-native', () => ({
     timing: () => ({ start: vi.fn(), stop: vi.fn() }),
   },
   Easing: { linear: 'linear' },
+  FlatList: ({
+    data,
+    renderItem,
+  }: {
+    data: { id: string }[]
+    renderItem: (p: { item: { id: string }; index: number }) => React.ReactNode
+  }) =>
+    data.map((item, index) => (
+      <React.Fragment key={item.id}>{renderItem({ item, index })}</React.Fragment>
+    )),
+  useWindowDimensions: () => ({ fontScale: 1 }),
   Image: 'Image',
-  Keyboard: { isVisible: () => keyboard.visible },
+  Keyboard: { dismiss: vi.fn(), isVisible: () => keyboard.visible },
   Platform: { OS: 'android', Version: 33 },
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
@@ -151,7 +165,12 @@ describe('ChatComposer', () => {
     }
     await act(() => {
       renderer = create(<ChatComposer {...props} />, {
-        createNodeMock: element => (element.type === 'TextInput' ? { focus, blur } : null),
+        createNodeMock: element =>
+          element.type === 'TextInput'
+            ? { focus, blur }
+            : element.type === 'BottomSheet'
+              ? { close: vi.fn() }
+              : null,
       })
     })
     return props
@@ -429,32 +448,64 @@ describe('ChatComposer', () => {
     expect(props.onStop).not.toHaveBeenCalled()
   })
 
-  it('edits a queued row without overwriting the independent composer draft', async () => {
-    const items = [
-      { id: 'first', status: 'queued' as const, content: 'previous', createdAt: '2026-01-01' },
-    ]
-    const queue = {
-      subscribe: () => () => {},
-      getSnapshot: () => items,
-      startEdit: vi.fn(() => true),
-      finishEdit: vi.fn(),
-      cancel: vi.fn(),
-      expedite: vi.fn(),
+  it.each(['save', 'cancel', 'switch'] as const)(
+    'preserves the composer draft and releases the paused queue on %s',
+    async action => {
+      const items = [
+        {
+          id: 'first',
+          status: 'queued' as const,
+          content: 'original\nsecond line',
+          createdAt: '2026-01-01',
+        },
+        { id: 'second', status: 'queued' as const, content: 'previous', createdAt: '2026-01-01' },
+      ]
+      const queue = {
+        subscribe: () => () => {},
+        getSnapshot: () => items,
+        startEdit: vi.fn(() => true),
+        finishEdit: vi.fn(),
+        cancel: vi.fn(),
+        expedite: vi.fn(),
+      }
+      const props = await render({
+        running: true,
+        followUp: { canGuide: true, submit: vi.fn(), queue },
+      })
+      await act(() => element('chat-input').props.onChangeText('independent'))
+      expect(element('follow-up-edit')).toBeUndefined()
+      await act(() => element('follow-up-row-first').props.onPress())
+      expect(element('follow-up-more-first').props.accessibilityLabel).not.toContain('second line')
+      await act(() => element('follow-up-full-text').props.onPress())
+      expect(element('follow-up-more-first').props.accessibilityLabel).toContain('second line')
+      await act(() => element('follow-up-more-second').props.onPress())
+      expect(element('follow-up-guide')).toBeDefined()
+      expect(element('follow-up-interrupt')).toBeDefined()
+      await act(() => element('follow-up-edit').props.onPress())
+      expect(queue.startEdit).toHaveBeenCalledWith('second', 1)
+      expect(element('follow-up-edit-input')).toBeUndefined()
+      if (action === 'switch') {
+        await act(() =>
+          renderer.update(<ChatComposer {...props} followUp={undefined} conversationKey="other" />)
+        )
+        expect(queue.finishEdit.mock.calls).toEqual([['second']])
+        expect(element('follow-up-editor')).toBeUndefined()
+        return
+      }
+      await act(() => renderer.update(<ChatComposer {...props} running={false} />))
+      expect(queue.finishEdit).not.toHaveBeenCalled()
+      const sheet = renderer.root.find(node => String(node.type) === 'BottomSheet')
+      await act(() => sheet.props.onDismiss())
+      expect(element('follow-up-edit-input').props.value).toBe('previous')
+      expect(element('follow-up-edit-save').props.disabled).toBe(true)
+      await act(() => element('follow-up-edit-input').props.onChangeText('updated'))
+      await act(() => element('follow-up-edit-' + action).props.onPress())
+      expect(queue.finishEdit.mock.calls).toEqual([
+        ['second', action === 'save' ? 'updated' : undefined],
+      ])
+      expect(element('chat-input').props.value).toBe('independent')
     }
-    await render({ running: true, followUp: { canGuide: true, submit: vi.fn(), queue } })
-    await act(() => element('chat-input').props.onChangeText('independent'))
-    await act(() =>
-      element('follow-up-more-first').props.onPress({ nativeEvent: { pageX: 22, pageY: 33 } })
-    )
-    expect(element('follow-up-guide')).toBeDefined()
-    expect(element('follow-up-interrupt')).toBeDefined()
-    await act(() => element('follow-up-edit').props.onPress())
-    expect(element('follow-up-edit-input').props.value).toBe('previous')
-    await act(() => element('follow-up-edit-input').props.onChangeText('updated'))
-    await act(() => element('follow-up-edit-save').props.onPress())
-    expect(queue.finishEdit).toHaveBeenCalledWith('first', 'updated')
-    expect(element('chat-input').props.value).toBe('independent')
-  })
+  )
 
   it.each(['guide', 'send-only'] as const)(
     'uses %s for the running primary send action',

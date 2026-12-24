@@ -135,8 +135,9 @@ export class FollowUpQueue {
     this.pending.cancel(id)
     this.pump()
   }
-  startEdit(id: string) {
-    if (!this.getSnapshot().some(item => item.id === id && item.status !== 'sending')) return false
+  startEdit(id: string, index: number) {
+    const item = this.getSnapshot()[index]
+    if (this.editing || item?.id !== id || item.status === 'sending') return false
     this.editing = id
     return true
   }
