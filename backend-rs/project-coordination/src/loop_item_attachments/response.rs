@@ -106,6 +106,7 @@ mod tests {
 
     fn row() -> AttachmentRow {
         AttachmentRow {
+            metadata: None,
             id: "5336494559207636217".to_string(),
             loop_item_id: Some("WEWORKC2FA61-507".to_string()),
             display_name: Some("spec.pdf".to_string()),

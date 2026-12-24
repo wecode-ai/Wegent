@@ -335,8 +335,11 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         &'a self,
     ) -> Pin<Box<dyn Future<Output = Result<i64, AppIpcError>> + Send + 'a>> {
         Box::pin(async {
-            let _initializing = self.connection_owner_initialization.lock().await;
-            self.initialize_connection_service_owner().await
+            let initializing = self.connection_owner_initialization.lock().await;
+            let owner = self.initialize_connection_service_owner().await?;
+            drop(initializing);
+            self.restore_project_programs(owner);
+            Ok(owner)
         })
     }
 

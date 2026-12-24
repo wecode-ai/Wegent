@@ -176,7 +176,7 @@ classify_path() {
     docs/*/wegent/developer-guide/collaboration-permissions.md)
       changed[backend]=true
       ;;
-    backend-rs/be-server/src/cloud_projects* | backend-rs/project-coordination/* | packages/smart-app-sdk/wegent.js | backend-rs/config/routes.toml)
+    backend-rs/be-server/src/cloud_projects* | backend-rs/project-coordination/* | packages/smart-app-sdk/wegent.js | backend-rs/be-server/src/startup/routes.rs)
       changed[backend]=true
       changed[backend_rs]=true
       changed[platform_e2e]=true
@@ -254,6 +254,11 @@ classify_path() {
       ;;
     packages/process-explorer/*)
       changed[wework]=true
+      changed[wework_e2e]=true
+      ;;
+    # Mobile continuation uses the real stand-in cloud checkpoint.
+    wework-mobile/src/services/remoteMessages.ts | \
+      wework-mobile/src/services/devicePinSession.ts | wework-mobile/src/hooks/mobileFollowUp.ts)
       changed[wework_e2e]=true
       ;;
     # Phone-local payloads reuse the existing real native lifecycle checkpoint.

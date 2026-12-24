@@ -593,12 +593,24 @@ class DesktopE2EServer {
     this.siteEnvironmentRevision = 0
     this.siteEnvironmentVariables = []
     this.siteCollaborators = []
+    this.siteDirectoryUnavailable = false
+    this.siteAccessDepartments = [
+      { id: 7001, name: 'engineering/team', display_name: 'Team' },
+      { id: 7002, name: 'design/team', display_name: 'Team' },
+      { id: 7003, name: 'shared/e2e', display_name: 'E2E Department' },
+    ]
+    this.siteAccessGroupSearchRequests = []
+    this.siteAccessUserSearchRequests = []
+    this.siteAccessUpdateRequests = []
     this.siteAccessPolicy = {
       id: 'pol_e2e_1',
       project_id: 'prj_e2e_product',
       target: 'inner',
       audience: 'owner',
       subjects: [],
+      department_ids: [],
+      department_names: {},
+      department_sharing: true,
       revision_number: 2,
       created_by: 'wework-desktop-e2e-cloud-user',
       created_at: '2026-09-08T00:00:00Z',
@@ -941,6 +953,10 @@ class DesktopE2EServer {
   restoreCloudModels() {
     this.failCloudModels = false
     this.cloudModelsAvailable = true
+  }
+
+  setSiteDirectoryUnavailable(unavailable) {
+    this.siteDirectoryUnavailable = Boolean(unavailable)
   }
 
   awaitFailedCloudModelRequest() {
@@ -1685,12 +1701,48 @@ class DesktopE2EServer {
 
     if (request.method === 'GET' && url.pathname === '/api/users/search') {
       const query = (url.searchParams.get('q') ?? '').trim()
+      this.siteAccessUserSearchRequests.push(query)
       const users = [
         { id: 9002, user_name: 'e2e-collaborator', email: null },
         { id: 9003, user_name: 'e2e-viewer-a', email: null },
         { id: 9004, user_name: 'e2e-viewer-b', email: null },
       ].filter(user => query && user.user_name.includes(query))
       json(response, 200, { users, total: users.length })
+      return
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/groups/search') {
+      const query = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+      const includeOrganization = url.searchParams.get('include_organization') === 'true'
+      const includeMemberCounts = url.searchParams.get('include_member_counts') !== 'false'
+      this.siteAccessGroupSearchRequests.push({
+        query,
+        includeOrganization,
+        includeMemberCounts,
+      })
+      if (this.siteDirectoryUnavailable) {
+        json(response, 503, {
+          detail: {
+            code: 'department_directory_unavailable',
+            message: 'Department directory is unavailable',
+            details: { reason: 'department_directory_unavailable' },
+          },
+        })
+        return
+      }
+      const departments = includeOrganization ? this.siteAccessDepartments : []
+      const items = departments
+        .filter(
+          department =>
+            !query ||
+            department.name.toLowerCase().includes(query) ||
+            (department.display_name ?? '').toLowerCase().includes(query)
+        )
+        .map(department => ({
+          ...department,
+          ...(includeMemberCounts ? { member_count: 6 } : {}),
+        }))
+      json(response, 200, { items, total: items.length })
       return
     }
 
@@ -1929,11 +1981,68 @@ class DesktopE2EServer {
       const body = await readRequestBody(request)
       assert.ok(['all', 'login', 'owner', 'custom'].includes(body.audience))
       assert.ok(Array.isArray(body.subjects))
+      const departmentIds = body.department_ids ?? []
+      assert.ok(Array.isArray(departmentIds), 'Site department access must be a list')
+      assert.ok(
+        departmentIds.every(id => /^[1-9][0-9]{0,18}$/.test(String(id))),
+        'Site department access must use positive namespace IDs'
+      )
+      if (body.department_ids !== undefined) {
+        assert.equal(
+          typeof body.expected_revision_number,
+          'number',
+          'Department-aware Site access must include expected_revision_number'
+        )
+      }
+      if (
+        body.expected_revision_number !== undefined &&
+        body.expected_revision_number !== this.siteAccessPolicy.revision_number
+      ) {
+        json(response, 409, {
+          detail: {
+            code: 'CONFLICT',
+            message: 'Site access policy revision conflict',
+            details: { reason: 'access_revision_conflict' },
+          },
+        })
+        return
+      }
+      const sortedDepartmentIds = [...departmentIds].map(String).sort()
+      assert.ok(
+        sortedDepartmentIds.every(id =>
+          this.siteAccessDepartments.some(department => String(department.id) === id)
+        ),
+        'Site department selection referenced an unknown namespace ID'
+      )
+      if (this.siteDirectoryUnavailable && sortedDepartmentIds.length > 0) {
+        json(response, 503, {
+          detail: {
+            code: 'department_directory_unavailable',
+            message: 'Department directory is unavailable',
+            details: { reason: 'department_directory_unavailable' },
+          },
+        })
+        return
+      }
+      const departmentNames = Object.fromEntries(
+        sortedDepartmentIds.map(id => {
+          const department = this.siteAccessDepartments.find(item => String(item.id) === id)
+          return [id, department?.display_name || department?.name || id]
+        })
+      )
+      this.siteAccessUpdateRequests.push({
+        audience: body.audience,
+        subjects: [...body.subjects].sort(),
+        department_ids: sortedDepartmentIds,
+        expected_revision_number: body.expected_revision_number,
+      })
       this.siteAccessPolicy = {
         ...this.siteAccessPolicy,
         id: 'pol_e2e_2',
         audience: body.audience,
-        subjects: body.subjects,
+        subjects: [...body.subjects].sort(),
+        department_ids: sortedDepartmentIds,
+        department_names: departmentNames,
         revision_number: this.siteAccessPolicy.revision_number + 1,
         created_at: '2026-09-08T00:01:00Z',
       }

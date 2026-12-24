@@ -82,7 +82,7 @@ export interface RuntimeTaskArchiveResponse {
 
 export interface RuntimeTaskSummary extends Pick<
   import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeTaskSummary,
-  'executionState' | 'interactionStatus'
+  'executionState' | 'interactionStatus' | 'goalStatus'
 > {
   taskId: string
   runtimeHandle?: Record<string, unknown> | null
@@ -139,10 +139,15 @@ export interface RuntimeWorkListResponse {
 
 type RuntimeAssistantMetadata = Pick<
   WorkbenchMessage,
-  'runtimeStatus' | 'stoppedNotice' | 'runtimeGuidanceSplitBefore' | 'runtimeGuidanceContinuation'
+  | 'questionReplies'
+  | 'runtimeStatus'
+  | 'stoppedNotice'
+  | 'runtimeGuidanceSplitBefore'
+  | 'runtimeGuidanceContinuation'
 >
 
 export interface RuntimeTranscriptMessage extends RuntimeAssistantMetadata {
+  runtimeGuidance?: boolean | null
   id: string
   runtimeItemId?: string
   role: 'user' | 'assistant' | 'system' | 'tool' | string
@@ -199,6 +204,14 @@ export interface RuntimeCreateRequest {
   execution?: {
     workspace: { source: 'git_worktree'; branch?: string }
   }
+}
+
+export interface RuntimeSendOptions {
+  attachmentIds?: number[]
+  interrupt?: boolean
+  guidanceCorrection?: import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeGuidanceCorrection
+  queueIfBusy?: boolean
+  initialGoal?: RuntimeGoalCreateInput
 }
 
 export interface RuntimeGoalCreateInput {
@@ -277,11 +290,8 @@ export interface RuntimeCreateResponse {
   error?: string | null
 }
 
-export interface RuntimeSendResponse {
-  accepted: boolean
-  taskId: string
-  error?: string | null
-}
+export type RuntimeSendResponse =
+  import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeSendResponse
 
 export interface RuntimeTaskCancelResponse {
   accepted: boolean
@@ -301,6 +311,7 @@ export interface RuntimeWorkspaceOpenResponse {
 export type { RuntimeWorktreePreflightResponse } from '../../../packages/chat-core/src/worktree-types'
 
 export interface ConversationItem {
+  pinThreadId?: string | null
   address: RuntimeTaskAddress
   sourceWorkspacePath: string
   title: string
@@ -315,6 +326,7 @@ export interface ConversationItem {
 }
 
 export interface ChatMessage extends RuntimeAssistantMetadata {
+  runtimeGuidance?: boolean | null
   pendingDelivery?: boolean
   id: string
   runtimeItemId?: string

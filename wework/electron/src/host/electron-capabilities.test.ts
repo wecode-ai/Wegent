@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
-import { clipboard, type WebContents } from 'electron'
+import { clipboard, type BrowserWindow, type WebContents } from 'electron'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { EventEmitter } from 'node:events'
+import { runInNewContext } from 'node:vm'
+import { captureFeedbackScreenshot } from './feedback-screenshot.js'
 import { acquireDebuggerSession } from './debugger-session.js'
 import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import type {
@@ -1349,6 +1351,99 @@ describe('registerRendererStorageCapabilities', () => {
   })
 })
 
+function feedbackCaptureFixture(fade?: Promise<void>) {
+  let excluded = false
+  let fail = false
+  const dialog = {
+    isConnected: true,
+    matches: () => true,
+    getAnimations: () => (fade ? [{ transitionProperty: 'opacity', finished: fade }] : []),
+  }
+  const { contents, debuggerSession } = createWebContents({
+    captureError: new Error('Page capture failed'),
+  })
+  const capturePage = debuggerSession.sendCommand.mockImplementation(async () => {
+    if (fail) throw new Error('Page capture failed')
+    return { data: Buffer.from(excluded ? 'page' : 'dialog').toString('base64') }
+  })
+  const window = {
+    isVisible: () => true,
+    isDestroyed: () => false,
+    webContents: {
+      executeJavaScript: async (code: string) =>
+        runInNewContext(code, {
+          document: { querySelector: () => dialog },
+          getComputedStyle: () => ({ opacity: excluded ? '0' : '1' }),
+          requestAnimationFrame: queueMicrotask,
+        }),
+      insertCSS: async () => {
+        excluded = true
+        return 'style'
+      },
+      removeInsertedCSS: async () => {
+        excluded = false
+      },
+      ...contents,
+    },
+  } as unknown as BrowserWindow
+  return {
+    window,
+    capturePage,
+    setFailure: (value: boolean) => {
+      fail = value
+    },
+    isRestored: () => !excluded,
+  }
+}
+
+test('feedback waits for the fade and takes only the clean frame', async () => {
+  let finish!: () => void
+  const fade = new Promise<void>(resolve => {
+    finish = resolve
+  })
+  const { window, isRestored, capturePage } = feedbackCaptureFixture(fade)
+  const screenshot = captureFeedbackScreenshot(window)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(isRestored()).toBe(false)
+  expect(capturePage).not.toHaveBeenCalled()
+  finish()
+  expect(await screenshot).toEqual(Buffer.from('page'))
+  expect(capturePage).toHaveBeenCalledTimes(1)
+  expect(isRestored()).toBe(true)
+})
+
+test('a failed feedback capture restores the dialog before retry', async () => {
+  const { window, setFailure, isRestored } = feedbackCaptureFixture()
+  setFailure(true)
+  await expect(captureFeedbackScreenshot(window)).rejects.toThrow('Page capture failed')
+  expect(isRestored()).toBe(true)
+  setFailure(false)
+  expect(await captureFeedbackScreenshot(window)).toEqual(Buffer.from('page'))
+  expect(isRestored()).toBe(true)
+})
+
+test('a stalled renderer cannot leave a late feedback style behind', async () => {
+  const { window, isRestored } = feedbackCaptureFixture()
+  let finish!: (key: string) => void
+  const lateStyle = new Promise<string>(resolve => {
+    finish = resolve
+  })
+  vi.spyOn(window.webContents, 'insertCSS').mockReturnValueOnce(lateStyle)
+  const remove = vi.spyOn(window.webContents, 'removeInsertedCSS')
+  vi.useFakeTimers()
+  try {
+    const completion = expect(captureFeedbackScreenshot(window)).rejects.toThrow(/timed out/)
+    await vi.runAllTimersAsync()
+    await completion
+    expect(isRestored()).toBe(true)
+    finish('late-style')
+    await lateStyle
+    expect(remove).toHaveBeenCalledWith('late-style')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 describe('registerDesktopServiceCapabilities', () => {
   test.each(['true', 'false'])(
     'preserves process snapshot collection options with E2E diagnostics %s',
@@ -1428,7 +1523,6 @@ describe('registerDesktopServiceCapabilities', () => {
         includeSystemInfo: false,
         note: 'Conversation flickers during upward scrolling',
         taskContext: null,
-        screenshotDataUrl: null,
         composerDiagnostics: null,
         attachments: [],
         ...(diagnostics === undefined ? {} : { conversationDiagnostics: diagnostics }),
@@ -1494,7 +1588,6 @@ describe('registerDesktopServiceCapabilities', () => {
           includeSystemInfo: true,
           note: 'note',
           taskContext: null,
-          screenshotDataUrl: null,
           composerDiagnostics: null,
           attachments: [],
         },

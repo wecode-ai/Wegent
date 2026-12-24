@@ -176,6 +176,46 @@ pub struct ProjectSessionRequest {
     pub issue_id: String,
 }
 
+/// Shared Pydantic fields before address normalization.
+pub(super) struct TaskAddress {
+    pub device_id: String,
+    pub workspace_path: Option<String>,
+    pub task_id: String,
+    pub runtime_handle: Option<Value>,
+}
+
+pub(super) fn decode_task_address(
+    object: &Map<String, Value>,
+    errors: &mut Vec<Value>,
+) -> Option<TaskAddress> {
+    let device_id = required_nonempty(object, "deviceId", &["deviceId", "device_id"], errors);
+    let workspace_path = optional_string_field(
+        object,
+        "workspacePath",
+        &["workspacePath", "workspace_path"],
+        errors,
+    );
+    let local_task_id = required_nonempty(
+        object,
+        "taskId",
+        &["taskId", "localTaskId", "local_task_id"],
+        errors,
+    );
+    let runtime_handle = optional_object_field(
+        object,
+        "runtimeHandle",
+        &["runtimeHandle", "runtime_handle"],
+        errors,
+    );
+
+    Some(TaskAddress {
+        device_id: device_id?,
+        workspace_path: workspace_path?,
+        task_id: local_task_id?,
+        runtime_handle: runtime_handle?,
+    })
+}
+
 impl TranscriptRequest {
     /// Decode and validate the request body; any failure renders the
     /// application's 422 body.
@@ -194,26 +234,7 @@ impl TranscriptRequest {
             )]);
         };
         let mut errors = Vec::new();
-        let device_id =
-            required_nonempty(object, "deviceId", &["deviceId", "device_id"], &mut errors);
-        let workspace_path = optional_string_field(
-            object,
-            "workspacePath",
-            &["workspacePath", "workspace_path"],
-            &mut errors,
-        );
-        let local_task_id = required_nonempty(
-            object,
-            "taskId",
-            &["taskId", "localTaskId", "local_task_id"],
-            &mut errors,
-        );
-        let runtime_handle = optional_object_field(
-            object,
-            "runtimeHandle",
-            &["runtimeHandle", "runtime_handle"],
-            &mut errors,
-        );
+        let address = decode_task_address(object, &mut errors);
         let limit = optional_bounded_int(object, "limit", 1, 200, &mut errors);
         let project_session = optional_project_session(object, &mut errors);
         let before_cursor = optional_string_field(
@@ -285,36 +306,33 @@ impl TranscriptRequest {
             ));
         }
         match (
-            device_id,
-            local_task_id,
+            address,
             project_session,
             include_full_content,
             conversation_context_only,
         ) {
-            (
-                Some(device_id),
-                Some(local_task_id),
-                Some(project_session),
-                Some(include),
-                Some(only),
-            ) if errors.is_empty() => Ok(Self {
-                device_id,
-                workspace_path: workspace_path.flatten(),
-                local_task_id,
-                runtime_handle: runtime_handle.flatten(),
-                limit: limit.flatten(),
-                project_session,
-                before_cursor: before_cursor.flatten(),
-                after_cursor: after_cursor.flatten(),
-                include_full_content: include,
-                conversation_context_only: only,
-                refresh: refresh.flatten(),
-                navigation_only: navigation_only.flatten(),
-                interaction_history_only: interaction_history_only.flatten(),
-                reconcile_client_user_message_ids: reconcile_client_user_message_ids.flatten(),
-                transcript_protocol_version: transcript_protocol_version.flatten(),
-                transcript_transfer: transcript_transfer.flatten(),
-            }),
+            (Some(address), Some(project_session), Some(include), Some(only))
+                if errors.is_empty() =>
+            {
+                Ok(Self {
+                    device_id: address.device_id,
+                    workspace_path: address.workspace_path,
+                    local_task_id: address.task_id,
+                    runtime_handle: address.runtime_handle,
+                    limit: limit.flatten(),
+                    project_session,
+                    before_cursor: before_cursor.flatten(),
+                    after_cursor: after_cursor.flatten(),
+                    include_full_content: include,
+                    conversation_context_only: only,
+                    refresh: refresh.flatten(),
+                    navigation_only: navigation_only.flatten(),
+                    interaction_history_only: interaction_history_only.flatten(),
+                    reconcile_client_user_message_ids: reconcile_client_user_message_ids.flatten(),
+                    transcript_protocol_version: transcript_protocol_version.flatten(),
+                    transcript_transfer: transcript_transfer.flatten(),
+                })
+            }
             _ => Err(errors),
         }
     }
@@ -325,7 +343,7 @@ fn field<'a>(object: &'a Map<String, Value>, names: &[&str]) -> Option<&'a Value
     names.iter().find_map(|name| object.get(*name))
 }
 
-fn required_nonempty(
+pub(super) fn required_nonempty(
     object: &Map<String, Value>,
     alias: &str,
     names: &[&str],
@@ -366,7 +384,7 @@ fn required_nonempty(
     }
 }
 
-fn optional_string_field(
+pub(super) fn optional_string_field(
     object: &Map<String, Value>,
     alias: &str,
     names: &[&str],
@@ -496,7 +514,7 @@ fn optional_project_session(
     })
 }
 
-fn bool_field(
+pub(super) fn bool_field(
     object: &Map<String, Value>,
     alias: &str,
     names: &[&str],
@@ -747,7 +765,7 @@ fn transfer_offset(scope: &Map<String, Value>, errors: &mut Vec<Value>) -> Optio
 }
 
 /// One pydantic `ValidationError.errors()` entry.
-fn pydantic_error(
+pub(super) fn pydantic_error(
     kind: &str,
     location: &[&str],
     message: &str,

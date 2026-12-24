@@ -15,18 +15,20 @@ async fn stale_binding_blocks_use_of_unexpired_grant_in_all_catalog_modes() {
         let mysql = mysql.clone();
         async move {
             seed_current_grant(&mysql).await;
-            let mut app = oauth_app_at("http://127.0.0.1:1");
-            app.id = 2;
-            app.tool_loading_mode = "lazy".into();
+            async fn catalog_app(mysql: &MysqlService) -> ConnectorApp {
+                let row = db::find_connector_app_by_slug(mysql, SLUG).await.unwrap().unwrap();
+                service::row_to_app(&row)
+            }
             mysql.execute(
                 "INSERT INTO kinds (id, user_id, kind, name, namespace, json, created_at, updated_at) \
                  VALUES (2, 0, 'ConnectorApp', ?, 'system', \
-                 JSON_OBJECT('spec', JSON_OBJECT('authType', 'oauth2', 'oauthClientEpoch', 'old', 'mcpUrl', ?)), NOW(), NOW()), \
+                 JSON_OBJECT('spec', JSON_OBJECT('authType', 'oauth2', 'oauthClientEpoch', 'old', 'toolLoadingMode', 'lazy', 'mcpUrl', ?)), NOW(), NOW()), \
                  (9002, 0, 'ConnectorOAuthRegistration', 'dcr', 'system', \
                  JSON_OBJECT('spec', JSON_OBJECT('appId', 2, 'epoch', 'old')), NOW(), NOW())",
-                (SLUG, app.mcp_url.as_str()),
+                (SLUG, "http://127.0.0.1:1"),
             ).await.unwrap();
-            let apps = [app];
+            let apps = [catalog_app(&mysql).await];
+            assert_eq!(apps[0].oauth_epoch, "old");
             let before = service::installed_apps(&mysql, &apps, &user(), true)
                 .await
                 .unwrap();
@@ -46,6 +48,8 @@ async fn stale_binding_blocks_use_of_unexpired_grant_in_all_catalog_modes() {
                 "UPDATE kinds SET json = JSON_SET(json, '$.spec.oauthClientEpoch', 'new') WHERE id = 2",
                 (),
             ).await.unwrap();
+            let apps = [catalog_app(&mysql).await];
+            assert_eq!(apps[0].oauth_epoch, "new");
             for compact in [false, true] {
                 let after = service::installed_apps(&mysql, &apps, &user(), compact)
                     .await
@@ -89,8 +93,7 @@ async fn stale_binding_blocks_use_of_unexpired_grant_in_all_catalog_modes() {
                 service::session_headers(&mysql, &apps[0], &user()).await,
                 Err(service::SessionError::AuthorizationRequired)
             ));
-            let mut current_app = apps[0].clone();
-            current_app.mcp_url = replacement.into();
+            let current_app = catalog_app(&mysql).await;
             assert!(service::session_headers(&mysql, &current_app, &user()).await.is_ok());
         }
     })
@@ -107,8 +110,19 @@ async fn http_refresh_replaces_cached_definitions_and_preserves_the_grant() {
     let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
     assert!(address.starts_with("127.0.0.1:"));
     let (admin, mysql, name) = connect(&address).await;
+    let (replica_admin, replica, replica_name) = connect(&address).await;
+    let database_url = |schema: &str| format!("mysql://root@{address}/{schema}?ssl-mode=disabled");
+    let split = MysqlService::connect_read_write_with_options(
+        &database_url(&name),
+        &database_url(&replica_name),
+        Default::default(),
+    )
+    .await
+    .unwrap();
     let result = tokio::spawn({
         let mysql = mysql.clone();
+        let split = split.clone();
+        let snapshot = format!("INSERT INTO {replica_name}.kinds SELECT * FROM kinds");
         async move {
             seed_current_grant(&mysql).await;
             mysql
@@ -149,7 +163,8 @@ async fn http_refresh_replaces_cached_definitions_and_preserves_the_grant() {
                 (SLUG, crate::json_compat::python_json_value(&document)),
             ).await.unwrap();
 
-            let response = super::super::refresh_endpoint::refresh_for(&mysql, &user(), SLUG)
+            mysql.execute(snapshot, ()).await.unwrap();
+            let response = super::super::refresh_endpoint::refresh_for(&split, &user(), SLUG)
                 .await.unwrap();
             assert_eq!(response.status, "connected");
             assert_eq!(response.tool_count, 1);
@@ -165,7 +180,9 @@ async fn http_refresh_replaces_cached_definitions_and_preserves_the_grant() {
             );
         }
     }).await;
+    split.close().await;
     disconnect(admin, mysql, &name).await;
+    disconnect(replica_admin, replica, &replica_name).await;
     result.unwrap();
 }
 

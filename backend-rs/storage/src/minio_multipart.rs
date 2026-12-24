@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Bounded S3 multipart upload for the transcript archive storage backend.
+//! MinIO single-part and bounded multipart uploads with shared SigV4 headers.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use brz_http::{Method, Response};
@@ -75,6 +75,7 @@ pub(crate) async fn put_single(
     config: &MinioConfig,
     key: &str,
     body: &[u8],
+    content_type: &str,
 ) -> Result<(), StorageError> {
     let path = format!("/{}/{}", config.bucket, encode_object_path(key));
     send(
@@ -83,7 +84,7 @@ pub(crate) async fn put_single(
         Method::PUT,
         &path,
         Some(body),
-        Some("application/octet-stream"),
+        Some(content_type),
     )
     .await?;
     Ok(())
@@ -208,8 +209,9 @@ fn signed_request(
         s3_signing::hex_sha256(bytes)
     };
     let length = (!bytes.is_empty()).then(|| bytes.len().to_string());
-    let md5 = (content_type == Some("application/xml") || (over_tls && !bytes.is_empty()))
-        .then(|| STANDARD.encode(Md5::digest(bytes)));
+    let md5 = (body.is_some()
+        && (over_tls || (method == Method::POST && content_type == Some("application/xml"))))
+    .then(|| STANDARD.encode(Md5::digest(bytes)));
     let mut signed_headers = vec![
         ("host", host),
         ("x-amz-content-sha256", hash.as_str()),
@@ -250,6 +252,81 @@ fn signed_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn typed_put_signs_nonempty_length_and_keeps_the_original_media_type() {
+        let config = MinioConfig {
+            endpoint: "http://localhost:9000".into(),
+            access_key: "test".into(),
+            secret_key: "secret".into(),
+            bucket: "files".into(),
+            region: "us-east-1".into(),
+        };
+        let client = brz_http::Client::builder().build().unwrap();
+        for (body, mime) in [
+            (b"content".as_slice(), "image/png"),
+            (b"<a/>".as_slice(), "application/xml"),
+            (b"".as_slice(), "text/plain"),
+        ] {
+            let request = signed_request(
+                &client,
+                &config,
+                Method::PUT,
+                "/files/object",
+                Some(body),
+                Some(mime),
+            )
+            .ok()
+            .expect("signed upload request")
+            .build()
+            .unwrap()
+            .into_reqwest();
+            let headers = request.headers();
+            assert_eq!(headers["content-type"], mime);
+            assert_eq!(headers["accept-encoding"], "identity");
+            assert_eq!(
+                headers["x-amz-content-sha256"],
+                s3_signing::hex_sha256(body)
+            );
+            assert!(!headers.contains_key("content-md5"));
+            let signed = if body.is_empty() {
+                assert!(!headers.contains_key("content-length"));
+                "content-type;host;x-amz-content-sha256;x-amz-date"
+            } else {
+                assert_eq!(headers["content-length"], body.len().to_string());
+                "content-length;content-type;host;x-amz-content-sha256;x-amz-date"
+            };
+            assert!(
+                headers["authorization"]
+                    .to_str()
+                    .unwrap()
+                    .contains(&format!("SignedHeaders={signed},"))
+            );
+        }
+        let tls = MinioConfig {
+            endpoint: "https://localhost:9000".into(),
+            ..config
+        };
+        for body in [b"".as_slice(), b"data".as_slice()] {
+            let request = signed_request(
+                &client,
+                &tls,
+                Method::PUT,
+                "/files/object",
+                Some(body),
+                Some("image/png"),
+            )
+            .ok()
+            .expect("signed TLS upload")
+            .build()
+            .unwrap()
+            .into_reqwest();
+            let headers = request.headers();
+            assert_eq!(headers["x-amz-content-sha256"], "UNSIGNED-PAYLOAD");
+            assert_eq!(headers["content-md5"], STANDARD.encode(Md5::digest(body)));
+            assert_eq!(headers.contains_key("content-length"), !body.is_empty());
+        }
+    }
 
     #[test]
     fn parses_only_a_safe_upload_id_and_serializes_ordered_parts() {

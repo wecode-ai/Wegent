@@ -326,9 +326,12 @@ dependencies = [
 
 [[package]]
 name = "brz-collections"
-version = "0.0.1"
+version = "0.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fb6d369598eac4cc2397e2266858bbd7413ac112f0b523d858278bcc311bdae"
+checksum = "4e87db05a02e6fc13045c9e9ee1be6d4c4bef57bf9f9ace35a5b4a795bc8b08a"
+dependencies = [
+ "siphasher",
+]
 
 [[package]]
 name = "brz-ctx"
@@ -338,17 +341,6 @@ checksum = "9d0ad749cd0f28d1cc1aba02df160f7e322c88da3e63c2fcd25de94803262645"
 dependencies = [
  "tokio",
  "uuid",
-]
-
-[[package]]
-name = "brz-ds"
-version = "0.0.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35d3c5e94c046c4d6e243fc1819b7cbbeacee1ff8cd070cca0d52ab494e8bb4b"
-dependencies = [
- "crossbeam-utils",
- "mimalloc",
- "tokio",
 ]
 
 [[package]]
@@ -417,13 +409,13 @@ dependencies = [
 
 [[package]]
 name = "brz-http-gateway"
-version = "0.2.24"
+version = "0.2.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b823c2ba740469de1290e874359bd561c6cdf78df721a2d3ad8c50b0b47fa74"
+checksum = "30df1eefe4afb899ad9f7aec59838c7a810ebf9165398eec1a442cada0fb6b27"
 dependencies = [
  "brz-http-cors",
  "brz-http-router",
- "brz-http-server 0.0.37",
+ "brz-http-server",
  "bytes",
  "http",
  "http-body-util",
@@ -449,44 +441,12 @@ dependencies = [
 
 [[package]]
 name = "brz-http-server"
-version = "0.0.37"
+version = "0.0.42"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9aca0fb044f28b379d32524ca677de67942a6b5a13accf45eeee28982e95271c"
+checksum = "ecdde30f70d39206847c1a33afd72d80c33aad0ff23d30235a3db6d776d4ed7e"
 dependencies = [
  "brz-ctx",
- "brz-ds 0.0.7",
- "brz-http-cors",
- "brz-http-router",
- "brz-io",
- "brz-json",
- "brz-replay",
- "bytes",
- "form_urlencoded",
- "futures-util",
- "http",
- "http-body-util",
- "httparse",
- "hyper",
- "hyper-util",
- "itoa",
- "multer",
- "percent-encoding",
- "serde",
- "serde_html_form",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "brz-http-server"
-version = "0.0.38"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d9d7004243635d15a5ec6ac0af8a4ae89658eb78cd6974c853fba6118a97fa3"
-dependencies = [
- "brz-ctx",
- "brz-ds 0.0.7",
+ "brz-ds",
  "brz-http-cors",
  "brz-http-router",
  "brz-http-server-macros",
@@ -516,9 +476,9 @@ dependencies = [
 
 [[package]]
 name = "brz-http-server-macros"
-version = "0.0.38"
+version = "0.0.42"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "087af6b35910ccf154cd61c1aff0e0433d5a9df1d8ca776def9964dc612dcc73"
+checksum = "58969d457d51609ab6aabdbe87091bff71036d3a27a835fa8e0ee2d45435a4d4"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -528,20 +488,20 @@ dependencies = [
 
 [[package]]
 name = "brz-io"
-version = "0.0.8"
+version = "0.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e49224e97f9e3095892330a671af79b2210eaf705a091873f381dfbef2f2c0a9"
+checksum = "62501a4e54c891da59a43512852cddcc18f6eb2c5d1c65cac44c66be70c0f121"
 dependencies = [
- "brz-ds 0.0.7",
+ "brz-ds",
  "elsa",
  "tokio",
 ]
 
 [[package]]
 name = "brz-json"
-version = "0.0.11"
+version = "0.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f08c252822a656f62ceb8e730eafb15ea76d2cac1e4dbae163c33614806e7612"
+checksum = "bf3a6779df65a7767f79eb6c123dd3835e047a9218aa1e57508d4fc6b60ca0f9"
 dependencies = [
  "brz-io",
  "brz-json-macros",
@@ -552,9 +512,9 @@ dependencies = [
 
 [[package]]
 name = "brz-json-macros"
-version = "0.0.11"
+version = "0.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67c33161a31f0c95295c2cef023172ce49dc93c1561cbda3aeddffdb797367b5"
+checksum = "85c135e090d24084acb4073ddbe6e4da5c8c1f3e6d6aaaf58068bc545986db80"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -564,11 +524,11 @@ dependencies = [
 
 [[package]]
 name = "brz-logs"
-version = "0.0.17"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2885b4560a08ef392cff1a79efe0aabf888c1932508f6f4a8d5f258d02b7d193"
+checksum = "af5b6653a1b360f485371f31197453fd3899c90c74f9ff728d5c64b8f6927f81"
 dependencies = [
- "brz-ds 0.0.7",
+ "brz-ds",
  "brz-metrics",
  "thiserror 2.0.21",
  "time",
@@ -589,9 +549,9 @@ dependencies = [
 
 [[package]]
 name = "brz-mysql"
-version = "0.0.37"
+version = "0.0.38"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b222e50ad4a23e6f3d0a2034fda0cba533d74c8200305642e6d3c85f6c063fb0"
+checksum = "2505948f94bc41f40a1611b302bfb398c7d174fdebeb07b20751144a2b38c85f"
 dependencies = [
  "async-stream",
  "brz-ctx",
@@ -612,9 +572,9 @@ dependencies = [
 
 [[package]]
 name = "brz-mysql-derive"
-version = "0.0.37"
+version = "0.0.38"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b720c1d0733ee86ac4500e4f0f1b13cec4e96213e4e0f4037747a8bb0b30710"
+checksum = "902f63123f843efebac97838efbdcdbe641b1e3e4195d1e5e622d2381b3ad9c3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -623,29 +583,13 @@ dependencies = [
 
 [[package]]
 name = "brz-net"
-version = "0.0.7"
+version = "0.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b737faa5dc1cfc22c2b531b4dc937b31ce00156a689da88513ec0e224cf0f95b"
+checksum = "b4d2f0578a38fc40f2489cbc003f5a68ec871156df4c0c9dcd8c3b204a4ca059"
 dependencies = [
  "arc-swap",
  "atomic-waker",
- "brz-ds 0.0.7",
- "bytes",
- "parking_lot",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "brz-net"
-version = "0.0.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8b8b9eed63aff8293189dc925715f973d09115b48292751a6e851f2e0b247d0"
-dependencies = [
- "arc-swap",
- "atomic-waker",
- "brz-ds 0.0.7",
+ "brz-ds",
  "bytes",
  "parking_lot",
  "thiserror 2.0.21",
@@ -655,35 +599,14 @@ dependencies = [
 
 [[package]]
 name = "brz-redis"
-version = "0.0.16"
+version = "0.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3544b7a6a388c1c49ffc9d4223c57390f3951e4265b44d2a12d4a80ab63e3390"
-dependencies = [
- "arc-swap",
- "brz-net 0.0.7",
- "bytes",
- "enum_dispatch",
- "futures-util",
- "itoa",
- "log",
- "md5",
- "memchr",
- "rand 0.8.8",
- "ryu",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "brz-redis"
-version = "0.0.24"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4242ac30c194ba0375099f752ffeefa281d5cb551005eea50744e29417edf968"
+checksum = "7e4a2b03d2ae645d5c3c560dc1918fa623b698ec67e519745915b9a6f2f4a528"
 dependencies = [
  "arc-swap",
  "brz-ctx",
  "brz-metrics",
- "brz-net 0.0.8",
+ "brz-net",
  "brz-replay",
  "bytes",
  "enum_dispatch",
@@ -705,7 +628,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fec65a10071570643605944a10568cd6fc71fe1b76ae5036af034ad7c351a68b"
 dependencies = [
  "brz-ctx",
- "brz-ds 0.0.9",
+ "brz-ds",
  "chrono",
  "futures-util",
  "serde",
@@ -717,9 +640,9 @@ dependencies = [
 
 [[package]]
 name = "brz-schedule"
-version = "0.0.1"
+version = "0.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9f9003645acff798bc800b98e29647d08a67f3a4483970483b5063248deeaf0"
+checksum = "903cdd85ab7d4de758310a8b61e01dd4ba3fbe4fc087673a822d377efb6cba4a"
 dependencies = [
  "async-trait",
  "chrono",
@@ -735,12 +658,12 @@ dependencies = [
 
 [[package]]
 name = "brz-schedule-redis"
-version = "0.0.1"
+version = "0.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3364f46d5f6e0611abcac35690eff1050fed495e39aa768052b889fbc8ec414d"
+checksum = "9b915de64801fad461e671fb20468b055c81552e43ec1488fa081b028c06a3e1"
 dependencies = [
  "async-trait",
- "brz-redis 0.0.16",
+ "brz-redis",
  "brz-schedule",
  "serde_json",
  "uuid",
@@ -748,12 +671,12 @@ dependencies = [
 
 [[package]]
 name = "brz-socket-io"
-version = "0.0.11"
+version = "0.0.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3138a2aefa7ec6dbea4160cf745a6274de1936311277f9051a7dd9b440ce8eab"
+checksum = "ab1060fc92f59b296b43d3aaaa4d29b074aca97e7697629d84b1e734a96a49b4"
 dependencies = [
  "brz-engineioxide",
- "brz-http-server 0.0.37",
+ "brz-http-server",
  "brz-metrics",
  "brz-socket-io-macros",
  "brz-socketioxide",
@@ -767,9 +690,9 @@ dependencies = [
 
 [[package]]
 name = "brz-socket-io-macros"
-version = "0.0.11"
+version = "0.0.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8579194b07971a4774ad706284a4d4ac559c37a718cb646a05c176a71ed0711"
+checksum = "ad00cafcc05ddefdc3cde4cc1d7e7933b8be567a2344a66aba3cd8cb364dda3a"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3421,6 +3344,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
+name = "semver"
+version = "1.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4824,9 +4753,10 @@ name = "wegent-access"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "brz-collections",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "serde",
  "serde_json",
  "tokio",
@@ -4839,7 +4769,7 @@ dependencies = [
 name = "wegent-admin-api"
 version = "0.1.0"
 dependencies = [
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
  "chrono",
@@ -4847,9 +4777,12 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "wegent-backend-persistence",
  "wegent-backend-test-support",
  "wegent-http-compat",
  "wegent-identity",
+ "wegent-python-compat",
+ "wegent-quick-launch",
 ]
 
 [[package]]
@@ -4881,6 +4814,7 @@ dependencies = [
  "serde",
  "serde_json",
  "wegent-backend-config",
+ "wegent-identity",
 ]
 
 [[package]]
@@ -4891,7 +4825,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
  "bytes",
@@ -4915,6 +4849,7 @@ dependencies = [
  "wegent-identity",
  "wegent-knowledge-access",
  "wegent-media",
+ "wegent-network-policy",
  "wegent-python-compat",
  "wegent-storage",
  "wegent-task-store",
@@ -4929,10 +4864,10 @@ dependencies = [
  "base64 0.23.1",
  "bcrypt",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "cbc",
  "chrono",
  "erased-serde",
@@ -4948,6 +4883,7 @@ dependencies = [
  "wegent-backend-test-support",
  "wegent-http-compat",
  "wegent-identity",
+ "wegent-python-compat",
 ]
 
 [[package]]
@@ -4962,6 +4898,7 @@ name = "wegent-backend-persistence"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "brz-ctx",
  "brz-mysql",
  "bytes",
  "chrono",
@@ -4983,14 +4920,15 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bcrypt",
+ "brz-collections",
  "brz-http",
  "brz-http-gateway",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-logs",
  "brz-metrics",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "brz-schedule",
  "brz-schedule-redis",
  "brz-socket-io",
@@ -5007,6 +4945,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "image",
+ "jsonschema",
  "jsonwebtoken",
  "lettre",
  "pep440_rs",
@@ -5020,6 +4959,7 @@ dependencies = [
  "tokio-util",
  "toml 0.8.23",
  "tracing",
+ "unicase",
  "url",
  "wegent-access",
  "wegent-admin-api",
@@ -5056,9 +4996,6 @@ dependencies = [
  "wegent-identity",
  "wegent-job-runtime",
  "wegent-knowledge",
- "wegent-knowledge-access",
- "wegent-knowledge-jobs",
- "wegent-knowledge-mcp",
  "wegent-legacy-projects",
  "wegent-llm-proxy",
  "wegent-mcp-providers",
@@ -5136,7 +5073,7 @@ dependencies = [
  "base64 0.23.1",
  "bcrypt",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
  "cbc",
@@ -5146,6 +5083,7 @@ dependencies = [
  "jsonwebtoken",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tracing",
  "url",
@@ -5155,6 +5093,7 @@ dependencies = [
  "wegent-crypto",
  "wegent-http-compat",
  "wegent-identity",
+ "wegent-onboarding",
  "wegent-python-compat",
 ]
 
@@ -5164,10 +5103,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "brz-http-server 0.0.38",
+ "brz-collections",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "jsonwebtoken",
  "serde",
@@ -5192,7 +5132,7 @@ name = "wegent-celery"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "getrandom 0.2.17",
  "md-5",
@@ -5210,7 +5150,7 @@ dependencies = [
  "bcrypt",
  "brz-http",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "futures-util",
  "getrandom 0.2.17",
@@ -5233,7 +5173,7 @@ dependencies = [
 name = "wegent-chat-history"
 version = "0.1.0"
 dependencies = [
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
  "chrono",
@@ -5255,11 +5195,13 @@ name = "wegent-connector-apps"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "brz-collections",
+ "brz-ctx",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "getrandom 0.2.17",
  "hmac",
@@ -5311,9 +5253,9 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "jsonwebtoken",
  "serde",
@@ -5350,7 +5292,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "brz-socket-io",
  "chrono",
  "futures-util",
@@ -5371,17 +5313,20 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "brz-collections",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "getrandom 0.2.17",
+ "pep440_rs",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
+ "url",
  "wegent-backend-config",
  "wegent-backend-persistence",
  "wegent-backend-test-support",
@@ -5401,7 +5346,7 @@ dependencies = [
  "async-trait",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "serde",
  "wegent-backend-persistence",
 ]
@@ -5411,7 +5356,7 @@ name = "wegent-execution-completion"
 version = "0.1.0"
 dependencies = [
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "futures-util",
  "serde_json",
@@ -5429,7 +5374,7 @@ dependencies = [
 name = "wegent-execution-emission"
 version = "0.1.0"
 dependencies = [
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "serde_json",
  "tokio",
@@ -5454,9 +5399,9 @@ name = "wegent-execution-knowledge"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "serde_json",
  "tokio",
@@ -5464,6 +5409,7 @@ dependencies = [
  "wegent-access",
  "wegent-backend-persistence",
  "wegent-backend-test-support",
+ "wegent-capabilities",
  "wegent-execution-preparation",
  "wegent-http-compat",
  "wegent-identity",
@@ -5478,10 +5424,11 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
- "brz-http-server 0.0.38",
+ "brz-collections",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "serde",
  "serde_json",
@@ -5494,6 +5441,7 @@ dependencies = [
  "wegent-backend-persistence",
  "wegent-backend-test-support",
  "wegent-capabilities",
+ "wegent-connector-apps",
  "wegent-directory",
  "wegent-http-compat",
  "wegent-identity",
@@ -5510,10 +5458,10 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "futures-util",
  "jsonwebtoken",
@@ -5551,7 +5499,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "brz-http",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "serde_json",
  "sha1 0.10.7",
@@ -5582,8 +5530,8 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
- "brz-http-server 0.0.38",
- "brz-redis 0.0.24",
+ "brz-http-server",
+ "brz-redis",
  "chrono",
  "getrandom 0.2.17",
  "hmac",
@@ -5603,9 +5551,9 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
- "brz-redis 0.0.24",
+ "brz-redis",
  "md-5",
  "serde",
  "serde_json",
@@ -5621,7 +5569,7 @@ dependencies = [
 name = "wegent-http-compat"
 version = "0.1.0"
 dependencies = [
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "serde",
  "serde_json",
@@ -5636,7 +5584,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.23.1",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
  "cbc",
@@ -5649,6 +5597,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tracing",
+ "url",
  "wegent-backend-config",
  "wegent-backend-persistence",
  "wegent-backend-test-support",
@@ -5662,6 +5611,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "brz-redis",
  "brz-schedule",
  "brz-schedule-redis",
  "chrono",
@@ -5671,6 +5621,7 @@ dependencies = [
  "tokio",
  "tracing",
  "wegent-backend-config",
+ "wegent-backend-persistence",
 ]
 
 [[package]]
@@ -5678,22 +5629,18 @@ name = "wegent-knowledge"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
  "wegent-access",
- "wegent-backend-config",
- "wegent-backend-persistence",
  "wegent-backend-test-support",
- "wegent-directory",
  "wegent-http-compat",
- "wegent-identity",
  "wegent-knowledge-access",
  "wegent-python-compat",
  "wegent-resource-store",
@@ -5703,8 +5650,7 @@ dependencies = [
 name = "wegent-knowledge-access"
 version = "0.1.0"
 dependencies = [
- "async-trait",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-mysql",
  "chrono",
  "jsonwebtoken",
@@ -5712,67 +5658,7 @@ dependencies = [
  "sha2",
  "tokio",
  "wegent-access",
- "wegent-http-compat",
  "wegent-identity",
-]
-
-[[package]]
-name = "wegent-knowledge-jobs"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "brz-http",
- "brz-mysql",
- "brz-redis 0.0.24",
- "brz-schedule",
- "chrono",
- "futures-util",
- "htmd",
- "jsonwebtoken",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "tracing",
- "url",
- "wegent-access",
- "wegent-attachments",
- "wegent-backend-config",
- "wegent-celery",
- "wegent-execution-preparation",
- "wegent-execution-runtime",
- "wegent-identity",
- "wegent-job-runtime",
- "wegent-knowledge",
- "wegent-mcp-providers",
- "wegent-network-policy",
-]
-
-[[package]]
-name = "wegent-knowledge-mcp"
-version = "0.1.0"
-dependencies = [
- "brz-http",
- "brz-http-server 0.0.38",
- "brz-mysql",
- "brz-redis 0.0.24",
- "chrono",
- "jsonwebtoken",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "tracing",
- "wegent-access",
- "wegent-attachments",
- "wegent-backend-config",
- "wegent-http-compat",
- "wegent-identity",
- "wegent-knowledge",
- "wegent-knowledge-access",
- "wegent-mcp-transport",
- "wegent-storage",
 ]
 
 [[package]]
@@ -5780,7 +5666,7 @@ name = "wegent-legacy-projects"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
  "chrono",
@@ -5805,10 +5691,10 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "futures-util",
  "regex",
  "serde_json",
@@ -5820,6 +5706,7 @@ dependencies = [
  "wegent-identity",
  "wegent-protocol",
  "wegent-python-compat",
+ "wegent-resource-store",
 ]
 
 [[package]]
@@ -5829,7 +5716,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
  "chrono",
@@ -5841,6 +5728,7 @@ dependencies = [
  "wegent-backend-config",
  "wegent-backend-persistence",
  "wegent-backend-test-support",
+ "wegent-connector-apps",
  "wegent-crypto",
  "wegent-http-compat",
  "wegent-identity",
@@ -5851,7 +5739,7 @@ dependencies = [
 name = "wegent-mcp-transport"
 version = "0.1.0"
 dependencies = [
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "chrono",
  "futures-util",
  "serde",
@@ -5882,9 +5770,9 @@ dependencies = [
  "anyhow",
  "async-trait",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "serde",
  "serde_json",
@@ -5905,10 +5793,10 @@ name = "wegent-models"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "jsonwebtoken",
  "serde",
@@ -5940,7 +5828,9 @@ dependencies = [
 name = "wegent-notification-inbox"
 version = "0.1.0"
 dependencies = [
- "brz-http-server 0.0.38",
+ "anyhow",
+ "async-trait",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
  "chrono",
@@ -5948,9 +5838,11 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "wegent-backend-persistence",
  "wegent-backend-test-support",
  "wegent-http-compat",
  "wegent-identity",
+ "wegent-python-compat",
 ]
 
 [[package]]
@@ -5963,10 +5855,10 @@ dependencies = [
  "base64 0.23.1",
  "bcrypt",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "cbc",
  "chrono",
  "erased-serde",
@@ -5980,6 +5872,7 @@ dependencies = [
  "wegent-backend-config",
  "wegent-backend-persistence",
  "wegent-backend-test-support",
+ "wegent-backend-users",
  "wegent-http-compat",
  "wegent-identity",
  "wegent-onboarding",
@@ -5994,7 +5887,7 @@ dependencies = [
  "async-trait",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "serde_json",
  "tokio",
@@ -6014,11 +5907,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "brz-collections",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "getrandom 0.2.17",
  "jsonwebtoken",
@@ -6069,11 +5963,12 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.23.1",
+ "brz-collections",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "futures-util",
  "getrandom 0.2.17",
@@ -6123,12 +6018,12 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "brz-collections",
- "brz-ds 0.0.9",
+ "brz-ds",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "brz-schedule",
  "chrono",
  "chrono-tz",
@@ -6143,6 +6038,7 @@ dependencies = [
  "tracing",
  "url",
  "wegent-access",
+ "wegent-attachments",
  "wegent-backend-config",
  "wegent-backend-persistence",
  "wegent-backend-test-support",
@@ -6165,9 +6061,9 @@ dependencies = [
  "async-trait",
  "brz-ctx",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "regex",
  "serde_json",
@@ -6187,10 +6083,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "serde",
  "serde_json",
@@ -6236,7 +6132,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
  "brz-schedule",
@@ -6244,8 +6140,10 @@ dependencies = [
  "chrono-tz",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
  "wegent-backend-persistence",
+ "wegent-backend-test-support",
  "wegent-device-identity",
  "wegent-http-compat",
  "wegent-identity",
@@ -6270,12 +6168,22 @@ name = "wegent-python-compat"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "brz-collections",
  "brz-json",
  "chrono",
  "regex",
  "serde",
  "serde_json",
  "yaml-rust2",
+]
+
+[[package]]
+name = "wegent-quick-launch"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wegent-python-compat",
 ]
 
 [[package]]
@@ -6286,10 +6194,10 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "jsonwebtoken",
  "serde",
@@ -6308,6 +6216,7 @@ dependencies = [
  "wegent-python-compat",
  "wegent-resource-store",
  "wegent-task-store",
+ "zip",
 ]
 
 [[package]]
@@ -6315,48 +6224,65 @@ name = "wegent-resource-library"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "brz-http-server 0.0.38",
+ "brz-collections",
+ "brz-http",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
+ "flate2",
+ "futures-util",
  "jsonwebtoken",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
  "tracing",
+ "url",
  "wegent-access",
  "wegent-backend-config",
+ "wegent-backend-persistence",
  "wegent-backend-test-support",
  "wegent-capabilities",
  "wegent-directory",
+ "wegent-git-repositories",
  "wegent-http-compat",
  "wegent-identity",
  "wegent-python-compat",
  "wegent-resource-store",
  "wegent-task-store",
+ "yaml-rust2",
+ "zip",
 ]
 
 [[package]]
 name = "wegent-resource-readiness"
 version = "0.1.0"
 dependencies = [
- "brz-http-server 0.0.38",
+ "async-trait",
+ "brz-collections",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
  "wegent-access",
  "wegent-backend-persistence",
+ "wegent-backend-test-support",
  "wegent-backend-users",
+ "wegent-capabilities",
  "wegent-devices",
  "wegent-directory",
+ "wegent-execution-preparation",
  "wegent-http-compat",
  "wegent-identity",
+ "wegent-project-coordination",
+ "wegent-python-compat",
  "wegent-resource-store",
 ]
 
@@ -6381,10 +6307,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "futures-util",
  "http",
@@ -6413,10 +6339,10 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "futures-util",
  "getrandom 0.2.17",
  "serde",
@@ -6438,9 +6364,9 @@ name = "wegent-runtime-check"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "serde",
  "serde_json",
@@ -6479,7 +6405,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-mysql",
  "chrono",
  "futures-util",
@@ -6503,11 +6429,12 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "brz-collections",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "brz-socket-io",
  "chrono",
  "flate2",
@@ -6535,7 +6462,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "chrono",
  "serde",
@@ -6546,6 +6473,7 @@ dependencies = [
  "wegent-backend-config",
  "wegent-http-compat",
  "wegent-identity",
+ "wegent-python-compat",
 ]
 
 [[package]]
@@ -6553,7 +6481,7 @@ name = "wegent-skill-market"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "serde",
  "serde_json",
  "wegent-http-compat",
@@ -6566,14 +6494,15 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "getrandom 0.2.17",
  "hmac",
  "jsonwebtoken",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
@@ -6584,6 +6513,8 @@ dependencies = [
  "wegent-backend-persistence",
  "wegent-http-compat",
  "wegent-identity",
+ "wegent-plugin-package",
+ "wegent-python-compat",
  "wegent-storage",
 ]
 
@@ -6610,7 +6541,7 @@ name = "wegent-socket-events"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "brz-redis 0.0.24",
+ "brz-redis",
  "bytes",
  "getrandom 0.2.17",
  "serde_json",
@@ -6642,10 +6573,10 @@ dependencies = [
 name = "wegent-subscriptions"
 version = "0.1.0"
 dependencies = [
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "chrono-tz",
  "getrandom 0.2.17",
@@ -6660,6 +6591,7 @@ dependencies = [
  "wegent-http-compat",
  "wegent-identity",
  "wegent-mcp-transport",
+ "wegent-protocol",
  "wegent-python-compat",
  "wegent-socket-events",
  "wegent-task-store",
@@ -6670,11 +6602,13 @@ name = "wegent-task-export-docx"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "brz-http-server 0.0.38",
+ "brz-http",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
  "chrono",
  "flate2",
+ "image",
  "jsonwebtoken",
  "serde",
  "serde_json",
@@ -6682,6 +6616,8 @@ dependencies = [
  "wegent-backend-config",
  "wegent-http-compat",
  "wegent-identity",
+ "wegent-python-compat",
+ "wegent-storage",
  "wegent-task-store",
 ]
 
@@ -6690,17 +6626,20 @@ name = "wegent-task-mutations"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
  "wegent-access",
+ "wegent-backend-persistence",
  "wegent-capabilities",
  "wegent-chat-history",
+ "wegent-device-identity",
  "wegent-execution-runtime",
  "wegent-executor-manager",
  "wegent-http-compat",
@@ -6737,14 +6676,16 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "brz-collections",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "getrandom 0.2.17",
  "jsonwebtoken",
+ "regex",
  "serde",
  "serde_json",
  "tokio",
@@ -6772,7 +6713,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
  "chrono",
@@ -6792,10 +6733,11 @@ dependencies = [
 name = "wegent-teams"
 version = "0.1.0"
 dependencies = [
- "brz-http-server 0.0.38",
+ "brz-collections",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "chrono",
  "http",
  "serde",
@@ -6811,7 +6753,9 @@ dependencies = [
  "wegent-directory",
  "wegent-http-compat",
  "wegent-identity",
+ "wegent-knowledge",
  "wegent-python-compat",
+ "wegent-quick-launch",
  "wegent-resource-store",
  "wegent-task-store",
 ]
@@ -6820,7 +6764,7 @@ dependencies = [
 name = "wegent-terminal"
 version = "0.1.0"
 dependencies = [
- "brz-redis 0.0.24",
+ "brz-redis",
  "brz-socket-io",
  "chrono",
  "serde_json",
@@ -6837,7 +6781,7 @@ dependencies = [
  "async-trait",
  "brz-http",
  "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-redis",
  "brz-schedule",
  "chrono",
  "futures-util",
@@ -6873,21 +6817,17 @@ dependencies = [
  "anyhow",
  "brotli",
  "brz-http",
- "brz-http-server 0.0.38",
- "brz-mysql",
- "brz-redis 0.0.24",
+ "brz-http-server",
+ "brz-redis",
  "flate2",
  "md-5",
  "serde",
  "serde_json",
- "tokio",
  "tracing",
  "url",
- "wegent-access",
  "wegent-backend-config",
  "wegent-http-compat",
  "wegent-identity",
- "wegent-knowledge",
  "wegent-network-policy",
  "wegent-python-compat",
  "zstd",
@@ -6899,7 +6839,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-mysql",
  "chrono",
  "hmac",
@@ -6923,7 +6863,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "brz-http",
- "brz-http-server 0.0.38",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
  "chrono",
@@ -6947,10 +6887,12 @@ name = "wegent-workspaces"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "brz-http-server 0.0.38",
+ "brz-collections",
+ "brz-http-server",
  "brz-json",
  "brz-mysql",
  "chrono",
+ "futures-util",
  "serde",
  "serde_json",
  "tokio",
@@ -6961,7 +6903,9 @@ dependencies = [
  "wegent-devices",
  "wegent-http-compat",
  "wegent-identity",
+ "wegent-project-coordination",
  "wegent-python-compat",
+ "wegent-resource-readiness",
 ]
 
 [[package]]

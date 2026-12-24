@@ -63,6 +63,7 @@ pub(crate) async fn initial_assignment(
         .await?
         .ok_or(MysqlError::RowNotFound)?;
     let assignment = AssignmentInput {
+        preserve_status: false,
         runner_selection: input.runner_selection.clone(),
         notify_assignee: input.notify_assignee,
         redeliver: false,
@@ -82,9 +83,16 @@ pub(crate) async fn initial_assignment(
         issue,
         actor,
     };
-    Ok(
-        runner::assign(tx, state, &scope, &item, &assignment, None, true)
-            .await?
-            .map(InitialEffects),
+    Ok(runner::assign(
+        tx,
+        state,
+        &scope,
+        &item,
+        &assignment,
+        super::AssignmentWrite::Direct(None),
+        true,
+        None,
     )
+    .await?
+    .map(InitialEffects))
 }

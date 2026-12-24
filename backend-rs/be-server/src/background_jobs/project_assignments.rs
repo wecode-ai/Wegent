@@ -48,9 +48,79 @@ pub(crate) async fn agent_admission(
     issue: &Node,
     agent: &Node,
     assigner: i64,
-    mut context: Value,
+    context: Value,
     instruction: &str,
     session: Option<(&str, &Value)>,
+) -> Result<Admission> {
+    admit_agent(
+        state,
+        issue,
+        agent,
+        assigner,
+        context,
+        instruction,
+        Selection::Session(session),
+    )
+    .await
+}
+
+pub(crate) enum Selection<'a> {
+    Session(Option<(&'a str, &'a Value)>),
+    Manager(&'a Value),
+}
+
+/// Inherit only the choices allowed by the compiled member policy. A
+/// manager's device credentials must never be copied into a member intent.
+fn member_selection(intent: &Value, config: &Value, agent_id: &str) -> Value {
+    let selection = &intent["origin_context"]["runner_selection"];
+    let runtime = &intent["runtime_selection"];
+    let route = &runtime["runner_routing"];
+    let claimed =
+        authority::truthy(&runtime["resolved_environment_id"]) && authority::truthy(route);
+    let mut result = json!({});
+    if let Some(recovery) = selection.get("recovery_from_environment_id") {
+        result["recovery_from_environment_id"] = recovery.clone();
+    }
+    if config["execution_policy"]["mode"] == "user_select" {
+        if claimed
+            && matches!(
+                selection["execution_policy"]["mode"].as_str(),
+                None | Some("user_select")
+            )
+        {
+            result["execution_policy"] =
+                json!({"mode":"fixed","environment_id":runtime["resolved_environment_id"]});
+        } else if let Some(policy) = selection.get("execution_policy") {
+            result["execution_policy"] = policy.clone();
+        }
+    }
+    if config["model_policy"]["mode"] == "user_select" {
+        let model = &selection["model"];
+        if authority::truthy(model) {
+            result["model"] = model.clone();
+        } else if claimed {
+            let member = &runtime["group_runner_requirements"][agent_id];
+            let route = if authority::truthy(member) {
+                member
+            } else {
+                route
+            };
+            if route["model"]["runtime"] == config["runtime"] && route["model"].is_object() {
+                result["model"] = route["model"].clone();
+            }
+        }
+    }
+    result
+}
+
+pub(crate) async fn admit_agent(
+    state: &AppState,
+    issue: &Node,
+    agent: &Node,
+    assigner: i64,
+    mut context: Value,
+    instruction: &str,
+    selection: Selection<'_>,
 ) -> Result<Admission> {
     authority::require(&state.mysql, &issue.cloud_project_id, assigner).await?;
     let source = context["runtime_source"]
@@ -73,6 +143,15 @@ pub(crate) async fn agent_admission(
             assigner
         });
     let config = agents::compile(state, agent, subject).await?;
+    let session = match selection {
+        Selection::Session(session) => session,
+        Selection::Manager(intent) => {
+            if config["runtime"] != "wegent" && config["execution_policy"].is_object() {
+                context["runner_selection"] = member_selection(intent, &config, &agent.id);
+            }
+            None
+        }
+    };
     if let Some((environment, model)) = session {
         apply_session_selection(&mut context, &config, environment, model);
     }
@@ -374,7 +453,7 @@ pub(super) async fn assign(
         let (assignment_id,created)=record(tx,&issue,kind,&id,&name,owner,notify,trigger,&automation).await?;
         let previous_user=issue.assignee_user_id;
         let mut metadata=issue.meta();
-        groups::replace_dispatch_on(tx, &project.id, &issue.id, &metadata, None).await?;
+        groups::replace_dispatch_on(tx, &project.id, &issue.id, &metadata, None, None).await?;
         history(&mut metadata,owner,if kind=="human"{"user"}else{kind},&id,&name);
         attribute_history(&mut metadata, "assignment_history", &automation);
         let revision=metadata["content_revision"].as_i64().filter(|value|*value>0).unwrap_or(1)+1;metadata["content_revision"]=json!(revision);
@@ -631,19 +710,29 @@ pub(crate) async fn record_manual_human(
 }
 
 pub(crate) fn history(metadata: &mut Value, user: i64, kind: &str, id: &str, name: &str) {
+    history_at(metadata, user, kind, id, name, Utc::now().naive_utc());
+}
+
+pub(crate) fn history_at(
+    metadata: &mut Value,
+    user: i64,
+    kind: &str,
+    id: &str,
+    name: &str,
+    at: chrono::NaiveDateTime,
+) {
     if kind != "group"
         && let Some(fields) = metadata.as_object_mut()
     {
         fields.remove("collaboration_group");
         fields.remove("collaboration_group_assignment_key");
     }
-    if !metadata["assignment_history"].is_array() {
-        metadata["assignment_history"] = json!([]);
-    }
-    let history = metadata["assignment_history"]
-        .as_array_mut()
-        .expect("assignment history array");
-    history.push(json!({"by_user_id":user,"to_type":kind,"to_id":id,"to_name":name,"action":if history.is_empty(){"assign"}else{"reassign"},"at":iso(Utc::now().naive_utc())}));
+    let mut history = metadata["assignment_history"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    history.push(json!({"by_user_id":user,"to_type":kind,"to_id":id,"to_name":name,"action":if history.is_empty(){"assign"}else{"reassign"},"at":iso(at)}));
+    metadata["assignment_history"] = json!(history);
 }
 pub(crate) fn has_status(project: &Node, status: &str) -> bool {
     project.metadata.0["board_config"]["statuses"]
@@ -659,6 +748,33 @@ pub(crate) fn has_status(project: &Node, status: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manager_selection_obeys_member_policies_and_runtime() {
+        let intent = json!({
+            "origin_context":{"runner_selection":{"execution_policy":{"mode":"user_select"},"token":"ignore"}},
+            "runtime_selection":{"resolved_environment_id":"device1",
+                "runner_routing":{"model":{"runtime":"other","model_id":"wrong"}},
+                "group_runner_requirements":{"agent":{"model":{"runtime":"native","model_id":"correct"}}}}
+        });
+        let config = json!({"runtime":"native","model_policy":{"mode":"user_select"},"execution_policy":{"mode":"user_select"}});
+        assert_eq!(
+            member_selection(&intent, &config, "agent"),
+            json!({
+                "execution_policy":{"mode":"fixed","environment_id":"device1"},
+                "model":{"runtime":"native","model_id":"correct"}
+            })
+        );
+        assert!(
+            member_selection(&intent, &config, "unknown")
+                .get("model")
+                .is_none()
+        );
+        assert_eq!(
+            member_selection(&intent, &json!({"runtime":"native"}), "agent"),
+            json!({})
+        );
+    }
 
     #[test]
     fn continued_selection_only_fills_deferred_choices() {

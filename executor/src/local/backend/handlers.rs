@@ -205,11 +205,33 @@ where
     }
 
     pub(super) fn device_command_handler(&self) -> EventHandler {
+        let pages = Arc::new(crate::local::git_commands::file_pages::FilePages::default());
         let command_handler = Arc::clone(&self.command_handler);
         Arc::new(move |payload| {
+            let pages = Arc::clone(&pages);
             let command_handler = Arc::clone(&command_handler);
             Box::pin(async move {
                 if let Some(command_key) = payload.get("command_key").and_then(Value::as_str) {
+                    if crate::local::git_commands::review::supports(command_key)
+                        && matches!(payload["args"][0].as_str(), Some("summary" | "file"))
+                    {
+                        let args = payload["args"].as_array().and_then(|values| {
+                            values
+                                .iter()
+                                .map(|v| v.as_str().map(str::to_owned))
+                                .collect::<Option<Vec<_>>>()
+                        });
+                        let (Some(args), Some(path)) = (args, payload["cwd"].as_str()) else {
+                            return Some(
+                                json!({"success":false,"error":"Invalid Git review arguments or workspace"}),
+                            );
+                        };
+                        return Some(
+                            pages
+                                .read(path.into(), path, None, command_key, &args)
+                                .await,
+                        );
+                    }
                     if command_key == "task_artifact" {
                         return Some(json!(crate::artifact_workspace::command(payload).await));
                     }
@@ -329,23 +351,10 @@ where
                         "Portable transcript turns are available only on the local device",
                     )));
                 }
+                let mut payload = payload;
                 if config.device_type == "app" {
-                    // Scoped grants are issued by the Backend after validating the caller.
-                    let access_scope = payload.get("appTaskAccessScope").and_then(Value::as_str);
-                    let consent_method = match method.as_str() {
-                        "runtime.stand_in.role_task.start"
-                            if payload["payload"]["intent"]["roleId"] == "@primary" =>
-                        {
-                            "runtime.tasks.create"
-                        }
-                        "runtime.runner.catalog"
-                            if payload["payload"].get("codeProjects").is_some() =>
-                        {
-                            "runtime.tasks.list"
-                        }
-                        _ => method.as_str(),
-                    };
-                    if let Err(error) = remote_task_access.authorize(consent_method, access_scope) {
+                    if let Err(error) = remote_task_access.authorize_request(&method, &mut payload)
+                    {
                         return Some(runtime_error_response(error));
                     }
                 }

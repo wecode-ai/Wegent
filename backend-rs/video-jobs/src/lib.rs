@@ -8,9 +8,10 @@
 mod card;
 mod create;
 
-pub use create::dispatch;
+pub use create::{VideoInput, dispatch, normalize_prompt, start_tool};
 mod poll;
 mod recovery;
+mod schedule;
 mod store;
 
 use anyhow::Result;

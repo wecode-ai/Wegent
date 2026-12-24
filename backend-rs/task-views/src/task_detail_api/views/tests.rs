@@ -509,3 +509,35 @@ fn subtask_conversion_fails_with_a_rejected_context() {
     let converted = subtask_responses(&[subtask_row()], &[accepted], &[], &[]).unwrap();
     assert_eq!(converted[0].contexts.len(), 1);
 }
+
+#[test]
+fn subtask_list_uses_orm_defaults_for_attachment_properties() {
+    let row = context_with(
+        "attachment",
+        json!({"file_size": 24, "mime_type":"image/png"}),
+    );
+    let item = serde_json::to_value(context_from_attributes(&row)).unwrap();
+    assert_eq!(item["context_type"], "attachment");
+    assert_eq!(item["file_size"], 24);
+    assert_eq!(item["mime_type"], "image/png");
+    assert_eq!(item["file_extension"], "");
+    assert_eq!(item["knowledge_id"], 0);
+    assert_eq!(item["document_count"], 0);
+    assert_eq!(context_brief_fields(&row).knowledge_id.get(), "null");
+}
+
+#[test]
+fn subtask_list_distinguishes_missing_attributes_from_null() {
+    let row = context_with(
+        "knowledge_base",
+        json!({
+            "knowledge_id": 42, "document_count": null, "document_ids": [1, 2]
+        }),
+    );
+    let item = serde_json::to_value(context_from_attributes(&row)).unwrap();
+    assert_eq!(item["knowledge_id"], 42);
+    assert!(item["document_count"].is_null());
+    assert!(item["document_ids"].is_null());
+    assert_eq!(item["file_size"], 0);
+    assert_eq!(item["mime_type"], "");
+}

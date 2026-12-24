@@ -1,4 +1,5 @@
 import { dequal } from 'dequal'
+import { isOtherRuntimeTurn, runtimeSnapshotTurnPhase } from '@wegent/chat-core/conversation-queue'
 import {
   isRuntimeGoalExecutionActive,
   isRuntimeTaskAuthoritativeCompletion,
@@ -40,13 +41,7 @@ function reduceNativeSnapshot(
         : mergeAddress(state.address, event.address),
     task: state.task ? mergeRuntimeTaskSnapshotMetadata(event.task, state.task) : event.task,
     executionPhase: pendingAdmission ? state.executionPhase : execution.phase,
-    turnPhase: pendingAdmission
-      ? state.turnPhase
-      : execution.turnId
-        ? 'streaming'
-        : execution.phase === 'starting'
-          ? 'awaiting'
-          : 'idle',
+    turnPhase: pendingAdmission ? state.turnPhase : runtimeSnapshotTurnPhase(execution),
     activeTurnId: execution.turnId,
     latestTurnId: execution.latestTurnId,
     turnOutcome: pendingAdmission ? state.turnOutcome : execution.outcome,
@@ -381,7 +376,7 @@ export function reduceRuntimeTaskLifecycle(
       }
 
     case 'turn_settled': {
-      if (event.turnId && state.activeTurnId && event.turnId !== state.activeTurnId) {
+      if (isOtherRuntimeTurn(state.activeTurnId, event.turnId)) {
         return state
       }
       return {

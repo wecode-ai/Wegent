@@ -202,7 +202,7 @@ async fn run_job_queue<F, J>(
             in_flight.shutdown().await;
             return;
         };
-        if shutdown.is_shutting_down() {
+        if shutdown.is_terminating() {
             in_flight.shutdown().await;
             return;
         }
@@ -446,7 +446,7 @@ async fn wait_for_deadline(
         if now >= deadline {
             return DeadlineWait::Expired;
         }
-        if shutdown.is_shutting_down() {
+        if shutdown.is_terminating() {
             return DeadlineWait::Cancelled;
         }
         let step = (deadline - now).min(Duration::from_secs(1));

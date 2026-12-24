@@ -3,6 +3,7 @@ import { gzipSync, strToU8 } from 'fflate'
 import { io } from 'socket.io-client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { createPredictionCache, createReplyPredictions } from './replyPredictions'
 import { RuntimeStream } from './runtimeStream'
 import { RuntimeApi } from './runtimeApi'
 import { loadMobileWorkspaceChanges } from './mobileWorkspaceGit'
@@ -10,6 +11,7 @@ import { installReactNativeAbortGlobals } from '../../test/reactNativeAbortContr
 import type { DeviceInfo } from '@/types/runtime'
 import type { LocalRuntime } from './localRuntime'
 
+vi.mock('expo-crypto', () => ({ randomUUID: () => 'prediction-uuid' }))
 vi.mock('socket.io-client', () => ({ io: vi.fn() }))
 
 const config = {
@@ -133,6 +135,69 @@ describe('RuntimeStream', () => {
       stream.request('runtime.tasks.list', {}, 'mobile-local:another:account')
     ).rejects.toThrow('尚未就绪')
     expect(emit).not.toHaveBeenCalled()
+  })
+
+  it('predicts only on the session owner and reuses the result until the next turn', async () => {
+    const phone = 'mobile-local:phone:account'
+    const request = vi.fn().mockResolvedValue({ suggestion: '  手机建议 ' })
+    const local = {
+      ownsDevice: (id: string) => id === phone,
+      request,
+      onEvent: () => vi.fn(),
+      onRecovery: () => vi.fn(),
+    } as unknown as LocalRuntime
+    const stream = await createStream(config, () => [], local)
+    const phoneResults = createPredictionCache()
+    const predictions = createReplyPredictions(stream, config, () => 'fresh-token', phoneResults)
+    const signal = new AbortController().signal
+    const address = { deviceId: phone, taskId: 'task', workspacePath: '/work' }
+    expect(await predictions(address, 'one').request(signal)).toBe('手机建议')
+    expect(request).toHaveBeenCalledWith(
+      'runtime.text.predict_reply',
+      { ...address, requestId: 'reply-prediction-prediction-uuid', latestTurnId: 'one' },
+      30_000
+    )
+    expect(emit).not.toHaveBeenCalled()
+    const remote = {
+      ...address,
+      deviceId: 'cloud-owner',
+      runtimeHandle: {
+        modelSelection: {
+          modelName: 'shared',
+          modelType: 'user',
+          options: { weworkCloudModelNamespace: 'default', weworkCloudModelResourceUserId: '7' },
+        },
+      },
+    }
+    emit.mockImplementation((_name, _payload, ack) =>
+      ack({ ok: true, result: { suggestion: '远端建议' } })
+    )
+    const target = predictions(remote, 'one')
+    expect(await target.request(signal)).toBe('远端建议')
+    expect(emit.mock.calls[0]![1]).toMatchObject({
+      method: 'runtime.text.predict_reply',
+      device_id: 'cloud-owner',
+      params: {
+        ...remote,
+        latestTurnId: 'one',
+        modelConfig: {
+          model_id: 'shared',
+          api_key: 'fresh-token',
+          default_headers: { 'X-Wegent-Model-User-Id': '7' },
+        },
+      },
+    })
+    expect(await predictions(remote, 'one').request(signal)).toBe('远端建议')
+    target.accept()
+    expect(await predictions(remote, 'one').request(signal)).toBeNull()
+    expect(emit).toHaveBeenCalledOnce()
+    expect(await predictions(remote, 'two').request(signal)).toBe('远端建议')
+    expect(emit).toHaveBeenCalledTimes(2)
+    predictions(address, 'one').accept()
+    const switched = createReplyPredictions(stream, config, () => 'other-token', phoneResults)
+    expect(await switched(address, 'one').request(signal)).toBeNull()
+    expect(switched(remote, 'two').owner).not.toBe(predictions(remote, 'two').owner)
+    expect(request).toHaveBeenCalledOnce()
   })
 
   it('publishes cloud status without reconnecting a phone transcript', async () => {
@@ -332,6 +397,7 @@ describe('RuntimeStream', () => {
         timeout_seconds: branch ? 10 : 30,
         params: {
           command_key: branch ? 'git_branch' : 'git_branch_diff',
+          ...(branch ? {} : { args: ['summary'] }),
           path: '/worktrees/repo',
           timeout_seconds: branch ? 10 : 30,
           max_output_bytes: branch ? 4096 : 5 * 1024 * 1024,
@@ -344,7 +410,7 @@ describe('RuntimeStream', () => {
           exit_code: 0,
           stdout: branch
             ? 'feature/review\n'
-            : 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+新内容\n',
+            : [{ path: 'a', status: 'modified', additions: 1, deletions: 1 }],
           stderr: '',
         },
       })
@@ -362,11 +428,14 @@ describe('RuntimeStream', () => {
         signal
       )
     ).resolves.toMatchObject({
-      branchName: 'feature/review',
       fileCount: 1,
       additions: 1,
       deletions: 1,
     })
+    expect(emit).toHaveBeenCalledOnce()
+    await expect(api.getWorkspaceGitBranch('cloud-owner', '/worktrees/repo', signal)).resolves.toBe(
+      'feature/review'
+    )
     expect(emit).toHaveBeenCalledTimes(2)
     expect(io).toHaveBeenCalledOnce()
     expect(fetch).not.toHaveBeenCalled()

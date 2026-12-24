@@ -12,10 +12,12 @@ use wegent_python_compat::json_compat;
 pub mod legacy_pipeline_recovery;
 pub mod task_creation;
 pub mod task_store;
+pub mod task_store_archive;
 pub mod task_store_background;
 pub mod task_store_cancel_statements;
 pub mod task_store_create;
 pub mod task_store_default;
+pub mod task_store_delete;
 pub mod task_store_edit;
 pub mod task_store_executor_reference;
 pub mod task_store_history;
@@ -50,3 +52,4 @@ pub mod subscription_workspaces;
 
 /// Maximum number of ancestors visited while resolving fork history.
 pub const MAX_FORK_DEPTH: u32 = 50;
+pub mod workspace_detail;

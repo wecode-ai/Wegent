@@ -179,6 +179,7 @@ mod mcp_approval_context;
 mod mcp_apps;
 mod multi_worktree;
 mod notifications;
+mod order_queue;
 mod orphan_archives;
 mod personal_pipeline;
 mod personal_stand_in;
@@ -191,6 +192,7 @@ mod project_coordination_commands;
 mod project_coordination_execution;
 mod project_coordinator;
 mod project_preparation;
+mod project_programs;
 mod project_router;
 mod queries;
 mod queries_projection;
@@ -245,6 +247,7 @@ mod stand_in_subagents;
 pub(super) use stand_in_subagents::{
     NATIVE_CHILDREN, NATIVE_CHILD_PARENT_OUTCOME, NATIVE_CHILD_RESULTS,
 };
+mod stand_in_outcome;
 mod stand_in_task_permissions;
 mod stand_in_task_results;
 mod stand_in_tasks;
@@ -256,7 +259,9 @@ mod stand_in_work;
 mod stand_in_workspace;
 mod submitted_model;
 mod supervisor;
-use concurrency::{ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler};
+use concurrency::{
+    QueuedTurnSnapshot, ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler,
+};
 
 mod assistant_history_pagination;
 mod generated_issue_title;
@@ -628,10 +633,12 @@ pub struct RuntimeWorkRpcHandler {
     event_tx: Option<broadcast::Sender<Value>>,
     next_execution_id: Arc<AtomicU64>,
     task_send_gates: collection::TaskSendGates,
+    diff_pages: Arc<crate::local::git_commands::file_pages::FilePages>,
     worktree_lifecycle_gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
     goal_status_revisions:
         Arc<Mutex<HashMap<String, Weak<Mutex<goal_status::GoalStatusRevision>>>>>,
     cancelled_pending_sends: Arc<Mutex<HashMap<String, HashSet<String>>>>,
+    archiving_tasks: Arc<Mutex<HashMap<String, usize>>>,
     stand_in_lifecycle_gate: Arc<Mutex<()>>,
     assistant_execution_placements: Arc<Mutex<stand_in_lifecycle::ExecutionPlacements>>,
     remote_role_result_hints:
@@ -701,6 +708,7 @@ pub struct RuntimeWorkRpcHandler {
     backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
     verified_connection_owner: runtime_owner::ConnectionOwnerCache,
     connection_owner_initialization: Arc<AsyncMutex<()>>,
+    project_programs: project_programs::Host,
     connection_owner_verification: Arc<runtime_owner::OwnerVerification>,
     remote_comment_scope_cache:
         Arc<Mutex<Option<stand_in_issue_follow::passive::RemoteCommentScopeCache>>>,
@@ -735,12 +743,14 @@ struct WorktreeReconciliationState {
 }
 
 struct ActiveLocalExecution {
+    delegation: Option<Box<stand_in_outcome::AcceptedDelegation>>,
     platform_task: Option<(
         String,
         Arc<dyn wegent_execution_contracts::ipc::PlatformTurn>,
     )>,
     execution_id: u64,
     request: Option<ExecutionRequest>,
+    generated_user_start: Option<Arc<std::sync::Once>>,
     stop_requested: bool,
     stop_acknowledged: bool,
     cancel: oneshot::Sender<()>,
@@ -762,6 +772,7 @@ struct PreparingTurn {
     client_user_message_id: Option<String>,
     owner_request: Option<Value>,
     quota_recheck: Option<Arc<quota_recovery::QuotaRecheckCancellation>>,
+    reservation_owner: Option<ReservationOwner>,
     issue_grant_owner: Option<ReservationOwner>,
     cancellation_requested: bool,
 }
@@ -1312,9 +1323,11 @@ impl RuntimeWorkRpcHandler {
             event_tx,
             next_execution_id: Arc::new(AtomicU64::new(1)),
             task_send_gates: collection::TaskSendGates::default(),
+            diff_pages: Default::default(),
             worktree_lifecycle_gates: Arc::new(Mutex::new(HashMap::new())),
             goal_status_revisions: Arc::new(Mutex::new(HashMap::new())),
             cancelled_pending_sends: Arc::new(Mutex::new(HashMap::new())),
+            archiving_tasks: Arc::default(),
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),
             assistant_execution_placements: Arc::default(),
             remote_role_result_hints: Arc::default(),
@@ -1387,6 +1400,7 @@ impl RuntimeWorkRpcHandler {
             backend_connection,
             verified_connection_owner,
             connection_owner_initialization: Arc::new(AsyncMutex::new(())),
+            project_programs: Default::default(),
             connection_owner_verification: Arc::default(),
             remote_comment_scope_cache: Arc::new(Mutex::new(None)),
             portable_scope: Arc::new(Mutex::new(None)),

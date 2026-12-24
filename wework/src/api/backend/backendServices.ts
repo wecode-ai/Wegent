@@ -35,6 +35,7 @@ import {
   createCloudRuntimeIpcClient,
   createSocketClient,
   type CloudRuntimeIpcClient,
+  type SocketAccount,
 } from '@wegent/chat-core'
 import { createRuntimeComposerApi } from '@wegent/chat-core/runtime-composer-api'
 import { buildInstalledPluginProjectCatalog } from '@wegent/collaboration'
@@ -55,6 +56,7 @@ export interface BackendWorkbenchServicesOptions {
   socketBaseUrl: string
   socketPath: string
   getToken: () => string | null
+  account?: SocketAccount
   redirectOnUnauthorized?: boolean
   transportKind?: ExecutorTransportKind
   runtimeIpc?: CloudRuntimeIpcClient
@@ -72,6 +74,7 @@ export function createBackendWorkbenchServices(
   const client = createHttpClient({
     baseUrl: apiBaseUrl,
     getToken: resolveToken,
+    signal: options.account?.signal,
     redirectOnUnauthorized: options.redirectOnUnauthorized,
   })
   const deviceApi = createDeviceApi(client)
@@ -84,11 +87,13 @@ export function createBackendWorkbenchServices(
     socketBaseUrl: () => socketBaseUrl,
     path: socketPath,
     namespace: '/chat',
+    account: options.account,
     getToken: resolveToken,
     auth: { client_origin: WEWORK_CLIENT_ORIGIN },
     logger: console,
   })
   const projectChatClient = createProjectChatClient({
+    account: options.account,
     requestRunnerSelection: request => requestRunnerSelection(request as RunnerSelectionRequest),
     socketBaseUrl,
     socketPath,
@@ -120,6 +125,7 @@ export function createBackendWorkbenchServices(
   const composerRuntimeIpc =
     options.runtimeIpc ??
     createCloudRuntimeIpcClient({
+      account: options.account,
       socketBaseUrl,
       socketPath,
       getToken: resolveToken,
@@ -161,18 +167,6 @@ export function createBackendWorkbenchServices(
     return api
   }
   const listAllRuntimeWork = runtimeWorkApi.listRuntimeWork
-  runtimeWorkApi.openPlatformTask = (
-    deviceId,
-    platformTaskId,
-    expectedApiBaseUrl,
-    expectedUserId
-  ) =>
-    ownerRuntimeApi(deviceId).openPlatformTask(
-      deviceId,
-      platformTaskId,
-      expectedApiBaseUrl,
-      expectedUserId
-    )
   runtimeWorkApi.getRuntimeTask = (address, requestOptions) =>
     ownerRuntimeApi(address.deviceId).getRuntimeTask(address, requestOptions)
   runtimeWorkApi.listRuntimeWork = options =>
@@ -212,6 +206,18 @@ export function createBackendWorkbenchServices(
     taskApi,
     deviceApi,
     deliveryApi,
+    subscribeProgramChanges: (deviceId, subscription, wake) =>
+      composerRuntimeIpc.subscribe(({ event, payload }) => {
+        if (
+          event === 'executor.event_lagged' ||
+          (event === 'runtime.project_programs.changed' &&
+            payload.deviceId === deviceId &&
+            payload.subscription === subscription)
+        )
+          wake()
+      }),
+    projectProgramRequest: (deviceId, payload) =>
+      composerRuntimeIpc.request('runtime.project_programs.manage', payload, deviceId),
     projectWorkbenchRequest: (path, init) => {
       if (!path.startsWith('/api/v1/')) throw new Error('Unexpected project workbench endpoint')
       return client.requestJson(path.slice('/api'.length), init)

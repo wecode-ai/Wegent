@@ -3,10 +3,7 @@
 
 //! Immutable packages use the existing private plugin bucket and object keys.
 
-use crate::{
-    minio_client::{self, MinioConfig, StorageError},
-    s3_signing,
-};
+use crate::minio_client::{self, MinioConfig, StorageError};
 use anyhow::{Result, bail};
 use wegent_backend_config::env_or_dotenv;
 
@@ -57,6 +54,27 @@ impl Storage {
             http: minio_client::build_client()?,
         })
     }
+    /// Remove only superseded staging objects, after the catalog transaction commits.
+    /// Slow storage must not hold up an approved release or delay the upload ticket.
+    pub fn discard_staging(keys: Vec<String>) {
+        if keys.is_empty() {
+            return;
+        }
+        tokio::spawn(async move {
+            use futures_util::{StreamExt, stream};
+            let Ok(store) = Self::new() else { return };
+            let remove = stream::iter(keys).for_each_concurrent(4, |key| {
+                let store = &store;
+                async move {
+                    if key.starts_with("plugins/staging/") {
+                        let _ = store.delete(&key).await;
+                    }
+                }
+            });
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(10), remove).await;
+        });
+    }
+
     pub async fn get(&self, key: &str) -> Result<Vec<u8>> {
         minio_client::get_object(&self.http, &self.config, key)
             .await
@@ -68,6 +86,10 @@ impl Storage {
             .map_err(|_| anyhow::anyhow!("Plugin package rollback could not be completed"))
     }
     pub async fn put(&self, key: &str, bytes: &[u8]) -> Result<bool> {
+        self.put_immutable(key, bytes, "application/zip").await
+    }
+
+    pub async fn put_immutable(&self, key: &str, bytes: &[u8], content_type: &str) -> Result<bool> {
         match minio_client::stat_object(&self.http, &self.config, key).await {
             Ok(()) => {
                 if self.get(key).await? != bytes {
@@ -78,68 +100,18 @@ impl Storage {
             Err(StorageError::NotFound) => {}
             Err(_) => bail!("Plugin package store is unavailable"),
         }
-        self.ensure_bucket().await?;
+        minio_client::ensure_or_create_bucket(&self.http, &self.config)
+            .await
+            .map_err(|_| anyhow::anyhow!("Plugin bucket could not be prepared"))?;
         minio_client::put_object_with_content_type(
             &self.http,
             &self.config,
             key,
             bytes,
-            "application/zip",
+            content_type,
         )
         .await
         .map_err(|_| anyhow::anyhow!("Plugin package could not be stored"))?;
         Ok(true)
-    }
-    async fn ensure_bucket(&self) -> Result<()> {
-        let config = &self.config;
-        let host = config.host();
-        let uri = format!("/{}", config.bucket);
-        let url = format!("{}://{host}{uri}", config.scheme());
-        let signed = s3_signing::sign(
-            &config.access_key,
-            &config.secret_key,
-            &config.region,
-            host,
-            "HEAD",
-            &uri,
-            &s3_signing::amz_timestamp_now(),
-        );
-        let response = self
-            .http
-            .as_reqwest()
-            .head(&url)
-            .header("authorization", signed.authorization)
-            .header("x-amz-content-sha256", signed.content_sha256)
-            .header("x-amz-date", signed.amz_date)
-            .send()
-            .await?;
-        if response.status().is_success() {
-            return Ok(());
-        }
-        if response.status().as_u16() != 404 {
-            bail!("Plugin bucket could not be inspected")
-        }
-        let signed = s3_signing::sign(
-            &config.access_key,
-            &config.secret_key,
-            &config.region,
-            host,
-            "PUT",
-            &uri,
-            &s3_signing::amz_timestamp_now(),
-        );
-        let response = self
-            .http
-            .as_reqwest()
-            .put(url)
-            .header("authorization", signed.authorization)
-            .header("x-amz-content-sha256", signed.content_sha256)
-            .header("x-amz-date", signed.amz_date)
-            .send()
-            .await?;
-        if !response.status().is_success() {
-            bail!("Plugin bucket could not be created")
-        }
-        Ok(())
     }
 }

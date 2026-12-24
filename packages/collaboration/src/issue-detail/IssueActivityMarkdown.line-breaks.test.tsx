@@ -114,6 +114,60 @@ it('keeps streamed list rows mounted when inline Markdown arrives', async () => 
   expect(container.querySelector('li')?.getAttribute('data-source-line')).toBe('1')
 })
 
+it('keeps a streamed list in its Markdown context across appends and rewrites', async () => {
+  const render = (content: string) =>
+    act(async () => root.render(<AssistantMarkdown content={content} isStreaming />))
+
+  const list = '- First\n\n- Second'
+  await render(`~~~text\nExample\n\n${list}`)
+  expect(container.querySelector('li')).toBeNull()
+  expect(container.textContent).toContain('- Second')
+
+  const reply = `**Summary**\n\n${list}`
+  await render(reply)
+  const first = container.querySelector('li')
+  expect(first?.textContent).toContain('First')
+  await render(`${reply}\n\n- Third`)
+  expect(container.querySelector('strong')?.textContent).toBe('Summary')
+  expect(container.querySelectorAll('ul')).toHaveLength(1)
+  expect(container.querySelectorAll('li')).toHaveLength(3)
+  await render(`${reply}\n\n- Third\n\nDone.`)
+  expect(container.querySelector('li')).toBe(first)
+  expect(container.querySelector('ul + p')?.textContent).toBe('Done.')
+})
+
+it('opens workspace files at the lines linked in an assistant reply', async () => {
+  const onOpenFile = vi.fn()
+  const content = [
+    '[source](src/runtime/mcp.rs#L583)',
+    '[range](./src/a%20b.rs#L2-L4)',
+    '[literal](src/name%23L5)',
+    '[absolute](file:///workspace/main.rs#L9)',
+    '[legacy](src/main.rs:12-14)',
+    '[web](https://example.com/src/main.rs#L7)',
+  ].join(' ')
+  await act(async () =>
+    root.render(<AssistantMarkdown content={content} onOpenFile={onOpenFile} />)
+  )
+
+  const links = container.querySelectorAll<HTMLButtonElement>(
+    'button[data-testid="assistant-markdown-link"]'
+  )
+  await act(async () => {
+    for (const link of links) link.click()
+  })
+  expect(onOpenFile.mock.calls).toEqual([
+    ['src/runtime/mcp.rs', { lineStart: 583 }],
+    ['./src/a b.rs', { lineStart: 2, lineEnd: 4 }],
+    ['src/name#L5'],
+    ['/workspace/main.rs', { lineStart: 9 }],
+    ['src/main.rs', { lineStart: 12, lineEnd: 14 }],
+  ])
+  expect(container.querySelector('a')?.getAttribute('href')).toBe(
+    'https://example.com/src/main.rs#L7'
+  )
+})
+
 it('filters link protocols when a streamed plain list gains links', async () => {
   const render = (content: string) =>
     act(async () => root.render(<AssistantMarkdown content={content} isStreaming />))
@@ -248,13 +302,14 @@ it('coalesces streamed Markdown appends with a desktop flush interval', async ()
     windowMarkdown: true,
     streamingTextFlushIntervalMs: 125,
   }
-  const render = (content: string, isStreaming = true) =>
+  const render = (content: string, isStreaming = true, batched = false) =>
     act(async () =>
       root.render(
         <MarkdownServicesProvider value={services}>
           <AssistantMarkdown
             content={content}
             isStreaming={isStreaming}
+            textBatched={batched}
             renderVisualization={() => null}
           />
         </MarkdownServicesProvider>
@@ -291,6 +346,15 @@ it('coalesces streamed Markdown appends with a desktop flush interval', async ()
   expect(container.querySelector('p')).toBe(paragraph)
   await advance(250)
   expect(container.textContent).toBe('Rewritten text with the final tail')
+
+  for (const suffix of [' three', ' three four']) {
+    const published = 'Rewritten text with the final tail' + suffix
+    await render(published, true, true)
+    expect(container.textContent).toBe(published)
+    await render(published + ' pending')
+    expect(container.textContent).toBe(published)
+    expect(container.querySelector('p')).toBe(paragraph)
+  }
 })
 
 it('renders tables and following paragraphs in completed desktop Markdown', async () => {

@@ -40,6 +40,34 @@ pub(super) async fn prepare(
     access: &ItemReadAccess,
     position: &Position,
 ) -> MysqlResult<Result<Reordering, FastApiError>> {
+    prepare_inner(tx, scope, item, access, position).await
+}
+
+pub(super) async fn prepare_status(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    scope: &Scope<'_>,
+    item: &repository::Item,
+    access: &ItemReadAccess,
+    position: &Position,
+) -> MysqlResult<Result<StatusOrder, FastApiError>> {
+    prepare_inner(tx, scope, item, access, position)
+        .await
+        .map(|r| {
+            r.map(|plan| StatusOrder {
+                plan,
+                id: item.entity.id.clone(),
+                old: item.entity.sort_order,
+            })
+        })
+}
+
+async fn prepare_inner(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    scope: &Scope<'_>,
+    item: &repository::Item,
+    access: &ItemReadAccess,
+    position: &Position,
+) -> MysqlResult<Result<Reordering, FastApiError>> {
     if !access
         .role
         .as_deref()
@@ -71,8 +99,29 @@ pub(super) async fn prepare(
     } else {
         None
     };
+
     let filter = sibling_filter(scope, parent_id);
     Ok(Ok(plan(tx, &filter, anchor).await?))
+}
+
+// The status update already advanced the moved item’s version.
+pub(super) struct StatusOrder {
+    plan: Reordering,
+    id: String,
+    old: i64,
+}
+impl StatusOrder {
+    pub(super) async fn persist(
+        self,
+        tx: &mut brz_mysql::MysqlTransactionService,
+    ) -> MysqlResult<()> {
+        let own = self.plan.own_order;
+        self.plan.persist(tx).await?;
+        if own != self.old {
+            tx.execute(format!("UPDATE loop_items SET sort_order={own}, updated_at=now() WHERE loop_items.id = {}",quote_sql_literal(&self.id)),()).await?;
+        }
+        Ok(())
+    }
 }
 
 fn sibling_filter(scope: &Scope<'_>, parent: &str) -> String {
@@ -154,6 +203,21 @@ async fn plan(
 // Both slices start with the nearest neighbor. The first untouched row on
 // each side is an exclusive bound, including in a run of identical ranks.
 fn rebalance(left: &[Sibling], right: &[Sibling], limit: usize) -> Option<Reordering> {
+    // A full board reorder assigns consecutive, zero-based ranks. When this
+    // window contains the whole dense list except the moving row, fill its
+    // vacated rank instead of creating a sparse gap. Hidden siblings count.
+    if left.len() < limit && right.len() < limit {
+        let mut previous = -1;
+        let last = (left.len() + right.len()) as i64;
+        if left.iter().rev().chain(right).all(|row| {
+            let dense = previous < row.order && row.order <= last;
+            previous = row.order;
+            dense
+        }) {
+            return Some(reindex(left, right, 0, 1));
+        }
+    }
+
     for radius in 1..limit {
         for (l, r) in [(radius, 0), (0, radius), (radius, radius)] {
             let (l, r) = (l.min(left.len()), r.min(right.len()));
@@ -170,24 +234,44 @@ fn rebalance(left: &[Sibling], right: &[Sibling], limit: usize) -> Option<Reorde
                 (None, Some(b)) => b - step * (slots - 1),
                 (None, None) => -step * l as i64,
             };
-            let mut changes = Vec::new();
-            for (i, s) in left[..l].iter().rev().chain(&right[..r]).enumerate() {
-                let new_order = start + (i + usize::from(i >= l)) as i64 * step;
-                if s.order != new_order {
-                    changes.push(Move {
-                        id: s.id.clone(),
-                        version: s.version,
-                        new_order,
-                    });
-                }
-            }
-            return Some(Reordering {
-                changes,
-                own_order: start + l as i64 * step,
-            });
+            return Some(reindex(&left[..l], &right[..r], start, step));
         }
     }
     None
+}
+
+fn reindex(left: &[Sibling], right: &[Sibling], start: i64, step: i64) -> Reordering {
+    let l = left.len();
+    let mut changes = Vec::new();
+    for (i, s) in left.iter().rev().chain(right).enumerate() {
+        let new_order = start + (i + usize::from(i >= l)) as i64 * step;
+        if s.order != new_order {
+            changes.push(Move {
+                id: s.id.clone(),
+                version: s.version,
+                new_order,
+            });
+        }
+    }
+    Reordering {
+        changes,
+        own_order: start + l as i64 * step,
+    }
+}
+
+pub(crate) async fn persist_board_order(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    changes: Vec<(String, i64, i64)>,
+) -> MysqlResult<()> {
+    let changes = changes
+        .into_iter()
+        .map(|(id, version, new_order)| Move {
+            id,
+            version,
+            new_order,
+        })
+        .collect::<Vec<_>>();
+    persist_moves(tx, &changes).await
 }
 
 impl Reordering {
@@ -195,18 +279,24 @@ impl Reordering {
         self,
         tx: &mut brz_mysql::MysqlTransactionService,
     ) -> MysqlResult<()> {
-        // Bound SQL size while locking only the rows that move. A stale
-        // version aborts the assignment and rolls back earlier batches.
-        for batch in self.changes.chunks(128) {
-            let result = tx.execute(update_sql(batch), ()).await?;
-            if result.rows_affected != batch.len() as u64 {
-                return Err(brz_mysql::MysqlError::InvalidQuery {
-                    reason: super::VERSION_CONFLICT.into(),
-                });
-            }
-        }
-        Ok(())
+        persist_moves(tx, &self.changes).await
     }
+}
+
+async fn persist_moves(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    changes: &[Move],
+) -> MysqlResult<()> {
+    // A stale version aborts the entire operation, including earlier batches.
+    for batch in changes.chunks(128) {
+        let result = tx.execute(update_sql(batch), ()).await?;
+        if result.rows_affected != batch.len() as u64 {
+            return Err(brz_mysql::MysqlError::InvalidQuery {
+                reason: super::VERSION_CONFLICT.into(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn update_sql(batch: &[Move]) -> String {
@@ -257,6 +347,24 @@ mod tests {
                 && result.changes[1].new_order < result.own_order
                 && result.own_order < 0
         );
+    }
+
+    #[test]
+    fn moving_first_before_last_preserves_dense_ranks_including_hidden_siblings() {
+        let rows = siblings([1, 2, 3, 4]);
+        for count in [2, 4] {
+            let mut left = siblings([1, 2, 3, 4]);
+            left.truncate(count - 1);
+            left.reverse();
+            let order = rebalance(&left, &rows[count - 1..count], 16).unwrap();
+            assert_eq!(order.own_order, (count - 1) as i64);
+            assert_eq!(order.changes.len(), count - 1);
+            for (i, change) in order.changes.iter().enumerate() {
+                assert_eq!(change.id, rows[i].id);
+                assert_eq!(change.version, rows[i].version);
+                assert_eq!(change.new_order, i as i64);
+            }
+        }
     }
 
     #[tokio::test]

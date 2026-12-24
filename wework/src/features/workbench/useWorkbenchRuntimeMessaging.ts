@@ -1,4 +1,4 @@
-import { listRuntimeProviders } from '@/providers'
+import { findRuntimeProvider, listRuntimeProviders } from '@/providers'
 import { formatOperationError } from '@/lib/operation-error'
 import {
   loadRuntimeFileChangesDiff,
@@ -32,6 +32,8 @@ import {
   remoteAttachmentIds,
 } from '@/lib/runtime-attachments'
 import { normalizeRuntimeWorkspacePath, runtimeProjectUiId } from '@/lib/runtime-project'
+import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
+import { findRuntimeProjectWorkByUiId } from '@wegent/chat-core/runtime-task-lookup'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import {
   resolveRuntimeTaskWorkspaceBinding,
@@ -50,6 +52,7 @@ import {
 import {
   findWorkbenchDevice,
   getActiveWorkbenchDeviceId,
+  getWorkbenchDeviceAliasIndex,
   getWorkbenchDeviceDisplayName,
   getWorkbenchDeviceUnavailableDisplayName,
   isWorkbenchDeviceOnline,
@@ -191,20 +194,21 @@ function runtimeAttachmentsUseRemoteFilesystem(
   deviceId: string,
   devices: WorkbenchState['devices']
 ): boolean {
-  const device = devices.find(item => item.device_id === deviceId)
+  const position = getWorkbenchDeviceAliasIndex(devices).get(deviceId)
+  if (position === null) throw new Error(i18n.t('standIn.errors.executor_ambiguous'))
+  const device = position === undefined ? undefined : devices[position]
   return device?.device_type === 'cloud' || device?.device_type === 'remote'
 }
 
 async function prepareRuntimeAttachmentRecordsForDevice(
-  deviceId: string,
-  devices: WorkbenchState['devices'],
+  remote: boolean,
   attachments: Attachment[],
   uploadLocalAttachmentToCloud?: (attachment: Attachment) => Promise<Attachment>
 ): Promise<Attachment[]> {
   const prepared = await resolvePreparingAttachments(attachments, filename =>
     i18n.t('workbench.attachment_preparation_unavailable', { filename })
   )
-  if (!runtimeAttachmentsUseRemoteFilesystem(deviceId, devices)) return prepared
+  if (!remote) return prepared
   return (await prepareCloudAttachments(prepared, uploadLocalAttachmentToCloud)).attachments
 }
 
@@ -215,17 +219,16 @@ export async function prepareRuntimeAttachmentsForDevice(
   attachments: Attachment[] = [],
   uploadLocalAttachmentToCloud?: (attachment: Attachment) => Promise<Attachment>
 ): Promise<RuntimeAttachmentTransport> {
+  if (!attachments.length) return { attachmentIds: [...new Set(attachmentIds)], attachments: [] }
+  const remote = runtimeAttachmentsUseRemoteFilesystem(deviceId, devices)
   const prepared = await prepareRuntimeAttachmentRecordsForDevice(
-    deviceId,
-    devices,
+    remote,
     attachments,
     uploadLocalAttachmentToCloud
   )
   return {
     attachmentIds: [...new Set([...attachmentIds, ...remoteAttachmentIds(prepared)])],
-    attachments: runtimeAttachmentsUseRemoteFilesystem(deviceId, devices)
-      ? prepared
-      : localRuntimeAttachments(prepared),
+    attachments: remote ? prepared : localRuntimeAttachments(prepared),
   }
 }
 
@@ -240,8 +243,7 @@ export async function prepareRuntimeQuestionResponse(
       Object.entries(response.answers).map(async ([id, answer]) => {
         if (!answer.attachments?.length) return [id, answer]
         const attachments = await prepareRuntimeAttachmentRecordsForDevice(
-          deviceId,
-          devices,
+          runtimeAttachmentsUseRemoteFilesystem(deviceId, devices),
           answer.attachments,
           uploadLocalAttachmentToCloud
         )
@@ -326,6 +328,16 @@ export function runtimeSendError(error: unknown, fallback: string): string {
     : formatOperationError(error, fallback)
 }
 
+function runtimeRejectionError(
+  response: { error?: string | null; code?: string | null; errorCode?: string | null },
+  fallback: string
+): Error {
+  return Object.assign(new Error(response.error || fallback), {
+    ...(response.code ? { code: response.code } : {}),
+    ...(response.errorCode ? { errorCode: response.errorCode } : {}),
+  })
+}
+
 export function runtimeThreadId(address?: RuntimeTaskAddress | null): string | null {
   if (typeof address?.threadId === 'string' && address.threadId.trim()) {
     return address.threadId
@@ -334,6 +346,17 @@ export function runtimeThreadId(address?: RuntimeTaskAddress | null): string | n
   if (!isRecord(handle)) return null
   const threadId = handle.sessionId ?? handle.session_id ?? handle.threadId ?? handle.thread_id
   return typeof threadId === 'string' && threadId.trim() ? threadId : null
+}
+
+function temporaryChatSideSource(source?: RuntimeTaskAddress | null): RuntimeTaskAddress | null {
+  if (!source) return null
+  const { deviceId, taskId, workspacePath } = source
+  if (!deviceId?.trim() || !taskId?.trim() || !workspacePath?.trim()) return null
+  // The owning executor resolves the ACP session from its saved provider binding.
+  if (findRuntimeProvider(source.runtime)?.id === 'acp') {
+    return { deviceId, taskId, workspacePath, runtime: 'acp' }
+  }
+  return runtimeThreadId(source) ? source : null
 }
 
 export function resolveTemporaryChatSource(
@@ -383,7 +406,7 @@ export async function loadTemporaryChatSource(
   listRuntimeWork: () => Promise<RuntimeWorkListResponse>
 ): Promise<RuntimeTaskAddress | null> {
   const cachedSource = resolveTemporaryChatSource(source, runtimeWork)
-  if (!cachedSource || runtimeThreadId(cachedSource)) return cachedSource
+  if (!cachedSource || temporaryChatSideSource(cachedSource)) return cachedSource
   return resolveTemporaryChatSource(cachedSource, await listRuntimeWork())
 }
 
@@ -716,7 +739,9 @@ export function useWorkbenchRuntimeMessaging({
       const { address } = request
       const isCurrentTask =
         state.currentRuntimeTask && isSameRuntimeTaskIdentity(state.currentRuntimeTask, address)
-      if (!isCurrentTask) return false
+      if (!isCurrentTask && address.runtime !== 'acp') return false
+      const taskSelection = resolveRuntimeTaskModelSelection(address)
+      if (!isCurrentTask && !taskSelection.billingModelUnavailable) return false
       if (
         isAsyncRequestUserInputPayload(
           pendingRequestUserInputPayload(getRuntimeConversationMessages(address))
@@ -726,6 +751,14 @@ export function useWorkbenchRuntimeMessaging({
         // resolution and native validation still apply to the continuation.
         return false
       }
+      if (taskSelection.billingModelUnavailable) {
+        reportSendBlocked(
+          i18n.t('workbench.harness_model_required', '请选择可用的 Wework 模型'),
+          undefined,
+          options
+        )
+        return true
+      }
       const explicitSelection = explicitRequestModelSelection(request)
       const explicitCatalogModel = explicitSelection
         ? lookupCatalogModelForSelection(modelCatalogIndex, explicitSelection)
@@ -733,7 +766,6 @@ export function useWorkbenchRuntimeMessaging({
       if (explicitCatalogModel && !explicitCatalogModel.compatibilityDisabled) {
         return false
       }
-      const taskSelection = resolveRuntimeTaskModelSelection(address)
       // A ready per-task selection (including a replacement chosen in the pane)
       // is authoritative unless the request explicitly targets a disabled model.
       if (taskSelection.selectionReady && !explicitCatalogModel?.compatibilityDisabled) {
@@ -844,7 +876,7 @@ export function useWorkbenchRuntimeMessaging({
         }
         if (!isCurrent()) return false
         if (!response.accepted) {
-          throw Object.assign(new Error(response.error || '发送失败'), { code: response.code })
+          throw runtimeRejectionError(response, '发送失败')
         }
         if (response.sequenceQueued) {
           if (sendRequested) lifecycleStore.sendRejected(outboundRequest.address)
@@ -879,6 +911,8 @@ export function useWorkbenchRuntimeMessaging({
           lifecycleStore.sendAccepted(outboundRequest.address)
         }
         options?.onAccepted?.(response)
+        // Temporary conversations are absent from the task list and settle via their stream.
+        if (outboundRequest.ephemeral && !userInputResponse) return isCurrent()
         void refreshWorkLists().catch(error => {
           console.warn('[Wework] Runtime send accepted but work list refresh failed', {
             taskId: response.taskId ?? outboundRequest.address.taskId,
@@ -958,7 +992,7 @@ export function useWorkbenchRuntimeMessaging({
         sendRequested = true
         const response =
           await executorClient.runtime.interruptAndSendRuntimeMessage(outboundRequest)
-        if (!response.accepted) throw new Error(response.error || '打断并发送失败')
+        if (!response.accepted) throw runtimeRejectionError(response, '打断并发送失败')
         lifecycleStore.sendAccepted(outboundRequest.address)
         void refreshWorkLists().catch(error => {
           console.warn('[Wework] Interrupt-and-send accepted but work list refresh failed', {
@@ -1197,13 +1231,16 @@ export function useWorkbenchRuntimeMessaging({
       deviceWorkspaceIdOverride?: number | null
     ): { intent: PreparedRuntimeTaskIntent; activeDeviceId?: string } => {
       const activeProject = projectOverride === undefined ? state.currentProject : projectOverride
-      const selectedProjectWorkspace = findProjectDeviceWorkspace(
-        state.runtimeWork,
-        activeProject?.id,
-        deviceWorkspaceIdOverride === undefined
-          ? state.selectedDeviceWorkspaceId
-          : deviceWorkspaceIdOverride
-      )
+      const selectedProjectWorkspace =
+        deviceOverride || !activeProject
+          ? null
+          : findProjectDeviceWorkspace(
+              state.runtimeWork,
+              activeProject?.id,
+              deviceWorkspaceIdOverride === undefined
+                ? state.selectedDeviceWorkspaceId
+                : deviceWorkspaceIdOverride
+            )
       const selectedProjectDeviceId = worktreeWorkspaceDeviceId(selectedProjectWorkspace)
       const activeDeviceId =
         deviceOverride ||
@@ -1367,7 +1404,9 @@ export function useWorkbenchRuntimeMessaging({
                 modelType: overrideSelection.modelType,
                 modelOptions: overrideSelection.options ?? {},
               }
-          : {}
+          : intent.modelOptions
+            ? { modelOptions: intent.modelOptions }
+            : {}
         : null
       const executionModel = options?.taskCreateRequest?.modelId
         ? {
@@ -1395,12 +1434,16 @@ export function useWorkbenchRuntimeMessaging({
         intent.attachmentIds?.length || intent.attachments?.length
       )
       const mainSurface = options.openInMainPane !== false
+      const sourcePosition = options.sideSource
+        ? getWorkbenchDeviceAliasIndex(state.devices).get(options.sideSource.deviceId)
+        : undefined
+      const targetDevices = sourcePosition == null ? state.devices : [state.devices[sourcePosition]]
       const submission: ConversationLaunchProperties = {
         entry_point: options.origin?.type ?? options.entryPoint,
         launch_id: crypto.randomUUID(),
         execution_target: telemetryExecutionTarget(
           options.sideSource?.deviceId ?? activeDeviceId ?? '',
-          state.devices
+          targetDevices
         ),
         mode: launchMode(options.initialGoal, modelOptions),
         surface: mainSurface ? 'main' : 'non_main',
@@ -1480,17 +1523,22 @@ export function useWorkbenchRuntimeMessaging({
         projectId,
         runtime,
       })
-      const selectedProjectWorkspace = findProjectDeviceWorkspace(
-        state.runtimeWork,
-        projectId,
-        options?.deviceWorkspaceId === undefined
-          ? state.selectedDeviceWorkspaceId
-          : options.deviceWorkspaceId
-      )
+      const selectedProjectWorkspace =
+        options.sideSource || !projectId
+          ? null
+          : findProjectDeviceWorkspace(
+              state.runtimeWork,
+              projectId,
+              options?.deviceWorkspaceId === undefined
+                ? state.selectedDeviceWorkspaceId
+                : options.deviceWorkspaceId
+            )
       const selectedProjectDeviceId = worktreeWorkspaceDeviceId(selectedProjectWorkspace)
       const selectedRuntimeProject = projectId
-        ? state.runtimeWork?.projects.find(item => runtimeProjectUiId(item.project) === projectId)
-            ?.project
+        ? options.sideSource
+          ? findRuntimeProjectWorkByUiId(state.runtimeWork, projectId)?.project
+          : state.runtimeWork?.projects.find(item => runtimeProjectUiId(item.project) === projectId)
+              ?.project
         : null
       const hasDirectManagedWorkspaceTarget = Boolean(
         requestedManagedWorkspace &&
@@ -1652,7 +1700,9 @@ export function useWorkbenchRuntimeMessaging({
         attachments: intent.attachments ?? [],
       }
 
-      const targetDevice = findWorkbenchDevice(state.devices, optimisticDeviceId)
+      const targetDevice = options.runtimeExecutablePath
+        ? findWorkbenchDevice(state.devices, optimisticDeviceId)
+        : null
       const runtimeExecutablePath = runtimeExecutablePathForTarget({
         executablePath: options?.runtimeExecutablePath,
         targetDevice,
@@ -1770,20 +1820,29 @@ export function useWorkbenchRuntimeMessaging({
       const optimisticWorkspacePath = requestedManagedWorkspace
         ? undefined
         : (sourceWorkspacePath ?? selectedProjectWorkspace?.workspacePath)
+      const optimisticProjectId =
+        selectedProjectWorkspace?.projectId ??
+        (selectedRuntimeProject && !isDeviceRuntimeProject(selectedRuntimeProject)
+          ? (projectId ?? undefined)
+          : !selectedRuntimeProject && !selectedProjectWorkspace
+            ? (projectId ?? undefined)
+            : undefined)
       const optimisticWorkspace =
-        optimisticWorkspacePath && optimisticDeviceId
+        !options.ephemeral && optimisticWorkspacePath && optimisticDeviceId
           ? buildOptimisticRuntimeWorkspace({
               baseWorkspace: selectedProjectWorkspace,
               devices: state.devices,
               deviceId: optimisticDeviceId,
               workspacePath: optimisticWorkspacePath,
-              projectId,
+              projectId: optimisticProjectId ?? null,
+              hasProject: projectId != null,
               workspaceKind: undefined,
             })
           : null
-      const runtimeProject = projectId
-        ? (state.projects.find(project => project.id === projectId) ?? state.currentProject)
-        : null
+      const runtimeProject =
+        projectId && !options.ephemeral
+          ? (state.projects.find(project => project.id === projectId) ?? state.currentProject)
+          : null
       let rollbackPreparedRuntimeTask: (() => void | Promise<void>) | void
       try {
         const prepared = await options?.prepareRuntimeTask?.(optimisticAddress)
@@ -1826,7 +1885,7 @@ export function useWorkbenchRuntimeMessaging({
       // Presentation work must never leave a visible pending task without a runtime request.
       const launch = {
         ...submission,
-        execution_target: telemetryExecutionTarget(optimisticAddress.deviceId, state.devices),
+        execution_target: telemetryExecutionTarget(optimisticAddress.deviceId, targetDevices),
         has_attachments: hasTransportAttachments,
       } as const
       const firstTurnTelemetry = isTelemetryEnabled()
@@ -1867,7 +1926,7 @@ export function useWorkbenchRuntimeMessaging({
           const prepareAttachments = () =>
             prepareRuntimeAttachmentsForDevice(
               optimisticDeviceId,
-              state.devices,
+              targetDevices,
               intent.attachmentIds,
               intent.attachments,
               services.attachmentApi?.uploadLocalAttachmentToCloud
@@ -1907,10 +1966,10 @@ export function useWorkbenchRuntimeMessaging({
             if (response.accepted) {
               trackBusinessEvent('conversation_created', {
                 ...launch,
-                execution_target: telemetryExecutionTarget(
-                  response.deviceId || optimisticAddress.deviceId,
-                  state.devices
-                ),
+                execution_target:
+                  response.deviceId && response.deviceId !== optimisticAddress.deviceId
+                    ? telemetryExecutionTarget(response.deviceId, state.devices)
+                    : launch.execution_target,
               })
               firstTurnTelemetry?.({
                 deviceId: response.deviceId || optimisticAddress.deviceId,
@@ -1976,7 +2035,7 @@ export function useWorkbenchRuntimeMessaging({
           accepted: response.accepted,
         })
         if (!response.accepted) {
-          throw new Error(response.error || '发送失败')
+          throw runtimeRejectionError(response, '发送失败')
         }
         const runtimeHandle = mergeRuntimeTaskHandles(
           response.runtimeHandle,
@@ -2013,7 +2072,7 @@ export function useWorkbenchRuntimeMessaging({
         })
         const resolvedWorkspacePath = address.workspacePath ?? optimisticWorkspacePath
         const optimisticTaskStillSelected = runtimeTasks.isCurrentRuntimeTask(optimisticAddress)
-        if (!resolvedSameIdentity) {
+        if (!resolvedSameIdentity && optimisticWorkspace) {
           dispatch({ type: 'runtime_task_optimistic_removed', address: optimisticAddress })
         }
         if (resolvedWorkspacePath && !options?.ephemeral) {
@@ -2025,7 +2084,8 @@ export function useWorkbenchRuntimeMessaging({
               devices: state.devices,
               deviceId: address.deviceId,
               workspacePath: resolvedWorkspacePath,
-              projectId,
+              projectId: optimisticProjectId ?? null,
+              hasProject: projectId != null,
               workspaceKind: workspaceExecution?.workspace?.source,
             }),
             task: buildOptimisticRuntimeTask({
@@ -2149,7 +2209,9 @@ export function useWorkbenchRuntimeMessaging({
             }),
           })
         } else {
-          dispatch({ type: 'runtime_task_optimistic_removed', address: optimisticAddress })
+          if (!options.ephemeral) {
+            dispatch({ type: 'runtime_task_optimistic_removed', address: optimisticAddress })
+          }
           if (runtimeTasks.isCurrentRuntimeTask(optimisticAddress)) {
             runtimeTasks.clearCurrentRuntimeTaskView()
           }
@@ -2327,7 +2389,15 @@ export function useWorkbenchRuntimeMessaging({
         reportSendBlocked('请输入内容后再发送', undefined, options)
         return false
       }
-      const prepared = buildSendPayload(message, options?.attachments, options?.project)
+      const sideSource = temporaryChatSideSource(options?.source)
+      const prepared = buildSendPayload(
+        message,
+        options?.attachments,
+        options?.project,
+        undefined,
+        undefined,
+        sideSource?.deviceId
+      )
       const executionModel = options?.executionModel
       return sendPreparedRuntimeMessage(message, prepared.intent, prepared.activeDeviceId, {
         entryPoint: 'temporary_chat',
@@ -2340,7 +2410,7 @@ export function useWorkbenchRuntimeMessaging({
         modelSelection: executionModel?.modelId
           ? modelSelectionFromCreateRequest(executionModel)
           : undefined,
-        sideSource: options?.source && runtimeThreadId(options.source) ? options.source : null,
+        sideSource,
         openInMainPane: false,
         refreshWorkListsOnResolve: false,
         preserveAttachments: true,
@@ -2359,7 +2429,7 @@ export function useWorkbenchRuntimeMessaging({
         state.runtimeWork,
         executorClient.runtime.listRuntimeWork
       ).catch(() => resolveTemporaryChatSource(options?.source, state.runtimeWork))
-      if (!source || !runtimeThreadId(source)) {
+      if (!temporaryChatSideSource(source)) {
         reportSendBlocked('请先打开一个已有对话后再开始临时聊天', undefined, options)
         return false
       }
@@ -2584,12 +2654,13 @@ export function useWorkbenchRuntimeMessaging({
   }
 }
 
-function buildOptimisticRuntimeWorkspace({
+export function buildOptimisticRuntimeWorkspace({
   baseWorkspace,
   devices,
   deviceId,
   workspacePath,
   projectId,
+  hasProject = projectId != null,
   workspaceKind,
 }: {
   baseWorkspace?: RuntimeDeviceWorkspace | null
@@ -2597,19 +2668,20 @@ function buildOptimisticRuntimeWorkspace({
   deviceId: string
   workspacePath: string
   projectId: number | null
+  hasProject?: boolean
   workspaceKind?: RuntimeDeviceWorkspace['workspaceKind']
 }): RuntimeDeviceWorkspace {
   const device = findWorkbenchDevice(devices, deviceId)
   return {
     ...baseWorkspace,
-    projectId: projectId ?? baseWorkspace?.projectId,
+    projectId: baseWorkspace ? baseWorkspace.projectId : (projectId ?? undefined),
     deviceId,
     deviceName: device?.name ?? baseWorkspace?.deviceName ?? null,
     deviceStatus: device?.status ?? baseWorkspace?.deviceStatus ?? null,
     workspacePath,
     workspaceKind:
-      workspaceKind ?? baseWorkspace?.workspaceKind ?? (projectId ? 'workspace' : 'chat'),
-    mapped: baseWorkspace?.mapped ?? Boolean(projectId),
+      workspaceKind ?? baseWorkspace?.workspaceKind ?? (hasProject ? 'workspace' : 'chat'),
+    mapped: baseWorkspace?.mapped ?? hasProject,
     available: baseWorkspace?.available ?? (device ? device.status !== 'offline' : true),
     tasks: [],
   }

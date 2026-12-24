@@ -1,9 +1,25 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, type RefObject } from 'react'
+import { selectedOnlineDeviceId } from '@/domain/deviceOrdering'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  type RefObject,
+} from 'react'
 import type { LocalRuntime } from '@/services/localRuntime'
 import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/runtime'
 
 export function useRuntimeDeviceRefresh({
   local,
+  discover,
+  selectionRevision,
+  connected,
+  preferredDeviceId,
+  publishSelectedDevice,
+  setLoading,
+  devices,
   backendIdentity,
   inventory,
   selectedDeviceId,
@@ -12,6 +28,13 @@ export function useRuntimeDeviceRefresh({
   reloadWork,
   reloadAllWork,
 }: {
+  selectionRevision: RefObject<number>
+  discover: () => Promise<string | null>
+  connected: boolean
+  preferredDeviceId: RefObject<string | null>
+  publishSelectedDevice: (id: string | null, preferred?: string | null) => unknown
+  setLoading: (loading: boolean) => void
+  devices: RefObject<DeviceInfo[]>
   local?: LocalRuntime
   backendIdentity: string | null
   inventory: RefObject<DeviceInfo[]>
@@ -21,6 +44,48 @@ export function useRuntimeDeviceRefresh({
   reloadWork: (deviceId: string) => Promise<RuntimeWorkListResponse>
   reloadAllWork: (alreadyReadDeviceId?: string) => Promise<void>
 }) {
+  useLayoutEffect(() => {
+    if (allDevicesSelected.current) return
+    const selected = selectedDeviceId.current
+    const preferred = preferredDeviceId.current
+    if (connected) {
+      if (
+        preferred &&
+        preferred !== selected &&
+        selectedOnlineDeviceId(devices.current, preferred) === preferred
+      )
+        publishSelectedDevice(preferred)
+    } else if (selected && !local?.ownsDevice(selected)) {
+      publishSelectedDevice(local?.device()?.device_id ?? null, preferred ?? selected)
+      setLoading(false)
+    }
+  }, [
+    connected,
+    local,
+    devices,
+    allDevicesSelected,
+    selectedDeviceId,
+    preferredDeviceId,
+    publishSelectedDevice,
+    setLoading,
+  ])
+
+  const refreshDevices = useCallback(async () => {
+    const revision = selectionRevision.current
+    const before = selectedDeviceId.current
+    const id = await discover()
+    if (
+      id &&
+      revision === selectionRevision.current &&
+      id !== before &&
+      id === preferredDeviceId.current &&
+      id === selectedDeviceId.current &&
+      !local?.ownsDevice(id)
+    )
+      void reloadWork(id).catch(() => {})
+    return id
+  }, [discover, selectionRevision, preferredDeviceId, selectedDeviceId, local, reloadWork])
+
   const phonePending = useRef(new Set<string>())
   const cloudPending = useMemo(() => new Set<string>(), [backendIdentity])
   const [, render] = useReducer(value => value + 1, 0)
@@ -68,5 +133,5 @@ export function useRuntimeDeviceRefresh({
     })
   }, [local, applyDevices, inventory, reloadWork])
 
-  return { refresh, refreshing: pendingFor(scope()).has(scope() ?? '') }
+  return { refreshDevices, refresh, refreshing: pendingFor(scope()).has(scope() ?? '') }
 }

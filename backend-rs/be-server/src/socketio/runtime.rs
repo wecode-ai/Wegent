@@ -44,7 +44,7 @@ const JOB_QUEUE_CAPACITY: usize = 256;
 const EMIT_QUEUE_CAPACITY: usize = 2048;
 /// Bound on concurrent inbound `runtime:rpc` calls; the source dispatches each
 /// inbound event independently, so one slow ACK must not block the others.
-pub(crate) const RPC_WORKER_COUNT: usize = 4;
+pub(crate) const RPC_WORKER_COUNT: usize = 128;
 
 pub use wegent_socket_adapter::SocketEmitters;
 pub(super) use wegent_socket_adapter::TerminalRoomBinding;

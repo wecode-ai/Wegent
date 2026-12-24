@@ -58,9 +58,7 @@ fn queue_index_preserves_local_position_and_first_issue_visibility() {
     assert_eq!(scheduler.queued_position("issue"), Some(2));
     assert_eq!(scheduler.queued_turns.first_private("issue"), Some(true));
 
-    scheduler
-        .queued_turns
-        .retain(|turn| turn.local_task_id != "issue");
+    scheduler.queued_turns.retain_for_task("issue", |_| false);
     assert_eq!(scheduler.queued_position("issue"), None);
     assert_eq!(scheduler.queued_turns.first_private("issue"), None);
     assert_eq!(
@@ -357,4 +355,156 @@ fn existing_tasks_with_only_a_stored_execution_origin_keep_their_owner() {
         next.bind_task_kind(&store);
         assert_eq!(next.task_kind(), expected);
     }
+}
+
+#[test]
+fn take_available_at_capacity_preserves_queue_sequences_without_churn() {
+    let mut scheduler = RuntimeTurnScheduler::new(
+        RuntimeSettings {
+            max_concurrent_tasks: 1,
+            max_concurrent_stand_in_tasks: 1,
+            max_concurrent_agent_tasks: 1,
+        },
+        VecDeque::new(),
+    );
+    assert!(scheduler.enqueue(turn("p-active", Value::Null)).is_some());
+    assert!(scheduler
+        .enqueue(turn(
+            "s-active",
+            json!({"type":"connection_work","initiatedBy":"stand_in","userId":1}),
+        ))
+        .is_some());
+    assert!(scheduler
+        .enqueue(turn("a-active", json!({"type":"project_automation"})))
+        .is_some());
+    for id in ["p-q1", "p-q2", "p-q3"] {
+        assert!(scheduler.enqueue(turn(id, Value::Null)).is_none());
+    }
+
+    let before: Vec<(i64, String)> = scheduler
+        .queued_turns
+        .iter_with_seq()
+        .map(|(seq, item)| (seq, item.local_task_id.clone()))
+        .collect();
+    assert!(scheduler.take_available().is_empty());
+    let after_full: Vec<(i64, String)> = scheduler
+        .queued_turns
+        .iter_with_seq()
+        .map(|(seq, item)| (seq, item.local_task_id.clone()))
+        .collect();
+    assert_eq!(
+        after_full, before,
+        "full-capacity take_available must not pop/reinsert or mutate queued sequences"
+    );
+
+    let admitted = scheduler.finish("p-active");
+    assert_eq!(admitted.len(), 1);
+    assert_eq!(admitted[0].local_task_id, "p-q1");
+    let after_admit: Vec<(i64, String)> = scheduler
+        .queued_turns
+        .iter_with_seq()
+        .map(|(seq, item)| (seq, item.local_task_id.clone()))
+        .collect();
+    assert_eq!(
+        after_admit,
+        before[1..].to_vec(),
+        "admitting the front turn must preserve remaining queued sequences"
+    );
+}
+
+#[test]
+fn take_available_skips_full_kind_and_merges_open_kinds_in_fifo_order() {
+    let mut scheduler = RuntimeTurnScheduler::new(
+        RuntimeSettings {
+            max_concurrent_tasks: 1,
+            max_concurrent_stand_in_tasks: 1,
+            max_concurrent_agent_tasks: 1,
+        },
+        VecDeque::new(),
+    );
+    assert!(scheduler.enqueue(turn("p-active", Value::Null)).is_some());
+    for i in 0..32 {
+        assert!(scheduler
+            .enqueue(turn(&format!("p-q{i}"), Value::Null))
+            .is_none());
+    }
+    // Personal is full, StandIn & Agent have open slots but no queued work -> not schedulable.
+    assert!(!scheduler.has_schedulable_kind());
+    assert!(scheduler.peek_available_seqs().is_empty());
+
+    // Enqueue one StandIn and one Agent turn behind the 32 Personal turns.
+    scheduler.enqueue_queued(turn(
+        "s-q1",
+        json!({"type":"connection_work","initiatedBy":"stand_in","userId":1}),
+    ));
+    scheduler.enqueue_queued(turn("a-q1", json!({"type":"project_automation"})));
+    assert!(scheduler.has_schedulable_kind());
+
+    let admitted = scheduler.take_available();
+    let ids: Vec<&str> = admitted.iter().map(|t| t.local_task_id.as_str()).collect();
+    assert_eq!(ids, vec!["s-q1", "a-q1"]);
+    assert_eq!(scheduler.queued(RuntimeTaskKind::Personal), 32);
+    assert_eq!(scheduler.queued(RuntimeTaskKind::StandIn), 0);
+    assert_eq!(scheduler.queued(RuntimeTaskKind::Agent), 0);
+    assert!(!scheduler.has_schedulable_kind());
+}
+
+#[test]
+fn peek_available_seqs_skips_active_session_followups_via_task_heads_and_preserves_fifo() {
+    let mut scheduler = RuntimeTurnScheduler::new(
+        RuntimeSettings {
+            max_concurrent_tasks: 2,
+            max_concurrent_stand_in_tasks: 1,
+            max_concurrent_agent_tasks: 1,
+        },
+        VecDeque::new(),
+    );
+    assert!(scheduler
+        .enqueue(turn("busy-session", Value::Null))
+        .is_some());
+    // Queue 256 follow-ups behind the active session, plus an idle task behind them.
+    for i in 0..256 {
+        let mut followup = turn("busy-session", Value::Null);
+        followup.request.subtask_id = format!("followup-{i}");
+        scheduler.enqueue_queued(followup);
+    }
+    // Also queue an idle task whose earliest turn is quota-waiting, followed by a ready turn.
+    let mut quota_blocked = turn("idle-mixed", Value::Null);
+    quota_blocked.request.subtask_id = "sub-quota".to_owned();
+    quota_blocked.request.extra.insert(
+        super::quota_recovery::MARKER.to_owned(),
+        json!({
+            "nextCheckAt": super::now_ms() + 60_000,
+            "resetAt": null,
+            "authIdentity": "",
+            "account": null,
+            "recovery": {
+                "threadId": "th",
+                "turnId": "tn",
+                "originalPrompt": "p",
+                "modelId": "m"
+            }
+        }),
+    );
+    scheduler.enqueue_queued(quota_blocked);
+    let mut idle_ready_second = turn("idle-mixed", Value::Null);
+    idle_ready_second.request.subtask_id = "sub-ready".to_owned();
+    scheduler.enqueue_queued(idle_ready_second);
+
+    let mut idle_other = turn("idle-other", Value::Null);
+    idle_other.request.subtask_id = "sub-other".to_owned();
+    scheduler.enqueue_queued(idle_other);
+
+    // One Personal slot is open: busy-session's 256 follow-ups collapse to 1 head entry,
+    // idle-mixed's quota-blocked head advances to its ready follow-up (earlier than idle-other).
+    let admitted = scheduler.take_available();
+    assert_eq!(admitted.len(), 1);
+    assert_eq!(admitted[0].local_task_id, "idle-mixed");
+    assert_eq!(admitted[0].request.subtask_id, "sub-ready");
+
+    // Releasing idle-mixed admits idle-other next; busy-session's 256 follow-ups remain queued.
+    let next = scheduler.finish("idle-mixed");
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].local_task_id, "idle-other");
+    assert_eq!(scheduler.queued(RuntimeTaskKind::Personal), 257);
 }

@@ -598,6 +598,29 @@ describe('phone-local PC protocol adapter', () => {
     })
     expect(send.params.executionRequest.new_session).toBe(false)
     expect(send.params.executionRequest.client_user_message_id).toBe('user-2')
+    const address = { deviceId, taskId: 'task', workspacePath: '/root/project' }
+    await api.sendMessage(address, 'replace', 'interrupt', send.params.modelSelection, {
+      interrupt: true,
+    })
+    expect(native.requestAsync).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: 'runtime.tasks.interrupt_and_send',
+        params: expect.objectContaining({
+          address,
+          executionRequest: expect.objectContaining({ client_user_message_id: 'interrupt' }),
+        }),
+      })
+    )
+    const guidanceCorrection = { clientGuidanceId: 'guide', content: 'new' }
+    await api.sendMessage(address, 'correct', 'correction', send.params.modelSelection, {
+      guidanceCorrection,
+    })
+    expect(native.requestAsync).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: 'runtime.tasks.send',
+        params: expect.objectContaining({ address, guidanceCorrection }),
+      })
+    )
   })
 
   it.each(['read-only', 'workspace-write'])(
@@ -619,6 +642,15 @@ describe('phone-local PC protocol adapter', () => {
     const attachment = await api.uploadAttachment(
       { uri: 'file:///phone/note.txt', name: 'note.txt', mimeType: 'text/plain' },
       deviceId
+    )
+    await api.guideTask({ deviceId, taskId: 'task' }, 'See note', 'guide', [attachment.id])
+    expect(native.requestAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'runtime.tasks.guidance',
+        params: expect.objectContaining({
+          attachments: [expect.objectContaining({ local_path: '/root/attachments/1/note.txt' })],
+        }),
+      })
     )
     expect(native.importFileAsync).toHaveBeenCalledWith({
       accountScope: scope,
@@ -657,14 +689,32 @@ describe('phone-local PC protocol adapter', () => {
 
   it('dispatches goal continuation atomically and never sends local IDs to Backend', async () => {
     const { api, native } = await setup()
-    await api.setGoal({ deviceId, taskId: 'task' }, 'finish')
-    expect(native.requestAsync).toHaveBeenCalledExactlyOnceWith({
-      accountScope: scope,
-      method: 'runtime.tasks.goal.set',
-      params: { address: { deviceId, taskId: 'task' }, objective: 'finish', status: 'active' },
-      timeoutMs: 75_000,
-      userWork: { taskId: 'task', title: 'finish' },
-    })
+    const address = { deviceId, taskId: 'task', workspacePath: create.workspacePath }
+    const initialGoal = { objective: 'finish', status: 'active' as const, tokenBudget: null }
+    await api.sendMessage(
+      address,
+      'finish',
+      'user-2',
+      {
+        modelName: create.modelId,
+        modelType: create.modelType,
+        options: create.modelOptions,
+      },
+      { initialGoal }
+    )
+    expect(native.requestAsync).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        accountScope: scope,
+        method: 'runtime.tasks.send',
+        params: expect.objectContaining({
+          address,
+          message: 'finish',
+          clientUserMessageId: 'user-2',
+          initialGoal,
+        }),
+        userWork: { taskId: 'task', title: 'Wework 正在执行' },
+      })
+    )
     const fetch = vi.spyOn(globalThis, 'fetch')
     await expect(new RuntimeApi(config).cancelTask({ deviceId, taskId: 'task' })).rejects.toThrow(
       '尚未就绪'

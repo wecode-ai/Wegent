@@ -6,6 +6,7 @@ import type { ReactNode, Ref } from 'react'
 import { Button } from '../markdown/Button'
 import styles from './CollaborationSection.module.css'
 import { Tooltip } from '../controls/Tooltip'
+import { CollaborationCollapsedSidebarControl } from './CollaborationSidebarControl'
 
 interface ParentLink {
   label: ReactNode
@@ -67,6 +68,7 @@ export function CollaborationSectionHeader({
       className={`flex shrink-0 flex-wrap items-center border-b border-border ${styles.header} ${className ?? ''}`}
     >
       <div className="flex min-w-0 max-w-full items-center gap-2 text-base font-medium">
+        <CollaborationCollapsedSidebarControl />
         {parent ? (
           <CollaborationParentLink {...parent} />
         ) : (

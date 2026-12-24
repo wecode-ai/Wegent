@@ -16,8 +16,11 @@ import {
 } from './shared.mjs'
 import { reloadMainWindow, waitForControlValue } from './workspace-flows.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
+import { observeWithoutCloudWorkLoading } from './cloud-device-lifecycle-flow.mjs'
 
 async function verifyProjectDeviceVisibility(control, projectId, targetPath) {
+  const selectDevice = () =>
+    control.command('clickWhenEnabled', '[data-testid="cloud-work-select-' + CLOUD_DEVICE_ID + '"]')
   const toggle = `[data-testid="show-device-projects-${CLOUD_DEVICE_ID}"]`
   const row = `project-row-${projectId}`
   const card = `cloud-work-project-${projectId}`
@@ -29,6 +32,7 @@ async function verifyProjectDeviceVisibility(control, projectId, targetPath) {
     !snapshot.text.includes(targetPath)
 
   await waitForSnapshot(control, shown, 'Expected the edited cloud project in both lists')
+  await selectDevice()
   await control.command('clickWhenEnabled', toggle + '[aria-checked="true"]')
   await control.command('waitFor', toggle + '[aria-checked="false"]')
   await waitForSnapshot(
@@ -38,6 +42,7 @@ async function verifyProjectDeviceVisibility(control, projectId, targetPath) {
   )
   await reloadMainWindow(control, 'Could not reload after hiding cloud projects')
   await control.command('navigate', 'body', { value: '/cloud-work' })
+  await selectDevice()
   await control.command('waitFor', toggle + '[aria-checked="false"]')
   await waitForSnapshot(control, hidden, 'The cloud device selection did not survive reload')
   await control.command('clickWhenEnabled', toggle)
@@ -950,6 +955,24 @@ export async function verifyDeletedCloudDeviceProjectPruning(
               WORKBENCH_READY_TIMEOUT_MS,
               'Switched account did not finish authoritative cloud device discovery'
             )
+            await observeWithoutCloudWorkLoading(
+              control,
+              { selector: 'body', label: 'cloud-work-revisit-empty' },
+              async () => {
+                await control.command('navigate', 'body', { value: '/cloud-work' })
+                await control.command('waitFor', '[data-testid="cloud-work-projects-empty"]', {
+                  stableMs: COMPOSER_READY_STABILITY_MS,
+                  timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+                })
+                const afterSnapshot = await readWorkbenchDebugSnapshot(control)
+                const afterInventory = afterSnapshot.workbench?.cloudWorkStatus?.deviceInventory
+                assert.ok(
+                  afterInventory === 'empty' || afterInventory === 'available',
+                  `Cloud Work revisit reverted deviceInventory to ${afterInventory ?? 'missing'}`
+                )
+              }
+            )
+            await control.command('navigate', 'body', { value: '/' })
             await control.command('waitFor', '[data-testid="runtime-project-sortable-list"]', {
               timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
             })

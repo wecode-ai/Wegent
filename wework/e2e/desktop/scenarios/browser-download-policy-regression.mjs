@@ -682,6 +682,21 @@ async function verifyClearBrowserData(
     extensionKey,
     timeoutMs: uiTimeoutMs ?? 5_000,
   })
+  assert.equal(
+    Number(
+      await control.command('getElementCount', '[data-testid="browser-ask-before-download-toggle"]')
+    ),
+    0,
+    'Download controls should live under General settings rather than Browser settings'
+  )
+  await control.command('click', '[data-testid="settings-nav-general"]')
+  await control.command('waitFor', '[data-testid="general-settings-downloads-section"]', {
+    timeoutMs: 5_000,
+  })
+  await control.command('scrollIntoView', '[data-testid="general-settings-downloads-section"]')
+  await control.command('waitFor', '[data-testid="general-settings-downloads-section"]', visible)
+  await control.command('waitFor', '[data-testid="browser-download-location-change"]', visible)
+  await control.command('waitFor', '[data-testid="browser-ask-before-download-toggle"]', visible)
   await control.command('click', '[data-testid="settings-back-button"]')
   await control.command('waitFor', DOWNLOAD_BUTTON, visible)
   return { failedMessage, successMessage, fileRetained: true }
@@ -908,7 +923,20 @@ export async function verifyBrowserDownloadPolicy({
       uiTimeoutMs,
       'main window direct download main-video.mp4'
     )
+    await control.command('waitFor', '[data-testid="desktop-download-notice"]', {
+      visible: true,
+      text: 'main-video.mp4',
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', '[data-testid="desktop-download-reveal-action"]', {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
     await assertNoNativeSaveDialog(control)
+    await control.command('waitFor', '[data-testid="desktop-download-notice"]', {
+      visible: false,
+      timeoutMs: 8_000,
+    })
 
     // 4. Real link right-click menu ("Save Link As...") with HTTP 302 redirect:
     //    cancel once, save to user-chosen location, then verify subsequent direct save recovers.

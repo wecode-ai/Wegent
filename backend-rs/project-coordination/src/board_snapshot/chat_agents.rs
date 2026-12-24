@@ -42,6 +42,16 @@ async fn list_project_chat_agents(
     project_chat_agents(state, project_id, current_user.0, archived).await
 }
 
+#[brz_http_server::get("/api/v1/projects/:project_id/chat-agents", group = project_coordination)]
+async fn list_project_chat_agents_alias(
+    #[inject(state)] state: &ProjectState,
+    project_id: &str,
+    query: brz_http_server::Query<ChatAgentListQuery>,
+    #[auth] current_user: FlexibleUser,
+) -> Result<Vec<agents::AgentView>, FastApiError> {
+    list_project_chat_agents(state, project_id, query, current_user).await
+}
+
 /// Handler body for `GET /api/v1/cloud-projects/{project_id}/chat-agents`.
 ///
 /// Mirrors `app.api.endpoints.cloud_projects.list_project_chat_agents` ->

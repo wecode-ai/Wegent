@@ -10,6 +10,7 @@ import { prepareIssueRuntimeTask } from './prepareIssueRuntimeTask'
 import { PersonalHomeIssuePanel } from './PersonalHomeIssuePanel'
 
 import { ProjectCoordinatorConversation } from './ProjectCoordinatorConversation'
+import { useProgramAccount } from './programAccount'
 import { ProjectSpaceChatSidebar } from './ProjectSpaceChatSidebar'
 import { ArrowUpRight, Maximize2, Minimize2, MessageSquare } from 'lucide-react'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -27,6 +28,7 @@ import {
   type WorkspaceTaskBinding,
 } from '@wegent/collaboration'
 
+import { ProjectWebActions } from './ProjectWebActions'
 import { type CloudLoopItem, type CloudProject } from '@/api/deliveries'
 import { loopItemLocalProject } from '@/api/localProjectAssociation'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -238,9 +240,25 @@ export function WeworkSharedProject({
       project.name,
     ]
   )
+  const account = useProgramAccount()
+  const integrationDevice = useMemo(() => {
+    if (!account) return
+    return async () => {
+      const { projectIntegrationDevice } = await import('./projectIntegrations')
+      account.throwIfAborted()
+      return projectIntegrationDevice({
+        project,
+        userId,
+        services,
+        account,
+        cloud: cloudConnection,
+      })
+    }
+  }, [account, project, userId, services, cloudConnection])
   const projectHost = useMemo<CollaborationHostAdapter>(
     () => ({
       settingsPages: DesktopProjectSettingsPages,
+      integrationDevice,
       workbenchSettings,
       issueCreateDialog: {
         suspended: workspaceActive === false,
@@ -272,6 +290,7 @@ export function WeworkSharedProject({
         : undefined,
       renderProjectHeaderAction: currentProject => (
         <div className="flex items-center gap-2">
+          <ProjectWebActions project={currentProject} />
           {experimentalFeaturesEnabled && (
             <ProjectCoordinatorConversation
               key={`${currentProject.project_store}:${currentProject.id}:${userId}`}
@@ -366,6 +385,7 @@ export function WeworkSharedProject({
       workspaceActive,
       personalIssue,
       workbenchSettings,
+      integrationDevice,
       focusedItemId,
       devices,
       experimentalFeaturesEnabled,

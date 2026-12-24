@@ -122,6 +122,13 @@ export interface SkillMetadata {
   labels?: Record<string, string>
 }
 
+export interface SkillSource {
+  type: 'upload' | 'git'
+  repo_url?: string
+  skill_path?: string
+  imported_at?: string
+}
+
 export interface SkillSpec {
   description: string
   displayName?: string
@@ -133,6 +140,7 @@ export interface SkillSpec {
   bindShells?: string[]
   /** Whether this skill is visible in user-facing skill lists */
   visible?: boolean
+  source?: SkillSource | null
 }
 
 export interface SkillStatus {
@@ -924,6 +932,7 @@ export interface ProjectTask {
   task_id: number
   task_title: string
   task_status: TaskStatus
+  pending_cleanup?: boolean
   device_id?: string | null
   execution_workspace_source?: string | null
   execution_workspace_path?: string | null

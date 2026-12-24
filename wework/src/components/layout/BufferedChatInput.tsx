@@ -7,6 +7,7 @@ import {
   useImperativeHandle,
 } from 'react'
 import { ChatInput, type ChatInputHandle, type ChatInputProps } from '@/components/chat/ChatInput'
+import { PreserveDraftSourceContext } from '@wegent/collaboration/composer'
 import {
   focusEditorTarget,
   useDOMEvent,
@@ -25,10 +26,6 @@ import {
 } from './bufferedComposerModel'
 import type { Ref } from 'react'
 import { useScopedDraft, type ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
-export interface BufferedChatInputInsertion {
-  id: number
-  text: string
-}
 
 interface BufferedChatInputProps extends ChatInputProps {
   // Return { appliedSynchronously: true } when the owner queues the value before returning.
@@ -36,10 +33,10 @@ interface BufferedChatInputProps extends ChatInputProps {
   inputRef?: Ref<ChatInputHandle>
   autoFocus?: boolean
   clearOnSubmit?: boolean
-  insertion?: BufferedChatInputInsertion | null
   // Increment for every explicit external restore, even when the value is unchanged.
   // Without a new key, values matching pending publications are acknowledgements.
   replaceDraftKey?: number
+  readDraftRevision?: () => number
   draftScope?: string
   onDraftEdit?: (draft: string) => void
 }
@@ -50,8 +47,8 @@ export const BufferedChatInput = memo(function BufferedChatInput({
   onSubmit,
   autoFocus,
   clearOnSubmit = true,
-  insertion,
   replaceDraftKey,
+  readDraftRevision,
   draftScope,
   onDraftEdit,
   inputRef,
@@ -65,7 +62,7 @@ export const BufferedChatInput = memo(function BufferedChatInput({
       value,
       scopeKey,
       replaceDraftKey,
-      insertion,
+      readDraftRevision,
       onChange,
       onSubmit,
       onDraftEdit,
@@ -79,7 +76,7 @@ export const BufferedChatInput = memo(function BufferedChatInput({
       value,
       scopeKey,
       replaceDraftKey,
-      insertion,
+      readDraftRevision,
       onChange,
       onSubmit,
       onDraftEdit,
@@ -118,8 +115,17 @@ export const BufferedChatInput = memo(function BufferedChatInput({
     [scopeKey, consumer]
   )
   const consumeRequest = useCallback(() => {
-    if (scopeKey) consumeWorkbenchComposerFocusRequest(scopeKey, consumer)
-  }, [scopeKey, consumer])
+    if (!scopeKey) return
+    const request = consumeWorkbenchComposerFocusRequest(scopeKey, consumer)
+    // After an expanded side chat closes the editor mounts with the new value
+    // already applied. Move only its selection, unless a newer edit has arrived.
+    if (request?.appendRevision === undefined || readDraftRevision?.() !== request.appendRevision)
+      return
+    const editor = model.target.current
+    if (!editor) return
+    const current = editor.getValue()
+    editor.setValue(current, current.length)
+  }, [scopeKey, consumer, model, readDraftRevision])
   useEditorFocusRequest(model.target, scopeKey, {
     ...BUFFERED_COMPOSER_FOCUS_GUARD,
     enabled: !props.disabled && Boolean(scopeKey),
@@ -170,6 +176,10 @@ export function ScopedDraftChatInput({
   ...props
 }: ScopedDraftChatInputProps) {
   const draft = useScopedDraft(draftStore, draftScope)
+  const readDraftRevision = useCallback(
+    () => draftStore.read(draftScope).revision,
+    [draftStore, draftScope]
+  )
   const onChange = useCallback(
     (value: string) => {
       writeDraft(draftScope, value)
@@ -185,13 +195,16 @@ export function ScopedDraftChatInput({
     [draftScope, draftStore, onDraftEdit]
   )
   return (
-    <BufferedChatInput
-      {...props}
-      value={draft.value}
-      draftScope={draftScope}
-      replaceDraftKey={draft.replacement}
-      onChange={onChange}
-      onDraftEdit={persistDraftEdit}
-    />
+    <PreserveDraftSourceContext.Provider value>
+      <BufferedChatInput
+        {...props}
+        value={draft.value}
+        draftScope={draftScope}
+        replaceDraftKey={draft.replacement}
+        readDraftRevision={readDraftRevision}
+        onChange={onChange}
+        onDraftEdit={persistDraftEdit}
+      />
+    </PreserveDraftSourceContext.Provider>
   )
 }

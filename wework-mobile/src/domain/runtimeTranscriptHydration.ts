@@ -26,9 +26,15 @@ export function hydrateRuntimeTranscript(
   // Disjoint pages cannot validate cached history or its pagination cursor.
   const firstOverlap = previous.findIndex(message => snapshotIds.has(message.id))
   const resetPagination = loaded && firstOverlap < 0
-  const snapshotTurns = new Set(
-    snapshot.flatMap(message => (message.subtaskId ? [message.subtaskId] : []))
-  )
+  const snapshotTurns = new Set<string>()
+  const unanswered = new Set<string>()
+  for (const message of snapshot) {
+    const turn = message.subtaskId
+    if (!turn) continue
+    if (message.role === 'user' && !snapshotTurns.has(turn)) unanswered.add(turn)
+    if (message.role === 'assistant') unanswered.delete(turn)
+    snapshotTurns.add(turn)
+  }
   const idle = transcript.running === false
   const completeHistory = idle && !transcript.beforeCursor && !transcript.hasMoreBefore
   // The latest page owns whole displayed turns. Discard obsolete local views
@@ -37,6 +43,12 @@ export function hydrateRuntimeTranscript(
     (message, index) =>
       (message.role === 'user' && message.pendingDelivery !== undefined && !message.subtaskId) ||
       snapshotIds.has(message.id) ||
+      // A running page can publish the question before its already observed reply.
+      (transcript.running === true &&
+        message.role === 'assistant' &&
+        message.status === 'completed' &&
+        message.subtaskId &&
+        unanswered.has(message.subtaskId)) ||
       (!completeHistory &&
         (!message.subtaskId || !snapshotTurns.has(message.subtaskId)) &&
         !resetPagination &&

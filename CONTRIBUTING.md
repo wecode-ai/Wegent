@@ -30,7 +30,7 @@ Wegent is an AI agent management platform based on Kubernetes-style CRD design, 
 ### Core Components
 
 - **Frontend**: Next.js + TypeScript + Tailwind CSS
-- **Backend**: FastAPI + SQLAlchemy + MySQL
+- **Backend**: Rust for general APIs, Python (FastAPI) for knowledge base APIs
 - **Executor**: Rust + Docker containers
 - **Executor Manager**: Task scheduling and management
 - **AI Services**: Claude Code (supporting more model extensions)
@@ -42,7 +42,8 @@ Wegent is an AI agent management platform based on Kubernetes-style CRD design, 
 - Docker >= 20.10
 - Docker Compose >= 2.0
 - Node.js >= 18.0 (for frontend development)
-- Python >= 3.10 (for backend development)
+- Python >= 3.10 (for Python backend development)
+- Rust (for backend-rs development)
 - Rust >= 1.77 (for executor development)
 - Git
 
@@ -76,13 +77,12 @@ npm run dev
 
 #### Backend Development
 
+Use [Rust](backend-rs/AGENTS.md) for all APIs except
+[knowledge base APIs](backend/AGENTS.md). Start both services together:
+
 ```bash
 cd backend
 ./start.sh
-# Or manually: uv sync && source .venv/bin/activate
-# Configure environment variables
-export DATABASE_URL="mysql://user:password@localhost/wegent"
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
 #### Executor Development
@@ -112,7 +112,8 @@ Wegent/
 │   │   ├── features/  # Feature modules
 │   │   └── types/     # TypeScript type definitions
 │   └── package.json
-├── backend/           # FastAPI backend service
+├── backend-rs/        # Rust backend and gateway
+├── backend/           # Knowledge base APIs (FastAPI)
 │   ├── app/
 │   │   ├── api/       # API routes
 │   │   ├── core/      # Core configuration
@@ -218,7 +219,7 @@ pre-commit run eslint-frontend --all-files
 
 ## 📝 Code Standards
 
-### Python Code Standards (Backend)
+### Python Code Standards (Knowledge Base APIs)
 
 - Follow PEP 8 standards
 - Use Black for code formatting
@@ -305,6 +306,10 @@ Wegent uses comprehensive testing frameworks across all modules. All code change
 
 ### Backend Testing
 
+Run `cargo test` in `backend-rs/` for Rust APIs.
+
+#### Python Backend Testing
+
 - Use **pytest** with pytest-asyncio, pytest-cov, and pytest-mock
 - Write unit tests for all business logic
 - Add integration tests for API endpoints and database operations
@@ -390,7 +395,7 @@ For detailed testing documentation, see:
 
 ### API Documentation
 
-- Use FastAPI auto-generated Swagger documentation
+- Use FastAPI auto-generated Swagger documentation for knowledge base APIs
 - Add detailed descriptions for all endpoints
 - Provide request/response examples
 

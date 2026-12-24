@@ -117,6 +117,38 @@ impl InteractiveFormRegistry {
     }
 }
 
+// Existing installed skills use the unprefixed URL. Keep validation and dispatch shared.
+#[brz_http_server::get("/mcp/interactive-form-question/sse", access = public)]
+async fn internal_interactive_form_sse_get(
+    #[header("accept")] accept: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+) -> Response {
+    interactive_form_sse_get(accept, protocol_version, origin).await
+}
+
+#[brz_http_server::post("/mcp/interactive-form-question/sse", access = public)]
+async fn internal_interactive_form_sse_post(
+    #[inject(state)] state: &Arc<AppState>,
+    #[header("accept")] accept: Option<&str>,
+    #[header("content-type")] content_type: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("authorization")] authorization: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+    body: &[u8],
+) -> Response {
+    interactive_form_sse_post(
+        state,
+        accept,
+        content_type,
+        protocol_version,
+        authorization,
+        origin,
+        body,
+    )
+    .await
+}
+
 /// `GET /api/mcp/interactive-form-question/sse`: open the server-to-client SSE
 /// stream (`StreamableHTTPServerTransport._handle_get_request`).
 #[brz_http_server::get("/api/mcp/interactive-form-question/sse", access = public)]
@@ -543,34 +575,28 @@ mod tests {
     }
 
     #[test]
-    fn only_post_is_enabled_for_the_registered_transport() {
-        const PATH: &str = "/api/mcp/interactive-form-question/sse";
-        // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
-        const GET: u16 = 1 << 1;
-        const POST: u16 = 1 << 5;
-        let table = {
-            let file =
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-            let config = crate::hybrid::load_routes_config(&file).expect("routes file loads");
-            crate::RouteTable::compile(config).expect("routes compile")
-        };
-        assert!(!table.matches(&http::Method::GET, PATH));
-        assert!(table.matches(&http::Method::POST, PATH));
-        for method in [http::Method::PUT, http::Method::DELETE] {
-            assert!(!table.matches(&method, PATH));
-        }
-        let mut selected = 0u16;
-        for entry in
-            brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
-        {
-            for route in (entry.0.routes)() {
-                if route.path == PATH {
-                    selected |= route.methods;
+    fn both_interactive_form_paths_register_get_and_post() {
+        for path in [
+            "/api/mcp/interactive-form-question/sse",
+            "/mcp/interactive-form-question/sse",
+        ] {
+            // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
+            const GET: u16 = 1 << 1;
+            const POST: u16 = 1 << 5;
+
+            let mut selected = 0u16;
+            for entry in brz_http_server::__private::inventory::iter::<
+                crate::__http_registry_http_apis::Entry,
+            > {
+                for route in (entry.0.routes)() {
+                    if route.path == path {
+                        selected |= route.methods;
+                    }
                 }
             }
+            assert_eq!(selected & GET, GET, "GET {path} must be registered");
+            assert_eq!(selected & POST, POST, "POST {path} must be registered");
         }
-        assert_eq!(selected & GET, GET, "GET {PATH} must be registered");
-        assert_eq!(selected & POST, POST, "POST {PATH} must be registered");
     }
 
     #[tokio::test]

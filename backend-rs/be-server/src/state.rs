@@ -17,12 +17,16 @@ use std::sync::Arc;
 
 /// Application-wide state retained for the process lifetime.
 pub struct AppState {
+    pub(crate) dingtalk_channels:
+        std::sync::OnceLock<crate::dingtalk_chatbot_runtime::ChannelStatus>,
     /// Startup-owned, account-coalesced cold-history follow-up admission.
     pub builtin_history: wegent_plugin_runtime::BuiltinHistoryQueue,
     /// Tracks cancellation-protected plugin write tasks so shutdown can close
     /// admission and drain in-flight Redis lease cleanups cleanly.
     pub plugin_write_tracker: Arc<wegent_plugin_runtime::PluginWriteTracker>,
     pub(crate) recovery_mode: crate::internal_callback::recovery::RecoveryMode,
+    pub(crate) project_service:
+        std::sync::OnceLock<std::sync::Weak<wegent_project_coordination::ProjectState>>,
     /// Weak access for response streams that outlive their request borrow.
     pub(crate) completion_app: std::sync::OnceLock<std::sync::Weak<AppState>>,
     pub(crate) issue_page_cache: wegent_project_coordination::loop_item_pages::IssuePageCache,
@@ -56,7 +60,6 @@ pub struct AppState {
     /// `resolve_external_attachment_playback` for the chat-history video
     /// blocks. The public default resolves nothing.
     pub external_playback: Arc<dyn crate::attachments::external_media::ExternalPlaybackResolver>,
-    pub document_download_policy: Arc<dyn crate::knowledge_download_policy::DocumentDownloadPolicy>,
     /// Task and subtask row reads. The public default reads the single
     /// `tasks` / `subtasks` tables; an application whose deployment resolves
     /// task storage differently registers its own implementation before route
@@ -73,6 +76,8 @@ pub struct AppState {
     pub mysql: brz_mysql::MysqlService,
     pub(crate) admin_password_setup_required_at_startup: Option<bool>,
     pub redis: Option<brz_redis::RedisService>,
+    /// Supplied by deployments that maintain the Kind reader's cache on writes.
+    pub kind_cache_redis: Option<brz_redis::RedisService>,
     /// The Socket.IO Redis adapter's own client (`sio.emit`). The source's
     /// adapter keeps a connection separate from the application client, so an
     /// adapter publish must not share a session with plugin-write leases.
@@ -105,6 +110,10 @@ pub struct AppState {
     pub url_metadata_http: brz_http::Client,
     /// Single-attempt decision provider client: no redirects and a 30s budget.
     pub decision_http: brz_http::Client,
+    /// Provider discovery only accepts user-supplied connection details.
+    pub(crate) model_discovery_http: brz_http::Client,
+    /// Model image requests use the generation provider timeout and no redirects.
+    pub image_http: brz_http::Client,
     /// Optional employee directory. The public default returns no external
     /// employee identities or department memberships.
     pub erp: std::sync::Arc<dyn ErpProvider + Send + Sync>,
@@ -130,6 +139,8 @@ pub struct AppState {
     /// registers none; an application registers its normalizers before route
     /// construction.
     pub interactive_form: crate::InteractiveFormRegistry,
+    /// MCP card tools assembled once during application startup.
+    pub card_tools: crate::CardTools,
     /// `GET /api/devices` `runtime_features` projection for the cloud device
     /// group. The public default renders none; an application whose
     /// configured cloud store projects cached Runtime features registers its
@@ -169,11 +180,6 @@ pub struct AppState {
     /// service (for example to inject `employee_id`) registers its own
     /// implementation before route construction.
     pub token_issuer_extra_claims: Arc<dyn crate::token_issuers::OutboundTokenExtraClaims>,
-    /// `set_external_knowledge_auth_handler`: the external knowledge MCP
-    /// caller resolution. The public default resolves a personal API key; an
-    /// internal deployment registers a handler that also accepts its gateway
-    /// employee header.
-    pub external_knowledge_auth: Arc<dyn crate::ExternalKnowledgeAuth>,
 }
 
 impl AppState {
@@ -187,6 +193,7 @@ impl AppState {
 
     pub(crate) fn plugin_runtime_state(&self) -> wegent_plugin_runtime::PluginState {
         wegent_plugin_runtime::PluginState {
+            devices: Some(Arc::new(self.devices_state())),
             builtin_history: self.builtin_history.clone(),
             mysql: self.mysql.clone(),
             redis: self.redis.clone(),
@@ -200,7 +207,10 @@ impl AppState {
     }
 
     pub(crate) fn devices_state(&self) -> wegent_devices::DevicesState {
+        let runtime = Arc::new(crate::runtime_work::DeviceRuntime(self.auth.clone()));
         wegent_devices::DevicesState {
+            capacity_probe: runtime.clone(),
+            observation_rpc: runtime,
             mysql: self.mysql.clone(),
             redis: self.redis.clone(),
             socketio_redis: self.socketio_redis.clone(),

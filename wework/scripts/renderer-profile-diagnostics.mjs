@@ -9,6 +9,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import {
   collectRendererHotspots,
   resolveRendererSingleTaskHotspots,
+  summarizeTurnTiming,
 } from './renderer-profile-turns.mjs'
 import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
 
@@ -76,7 +77,7 @@ const rendererAssetPath = /^\/wework\/app\/assets\/([A-Za-z0-9_.-]+-[A-Za-z0-9_-
 
 const maximumPhaseEvents = 20_000
 const phaseMarkerName =
-  /^wework-profile:(?:(?:idle|single-task|concurrent-conversation|concurrent-pending)-(?:start|end)|turn-(?:started|settled))$/
+  /^wework-profile:(?:(?:idle|single-task|concurrent-conversation|concurrent-pending)-(?:start|end)|single-task-input|turn-(?:started|settled))$/
 export const rendererTaskEventNames = new Set([
   'RunTask',
   'ThreadControllerImpl::RunTask',
@@ -269,6 +270,7 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
       atUs: mark.ts,
       task: task ?? null,
       ...(task && {
+        timing: summarizeTurnTiming(task, mark),
         threadCpu: threadCpuLowerBounds(events, { start: task.ts, end: task.ts + task.dur }),
       }),
     }

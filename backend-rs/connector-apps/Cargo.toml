@@ -11,6 +11,8 @@ test-support = []
 
 [dependencies]
 base64 = { workspace = true }
+brz-collections.workspace = true
+brz-ctx.workspace = true
 brz-http = { workspace = true, features = ["json", "gzip", "metrics", "slow-log"] }
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-json = { workspace = true }

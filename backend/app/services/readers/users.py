@@ -100,25 +100,23 @@ class UserReader(IUserReader):
 # =============================================================================
 
 
-def _create_reader() -> IUserReader:
-    """Create and initialize the reader."""
+def _load_extension() -> Optional[IUserReader]:
+    """Return the configured reader only when the extension is available."""
     from app.core.config import settings
-
-    base = UserReader()
 
     if settings.SERVICE_EXTENSION:
         try:
             import importlib
 
             ext = importlib.import_module(f"{settings.SERVICE_EXTENSION}.users")
-            result = ext.wrap(base)
+            result = ext.wrap(UserReader())
             if result:
                 logger.info("User reader extension loaded")
                 return result
         except Exception as e:
             logger.warning(f"Failed to load user reader extension: {e}")
 
-    return base
+    return None
 
 
 class _LazyReader:
@@ -126,9 +124,14 @@ class _LazyReader:
 
     _instance: IUserReader | None = None
 
+    def initialize(self) -> None:
+        """Register cache listeners before writes, allowing a retry on first read."""
+        if self._instance is None:
+            self._instance = _load_extension()
+
     def _get(self) -> IUserReader:
         if self._instance is None:
-            self._instance = _create_reader()
+            self._instance = _load_extension() or UserReader()
         return self._instance
 
     def __getattr__(self, name):
@@ -139,4 +142,6 @@ class _LazyReader:
 # Export
 # =============================================================================
 
-userReader: IUserReader = _LazyReader()  # type: ignore
+_proxy = _LazyReader()
+initialize_user_reader = _proxy.initialize
+userReader: IUserReader = _proxy  # type: ignore

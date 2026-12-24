@@ -37,6 +37,19 @@ pub(super) async fn resolve(
     .await
     .map_err(model_resolution_error)?;
 
+    runtime_config(state, Some(input.user_id), name, options)
+        .await
+        .map(Some)
+}
+
+/// A collaboration grant supplies instructions only. With no lookup owner
+/// the native runtime name must never resolve a same-named cloud credential.
+pub(super) async fn runtime_config(
+    state: &AppState,
+    owner: Option<i64>,
+    name: &str,
+    options: Option<&Value>,
+) -> Result<Map<String, Value>, FastApiError> {
     let official = name == "codex-gpt-5.5";
     let mut config = Map::from_iter([
         ("model".into(), json!("openai")),
@@ -47,12 +60,12 @@ pub(super) async fn resolve(
         ("api_format".into(), json!("responses")),
         ("protocol".into(), json!("openai-responses")),
     ]);
-    if !official {
+    if let Some(user_id) = owner.filter(|_| !official) {
         match resolution::resolve_model_for_bot(
             &state.mysql,
             &state.entity_resolvers,
             state.redis.as_ref(),
-            input.user_id,
+            user_id,
             name,
         )
         .await
@@ -95,7 +108,7 @@ pub(super) async fn resolve(
     if config.contains_key("codex_catalog_model_id") {
         config.insert("codex_responses_compat_proxy".into(), json!(true));
     }
-    Ok(Some(config))
+    Ok(config)
 }
 
 fn text<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
@@ -208,7 +221,7 @@ fn explicit_catalog_id(options: &Value) -> Option<&str> {
     )
 }
 
-fn catalog_for_upstream(model: &str) -> Option<&'static str> {
+pub(super) fn catalog_for_upstream(model: &str) -> Option<&'static str> {
     use std::sync::LazyLock;
     static CATALOG: LazyLock<Vec<Value>> = LazyLock::new(|| {
         [

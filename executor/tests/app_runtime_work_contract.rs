@@ -4,6 +4,7 @@
 
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
     sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
@@ -12,6 +13,8 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+use flate2::read::GzDecoder;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, MutexGuard};
@@ -772,6 +775,98 @@ async fn app_runtime_archive_cleans_codex_threads_with_missing_rollout() {
 }
 
 #[tokio::test]
+async fn app_runtime_archive_rejects_when_codex_active_turn_interrupt_fails_without_local_running_flag(
+) {
+    let _lock = env_lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    let _codex_home = set_temp_codex_home("wegent-app-runtime-archive-interrupt-fail");
+    let log_path = root.path().join("calls.jsonl");
+    let fail_interrupt_marker = root.path().join("fail-interrupt");
+    let fail_read_marker = root.path().join("fail-interrupt.read-fail");
+    fs::write(&fail_interrupt_marker, "1").unwrap();
+    fs::write(&fail_read_marker, "1").unwrap();
+    let fake_codex = write_fake_codex_active_interrupt_failure(&log_path, &fail_interrupt_marker);
+    let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
+
+    // Materialize the thread in local store with running=false so archiving exercises
+    // the Codex provider-active stop check without any local running flag.
+    let renamed = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.tasks.rename",
+            "payload": {
+                "taskId": "thread-1",
+                "workspacePath": "/tmp/project",
+                "title": "Active thread"
+            }
+        }))
+        .await
+        .expect("rename should materialize the local task");
+    assert_eq!(renamed["accepted"], true);
+
+    // A provider read error (other than missing_rollout) must refuse archival
+    // even when the local task has running=false.
+    let read_rejected = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.tasks.archive",
+            "payload": {
+                "taskId": "thread-1",
+                "workspacePath": "/tmp/project"
+            }
+        }))
+        .await
+        .expect("archive should return a structured timeout refusal on Codex read failure");
+    assert_eq!(read_rejected["success"], false);
+    assert_eq!(read_rejected["accepted"], false);
+    assert_eq!(read_rejected["code"], "runtime_task_stop_timeout");
+    assert!(!read_json_lines(&log_path)
+        .iter()
+        .any(|call| call["method"] == "thread/archive"));
+
+    fs::remove_file(&fail_read_marker).unwrap();
+    let rejected = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.tasks.archive",
+            "payload": {
+                "taskId": "thread-1",
+                "workspacePath": "/tmp/project"
+            }
+        }))
+        .await
+        .expect("archive should return a structured timeout refusal");
+    assert_eq!(rejected["success"], false);
+    assert_eq!(rejected["accepted"], false);
+    assert_eq!(rejected["code"], "runtime_task_stop_timeout");
+
+    let calls_before_retry = read_json_lines(&log_path);
+    assert!(calls_before_retry
+        .iter()
+        .any(|call| call["method"] == "turn/interrupt"));
+    assert!(!calls_before_retry
+        .iter()
+        .any(|call| call["method"] == "thread/archive"));
+
+    fs::remove_file(&fail_interrupt_marker).unwrap();
+    let accepted = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.tasks.archive",
+            "payload": {
+                "taskId": "thread-1",
+                "workspacePath": "/tmp/project"
+            }
+        }))
+        .await
+        .expect("archive retry should succeed once Codex turn stops");
+    assert_eq!(accepted["success"], true);
+    assert_eq!(accepted["accepted"], true);
+
+    let calls_after_retry = read_json_lines(&log_path);
+    assert!(calls_after_retry
+        .iter()
+        .any(|call| call["method"] == "thread/archive"));
+}
+
+#[tokio::test]
 async fn app_runtime_background_archive_cleanup_emits_completion_event() {
     let _lock = env_lock().await;
     for (delete_error, cleanup_succeeded) in [
@@ -1228,7 +1323,7 @@ async fn app_runtime_search_excludes_archived_threads_by_default() {
 }
 
 #[tokio::test]
-async fn app_runtime_fork_loads_paginated_transcript_before_returning() {
+async fn app_runtime_fork_defers_transcript_to_v2_transport() {
     let _lock = env_lock().await;
     let _home = EnvGuard::set(
         "WEGENT_EXECUTOR_HOME",
@@ -1252,27 +1347,49 @@ async fn app_runtime_fork_loads_paginated_transcript_before_returning() {
             }
         }))
         .await
-        .expect("fork should load its canonical transcript");
+        .expect("fork should succeed without loading its transcript");
 
     assert_eq!(response["accepted"], true);
     assert_eq!(response["target"]["taskId"], "thread-1");
-    let messages = response["transcript"]["messages"].as_array().unwrap();
-    assert!(messages.iter().any(|message| message["content"] == "done"));
-    assert!(!response["transcript"]["turns"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(response.get("transcript").is_none());
+    assert!(response.get("setupError").is_none());
     let calls: Vec<Value> = fs::read_to_string(&log_path)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    for method in ["thread/fork", "thread/turns/list", "thread/timeline/list"] {
+    assert!(calls.iter().any(|call| call["method"] == "thread/fork"));
+    for method in ["thread/turns/list", "thread/timeline/list"] {
         assert!(
-            calls.iter().any(|call| call["method"] == method),
-            "{method}"
+            calls.iter().all(|call| call["method"] != method),
+            "fork must not load transcript through {method}"
         );
     }
+
+    let transcript = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.tasks.transcript",
+            "payload": {
+                "taskId": "thread-1",
+                "transcriptProtocolVersion": 2
+            }
+        }))
+        .await
+        .expect("forked transcript should load through the v2 transport");
+    assert_eq!(transcript["transcriptProtocolVersion"], 2);
+    assert_eq!(transcript["transfer"]["encoding"], "gzip+base64+json");
+    let compressed = BASE64_STANDARD
+        .decode(transcript["transfer"]["payload"].as_str().unwrap())
+        .unwrap();
+    let mut decoder = GzDecoder::new(compressed.as_slice());
+    let mut packed = String::new();
+    decoder.read_to_string(&mut packed).unwrap();
+    let packed: Value = serde_json::from_str(&packed).unwrap();
+    assert!(packed["transcript"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| message["content"] == "done"));
 }
 
 fn write_fake_codex(log_path: &Path) -> PathBuf {
@@ -1313,6 +1430,9 @@ while IFS= read -r line; do
       ;;
     *'"method":"thread/resume"'*)
       printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-1"}}}}}}'
+      ;;
+    *'"method":"thread/name/set"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
       ;;
     *'"method":"thread/archive"'*)
       printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-1"}}}}}}'
@@ -1555,6 +1675,9 @@ while IFS= read -r line; do
     *'"method":"thread/list"'*)
       printf '%s\n' '{{"id":'"$request_id"',"result":{{"data":[{{"id":"thread-1","cwd":"/tmp/project","name":"Fix CI","preview":"fix ci","path":"/tmp/codex/thread-1.jsonl","createdAt":1780000000,"updatedAt":1780000060,"status":"idle","turns":[]}}],"nextCursor":null,"backwardsCursor":null}}}}'
       ;;
+    *'"method":"thread/name/set"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
+      ;;
     *'"method":"thread/archive"'*)
       printf '%s\n' '{{"id":'"$request_id"',"error":{{"code":-32000,"message":"no rollout found for thread id thread-1"}}}}'
       ;;
@@ -1565,6 +1688,79 @@ while IFS= read -r line; do
 done
 "#,
         log_path.display()
+    );
+    fs::write(
+        &path,
+        wegent_executor_test_support::with_codex_bundled_catalog(&content),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o700);
+        fs::set_permissions(&path, permissions).unwrap();
+    }
+    path
+}
+
+fn write_fake_codex_active_interrupt_failure(log_path: &Path, fail_marker: &Path) -> PathBuf {
+    let path = temp_path("fake-codex-app-runtime-active-interrupt-fail", "sh");
+    let _ = fs::remove_file(log_path);
+    let content = format!(
+        r#"#!/bin/sh
+LOG_PATH='{}'
+FAIL_MARKER='{}'
+INTERRUPTED_MARKER="$FAIL_MARKER.interrupted"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG_PATH"
+  request_id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{"protocolVersion":1}}}}'
+      ;;
+    *'"method":"initialized"'*)
+      ;;
+    *'"method":"thread/list"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{"data":[{{"id":"thread-1","cwd":"/tmp/project","name":"Active thread","preview":"active thread","path":"/tmp/codex/thread-1.jsonl","createdAt":1780000000,"updatedAt":1780000060,"status":"idle","turns":[]}}],"nextCursor":null,"backwardsCursor":null}}}}'
+      ;;
+    *'"method":"thread/turns/list"'*)
+      if [ -f "$FAIL_MARKER.read-fail" ]; then
+        printf '%s\n' '{{"id":'"$request_id"',"error":{{"code":-32000,"message":"simulated turns read failure"}}}}'
+      elif [ -f "$INTERRUPTED_MARKER" ]; then
+        printf '%s\n' '{{"id":'"$request_id"',"result":{{"data":[{{"id":"turn-active","status":"interrupted","completedAt":1780000070,"items":[]}}]}}}}'
+      else
+        printf '%s\n' '{{"id":'"$request_id"',"result":{{"data":[{{"id":"turn-active","status":"inProgress","items":[]}}]}}}}'
+      fi
+      ;;
+    *'"method":"thread/read"'*)
+      if [ -f "$INTERRUPTED_MARKER" ]; then
+        printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-1","cwd":"/tmp/project","status":{{"type":"idle"}},"turns":[]}}}}}}'
+      else
+        printf '%s\n' '{{"id":'"$request_id"',"result":{{"thread":{{"id":"thread-1","cwd":"/tmp/project","status":{{"type":"active"}},"turns":[]}}}}}}'
+      fi
+      ;;
+    *'"method":"turn/interrupt"'*)
+      if [ -f "$FAIL_MARKER" ]; then
+        printf '%s\n' '{{"id":'"$request_id"',"error":{{"code":-32000,"message":"simulated interrupt failure"}}}}'
+      else
+        : > "$INTERRUPTED_MARKER"
+        printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
+      fi
+      ;;
+    *'"method":"thread/name/set"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
+      ;;
+    *'"method":"thread/archive"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{}}}}'
+      ;;
+    *'"method":"thread/unsubscribe"'*)
+      printf '%s\n' '{{"id":'"$request_id"',"result":{{"status":"notLoaded"}}}}'
+      ;;
+  esac
+done
+"#,
+        log_path.display(),
+        fail_marker.display()
     );
     fs::write(
         &path,

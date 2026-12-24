@@ -4,7 +4,8 @@
 //! Local board Issue creation and its initial assignment journal.
 //! Source: app/api/endpoints/deliveries.py and app/services/loop_items/service.py.
 
-mod automation;
+pub(crate) mod automation;
+pub(crate) mod batch;
 pub(crate) mod delivery;
 mod external;
 mod feedback;
@@ -12,6 +13,9 @@ pub(crate) use feedback::handoff_feedback;
 #[cfg(test)]
 pub(crate) use feedback::triage;
 mod input;
+pub(crate) use input::parse_issue_datetime;
+#[cfg(test)]
+mod mysql_tests;
 mod repository;
 pub(crate) mod workflow;
 
@@ -38,7 +42,9 @@ use wegent_project_coordination::{
         item_response::{
             LoopItemResponse, ProjectFacts, isoformat, response_values_many_with_role,
         },
-        loop_repository::{CommentRow, assignment_comments_query, is_related_item_on},
+        loop_repository::{
+            CommentRow, TaskItemFullRow, assignment_comments_query, is_related_item_on,
+        },
     },
     project_issues::{
         ISSUE_NUMBER_LIMIT, issue_status_event, reserve_issue_numbers, update_change_request_source,
@@ -155,6 +161,7 @@ async fn create_once(
                     user,
                     input,
                     security,
+                    None,
                 )
                 .await;
                 // Only local writes are safe to replay. External creates stay outside this path.
@@ -164,7 +171,7 @@ async fn create_once(
                 };
                 if let Some(request) = &input.workbench_link {
                     wegent_project_coordination::cloud_projects::link_created_issue(
-                        tx, actor, project_id, &saved.id, saved.creation == Creation::Inserted, request,
+                        tx, actor, project_id, &saved.item.id, saved.creation == Creation::Inserted, request,
                     ).await?;
                 }
                 (Created::Local(saved), selected)
@@ -174,9 +181,7 @@ async fn create_once(
             let event = if let Some(rule) = selected {
                 let (id, payload) = match &created {
                     Created::Local(saved) => {
-                        let item = crate::issue_assignment::refresh_on(&mut &mut *tx, &saved.id)
-                            .await.map_err(HttpError::internal)?;
-                        (saved.id.as_str(), wegent_project_coordination::loop_tasks::item_response::creation_event_payload(&item))
+                        (saved.item.id.as_str(), wegent_project_coordination::loop_tasks::item_response::creation_event_payload(&saved.item))
                     }
                     Created::External(value, ..) => (value["id"].as_str().ok_or_else(FastApiError::internal)?, value.clone()),
                 };
@@ -190,69 +195,8 @@ async fn create_once(
     .await
 }
 
-pub(crate) async fn create_board(
-    state: &Arc<AppState>,
-    http: &brz_http::RequestHttp<'_>,
-    project_id: i64,
-    principal: Creator,
-    body: Value,
-) -> Result<Response, FastApiError> {
-    let input = Input::decode(body)?;
-    let first = create_once(state, http, project_id, principal.clone(), &input).await?;
-    let (created, event) = match first {
-        Err(error) if error.database_code() == Some(1213) => {
-            tracing::warn!(
-                project_id,
-                "Restarting local Issue creation after MySQL deadlock"
-            );
-            create_once(state, http, project_id, principal, &input).await?
-        }
-        result => result,
-    }
-    .map_err(|error| {
-        issue_number_conflict(&error).unwrap_or_else(|| HttpError::internal(error).into())
-    })?;
-    let mut saved = match created {
-        Created::External(mut value, notices, user) => {
-            notices.deliver(state).await;
-            automation::dispatch(state, event).await;
-            if !input.is_local_human_assignment() {
-                let id = value["id"]
-                    .as_str()
-                    .ok_or_else(FastApiError::internal)?
-                    .to_owned();
-                value = transaction_outcome::run(
-                    &state.mysql,
-                    async |tx| {
-                        external::refresh(state, http, tx, &id, &user)
-                            .await
-                            .map(Completion::Rollback)
-                    },
-                    FastApiError::internal,
-                )
-                .await?;
-            }
-            return Ok(Response::owned_bytes(
-                StatusCode::CREATED,
-                serde_json::to_vec(&value).map_err(|_| FastApiError::internal())?,
-            )
-            .content_type("application/json"));
-        }
-        Created::Local(saved) => saved,
-    };
-    if let Some(effects) = saved.effects.take() {
-        effects.deliver(state, &project_id.to_string()).await;
-    }
-    // The writer has committed. Release its connection before projecting the
-    // response, which performs its own project, user and visibility reads.
-    automation::dispatch(state, event).await;
-    let response = response_body(state, project_id, &mut saved).await?;
-    Ok(Response::owned_bytes(
-        StatusCode::CREATED,
-        serde_json::to_vec(&response).map_err(|_| FastApiError::internal())?,
-    )
-    .content_type("application/json"))
-}
+mod board;
+pub(crate) use board::{create_board, create_board_item};
 
 pub(crate) fn issue_number_conflict(error: &brz_mysql::MysqlError) -> Option<FastApiError> {
     matches!(error, brz_mysql::MysqlError::InvalidQuery { reason } if reason == ISSUE_NUMBER_LIMIT)
@@ -268,7 +212,7 @@ enum Creation {
 struct Saved {
     creation: Creation,
     effects: Option<crate::issue_assignment::InitialEffects>,
-    id: String,
+    item: Box<TaskItemFullRow>,
     user: Arc<UserRow>,
     issued: Option<Issued>,
     assignment_notice: Option<crate::issue_notification::Notification>,
@@ -282,6 +226,7 @@ struct Issued {
     pending: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn write_issue(
     state: &AppState,
     tx: &mut brz_mysql::MysqlTransactionService,
@@ -289,9 +234,14 @@ async fn write_issue(
     user: Arc<UserRow>,
     input: &Input,
     default_security: &str,
+    batch_schema: Option<&LoopNodeSchema>,
 ) -> brz_mysql::MysqlResult<Result<(Saved, Option<automation::Selection>), FastApiError>> {
     let parent_security = if let Some(parent_id) = input.parent_id.as_deref() {
-        let Some(parent) = repository::parent(tx, parent_id).await? else {
+        let Some(parent) = (if batch_schema.is_some() {
+            batch::parent(tx, parent_id).await?
+        } else {
+            repository::parent(tx, parent_id).await?
+        }) else {
             return Ok(Err(invalid("Parent TODO not found")));
         };
         if is_deleted(parent.deleted_at) {
@@ -300,7 +250,13 @@ async fn write_issue(
         if parent.project_id != project_id.to_string() {
             return Ok(Err(invalid("Parent TODO must belong to the same project")));
         }
-        let Some(priority) = project_priority_on(&mut &mut *tx, project_id, user.id).await? else {
+        let Some(priority) = (if batch_schema.is_some() {
+            batch::access(tx, state, project_id, user.id)
+                .await?
+                .map(|r| r.priority)
+        } else {
+            project_priority_on(&mut &mut *tx, project_id, user.id).await?
+        }) else {
             return Ok(Err(cloud_project_not_found()));
         };
         let security = parent
@@ -337,7 +293,7 @@ async fn write_issue(
         return Ok(Err(error));
     }
     if let Some(request_id) = input.request_id.as_deref()
-        && let Some((id, deleted)) =
+        && let Some((item, deleted)) =
             repository::existing_issue(tx, project_id, user.id, request_id).await?
     {
         if is_deleted(deleted) {
@@ -350,7 +306,7 @@ async fn write_issue(
             Saved {
                 creation: Creation::Existing,
                 effects: None,
-                id,
+                item: Box::new(item),
                 user,
                 issued: None,
                 assignment_notice: None,
@@ -392,7 +348,7 @@ async fn write_issue(
     if input.personal_task && (assignee != user.id || !input.is_local_human_assignment()) {
         return Ok(Err(invalid("Personal work must belong to its creator")));
     }
-    let (assignee_name, preferences) = if assignee == user.id {
+    let (mut assignee_name, mut preferences) = if batch_schema.is_some() || assignee == user.id {
         (user.user_name.clone(), user.preferences.clone())
     } else {
         let Some(recipient) = crate::issue_assignment::active_assignee(tx, assignee).await? else {
@@ -440,7 +396,9 @@ async fn write_issue(
         return Ok(Ok((
             Saved {
                 creation: Creation::Inserted,
-                id: issue.id,
+                item: Box::new(
+                    crate::issue_assignment::refresh_on(&mut &mut *tx, &issue.id).await?,
+                ),
                 user,
                 issued: None,
                 assignment_notice: None,
@@ -450,16 +408,40 @@ async fn write_issue(
         )));
     }
     let explicit = input.assignee_user_id.is_some();
-    let assignment = repository::record_assignment(
-        tx,
-        &schema,
-        &project.id,
-        &issue,
-        &assignee_name,
-        input.notify_assignee,
-        if explicit { "manual" } else { "default" },
-    )
-    .await?;
+    let (assignment, mut item) = if batch_schema.is_some() {
+        batch::lock_assignment(tx, &issue.id).await?;
+        let Some(recipient) = crate::issue_assignment::active_assignee(tx, assignee).await? else {
+            return Ok(Err(crate::issue_assignment::inactive_recipient()));
+        };
+        assignee_name = recipient.user_name;
+        let assignment = repository::insert_assignment(
+            tx,
+            &schema,
+            &project.id,
+            &issue,
+            &assignee_name,
+            input.notify_assignee,
+            if explicit { "manual" } else { "default" },
+        )
+        .await?;
+        let Some(recipient) = crate::issue_assignment::active_assignee(tx, assignee).await? else {
+            return Ok(Err(crate::issue_assignment::inactive_recipient()));
+        };
+        assignee_name = recipient.user_name;
+        (assignment, None)
+    } else {
+        let (id, item) = repository::record_assignment(
+            tx,
+            &schema,
+            &project.id,
+            &issue,
+            &assignee_name,
+            input.notify_assignee,
+            if explicit { "manual" } else { "default" },
+        )
+        .await?;
+        (id, Some(item))
+    };
     let _: Vec<CommentRow> = tx
         .fetch_all(
             assignment_comments_query(std::slice::from_ref(&issue.id)),
@@ -471,6 +453,13 @@ async fn write_issue(
             inbox,
             notification::{HumanAssignment, stage_human},
         };
+        if batch_schema.is_some() {
+            let Some(recipient) = crate::issue_assignment::active_assignee(tx, assignee).await?
+            else {
+                return Ok(Err(crate::issue_assignment::inactive_recipient()));
+            };
+            preferences = recipient.preferences.unwrap_or_default();
+        }
         let (advance, stored) = inbox::stage_with_issue(
             tx,
             &issue.id,
@@ -504,6 +493,10 @@ async fn write_issue(
             },
         )
         .await?;
+        if item.is_none() {
+            use brz_mysql::FromMysqlRow;
+            item = Some(TaskItemFullRow::from_mysql_row(stored)?);
+        }
         advance.flush(tx).await?;
         if let Some(notice) = &notice {
             notice.flush(tx).await?;
@@ -512,11 +505,15 @@ async fn write_issue(
     } else {
         None
     };
+    let item = match item {
+        Some(item) => item,
+        None => crate::issue_assignment::refresh_on(&mut &mut *tx, &issue.id).await?,
+    };
     Ok(Ok((
         Saved {
             creation: Creation::Inserted,
             effects: None,
-            id: issue.id,
+            item: Box::new(item),
             user,
             assignment_notice,
             issued: Some(Issued {
@@ -714,14 +711,7 @@ async fn response_body(
     if let Some(notice) = saved.assignment_notice.take() {
         crate::issue_notification::deliver(state, vec![notice]);
     }
-    // Project the assignment just committed by inline automation on the writer.
-    let item = state
-        .mysql
-        .with_transaction(async |tx| {
-            crate::issue_assignment::refresh_on(&mut &mut *tx, &saved.id).await
-        })
-        .await
-        .map_err(HttpError::internal)?;
+    let item = saved.item.as_ref();
     if let Some(Issued {
         project_name,
         assignee_name,
@@ -733,7 +723,7 @@ async fn response_body(
         submit_participation_notice(
             state,
             &saved.user,
-            &item,
+            item,
             project_name,
             assignee_name,
             bucket_name,
@@ -761,7 +751,7 @@ async fn response_body(
     };
     let response = response_values_many_with_role(
         &reads,
-        std::slice::from_ref(&item),
+        std::slice::from_ref(item),
         user,
         &project,
         &access.role,
@@ -781,7 +771,22 @@ fn submit_participation_notice(
     bucket_name: String,
     priority: String,
 ) {
-    let payload = json!({
+    let payload = participation_payload(item, project_name, assignee_name, bucket_name, priority);
+    let notice =
+        wegent_project_notifications::issue_created(i64::from(user.id), &user.preferences, payload);
+    if let Some(notice) = notice {
+        delivery::submit(state, notice);
+    }
+}
+
+fn participation_payload(
+    item: &TaskItemFullRow,
+    project_name: String,
+    assignee_name: String,
+    bucket_name: String,
+    priority: String,
+) -> Value {
+    json!({
         "projectId": item.cloud_project_id,
         "projectName": project_name,
         "itemId": item.id,
@@ -791,14 +796,8 @@ fn submit_participation_notice(
         "itemPriority": priority,
         "itemDueAt": item.due_at.map(|value| value.format("%Y-%m-%dT%H:%M:%S%.f").to_string()),
         "assigneeName": assignee_name,
-    });
-    let notice =
-        wegent_project_notifications::issue_created(i64::from(user.id), &user.preferences, payload);
-    if let Some(notice) = notice {
-        delivery::submit(state, notice);
-    }
+    })
 }
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

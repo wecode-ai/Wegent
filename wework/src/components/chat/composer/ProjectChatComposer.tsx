@@ -77,6 +77,7 @@ interface ProjectChatComposerProps {
   models: UnifiedModel[]
   selectedModel: UnifiedModel | null
   activeModel?: UnifiedModel | null
+  hasConversationContext?: boolean
   selectedModelOptions: ModelOptions
   permissionControls?: ComposerPermissionControls | null
   parallelSelection?: ParallelModelSelection
@@ -145,6 +146,8 @@ interface ProjectChatComposerProps {
   projectWorkBarTrailingContext?: ReactNode
   projectWorkBarEndContext?: ReactNode
   modelSelectorOverride?: ReactNode
+  modelSelectorEmptyState?: ReactNode
+  modelSelectorCatalogNotice?: ReactNode
   sendKey?: 'enter' | 'cmd_enter'
   followUpBehavior?: ComposerFollowUpBehavior
 }
@@ -177,6 +180,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       models,
       selectedModel,
       activeModel,
+      hasConversationContext,
       selectedModelOptions,
       permissionControls,
       parallelSelection,
@@ -244,6 +248,8 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       projectWorkBarTrailingContext,
       projectWorkBarEndContext,
       modelSelectorOverride,
+      modelSelectorEmptyState,
+      modelSelectorCatalogNotice,
       sendKey = 'enter',
       followUpBehavior = 'queue',
     },
@@ -473,11 +479,12 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               pluginPickerIconOnly={pluginPickerIconOnly}
               showExecutionTools={showExecutionTools}
               permissionControls={permissionControls}
-              showPermissionSummary={!projectWork?.currentRuntimeTask}
+              showPermissionSummary={!hasConversationContext && !projectWork?.currentRuntimeTask}
               showModelSelector={showModelSelector}
               models={models}
               selectedModel={selectedModel}
               activeModel={activeModel}
+              hasConversationContext={hasConversationContext}
               selectedModelOptions={selectedModelOptions}
               parallelSelection={parallelSelection}
               modelSelectorOpenSignal={modelSelector.openSignal}
@@ -488,6 +495,8 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               onSelectModelOption={onSelectModelOption}
               onBlockedModelSelect={onBlockedModelSelect}
               modelSelectorOverride={modelSelectorOverride}
+              modelSelectorEmptyState={modelSelectorEmptyState}
+              modelSelectorCatalogNotice={modelSelectorCatalogNotice}
               contextUsage={contextUsage}
               runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
               onFileSelect={onFileSelect}

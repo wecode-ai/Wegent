@@ -12,7 +12,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -92,6 +92,9 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "standInTaskPermissionsAccount",
     "standInOwnerRequest",
     OWNER_STOPPED_THROUGH,
+    "standInTiming",
+    "standInRuns",
+    "standInTruncatedAt",
     "standInResult",
     "standInResultReceipt",
     "standInRoleConsumedResults",
@@ -140,6 +143,7 @@ pub(crate) struct RuntimeWorkStore {
     last_written_payload: Arc<Mutex<Option<Vec<u8>>>>,
     sqlite: Option<Arc<Mutex<MigratedDatabase>>>,
     runtime_event_ownership: Option<Arc<sqlite::RuntimeEventOwnershipReader>>,
+    legacy_storage_lock: Option<Arc<fs::File>>,
     persistence_unavailable: bool,
     #[cfg(test)]
     write_attempts: Arc<AtomicU64>,
@@ -193,6 +197,8 @@ struct RuntimeWorkIndex {
     #[serde(skip)]
     background_commands: BackgroundCommands,
     #[serde(skip)]
+    pending_side_inputs: HashMap<String, PendingSideInputs>,
+    #[serde(skip)]
     active_assistants: BTreeMap<(i64, String), BTreeSet<String>>,
     #[serde(skip)]
     legacy_presentation_ids: Option<BTreeMap<String, HashSet<String>>>,
@@ -204,6 +210,49 @@ struct RuntimeWorkIndex {
     deleted_role_attempts: HashMap<String, DeletedRoleAttempt>,
     #[serde(default, deserialize_with = "deserialize_deleted_archived_task_ids")]
     deleted_archived_task_ids: HashMap<String, i64>,
+}
+
+impl RuntimeTaskLink {
+    pub(super) fn awaiting_side_prompt(&self) -> bool {
+        if !self.ephemeral || self.runtime != "acp" {
+            return false;
+        }
+        let session = &self.runtime_handle["executorSession"];
+        session.get("pendingFork").is_some() || session["pendingSideBoundary"].is_string()
+    }
+}
+
+// Only the first side prompt may need replay. Index new transcript rows without
+// growing the session metadata copied and persisted on every failed attempt.
+#[derive(Clone, Default)]
+struct PendingSideInputs {
+    indexed: usize,
+    turns: HashMap<String, usize>,
+}
+
+fn sync_side_inputs(inputs: &mut HashMap<String, PendingSideInputs>, task: &RuntimeTaskLink) {
+    if !task.awaiting_side_prompt() {
+        if !inputs.is_empty() {
+            inputs.remove(&task.local_task_id);
+        }
+        return;
+    }
+    let Some(rows) = task.runtime_handle["messages"].as_array() else {
+        inputs.remove(&task.local_task_id);
+        return;
+    };
+    let entry = inputs.entry(task.local_task_id.clone()).or_default();
+    if rows.len() < entry.indexed {
+        *entry = PendingSideInputs::default();
+    }
+    for (index, row) in rows.iter().enumerate().skip(entry.indexed) {
+        if row["role"] == "user" {
+            if let Some(turn) = row["turnId"].as_str() {
+                entry.turns.insert(turn.to_owned(), index);
+            }
+        }
+    }
+    entry.indexed = rows.len();
 }
 
 fn supervision_enabled(task: &RuntimeTaskLink) -> bool {
@@ -370,6 +419,7 @@ impl RuntimeWorkIndex {
             self.remove_deleted_role_attempt(&task);
         }
         self.background_commands.forget(&task.local_task_id);
+        self.pending_side_inputs.remove(&task.local_task_id);
         self.replace_task(task);
     }
 
@@ -399,6 +449,7 @@ impl RuntimeWorkIndex {
         self.update_collaboration_round(&id, collaboration_rounds::ready(&task));
         let pending = assignment_tasks::pending_scope(&task);
         self.background_commands.sync(&task);
+        sync_side_inputs(&mut self.pending_side_inputs, &task);
         let handoff = personal_pipeline_handoffs::updated_at(&task);
         let result = pending_stand_in_result_at(&task);
         update_closed_catalog_threads(
@@ -461,6 +512,11 @@ impl RuntimeWorkIndex {
     }
 
     fn remove_task(&mut self, id: &str) -> Option<RuntimeTaskLink> {
+        self.pending_side_inputs.remove(id);
+        self.detach_task(id)
+    }
+
+    fn detach_task(&mut self, id: &str) -> Option<RuntimeTaskLink> {
         self.segment_retention.remove(id);
         let task = self.tasks.remove(id)?;
         self.update_active_assistant(id, active_assistant(&task), None);
@@ -499,7 +555,18 @@ impl RuntimeWorkIndex {
             self.apply_collection_metadata(collection);
         }
         for (id, change) in changes.tasks {
-            let previous = self.remove_task(&id);
+            // An append preserves every previously indexed transcript position.
+            let previous = if matches!(
+                &change,
+                sqlite::TaskRowChange::Delta {
+                    clear_messages: false,
+                    ..
+                }
+            ) {
+                self.detach_task(&id)
+            } else {
+                self.remove_task(&id)
+            };
             match change {
                 sqlite::TaskRowChange::Full(persisted) => {
                     let task = if let Some(mut task) = previous {
@@ -581,6 +648,7 @@ impl RuntimeWorkIndex {
         self.collaboration_rounds.clear();
         self.personal_pipeline_handoffs.clear();
         self.background_commands = BackgroundCommands::default();
+        self.pending_side_inputs.clear();
         self.active_assistants.clear();
         if let Some(presentations) = self.legacy_presentation_ids.as_mut() {
             presentations.clear();
@@ -598,6 +666,7 @@ impl RuntimeWorkIndex {
                 .update(id, None, history_tasks::position(task));
             let (workspaces, blocker) = task_workspace(task);
             self.background_commands.sync(task);
+            sync_side_inputs(&mut self.pending_side_inputs, task);
             if let Some(scope) = assignment_tasks::pending_scope(task) {
                 self.pending_assignment_states
                     .entry(scope)
@@ -613,8 +682,7 @@ impl RuntimeWorkIndex {
             }
             issue_publications::seed_counts(&mut task.runtime_handle);
             if let Some(updated_at) = pending_stand_in_result_at(task) {
-                self.stand_in_results
-                    .insert((Reverse(updated_at), id.clone()));
+                self.stand_in_results.insert((updated_at, id.clone()));
             }
             if issue_publications::ready(task) {
                 self.issue_publications.insert(id.clone());
@@ -1240,12 +1308,41 @@ struct RevisionInput<'a> {
     user: Value,
 }
 
+struct NativePrompt<'a> {
+    client_id: &'a str,
+    snapshot: &'a mut dyn FnMut(&RuntimeTaskLink),
+}
+
+impl NativePrompt<'_> {
+    fn take_binding(
+        &self,
+        task: &mut RuntimeTaskLink,
+        original: &Value,
+    ) -> io::Result<Option<Value>> {
+        let mut projected = task
+            .runtime_handle
+            .as_object_mut()
+            .and_then(|handle| handle.remove("userMessagePresentations"));
+        let row = projected
+            .as_mut()
+            .and_then(Value::as_array_mut)
+            .filter(|rows| rows.len() == 1)
+            .and_then(Vec::pop)
+            .filter(|row| row["clientUserMessageId"] == self.client_id)
+            .ok_or_else(|| {
+                io::Error::other("Native update changed the selected prompt identity")
+            })?;
+        Ok((row != *original).then_some(row))
+    }
+}
+
 struct PendingTurnWrite<'a> {
     turn_id: &'a str,
     guard: &'a dyn Fn(&RuntimeTaskLink) -> bool,
     message: Option<Value>,
     revision: Option<RevisionInput<'a>>,
     presentation: Option<Value>,
+    native_prompt: Option<NativePrompt<'a>>,
     terminal_status: Option<PortableTurnStatus>,
 }
 
@@ -1400,6 +1497,7 @@ impl RuntimeWorkStore {
             last_written_payload: Arc::new(Mutex::new(last_written_payload)),
             sqlite: None,
             runtime_event_ownership: None,
+            legacy_storage_lock: None,
             persistence_unavailable: false,
             #[cfg(test)]
             write_attempts: Arc::new(AtomicU64::new(0)),
@@ -1473,39 +1571,58 @@ impl RuntimeWorkStore {
         database_path: &Path,
         initialize_fresh: bool,
     ) -> Self {
-        let database = (|| -> io::Result<Option<sqlite::TaskDatabase>> {
-            let database = sqlite::TaskDatabase::open_migrated(database_path)?;
-            if database.is_some() || !initialize_fresh || index_path.try_exists()? {
-                return Ok(database);
+        enum OpenedStorage {
+            Sqlite(sqlite::TaskDatabase),
+            Legacy(fs::File),
+        }
+        let opened = (|| -> io::Result<OpenedStorage> {
+            if let Some(database) = sqlite::TaskDatabase::open_migrated(database_path)? {
+                return Ok(OpenedStorage::Sqlite(database));
             }
-            // Existence of an older index requires the release supervisor's stopped handoff.
-            if let Some(parent) = database_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            sqlite::TaskDatabase::open(database_path, &index_path).map(Some)
-        })();
-        match database {
-            Ok(None) => Self::new(index_path),
-            Ok(Some(database)) => match database.read_index_with_native_catalog() {
-                Ok((generation, index)) => {
-                    let mut store = Self::from_loaded_index(
-                        index_path,
-                        persisted_index_into_runtime(index, false),
-                        None,
-                        false,
-                        None,
-                    );
-                    store.sqlite = Some(Arc::new(Mutex::new(MigratedDatabase {
-                        database,
-                        generation,
-                    })));
-                    store.runtime_event_ownership = Some(Arc::new(
-                        sqlite::RuntimeEventOwnershipReader::new(database_path.to_path_buf()),
-                    ));
-                    store
+            if initialize_fresh && !index_path.try_exists()? {
+                // Existence of an older index requires the release supervisor's stopped handoff.
+                if let Some(parent) = database_path.parent() {
+                    fs::create_dir_all(parent)?;
                 }
-                Err(error) => Self::unavailable(index_path, error),
-            },
+                return sqlite::TaskDatabase::open(database_path, &index_path)
+                    .map(OpenedStorage::Sqlite);
+            }
+            // Coordinate with any in-flight stopped migration before entering legacy JSON mode.
+            let legacy_lock =
+                acquire_legacy_storage_shared_lock(&index_path, LEGACY_STORAGE_LOCK_WAIT)?;
+            if let Some(database) = sqlite::TaskDatabase::open_migrated(database_path)? {
+                return Ok(OpenedStorage::Sqlite(database));
+            }
+            Ok(OpenedStorage::Legacy(legacy_lock))
+        })();
+        match opened {
+            Ok(OpenedStorage::Legacy(legacy_lock)) => {
+                let mut store = Self::new(index_path);
+                store.legacy_storage_lock = Some(Arc::new(legacy_lock));
+                store
+            }
+            Ok(OpenedStorage::Sqlite(database)) => {
+                match database.read_index_with_native_catalog() {
+                    Ok((generation, index)) => {
+                        let mut store = Self::from_loaded_index(
+                            index_path,
+                            persisted_index_into_runtime(index, false),
+                            None,
+                            false,
+                            None,
+                        );
+                        store.sqlite = Some(Arc::new(Mutex::new(MigratedDatabase {
+                            database,
+                            generation,
+                        })));
+                        store.runtime_event_ownership = Some(Arc::new(
+                            sqlite::RuntimeEventOwnershipReader::new(database_path.to_path_buf()),
+                        ));
+                        store
+                    }
+                    Err(error) => Self::unavailable(index_path, error),
+                }
+            }
             Err(error) => Self::unavailable(index_path, error),
         }
     }
@@ -1941,6 +2058,35 @@ impl RuntimeWorkStore {
             .is_some_and(|ids| ids.contains(client_id)))
     }
 
+    pub(super) fn pending_side_input(&self, task_id: &str, turn_id: &str) -> Option<Value> {
+        self.refresh_index_from_disk_if_changed();
+        let Ok(index) = self.index.lock() else {
+            eprintln!(
+                "[runtime-work-store] cannot replay side input: runtime index lock is poisoned"
+            );
+            return None;
+        };
+        let task = index
+            .tasks
+            .get(task_id)
+            .filter(|task| task.awaiting_side_prompt())?;
+        let rows = task.runtime_handle["messages"].as_array()?;
+        let inputs = &index.pending_side_inputs.get(task_id)?.turns;
+        let user = |turn: &str| {
+            rows.get(*inputs.get(turn)?)
+                .filter(|row| row["role"] == "user" && row["turnId"] == turn)
+        };
+        let selected = user(turn_id)?;
+        let original = match selected.get("sideInputTurnId") {
+            Some(turn) => user(turn.as_str()?)?,
+            None => selected,
+        };
+        original
+            .get("sideInputTurnId")
+            .is_none()
+            .then(|| original.clone())
+    }
+
     /// Read task metadata without copying its buffered transcript.
     pub fn read_task<T>(
         &self,
@@ -2094,6 +2240,16 @@ impl RuntimeWorkStore {
                     .map(|task| task.local_task_id.clone())
             })
             .unwrap_or_else(|| task_id.to_owned())
+    }
+
+    pub(super) fn is_loaded_task_archived_or_deleted(&self, local_task_id: &str) -> bool {
+        self.index.lock().ok().is_some_and(|index| {
+            index
+                .tasks
+                .get(local_task_id)
+                .is_some_and(|link| link.status == "archived")
+                || index.has_current_tombstone(local_task_id, current_time_ms())
+        })
     }
 
     pub fn is_deleted_archived_task_id(&self, task_id: &str) -> bool {
@@ -2593,6 +2749,53 @@ impl RuntimeWorkStore {
         self.update_task_with_persistence(local_task_id, updater, true, |_| ())
     }
 
+    /// Bind a native turn to one saved prompt alongside the task metadata.
+    /// The updater may be staged again after a peer write. The event snapshot
+    /// only needs the opening prompt, never the rest of the transcript.
+    pub(super) fn update_native_prompt<T>(
+        &self,
+        task_id: &str,
+        client_id: Option<&str>,
+        mut update: impl FnMut(&mut RuntimeTaskLink),
+        snapshot: impl Fn(&RuntimeTaskLink) -> T,
+    ) -> Option<T> {
+        if let Some(client_id) =
+            client_id.filter(|id| self.sqlite.is_some() && !id.is_empty() && id.trim() == *id)
+        {
+            let mut result = None;
+            let write = self.write_task_rows_incrementally_result(
+                task_id,
+                PendingTurnWrite {
+                    turn_id: "",
+                    guard: &|_| true,
+                    message: None,
+                    revision: None,
+                    presentation: None,
+                    native_prompt: Some(NativePrompt {
+                        client_id,
+                        snapshot: &mut |task| result = Some(snapshot(task)),
+                    }),
+                    terminal_status: None,
+                },
+                |task| {
+                    update(task);
+                    (false, None)
+                },
+                || (),
+            );
+            match write {
+                Ok(Some(())) => return result,
+                Err(error) => {
+                    log_incremental_task_write_error(error);
+                    return None;
+                }
+                // Unindexed legacy prompts and identity-only sends need the full handle.
+                Ok(None) => {}
+            }
+        }
+        self.update_task_with_persistence(task_id, update, true, snapshot)
+    }
+
     /// A thread-binding update can append to the closed-session history.
     pub(super) fn update_task_thread(
         &self,
@@ -2600,6 +2803,25 @@ impl RuntimeWorkStore {
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<()> {
         self.update_task_indexed(local_task_id, |task, _| updater(task), true, true, |_| ())
+    }
+
+    /// Platform Codex history belongs to the provider. Keep its local echo
+    /// available for pane refreshes without creating a durable Shell row.
+    pub(super) fn append_codex_platform_input(&self, task_id: &str, message: Value) -> Option<()> {
+        self.refresh_index_from_disk_if_changed();
+        if self.persistence_unavailable {
+            return None;
+        }
+        let mut index = self.index.lock().expect("runtime work index poisoned");
+        let task = index.tasks.get_mut(task_id)?;
+        if task.runtime != "codex" {
+            return None;
+        }
+        super::runtime_handle_messages::append_runtime_handle_message(
+            &mut task.runtime_handle,
+            message,
+        );
+        Some(())
     }
 
     /// Append the current Shell turn without cloning or comparing earlier messages.
@@ -2619,6 +2841,7 @@ impl RuntimeWorkStore {
                 message,
                 revision: None,
                 presentation,
+                native_prompt: None,
                 terminal_status: None,
             },
             |task| {
@@ -2669,6 +2892,7 @@ impl RuntimeWorkStore {
                 message: Some(message),
                 revision: None,
                 presentation: None,
+                native_prompt: None,
                 terminal_status,
             },
             |task| {
@@ -2729,6 +2953,7 @@ impl RuntimeWorkStore {
                     user,
                 }),
                 presentation,
+                native_prompt: None,
                 terminal_status: Some(PortableTurnStatus::Completed),
             },
             |task| {
@@ -2873,6 +3098,7 @@ impl RuntimeWorkStore {
                 message: None,
                 revision: None,
                 presentation: None,
+                native_prompt: None,
                 terminal_status: None,
             },
             update,
@@ -2985,6 +3211,7 @@ impl RuntimeWorkStore {
             message,
             revision,
             presentation,
+            native_prompt,
             terminal_status,
         } = turn_write;
         self.refresh_index_from_disk_if_changed();
@@ -2998,6 +3225,30 @@ impl RuntimeWorkStore {
         if !guard(task) {
             return Ok(None);
         }
+        let selected = if let Some(prompt) = native_prompt.as_ref() {
+            let state = sqlite
+                .lock()
+                .map_err(|_| io::Error::other("Runtime work SQLite lock is poisoned"))?;
+            let ordinal = state.database.prompt_ordinal(task_id, prompt.client_id)?;
+            if state.database.generation()? != state.generation {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "Native prompt changed on another writer",
+                ));
+            }
+            let Some(ordinal) = ordinal else {
+                return Ok(None);
+            };
+            let row = &task.runtime_handle["userMessagePresentations"][ordinal];
+            if row["clientUserMessageId"] != prompt.client_id {
+                return Err(io::Error::other(
+                    "Native prompt index does not match the selected input",
+                ));
+            }
+            Some(ordinal)
+        } else {
+            None
+        };
         let Some(handle) = task.runtime_handle.as_object_mut() else {
             return Ok(None);
         };
@@ -3012,7 +3263,21 @@ impl RuntimeWorkStore {
         let mut next = task.clone();
         let before = MetadataSnapshot::capture(task);
         let lifecycle_before = task_lifecycle(task);
+        let selected_prompt =
+            selected.and_then(|index| presentations.as_ref().map(|rows| &rows[index]));
+        if let Some(row) = selected_prompt {
+            next.runtime_handle["userMessagePresentations"] = Value::Array(vec![row.clone()]);
+        }
         let (clear_messages, role_receipt) = update(&mut next);
+        let binding = native_prompt
+            .as_ref()
+            .zip(selected_prompt)
+            .map(|(prompt, row)| {
+                prompt
+                    .take_binding(&mut next, row)
+                    .map(|bound| *presentation = bound)
+            })
+            .transpose();
         let clear_messages = clear_messages && messages.is_some();
         let lifecycle_changed = lifecycle_before != task_lifecycle(&next);
         let metadata_changed = before.advance(&mut next);
@@ -3047,7 +3312,9 @@ impl RuntimeWorkStore {
                 .as_str()
                 .map(|operation| (operation, *turn_id, message))
         });
-        let written = if changed || role_receipt.is_some() {
+        let written = if let Err(error) = binding {
+            Err(error)
+        } else if changed || role_receipt.is_some() {
             sqlite
                 .lock()
                 .map_err(|_| io::Error::other("Runtime work SQLite lock is poisoned"))
@@ -3080,6 +3347,12 @@ impl RuntimeWorkStore {
         };
         match written {
             Ok(Some(presentation_index)) => {
+                if let (Some(prompt), Some(original)) = (native_prompt, selected_prompt) {
+                    let row = presentation.as_ref().unwrap_or(original);
+                    next.runtime_handle["userMessagePresentations"] =
+                        Value::Array(vec![row.clone()]);
+                    (prompt.snapshot)(&next);
+                }
                 // The thread tag owns its transient completed cache.
                 if let Some(completed) = completed_transcript.filter(|_| {
                     revision.is_none()
@@ -3444,6 +3717,7 @@ impl RuntimeWorkStore {
         let RuntimeWorkIndex {
             tasks,
             background_commands,
+            pending_side_inputs,
             closed_catalog_threads,
             ..
         } = &mut *index;
@@ -3511,6 +3785,7 @@ impl RuntimeWorkStore {
         let handoff = personal_pipeline_handoffs::updated_at(task);
         let pending_assignment = assignment_tasks::pending_scope(task);
         background_commands.sync(task);
+        sync_side_inputs(pending_side_inputs, task);
         if let Some(previous_closed_sessions) = previous_closed_sessions {
             update_closed_catalog_threads(
                 closed_catalog_threads,
@@ -3908,8 +4183,12 @@ pub fn runtime_work_storage_command(
     let legacy = workbench_home.join("runtime-work/index.json");
     match (command, export) {
         ("migrate", None) => {
+            // Hold exclusive legacy-storage lock across writer probes, snapshot import,
+            // verification, and SQLite commit so no concurrent Executor can enter legacy mode.
+            let _legacy_lock = acquire_legacy_storage_exclusive_lock(&legacy)?;
+            assert_no_live_home_writers(workbench_home)?;
             fs::create_dir_all(workbench_home.join("data"))?;
-            sqlite::TaskDatabase::open(&database, &legacy)?;
+            sqlite::TaskDatabase::migrate_stopped(&database, &legacy)?;
             Ok(())
         }
         ("replace-staged", None) => {
@@ -3941,6 +4220,510 @@ pub fn runtime_work_storage_command(
         }
         _ => Err(io::Error::other("Unsupported runtime work storage command")),
     }
+}
+
+const LEGACY_STORAGE_LOCK_WAIT: Duration = Duration::from_secs(5);
+const LEGACY_STORAGE_LOCK_POLL: Duration = Duration::from_millis(25);
+
+fn legacy_storage_lock_path(index_path: &Path) -> PathBuf {
+    index_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(".legacy-storage.lock")
+}
+
+fn open_legacy_storage_lock_file(index_path: &Path) -> io::Result<fs::File> {
+    let lock_path = legacy_storage_lock_path(index_path);
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.create(true).read(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(&lock_path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other(
+            "Runtime work legacy storage lock must be a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+fn acquire_legacy_storage_exclusive_lock(index_path: &Path) -> io::Result<fs::File> {
+    let file = open_legacy_storage_lock_file(index_path)?;
+    fs2::FileExt::try_lock_exclusive(&file).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Runtime work migration blocked by an active writer",
+        )
+    })?;
+    Ok(file)
+}
+
+fn acquire_legacy_storage_shared_lock(index_path: &Path, wait: Duration) -> io::Result<fs::File> {
+    let file = open_legacy_storage_lock_file(index_path)?;
+    let deadline = Instant::now() + wait;
+    loop {
+        if fs2::FileExt::try_lock_shared(&file).is_ok() {
+            return Ok(file);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Runtime work legacy storage is locked by an active migration",
+            ));
+        }
+        std::thread::sleep(LEGACY_STORAGE_LOCK_POLL.min(deadline - now));
+    }
+}
+
+fn assert_no_live_home_writers(workbench_home: &Path) -> io::Result<()> {
+    probe_existing_lock_uncontended(&workbench_home.join("app-ipc.sock.lock"))?;
+    probe_codex_home_writers(&workbench_home.join("codex"))?;
+    let agents_root = workbench_home.join("agents");
+    match fs::symlink_metadata(&agents_root) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            for entry in fs::read_dir(&agents_root)? {
+                let entry = entry?;
+                let path = entry.path();
+                if entry.file_type()?.is_dir() {
+                    probe_codex_home_writers(&path)?;
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    #[cfg(windows)]
+    {
+        for relative in [
+            "runtime-work/index.json",
+            "data/tasks.sqlite",
+            "data/tasks.sqlite-wal",
+            "data/tasks.sqlite-shm",
+        ] {
+            probe_windows_file_unopened(&workbench_home.join(relative))?;
+        }
+        probe_windows_live_executors(workbench_home)?;
+    }
+    Ok(())
+}
+
+fn probe_codex_home_writers(codex_home: &Path) -> io::Result<()> {
+    probe_existing_lock_uncontended(&codex_home.join(".execution.lock"))?;
+    let locks_dir = codex_home.join("thread-writer-locks");
+    match fs::symlink_metadata(&locks_dir) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            for entry in fs::read_dir(&locks_dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("lock") {
+                    probe_existing_lock_uncontended(&path)?;
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+fn probe_existing_lock_uncontended(path: &Path) -> io::Result<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(io::Error::other(
+            "Runtime work migration lock probe requires a regular file",
+        ));
+    }
+    let file = match fs::OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    fs2::FileExt::try_lock_exclusive(&file).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Runtime work storage migration is blocked by an active writer",
+        )
+    })?;
+    let _ = fs2::FileExt::unlock(&file);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn probe_windows_file_unopened(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(path)
+        .map(|_| ())
+        .map_err(|error| {
+            if matches!(error.raw_os_error(), Some(32 | 33)) {
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "Runtime work storage migration is blocked by an active writer",
+                )
+            } else {
+                error
+            }
+        })
+}
+
+#[cfg(windows)]
+fn probe_windows_live_executors(workbench_home: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    };
+
+    struct OwnedHandle(HANDLE);
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    let target_home = normalize_windows_home_path(workbench_home);
+    let current_pid = std::process::id();
+    let mut pids = vec![0u32; 2048];
+    let mut bytes_needed = 0u32;
+    loop {
+        let cb = (pids.len() * std::mem::size_of::<u32>()) as u32;
+        let ok = unsafe { EnumProcesses(pids.as_mut_ptr(), cb, &mut bytes_needed) };
+        if ok == 0 {
+            return Ok(());
+        }
+        if (bytes_needed as usize) < pids.len() * std::mem::size_of::<u32>() || pids.len() >= 65536
+        {
+            pids.truncate((bytes_needed as usize) / std::mem::size_of::<u32>());
+            break;
+        }
+        pids.resize(pids.len() * 2, 0);
+    }
+
+    for pid in pids {
+        if pid == 0 || pid == current_pid {
+            continue;
+        }
+        let raw =
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid) };
+        if raw.is_null() {
+            continue;
+        }
+        let handle = OwnedHandle(raw);
+        let mut name_buf = vec![0u16; 1024];
+        let mut name_len = name_buf.len() as u32;
+        if unsafe { QueryFullProcessImageNameW(handle.0, 0, name_buf.as_mut_ptr(), &mut name_len) }
+            == 0
+        {
+            continue;
+        }
+        let image = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+        let basename = image.rsplit(['\\', '/']).next().unwrap_or("");
+        if !basename.eq_ignore_ascii_case("wegent-executor.exe") {
+            continue;
+        }
+        if windows_executor_targets_home(handle.0, &target_home) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Runtime work storage migration is blocked by an active legacy executor",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn windows_executor_targets_home(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    target_home: &str,
+) -> bool {
+    use core::ffi::c_void;
+    use windows_sys::Win32::Foundation::NTSTATUS;
+    use windows_sys::Win32::System::Threading::RTL_USER_PROCESS_PARAMETERS;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct ProcessBasicInformation {
+        exit_status: NTSTATUS,
+        peb_base_address: *mut c_void,
+        affinity_mask: usize,
+        base_priority: i32,
+        unique_process_id: usize,
+        inherited_from_unique_process_id: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PebPrefix {
+        reserved1: [u8; 2],
+        being_debugged: u8,
+        reserved2: [u8; 1],
+        reserved3: [*mut c_void; 2],
+        ldr: *mut c_void,
+        process_parameters: *mut RTL_USER_PROCESS_PARAMETERS,
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(
+            process_handle: windows_sys::Win32::Foundation::HANDLE,
+            process_information_class: u32,
+            process_information: *mut c_void,
+            process_information_length: u32,
+            return_length: *mut u32,
+        ) -> NTSTATUS;
+    }
+
+    let mut pbi: ProcessBasicInformation = unsafe { std::mem::zeroed() };
+    let mut ret_len = 0u32;
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle,
+            0,
+            (&mut pbi as *mut ProcessBasicInformation).cast::<c_void>(),
+            std::mem::size_of::<ProcessBasicInformation>() as u32,
+            &mut ret_len,
+        )
+    };
+    if status < 0 || pbi.peb_base_address.is_null() {
+        return false;
+    }
+    let Some(peb) = read_windows_remote_value::<PebPrefix>(handle, pbi.peb_base_address) else {
+        return false;
+    };
+    if peb.process_parameters.is_null() {
+        return false;
+    }
+    let Some(params) = read_windows_remote_value::<RTL_USER_PROCESS_PARAMETERS>(
+        handle,
+        peb.process_parameters.cast::<c_void>(),
+    ) else {
+        return false;
+    };
+    if let Some(command_line) = read_windows_remote_utf16(
+        handle,
+        params.CommandLine.Buffer.cast::<c_void>(),
+        (params.CommandLine.Length as usize) / 2,
+    ) {
+        if is_executor_helper_command_line(&command_line) {
+            return false;
+        }
+    }
+    let env_ptr_addr =
+        (peb.process_parameters as usize) + std::mem::size_of::<RTL_USER_PROCESS_PARAMETERS>();
+    let Some(env_ptr) =
+        read_windows_remote_value::<*const u16>(handle, env_ptr_addr as *const c_void)
+    else {
+        return false;
+    };
+    if env_ptr.is_null() {
+        return false;
+    }
+    let Some(env_block) = read_windows_remote_env_block(handle, env_ptr) else {
+        return false;
+    };
+    let mut configured_home: Option<String> = None;
+    let mut user_profile: Option<String> = None;
+    for entry in env_block.split(|&unit| unit == 0) {
+        if entry.is_empty() {
+            break;
+        }
+        let pair = String::from_utf16_lossy(entry);
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if key.eq_ignore_ascii_case("WEGENT_EXECUTOR_HOME") {
+            configured_home = Some(trimmed.to_owned());
+        } else if key.eq_ignore_ascii_case("USERPROFILE") {
+            user_profile = Some(trimmed.to_owned());
+        }
+    }
+    let candidate = configured_home.map(PathBuf::from).or_else(|| {
+        user_profile
+            .or_else(|| std::env::var("USERPROFILE").ok())
+            .map(|profile| PathBuf::from(profile).join(".wegent-executor"))
+    });
+    candidate.is_some_and(|path| normalize_windows_home_path(&path) == target_home)
+}
+
+#[cfg(windows)]
+fn read_windows_remote_value<T: Copy>(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    address: *const core::ffi::c_void,
+) -> Option<T> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ReadProcessMemory(
+            hprocess: windows_sys::Win32::Foundation::HANDLE,
+            lpbaseaddress: *const core::ffi::c_void,
+            lpbuffer: *mut core::ffi::c_void,
+            nsize: usize,
+            lpnumberofbytesread: *mut usize,
+        ) -> windows_sys::core::BOOL;
+    }
+
+    let mut value = std::mem::MaybeUninit::<T>::uninit();
+    let mut bytes_read = 0usize;
+    let ok = unsafe {
+        ReadProcessMemory(
+            handle,
+            address,
+            value.as_mut_ptr().cast::<core::ffi::c_void>(),
+            std::mem::size_of::<T>(),
+            &mut bytes_read,
+        )
+    };
+    if ok == 0 || bytes_read != std::mem::size_of::<T>() {
+        return None;
+    }
+    Some(unsafe { value.assume_init() })
+}
+
+#[cfg(windows)]
+fn read_windows_remote_utf16(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    address: *const core::ffi::c_void,
+    unit_count: usize,
+) -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ReadProcessMemory(
+            hprocess: windows_sys::Win32::Foundation::HANDLE,
+            lpbaseaddress: *const core::ffi::c_void,
+            lpbuffer: *mut core::ffi::c_void,
+            nsize: usize,
+            lpnumberofbytesread: *mut usize,
+        ) -> windows_sys::core::BOOL;
+    }
+
+    if address.is_null() || unit_count == 0 {
+        return None;
+    }
+    let capped = unit_count.min(32 * 1024);
+    let mut buffer = vec![0u16; capped];
+    let mut bytes_read = 0usize;
+    let ok = unsafe {
+        ReadProcessMemory(
+            handle,
+            address,
+            buffer.as_mut_ptr().cast::<core::ffi::c_void>(),
+            capped * std::mem::size_of::<u16>(),
+            &mut bytes_read,
+        )
+    };
+    if ok == 0 || bytes_read < 2 {
+        return None;
+    }
+    buffer.truncate(bytes_read / 2);
+    Some(String::from_utf16_lossy(&buffer))
+}
+
+#[cfg(windows)]
+fn read_windows_remote_env_block(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    env_ptr: *const u16,
+) -> Option<Vec<u16>> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ReadProcessMemory(
+            hprocess: windows_sys::Win32::Foundation::HANDLE,
+            lpbaseaddress: *const core::ffi::c_void,
+            lpbuffer: *mut core::ffi::c_void,
+            nsize: usize,
+            lpnumberofbytesread: *mut usize,
+        ) -> windows_sys::core::BOOL;
+    }
+
+    const PAGE_BYTES: usize = 4096;
+    const MAX_PAGES: usize = 128;
+    let mut all = Vec::new();
+    let mut addr = env_ptr as usize;
+    for _ in 0..MAX_PAGES {
+        let to_page_end = PAGE_BYTES - (addr & (PAGE_BYTES - 1));
+        let read_bytes = to_page_end & !1usize;
+        if read_bytes < 2 {
+            break;
+        }
+        let mut chunk = vec![0u16; read_bytes / 2];
+        let mut bytes_read = 0usize;
+        let ok = unsafe {
+            ReadProcessMemory(
+                handle,
+                addr as *const core::ffi::c_void,
+                chunk.as_mut_ptr().cast::<core::ffi::c_void>(),
+                read_bytes,
+                &mut bytes_read,
+            )
+        };
+        let units_read = bytes_read / 2;
+        if units_read > 0 {
+            all.extend_from_slice(&chunk[..units_read]);
+            if all.windows(2).any(|pair| pair == [0, 0]) {
+                return Some(all);
+            }
+        }
+        if ok == 0 || bytes_read < read_bytes {
+            break;
+        }
+        addr += bytes_read;
+    }
+    if all.is_empty() {
+        None
+    } else {
+        Some(all)
+    }
+}
+
+#[cfg(windows)]
+fn is_executor_helper_command_line(command_line: &str) -> bool {
+    [
+        "--workbench-lock",
+        "--workbench-schema",
+        "--runtime-work-storage",
+        "--codex-home-migration",
+    ]
+    .iter()
+    .any(|flag| command_line.contains(flag))
+}
+
+#[cfg(windows)]
+fn normalize_windows_home_path(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.to_string_lossy().replace('/', "\\");
+    let stripped = text.strip_prefix("\\\\?\\").unwrap_or(&text);
+    stripped.trim_end_matches('\\').to_ascii_lowercase()
 }
 
 fn default_index_path() -> PathBuf {

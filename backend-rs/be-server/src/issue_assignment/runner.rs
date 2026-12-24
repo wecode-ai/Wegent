@@ -131,6 +131,11 @@ pub(super) async fn routing_error(
         "environments":environments,"cloud_models":models,
         "cloud_only":false,"automatic":false
     });
+    if let (Some(bound), [target]) = (&choice.recovery_from, choice.devices.as_slice()) {
+        let request = &mut body["detail"]["runner_selection_request"];
+        request["recovery_from_environment_id"] = json!(bound);
+        request["execution_policy"] = json!({"mode":"fixed","environment_id":target.to_string()});
+    }
     Ok(FastApiError::json_body(
         StatusCode::UNPROCESSABLE_ENTITY,
         body,
@@ -296,15 +301,18 @@ pub(super) async fn resolve(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn assign(
     tx: &mut brz_mysql::MysqlTransactionService,
     state: &AppState,
     scope: &Scope<'_>,
     item: &Item,
     input: &AssignmentInput,
-    ordering: Option<Reordering>,
+    write: super::AssignmentWrite,
     initial: bool,
+    keep_dispatch: Option<i64>,
 ) -> MysqlResult<Result<Effects, FastApiError>> {
+    let (ordering, schema) = write.parts();
     let project = repository::project_node(&mut &mut *tx, scope.project).await?;
     let issue = store::get_on(&mut &mut *tx, "task", scope.issue)
         .await?
@@ -333,6 +341,7 @@ pub(super) async fn assign(
             trigger: input.trigger.as_str(),
             repeat: journal::Repeat::Reuse,
         },
+        schema,
     )
     .await?;
     let mut metadata = item.metadata.clone();
@@ -350,7 +359,8 @@ pub(super) async fn assign(
             scope.actor,
             (target.kind, &target.id, &target.name),
             false,
-        );
+        )
+        .await?;
     }
     let mut effects = Effects {
         previous_user: item.entity.assignee_user_id,
@@ -378,7 +388,8 @@ pub(super) async fn assign(
         .await?;
         effects.track_execution(&execution);
     }
-    let started = !initial
+    let started = !input.preserve_status
+        && !initial
         && target.admission.is_some()
         && issue.status != "in_progress"
         && assignments::has_status(&project, "in_progress");
@@ -399,7 +410,7 @@ pub(super) async fn assign(
     }
     let schema = match schema {
         Some(schema) => schema,
-        None => LoopNodeSchema::load(tx).await?,
+        None => std::sync::Arc::new(LoopNodeSchema::load(tx).await?),
     };
     if !repository::update_on(
         tx,
@@ -421,6 +432,7 @@ pub(super) async fn assign(
             .map(|order| order.own_order)
             .or(started.then_some(0)),
         started.then_some("in_progress"),
+        keep_dispatch,
     )
     .await?
     {

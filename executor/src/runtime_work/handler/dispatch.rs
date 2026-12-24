@@ -256,6 +256,9 @@ impl RuntimeWorkRpcHandler {
                     .await
                 }
             }),
+            "runtime.project_programs.manage" => {
+                boxed_rpc(move || async move { self.project_program_command(payload).await })
+            }
             "runtime.connections.email.accounts" => boxed_rpc(move || async move {
                 let mut payload = payload;
                 if !matches!(payload["action"].as_str(), Some("list" | "save" | "remove")) {
@@ -601,6 +604,9 @@ impl RuntimeWorkRpcHandler {
                     return Ok(self.runner_catalog_available_runtimes().await);
                 }
                 if payload["inventoryOnly"] == true {
+                    if payload["billingOnly"] == true {
+                        return super::acp_providers::app_key::billing_snapshot().await;
+                    }
                     return self.runner_catalog_inventory().await;
                 }
                 if payload["backendReport"] == true {

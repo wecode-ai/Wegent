@@ -11,8 +11,10 @@ use crate::socketio::{
     project_chat_messages::{self as messages, InsertMessage, uuid4},
 };
 use crate::state::AppState;
-use brz_mysql::MysqlTransaction;
+use crate::transaction_outcome::run_mysql_with_deadlock_retry_options;
+use brz_mysql::{MysqlIsolationLevel, MysqlTransaction, MysqlTransactionOptions};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 
 /// `ProjectChatService.send`: dedupe, reply context, insert, refresh, view.
 pub(super) async fn send_message(
@@ -91,10 +93,20 @@ pub(super) async fn send_message(
         target["replyPreview"] = json!(reply_preview);
     }
     let external = matches!(access.project.task_provider().as_str(), "github" | "gitlab");
+    let mut mentioned_users = BTreeSet::new();
+    if request.task_id.is_some() {
+        mentioned_users.extend(mentions.iter().filter_map(Mention::user_id));
+    }
+    // Provider Issues can lack a local row. Avoid locking a missing Issue's
+    // index range while taking the same Issue -> users locks as assignments.
+    let mut options = MysqlTransactionOptions::default();
+    if external && request.task_id.is_some() {
+        options = options.with_isolation_level(MysqlIsolationLevel::ReadCommitted);
+    }
     let (saved, created, pending) =
-        crate::transaction_outcome::run_mysql_with_deadlock_retry(&state.mysql, async |tx| {
+        run_mysql_with_deadlock_retry_options(&state.mysql, options, async |tx| {
             let item = match request.task_id.as_deref() {
-                Some(id) if external => store::locked_existing(tx, "task", id).await?,
+                Some(id) if external => store::locked(tx, "task", id).await?,
                 Some(id) => Some(
                     tx.fetch_one(
                         format!(
@@ -109,13 +121,7 @@ pub(super) async fn send_message(
                 ),
                 None => None,
             };
-            // Serialize retries with the Issue write. For project-wide messages
-            // and provider Issues without a local row, lock only this sender.
-            if item.is_none() {
-                let _: (i64,) = tx
-                    .fetch_one("SELECT id FROM users WHERE id=? FOR UPDATE", (user_id,))
-                    .await?;
-            }
+            lock_participants(tx, user_id, &mentioned_users).await?;
             if let Some(receipt) = previous_receipt(tx, user_id, request, access, true).await? {
                 return Ok(receipt.map(|saved| (saved, false, Vec::new())));
             }
@@ -136,11 +142,7 @@ pub(super) async fn send_message(
                 publish_comment_on(tx, &message, user_id, item.as_ref(), &recipients, target)
                     .await?;
             if let Some(item_id) = request.task_id.as_deref() {
-                let users = mentions
-                    .iter()
-                    .filter_map(Mention::user_id)
-                    .collect::<std::collections::BTreeSet<_>>();
-                for recipient in users {
+                for &recipient in &mentioned_users {
                     crate::stand_in_issue_events::enqueue_mention_on(
                         tx,
                         recipient,
@@ -162,6 +164,30 @@ pub(super) async fn send_message(
     Ok((saved, created))
 }
 
+// Client IDs are scoped to a sender across discussions. Serialize before the
+// first snapshot read without gap-locking a missing receipt. Lock the bounded
+// set of Issue recipients in the same order to avoid cycles on mutual mentions.
+async fn lock_participants(
+    tx: &mut impl MysqlTransaction,
+    sender: i64,
+    recipients: &BTreeSet<i64>,
+) -> brz_mysql::MysqlResult<()> {
+    use crate::sql_support::{StatementArg, placeholders};
+
+    let mut ids = recipients.clone();
+    ids.insert(sender);
+    let sql = format!(
+        "SELECT id FROM users WHERE id IN ({}) ORDER BY id FOR UPDATE",
+        placeholders(ids.len())
+    );
+    let args = ids.into_iter().map(StatementArg::Int).collect::<Vec<_>>();
+    let locked: Vec<i64> = tx.fetch_all(sql, args).await?;
+    if locked.binary_search(&sender).is_err() {
+        return Err(brz_mysql::MysqlError::RowNotFound);
+    }
+    Ok(())
+}
+
 fn send_error(error: brz_mysql::MysqlError) -> Value {
     tracing::error!(%error, "project chat mention transaction failed");
     ack_error("INVALID_MESSAGE", "database query failed")
@@ -172,11 +198,10 @@ async fn previous_receipt(
     user_id: i64,
     request: &SendRequest,
     access: &ProjectAccess,
-    lock: bool,
+    writing: bool,
 ) -> brz_mysql::MysqlResult<Option<Result<Value, Value>>> {
-    let existing =
-        messages::client_message_on(tx, user_id, &request.client_message_id, lock).await?;
-    if (lock || existing.is_some())
+    let existing = messages::client_message_on(tx, user_id, &request.client_message_id).await?;
+    if (writing || existing.is_some())
         && access.role == "IssueManager"
         && !crate::loop_tasks::issue_invitation::permits_read_on(
             &mut &mut *tx,

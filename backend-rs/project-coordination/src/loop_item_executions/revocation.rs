@@ -4,16 +4,19 @@
 
 //! Revoke lost execution authority in the writer transaction. Runtime notifications
 //! are deliberately returned to the caller and published only after commit.
-use crate::project_execution::{COLUMNS, Execution, lock_execution_issues};
-use crate::sql_support::{StatementArg, id_in_clause};
-use brz_mysql::{MysqlResult, MysqlTransaction, MysqlTransactionService};
+use super::runner_eligibility::{IssueSource, RevocationChecks, check_execution};
+use crate::project_execution::{Execution, unset};
+use brz_mysql::{MysqlResult, MysqlService, MysqlTransaction, MysqlTransactionService};
 use chrono::Utc;
 use futures_util::future::BoxFuture;
+use wegent_backend_persistence::sql_support::StatementArg::{DateTime, Int, Str};
+use wegent_backend_persistence::sql_support::quote_sql_literal;
+use wegent_python_compat::py_str_set_order::PyStrSetOrder;
 
 use super::{
     TransactionView,
     executions::{ExecutionRow, QueueExecution},
-    runner_eligibility::{ChatAgentRow, RevocationChecks, check_execution},
+    runner_eligibility::ChatAgentRow,
 };
 use crate::{ProjectState, loop_tasks::loop_repository::EXECUTION_COLUMNS};
 
@@ -33,13 +36,13 @@ pub trait ExecutionCancellations: Send + Sync {
 
 #[derive(Default)]
 #[must_use = "publish cancellation messages after committing the transaction"]
-pub(crate) struct PendingCancellations {
+pub struct PendingCancellations {
     projections: Vec<CancellationPublication>,
     runtime: Vec<Execution>,
 }
 
 impl PendingCancellations {
-    pub(crate) async fn publish(self, state: &ProjectState) -> MysqlResult<()> {
+    pub async fn publish(self, state: &ProjectState) -> MysqlResult<()> {
         let mut result = Ok(());
         for publication in self.projections {
             result = result.and(publication.await);
@@ -89,7 +92,168 @@ pub(crate) async fn revoke_deleted_agent_work(
         "SELECT {EXECUTION_COLUMNS} FROM ({ids}) candidates
         STRAIGHT_JOIN loop_item_executions ON loop_item_executions.id=candidates.id"
     );
-    revoke_candidates(tx, state, caller, None, sql).await
+    revoke_candidates(tx, state, caller, None, sql, IssueSource::Queue(None)).await
+}
+
+const ACTIVE: &str = "loop_item_executions.status IN ('pending_approval', 'waiting_runtime', 'queued', 'claimed', 'running')";
+const PROJECTS: &str = "SELECT DISTINCT loop_item_executions.cloud_project_id AS loop_item_executions_cloud_project_id \nFROM loop_item_executions";
+
+fn scan_statement(predicate: &str) -> String {
+    let columns = super::queue_targets::execution_columns();
+    format!("SELECT {columns} \nFROM loop_item_executions \nWHERE {predicate}")
+}
+
+fn execution_selection(predicate: &str) -> String {
+    format!("SELECT {EXECUTION_COLUMNS} \nFROM loop_item_executions \nWHERE {predicate}")
+}
+
+fn project_filter(project: &str, actor: Option<i32>) -> String {
+    let project = quote_sql_literal(project);
+    let actor = actor
+        .map(|uid| format!(" AND loop_item_executions.assigner_user_id = {uid}"))
+        .unwrap_or_default();
+    format!("loop_item_executions.cloud_project_id = {project} AND {ACTIVE}{actor}")
+}
+
+#[async_trait::async_trait]
+pub trait SweepAuthority: ExecutionCancellations {
+    async fn binding_current(&self, execution: &Execution) -> MysqlResult<bool>;
+    async fn team_ready(
+        &self,
+        team: &wegent_resource_store::kind_rows::KindRow,
+        user_id: i32,
+    ) -> MysqlResult<bool>;
+}
+
+/// Read pending intents and revoke unauthorized work in one transaction.
+/// Return the identities that need a post-commit refresh. The caller performs
+/// that read in the same session as the next recovery checks.
+pub async fn sweep_revoked_work(
+    pool: &MysqlService,
+    redis: Option<&brz_redis::RedisService>,
+    authority: &dyn SweepAuthority,
+) -> MysqlResult<Vec<i64>> {
+    sweep_on(pool, redis, authority).await
+}
+
+async fn sweep_on(
+    pool: &MysqlService,
+    redis: Option<&brz_redis::RedisService>,
+    authority: &dyn SweepAuthority,
+) -> MysqlResult<Vec<i64>> {
+    let pending = pool
+        .with_transaction(async |tx| {
+            let rows: Vec<ExecutionRow> = tx
+                .fetch_all(
+                    scan_statement("loop_item_executions.status = 'cancel_requested'"),
+                    (),
+                )
+                .await?;
+            let mut pending = PendingCancellations {
+                runtime: rows.into_iter().map(Execution::from).collect(),
+                ..Default::default()
+            };
+            let projects: Vec<(String,)> = tx
+                .fetch_all(format!("{PROJECTS} \nWHERE {ACTIVE}"), ())
+                .await?;
+            for (project,) in projects {
+                let rows: Vec<ExecutionRow> = tx
+                    .fetch_all(scan_statement(&project_filter(&project, None)), ())
+                    .await?;
+                for row in rows {
+                    let execution = QueueExecution::from_row(&row);
+                    let row = Execution::from(row);
+                    let denial = if !authority.binding_current(&row).await? {
+                        Some("project_coordination_revoked")
+                    } else {
+                        check_execution(
+                            &TransactionView::new(tx, pool),
+                            redis,
+                            &execution,
+                            IssueSource::Sweep(authority),
+                            None,
+                            None,
+                            false,
+                        )
+                        .await?
+                    };
+                    if let Some(reason) = denial {
+                        pending.revoke(tx, authority, row, reason).await?;
+                    }
+                }
+            }
+            Ok(pending)
+        })
+        .await?;
+    for publication in pending.projections {
+        publication.await?;
+    }
+    Ok(pending.runtime.into_iter().map(|row| row.id).collect())
+}
+
+/// Re-read expired entities in cancellation order on the recovery transaction.
+pub async fn refresh_cancellations(
+    tx: &mut impl MysqlTransaction,
+    ids: &[i64],
+) -> MysqlResult<Vec<Execution>> {
+    let mut refreshed = Vec::with_capacity(ids.len());
+    for id in ids {
+        let current: ExecutionRow = tx
+            .fetch_one(
+                scan_statement(&format!("loop_item_executions.id = {id}")),
+                (),
+            )
+            .await?;
+        refreshed.push(Execution::from(current));
+    }
+    Ok(refreshed)
+}
+
+impl PendingCancellations {
+    async fn revoke(
+        &mut self,
+        tx: &mut MysqlTransactionService,
+        cancellations: &dyn ExecutionCancellations,
+        row: Execution,
+        reason: &str,
+    ) -> MysqlResult<()> {
+        let note = format!("Collaboration authorization revoked: {reason}");
+        if let Some((current, terminal)) = cancel_one(tx, row, &note).await? {
+            if terminal {
+                self.projections
+                    .push(cancellations.terminal_on(tx, &current, &note).await?);
+            } else if current.status == "cancel_requested" {
+                self.runtime.push(current);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Revalidate every affected project inside the Workspace mutation transaction.
+/// A member grant affects work assigned by that member; removing an Agent can
+/// affect work assigned by any member. Publish only after the grant commits.
+pub async fn revoke_workspace_work(
+    tx: &mut MysqlTransactionService,
+    state: &ProjectState,
+    projects: Vec<String>,
+    caller_id: i32,
+    member: Option<i32>,
+) -> MysqlResult<PendingCancellations> {
+    let mut batch = PendingCancellations::default();
+    for id in projects {
+        let project = id
+            .parse::<i64>()
+            .map_err(|_| brz_mysql::MysqlError::Decode {
+                column: "loop_items_id".into(),
+                expected: "project id",
+            })?;
+        let pending =
+            revoke_unauthorized_project_work(tx, state, project, caller_id, None, member).await?;
+        batch.projections.extend(pending.projections);
+        batch.runtime.extend(pending.runtime);
+    }
+    Ok(batch)
 }
 
 pub(crate) async fn revoke_unauthorized_project_work(
@@ -100,15 +264,32 @@ pub(crate) async fn revoke_unauthorized_project_work(
     retained_agent: Option<&ChatAgentRow>,
     assigner_user_id: Option<i32>,
 ) -> MysqlResult<PendingCancellations> {
-    let actor_filter = assigner_user_id
-        .map(|uid| format!(" AND loop_item_executions.assigner_user_id = {uid}"))
-        .unwrap_or_default();
-    let sql = format!(
-        "SELECT {EXECUTION_COLUMNS} FROM loop_item_executions \
-         WHERE loop_item_executions.cloud_project_id = '{project_id}' \
-         AND loop_item_executions.status IN {LIVE_STATUSES}{actor_filter}"
-    );
-    revoke_candidates(tx, state, caller_id, retained_agent, sql).await
+    let sql = project_candidates(project_id, assigner_user_id);
+    revoke_candidates(
+        tx,
+        state,
+        caller_id,
+        retained_agent,
+        sql,
+        IssueSource::Queue(None),
+    )
+    .await
+}
+
+/// The project UPDATE already established the row exists and holds its write lock.
+pub(crate) async fn recheck_updated_project(
+    tx: &mut MysqlTransactionService,
+    state: &ProjectState,
+    project_id: i64,
+    caller_id: i32,
+) -> MysqlResult<PendingCancellations> {
+    let sql = project_candidates(project_id, None);
+    revoke_candidates(tx, state, caller_id, None, sql, IssueSource::UpdatedProject).await
+}
+
+fn project_candidates(project_id: i64, assigner_user_id: Option<i32>) -> String {
+    let predicate = project_filter(&project_id.to_string(), assigner_user_id);
+    execution_selection(&predicate)
 }
 
 async fn revoke_candidates(
@@ -117,6 +298,7 @@ async fn revoke_candidates(
     caller_id: i32,
     retained_agent: Option<&ChatAgentRow>,
     sql: String,
+    _issues: IssueSource<'_>,
 ) -> MysqlResult<PendingCancellations> {
     // Already revoked executions are retried by the background sweep. Rechecking
     // and republishing them would duplicate both authority reads and stop RPCs.
@@ -165,7 +347,7 @@ async fn denied_executions(
             &mysql,
             redis,
             &execution,
-            None,
+            IssueSource::UpdatedProject,
             Some(caller_id),
             Some(&mut checks),
             false,
@@ -215,6 +397,71 @@ async fn cancel_denied(
         refreshed.extend(rows);
     }
     Ok(refreshed)
+}
+
+async fn cancel_one(
+    tx: &mut impl MysqlTransaction,
+    row: Execution,
+    note: &str,
+) -> MysqlResult<Option<(Execution, bool)>> {
+    update_cancellation(tx, row, note, None).await
+}
+
+pub async fn cancel_archived(
+    tx: &mut MysqlTransactionService,
+    row: Execution,
+    note: &str,
+) -> MysqlResult<Option<(Execution, bool)>> {
+    let times = if before_start(&row.status, row.start_requested_at) {
+        let observed = Utc::now().naive_utc();
+        let completed = Utc::now().naive_utc();
+        (completed, observed)
+    } else {
+        let requested = Utc::now().naive_utc();
+        (requested, requested)
+    };
+    if matches!(row.status.as_str(), "cancel_requested" | "waiting_device") {
+        return Ok(Some((row, false)));
+    }
+    update_cancellation(tx, row, note, Some(times)).await
+}
+
+async fn update_cancellation(
+    tx: &mut impl MysqlTransaction,
+    row: Execution,
+    note: &str,
+    clock: Option<(chrono::NaiveDateTime, chrono::NaiveDateTime)>,
+) -> MysqlResult<Option<(Execution, bool)>> {
+    let (now, observed) = clock.unwrap_or_else(|| {
+        let now = Utc::now().naive_utc();
+        (now, now)
+    });
+    let note = Str(note.chars().take(500).collect());
+    let terminal = before_start(&row.status, row.start_requested_at);
+    let update = if terminal {
+        tx.execute("UPDATE loop_item_executions SET status=?, completed_at=?, lease_expires_at=?, \
+            observed_state=?, sync_state=?, observed_at=?, termination_reason=?, error_message=?, \
+            execution_note=?, version=(loop_item_executions.version + ?), updated_at=now() \
+            WHERE loop_item_executions.id = ? AND loop_item_executions.status = ? AND loop_item_executions.version = ?",
+            vec![Str("cancelled".into()),DateTime(now),DateTime(chrono::DateTime::UNIX_EPOCH.naive_utc()),
+                Str("cancelled".into()),Str("in_sync".into()),DateTime(observed),Str("cancelled_before_start".into()),
+                Str(String::new()),note,Int(1),Int(row.id),Str(row.status),Int(row.version)]).await?
+    } else {
+        let statuses = PyStrSetOrder::from_values(["claimed", "running"]).order();
+        tx.execute("UPDATE loop_item_executions SET status=?, sync_state=?, cancel_requested_at=?, \
+            execution_note=?, version=(loop_item_executions.version + ?), updated_at=now() \
+            WHERE loop_item_executions.id = ? AND loop_item_executions.status IN (?, ?) AND loop_item_executions.version = ?",
+            vec![Str("cancel_requested".into()),Str("pending".into()),DateTime(now),note,Int(1),Int(row.id),
+                Str(statuses[0].clone()),Str(statuses[1].clone()),Int(row.version)]).await?
+    };
+    let Some(query) = refresh_one(row.id, terminal, update.rows_affected == 1) else {
+        return Ok(None);
+    };
+    let current: ExecutionRow = tx.fetch_one(query, ()).await?;
+    Ok(Some((
+        current.into(),
+        terminal && update.rows_affected == 1,
+    )))
 }
 
 fn winner_statement(id: i64) -> String {
@@ -304,4 +551,72 @@ mod tests {
         assert!(statement.ends_with("WHERE id IN (?, ?) ORDER BY id"));
         assert_eq!(args.len(), 2);
     }
+    #[test]
+    fn sweep_projects_and_pending_intents_use_full_entities() {
+        let sql = scan_statement(&project_filter("alpha'\\test", None));
+        assert_eq!(sql.matches(" AS loop_item_executions_").count(), 46);
+        assert!(sql.contains(
+            "loop_item_executions.next_dispatch_at AS loop_item_executions_next_dispatch_at"
+        ));
+        assert!(sql.ends_with(&format!(
+            "cloud_project_id = 'alpha\\'\\\\test' AND {ACTIVE}"
+        )));
+        assert!(
+            project_filter("7", Some(19))
+                .ends_with(" AND loop_item_executions.assigner_user_id = 19")
+        );
+        assert!(!ACTIVE.contains("cancel_requested"));
+    }
+
+    #[test]
+    fn only_terminal_races_lock_the_winning_row() {
+        for terminal in [true, false] {
+            assert_eq!(
+                refresh_one(7, terminal, true),
+                Some(ExecutionRow::get_statement(7))
+            );
+        }
+        assert!(refresh_one(7, false, false).is_none());
+        assert!(
+            refresh_one(7, true, false)
+                .unwrap()
+                .ends_with("id = 7 FOR UPDATE")
+        );
+    }
+
+    #[test]
+    fn delivery_controls_when_claimed_work_can_be_terminalized() {
+        let started = Some(Utc::now().naive_utc());
+        assert!(before_start("queued", None));
+        assert!(before_start("claimed", None));
+        assert!(before_start(
+            "claimed",
+            Some(chrono::DateTime::UNIX_EPOCH.naive_utc())
+        ));
+        assert!(!before_start("claimed", started));
+        assert!(!before_start("running", None));
+    }
+}
+
+#[test]
+fn workspace_member_revocation_limits_only_assigner_scoped_changes() {
+    assert!(project_filter("42", Some(7)).ends_with("assigner_user_id = 7"));
+    assert!(!project_filter("42", None).contains("assigner_user_id"));
+}
+use crate::project_execution::{COLUMNS, lock_execution_issues};
+use crate::sql_support::{StatementArg, id_in_clause};
+fn before_start(status: &str, requested: Option<chrono::NaiveDateTime>) -> bool {
+    matches!(status, "pending_approval" | "waiting_runtime" | "queued")
+        || (status == "claimed" && unset(requested))
+}
+fn refresh_one(id: i64, terminal: bool, changed: bool) -> Option<String> {
+    // Only a lost terminal CAS needs a locking read of the winner under REPEATABLE READ.
+    if !changed && !terminal {
+        return None;
+    }
+    let mut statement = ExecutionRow::get_statement(id);
+    if !changed {
+        statement.push_str(" FOR UPDATE");
+    }
+    Some(statement)
 }

@@ -1,6 +1,14 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import {
+  ActivityIndicator,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  View,
+} from 'react-native'
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller'
 import { Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -12,6 +20,7 @@ import { usePhoneModelProviders } from '@/hooks/usePhoneModelProviders'
 import { AuthorizationScreen } from './AuthorizationScreen'
 import { LocalRuntimeSettings } from './LocalRuntimeSettings'
 import { ErrorNotice } from './errors/ErrorNotice'
+import { useReplyPredictionPreference } from '@/hooks/useReplyPredictionPreference'
 import { DiagnosticsSettings } from './DiagnosticsSettings'
 import { TelemetryPrivacySettings } from './TelemetryPrivacySettings'
 
@@ -230,6 +239,37 @@ export function usePhoneModels() {
   return { models, error }
 }
 
+function ReplyPredictionSettings() {
+  const theme = useTheme()
+  const preference = useReplyPredictionPreference()
+  return (
+    <SettingsGroup title="输入">
+      <View style={styles.row}>
+        <View style={styles.rowLabel}>
+          <Text variant="bodyLarge">预测下一条回复</Text>
+          <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
+            使用当前会话的模型和额度生成建议。按空格或轻点「采纳」后，可编辑再发送。
+          </Text>
+        </View>
+        <Switch
+          testID="settings-reply-prediction"
+          accessibilityLabel="预测下一条回复"
+          disabled={preference.enabled === null || preference.saving}
+          value={preference.enabled === true}
+          onValueChange={preference.save}
+        />
+      </View>
+      {preference.error != null && (
+        <ErrorNotice
+          error={preference.error}
+          onRetry={preference.enabled === null ? preference.retry : undefined}
+          testID="settings-reply-prediction-error"
+        />
+      )}
+    </SettingsGroup>
+  )
+}
+
 export function SettingsScreen({
   auth,
   status,
@@ -304,6 +344,7 @@ export function SettingsScreen({
           testID="settings-local-execution"
         />
       </SettingsGroup>
+      <ReplyPredictionSettings />
       <SettingsGroup title="账号">
         <SettingsRow
           icon="cloud-outline"

@@ -130,10 +130,11 @@ impl PublicUserReader {
 #[async_trait]
 impl UserByIdReader for PublicUserReader {
     async fn get_by_id(&self, user_id: i64) -> anyhow::Result<Option<UserRecord>> {
-        let row: Option<UserRow> = self
-            .mysql
-            .fetch_optional(USER_BY_ID_QUERY, (user_id,))
-            .await?;
+        let row: Option<UserRow> = {
+            self.mysql
+                .fetch_optional(USER_BY_ID_QUERY, (user_id,))
+                .await?
+        };
         Ok(row.map(UserRecord::from))
     }
 

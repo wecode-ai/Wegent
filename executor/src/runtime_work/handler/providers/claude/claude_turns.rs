@@ -279,10 +279,14 @@ impl RuntimeWorkRpcHandler {
         workspace_path: &str,
         request: &ExecutionRequest,
         payload: &Value,
+        side_input: Option<String>,
     ) {
         let mut user_message = cached_user_message(local_task_id, request, payload);
         if let Some(message) = user_message.as_mut() {
             message["turnId"] = json!(request.subtask_id);
+            if let Some(original) = side_input {
+                message["sideInputTurnId"] = Value::String(original);
+            }
         }
         let presentation = user_message_presentation(payload);
         self.store.record_shell_message(
@@ -885,7 +889,7 @@ impl RuntimeWorkRpcHandler {
                         }),
                     ))
                     .await;
-                self.finish_local_shell_task(id, sink.execution_id, "failed");
+                self.finish_local_shell_task(id, sink.execution_id, "failed", Default::default());
                 return false;
             }
         };
@@ -923,6 +927,8 @@ impl RuntimeWorkRpcHandler {
                 );
             }
         }
+        let business =
+            crate::runtime_work::handler::stand_in_outcome::Outcome::from_execution(&outcome);
         let cancelled = matches!(outcome, ExecutionOutcome::Cancelled { .. });
         if let Some(event) = crate::runner::result_event(builder, outcome) {
             let _ = sink.send(event).await;
@@ -930,7 +936,7 @@ impl RuntimeWorkRpcHandler {
         let settled = if cancelled {
             self.settle_cancelled_local_task_execution(id, sink.execution_id)
         } else {
-            self.finish_local_shell_task(id, sink.execution_id, settlement.status)
+            self.finish_local_shell_task(id, sink.execution_id, settlement.status, business)
         };
         if settled {
             settlement.deliver(self, id, request);

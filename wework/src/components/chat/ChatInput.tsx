@@ -76,6 +76,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from 'react'
 import { createPortal } from 'react-dom'
 import { ConversationQueuePanel } from './ConversationQueuePanel'
@@ -140,6 +141,8 @@ export interface ProjectChatControls {
   isOptionsLocked: boolean
   parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
+  modelSelectorEmptyState?: ReactNode
+  modelSelectorCatalogNotice?: ReactNode
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   setSelectedModel: (model: UnifiedModel | null) => void
   setSelectedModelAndOptions?: (model: UnifiedModel, options: ModelOptions) => void
@@ -237,6 +240,7 @@ export interface ChatInputProps {
   sequenceMenu?: MessageSequenceMenu
   messageSequenceTarget?: ComposerMessageSequenceTarget
   sequenceQueueOnly?: boolean
+  draftEditorReadyRef?: Ref<boolean>
   projectChat?: ProjectChatControls
   projectWork?: ProjectWorkControls
   conversationMentionSource?: {
@@ -396,6 +400,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     sequenceMenu,
     messageSequenceTarget,
     sequenceQueueOnly = false,
+    draftEditorReadyRef,
     projectChat,
     projectWork,
     showProjectWorkBar = true,
@@ -730,6 +735,11 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
 
   const availableMenu = sequenceMenu ?? messageSequence?.menu
   const editingQueuedStep = Boolean(activeQueuedEdit)
+  const draftEditorHidden =
+    hideDraftEditor || Boolean(messageSequence?.draftOpen && !editingQueuedStep)
+  const draftEditorReady =
+    !sequenceQueueOnly && !editingQueuedStep && !draftEditorHidden && !disabled
+  useImperativeHandle(draftEditorReadyRef, () => draftEditorReady, [draftEditorReady])
   const desktopSequenceMenu = useMemo(
     () =>
       editingQueuedStep && availableMenu ? { ...availableMenu, onOpen: undefined } : availableMenu,
@@ -924,6 +934,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const composerProps = {
+    hasConversationContext: controls.hasConversationContext,
     runtimeTokenMetricsAddress,
     presentation,
     value: activeQueuedEdit?.value ?? value,
@@ -1149,9 +1160,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             isModelSelectionReady={
               Boolean(activeQueuedEdit) || (controls.isModelSelectionReady ?? true)
             }
-            hideDraftEditor={
-              hideDraftEditor || Boolean(messageSequence?.draftOpen && !activeQueuedEdit)
-            }
+            hideDraftEditor={draftEditorHidden}
             attachments={activeQueuedEdit || messageSequence?.draftOpen ? [] : controls.attachments}
             codeComments={activeQueuedEdit ? undefined : codeComments}
             uploadingFiles={controls.uploadingFiles}
@@ -1210,6 +1219,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             projectWorkBarTrailingContext={projectWorkBarTrailingContext}
             projectWorkBarEndContext={projectWorkBarEndContext}
             modelSelectorOverride={fixedModel ?? modelSelectorOverride}
+            modelSelectorEmptyState={controls.modelSelectorEmptyState}
+            modelSelectorCatalogNotice={controls.modelSelectorCatalogNotice}
             isStreaming={isStreaming}
             showPauseButton={showPauseButton}
             onPause={onPause}

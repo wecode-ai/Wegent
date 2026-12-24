@@ -4,9 +4,15 @@
 
 .collaboration-platform-sidebar.collaboration-platform-sidebar-full {
   .collaboration-platform-brand {
-    padding: 0 10px 12px;
+    padding: 0 8px 12px 14px;
     font-size: var(--text-lg);
     font-weight: 500;
+  }
+
+  /* The CJK glyphs sit one device pixel below the icon axis at 2x. */
+  &:lang(zh) .collaboration-platform-brand > span:first-child,
+  &:lang(zh) .collaboration-primary-navigation button > .truncate {
+    translate: 0 -0.5px;
   }
 
   .collaboration-primary-navigation {
@@ -64,37 +70,25 @@
   }
 
   .collaboration-workspace-project-list .collaboration-workspace-project {
-    gap: 8px;
     border-radius: 10px;
     padding-left: 34px;
     color: rgb(var(--color-text-primary));
-  }
-
-  .collaboration-workspace-project-list.collaboration-ungrouped-projects
-    .collaboration-workspace-project {
-    padding-left: 10px;
   }
 
   .collaboration-workspace-project.active::before {
     content: none;
   }
 
-  .collaboration-workspace-project > .collaboration-project-sidebar-badge {
-    position: static;
-    flex: none;
-  }
-
   .collaboration-workspace-project > svg {
-    width: 16px;
-    height: 16px;
-    flex: none;
     stroke-width: 1.75;
     color: rgb(var(--color-text-secondary));
   }
 
   .collaboration-my-work-row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 34px;
+    grid-template-columns: minmax(0, 1fr) var(--sidebar-action-size);
+    align-items: center;
+    padding-right: 4px;
     border-radius: 8px;
 
     &:hover {
@@ -107,6 +101,8 @@
   }
 
   .collaboration-my-work-row .collaboration-my-work-toggle {
+    height: var(--sidebar-action-size);
+    min-height: var(--sidebar-action-size);
     padding: 0;
     justify-content: center;
     color: rgb(var(--color-text-secondary));
@@ -144,7 +140,7 @@
 
   @media (min-width: 768px) and (hover: hover) {
     .collaboration-primary-navigation > button,
-    .collaboration-my-work-row > button {
+    .collaboration-my-work-row > button:first-child {
       min-height: 34px;
     }
 
@@ -156,37 +152,9 @@
       gap: 8px;
     }
 
-    .collaboration-workspace-toggle {
-      top: 3px;
-    }
-
     .collaboration-workspace-project-row:not(.has-offline-project)
       .collaboration-workspace-project {
       padding-right: 36px;
-    }
-  }
-
-  @media (max-width: 767px), (hover: none) {
-    .collaboration-primary-navigation button {
-      height: 44px;
-    }
-
-    .collaboration-my-work-row {
-      grid-template-columns: minmax(0, 1fr) 44px;
-    }
-
-    .collaboration-project-offline {
-      min-width: 44px;
-      min-height: 44px;
-    }
-
-    .collaboration-project-row-actions,
-    .collaboration-project-offline {
-      top: 0;
-    }
-
-    .has-offline-project .collaboration-project-row-actions {
-      right: 48px;
     }
   }
 

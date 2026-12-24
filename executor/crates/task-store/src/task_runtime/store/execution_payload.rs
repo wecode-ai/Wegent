@@ -73,7 +73,23 @@ pub(super) fn update_agent_comment(
     content: &str,
     updated_at: &str,
 ) -> Result<(), TaskRuntimeError> {
-    let mut statement = connection.prepare(
+    // A plain cancellation of empty placeholders cannot add or remove a PR badge.
+    // Only inspect prior content when the caller holds the write transaction.
+    let reconcile_badges = status != "cancelled"
+        || content.contains("://")
+        || connection.is_autocommit()
+        || connection
+            .prepare_cached(
+                "SELECT EXISTS (
+                    SELECT 1 FROM loop_item_comments
+                    WHERE task_id = (SELECT loop_item_id FROM loop_item_executions WHERE id = ?1)
+                      AND deleted_at IS NULL AND json_valid(metadata)
+                      AND json_extract(metadata, '$.execution_id') = ?1
+                      AND (status <> 'pending' OR content <> '')
+                )",
+            )?
+            .query_row([execution_id], |row| row.get::<_, bool>(0))?;
+    let mut statement = connection.prepare_cached(
         "UPDATE loop_item_comments
          SET status = ?1, content = ?2, updated_at = ?3
          WHERE task_id = (SELECT loop_item_id FROM loop_item_executions WHERE id = ?4)
@@ -81,8 +97,12 @@ pub(super) fn update_agent_comment(
            AND json_extract(metadata, '$.execution_id') = ?4
          RETURNING task_id, message_id",
     )?;
-    let comments = statement.query(params![status, content, updated_at, execution_id])?;
-    update_comment_badges(connection, comments, content)
+    let mut comments = statement.query(params![status, content, updated_at, execution_id])?;
+    if reconcile_badges {
+        return update_comment_badges(connection, comments, content);
+    }
+    while comments.next()?.is_some() {}
+    Ok(())
 }
 
 fn update_comment_badges(

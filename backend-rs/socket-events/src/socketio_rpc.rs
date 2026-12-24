@@ -22,7 +22,7 @@
 //! command replies.
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -170,6 +170,7 @@ pub struct SocketIoRpc {
     /// completions are worth holding back for a locally registered earlier id.
     in_flight: Arc<crate::callback_sequencer::InFlightRegistry>,
     ack_failures: Arc<AtomicU8>,
+    pending_probe: Mutex<Option<(Duration, watch::Receiver<bool>)>>,
     /// Dropping the last sender stops the subscription and probe workers.
     shutdown: watch::Sender<bool>,
 }
@@ -181,7 +182,7 @@ impl SocketIoRpc {
     /// and retries a bounded number of times before giving up.
     #[must_use]
     pub fn start(config: &RedisConfig) -> Arc<Self> {
-        Self::start_with_ack_probe(config, None)
+        Self::start_subscriber(config, None)
     }
 
     /// Start the subscription and monitor its round-trip callback path when
@@ -189,6 +190,20 @@ impl SocketIoRpc {
     pub fn start_with_ack_probe(
         config: &RedisConfig,
         probe: Option<(SocketIoRedisConfig, RedisService)>,
+    ) -> Arc<Self> {
+        let rpc = Self::start_subscriber(config, probe.as_ref().map(|(options, _)| *options));
+        if let Some((_, redis)) = probe {
+            rpc.start_ack_probe(&redis);
+        }
+        rpc
+    }
+
+    /// Subscribe immediately, retaining the current subscription state until
+    /// the application is ready for the first round-trip probe.
+    #[must_use]
+    pub fn start_subscriber(
+        config: &RedisConfig,
+        options: Option<SocketIoRedisConfig>,
     ) -> Arc<Self> {
         let waiters: Arc<Waiters> = Arc::new(Mutex::new(HashMap::new()));
         let emit_sink: Arc<Mutex<Option<EmitSink>>> = Arc::new(Mutex::new(None));
@@ -199,10 +214,8 @@ impl SocketIoRpc {
             port: config.port,
             db: config.db,
             password: config.password.clone(),
-            listener_timeout: probe.as_ref().map(|(config, _)| config.socket_timeout),
-            connect_timeout: probe
-                .as_ref()
-                .map_or(CONNECT_TIMEOUT, |(config, _)| config.connect_timeout),
+            listener_timeout: options.map(|config| config.socket_timeout),
+            connect_timeout: options.map_or(CONNECT_TIMEOUT, |config| config.connect_timeout),
         };
         let (closed, _) = broadcast::channel(MAX_WAITERS);
         let worker_closed = closed.clone();
@@ -226,7 +239,7 @@ impl SocketIoRpc {
             receiver,
             subscribed,
         ));
-        let rpc = Arc::new(Self {
+        Arc::new(Self {
             waiters,
             closed,
             closed_routes,
@@ -234,19 +247,54 @@ impl SocketIoRpc {
             next_ids: Mutex::new(HashMap::new()),
             in_flight: crate::callback_sequencer::InFlightRegistry::shared(),
             ack_failures: Arc::default(),
+            pending_probe: Mutex::new(
+                options.map(|config| (config.ack_probe_interval, subscription)),
+            ),
             shutdown,
+        })
+    }
+
+    /// Start at most one probe loop, even if startup is called twice.
+    pub fn start_ack_probe(self: &Arc<Self>, redis: &RedisService) {
+        let rpc = Arc::clone(self);
+        let redis = redis.clone();
+        spawn(async move {
+            let worker = match rpc.prepare_ack_probe(&redis).await {
+                Ok(Some(worker)) => worker,
+                Ok(None) => return,
+                Err(error) => {
+                    rpc.ack_failures
+                        .store(socketio_ack_probe::FAILURE_THRESHOLD, Ordering::Relaxed);
+                    tracing::error!(%error, "Could not start the Socket.IO ACK probe");
+                    return;
+                }
+            };
+            // Only the application owns the subscriber for the life of the loop.
+            drop(rpc);
+            worker.await;
         });
-        if let Some((config, redis)) = probe {
-            spawn(socketio_ack_probe::run(
-                Arc::downgrade(&rpc),
-                Arc::clone(&rpc.ack_failures),
-                redis,
-                config.ack_probe_interval,
-                subscription,
-                rpc.shutdown.subscribe(),
-            ));
-        }
-        rpc
+    }
+
+    /// Bind the manager before any background publisher runs. Capture the
+    /// same registered owner for the probe without starting its Redis traffic.
+    pub async fn prepare_ack_probe(
+        self: &Arc<Self>,
+        redis: &RedisService,
+    ) -> std::io::Result<Option<impl Future<Output = ()> + Send + 'static + use<>>> {
+        let Some((interval, subscription)) = self.pending_probe.lock().expect("probe lock").take()
+        else {
+            return Ok(None);
+        };
+        let worker = socketio_ack_probe::run(
+            Arc::downgrade(self),
+            Arc::clone(&self.ack_failures),
+            redis.clone(),
+            interval,
+            subscription,
+            self.shutdown.subscribe(),
+        );
+        crate::socketio_emit::initialize_manager_id().await?;
+        Ok(Some(worker))
     }
 
     /// The most recent callback probe state, without a Redis request.
@@ -434,6 +482,11 @@ impl SocketIoCall {
     #[must_use]
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// The process probe has one deadline covering both publish and receipt.
+    pub(crate) async fn receive_probe(mut self) -> Result<Value, RpcError> {
+        (&mut self.receiver).await.map_err(|_| RpcError::Closed)
     }
 
     /// Await the acknowledgement's positional arguments.
@@ -646,6 +699,13 @@ async fn subscribe(stream: &mut TcpStream, endpoint: &Endpoint) -> anyhow::Resul
         write_command(stream, &[b"SELECT", database.as_bytes()]).await?;
         expect_ok(stream).await?;
     }
+    if let Some(name) = std::env::var("SOCKETIO_REDIS_CLIENT_NAME")
+        .ok()
+        .filter(|value| !value.is_empty())
+    {
+        write_command(stream, &[b"CLIENT", b"SETNAME", name.as_bytes()]).await?;
+        expect_ok(stream).await?;
+    }
     write_command(stream, &[b"SUBSCRIBE", CHANNEL]).await
 }
 
@@ -743,7 +803,11 @@ fn dispatch(
         }
         _ => return,
     }
-    if message.get("host_id").and_then(Value::as_str) != Some(crate::socketio_emit::host_id()) {
+    if !message
+        .get("host_id")
+        .and_then(Value::as_str)
+        .is_some_and(crate::socketio_emit::is_local_host)
+    {
         return;
     }
     let (Some(sid), Some(namespace), Some(id)) = (

@@ -17,11 +17,9 @@ pub(super) const MAX_ROUTE_CHANGES: usize = 2;
 /// payload, a changed Runtime instance, or an exhausted retry budget aborts the
 /// dispatch (the source's `ConnectionError`, whose `str()` is the recorded
 /// error text).
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn await_acknowledgement(
     state: &PluginState,
     user_id: i64,
-    device_id: &str,
     route: &OnlineRoute,
     call: crate::socketio_rpc::SocketIoCall,
     deadline: std::time::Duration,
@@ -40,18 +38,14 @@ pub(super) async fn await_acknowledgement(
         let Some(pending) = call.take() else {
             return Err(RpcError::Closed);
         };
-        tokio::select! {
+        let next = tokio::select! {
+            biased;
             acknowledged = pending.wait(remaining) => return acknowledged,
-            () = poll_until_route_change(state, user_id, route, &socket_id) => {}
-        }
+            next = poll_until_route_change(state, user_id, route, &socket_id) => next.ok_or(RpcError::Closed)?,
+        };
         if !versioned || attempt == MAX_ROUTE_CHANGES {
             return Err(RpcError::Closed);
         }
-        let Some(next) =
-            resolve_reconnected_route(state, user_id, device_id, route, &socket_id).await
-        else {
-            return Err(RpcError::Closed);
-        };
         if !supports_plugin_sync_v2(next.online.get("runtime_features")) {
             return Err(RpcError::Closed);
         }
@@ -112,14 +106,33 @@ async fn poll_until_route_change(
     user_id: i64,
     route: &OnlineRoute,
     socket_id: &str,
-) {
+) -> Option<OnlineRoute> {
     loop {
         tokio::time::sleep(ROUTE_CHECK_INTERVAL).await;
-        if route_changed(
+        if !route_changed(
             read_online_document(state, user_id, route).await.as_ref(),
             socket_id,
         ) {
-            return;
+            continue;
+        }
+        // Resolve the original logical identity even if its submitted alias has
+        // changed. Keep the outstanding ACK live during both route reads.
+        let OnlineRouteResolution::Ready(next) =
+            crate::plugins_installed::online_route::resolve_persisted_route(
+                state,
+                user_id,
+                route.binding.canonical_id(),
+            )
+            .await
+            .ok()?
+        else {
+            return None;
+        };
+        if can_retry_on_route(route, socket_id, &next) {
+            return Some(next);
+        }
+        if !same_runtime(route, &next) {
+            return None;
         }
     }
 }
@@ -144,27 +157,14 @@ pub(super) fn route_changed(online: Option<&Value>, socket_id: &str) -> bool {
     matches!(reported, Some(reported) if !reported.is_empty() && reported != socket_id)
 }
 
-/// Re-resolve the owned route while keeping the dispatch bound to its original Runtime.
-async fn resolve_reconnected_route(
-    state: &PluginState,
-    user_id: i64,
-    device_id: &str,
-    initial: &OnlineRoute,
-    socket_id: &str,
-) -> Option<OnlineRoute> {
-    match resolve_online_route(state, user_id, device_id).await.ok()? {
-        OnlineRouteResolution::Ready(next) if can_retry_on_route(initial, socket_id, &next) => {
-            Some(next)
-        }
-        _ => None,
-    }
-}
-
-fn can_retry_on_route(initial: &OnlineRoute, socket_id: &str, next: &OnlineRoute) -> bool {
+fn same_runtime(initial: &OnlineRoute, next: &OnlineRoute) -> bool {
     next.binding == initial.binding
         && next.runtime_device_id == initial.runtime_device_id
         && next.runtime_instance_id == initial.runtime_instance_id
-        && next.socket_id != socket_id
+}
+
+fn can_retry_on_route(initial: &OnlineRoute, socket_id: &str, next: &OnlineRoute) -> bool {
+    same_runtime(initial, next) && next.socket_id != socket_id
 }
 
 /// A dispatch failure that keeps the desired snapshot for result recording.

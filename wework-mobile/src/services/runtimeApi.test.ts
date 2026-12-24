@@ -110,6 +110,49 @@ describe('RuntimeApi', () => {
     })
   })
 
+  it('routes busy submissions with remote attachments and explicit queue intent', async () => {
+    const fetchMock = vi.fn(
+      async (_url: string, _init: RequestInit) => new Response('{"accepted":true}')
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const api = new RuntimeApi(config)
+    const address = { deviceId: 'remote', taskId: 'task' }
+    await api.sendMessage(
+      address,
+      'later',
+      'q',
+      { modelName: 'model', modelType: 'public', options: {} },
+      { attachmentIds: [3], queueIfBusy: true }
+    )
+    await api.guideTask(address, 'now', 'g', [4])
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toMatchObject([
+      { address, queueIfBusy: true, attachmentIds: [3], clientUserMessageId: 'q' },
+      { address, attachmentIds: [4], clientGuidanceId: 'g' },
+    ])
+    const selection = { modelName: 'model', options: {} }
+    await api.sendMessage(address, 'replace', 'interrupt', selection, {
+      interrupt: true,
+      attachmentIds: [3],
+    })
+    expect(fetchMock.mock.calls[2]![0]).toBe(`${config.apiBaseUrl}/runtime-work/interrupt-and-send`)
+    expect(JSON.parse(String(fetchMock.mock.calls[2]![1].body))).toEqual({
+      address,
+      message: 'replace',
+      clientUserMessageId: 'interrupt',
+      attachmentIds: [3],
+      modelId: 'model',
+      modelOptions: {},
+      modelSelection: selection,
+    })
+    const guidanceCorrection = { clientGuidanceId: 'g', content: 'new' }
+    await api.sendMessage(address, 'correct', 'new', selection, { guidanceCorrection })
+    expect(JSON.parse(String(fetchMock.mock.calls[3]![1].body))).toMatchObject({
+      address,
+      guidanceCorrection,
+    })
+    expect(() => api.guideTask(address, 'now', 'g', [-1])).toThrow('其他设备')
+  })
+
   it('uses the latest access token without rebuilding its data scope', async () => {
     let token = 'before'
     const fetchMock = vi.fn().mockImplementation(async () => new Response('{"items":[]}'))
@@ -184,10 +227,10 @@ describe('RuntimeApi', () => {
       return new Response('{}', { status: 401 })
     })
     await expect(
-      new RuntimeApi(config, undefined, () => token).setGoal(
-        { deviceId: 'device', taskId: 'task' },
-        'goal'
-      )
+      new RuntimeApi(config, undefined, () => token).cancelTask({
+        deviceId: 'device',
+        taskId: 'task',
+      })
     ).rejects.toBeInstanceOf(RuntimeApiError)
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
@@ -230,12 +273,19 @@ describe('RuntimeApi', () => {
       catalog_error: null,
     })
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://wegent.example/api/v1/resources/execution-environments',
+      'https://wegent.example/api/v1/resources/execution-environments?device_id=11',
       expect.objectContaining({
         headers: expect.objectContaining({ Authorization: 'Bearer secret-token' }),
       })
     )
     await expect(api.listNativeModels(13)).rejects.toThrow('设备已不可用')
+    fetchMock.mockResolvedValueOnce(
+      new Response('{"detail":"Execution environment not found"}', { status: 404 })
+    )
+    await expect(api.listNativeModels(13)).rejects.toMatchObject({
+      status: 404,
+      message: '设备已不可用，请刷新设备列表',
+    })
   })
 
   it('creates a standalone chat through the existing create endpoint without preparing a directory', async () => {
@@ -372,6 +422,9 @@ describe('RuntimeApi', () => {
       },
       message: '继续',
       clientUserMessageId: 'message-1',
+      modelId: 'wework-gpt-5.6-sol',
+      modelType: 'public',
+      modelOptions: { reasoning: 'high' },
       modelSelection: {
         modelName: 'wework-gpt-5.6-sol',
         modelType: 'public',
@@ -397,7 +450,7 @@ describe('RuntimeApi', () => {
         modelType: 'public',
         options: { collaborationMode: 'plan' },
       },
-      [41, 42]
+      { attachmentIds: [41, 42] }
     )
 
     const request = fetchMock.mock.calls[0]?.[1] as RequestInit
@@ -547,26 +600,32 @@ describe('RuntimeApi', () => {
     )
   })
 
-  it('creates a persistent goal through the runtime goal endpoint', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(new Response(JSON.stringify({ accepted: true }), { status: 200 }))
+  it('sends a persistent goal in one remote continuation', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{"accepted":true}'))
     vi.stubGlobal('fetch', fetchMock)
-
-    await new RuntimeApi(config).setGoal(
-      { deviceId: 'cloud-1', taskId: 'task-1' },
-      '持续完成移动端'
-    )
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      'https://wegent.example/api/v1/runtime-work/goal/set',
+    const address = { deviceId: 'cloud-1', taskId: 'task-1' }
+    const initialGoal = {
+      objective: '持续完成移动端',
+      status: 'active' as const,
+      tokenBudget: null,
+    }
+    const modelSelection = { modelName: 'model', modelType: 'public' as const, options: {} }
+    await new RuntimeApi(config).sendMessage(address, initialGoal.objective, 'id', modelSelection, {
+      initialGoal,
+    })
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      'https://wegent.example/api/v1/runtime-work/send',
       expect.objectContaining({ method: 'POST' })
     )
-    const body = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body))
-    expect(body).toEqual({
-      address: { deviceId: 'cloud-1', taskId: 'task-1' },
-      objective: '持续完成移动端',
-      status: 'active',
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toEqual({
+      address,
+      initialGoal,
+      message: initialGoal.objective,
+      clientUserMessageId: 'id',
+      modelSelection,
+      modelId: 'model',
+      modelType: 'public',
+      modelOptions: {},
     })
   })
 

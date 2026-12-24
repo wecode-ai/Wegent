@@ -13,6 +13,7 @@ import { subscribeSystemResume } from '@/desktop/systemResume'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import type { User } from '@/types/api'
 import {
+  CLOUD_AUTHORIZATION_EXPIRED,
   DISCONNECTED_STATE,
   type CloudConnectionContextValue,
   type OpenCloudAuthorizationUrl,
@@ -52,6 +53,23 @@ import {
 
 interface CloudAuthorizationState {
   generation: number
+}
+
+function createAccountSession() {
+  const lifetime = new AbortController()
+  const events = new EventTarget()
+  const session = {
+    signal: lifetime.signal,
+    onRefresh(notify: () => void) {
+      events.addEventListener('refresh', notify)
+      return () => events.removeEventListener('refresh', notify)
+    },
+  }
+  return {
+    session,
+    abort: () => lifetime.abort(),
+    refresh: () => events.dispatchEvent(new Event('refresh')),
+  }
 }
 
 /** Staged authorization, committed ownership and token maintenance share one connection session. */
@@ -199,11 +217,13 @@ export function createCloudConnectionSession(
         if (candidateGeneration !== authorizationGeneration) {
           throw new Error('Cloud connection was cancelled')
         }
-        if (windowClosed) {
-          await Promise.race([delay(pollIntervalMs), windowClosed])
-        } else {
-          await delay(pollIntervalMs)
+        const wait = delay(Math.min(pollIntervalMs, expiresAtMs - Date.now()))
+        await (windowClosed ? Promise.race([wait, windowClosed]) : wait)
+        if (candidateGeneration !== authorizationGeneration) {
+          throw new Error('Cloud connection was cancelled')
         }
+        // The desktop may have slept past the server's authorization deadline.
+        if (Date.now() >= expiresAtMs) break
         const pollResult = windowClosed
           ? await Promise.race([
               pollWeworkAuthSession(config, session, authorizationId),
@@ -270,7 +290,7 @@ export function createCloudConnectionSession(
         return user
       }
 
-      throw new Error('云端授权已超时，请重新连接')
+      throw new Error(CLOUD_AUTHORIZATION_EXPIRED)
     } catch (error) {
       track('operation_failed', { operation: 'cloud_connect' })
       setAuthorization(current =>
@@ -580,6 +600,7 @@ export function createCloudConnectionSession(
       e2eSessionRevision += 1
       dirty = true
     })
+  let accountLifetime: ReturnType<typeof createAccountSession> | undefined
   function buildValue(): CloudConnectionContextValue {
     const activeSnapshot =
       snapshot.status === 'connected' && !readStoredCloudConnection()
@@ -594,6 +615,16 @@ export function createCloudConnectionSession(
           }
         : activeSnapshot
     const isConnected = effectiveSnapshot.status === 'connected' && Boolean(effectiveSnapshot.token)
+    if (
+      accountLifetime &&
+      (!isConnected ||
+        effectiveSnapshot.user?.id !== value?.user?.id ||
+        effectiveSnapshot.apiBaseUrl !== value?.apiBaseUrl)
+    ) {
+      accountLifetime.abort()
+      accountLifetime = undefined
+    }
+    if (isConnected) accountLifetime ??= createAccountSession()
     return {
       ...effectiveSnapshot,
       managedPlugins:
@@ -603,6 +634,7 @@ export function createCloudConnectionSession(
           ? managedPlugins
           : undefined,
       isConnected,
+      accountSession: accountLifetime?.session,
       serviceKey: isConnected
         ? `${effectiveSnapshot.apiBaseUrl ?? ''}:${effectiveSnapshot.tokenExpiresAt ?? ''}:${effectiveSnapshot.user?.id ?? ''}`
         : effectiveSnapshot.status,
@@ -626,7 +658,12 @@ export function createCloudConnectionSession(
       keys.every(key => value[key] === next[key])
     )
       return false
+    const renewed =
+      next.accountSession &&
+      next.accountSession === value?.accountSession &&
+      next.token !== value.token
     value = next
+    if (renewed) accountLifetime?.refresh()
     return true
   }
   let reconciling = false
@@ -739,6 +776,8 @@ export function createCloudConnectionSession(
         listeners.delete(listener)
         queueMicrotask(() => {
           if (listeners.size) return
+          accountLifetime?.abort()
+          accountLifetime = undefined
           lifetime += 1
           observing = false
           if (snapshot.status === 'restoring') initialRefreshStarted = false

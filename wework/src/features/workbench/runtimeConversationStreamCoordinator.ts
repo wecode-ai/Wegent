@@ -1,6 +1,7 @@
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { WorkbenchServices } from './workbenchServices'
+import { getRuntimeConversationTurns } from './runtimeConversationCache'
 import {
   createRuntimeConversationStreamHandlers,
   type RuntimeConversationStreamHandlers,
@@ -124,6 +125,7 @@ function activeHandlers(coordinator: Coordinator): RuntimeConversationStreamHand
 
 function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers {
   return createRuntimeConversationStreamHandlers({
+    getTurns: getRuntimeConversationTurns,
     onMessageAction: (...args) => activeHandlers(coordinator)?.onMessageAction(...args),
     onGuidanceApplied: (...args) => activeHandlers(coordinator)?.onGuidanceApplied?.(...args),
     onAssistantStart: (...args) => activeHandlers(coordinator)?.onAssistantStart?.(...args),
@@ -143,6 +145,10 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
       activeHandlers(coordinator)?.onAssistantUsageUpdated?.(...args),
     onAssistantGenerationStarted: (...args) =>
       activeHandlers(coordinator)?.onAssistantGenerationStarted?.(...args),
+    onAssistantOutputObserved: (...args) =>
+      activeHandlers(coordinator)?.onAssistantOutputObserved?.(...args),
+    onAssistantToolSettled: (...args) =>
+      activeHandlers(coordinator)?.onAssistantToolSettled?.(...args),
     onSubagentActivity: (...args) => activeHandlers(coordinator)?.onSubagentActivity?.(...args),
     onRuntimeTaskTitleUpdated: (...args) =>
       activeHandlers(coordinator)?.onRuntimeTaskTitleUpdated?.(...args),

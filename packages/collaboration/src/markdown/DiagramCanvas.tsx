@@ -3,6 +3,7 @@ import Panzoom, { type PanzoomObject } from '@panzoom/panzoom'
 import { Minus, Plus, RotateCcw } from 'lucide-react'
 import { useCallback, useRef, useState } from 'react'
 import type { DiagramArtifact } from './diagramArtifact'
+import { diagramButton, diagramToolbar } from './diagramControls'
 import { useMarkdownServices } from './MarkdownServices'
 
 export function DiagramCanvas({
@@ -91,10 +92,7 @@ export function DiagramCanvas({
           className="h-full w-full select-none object-contain p-4"
         />
       </div>
-      <div
-        data-search-excluded
-        className="absolute left-3 top-3 z-10 flex items-center gap-1 rounded-lg border border-border bg-background/90 p-1"
-      >
+      <div data-search-excluded className={`${diagramToolbar} left-3 top-3`}>
         {controls.map(({ id, label, icon: Icon, action, disabled }) => (
           <ControlButton
             variant="unstyled"
@@ -104,12 +102,12 @@ export function DiagramCanvas({
             aria-label={label}
             disabled={disabled}
             onClick={() => panzoomRef.current?.[action]()}
-            className="flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted disabled:opacity-50 md:h-7 md:w-7"
+            className={diagramButton}
           >
-            <Icon className="h-4 w-4" />
+            <Icon />
           </ControlButton>
         ))}
-        <span className="min-w-11 text-center text-xs tabular-nums text-text-secondary">
+        <span className="min-w-10 text-center text-[11px] tabular-nums">
           {Math.round(scale * 100)}%
         </span>
       </div>

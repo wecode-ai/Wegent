@@ -53,11 +53,11 @@ const KIND_COLUMNS: &str = "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id
 /// A `CollaborationWorkspace` `kinds` row, selected with the full labeled
 /// source column list so the prepared statement matches the recorded exchange.
 #[derive(Debug, FromMysqlRow)]
-struct WorkspaceRow {
+pub(super) struct WorkspaceRow {
     #[mysql(rename = "kinds_id")]
     id: i64,
     #[mysql(rename = "kinds_user_id")]
-    user_id: i32,
+    pub(super) user_id: i32,
     #[allow(dead_code, reason = "selected to match source column list")]
     #[mysql(rename = "kinds_kind")]
     kind: String,
@@ -86,7 +86,7 @@ const VALID_MEMBER_ROLES: &str = "('Owner', 'Maintainer', 'Developer', 'Viewer',
 /// `list_accessible`: the active `CollaborationWorkspace` rows readable by the
 /// caller through `readable_workspace_ids`, newest first. The statement mirrors
 /// the source rendering: the membership subquery keeps the caller's effective
-/// role, and the outer predicate accepts owned workspaces (`kinds.user_id`)
+/// role, and the first branch accepts owned workspaces (`kinds.user_id`)
 /// even without a membership row.
 async fn accessible_workspaces<M: Mysql>(
     mysql: &M,
@@ -95,7 +95,7 @@ async fn accessible_workspaces<M: Mysql>(
     mysql
         .fetch_all(
             format!(
-                "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true AND kinds.id IN (SELECT kinds.id \nFROM kinds LEFT OUTER JOIN (SELECT resource_members.resource_id AS resource_id, {ROLE_ALIAS_CASE} AS `role` \nFROM resource_members \nWHERE resource_members.resource_type = 'Workspace' AND resource_members.entity_type = 'user' AND resource_members.entity_id = '{user_id}' AND resource_members.status = 'approved' AND resource_members.`role` IN {VALID_MEMBER_ROLES}) AS anon_1 ON anon_1.resource_id = kinds.id \nWHERE kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true AND (kinds.user_id = {user_id} OR anon_1.resource_id IS NOT NULL)) ORDER BY kinds.updated_at DESC"
+                "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true AND kinds.id IN ({}) ORDER BY kinds.updated_at DESC",wegent_access::workspace_visibility::readable_workspace_ids_sql(user_id)
             ),
             (),
         )
@@ -203,7 +203,7 @@ async fn summary_counts<M: Mysql>(
 
 /// The `WorkspaceResponse` body, mirroring the schema field order.
 #[derive(Debug, serde::Serialize)]
-struct WorkspaceBody {
+pub(super) struct WorkspaceBody {
     #[serde(rename = "id")]
     id: String,
     public_id: String,
@@ -224,6 +224,46 @@ struct WorkspaceBody {
     version: i64,
     created_at: String,
     updated_at: String,
+}
+
+impl WorkspaceRow {
+    /// List and detail responses use the same stored CRD and field defaults.
+    pub(super) fn into_body(
+        self,
+        access_role: String,
+        member_count: i64,
+        project_count: i64,
+        agent_count: i64,
+        execution_environment_count: i64,
+    ) -> Result<WorkspaceBody, FastApiError> {
+        let json = self.json.0.to_value();
+        let crd = workspace_crd(&json);
+        Ok(WorkspaceBody {
+            id: self.id.to_string(),
+            public_id: crd.public_id.unwrap_or_else(|| self.id.to_string()),
+            name: self.name,
+            description: crd.description,
+            namespace: self.namespace,
+            created_by_user_id: crd.created_by_user_id.unwrap_or(self.user_id),
+            owner_user_id: self.user_id,
+            access_role,
+            member_count,
+            project_count,
+            agent_count,
+            execution_environment_count,
+            execution_environment: execution_environment(&json)?,
+            is_default: crd.is_default,
+            is_system_default: crd.is_system_default,
+            status: if self.is_active != 0 {
+                "active"
+            } else {
+                "archived"
+            },
+            version: crd.version,
+            created_at: datetime_value(self.created_at),
+            updated_at: datetime_value(self.updated_at),
+        })
+    }
 }
 
 /// `WorkspaceListResponse`.
@@ -344,38 +384,16 @@ async fn workspaces_list<M: Mysql>(
     let items = workspaces
         .into_iter()
         .map(|workspace| -> Result<WorkspaceBody, FastApiError> {
-            let json = workspace.json.0.to_value();
-            let crd = workspace_crd(&json);
-            let counts = counts.get(&workspace.id).cloned().unwrap_or_default();
+            let counts = counts.get(&workspace.id);
+            let count = |key: &str| counts.and_then(|c| c.get(key)).copied().unwrap_or(0);
             let access_role = workspace_access_role(&workspace, user_id, &roles)?;
-            Ok(WorkspaceBody {
-                id: workspace.id.to_string(),
-                public_id: crd.public_id.unwrap_or_else(|| workspace.id.to_string()),
-                name: workspace.name,
-                description: crd.description,
-                namespace: workspace.namespace,
-                created_by_user_id: crd.created_by_user_id.unwrap_or(workspace.user_id),
-                owner_user_id: workspace.user_id,
+            workspace.into_body(
                 access_role,
-                member_count: counts.get("member_count").copied().unwrap_or(0),
-                project_count: counts.get("project_count").copied().unwrap_or(0),
-                agent_count: counts.get("agent_count").copied().unwrap_or(0),
-                execution_environment_count: counts
-                    .get("execution_environment_count")
-                    .copied()
-                    .unwrap_or(0),
-                execution_environment: execution_environment(&json)?,
-                is_default: crd.is_default,
-                is_system_default: crd.is_system_default,
-                status: if workspace.is_active != 0 {
-                    "active"
-                } else {
-                    "archived"
-                },
-                version: crd.version,
-                created_at: datetime_value(workspace.created_at),
-                updated_at: datetime_value(workspace.updated_at),
-            })
+                count("member_count"),
+                count("project_count"),
+                count("agent_count"),
+                count("execution_environment_count"),
+            )
         })
         .collect::<Result<Vec<_>, _>>()?;
 
@@ -438,7 +456,7 @@ mod tests {
     async fn accessible_statement_matches_the_recorded_rendering() {
         /// The source `readable_workspace_ids` statement for user 33, as the
         /// recording captured it (whitespace-normalized).
-        const RECORDED: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.kind AS kinds_kind, kinds.name AS kinds_name, kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, kinds.updated_at AS kinds_updated_at FROM kinds WHERE kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true AND kinds.id IN (SELECT kinds.id FROM kinds LEFT OUTER JOIN (SELECT resource_members.resource_id AS resource_id, CASE resource_members.`role` WHEN 'Owner' THEN 'Maintainer' WHEN 'Reporter' THEN 'Viewer' ELSE resource_members.`role` END AS `role` FROM resource_members WHERE resource_members.resource_type = 'Workspace' AND resource_members.entity_type = 'user' AND resource_members.entity_id = '33' AND resource_members.status = 'approved' AND resource_members.`role` IN ('Owner', 'Maintainer', 'Developer', 'Viewer', 'Reporter')) AS anon_1 ON anon_1.resource_id = kinds.id WHERE kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true AND (kinds.user_id = 33 OR anon_1.resource_id IS NOT NULL)) ORDER BY kinds.updated_at DESC";
+        const RECORDED: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.kind AS kinds_kind, kinds.name AS kinds_name, kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, kinds.updated_at AS kinds_updated_at FROM kinds WHERE kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true AND kinds.id IN (SELECT anon_1.id FROM (SELECT kinds.id AS id FROM kinds WHERE kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true AND kinds.user_id = 33 UNION ALL SELECT kinds.id AS id FROM kinds INNER JOIN (SELECT resource_members.resource_id AS resource_id, CASE resource_members.`role` WHEN 'Owner' THEN 'Maintainer' WHEN 'Reporter' THEN 'Viewer' ELSE resource_members.`role` END AS `role` FROM resource_members WHERE resource_members.resource_type = 'Workspace' AND resource_members.entity_type = 'user' AND resource_members.entity_id = '33' AND resource_members.status = 'approved' AND resource_members.`role` IN ('Owner', 'Maintainer', 'Developer', 'Viewer', 'Reporter')) AS anon_2 ON anon_2.resource_id = kinds.id WHERE kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true AND kinds.user_id != 33) AS anon_1) ORDER BY kinds.updated_at DESC";
         let mysql = KindQueryCapture::default();
         let _ = workspaces_list(&mysql, 33).await.unwrap();
         assert_eq!(mysql.queries()[0].sql, RECORDED);

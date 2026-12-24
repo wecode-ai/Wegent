@@ -243,9 +243,7 @@ RUN cd /app/backend && uv pip install --system --no-cache -r pyproject.toml
 
 # Copy backend application code
 COPY backend/app /app/backend/app
-COPY backend/alembic /app/backend/alembic
 COPY backend-rs/migrations/reference/versions /app/backend-rs/migrations/reference/versions
-COPY backend/alembic.ini /app/backend/alembic.ini
 
 # Copy frontend build (standalone output)
 COPY --from=frontend-builder /app/frontend/.next/standalone /app
@@ -290,7 +288,6 @@ ENV MYSQL_PORT=3306
 ENV MYSQL_DATA_DIR=/app/data/mysql
 
 # Hybrid Backend configuration
-ENV WEGENT_RS_ROUTES_FILE=/app/backend-rs/config/routes.toml
 ENV WEGENT_BACKEND_RS_ENV_FILE=/app/backend/.env.example
 ENV WEGENT_PYTHON_UPSTREAM_PORT=8004
 ENV LOG_DIR=/app/data/logs/backend

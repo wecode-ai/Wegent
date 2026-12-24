@@ -210,7 +210,12 @@ fn python_number(number: &serde_json::Number) -> String {
 /// a `+00:00` offset.
 pub fn utc_isoformat(timestamp: chrono::DateTime<chrono::Utc>) -> String {
     use chrono::SecondsFormat;
-    timestamp.to_rfc3339_opts(SecondsFormat::Micros, false)
+    let precision = if timestamp.timestamp_subsec_micros() == 0 {
+        SecondsFormat::Secs
+    } else {
+        SecondsFormat::Micros
+    };
+    timestamp.to_rfc3339_opts(precision, false)
 }
 
 #[cfg(test)]
@@ -266,6 +271,13 @@ mod tests {
         );
         // Control characters keep CPython's escapes under `ensure_ascii=False`.
         assert_eq!(python_dumps_utf8(&json!("a\nb")), "\"a\\nb\"");
+    }
+
+    #[test]
+    fn isoformat_omits_fraction_only_at_whole_seconds() {
+        let utc = |micros| utc_isoformat(chrono::DateTime::from_timestamp_micros(micros).unwrap());
+        assert_eq!(utc(0), "1970-01-01T00:00:00+00:00");
+        assert_eq!(utc(723_000), "1970-01-01T00:00:00.723000+00:00");
     }
 
     #[test]

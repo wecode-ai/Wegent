@@ -172,7 +172,6 @@ export const activityMessages: Record<
     "activity.runner_waiting_for_claim": "等待设备认领。请检查运行设备是否在线，并确认项目授权和模型配置。",
     "activity.task_activity_no_status_details": "没有更多执行信息",
     "activity.task_activity_note_label": "备注",
-    "activity.task_activity_continue_in_wework": "在 Wework 中续谈",
     "activity.task_activity_open_in_task_page": "在任务页打开",
     "activity.task_activity_open_task": "查看任务详情",
     "activity.task_activity_status_details": "执行状态详情",
@@ -365,7 +364,6 @@ export const activityMessages: Record<
     "activity.task_activity_no_status_details":
       "No additional execution details",
     "activity.task_activity_note_label": "Note",
-    "activity.task_activity_continue_in_wework": "Continue in Wework",
     "activity.task_activity_open_in_task_page": "Open in task page",
     "activity.task_activity_open_task": "View task details",
     "activity.task_activity_status_details": "Execution status details",

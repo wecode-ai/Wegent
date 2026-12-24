@@ -35,7 +35,7 @@ pub(crate) async fn require_execution_binding(
 }
 
 pub(crate) async fn require_execution_binding_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     project_id: &str,
     actor: i64,
     origin: &Value,
@@ -346,12 +346,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn binding_apis_are_registered_and_selected_for_rust() {
-        let config = crate::load_routes_config(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml"),
-        )
-        .unwrap();
-        let table = crate::RouteTable::compile(config).unwrap();
+    fn binding_apis_are_registered() {
         let routes: Vec<_> = brz_http_server::__private::inventory::iter::<
             crate::__http_registry_http_apis::Entry,
         >()
@@ -389,27 +384,15 @@ mod tests {
                 64,
             ),
         ] {
-            assert!(
-                table.matches(
-                    &method,
-                    &path
-                        .replace(":project_id", "1001")
-                        .replace(":group_id", "101")
-                        .replace(":command_id", "command")
-                )
-            );
             assert_eq!(
                 routes
                     .iter()
                     .filter(|route| route.path == path && route.methods & bit != 0)
                     .count(),
-                1
+                1,
+                "{method} {path}"
             );
         }
-        assert!(!table.matches(
-            &http::Method::POST,
-            "/api/v1/cloud-projects/1001/coordinator-bindings/101"
-        ));
     }
 
     #[test]

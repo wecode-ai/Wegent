@@ -99,13 +99,13 @@ impl DeviceType {
 
 /// The source `kinds` query for one provider's listing (`Kind` model filter).
 /// The projection mirrors the source SQLAlchemy labeled rendering
-/// (`kinds.<column> AS kinds_<column>`) so the prepared statement matches the
+/// (`kinds.<column> AS kinds_<column>`) so the text statement matches the
 /// recorded exchange.
 const KINDS_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
      kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
      kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
      kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-     kinds.updated_at AS kinds_updated_at FROM kinds \
+     kinds.updated_at AS kinds_updated_at \nFROM kinds \n\
      WHERE kinds.user_id = ? AND kinds.kind = 'Device' \
      AND kinds.namespace = 'default' AND kinds.is_active = true";
 
@@ -324,6 +324,10 @@ impl RuntimeRemoteTaskAccessFeatures {
     }
 }
 
+pub type CloudRestartFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<&'static str, FastApiError>> + Send + 'a>,
+>;
+
 /// The configured cloud device store's contribution to one listing entry:
 /// `CloudDeviceProvider.list_devices` adds this member to its device dict.
 ///
@@ -332,6 +336,37 @@ impl RuntimeRemoteTaskAccessFeatures {
 /// from; a distribution whose store projects the cached Runtime feature
 /// document installs its own implementation before route construction.
 pub trait CloudRuntimeFeatures: Send + Sync {
+    fn restart_configured(&self) -> bool {
+        false
+    }
+    /// Deployment restart after the sandbox guard or explicit override.
+    fn restart_cloud_upgrade<'a>(
+        &'a self,
+        _mysql: &'a brz_mysql::MysqlService,
+        _owner: i64,
+        _name: &'a str,
+    ) -> CloudRestartFuture<'a> {
+        Box::pin(async {
+            Err(FastApiError::detail(
+                brz_http_server::StatusCode::NOT_IMPLEMENTED,
+                "Device restart is not configured in this deployment",
+            ))
+        })
+    }
+
+    fn remote_device_provider(&self) -> &dyn crate::remote_devices::Provider {
+        &crate::remote_devices::DefaultProvider
+    }
+    /// Distribution-specific browser gateway and optional cloud address lookup.
+    fn ide_proxy_origin(&self) -> Option<&str> {
+        None
+    }
+    fn ide_sandbox_address<'a>(
+        &'a self,
+        _sandbox: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async { None })
+    }
     /// `spec` is the device CRD `spec` object and `online` the decoded Redis
     /// online-state document, absent while the device is offline. The result
     /// is the response entry's `runtime_features` member.
@@ -445,13 +480,7 @@ where
     <OpaqueJson as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
-struct RuntimeCapacityInput {
-    active: Option<i64>,
-    limit: Option<i64>,
-    active_task_ids: Option<Vec<String>>,
-}
+use crate::capacity::{RuntimeCapacityInput, validated_slots};
 
 /// Runtime capacity slot values (`runtime_capacity_slot_values`): both the
 /// active count and the limit are only trusted when the whole capacity
@@ -459,26 +488,12 @@ struct RuntimeCapacityInput {
 fn runtime_capacity_slot_values(
     online_info: Option<&JsonProjection<OnlineStateInput>>,
 ) -> (i64, i64) {
-    let slots = || {
-        let capacity = online_info?.value.as_ref()?.runtime_capacity.as_ref()?;
-        let active = capacity.active?;
-        let limit = capacity.limit?;
-        let ids = capacity.active_task_ids.as_ref()?;
-        if active < 0
-            || !(1..=20).contains(&limit)
-            || ids.len() as i64 != active
-            || ids.iter().any(|id| id.is_empty())
-        {
-            return None;
-        }
-        if ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len() {
-            return None;
-        }
-        Some((active, limit))
-    };
-    slots().unwrap_or((0, 0))
+    validated_slots(
+        online_info
+            .and_then(|v| v.value.as_ref())
+            .and_then(|info| info.runtime_capacity.as_ref()),
+    )
 }
-
 /// `_is_update_available`: absent current version means an update is
 /// available; otherwise compare semantically and treat parse failures as no
 /// update.
@@ -516,111 +531,8 @@ async fn get_online_info(
     cache_manager_get(state.redis.as_ref(), &online_key(user_id, device_id)).await
 }
 
-/// Cloud listing (`application CloudDeviceProvider.list_devices`).
-///
-/// Per device: `GET` online info, `GET` online info again inside
-/// `get_slot_usage` followed by the routed running-task read, then
-/// `GET executor:latest_version`. Slot usage is derived from the second
-/// online payload: `used` is the number of running task IDs and `max` is
-/// always 0 (`cloud device slot limit`).
-async fn list_cloud_devices(
-    state: &DevicesState,
-    user_id: i64,
-    kinds: &[DeviceKindRow],
-    request_id: Option<&str>,
-) -> Result<Vec<DeviceItem>, FastApiError> {
-    let cloud: Vec<&DeviceKindRow> = kinds
-        .iter()
-        .filter(|row| DeviceType::from_spec(&spec(row)) == DeviceType::Cloud)
-        .collect();
-    let mut result = Vec::new();
-    for row in cloud {
-        let spec = spec(row);
-        let device_id = row.name.clone();
-        let online = get_online_info(state, user_id, &device_id).await;
-        let online_state = online.as_ref().and_then(|info| info.value.as_ref());
-        // get_slot_usage re-reads the online payload from Redis, then loads
-        // the reported running tasks from the routed task table.
-        let slot_online = get_online_info(state, user_id, &device_id).await;
-        let slot_used = slot_online.as_ref().map_or(0, online_running_count);
-        let running_tasks = match slot_online.as_ref() {
-            Some(info) => {
-                list_running_tasks(&*state.task_store, user_id, online_running_task_ids(info))
-                    .await
-                    .map_err(running_tasks_error)?
-            }
-            None => Vec::new(),
-        };
-        let executor_version = online_state
-            .as_ref()
-            .and_then(|info| info.executor_version.clone());
-        let published_version = state
-            .executor_version
-            .latest_published_version(request_id)
-            .await;
-        let cloud_upgrade_reminder = executor_version
-            .as_deref()
-            .zip(published_version.as_deref())
-            .and_then(|(current, published)| {
-                state
-                    .executor_version
-                    .cloud_upgrade_threshold
-                    .reminder(current, published)
-            });
-        let latest_version =
-            published_version.or_else(|| Some(EXECUTOR_LATEST_VERSION_DEFAULT.to_string()));
-        let update_available =
-            is_update_available(executor_version.as_deref(), latest_version.as_deref());
-        let status = online_status(online.as_ref());
-        result.push(DeviceItem {
-            id: row.id,
-            execution_target_id: None,
-            device_id,
-            name: spec
-                .display_name
-                .clone()
-                .unwrap_or_else(|| row.name.clone()),
-            status,
-            is_default: spec.is_default.unwrap_or(false),
-            last_seen_at: last_seen_at(row.json.0.value.as_ref(), online_state),
-            last_heartbeat: online_state
-                .as_ref()
-                .and_then(|info| info.last_heartbeat.as_ref().map(OpaqueJson::to_raw_value)),
-            device_type: DeviceType::Cloud,
-            connection_mode: "websocket".to_string(),
-            capabilities: spec.capabilities.as_ref().map(OpaqueJson::to_raw_value),
-            slot_used,
-            slot_max: 0,
-            running_tasks,
-            executor_version,
-            latest_version,
-            update_available,
-            cloud_upgrade_reminder,
-            socket_device_id: None,
-            runtime_features: state
-                .cloud_runtime_features
-                .project(&spec, online_state)
-                .or_else(|| online_state.and_then(project_runtime_features)),
-            cloud_config: spec.cloud_config.as_ref().map(OpaqueJson::to_raw_value),
-            remote_config: None,
-            client_ip: spec.client_ip.as_ref().map(OpaqueJson::to_raw_value),
-            runtime_transfer_host: spec
-                .runtime_transfer_host
-                .as_ref()
-                .map(OpaqueJson::to_raw_value),
-            runtime_instance_id: spec
-                .runtime_instance_id
-                .as_ref()
-                .map(OpaqueJson::to_raw_value),
-            app_device_id: spec.app_device_id.as_ref().map(OpaqueJson::to_raw_value),
-            bind_shell: spec
-                .bind_shell
-                .clone()
-                .unwrap_or_else(|| "claudecode".to_string()),
-        });
-    }
-    Ok(result)
-}
+mod cloud_listing;
+use cloud_listing::list_cloud_devices;
 
 /// A failed running-task read is a database failure of the device listing,
 /// which the source propagates out of `list_devices`.
@@ -672,6 +584,7 @@ async fn list_mget_devices(
     kinds: &[DeviceKindRow],
     device_type: DeviceType,
     request_id: Option<&str>,
+    include_offline: bool,
 ) -> Vec<DeviceItem> {
     let group: Vec<&DeviceKindRow> = kinds
         .iter()
@@ -695,6 +608,9 @@ async fn list_mget_devices(
     let latest_version = state.executor_version.latest_version(request_id).await;
     let mut result = Vec::new();
     for (row, online) in group.iter().zip(online_map.iter()) {
+        if !include_offline && online.is_none() {
+            continue;
+        }
         let spec = spec(row);
         let online = online.as_ref();
         let online_state = online.and_then(|info| info.value.as_ref());
@@ -882,6 +798,9 @@ fn project_runtime_features(info: &OnlineStateInput) -> Option<RuntimeFeatures> 
     })
 }
 
+pub(crate) mod monitor;
+mod personal_task;
+mod wework;
 impl DeviceItem {
     /// Route selected by an IM client, including record-scoped App identities.
     pub fn execution_target_id(&self) -> &str {
@@ -1227,6 +1146,16 @@ pub async fn list_all_devices(
     user_id: i32,
     request_id: Option<&str>,
 ) -> Result<Vec<DeviceItem>, FastApiError> {
+    list_devices_with_presence(state, user_id, request_id, true).await
+}
+
+/// Online-only listing skips expensive cloud slot reads for disconnected devices.
+pub async fn list_devices_with_presence(
+    state: &DevicesState,
+    user_id: i32,
+    request_id: Option<&str>,
+    include_offline: bool,
+) -> Result<Vec<DeviceItem>, FastApiError> {
     // Source queries `kinds` once per provider in registration order:
     // cloud, local, app, remote.
     let mut items: Vec<DeviceItem> = Vec::new();
@@ -1236,8 +1165,10 @@ pub async fn list_all_devices(
         DeviceType::App,
         DeviceType::Remote,
     ] {
-        let kinds: Result<Vec<DeviceKindRow>, _> =
-            state.mysql.fetch_all(KINDS_QUERY, (user_id,)).await;
+        let kinds: Result<Vec<DeviceKindRow>, _> = state
+            .mysql
+            .fetch_all(KINDS_QUERY.replacen('?', &user_id.to_string(), 1), ())
+            .await;
         let kinds = match kinds {
             Ok(rows) => rows,
             Err(error) => {
@@ -1246,11 +1177,21 @@ pub async fn list_all_devices(
             }
         };
         match device_type {
-            DeviceType::Cloud => {
-                items.extend(list_cloud_devices(state, user_id.into(), &kinds, request_id).await?)
-            }
-            other => items
-                .extend(list_mget_devices(state, user_id.into(), &kinds, other, request_id).await),
+            DeviceType::Cloud => items.extend(
+                list_cloud_devices(state, user_id.into(), &kinds, request_id, include_offline)
+                    .await?,
+            ),
+            other => items.extend(
+                list_mget_devices(
+                    state,
+                    user_id.into(),
+                    &kinds,
+                    other,
+                    request_id,
+                    include_offline,
+                )
+                .await,
+            ),
         }
     }
     Ok(items)

@@ -2,6 +2,7 @@
   {
     "id": "1000000000000000001",
     "workspace_id": null,
+    "membership_mode": "inherit",
     "workspace_context": null,
     "public_id": "00000000-0000-4000-8000-000000000003",
     "project_key": "EXAMPLEPROJECT1",
@@ -105,6 +106,7 @@
   {
     "id": "1000000000000000001",
     "workspace_id": null,
+    "membership_mode": "inherit",
     "workspace_context": null,
     "public_id": "00000000-0000-4000-8000-000000000003",
     "project_key": "EXAMPLEPROJECT1",
@@ -208,6 +210,7 @@
   {
     "id": "1000000000000000001",
     "workspace_id": null,
+    "membership_mode": "inherit",
     "workspace_context": null,
     "public_id": "00000000-0000-4000-8000-000000000003",
     "project_key": "EXAMPLEPROJECT1",
@@ -311,6 +314,7 @@
   {
     "id": "1000000000000000001",
     "workspace_id": null,
+    "membership_mode": "inherit",
     "workspace_context": null,
     "public_id": "00000000-0000-4000-8000-000000000003",
     "project_key": "EXAMPLEPROJECT1",
@@ -417,6 +421,7 @@
   {
     "id": "1000000000000000001",
     "workspace_id": null,
+    "membership_mode": "inherit",
     "workspace_context": null,
     "public_id": "00000000-0000-4000-8000-000000000003",
     "project_key": "EXAMPLEPROJECT1",
@@ -499,6 +504,7 @@
   {
     "id": "1000000000000000001",
     "workspace_id": null,
+    "membership_mode": "inherit",
     "workspace_context": null,
     "public_id": "00000000-0000-4000-8000-000000000003",
     "project_key": "EXAMPLEPROJECT1",

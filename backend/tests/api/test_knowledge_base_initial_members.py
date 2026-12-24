@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.core.security import create_access_token, get_password_hash
-from app.models.kind import Kind
 from app.models.namespace import Namespace
 from app.models.resource_member import ResourceMember
 from app.models.user import User
@@ -73,6 +72,7 @@ class TestKnowledgeBaseInitialMembers:
 
     def test_create_kb_with_user_members_success(
         self,
+        test_db: Session,
         test_client: TestClient,
         kb_owner_token: str,
         target_user: User,
@@ -97,19 +97,21 @@ class TestKnowledgeBaseInitialMembers:
         data = response.json()
         kb_id = data["id"]
 
-        # Verify member was added
-        members_resp = test_client.get(
-            f"/api/share/KnowledgeBase/{kb_id}/members",
-            headers={"Authorization": f"Bearer {kb_owner_token}"},
+        member = (
+            test_db.query(ResourceMember)
+            .filter_by(
+                resource_type="KnowledgeBase",
+                resource_id=kb_id,
+                entity_type="user",
+                entity_id=str(target_user.id),
+            )
+            .one()
         )
-        assert members_resp.status_code == 200
-        members = members_resp.json()["members"]
-        assert any(
-            m["user_id"] == target_user.id and m["role"] == "Developer" for m in members
-        )
+        assert member.role == "Developer"
 
     def test_create_kb_with_namespace_member_success(
         self,
+        test_db: Session,
         test_client: TestClient,
         kb_owner_token: str,
         namespace: Namespace,
@@ -134,19 +136,17 @@ class TestKnowledgeBaseInitialMembers:
         data = response.json()
         kb_id = data["id"]
 
-        # Verify entity member was added
-        members_resp = test_client.get(
-            f"/api/share/KnowledgeBase/{kb_id}/members",
-            headers={"Authorization": f"Bearer {kb_owner_token}"},
+        member = (
+            test_db.query(ResourceMember)
+            .filter_by(
+                resource_type="KnowledgeBase",
+                resource_id=kb_id,
+                entity_type="namespace",
+                entity_id=str(namespace.id),
+            )
+            .one()
         )
-        assert members_resp.status_code == 200
-        members = members_resp.json()["members"]
-        assert any(
-            m["entity_type"] == "namespace"
-            and m["entity_id"] == str(namespace.id)
-            and m["role"] == "Maintainer"
-            for m in members
-        )
+        assert member.role == "Maintainer"
 
     def test_create_kb_with_invalid_user_id_fails(
         self,

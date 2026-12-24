@@ -356,14 +356,9 @@ async fn simultaneous_shadow_creation_keeps_one_row() {
     fixture.close().await;
 }
 
-#[tokio::test]
-#[ignore = "requires disposable loopback MySQL; invoked by the Backend Rust CI job"]
-async fn shadow_reads_observe_the_primary_before_replication() {
-    let provider = Provider::start("gitlab", false).await;
-    let writer = Fixture::new("gitlab", &provider.base).await;
-    let reader = Fixture::new("gitlab", &provider.base).await;
+fn split_mysql(writer: &Fixture, reader: &Fixture) -> MysqlService {
     let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
-    let mysql = MysqlService::connect_lazy_read_write_named_with_options(
+    MysqlService::connect_lazy_read_write_named_with_options(
         &format!(
             "mysql://root@{address}/{}?ssl-mode=disabled",
             writer.database
@@ -375,7 +370,45 @@ async fn shadow_reads_observe_the_primary_before_replication() {
         "external-shadow-test",
         brz_mysql::MysqlServiceOptions::default(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; invoked by the Backend Rust CI job"]
+async fn bind_new_item_returns_persisted_binding_before_replication() {
+    use super::super::bind_task::bind_task;
+
+    let writer = Fixture::new("local", "").await;
+    let reader = Fixture::new("local", "").await;
+    let mysql = split_mysql(&writer, &reader);
+    let state = crate::app_test_support::app(mysql.clone());
+    writer.mysql.execute(
+        "INSERT INTO loop_items(id,resource_type,cloud_project_id,created_by_user_id,description,created_at,updated_at) \
+         VALUES ('EXT-1','task','1001',7,'',NOW(),NOW())",
+        (),
+    ).await.unwrap();
+    let input = serde_json::from_value(json!({"deviceId":"device","taskId":"session"})).unwrap();
+
+    let binding = bind_task(&state, "EXT-1", 7, &input).await.unwrap();
+    let response = crate::json_contract_tests::serialized(binding).unwrap();
+    let id: String = writer.mysql.fetch_one(
+        "SELECT id FROM loop_items WHERE resource_type='execution' AND loop_item_id='EXT-1' AND task_id='session'",
+        (),
+    ).await.unwrap();
+    assert_eq!(response["id"], id);
+    assert_eq!(response["loop_item_id"], "EXT-1");
+    mysql.close().await;
+    writer.close().await;
+    reader.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; invoked by the Backend Rust CI job"]
+async fn shadow_reads_observe_the_primary_before_replication() {
+    let provider = Provider::start("gitlab", false).await;
+    let writer = Fixture::new("gitlab", &provider.base).await;
+    let reader = Fixture::new("gitlab", &provider.base).await;
+    let mysql = split_mysql(&writer, &reader);
     let state = crate::app_test_support::app(mysql.clone());
 
     ensure_shadow(&state, "EXT-9", 7).await.unwrap();

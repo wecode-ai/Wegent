@@ -44,8 +44,8 @@ mod scope;
 #[cfg(test)]
 mod tests;
 
-pub use scope::require_project_chat_scope;
 use scope::require_project_scope;
+pub use scope::{require_project_chat_scope, require_project_execution};
 
 /// `PROJECT_CHAT_MESSAGES` unset sentinel filter for `loop_datetime_is_unset`.
 const UNSET_DATETIME_FILTER: &str =

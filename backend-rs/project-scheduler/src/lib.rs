@@ -18,9 +18,9 @@ mod incoming;
 mod incoming_hooks;
 
 pub use due::{check, permits_scheduled_run};
-pub use events::{AutomationEvent, event_run_public_id};
+pub use events::{AutomationEvent, entered_processing, event_run_public_id};
 pub use incoming::native::{NativeRecovery, process_native, ready_event_key};
-pub use incoming::{pending, process};
+pub use incoming::{ClaimedEvent, claim_on, pending, process, process_claimed};
 
 pub struct Scheduler<'a> {
     pub mysql: &'a MysqlService,
@@ -75,6 +75,11 @@ impl FeedbackHandoff {
 
 #[async_trait::async_trait]
 pub trait AutomationHost: Sync {
+    /// A cache scoped to this host's database, shared by recovery and dispatch.
+    fn generated_queue_prefix(&self) -> Option<&std::sync::OnceLock<bool>> {
+        None
+    }
+
     async fn handoff_feedback(
         &self,
         event: &AutomationEvent,

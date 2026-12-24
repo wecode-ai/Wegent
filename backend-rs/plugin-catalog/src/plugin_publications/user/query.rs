@@ -108,7 +108,7 @@ impl ListQuery {
         let submitted_before =
             parse_datetime(&self.submitted_before, "submittedBefore", &mut errors);
         if !errors.is_empty() {
-            return Err(FastApiError::validation(errors));
+            return Err(FastApiError::request_validation(errors));
         }
         if let (Some(after), Some(before)) = (submitted_after, submitted_before)
             && after > before

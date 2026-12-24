@@ -5,6 +5,8 @@ import { copyFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
+import { mobileBuilderConfig } from '../e2e/desktop/modules/mobile-local-payload-builders.mjs'
+import { packageCollectors } from './lib/package-collectors.mjs'
 
 const outputDirectory = process.argv[2]
 if (!outputDirectory) throw new Error('A desktop E2E client output directory is required')
@@ -27,6 +29,7 @@ const entries = [
 for (const [name, entry] of entries) {
   await build({
     configFile: false,
+    ...(name === 'mobile-local-payload' && mobileBuilderConfig()),
     publicDir: false,
     // Node artifacts use Rolldown's TypeScript transform, not App-specific tsconfigs.
     oxc: false,
@@ -47,3 +50,5 @@ await copyFile(
   createRequire(import.meta.url).resolve('tiktoken/tiktoken_bg.wasm'),
   resolve(outputDirectory, 'tiktoken_bg.wasm')
 )
+// Consumer shards assemble device deliveries without installing the workspace toolchain.
+await packageCollectors(resolve(outputDirectory, 'collectors'))

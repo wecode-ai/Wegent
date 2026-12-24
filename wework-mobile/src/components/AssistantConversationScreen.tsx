@@ -115,6 +115,7 @@ export function AssistantConversationScreen(props: Props) {
   return (
     <View style={[styles.page, { paddingBottom: bottom }]}>
       <MessageList
+        followUp={active && activeTask && deviceAvailable ? runtime.followUp : undefined}
         dataKey={item?.address.taskId ?? `assistant-new-${assistant.id}`}
         contentInsetEndAdjustment={contentInsetEndAdjustment}
         keyboardOffset={bottom}
@@ -171,6 +172,7 @@ export function AssistantConversationScreen(props: Props) {
         onLayout={onComposerLayout}
       >
         <ChatComposer
+          replyPrediction={activeTask ? runtime.replyPrediction : null}
           active={active}
           onFocusRequestHandled={() => {}}
           disabled={
@@ -196,6 +198,8 @@ export function AssistantConversationScreen(props: Props) {
             })
           }
           onSend={send}
+          conversationKey={JSON.stringify([assistant.deviceId, assistant.id, item?.address.taskId])}
+          followUp={active && activeTask && deviceAvailable ? runtime.followUp : undefined}
           onStop={() => (activeTask ? runtime.stop() : Promise.resolve(false))}
           onSetPlanMode={() =>
             model &&

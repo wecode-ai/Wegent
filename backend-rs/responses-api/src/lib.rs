@@ -32,6 +32,7 @@ pub mod error;
 mod generation_output;
 mod handler;
 mod http_error;
+mod models;
 pub mod output_builder;
 #[cfg(test)]
 mod output_builder_tests;
@@ -55,6 +56,16 @@ pub struct CreateRequest<'a> {
 }
 
 pub trait ResponseCommands: Send + Sync {
+    fn cancel_device(
+        &self,
+        user_id: i64,
+        task_id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), FastApiError>>;
+    fn cancel_native<'a>(
+        &'a self,
+        user_id: i32,
+        identifier: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<serde_json::Value, FastApiError>>;
     fn create<'a>(
         &'a self,
         request: CreateRequest<'a>,

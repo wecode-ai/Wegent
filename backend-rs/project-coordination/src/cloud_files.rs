@@ -115,6 +115,15 @@ async fn access_cloud_file(
     .await
 }
 
+#[brz_http_server::get("/api/v1/projects/files/:file_id/access", group = project_coordination)]
+async fn access_cloud_file_alias(
+    #[inject(state)] state: &ProjectState,
+    file_id: &str,
+    #[auth] current_user: FlexibleUser,
+) -> Result<CloudFileAccessResponse, FastApiError> {
+    access_cloud_file(state, file_id, current_user).await
+}
+
 /// Handler body for `GET /api/v1/cloud-projects/files/{file_id}/access`.
 async fn cloud_file_access<M: Mysql>(
     mysql: &M,
@@ -193,7 +202,7 @@ async fn require_viewer<M: Mysql>(
 
 /// `CloudFileListResponse` (`app.schemas.cloud_file`): the `items` envelope.
 #[derive(Debug, serde::Serialize)]
-struct CloudFileListResponse {
+pub struct CloudFileListResponse {
     items: Vec<CloudFileResponse>,
 }
 
@@ -278,6 +287,16 @@ async fn list_cloud_files(
     .await
 }
 
+#[brz_http_server::get("/api/v1/projects/:project_id/files", group = project_coordination)]
+async fn list_cloud_files_alias(
+    #[inject(state)] state: &ProjectState,
+    project_id: &str,
+    #[auth] current_user: FlexibleUser,
+    query: brz_http_server::Query<CloudFilesQuery>,
+) -> Result<CloudFileListResponse, FastApiError> {
+    list_cloud_files(state, project_id, current_user, query).await
+}
+
 /// Handler body for `GET /api/v1/cloud-projects/{project_id}/files`.
 ///
 /// Mirrors `app.api.endpoints.cloud_projects.list_cloud_files`:
@@ -286,7 +305,7 @@ async fn list_cloud_files(
 /// `resource_type='file'` rows ordered by `kind DESC, path`. A non-empty
 /// `prefix` is normalized by `normalize_cloud_path` and filters the rows to
 /// that path or its descendants.
-async fn cloud_files<M: Mysql>(
+pub async fn cloud_files<M: Mysql>(
     mysql: &M,
     project_id: &str,
     user_id: i32,

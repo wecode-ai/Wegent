@@ -9,8 +9,7 @@
 //! resolves explicit and inherited grants, a unique active parent, provenance,
 //! and read-only public discovery. Historical creators receive no implicit grant.
 //!
-//! Unselected route bodies remain migration candidates. Route ownership is
-//! defined by config/routes.toml.
+//! The gateway uses the registered method and path.
 pub(crate) use collaboration_access::access_sql as project_access_statement;
 pub(crate) use wegent_project_coordination::cloud_projects::{
     LOOP_ITEMS_COLUMNS, ProjectAccessRow, authorized_project, collaboration_access, members,

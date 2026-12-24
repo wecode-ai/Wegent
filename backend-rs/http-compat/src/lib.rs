@@ -11,6 +11,8 @@
 //! [`IntoHttpError`] to keep the recorded response bodies byte-compatible.
 #![deny(unsafe_code)]
 
+pub mod validation;
+
 use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response, StatusCode};
 
 /// Keep untrusted correlation headers bounded and safe for structured logs.

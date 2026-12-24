@@ -222,9 +222,45 @@ pub(crate) async fn complete<M: Mysql, R: Redis>(
     status: &str,
     failure: Option<&str>,
 ) -> Result<bool> {
+    complete_with_event(
+        mysql, redis, tables, task_id, owner_id, status, failure, None,
+    )
+    .await
+}
+
+// The managed robot and project automation handlers inspect the same task.
+// Resolve its owner and labels once before choosing the completion path.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn complete_with_event<M: Mysql, R: Redis>(
+    mysql: &M,
+    redis: &R,
+    tables: crate::task_store::TableTemplates,
+    task_id: i64,
+    owner_id: i64,
+    status: &str,
+    failure: Option<&str>,
+    event: Option<(
+        &crate::AppState,
+        &crate::internal_callback::completion::TaskCompletedEvent<'_>,
+    )>,
+) -> Result<bool> {
     let routed = mysql.route(crate::task_routing::ByTaskId(task_id as u64));
+    // Indirectly routed ids require the same resolved
+    // pair for both the managed-activity read and its assistant.
+    let resolved = if let Some((app, _)) = event
+        && app.task_store.task_lookup(task_id).is_some()
+    {
+        Some(app.task_store.message_edit_tables(task_id).await?)
+    } else {
+        None
+    };
+    let (tasks, subtasks) = resolved
+        .as_ref()
+        .map_or((tables.tasks, tables.subtasks), |pair| {
+            (pair.tasks.as_str(), pair.subtasks.as_str())
+        });
     let task: Option<MysqlRow> = routed
-        .fetch_optional(task_by_id_statement(tables.tasks), (task_id,))
+        .fetch_optional(task_by_id_statement(tasks), (task_id,))
         .await?;
     let Some(task) = task else {
         return Ok(false);
@@ -233,11 +269,22 @@ pub(crate) async fn complete<M: Mysql, R: Redis>(
         return Ok(false);
     }
     let task_json: Json<Value> = task_column(&task, "json")?;
+    if let Some((app, event)) = event
+        && task_column::<String>(&task, "kind")? == "Task"
+        && Box::pin(super::super::robot::managed::complete(
+            app,
+            event,
+            &task_json.0,
+        ))
+        .await?
+    {
+        return Ok(true);
+    }
     let Some(labels) = Labels::parse(&task_json.0) else {
         return Ok(false);
     };
     let subtask: Option<Subtask> = routed.fetch_optional(
-        format!("SELECT result, error_message FROM {} WHERE id=? AND task_id=? AND user_id=? AND role='ASSISTANT'", tables.subtasks),
+        format!("SELECT result, error_message FROM {} WHERE id=? AND task_id=? AND user_id=? AND role='ASSISTANT'", subtasks),
         (labels.subtask_id, task_id, owner_id),
     ).await?;
     let result = subtask

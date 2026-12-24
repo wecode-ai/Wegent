@@ -234,10 +234,70 @@ async fn verify_tables(mysql: &MysqlService) -> Result<()> {
     Ok(())
 }
 
+async fn verify_status_index(mysql: &MysqlService) -> Result<()> {
+    const PARENT: &str = "e58a37b2904c";
+    const INDEXES: &str =
+        "SELECT CAST(INDEX_NAME AS CHAR) AS name FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND COLUMN_NAME='status'
+        AND SEQ_IN_INDEX=1";
+    // Roll back the untouched bootstrap schema before installing custom indexes.
+    downgrade(mysql, PARENT).await?;
+    let names: Vec<Name> = mysql.fetch_all(INDEXES, ()).await?;
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].name, "ix_loop_items_status");
+    upgrade(mysql).await?;
+
+    // MySQL ignores trailing spaces in string comparisons. Only exact markers
+    // belong to this migration, even if a pre-existing comment looks similar.
+    mysql
+        .execute(
+            "ALTER TABLE loop_items DROP INDEX idx_loop_items_status,
+         ADD INDEX idx_loop_items_status (status) COMMENT 'a48dce2fe173:added '",
+            (),
+        )
+        .await?;
+    downgrade(mysql, PARENT).await?;
+    upgrade(mysql).await?;
+    downgrade(mysql, PARENT).await?;
+    let names: Vec<Name> = mysql.fetch_all(INDEXES, ()).await?;
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].name, "idx_loop_items_status");
+
+    mysql
+        .execute(
+            "ALTER TABLE loop_items DROP INDEX idx_loop_items_status,
+             ADD INDEX ix_loop_items_status (status)",
+            (),
+        )
+        .await?;
+    for original in [Some("ix_loop_items_status"), None] {
+        upgrade(mysql).await?;
+        let names: Vec<Name> = mysql.fetch_all(INDEXES, ()).await?;
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].name, "idx_loop_items_status");
+        downgrade(mysql, PARENT).await?;
+        let names: Vec<Name> = mysql.fetch_all(INDEXES, ()).await?;
+        assert_eq!(
+            names
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            original.as_slice()
+        );
+        if original.is_some() {
+            mysql
+                .execute("DROP INDEX ix_loop_items_status ON loop_items", ())
+                .await?;
+        }
+    }
+    upgrade(mysql).await
+}
+
 async fn verify(mysql: &MysqlService) -> Result<()> {
     upgrade(mysql).await?;
     check(mysql).await?;
     verify_tables(mysql).await?;
+    verify_status_index(mysql).await?;
     upgrade(mysql).await?;
     // Exercise JSON/permission, plugin-publication, merge, notification and transcript migrations.
     downgrade(mysql, "d47dd270f4b6").await?;
@@ -483,7 +543,8 @@ async fn verify_replaced_assignment(mysql: &MysqlService) -> Result<()> {
         .with_transaction_options(store::automation_write_options(), async |tx| {
             let issue = store::locked(tx, "task", "root").await?.unwrap();
             assert!(
-                groups::replace_dispatch_on(tx, "1001", "root", &issue.metadata.0, Some("new")).await?
+                groups::replace_dispatch_on(tx, "1001", "root", &issue.metadata.0, Some("new"), None)
+                    .await?
             );
             tx.execute("SET SESSION innodb_lock_wait_timeout=1", ()).await?;
             peer.with_transaction_options(store::automation_write_options(), async |independent| {
@@ -651,4 +712,22 @@ pub(crate) async fn seed_collaboration(mysql: &MysqlService) -> Result<()> {
         .await?;
     mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,role,status,requested_at,created_at,updated_at) VALUES ('CloudProject',1001,'workspace','2001','Owner','approved',NOW(),NOW(),NOW()),('CloudProject',1001,'user','7','Maintainer','approved',NOW(),NOW(),NOW()),('CloudProject',1001,'user','8','Developer','approved',NOW(),NOW(),NOW())", ()).await?;
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn fresh_schema_can_roll_back_past_team_assignee_sentinels() -> Result<()> {
+    isolated(async |mysql| {
+        upgrade(mysql).await?;
+        // Fresh schemas already contain the named assignee FK restored by
+        // a3b4c5d6e7f8. The next downgrade needs to remove it exactly once.
+        downgrade(mysql, "c4d5e6f7a8b9").await?;
+        assert_eq!(
+            current(mysql).await?,
+            BTreeSet::from(["c4d5e6f7a8b9".into()])
+        );
+        upgrade(mysql).await?;
+        check(mysql).await
+    })
+    .await
 }

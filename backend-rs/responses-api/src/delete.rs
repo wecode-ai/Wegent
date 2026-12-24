@@ -47,7 +47,7 @@ async fn delete_response(
 ) -> Result<ResponseDeletedObject, ResponseError> {
     // Rate limit (`@limiter.limit(settings.RATE_LIMIT_DELETE_RESPONSE)`).
     let limit = RateLimit::delete_response();
-    let client_ip = client_ip(x_forwarded_for);
+    let client_ip = crate::rate_limit::client_ip(x_forwarded_for);
     let limit_key = current_user
         .rate_limit_key
         .clone()
@@ -147,18 +147,6 @@ fn map_delete_error(error: FastApiError) -> HttpError {
         .unwrap_or("Internal server error")
         .to_owned();
     HttpError::new(status, detail)
-}
-
-/// The client IP used by the rate-limit fallback key
-/// (`request.client.host`): the leftmost `x-forwarded-for` entry or the
-/// socket peer.
-fn client_ip(x_forwarded_for: Option<&str>) -> String {
-    x_forwarded_for
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("unknown")
-        .to_string()
 }
 
 fn internal(error: impl std::fmt::Display) -> HttpError {

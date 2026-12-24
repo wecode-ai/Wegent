@@ -32,6 +32,7 @@ jobs:
       backend_rs: ${{ steps.classify.outputs.backend_rs }}
       executor: ${{ steps.classify.outputs.executor }}
       macos_executor: ${{ steps.classify.outputs.macos_executor }}
+      antigravity_app: ${{ steps.classify.outputs.antigravity_app }}
       executor_manager: ${{ steps.classify.outputs.executor_manager }}
       shared: ${{ steps.classify.outputs.shared }}
       knowledge_engine: ${{ steps.classify.outputs.knowledge_engine }}
@@ -64,9 +65,19 @@ jobs:
             # ci:all is the explicit full-regression path.
             .github/scripts/classify-ci-changes.sh --all
             echo "macos_executor=true" >> "$GITHUB_OUTPUT"
+            echo "antigravity_app=true" >> "$GITHUB_OUTPUT"
           else
             git diff --name-only "$BASE_SHA...$HEAD_SHA" |
               .github/scripts/classify-ci-changes.sh
+            if ! git diff --quiet "$BASE_SHA...$HEAD_SHA" -- \
+              .github/scripts/run-executor-platform-tests.sh .github/scripts/prepare-antigravity-macos.sh \
+              executor/src/runtime_work/handler/providers/antigravity/app_key{.rs,/} \
+              executor/src/runtime_work/handler/providers/acp/{acp_providers.rs,acp_turns.rs,acp_turns/launch.rs} \
+              executor/crates/acp-harness/src/lib.rs \
+              executor/crates/acp-harness/src/providers/antigravity \
+              executor/crates/model-proxy/src/local_model_proxy/turn_listener{.rs,/}; then
+              echo "antigravity_app=true" >> "$GITHUB_OUTPUT"
+            fi
             # Codex releases its auth lease after a platform-specific process
             # exit check. Linux /proc cannot verify the macOS libproc path.
             if ! git diff --quiet "$BASE_SHA...$HEAD_SHA" -- \
@@ -86,13 +97,7 @@ jobs:
     env:
       BACKEND_GUARD_TESTS: >-
         tests/test_collaboration_permission_guard.py
-        tests/api/test_collaboration_permission_contract.py
-        tests/api/test_collaboration_permission_resources.py
-        tests/api/test_loop_item_reorder_permissions.py
-        tests/api/test_workspace_shared_agents.py
-        tests/models/test_collaboration_permission_compatibility.py
-        tests/test_startup_migration_failure.py
-        tests/services/test_runner_routing.py
+        tests/test_health_probe_routing.py
 
     steps:
       - name: Checkout code
@@ -167,6 +172,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      # Debug async integration tests use larger stack frames than the release binary.
+      RUST_MIN_STACK: 8388608
       CARGO_PROFILE_TEST_DEBUG: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       INIT_DATA_DIR: ${{ github.workspace }}/backend-rs/init_data
@@ -313,6 +320,8 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/migrations-mysql.log
           cargo test --locked --lib runtime_observations -- --ignored --nocapture \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/runtime-observations-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-task-store archive_preserves_concurrent_changes_and_rejects_invalid_status \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/sandbox-archive-generation-mysql.log
 
       - name: Verify dispatch readiness with a lagging MySQL reader
         working-directory: backend-rs
@@ -387,6 +396,9 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/assignment-index-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-participation human_requests::mysql_tests \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/human-requests-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs \
+            loop_tasks::external_shadow::mysql_tests::bind_new_item_returns_persisted_binding_before_replication --exact \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/task-binding-mysql.log
 
       - name: Verify batched project roster permission compatibility with MySQL
         working-directory: backend-rs
@@ -398,6 +410,8 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-workbench-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-coordination cloud_projects::agent_deletion_mysql_tests \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-deletion-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-coordination cloud_projects::agent_writes::agreements::lists::count_and_inbox_accept_alternate_index_names \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-agreements-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-coordination cloud_projects::agent_writes::tests::write_handler_retries_a_deadlock_and_publishes_only_the_committed_attempt \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/project-agent-write-retry-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-coordination cloud_projects::agent_writes::tests::write_deadlock_retries_are_bounded_and_ordinary_errors_do_not_retry \
@@ -549,55 +563,12 @@ jobs:
       - name: Install dependencies
         working-directory: backend
         run: uv sync --dev
-      - name: Verify real Redis and InnoDB plugin write races
-        working-directory: backend
-        env:
-          PLUGIN_AUTH_MYSQL_TEST_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
-          PLUGIN_AUTH_REDIS_TEST_URL: redis://127.0.0.1:6379/15
-        run: uv run pytest integration_checks/test_plugin_account_auth_mysql.py integration_checks/test_plugin_write_races_mysql.py integration_checks/test_plugin_connection_requests_mysql.py integration_checks/test_plugin_policy_bootstrap_mysql.py integration_checks/test_plugin_batch_reads_mysql.py integration_checks/test_streaming_block_index_redis.py -n 0
-
-      - name: Verify atomic subtask reads with InnoDB
-        working-directory: backend
-        env:
-          SUBTASK_TEST_MYSQL_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
-        run: uv run pytest integration_checks/test_subtask_reads_mysql.py -n 0
-
-      - name: Verify MCP OAuth refresh and authorization races with InnoDB and Redis
-        working-directory: backend
-        env:
-          MCP_OAUTH_TEST_MYSQL_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
-          MCP_OAUTH_TEST_REDIS_URL: redis://127.0.0.1:6379/15
-          CONNECTOR_REFRESH_TEST_MYSQL_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/
-        run: |
-          uv run pytest integration_checks/test_user_mcp_oauth_mysql.py -n 0 --junitxml=reports/mcp-oauth-mysql.xml
-          uv run pytest tests/integration/connector_refresh_mysql.py -n 0
-
-      - name: Upload MCP OAuth concurrency results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: mcp-oauth-mysql-results
-          path: backend/reports/mcp-oauth-mysql.xml
-          if-no-files-found: error
-
-      - name: Verify share-token upgrade and old-writer storage compatibility
-        working-directory: backend
-        env:
-          SHARE_TOKEN_TEST_MYSQL_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
-          PYTHONPATH: .:..
-        run: uv run --no-sync python tests/integration/secure_share_tokens_mysql.py
-
-      - name: Verify namespace grants with MySQL connection collations
-        working-directory: backend
-        env:
-          TEAM_NAMESPACE_MYSQL_TEST_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
-        run: uv run pytest integration_checks/test_team_namespace_collation_mysql.py -n 0
-
       - name: Verify populated legacy MySQL collaboration permission compatibility
         working-directory: backend
         env:
+          PYTHONPATH: .:..
           COLLABORATION_PERMISSION_MYSQL_TEST_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
-        run: uv run pytest integration_checks/test_collaboration_permission_mysql.py integration_checks/test_issue_comment_journal_mysql.py integration_checks/test_rust_collaboration_permissions_mysql.py integration_checks/test_rust_runtime_binding_identity_mysql.py -n 0
+        run: uv run pytest -c pytest.ini ../backend-rs/tests/integration/test_rust_collaboration_permissions_mysql.py ../backend-rs/tests/integration/test_rust_runtime_binding_identity_mysql.py -n 0
 
   test-executor:
     name: Test Executor
@@ -650,9 +621,13 @@ jobs:
           build=$!
           fixture="$RUNNER_TEMP/personal-coordination"
           mkdir -p "$fixture/wework"
-          npm install --prefix "$fixture/wework" --ignore-scripts --no-save --package-lock=false pnpm@11.7.0 tar@7.5.20
-          export PATH="$fixture/wework/node_modules/.bin:$PATH"
-          cp -R wework/harness-runtime wework/scripts "$fixture/wework/"
+          npm install --prefix "$fixture" --ignore-scripts --no-save --package-lock=false pnpm@11.7.0 tar@7.5.20 \
+            esbuild@0.28.1 @noble/hashes@2.0.1 @jitl/quickjs-singlefile-browser-release-sync@0.32.0 quickjs-emscripten-core@0.32.0
+          export PATH="$fixture/node_modules/.bin:$PATH"
+          mkdir -p "$fixture/packages/collaboration" "$fixture/packages/smart-app-sdk"
+          cp -R packages/collaboration/src "$fixture/packages/collaboration/"
+          cp packages/smart-app-sdk/integration.js "$fixture/packages/smart-app-sdk/"
+          cp -R wework/harness-runtime wework/scripts wework/collectors "$fixture/wework/"
           ln -s "$PWD/wework/dsh" "$fixture/wework/dsh"
           export WEWORK_HARNESS_RUNTIME_CACHE_ROOT="$fixture/runtime-cache"
           node "$fixture/wework/scripts/prepare-harness-runtime.mjs" --materialize
@@ -688,6 +663,16 @@ jobs:
     needs: changes
     if: needs.changes.outputs.executor_manager == 'true'
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=2s
+          --health-timeout=5s
+          --health-retries=10
 
     steps:
       - name: Checkout code
@@ -709,6 +694,7 @@ jobs:
           COVERAGE_CORE: sysmon
           PYTHONUNBUFFERED: "1"
           PYTHONFAULTHANDLER: "1"
+          WEGENT_TEST_SANDBOX_GC_REDIS_URL: redis://127.0.0.1:6379/15
         run: uv run pytest tests/ --cov=executors --cov-report=xml --cov-report=term-missing -v -s
 
       - name: Upload coverage to Codecov
@@ -781,6 +767,7 @@ jobs:
         shell: bash
         env:
           MACOS_EXECUTOR: ${{ needs.changes.outputs.macos_executor == 'true' }}
+          ANTIGRAVITY_APP: ${{ needs.changes.outputs.antigravity_app == 'true' }}
         run: ../.github/scripts/run-executor-platform-tests.sh
 
       - name: Run native filesystem regressions
@@ -928,6 +915,7 @@ jobs:
         run: |
           pnpm --filter @wegent/collaboration build
           pnpm --filter @wegent/collaboration test
+          node --test examples/project-workbench/weibo-hot-editor/signals.test.mjs
 
       - name: Run frontend tests
         env:

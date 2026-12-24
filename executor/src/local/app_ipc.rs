@@ -2097,6 +2097,15 @@ impl AppIpcServer {
         )
         .round() as usize;
         let native_args = string_list(params.get("args")).unwrap_or_default();
+        if super::git_commands::review::supports(command_key) && !native_args.is_empty() {
+            let path = native_path
+                .as_deref()
+                .ok_or_else(|| AppIpcError::new("bad_request", "Workspace required"))?;
+            return serde_json::to_value(
+                super::git_commands::review::read(command_key, path, &native_args).await,
+            )
+            .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+        }
         let native_result = match command_key {
             "git_clone" => Some(
                 super::git_access::execute_clone(
@@ -2216,7 +2225,11 @@ impl AppIpcServer {
                     command_key,
                     path,
                     args,
-                    string_field(&params, "stdin"),
+                    // File content must be saved exactly; `string_field` trims it.
+                    params
+                        .get("stdin")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                 )
                 .await,
             )
@@ -4616,6 +4629,39 @@ mod tests {
             drop(write);
             drop(reader);
             server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn saving_a_workspace_file_keeps_its_exact_text() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let target = directory.path().join("notes.txt");
+        std::fs::write(&target, "original\n").expect("seed file");
+        let server = AppIpcServer::new();
+        let run = |command_key: &str, args: Value, stdin: Option<&str>| {
+            server.handle_device_command(json!({
+                "command_key": command_key,
+                "path": directory.path(),
+                "args": args,
+                "stdin": stdin,
+            }))
+        };
+
+        for content in ["  indented\nlast line \n\n", "\n", ""] {
+            let read = run("workspace_read_text_file", json!(["notes.txt"]), None)
+                .await
+                .expect("read file");
+            let revision = &read["stdout"]["revision"];
+            let saved = run(
+                "workspace_write_text_file",
+                json!(["notes.txt", revision]),
+                Some(content),
+            )
+            .await
+            .expect("save file");
+
+            assert_eq!(saved["success"], true, "{saved}");
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), content);
         }
     }
 

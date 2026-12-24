@@ -250,9 +250,11 @@ async fn persisted_binding_projection_recovers_and_rejects_stale_acknowledgement
     handler.active_local_executions.lock().unwrap().insert(
         "native".to_owned(),
         ActiveLocalExecution {
+            delegation: None,
             platform_task: None,
             execution_id: 1,
             request: None,
+            generated_user_start: None,
             stop_requested: false,
             stop_acknowledged: false,
             cancel,

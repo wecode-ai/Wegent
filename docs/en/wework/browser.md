@@ -150,16 +150,16 @@ Open **bottom-left account menu → Settings → Integrations → Browser**.
 | Local URL target                     | Choose the destination for local links separately                       | Independent of HTTP/HTTPS link preferences                                                                                       |
 | Browsing history                     | Open Manage, then open or delete entries in the history page            | Not task conversation history; clearing browser data is not required to inspect it                                               |
 | Browsing data | Choose Clear browsing data, review the time range and selected categories, then confirm or cancel. | Choose the last hour, day, week, 30 days or all time. Cookies, cache and site storage only support all time. |
-| Downloads → Location                 | Choose Change and a directory; restore the default beside a custom path | Affects future downloads, not previously downloaded files                                                                        |
-| Ask where to save before downloading | Enable before downloading                                               | Choose the destination for each download; otherwise use the configured directory                                                 |
 
 You can select browsing history, download records and site permissions separately. A timed permission clear preserves unaffected sites and devices. Clearing permissions for all time also stops active camera and microphone capture. Clearing cookies can sign you out of websites. Saved files, bookmarks and your Wework sign-in are preserved.
+
+Download location and **Ask where to save before downloading** are configured under **Settings → Personal → General → Downloads**. See [Settings and data](./settings.md#settings-controls).
 
 <a id="browser-profile"></a>
 
 ### Browser data
 
-In **Browser data** on the same settings page, choose **Manage** on a row, then **Collapse** to close it. Switches and lists save changes immediately.
+Under **Settings → Integrations → Browser → Browser data**, choose **Manage** on a row, then **Collapse** to close it. Switches and lists save changes immediately.
 
 | Section | How to use it |
 | --- | --- |

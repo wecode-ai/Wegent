@@ -4,8 +4,9 @@
 
 //! Request-local owned-device resolution with one database read.
 use super::{
-    DeviceKindRow, KINDS_DEVICE_QUERY, canonical_device_id, device_connection_route_id,
-    device_identity_ids, is_app_device, record_id_from_route,
+    DeviceCandidates, DeviceKindRow, DeviceType, KINDS_DEVICE_QUERY, RuntimeRouteIdentity,
+    canonical_device_id, device_connection_route_id, device_identity_ids,
+    device_identity_ids_with_spec, identity_from_device, is_app_device, record_id_from_route,
 };
 use brz_mysql::{FromMysqlRow, MysqlResult};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -151,7 +152,7 @@ impl DeviceIdentitySnapshot {
         Self::load_for_user_on(&mut &*mysql, user_id).await
     }
 
-    pub async fn load_for_user_on<Q: wegent_backend_persistence::mysql_query::MysqlQuery>(
+    pub async fn load_for_user_on<Q: brz_mysql::MysqlExecutor>(
         mysql: &mut Q,
         user_id: i64,
     ) -> MysqlResult<Self> {
@@ -163,10 +164,22 @@ impl DeviceIdentitySnapshot {
         Ok(Self::from_devices_by_user(devices_by_user))
     }
 
-    pub async fn load_on<Q: wegent_backend_persistence::mysql_query::MysqlQuery>(
+    pub async fn load_on<Q: brz_mysql::MysqlExecutor>(
         mysql: &mut Q,
         identities: Vec<(i64, String)>,
     ) -> MysqlResult<Self> {
+        let mut snapshot = Self {
+            devices_by_user: Self::load_devices_on(mysql, identities).await?,
+            ..Self::default()
+        };
+        snapshot.rebuild_indices();
+        Ok(snapshot)
+    }
+
+    async fn load_devices_on<Q: brz_mysql::MysqlExecutor>(
+        mysql: &mut Q,
+        identities: Vec<(i64, String)>,
+    ) -> MysqlResult<HashMap<i64, Vec<DeviceKindRow>>> {
         let mut scopes: BTreeMap<i64, Option<BTreeSet<i64>>> = BTreeMap::new();
         for (user, submitted) in identities {
             let submitted = submitted.trim();
@@ -184,7 +197,7 @@ impl DeviceIdentitySnapshot {
             }
         }
         if scopes.is_empty() {
-            return Ok(Self::default());
+            return Ok(HashMap::new());
         }
         let mut clauses = Vec::new();
         let mut arguments = Vec::new();
@@ -206,21 +219,16 @@ impl DeviceIdentitySnapshot {
             clauses.join(" OR ")
         );
         let rows: Vec<SnapshotDeviceRow> = mysql.fetch_all(sql, arguments).await?;
-        let mut snapshot = Self::default();
+        let mut devices_by_user = HashMap::<i64, Vec<DeviceKindRow>>::new();
         for row in rows {
             let device = DeviceKindRow {
                 id: row.id,
                 name: row.name,
                 json: row.json,
             };
-            snapshot
-                .devices_by_user
-                .entry(row.user_id)
-                .or_default()
-                .push(device);
+            devices_by_user.entry(row.user_id).or_default().push(device);
         }
-        snapshot.rebuild_indices();
-        Ok(snapshot)
+        Ok(devices_by_user)
     }
 
     fn rebuild_indices(&mut self) {
@@ -271,7 +279,7 @@ impl DeviceIdentitySnapshot {
     }
 
     /// Check active device ownership for a batch of role binding destinations.
-    pub async fn binding_routes_on<Q: wegent_backend_persistence::mysql_query::MysqlQuery>(
+    pub async fn binding_routes_on<Q: brz_mysql::MysqlExecutor>(
         mysql: &mut Q,
         user_id: i64,
         bindings: BTreeSet<&str>,
@@ -419,6 +427,52 @@ fn binding_routes(
                 }
             }?;
             Some(((*device).to_owned(), route.to_owned()))
+        })
+        .collect()
+}
+
+/// Resolve submitted aliases in one owner-scoped read, omitting missing and
+/// ambiguous identities. Keep the caller's keys even for normalized record IDs.
+pub async fn owned_runtime_routes<M: brz_mysql::Mysql>(
+    mysql: &M,
+    user_id: i64,
+    ids: Vec<String>,
+) -> MysqlResult<HashMap<String, RuntimeRouteIdentity>> {
+    let keys = ids.iter().map(|id| (user_id, id.clone())).collect();
+    let rows = DeviceIdentitySnapshot::load_devices_on(&mut &*mysql, keys).await?;
+    Ok(match rows.get(&user_id) {
+        Some(devices) => runtime_routes(devices, ids),
+        None => HashMap::new(),
+    })
+}
+
+fn runtime_routes(
+    devices: &[DeviceKindRow],
+    ids: Vec<String>,
+) -> HashMap<String, RuntimeRouteIdentity> {
+    let mut records = HashMap::new();
+    let mut aliases = HashMap::<String, DeviceCandidates>::new();
+    for device in devices {
+        let spec = device.spec();
+        let kind = DeviceType::from_spec(&spec);
+        if kind == DeviceType::App {
+            records.insert(device.id, device);
+        }
+        let mut names = device_identity_ids_with_spec(device, &spec, kind);
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            aliases.entry(name).or_default().add(device, kind);
+        }
+    }
+    ids.into_iter()
+        .filter_map(|id| {
+            let submitted = id.trim();
+            let device = match record_id_from_route(submitted) {
+                Some(key) => *records.get(&key)?,
+                None => aliases.get(submitted)?.preferred()?,
+            };
+            Some((id, identity_from_device(device)?))
         })
         .collect()
 }

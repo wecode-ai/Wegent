@@ -24,7 +24,7 @@
 //! routed to Rust instead of proxying to Python (which yields the observed 502
 //! "fallback upstream unavailable"), reproducing that not-found body.
 //!
-//! `config/routes.toml` selects the methods and paths for the Rust listener.
+//! Registered methods and paths are served by the Rust listener.
 
 use std::time::Duration;
 
@@ -63,6 +63,37 @@ static SYSTEM_TOOLS: &[Tool] = &[Tool {
     defs: &[],
     generated_docstring: false,
 }];
+
+#[brz_http_server::get("/mcp/system", access = public)]
+async fn internal_system_sse_get(
+    #[header("accept")] accept: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+) -> Response {
+    system_sse_get(accept, protocol_version, origin).await
+}
+
+#[brz_http_server::post("/mcp/system", access = public)]
+async fn internal_system_sse_post(
+    #[inject(state)] state: &AppState,
+    #[header("accept")] accept: Option<&str>,
+    #[header("content-type")] content_type: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("authorization")] authorization: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+    body: &[u8],
+) -> Response {
+    system_sse_post(
+        state,
+        accept,
+        content_type,
+        protocol_version,
+        authorization,
+        origin,
+        body,
+    )
+    .await
+}
 
 /// `GET /api/mcp/system`: open the server-to-client SSE stream.
 #[brz_http_server::get("/api/mcp/system", access = public)]
@@ -476,28 +507,12 @@ mod tests {
         assert_eq!(value["detail"], "Not Found");
     }
 
-    /// The cutover and the handler registration must agree. The hybrid gateway
-    /// sends `GET`/`POST /api/mcp/system` to the Rust listener only when
-    /// `config/routes.toml` selects them; the router must register the same
-    /// methods and path.
     #[test]
-    fn route_table_selects_both_registered_system_mcp_transport_methods() {
+    fn registers_both_system_mcp_transport_methods() {
         const PATH: &str = "/api/mcp/system";
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const GET: u16 = 1 << 1;
         const POST: u16 = 1 << 5;
-
-        let table = {
-            let file =
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-            let config = crate::hybrid::load_routes_config(&file).expect("routes file loads");
-            crate::RouteTable::compile(config).expect("routes compile")
-        };
-        assert!(table.matches(&http::Method::GET, PATH));
-        assert!(table.matches(&http::Method::POST, PATH));
-        for method in [http::Method::PUT, http::Method::DELETE] {
-            assert!(!table.matches(&method, PATH));
-        }
 
         let mut registered = 0u16;
         for entry in
@@ -513,20 +528,11 @@ mod tests {
         assert_eq!(registered & POST, POST, "POST {PATH} must be registered");
     }
 
-    /// The doubled-prefix not-found cutover stays registered and selected.
     #[test]
-    fn route_table_selects_the_registered_doubled_prefix_post_handler() {
+    fn registered_doubled_prefix_post_handler() {
         const PATH: &str = "/api/api/mcp/system";
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const POST: u16 = 1 << 5;
-
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&file).expect("routes file loads");
-        let table = crate::RouteTable::compile(config).expect("routes compile");
-        assert!(table.matches(&http::Method::POST, PATH));
-        for method in [http::Method::GET, http::Method::PUT, http::Method::DELETE] {
-            assert!(!table.matches(&method, PATH));
-        }
 
         let registered =
             brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>

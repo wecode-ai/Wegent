@@ -17,15 +17,19 @@ struct DingTalkContext<'a> {
 
 #[derive(FromMysqlRow)]
 struct Follow {
+    #[mysql(rename = "subscription_follows_follower_user_id")]
     follower_user_id: i64,
+    #[mysql(rename = "subscription_follows_config")]
     config: Option<String>,
 }
 #[derive(FromMysqlRow)]
 struct User {
+    #[mysql(rename = "users_preferences")]
     preferences: Option<String>,
 }
 #[derive(FromMysqlRow)]
 struct Channel {
+    #[mysql(rename = "kinds_json")]
     json: Json<Value>,
 }
 
@@ -73,26 +77,33 @@ pub(crate) async fn notify(
             .as_deref()
             .and_then(|s| serde_json::from_str::<Value>(s).ok())
             .unwrap_or(Value::Null);
-        if config["notification_level"] != "notify" {
+        let mut channels = notification_channels(&config).peekable();
+        if channels.peek().is_none() {
             continue;
         }
         let user: Option<User> = app
             .mysql
             .fetch_optional(
-                "SELECT preferences FROM users WHERE id=?",
-                (follower.follower_user_id,),
+                format!(
+                    "SELECT users.id AS users_id, users.user_name AS users_user_name, \
+                    users.password_hash AS users_password_hash, users.email AS users_email, \
+                    users.git_info AS users_git_info, users.is_active AS users_is_active, \
+                    users.`role` AS users_role, users.auth_source AS users_auth_source, \
+                    users.preferences AS users_preferences, users.created_at AS users_created_at, \
+                    users.updated_at AS users_updated_at FROM users WHERE users.id = {} LIMIT 1",
+                    follower.follower_user_id
+                ),
+                (),
             )
             .await?;
+        let owner = model::subscription(&app.mysql, execution.subscription_id, true)
+            .await?
+            .map(|s| s.user_id);
         let bindings = user
             .and_then(|u| u.preferences)
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .unwrap_or(Value::Null);
-        for channel_id in config["notification_channel_ids"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_i64)
-        {
+        for channel_id in channels {
             let binding = &bindings["im_channels"][channel_id.to_string()];
             if !binding.is_object() {
                 continue;
@@ -100,18 +111,23 @@ pub(crate) async fn notify(
             let channel: Option<Channel> = app
                 .mysql
                 .fetch_optional(
-                    "SELECT json FROM kinds WHERE id=? AND kind='Messager' AND is_active=1",
-                    (channel_id,),
+                    format!("SELECT {} FROM kinds WHERE kinds.id = {channel_id} AND kinds.kind = 'Messager' AND kinds.is_active = true LIMIT 1",model::kind_projection()),
+                    (),
                 )
                 .await?;
             let Some(channel) = channel else { continue };
             let spec = &channel.json.0["spec"];
             let result = match spec["channelType"].as_str() {
                 Some("dingtalk") => {
-                    let binding_config = if follower.follower_user_id == subscription.user_id {
-                        subscription.json.0["_internal"]["notification_channel_bindings"]
-                            [channel_id.to_string()]
-                        .clone()
+                    let binding_config = if owner == Some(follower.follower_user_id) {
+                        model::subscription(&app.mysql, execution.subscription_id, true)
+                            .await?
+                            .map(|s| {
+                                s.json.0["_internal"]["notification_channel_bindings"]
+                                    [channel_id.to_string()]
+                                .clone()
+                            })
+                            .unwrap_or(Value::Null)
                     } else {
                         Value::Null
                     };
@@ -148,6 +164,15 @@ pub(crate) async fn notify(
     }
     Ok(())
 }
+fn notification_channels(config: &Value) -> impl Iterator<Item = i64> + '_ {
+    config["notification_channel_ids"]
+        .as_array()
+        .filter(|_| config["notification_level"] == "notify")
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_i64)
+}
+
 fn format_message(name: &str, status: &str, summary: &str) -> String {
     if status == "COMPLETED" {
         return summary.into();
@@ -206,8 +231,24 @@ fn secret(value: &Value, key: &str) -> Result<String> {
     let Some(raw) = value[key].as_str().filter(|v| !v.is_empty()) else {
         return Ok(String::new());
     };
-    wegent_identity::sensitive_data::decrypt_sensitive_data(raw)
-        .map_err(|_| anyhow::anyhow!("Notification credential decryption failed"))
+    // Subscription webhook signing keys carry the source's ENC: marker; IM
+    // channel credentials are stored encrypted without it. Decrypt both, but
+    // keep the stored value when an ENC-marked value is not a readable
+    // ciphertext (a plaintext key may itself start with ENC:).
+    let decrypted = match raw.strip_prefix("ENC:") {
+        Some(encrypted) => {
+            let decrypted = wegent_identity::sensitive_data::decrypt_sensitive_data(encrypted)
+                .map_err(|_| anyhow::anyhow!("Notification credential decryption failed"))?;
+            if decrypted == encrypted {
+                raw.to_owned()
+            } else {
+                decrypted
+            }
+        }
+        None => wegent_identity::sensitive_data::decrypt_sensitive_data(raw)
+            .map_err(|_| anyhow::anyhow!("Notification credential decryption failed"))?,
+    };
+    Ok(decrypted)
 }
 async fn post(
     http: &brz_http::Client,
@@ -317,6 +358,25 @@ async fn telegram(
     }
     Ok(())
 }
+async fn card_token(
+    http: &brz_http::Client,
+    api: &str,
+    client_id: &str,
+    client_secret: &str,
+) -> Result<String> {
+    let result = post(
+        http,
+        &format!("{api}/v1.0/oauth2/accessToken"),
+        &json!({"appKey":client_id,"appSecret":client_secret}),
+        None,
+    )
+    .await?;
+    result["accessToken"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .context("DingTalk access token missing")
+}
 async fn dingtalk(
     context: DingTalkContext<'_>,
     config: &Value,
@@ -333,16 +393,6 @@ async fn dingtalk(
         return Ok(());
     }
     let api = crate::background_jobs::project::notifications::dingtalk_api_base(config);
-    let result = post(
-        http,
-        &format!("{api}/v1.0/oauth2/accessToken"),
-        &json!({"appKey":client_id,"appSecret":client_secret}),
-        None,
-    )
-    .await?;
-    let access = result["accessToken"]
-        .as_str()
-        .context("DingTalk access token missing")?;
     let user = binding["sender_staff_id"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -356,7 +406,7 @@ async fn dingtalk(
         if private && !user.is_empty() {
             card(
                 http,
-                access,
+                &client_secret,
                 client_id,
                 template,
                 &format!("dtv1.card//IM_ROBOT.{user}"),
@@ -378,7 +428,7 @@ async fn dingtalk(
             let mentions = mentions(app, &directives.mentions).await;
             card(
                 http,
-                access,
+                &client_secret,
                 client_id,
                 template,
                 &format!("dtv1.card//IM_GROUP.{group}"),
@@ -390,6 +440,8 @@ async fn dingtalk(
             .await?;
         }
     } else if private && !user.is_empty() {
+        let token = card_token(http, api, client_id, &client_secret).await?;
+        let access = token.as_str();
         let mut preview = message.chars().take(20).collect::<String>();
         if message.chars().count() > 20 {
             preview.push_str("...")
@@ -440,7 +492,7 @@ async fn mentions(app: &AppState, values: &[String]) -> Vec<(String, String)> {
 #[allow(clippy::too_many_arguments)]
 async fn card(
     http: &brz_http::Client,
-    access: &str,
+    client_secret: &str,
     robot: &str,
     template: &str,
     space: &str,
@@ -479,7 +531,8 @@ async fn card(
             json!({"supportForward":true,"lastMessageI18n":{"ZH_CN":"您收到一条订阅通知"}});
         payload["imRobotOpenDeliverModel"] = json!({"spaceType":"IM_ROBOT"});
     }
-    let header = Some(("x-acs-dingtalk-access-token", access));
+    let token = card_token(http, api, robot, client_secret).await?;
+    let header = Some(("x-acs-dingtalk-access-token", token.as_str()));
     let result = post(
         http,
         &format!("{api}/v1.0/card/instances/createAndDeliver"),
@@ -490,10 +543,12 @@ async fn card(
     if result.get("code").is_some_and(|v| v != "0") {
         bail!("DingTalk card rejected")
     }
-    let final_frame = json!({"outTrackId":track,"cardTemplateId":template,"openSpaceId":space,"key":"content","content":content,"isFull":true,"guid":super::super::project::notifications::uuid(),"isFinalize":true});
+    let access = card_token(http, api, robot, client_secret).await?;
+    let guid = super::super::project::notifications::uuid();
+    let final_frame = json!({"outTrackId":track,"cardTemplateId":template,"openSpaceId":space,"key":"content","content":content,"isFull":true,"guid":guid,"isFinalize":true});
     let response = http
         .put(format!("{api}/v1.0/card/streaming"))?
-        .header("x-acs-dingtalk-access-token", access)
+        .header("x-acs-dingtalk-access-token", access.as_str())
         .json(&final_frame)
         .send()
         .await;
@@ -506,6 +561,49 @@ async fn card(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn followers_need_an_enabled_channel_before_loading_preferences() {
+        for config in [
+            json!({"notification_level":"notify"}),
+            json!({"notification_level":"notify","notification_channel_ids":[]}),
+            json!({"notification_level":"silent","notification_channel_ids":[42]}),
+        ] {
+            assert!(notification_channels(&config).next().is_none());
+        }
+        let config = json!({"notification_level":"notify","notification_channel_ids":[42,31]});
+        assert_eq!(notification_channels(&config).collect::<Vec<_>>(), [42, 31]);
+    }
+    #[test]
+    fn webhook_signing_key_accepts_the_enc_marker() {
+        wegent_identity::sensitive_data::use_test_key();
+        let plain = "SECtest-signing-key";
+        let encrypted = format!(
+            "ENC:{}",
+            wegent_identity::sensitive_data::encrypt_sensitive_data(plain).unwrap()
+        );
+        let stored =
+            json!({"url":"https://oapi.dingtalk.com/robot/send?access_token=t","secret":encrypted});
+        assert_eq!(secret(&stored, "secret").unwrap(), plain);
+        let raw = json!({"url":"u","secret":plain});
+        assert_eq!(secret(&raw, "secret").unwrap(), plain);
+    }
+    #[test]
+    fn webhook_signing_key_keeps_unreadable_enc_marked_values() {
+        wegent_identity::sensitive_data::use_test_key();
+        for value in ["ENC:plain-secret", "ENC:AAAA"] {
+            let stored = json!({"url":"u","secret":value});
+            assert_eq!(secret(&stored, "secret").unwrap(), value);
+        }
+    }
+    #[test]
+    fn credential_decrypts_unprefixed_ciphertext() {
+        wegent_identity::sensitive_data::use_test_key();
+        let plain = "SECunprefixed-credential";
+        let encrypted = wegent_identity::sensitive_data::encrypt_sensitive_data(plain).unwrap();
+        assert!(!encrypted.starts_with("ENC:"));
+        let stored = json!({"url":"u","secret":encrypted});
+        assert_eq!(secret(&stored, "secret").unwrap(), plain);
+    }
     #[test]
     fn signatures_use_provider_specific_key_and_message_order() {
         assert_ne!(sign("secret", "1000\nsecret"), sign("1000\nsecret", ""));

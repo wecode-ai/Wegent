@@ -25,6 +25,8 @@
 //! [`wegent_access::group_membership`] resolution, which reproduces
 //! `group_permission.get_user_groups` together with its entity-derived
 //! (organization department) memberships.
+mod agents;
+
 use std::collections::{HashMap, HashSet};
 
 use brz_http_server::StatusCode;

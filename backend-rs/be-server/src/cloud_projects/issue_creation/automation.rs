@@ -60,6 +60,50 @@ pub(super) enum Feedback {
     Receipt(String),
 }
 
+/// Select the matching board automation before locking the Issue. The
+/// submitter can resolve an ambiguous selection with an explicit rule.
+pub(crate) async fn select_edit(
+    tx: &mut impl MysqlTransaction,
+    event: &AutomationEvent,
+    project_metadata: &Value,
+    requested: Option<&str>,
+) -> MysqlResult<Result<Option<String>, FastApiError>> {
+    use brz_mysql::MysqlRow;
+    use wegent_backend_persistence::sql_support::quote_sql_literal;
+    use wegent_project_coordination::cloud_projects::LOOP_ITEMS_COLUMNS;
+    let project = quote_sql_literal(&event.project_id);
+    let rows: Vec<MysqlRow> = tx
+        .fetch_all(
+            format!(
+                "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items \
+            WHERE loop_items.cloud_project_id = {project} AND loop_items.status = 'enabled' \
+            AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
+            ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
+            AND loop_items.resource_type IN ('automation_rule')"
+            ),
+            (),
+        )
+        .await?;
+    let mut candidates = Vec::new();
+    for row in rows {
+        let id: String = row.get_required("loop_items_id")?;
+        let metadata: Option<Json<Value>> = row.get("loop_items_metadata")?;
+        if metadata
+            .as_ref()
+            .is_some_and(|m| event.matches_rule(&id, &m.0, project_metadata))
+        {
+            candidates.push(Candidate {
+                id,
+                subscription_id: None,
+                metadata,
+                title: row.get("loop_items_title")?,
+                description: row.get("loop_items_description")?,
+            });
+        }
+    }
+    Ok(choose(candidates, requested).map(|v| v.map(|candidate| candidate.id)))
+}
+
 pub(super) async fn select(
     tx: &mut impl MysqlTransaction,
     project_id: i64,
@@ -143,10 +187,10 @@ pub(super) fn creation_event(project_id: &str, provider: &str, input: &Input) ->
 }
 
 #[derive(FromMysqlRow)]
-struct Hook {
-    id: String,
-    metadata: Option<Json<Value>>,
-    active: i64,
+pub(crate) struct Hook {
+    pub(crate) id: String,
+    pub(crate) metadata: Option<Json<Value>>,
+    pub(crate) active: i64,
 }
 
 // Distinguish a new project from a deliberate opt-out. A new explicit
@@ -173,7 +217,7 @@ pub(super) async fn bind_subscription(
     Ok(true)
 }
 
-async fn internal_hook(
+pub(crate) async fn internal_hook(
     tx: &mut impl MysqlTransaction,
     project_id: &str,
     subscription: Option<&str>,
@@ -189,6 +233,14 @@ async fn internal_hook(
     if let Some(hook) = tx.fetch_optional(sql.as_str(), (project_id,)).await? {
         return Ok(Some(hook));
     }
+    create_missing_hook(tx, project_id).await
+}
+
+pub(crate) async fn create_missing_hook(
+    tx: &mut impl MysqlTransaction,
+    project_id: &str,
+) -> MysqlResult<Option<Hook>> {
+    let sql = hook_query();
     let Some(project) = store::locked(tx, "project", project_id).await? else {
         return Ok(None);
     };

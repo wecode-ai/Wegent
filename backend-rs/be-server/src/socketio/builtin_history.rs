@@ -105,7 +105,7 @@ async fn run_accounts<F, J>(
     let mut in_flight = tokio::task::JoinSet::new();
     let mut owners = HashMap::new();
     loop {
-        if shutdown.is_shutting_down() {
+        if shutdown.is_terminating() {
             break;
         }
         while in_flight.len() < MAX_IN_FLIGHT {

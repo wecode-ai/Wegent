@@ -7,11 +7,8 @@ import {
   type ComposerLinkEditRange,
   type ComposerLinkPayload,
 } from "./composerLinks";
-import {
-  isPositionInTableCell,
-  serializeComposerLinkNode,
-  serializedOffsetFromPosition,
-} from "./composerMarkdownSerializer";
+import { serializeMarkdownDocument } from './composerMarkdownSerializer'
+import { createComposerChipLabel } from './composerChipLabel'
 
 export interface ComposerLinkNodeViewCallbacks {
   onEditLink?: (
@@ -45,15 +42,19 @@ export class ComposerLinkNodeView implements NodeView {
   }
 
   update(node: ProseMirrorNode): boolean {
-    if (node.type !== this.node.type) return false;
-    this.node = node;
-    const payload = node.attrs as ComposerLinkPayload;
-    const label = this.dom.querySelector(".composer-mention-label");
-    if (label) label.textContent = payload.label;
-    this.dom.setAttribute("data-composer-link-url", payload.url);
-    this.dom.setAttribute("data-composer-link-label", payload.label);
-    this.dom.setAttribute("aria-label", payload.label);
-    return true;
+    if (node.type !== this.node.type) return false
+    const next = node.attrs as ComposerLinkPayload
+    const current = this.payload()
+    if (next.iconUrl !== current.iconUrl || next.provider !== current.provider) return false
+    if (next.label !== current.label) {
+      this.dom.querySelector('.composer-mention-label')!.replaceWith(
+        createComposerChipLabel(this.dom, next.label)
+      )
+      this.dom.setAttribute('data-composer-link-label', next.label)
+    }
+    if (next.url !== current.url) this.dom.setAttribute('data-composer-link-url', next.url)
+    this.node = node
+    return true
   }
 
   stopEvent(event: Event): boolean {
@@ -100,38 +101,22 @@ export class ComposerLinkNodeView implements NodeView {
   private readonly handleClick = (event: MouseEvent): void => {
     event.preventDefault();
     event.stopPropagation();
-    const position = this.getPos();
-    const range =
-      position === undefined
-        ? undefined
-        : computeSerializedRange(this.view, position, this.node);
-    this.callbacks.onEditLink?.(this.payload(), this.dom, range);
+    this.editLink()
   };
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
     event.stopPropagation();
-    const position = this.getPos();
-    const range =
-      position === undefined
-        ? undefined
-        : computeSerializedRange(this.view, position, this.node);
-    this.callbacks.onEditLink?.(this.payload(), this.dom, range);
+    this.editLink()
   };
-}
 
-function computeSerializedRange(
-  view: EditorView,
-  position: number,
-  node: ProseMirrorNode,
-): ComposerLinkEditRange {
-  const doc = view.state.doc;
-  const inCell = isPositionInTableCell(doc, position);
-  const start = serializedOffsetFromPosition(doc, position);
-  return {
-    start,
-    end: start + serializeComposerLinkNode(node, { inCell }).length,
-    inCell,
-  };
+  private editLink() {
+    const position = this.getPos()
+    if (position === undefined) return
+    const { positions, links } = serializeMarkdownDocument(this.view.state.doc)
+    const offset = positions.get(position)
+    const range = offset === undefined ? undefined : links.chips?.get(offset)
+    this.callbacks.onEditLink?.(this.payload(), this.dom, range)
+  }
 }

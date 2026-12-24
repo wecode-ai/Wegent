@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Transactional Issue notifications shared by assignments and mentions.
+pub(crate) mod api;
+mod project;
+
 use crate::{issue_write_schema::json_literal, state::AppState};
 use brz_mysql::{MysqlResult, MysqlRow, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
@@ -19,10 +22,14 @@ pub(crate) struct Notification {
 
 impl Notification {
     pub(crate) fn new(pending: Pending, actor: i32) -> Self {
+        Self::at(pending, actor, Utc::now().naive_utc())
+    }
+
+    pub(crate) fn at(pending: Pending, actor: i32, created: NaiveDateTime) -> Self {
         Self {
             pending,
             actor,
-            created: Utc::now().naive_utc(),
+            created,
         }
     }
 
@@ -98,7 +105,8 @@ mod tests {
     #[test]
     fn stored_issue_notices_keep_kind_actor_and_creation_time() {
         for kind in ["mention", "issue_dispatch_assignment"] {
-            let pending = wegent_project_notifications::prepare(
+            let pending = wegent_project_notifications::prepare_with_id(
+                "fixed-notification".into(),
                 10,
                 kind,
                 "A's task",
@@ -106,10 +114,12 @@ mod tests {
                 serde_json::json!({"itemId":"ABC-1"}),
                 None,
             );
-            let notice = Notification::new(pending, 3);
+            let created = "2026-03-21T12:34:56.123456".parse().unwrap();
+            let notice = Notification::at(pending, 3, created);
             let sql = notice.insert_statement();
             assert!(sql.contains(&format!(", 10, 3, '{kind}', 'A\\'s task'")));
-            let created = notice.created.format("%Y-%m-%d %H:%M:%S%.6f");
+            assert!(sql.contains("VALUES ('fixed-notification', 10, 3,"));
+            let created = "2026-03-21 12:34:56.123456";
             assert!(sql.ends_with(&format!("'{created}', 0, '{created}')")));
         }
     }

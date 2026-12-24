@@ -6,8 +6,9 @@
 //!
 //! `GET /api/subtasks` — the task's message list (`list_subtasks`):
 //!
-//! Source pipeline:
-//! 1. `security.get_current_user` — the JWT session plus the `users` row;
+//! Complete history cursors use the fork-aware window in history.
+//! The ordinary page follows this pipeline:
+//! 1. `security.get_runtime_account` — the JWT session plus the `users` row;
 //! 2. `subtask_service.get_by_task` -> `subtask_store.list_by_task` —
 //!    `access_store.is_member` (an active-task read plus the approved-member
 //!    probe), then one `subtasks.id` page ordered `message_id, created_at`
@@ -19,5 +20,9 @@
 //! 4. the `SubtaskListResponse` `{"total", "items"}` envelope, whose items are
 //!    the `SubtaskInDB` projection.
 
+mod detail;
 mod handler;
+mod history;
 mod item;
+mod mask;
+mod window;

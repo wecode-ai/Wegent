@@ -1,3 +1,5 @@
+import { panelActionRowLayout } from '@wegent/collaboration/controls/recipes'
+import { cn } from '@/lib/utils'
 import { formatOperationError } from '@/lib/operation-error'
 import {
   createAsyncResource,
@@ -128,7 +130,9 @@ export function BranchPicker({
         </>
       }
       appearance={composer ? 'composer' : 'plain'}
-      className={composer ? 'w-full' : 'h-9 w-full gap-3 rounded-md px-0 hover:bg-muted'}
+      className={
+        composer ? 'w-full' : cn(panelActionRowLayout, 'h-9 gap-3 rounded-md hover:bg-muted')
+      }
       open={open}
       onOpenChange={changeOpen}
       query={query}

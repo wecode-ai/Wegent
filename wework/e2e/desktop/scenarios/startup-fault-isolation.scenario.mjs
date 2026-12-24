@@ -1,6 +1,7 @@
 import { verifyStartupRecovery } from '../modules/startup-recovery.mjs'
 import assert from 'node:assert/strict'
 import { verifyStartupDatabaseLock } from '../modules/startup-database-lock.mjs'
+import { verifyStartupSqliteMigration } from '../modules/startup-sqlite-migration.mjs'
 import { access, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -364,6 +365,18 @@ export async function createDesktopScenario({
         data: electronUserDataDirectory,
         pid: appPid,
         resultDir,
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      await verifyStartupSqliteMigration({
+        control,
+        electronUserDataDirectory,
+        executorHome,
+        executorPath: environment.WEWORK_EXECUTOR_PATH,
+        workspacePath,
+        resultDir,
+        restartDesktopApp,
+        getInspectorPort: () => inspectorPort,
+        getAppPid: () => appPid,
         timeoutMs: workbenchReadyTimeoutMs,
       })
       // Selection routes later Windows launches through the native supervisor.

@@ -1,3 +1,4 @@
+import { createMarkdownImageLoader } from '@/services/markdownImages'
 import { showErrorAlert } from '@/services/errorAlerts'
 import {
   useCallback,
@@ -57,6 +58,7 @@ export function FilePreviewProvider({
     [deviceId, path, taskId, workspaceSource]
   )
   const store = useMemo(() => new MobileFileStore(api), [api])
+  const loadImage = useMemo(() => createMarkdownImageLoader(store), [store])
   const [locations, setLocations] = useState<FileLocation[]>([])
   const [recent, setRecent] = useState<RecentMobileFile[]>([])
   const opening = useRef(0)
@@ -120,7 +122,8 @@ export function FilePreviewProvider({
           ])
           return
         }
-        const resolved = resolveMobileFileLink(href, owner)
+        // Browser input and preview callbacks already carry paths, not raw Markdown destinations.
+        const resolved = resolveMobileFileLink(href, owner, withinBrowser ? 'reference' : 'open')
         if (resolved.kind === 'external') {
           await Linking.openURL(resolved.url)
           return
@@ -155,6 +158,7 @@ export function FilePreviewProvider({
     () => ({
       target,
       openFile,
+      acquireImage: (href, signal) => loadImage(href, target, apiBaseUrl, signal),
       loadChanges: (selection, signal) => {
         if (!target) return Promise.reject(new Error('当前会话尚无可访问的文件目录'))
         return loadMobileWorkspaceChanges(api, target, selection, signal)
@@ -197,7 +201,7 @@ export function FilePreviewProvider({
       openChanges: (summary, path) =>
         openFile({ kind: 'diff', summary, path, taskId: target?.taskId }),
     }),
-    [api, target, openFile, openLinkWithTarget, showError]
+    [api, apiBaseUrl, loadImage, target, openFile, openLinkWithTarget, showError]
   )
 
   const remember = useCallback(

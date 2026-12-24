@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { LocalEndpointTransport } from './local-endpoint-transport.js'
 import { isCancellableRuntimeRead } from './read-cancellation.js'
 
+// Bound the identity handoff below the renderer's slow-start warning.
+const RECONNECT_GRACE_MS = 3_000
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 export class ExecutorRuntimeError extends Error {
   constructor(code, message, retryable = false, details = {}, retryAfterMs, providerCode) {
@@ -17,19 +20,37 @@ export class ExecutorRuntimeError extends Error {
   }
 }
 
-export class ExecutorRuntimeClient {
+export class ExecutorRuntimeClient extends EventEmitter {
   constructor(options) {
+    super()
     this.transport = options.transport
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
     this.pending = new Map()
+    this.reconnect = null
     this.description = null
     this.negotiationPromise = null
     this.started = false
+    this.backgroundAttach = false
     this.transport.on('message', message => this.handleMessage(message))
     this.transport.on('close', () => this.handleDisconnect())
     this.transport.on('transportError', error => this.handleTransportError(error))
+    this.transport.on('connected', () => {
+      if (!this.backgroundAttach) return
+      void this.beginNegotiation()
+        .then(() => {
+          if (!this.backgroundAttach) return
+          this.started = true
+          this.emit('ready')
+        })
+        .catch(error => this.handleTransportError(error))
+    })
     this.transport.on('reconnected', () => {
-      void this.beginNegotiation().catch(error => this.handleTransportError(error))
+      void this.beginNegotiation()
+        .then(() => {
+          this.started = true
+          this.emit('ready')
+        })
+        .catch(error => this.handleTransportError(error))
     })
   }
 
@@ -59,16 +80,27 @@ export class ExecutorRuntimeClient {
     }
   }
 
+  startInBackground() {
+    if (this.started || this.backgroundAttach) return
+    this.backgroundAttach = true
+    this.transport.startDeferred()
+  }
+
   async stop() {
     this.started = false
+    this.reconnect?.finish()
+    this.backgroundAttach = false
     this.description = null
     this.negotiationPromise = null
     this.failPending(new ExecutorRuntimeError('runtime_stopped', 'Executor runtime stopped', true))
     await this.transport.stop()
   }
 
-  describe() {
-    if (!this.description) {
+  describe({ waitForReconnect = false } = {}) {
+    if (waitForReconnect && this.reconnect) {
+      return this.reconnect.promise.then(() => this.describe())
+    }
+    if (!this.description || !this.started) {
       throw new ExecutorRuntimeError('runtime_not_ready', 'Executor runtime is not ready', true)
     }
     return this.description
@@ -223,6 +255,20 @@ export class ExecutorRuntimeClient {
   }
 
   handleDisconnect() {
+    // Share one window per lost connection. Never queue or replay mutations.
+    if (this.started && !this.reconnect) {
+      const { promise, resolve } = Promise.withResolvers()
+      const finish = () => {
+        clearTimeout(timer)
+        this.off('ready', finish)
+        this.reconnect = null
+        resolve()
+      }
+      const timer = setTimeout(finish, RECONNECT_GRACE_MS)
+      timer.unref()
+      this.once('ready', finish)
+      this.reconnect = { promise, finish }
+    }
     this.description = null
     this.negotiationPromise = null
     this.failPending(

@@ -141,44 +141,6 @@ export function collectRustLogs(name, evidence, redact, run = spawnSync) {
   }
 }
 
-export function assertRouteOwnership(routes) {
-  const matches = (method, path) =>
-    routes.some(
-      (route) =>
-        route.methods.includes(method) &&
-        new RegExp(
-          "^" +
-            route.path
-              .split("/")
-              .map((part) => {
-                if (part.startsWith("*")) return ".+";
-                if (part.startsWith(":") || part.startsWith("{"))
-                  return "[^/]+";
-                return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-              })
-              .join("/") +
-            "$",
-        ).test(path),
-    );
-  assert.equal(
-    matches("GET", "/api/users/me"),
-    true,
-    "Identity probe must use a Rust-owned route",
-  );
-  for (const [method, path] of [
-    ["GET", "/api/health"],
-    ["GET", groupedPath],
-    ["POST", groupedPath],
-    ["GET", legacyGroupedPath],
-  ]) {
-    assert.equal(
-      matches(method, path),
-      false,
-      `${method} ${path} must exercise Python forwarding`,
-    );
-  }
-}
-
 async function waitFor(label, predicate, timeout = 180_000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
@@ -242,23 +204,6 @@ print(json.dumps(result))
   return processes;
 }
 
-function readRoutes(name) {
-  return JSON.parse(
-    python(
-      name,
-      `
-import json, tomllib
-from pathlib import Path
-def routes(path):
-    data = tomllib.loads(path.read_text())
-    return [r for r in data.get('routes', []) if not r.get('admission')] + [
-        r for child in data.get('include', []) for r in routes(path.parent / child)]
-print(json.dumps(routes(Path('/app/backend-rs/config/routes.toml'))))
-`,
-    ),
-  );
-}
-
 function database(mysql, password, query) {
   return docker(
     "exec",
@@ -282,7 +227,13 @@ async function ready(name, base, secret) {
     if (state.Health?.Status !== "healthy") return false;
     try {
       assertHealthy(await request(base, "/api/health", secret));
-      return true;
+      // The Rust listener starts before the Python fallback.
+      const direct = python(
+        name,
+        `import urllib.request
+print(urllib.request.urlopen("http://127.0.0.1:8004/health", timeout=5).read().decode())`,
+      );
+      return JSON.parse(direct).status === "healthy";
     } catch {
       return false;
     }
@@ -292,18 +243,7 @@ async function ready(name, base, secret) {
 }
 
 async function verifyRoutes(name, base, secret) {
-  assertRouteOwnership(readRoutes(name));
   assertHealthy(await request(base, "/api/health", secret));
-  const direct = JSON.parse(
-    python(
-      name,
-      `
-import json, urllib.request
-print(urllib.request.urlopen('http://127.0.0.1:8004/api/health', timeout=5).read().decode())
-`,
-    ),
-  );
-  assertHealthy(direct);
   const user = await request(base, "/api/users/me", secret);
   assert.equal(
     user.user_name,
@@ -337,6 +277,12 @@ export function containerLogs(name, run = spawnSync) {
 }
 
 export function assertLegacyTraffic(current, legacy) {
+  for (const log of [current, legacy]) {
+    assert.ok(
+      !log.includes("request : GET /api/users/me "),
+      "The authenticated identity probe must stay on Rust",
+    );
+  }
   const count = (log, method, path) =>
     log.split(`request : ${method} ${path} `).length - 1;
   for (const [method, path] of [
@@ -386,7 +332,7 @@ function startLegacy(legacy, prefix, backendEnv, imageId) {
     "-e",
     `API_PREFIX=${legacyPrefix}`,
     "--health-cmd",
-    `curl -fsS http://127.0.0.1:8000${legacyPrefix}/ready`,
+    `curl -fsS http://127.0.0.1:8000/health`,
     "--health-interval",
     "2s",
     imageId,
@@ -575,7 +521,8 @@ export async function verifyDeliveryImage({ image, revision, evidence }) {
         // Reuse the built image and overlap API-only startup with the restart.
         containers.push(legacy);
         resources.push(["rm", "-f", "-v", legacy]);
-        startLegacy(legacy, prefix, backendEnv, imageInfo.Id);
+        const archive = readFileSync(new URL("./legacy-image.txt", import.meta.url), "utf8").trim();
+        startLegacy(legacy, prefix, backendEnv, archive);
         const started = inspect(name).State.StartedAt;
         docker("restart", "--time", "20", name);
         assert.notEqual(inspect(name).State.StartedAt, started);

@@ -10,6 +10,7 @@ description = "Password and device authentication endpoints"
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 wegent-backend-config = { workspace = true }
+wegent-python-compat.workspace = true
 wegent-identity = { workspace = true }
 wegent-http-compat = { workspace = true }
 brz-redis = { workspace = true, features = ["metrics", "slow-log"] }

@@ -1,7 +1,7 @@
 //! Database-driven subscription scheduling and durable execution.
 
-#[path = "code_wiki.rs"]
-pub(crate) mod code_wiki;
+#[path = "subscription_cancel_api.rs"]
+mod cancel_api;
 #[path = "subscription_completion.rs"]
 pub(crate) mod completion;
 #[cfg(test)]
@@ -13,6 +13,8 @@ mod context;
 pub(crate) mod delivery;
 #[path = "subscription_directives.rs"]
 pub(crate) mod directives;
+#[path = "subscription_dispatch.rs"]
+mod dispatch;
 #[path = "subscription_execution.rs"]
 mod execution;
 #[path = "subscription_history.rs"]
@@ -27,8 +29,15 @@ pub(crate) mod model;
 mod mysql_tests;
 #[path = "subscription_schedule.rs"]
 mod schedule;
+pub(crate) use schedule::claim_wiki_slot;
 #[path = "subscription_state.rs"]
 pub(crate) mod state;
+
+#[path = "subscription_webhook.rs"]
+mod webhook;
+
+#[path = "subscription_workday.rs"]
+mod workday;
 
 use super::BackgroundJobRegistry;
 use crate::AppState;
@@ -36,8 +45,6 @@ use std::{sync::Arc, time::Duration};
 
 pub(crate) const SCAN: &str = "app.tasks.subscription_tasks.check_due_subscriptions";
 pub(crate) const EXECUTE: &str = "app.tasks.subscription_tasks.execute_subscription_task";
-pub(crate) const CODE_WIKI: &str =
-    "app.tasks.subscription_tasks.execute_code_wiki_scheduled_update";
 
 pub(super) fn register(
     registry: &mut BackgroundJobRegistry,
@@ -54,7 +61,7 @@ pub(super) fn register(
         Duration::from_secs(model::setting("FLOW_SCHEDULER_INTERVAL_SECONDS", 60)),
         false,
     )?;
-    let execute_state = state.clone();
+    let execute_state = state;
     registry.register_with_options(
         EXECUTE,
         super::HandlerOptions {
@@ -77,10 +84,5 @@ pub(super) fn register(
         EXECUTE,
         model::setting("FLOW_DEFAULT_RETRY_COUNT", 1) as u32 + 1,
     )?;
-    registry.register(CODE_WIKI, move |ctx, payload| {
-        let state = state.clone();
-        async move { code_wiki::execute(state, ctx, serde_json::from_value(payload)?).await }
-    })?;
-    registry.max_failures(CODE_WIKI, 1)?;
     Ok(())
 }

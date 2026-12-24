@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process'
-import { resolve } from 'path'
+import { delimiter, resolve } from 'path'
 
 import { ADMIN_USER, REGULAR_USER } from '../../config/test-users'
 import { expect, test } from '../../fixtures/test-fixtures'
@@ -44,7 +44,8 @@ function setTaskMemberState(fixture: MemberFixture, state: MemberState): void {
   }
 
   const result = JSON.parse(
-    execFileSync('uv', ['run', 'python', '-m', 'tests.e2e_set_task_member_state'], {
+    execFileSync('uv', ['run', 'python', '-m', 'e2e.e2e_set_task_member_state'], {
+      env: { ...process.env, PYTHONPATH: ['.', '..', '../backend-rs/tests'].join(delimiter) },
       cwd: resolve(process.cwd(), '../backend'),
       encoding: 'utf8',
       timeout: 30_000,
@@ -231,6 +232,53 @@ test.describe('Task member access through Rust routes', () => {
 
     setTaskMemberState(memberFixture, 'copied')
     await expectTaskHidden(memberApi, taskId)
+  })
+
+  test('reconciles a committed project task deletion only for the project owner', async ({
+    testPrefix,
+  }) => {
+    const created = await ownerApi.post<{ id: number }>('/api/projects', {
+      name: `${testPrefix}-delete-status`,
+      client_origin: 'frontend',
+    })
+    expect(created.status).toBe(201)
+    const projectId = created.data!.id
+    const projectPath = `/api/projects/${projectId}`
+    try {
+      const reserved = await ownerApi.post<{ task_id: number | string }>('/api/tasks')
+      expect(reserved.status).toBe(200)
+      const taskId = String(reserved.data!.task_id)
+      const task = await ownerApi.post(`/api/tasks/${taskId}`, {
+        prompt: 'Project deletion status fixture',
+        team_id: teamId,
+        type: 'offline',
+        task_type: 'code',
+        project_id: projectId,
+        source: 'web',
+      })
+      expect(task.status).toBe(201)
+      const statusPath = `${projectPath}/tasks?deletion_scope=status&task_id=${taskId}`
+      try {
+        expect((await memberApi.get(statusPath)).status).toBe(404)
+        const before = await ownerApi.get(statusPath)
+        expect(before.status).toBe(200)
+        expect(before.data).toEqual({ deleted_task_ids: [] })
+
+        const deleted = await ownerApi.delete('/api/tasks/bulk', {
+          project_id: projectId,
+          task_ids: [taskId],
+        })
+        expect(deleted.status).toBe(200)
+        expect(deleted.data).toMatchObject({ deleted_task_ids: [taskId] })
+        const after = await ownerApi.get(statusPath)
+        expect(after.status).toBe(200)
+        expect(after.data).toEqual({ deleted_task_ids: [taskId] })
+      } finally {
+        await ownerApi.deleteTask(taskId)
+      }
+    } finally {
+      await ownerApi.delete(projectPath)
+    }
   })
 
   test('deletes only the confirmed tasks still in the owned project', async ({ testPrefix }) => {

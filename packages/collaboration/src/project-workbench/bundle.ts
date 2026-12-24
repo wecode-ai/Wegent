@@ -12,7 +12,7 @@ interface SourceFile {
   read(): Promise<Uint8Array>
 }
 
-const maxBytes = 8 * 1024 * 1024
+export const maxBytes = 8 * 1024 * 1024
 function encode(bytes: Uint8Array) {
   let value = ''
   for (let start = 0; start < bytes.length; start += 8192) {
@@ -21,7 +21,7 @@ function encode(bytes: Uint8Array) {
   return btoa(value)
 }
 
-const maxAssets = 512
+export const maxAssets = 512
 
 async function readFile(file: File, signal?: AbortSignal) {
   signal?.throwIfAborted()

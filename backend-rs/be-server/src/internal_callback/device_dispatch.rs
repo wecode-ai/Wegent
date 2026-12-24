@@ -81,7 +81,7 @@ async fn submit_terminal(
         &mut event,
         status,
         (None, None),
-        false,
+        super::CallbackMode::Immediate,
     ))
     .await
     .map_err(|error| anyhow::anyhow!("device terminal delivery is pending recovery: {error:?}"))

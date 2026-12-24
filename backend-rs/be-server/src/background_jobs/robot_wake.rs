@@ -7,7 +7,7 @@ use chrono::NaiveDateTime;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
 
-use super::super::project::{routing, runtime_rpc};
+use super::super::project::routing;
 use super::{
     authority,
     model::{Execution, runner_routes},
@@ -363,6 +363,32 @@ async fn candidate_devices(
         .await?)
 }
 
+/// Each scan uses one write-only Socket.IO manager. The server adapter
+/// delivers local messages from Redis, so there is no separate local emit.
+pub(super) async fn publish_scan(
+    redis: Option<&impl Redis>,
+    devices: BTreeSet<(i64, String)>,
+) -> Result<()> {
+    use crate::socketio_emit::{SOCKETIO_CHANNEL, emit_from_writer, uuid4_hex};
+    if devices.is_empty() {
+        return Ok(());
+    }
+    let redis = redis.context("Robot queue notification requires Redis")?;
+    let writer = uuid4_hex();
+    for (owner, device) in devices {
+        let room = format!("execution-target:{owner}:{device}");
+        let message = emit_from_writer(
+            &writer,
+            "runtime.tasks.available",
+            "[{}]",
+            "/local-executor",
+            &room,
+        );
+        redis.publish(SOCKETIO_CHANNEL, message).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn notify(app: &AppState, owner: i64, device: &str) -> Result<()> {
     let redis = app
         .socketio_redis
@@ -443,149 +469,167 @@ impl CancellationTargets {
     }
 }
 
-// Queue immutable RPC routes only. A full channel leaves the outstanding
-// stops in the existing durable queue until the single post-scan read.
-type CancellationRoute = (i64, i64, String, String, String);
-
-async fn pending_stops(app: &AppState) -> Result<Vec<CancellationRoute>> {
-    Ok(app
-        .mysql
-        .fetch_all(
-            "SELECT id, COALESCE(executor_owner_user_id,0), COALESCE(execution_device_id,''), \
-         COALESCE(runtime_device_id,''), COALESCE(runtime_task_id,'') \
-         FROM loop_item_executions WHERE status='cancel_requested'",
-            (),
-        )
-        .await?)
+fn cancellation_url(base: &str) -> String {
+    let base = base.trim().trim_end_matches('/');
+    let prefix = if base.ends_with("/api") { "" } else { "/api" };
+    format!("{base}{prefix}/internal/robot-queue/emit-runtime-rpc")
 }
 
-async fn send_fresh(app: &AppState, mut seen: CancellationTargets) -> Result<()> {
-    let (stops, mut fresh) = tokio::sync::mpsc::channel::<CancellationRoute>(100);
-    let revalidate = async move {
-        let mut overflow = false;
-        authority::sweep(app, |row| {
-            let route = (
-                row.id,
-                row.executor_owner_user_id,
-                row.execution_device_id,
-                row.runtime_device_id,
-                row.runtime_task_id,
-            );
-            overflow |= stops.try_send(route).is_err();
+#[derive(serde::Serialize)]
+struct CancelRequest<'a> {
+    user_id: i64,
+    device_id: &'a str,
+    method: &'static str,
+    payload: CancelPayload<'a>,
+    wait_ack: bool,
+    ack_timeout_seconds: u32,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelPayload<'a> {
+    task_id: &'a str,
+    device_id: &'a str,
+}
+
+#[derive(serde::Deserialize)]
+struct CancelAcknowledgement {
+    #[serde(default)]
+    accepted: bool,
+}
+
+pub(crate) async fn cancel_binding(
+    app: &AppState,
+    user_id: i64,
+    device_id: &str,
+    runtime_device_id: &str,
+    task_id: &str,
+) -> Result<bool> {
+    let base = crate::config::env_or_dotenv("BACKEND_INTERNAL_URL")
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "http://localhost:8000".to_owned());
+    cancel_rpc(
+        app,
+        &cancellation_url(&base),
+        user_id,
+        device_id,
+        runtime_device_id,
+        task_id,
+    )
+    .await
+}
+
+async fn cancel_rpc(
+    app: &AppState,
+    url: &str,
+    user_id: i64,
+    device_id: &str,
+    runtime_device_id: &str,
+    task_id: &str,
+) -> Result<bool> {
+    let token = app
+        .internal_chat
+        .internal_service_token
+        .as_deref()
+        .context("Missing internal service credential")?;
+    let response = app
+        .attachment_http
+        .post(url)?
+        .header("authorization", format!("Bearer {token}"))
+        .timeout(Duration::from_secs(5))
+        .json(&CancelRequest {
+            user_id,
+            device_id,
+            method: "runtime.tasks.cancel",
+            payload: CancelPayload {
+                task_id,
+                device_id: runtime_device_id,
+            },
+            wait_ack: true,
+            ack_timeout_seconds: 15,
         })
+        .send()
         .await?;
-        Ok::<_, anyhow::Error>(overflow)
-    };
-    let deliver = async {
-        while let Some(route) = fresh.recv().await {
-            seen.send_route(app, route).await;
-        }
-    };
-    let (overflow, _) = tokio::join!(revalidate, deliver);
-    if overflow? {
-        for route in pending_stops(app).await? {
-            seen.send_route(app, route).await;
-        }
+    if response.status().as_u16() != 200 {
+        return Ok(false);
     }
-    Ok(())
-}
-
-pub(super) async fn sweep_cancellations(app: &AppState) -> Result<()> {
-    let rows = pending_stops(app).await?;
-    let mut seen = CancellationTargets::default();
-    let mut pending = Vec::new();
-    for (id, owner, device, runtime_device, task) in &rows {
-        if let Some(target) = seen.insert(*owner, device, runtime_device, task) {
-            pending.push((*id, *owner, target, runtime_device, task));
-        }
-    }
-    let replay = async {
-        for (id, owner, target, runtime_device, task) in pending {
-            send_cancel(app, id, owner, target, runtime_device, task).await;
-        }
-    };
-    let (_, result) = tokio::join!(replay, send_fresh(app, seen));
-    result
+    let ack: CancelAcknowledgement = response.json().await?;
+    Ok(ack.accepted)
 }
 
 pub(super) async fn cancels(app: &AppState, rows: &[Execution]) {
-    CancellationTargets::default().send_new(app, rows).await;
-}
-
-impl CancellationTargets {
-    async fn send_route(&mut self, app: &AppState, route: CancellationRoute) {
-        let (id, owner, device, runtime_device, task) = route;
-        if let Some(target) = self.insert(owner, &device, &runtime_device, &task) {
-            send_cancel(app, id, owner, target, &runtime_device, &task).await;
-        }
+    if rows.is_empty() {
+        return;
     }
-
-    async fn send_new(mut self, app: &AppState, rows: &[Execution]) {
-        for row in rows {
-            if let Some(target) = self.insert(
-                row.executor_owner_user_id,
-                &row.execution_device_id,
-                &row.runtime_device_id,
-                &row.runtime_task_id,
-            ) {
-                send_cancel(
-                    app,
-                    row.id,
-                    row.executor_owner_user_id,
-                    target,
-                    &row.runtime_device_id,
-                    &row.runtime_task_id,
-                )
-                .await;
-            }
-        }
-    }
-}
-
-async fn send_cancel(
-    app: &AppState,
-    id: i64,
-    owner: i64,
-    target: &str,
-    runtime_device: &str,
-    task: &str,
-) {
-    // The caller's deadline is shorter than the RPC acknowledgement window.
-    // A timeout leaves the durable cancellation request for the next sweep.
-    let result = tokio::time::timeout(
-        Duration::from_secs(5),
-        runtime_rpc::call(
+    let base = crate::config::env_or_dotenv("BACKEND_INTERNAL_URL")
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "http://localhost:8000".into());
+    let url = cancellation_url(&base);
+    let mut seen = CancellationTargets::default();
+    for row in rows {
+        let Some(target) = seen.insert(
+            row.executor_owner_user_id,
+            &row.execution_device_id,
+            &row.runtime_device_id,
+            &row.runtime_task_id,
+        ) else {
+            continue;
+        };
+        // The caller's deadline is shorter than the RPC acknowledgement window.
+        // A timeout leaves the durable cancellation request for the next sweep.
+        match cancel_rpc(
             app,
-            owner,
+            &url,
+            row.executor_owner_user_id,
             target,
-            "runtime.tasks.cancel",
-            json!({"taskId":task,"deviceId":runtime_device}),
-            Duration::from_secs(15),
-        ),
-    )
-    .await;
-    match result {
-        Ok(Ok(value)) if value["accepted"] == true || value["success"] == true => {
-            // An ACK accepts the request; it is not proof the process ended.
-            tracing::info!(
-                execution_id = id,
-                "Robot cancellation request accepted by Runtime"
-            );
+            &row.runtime_device_id,
+            &row.runtime_task_id,
+        )
+        .await
+        {
+            Ok(true) => {
+                // An ACK accepts the request; it is not proof the process ended.
+                tracing::info!(
+                    execution_id = row.id,
+                    "Robot cancellation request accepted by Runtime"
+                );
+            }
+            Ok(false) => tracing::warn!(
+                execution_id = row.id,
+                "Robot cancellation request was not accepted"
+            ),
+            Err(_) => tracing::warn!(
+                execution_id = row.id,
+                "Robot cancellation transport failed; durable intent retained"
+            ),
         }
-        Ok(Ok(_)) => tracing::warn!(
-            execution_id = id,
-            "Robot cancellation request was not accepted"
-        ),
-        Err(_) | Ok(Err(_)) => tracing::warn!(
-            execution_id = id,
-            "Robot cancellation transport failed; durable intent retained"
-        ),
     }
 }
-
 #[cfg(test)]
 mod cancellation_tests {
-    use super::CancellationTargets;
+    use super::{CancelPayload, CancellationTargets, cancellation_url};
+
+    #[test]
+    fn internal_cancel_keeps_the_runtime_device_and_exact_api_prefix() {
+        for base in [
+            "https://service",
+            "https://service/api/",
+            "https://service/",
+        ] {
+            assert_eq!(
+                cancellation_url(base),
+                "https://service/api/internal/robot-queue/emit-runtime-rpc"
+            );
+        }
+        let payload = CancelPayload {
+            task_id: "run",
+            device_id: "runtime",
+        };
+        assert_eq!(
+            serde_json::to_value(payload).unwrap(),
+            serde_json::json!({"taskId":"run", "deviceId":"runtime"})
+        );
+    }
 
     #[test]
     fn cancellation_deduplicates_before_lookup_by_owner_transport_and_task() {
@@ -599,5 +643,40 @@ mod cancellation_tests {
         assert_eq!(seen.insert(0, "route", "runtime", "task"), None);
         assert_eq!(seen.insert(1, "", "", "task"), None);
         assert_eq!(seen.insert(1, "route", "runtime", ""), None);
+    }
+}
+
+#[cfg(test)]
+mod publish_tests {
+    use super::*;
+    use wegent_execution_emission::test_support::RecordingRedis;
+
+    #[tokio::test]
+    async fn writer_is_shared_within_a_nonempty_scan_only() {
+        publish_scan(None::<&RecordingRedis>, BTreeSet::new())
+            .await
+            .unwrap();
+
+        let redis = RecordingRedis::default();
+        let devices = BTreeSet::from([(5, "desktop".to_owned()), (2, "agent".to_owned())]);
+        publish_scan(Some(&redis), devices.clone()).await.unwrap();
+        publish_scan(Some(&redis), devices).await.unwrap();
+
+        let state = redis.state.lock().unwrap();
+        assert_eq!(state.published.len(), 4);
+        for batch in state.published.as_chunks::<2>().0 {
+            let writer = batch[0]["host_id"].as_str().unwrap();
+            assert_eq!(writer.len(), 32);
+            assert!(writer.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            assert_eq!(batch[1]["host_id"], writer);
+            assert_eq!(batch[0]["room"], "execution-target:2:agent");
+            assert_eq!(batch[1]["room"], "execution-target:5:desktop");
+            for message in batch {
+                assert_eq!(message["namespace"], "/local-executor");
+                assert_eq!(message["event"], "runtime.tasks.available");
+                assert_eq!(message["data"], json!([{}]));
+            }
+        }
+        assert_ne!(state.published[0]["host_id"], state.published[2]["host_id"]);
     }
 }

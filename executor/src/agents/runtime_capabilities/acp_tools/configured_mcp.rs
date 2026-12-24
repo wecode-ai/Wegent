@@ -42,6 +42,7 @@ pub(crate) fn bind_bot(request: &ExecutionRequest, launch: &mut Launch) -> Resul
             crate::mcp_utils::get_nested_value(Some(&context), path)
         }
     };
+    let mut node_resolver = mcp_environment::WindowsElectronNodeResolver::default();
     let mut attached = false;
     for (name, mut raw) in raw_bot_mcp_definitions(bot) {
         if raw["enabled"] == false {
@@ -61,15 +62,20 @@ pub(crate) fn bind_bot(request: &ExecutionRequest, launch: &mut Launch) -> Resul
             mcp_environment::log_server_unavailable(request, &name, "acp_member_context");
             continue;
         }
-        bind_transport(launch, name, raw)?;
+        bind_transport(launch, name, raw, &mut node_resolver)?;
         attached = true;
     }
     Ok(attached)
 }
 
-pub(super) fn bind_global(launch: &mut Launch, name: String, raw: Value) -> Result<(), String> {
+pub(super) fn bind_global(
+    launch: &mut Launch,
+    name: String,
+    raw: Value,
+    node_resolver: &mut mcp_environment::WindowsElectronNodeResolver,
+) -> Result<(), String> {
     validate_grant(&name, &raw)?;
-    bind_transport(launch, name, raw)
+    bind_transport(launch, name, raw, node_resolver)
 }
 
 fn validate_grant(name: &str, raw: &Value) -> Result<(), String> {
@@ -126,7 +132,12 @@ fn validate_grant(name: &str, raw: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn bind_transport(launch: &mut Launch, name: String, mut raw: Value) -> Result<(), String> {
+fn bind_transport(
+    launch: &mut Launch,
+    name: String,
+    mut raw: Value,
+    node_resolver: &mut mcp_environment::WindowsElectronNodeResolver,
+) -> Result<(), String> {
     if raw.get("url").is_none() {
         if let Some(url) = raw.get("base_url").cloned() {
             raw["url"] = url;
@@ -134,6 +145,7 @@ fn bind_transport(launch: &mut Launch, name: String, mut raw: Value) -> Result<(
     }
     validate_mcp_server_definition(&raw)
         .map_err(|_| format!("Invalid ACP MCP transport for {name}"))?;
+    node_resolver.apply(&mut raw);
     if raw["type"] == "sse" {
         return Err(format!(
             "ACP cannot represent the configured MCP transport for {name}"

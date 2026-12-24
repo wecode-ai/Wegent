@@ -16,10 +16,12 @@ use wegent_identity::auth::AppAuthenticator;
 use wegent_media::video_result_urls::VideoResultUrlRefresh;
 use wegent_task_store::task_store::TaskStore;
 
+mod members;
 pub mod share_access;
 mod subtasks;
 pub mod task_detail_api;
 mod task_share_api;
+pub use task_share_api::ExecutorUser;
 
 pub struct TaskViewsState {
     pub mysql: brz_mysql::MysqlService,

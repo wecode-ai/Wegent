@@ -20,8 +20,10 @@ use request::execution_device_id;
 #[cfg(test)]
 use wegent_execution_preparation::resolution::KindRow;
 
-fn services(state: &AppState) -> RequestServices<'_> {
+pub(crate) fn services(state: &AppState) -> RequestServices<'_> {
     RequestServices {
+        device_caller: None,
+        kind_cache_redis: &state.kind_cache_redis,
         mysql: &state.mysql,
         redis: &state.redis,
         task_store: &state.task_store,
@@ -116,6 +118,15 @@ pub async fn build_execution_request(
     request::build_execution_request(&services(state), input, preload_skills, generation).await
 }
 
+pub(crate) async fn prepare_chat_turn(
+    state: &AppState,
+    input: &BuildExecutionRequestInput<'_>,
+) -> Result<ExecutionRequest, FastApiError> {
+    authorize_pipeline_turn(state, input).await?;
+    let runtime_model = super::socket_runtime_model::resolve(state, input, None).await?;
+    request::prepare_chat_turn(&services(state), input, runtime_model).await
+}
+
 pub(crate) async fn build_chat_execution_request(
     state: &AppState,
     input: &BuildExecutionRequestInput<'_>,
@@ -125,10 +136,36 @@ pub(crate) async fn build_chat_execution_request(
     model_options: Option<&Value>,
     created_git_repository: Option<&Value>,
 ) -> Result<ExecutionRequest, FastApiError> {
+    build_chat_for_caller(
+        state,
+        input,
+        is_subscription,
+        preload_skills,
+        generation,
+        model_options,
+        created_git_repository,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn build_chat_for_caller(
+    state: &AppState,
+    input: &BuildExecutionRequestInput<'_>,
+    is_subscription: bool,
+    preload_skills: &[Value],
+    generation: Option<&Value>,
+    model_options: Option<&Value>,
+    created_git_repository: Option<&Value>,
+    device_caller: Option<&crate::user_reader::UserRecord>,
+) -> Result<ExecutionRequest, FastApiError> {
     authorize_pipeline_turn(state, input).await?;
     let runtime_model = super::socket_runtime_model::resolve(state, input, model_options).await?;
+    let mut context = services(state);
+    context.device_caller = device_caller;
     request::build_chat_execution_request(
-        &services(state),
+        &context,
         input,
         is_subscription,
         preload_skills,
@@ -147,12 +184,23 @@ pub(crate) async fn build_subscription_execution_request(
     request::build_subscription_execution_request(&services(state), input, preload_skills).await
 }
 
-pub(crate) async fn build_background_execution_request(
+/// The reservation handler already verified Team use access before committing
+/// this fresh turn. Compile the same Team snapshot, including pipeline stage 0.
+pub(crate) async fn prepare_reserved_turn(
     state: &AppState,
     input: &BuildExecutionRequestInput<'_>,
 ) -> Result<ExecutionRequest, FastApiError> {
+    let model = super::socket_runtime_model::resolve(state, input, None).await?;
+    request::build_background_execution_request(&services(state), input, model).await
+}
+
+pub(crate) async fn build_background_execution_request(
+    state: &AppState,
+    input: &BuildExecutionRequestInput<'_>,
+    lead_model: Option<serde_json::Map<String, Value>>,
+) -> Result<ExecutionRequest, FastApiError> {
     authorize_pipeline_turn(state, input).await?;
-    request::build_background_execution_request(&services(state), input).await
+    request::build_background_execution_request(&services(state), input, lead_model).await
 }
 
 #[cfg(test)]

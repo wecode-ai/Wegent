@@ -2,7 +2,9 @@ import { useProjectDeviceFilter } from '@/features/cloud-devices/useProjectDevic
 import { WorkbenchRouteLayout } from '@/components/layout/WorkbenchRouteLayout'
 import { useCreatePermanentWorktree } from '@/components/layout/useCreatePermanentWorktree'
 import { requestProjectCreateMode } from '@/components/layout/workbenchShellEvents'
-import { DeviceSection } from './DeviceSection'
+import { CloudWorkDevices } from './CloudWorkDevices'
+import { CloudWorkPagination } from './CloudWorkPagination'
+import { pageFor } from './cloudWorkInventory'
 import { DeviceAssistantControls } from './DeviceAssistantControls'
 import { createSettingsDeviceCollection } from './settingsDeviceCollection'
 import { Button } from '@/components/ui/button'
@@ -14,15 +16,10 @@ import { isElectronRuntime } from '@/lib/runtime-environment'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import type { DeviceInfo, RuntimeProjectWork } from '@/types/api'
 import type { DeviceInfo as ManagedDeviceInfo } from '@/types/devices'
-import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Cloud, FolderGit2, Monitor, Plus, Settings } from 'lucide-react'
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { ChevronRight, Cloud, Server, Folder, FolderGit2, Info, Plus, Settings } from 'lucide-react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 
-function projectInventory(
-  devices: DeviceInfo[],
-  projects: RuntimeProjectWork[] | undefined,
-  filter: ReturnType<typeof useProjectDeviceFilter>
-) {
+function deviceInventory(devices: DeviceInfo[]) {
   const cloudDevices = devices.flatMap(device => {
     if (device.device_type !== 'cloud' && device.device_type !== 'remote') return []
     const managed: ManagedDeviceInfo = {
@@ -32,28 +29,61 @@ function projectInventory(
     }
     return [managed]
   })
-  const cloudDeviceIds = new Set(cloudDevices.map(device => device.device_id))
-  const cloudProjects = (projects ?? []).filter(project => {
+  const cloudById = new Map(cloudDevices.map(device => [device.device_id, device]))
+  return { cloudDevices, cloudById }
+}
+
+function projectInventory(
+  cloudById: ReadonlyMap<string, ManagedDeviceInfo>,
+  projects: RuntimeProjectWork[] | undefined,
+  filter: ReturnType<typeof useProjectDeviceFilter>
+) {
+  return (projects ?? []).filter(project => {
     if (filter && !filter.visible(project)) return false
     const stateDeviceId = project.project.stateDeviceId
     return (
-      (stateDeviceId ? cloudDeviceIds.has(stateDeviceId) : false) ||
-      project.deviceWorkspaces.some(workspace => cloudDeviceIds.has(workspace.deviceId))
+      (stateDeviceId ? cloudById.has(stateDeviceId) : false) ||
+      project.deviceWorkspaces.some(workspace => cloudById.has(workspace.deviceId))
     )
   })
-  return { cloudDevices, cloudDeviceIds, cloudProjects }
 }
 
 function getCloudProjectWorkspace(
   projectWork: RuntimeProjectWork,
-  cloudDeviceIds: ReadonlySet<string>
+  cloudById: ReadonlyMap<string, ManagedDeviceInfo>
 ) {
   return (
     projectWork.deviceWorkspaces.find(
-      workspace => cloudDeviceIds.has(workspace.deviceId) && workspace.available
+      workspace => cloudById.has(workspace.deviceId) && workspace.available
     ) ??
-    projectWork.deviceWorkspaces.find(workspace => cloudDeviceIds.has(workspace.deviceId)) ??
+    projectWork.deviceWorkspaces.find(workspace => cloudById.has(workspace.deviceId)) ??
     null
+  )
+}
+
+function LoadError({
+  message,
+  testId,
+  retry,
+}: {
+  message: string
+  testId: string
+  retry: () => void
+}) {
+  const { t } = useTranslation('common')
+  return (
+    <div role="alert" className="flex items-center justify-between gap-2">
+      <p className="text-sm text-destructive">{message}</p>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        data-testid={testId}
+        onClick={() => retry()}
+      >
+        {t('workbench.retry')}
+      </Button>
+    </div>
   )
 }
 
@@ -68,6 +98,7 @@ export function CloudWorkPage() {
     openRuntimeTask,
     openStandaloneWorkspace,
     refreshDevices,
+    refreshWorkLists,
     setRuntimeProjectPinned,
     setRuntimeProjectAppearance,
   } = useWorkbench()
@@ -79,14 +110,17 @@ export function CloudWorkPage() {
   const { devices, runtimeWork } = state
   const filter = useProjectDeviceFilter(devices)
   const projects = runtimeWork?.projects
-  const { cloudDevices, cloudDeviceIds, cloudProjects } = useMemo(
-    () => projectInventory(devices, projects, filter),
-    [devices, projects, filter]
+  const { cloudDevices, cloudById } = useMemo(() => deviceInventory(devices), [devices])
+  const cloudProjects = useMemo(
+    () => projectInventory(cloudById, projects, filter),
+    [cloudById, projects, filter]
   )
   const cloudConnection = useOptionalCloudConnection()
   const deviceCheck = cloudWorkStatus.deviceInventory
   const loadingDevices =
-    cloudConnection.isConnected && (deviceCheck === 'idle' || deviceCheck === 'syncing')
+    cloudConnection.isConnected &&
+    cloudDevices.length === 0 &&
+    (deviceCheck === 'idle' || deviceCheck === 'syncing')
   const refreshCloudDevices = useCallback(async () => {
     try {
       await refreshDevices({ cloudOnly: true })
@@ -112,17 +146,24 @@ export function CloudWorkPage() {
     computerCollection.getSnapshot,
     computerCollection.getServerSnapshot
   )
-  // Task inventory omits App registrations that do not allow remote task access.
-  const registeredComputers = (computerSnapshot.data ?? []).flatMap(device => {
-    if (device.device_type === 'local') return [device]
-    if (device.device_type === 'app' && device.execution_target_id) {
-      return [{ ...device, device_id: device.execution_target_id }]
-    }
-    return []
-  })
-  const currentRuntimeInstanceId = isDesktop
-    ? state.devices.find(device => device.device_type === 'local')?.runtime_instance_id
-    : null
+  const loadingComputers =
+    cloudConnection.isConnected &&
+    computerSnapshot.data === undefined &&
+    computerSnapshot.status !== 'error'
+  const currentRuntimeInstanceId = useMemo(
+    () =>
+      isDesktop
+        ? devices.find(device => device.device_type === 'local')?.runtime_instance_id
+        : null,
+    [devices, isDesktop]
+  )
+  const projectCheck = cloudWorkStatus.checks.runtimeWork
+  const projectsFailed = projectCheck === 'unavailable'
+  const loadingProjects =
+    cloudConnection.isConnected && (projectCheck === 'syncing' || projectCheck === 'idle')
+  const [projectPage, setProjectPage] = useState(0)
+  const { rows, page, pages } = pageFor(projectPage, cloudProjects)
+  if (page !== projectPage) setProjectPage(page)
 
   const handleSelectProject = (projectId: number) => {
     navigateTo('/')
@@ -160,233 +201,234 @@ export function CloudWorkPage() {
         >
           <main
             data-testid="cloud-work-page"
-            className="min-w-0 flex-1 overflow-y-auto bg-background"
+            className="min-w-0 flex-1 overflow-y-auto bg-background [scrollbar-gutter:stable]"
           >
-            <div className="mx-auto w-full max-w-5xl px-5 pb-14 pt-8 md:px-8">
-              <header className="flex items-center justify-between gap-4">
-                <div>
-                  <h1 className="text-heading-md font-medium text-text-primary">
-                    {t('workbench.cloud_work_title', '云端工作')}
-                  </h1>
-                  <p className="mt-1 text-sm text-text-secondary">
-                    {t(
-                      'workbench.cloud_work_page_description',
-                      '查看云端设备资源状态并进入云端项目'
-                    )}
-                  </p>
-                </div>
-                <ControlButton
-                  variant="unstyled"
+            <div className="mx-auto w-full max-w-5xl px-4 pb-12 pt-6 md:px-8 md:pt-8">
+              <header className="flex flex-wrap items-center gap-2">
+                <h1 className="mr-auto text-heading-md font-medium">
+                  {t('workbench.cloud_work_title')}
+                </h1>
+                <Button
+                  variant="ghost"
+                  size="sm"
                   type="button"
                   data-testid="cloud-work-settings-button"
                   onClick={() => navigateTo('/settings/connections')}
-                  className="flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm text-text-secondary hover:bg-muted hover:text-text-primary"
+                  className="text-text-secondary"
                 >
-                  <Settings className="h-4 w-4" />
-                  {t('workbench.cloud_work_connection_settings', '连接设置')}
-                </ControlButton>
+                  <Settings aria-hidden />
+                  {t('workbench.cloud_work_connection_settings')}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  type="button"
+                  data-testid="cloud-work-add-device-button"
+                  onClick={handleAddDevice}
+                >
+                  <Plus aria-hidden />
+                  {t('workbench.cloud_work_add_device')}
+                </Button>
               </header>
 
-              <div className="mt-8 space-y-10">
-                <section data-testid="cloud-work-devices-section">
-                  <div className="mb-3 flex items-center justify-between gap-4">
-                    <div className="flex items-center gap-2">
-                      <Cloud className="h-4 w-4 text-text-secondary" />
-                      <h2 className="text-base font-medium text-text-primary">
-                        {t('workbench.cloud_work_devices', '设备')}
-                      </h2>
-                    </div>
-                    <ControlButton
-                      variant="primary"
-                      size="sm"
-                      type="button"
-                      data-testid="cloud-work-add-device-button"
-                      onClick={handleAddDevice}
-                    >
-                      <Plus className="h-4 w-4" />
-                      {t('workbench.cloud_work_add_device', '添加设备')}
-                    </ControlButton>
-                  </div>
-                  {isDesktop && (
-                    <div
-                      data-testid="cloud-work-local-device-guidance"
-                      className="mb-4 flex flex-col items-start gap-2 md:flex-row md:items-center md:gap-3"
-                    >
-                      <p className="min-w-0 text-sm text-text-secondary md:flex-1">
-                        {t('workbench.cloud_work_local_device_guidance')}
-                      </p>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="min-h-11 md:min-h-8"
-                        data-testid="cloud-work-local-version-button"
-                        onClick={() => navigateTo('/settings/about')}
-                      >
-                        {t('workbench.cloud_work_local_version')}
-                      </Button>
-                    </div>
-                  )}
-                  {cloudConnection.isConnected &&
-                    computerSnapshot.status !== 'error' &&
-                    registeredComputers.length === 0 && (
-                      <p role="status" className="mb-4 text-sm text-text-secondary">
-                        {t(
-                          computerSnapshot.data === undefined
-                            ? 'workbench.cloud_work_computers_loading'
-                            : 'workbench.cloud_work_computers_empty'
-                        )}
-                      </p>
-                    )}
-                  {computerSnapshot.status === 'error' && (
-                    <div role="alert" className="mb-4 flex items-center justify-between gap-2">
-                      <p className="text-sm text-destructive">
-                        {t('workbench.cloud_work_computers_load_failed')}
-                      </p>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="min-h-11 md:min-h-8"
-                        data-testid="cloud-work-computers-retry"
-                        onClick={() => void computerCollection.reload()}
-                      >
-                        {t('workbench.retry')}
-                      </Button>
-                    </div>
-                  )}
-                  {registeredComputers.length > 0 && (
-                    <div className="mb-4">
-                      <DeviceSection
-                        key={cloudConnection.serviceKey}
-                        title={t('workbench.cloud_work_registered_computers')}
-                        devices={registeredComputers}
-                        currentRuntimeInstanceId={currentRuntimeInstanceId}
-                        onChanged={async deletedRegistrationId => {
-                          if (deletedRegistrationId === undefined) {
-                            await Promise.all([computerCollection.reload(), refreshCloudDevices()])
-                            return
-                          }
-                          computerCollection.removeRegistration(deletedRegistrationId)
-                          await refreshCloudDevices()
-                        }}
-                        icon={Monitor}
+              <section data-testid="cloud-work-devices-section" className="mt-5 space-y-4">
+                <CloudWorkDevices
+                  key={`${cloudConnection.apiBaseUrl}:${cloudConnection.user?.id}`}
+                  renderAssistant={locate =>
+                    services?.personalAssistantAccountApi && cloudConnection.user ? (
+                      <DeviceAssistantControls
+                        services={services}
+                        userId={Number(cloudConnection.user.id)}
+                        backendUrl={cloudConnection.apiBaseUrl ?? ''}
+                        devices={devices}
+                        locate={locate}
                       />
-                    </div>
-                  )}
-                  {deviceCheck === 'unavailable' && (
-                    <div role="alert" className="mb-4 flex items-center justify-between gap-2">
-                      <p className="text-sm text-destructive">
-                        {t('workbench.cloud_work_devices_load_failed')}
-                      </p>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="min-h-11 md:min-h-8"
-                        data-testid="cloud-work-devices-retry"
-                        onClick={() => void refreshCloudDevices()}
-                      >
-                        {t('workbench.retry')}
-                      </Button>
-                    </div>
-                  )}
-                  {cloudDevices.length > 0 ? (
-                    <DeviceSection
-                      title={t('workbench.cloud_work_available_devices', '云端与远程设备')}
-                      devices={cloudDevices}
-                      onChanged={refreshCloudDevices}
-                      icon={Cloud}
-                    />
-                  ) : loadingDevices ? (
-                    <p role="status" className="text-sm text-text-secondary">
-                      {t('workbench.cloud_work_devices_loading')}
-                    </p>
-                  ) : deviceCheck !== 'unavailable' ? (
-                    <div
-                      data-testid="cloud-work-devices-empty"
-                      className="rounded-xl border border-border px-4 py-8 text-center text-sm text-text-secondary"
-                    >
-                      {t('workbench.cloud_work_no_devices', '还没有可用的云端设备')}
-                    </div>
-                  ) : null}
-                  {services?.personalAssistantAccountApi && cloudConnection.user && (
-                    <DeviceAssistantControls
-                      services={services}
-                      userId={Number(cloudConnection.user.id)}
-                      backendUrl={cloudConnection.apiBaseUrl ?? ''}
-                      devices={devices}
-                    />
-                  )}
-                </section>
+                    ) : null
+                  }
+                  cloud={cloudDevices}
+                  registrations={computerSnapshot.data}
+                  currentInstance={currentRuntimeInstanceId}
+                  pending={loadingDevices || loadingComputers}
+                  failed={deviceCheck === 'unavailable' || computerSnapshot.status === 'error'}
+                  onComputerChanged={async deletedId => {
+                    if (deletedId === undefined) {
+                      await Promise.all([computerCollection.reload(), refreshCloudDevices()])
+                    } else {
+                      computerCollection.removeRegistration(deletedId)
+                      await refreshCloudDevices()
+                    }
+                  }}
+                  onDeviceChanged={refreshCloudDevices}
+                />
+                {loadingComputers && (
+                  <p role="status" className="text-sm text-text-secondary">
+                    {t('workbench.cloud_work_computers_loading')}
+                  </p>
+                )}
+                {loadingDevices && (
+                  <p
+                    role="status"
+                    data-testid="cloud-work-devices-loading"
+                    className="text-sm text-text-secondary"
+                  >
+                    {t('workbench.cloud_work_devices_loading')}
+                  </p>
+                )}
+                {computerSnapshot.status === 'error' && (
+                  <LoadError
+                    message={t('workbench.cloud_work_computers_load_failed')}
+                    testId="cloud-work-computers-retry"
+                    retry={computerCollection.reload}
+                  />
+                )}
+                {deviceCheck === 'unavailable' && (
+                  <LoadError
+                    message={t('workbench.cloud_work_devices_load_failed')}
+                    testId="cloud-work-devices-retry"
+                    retry={refreshCloudDevices}
+                  />
+                )}
+              </section>
 
-                <section data-testid="cloud-work-projects-section">
-                  <div className="mb-3 flex items-center justify-between gap-4">
-                    <div className="flex items-center gap-2">
-                      <FolderGit2 className="h-4 w-4 text-text-secondary" />
-                      <h2 className="text-base font-medium text-text-primary">
-                        {t('workbench.cloud_work_projects', '云端项目')}
-                      </h2>
-                    </div>
-                    <ControlButton
-                      variant="unstyled"
-                      type="button"
-                      data-testid="cloud-work-create-project-button"
-                      onClick={handleCreateCloudProject}
-                      disabled={cloudDevices.length === 0}
-                      className="flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm text-text-secondary hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <Plus className="h-4 w-4" />
-                      {t('workbench.cloud_work_create_project', '新建项目')}
-                    </ControlButton>
-                  </div>
-                  {cloudProjects.length > 0 ? (
-                    <div className="space-y-1">
-                      {cloudProjects.map(projectWork => {
-                        const workspace = getCloudProjectWorkspace(projectWork, cloudDeviceIds)
-                        const device = workspace
-                          ? cloudDevices.find(item => item.device_id === workspace.deviceId)
-                          : null
+              <section data-testid="cloud-work-projects-section" className="mt-6">
+                <div className="mb-3 flex items-center gap-2">
+                  <h2 className="text-base font-medium">{t('workbench.cloud_work_projects')}</h2>
+                  <span className="text-sm tabular-nums text-text-secondary">
+                    {cloudProjects.length}
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    type="button"
+                    data-testid="cloud-work-create-project-button"
+                    onClick={handleCreateCloudProject}
+                    disabled={cloudDevices.length === 0}
+                    className="ml-auto"
+                  >
+                    <Plus aria-hidden />
+                    {t('workbench.cloud_work_create_project')}
+                  </Button>
+                </div>
+                {projectsFailed && (
+                  <LoadError
+                    message={t('workbench.cloud_work_projects_load_failed')}
+                    testId="cloud-work-projects-retry"
+                    retry={() => {
+                      void refreshWorkLists({ refreshDevices: false }).catch(error => {
+                        console.warn('[Wework] Failed to refresh cloud projects.', error)
+                      })
+                    }}
+                  />
+                )}
+                {cloudProjects.length > 0 ? (
+                  <>
+                    <div className="divide-y divide-border">
+                      {rows.map(projectWork => {
+                        const workspace = getCloudProjectWorkspace(projectWork, cloudById)
+                        const device = workspace ? cloudById.get(workspace.deviceId) : null
                         const projectId = runtimeProjectUiId(projectWork.project)
+                        const hostName = device?.name || workspace?.deviceName
+                        const HostIcon = device?.device_type === 'remote' ? Server : Cloud
                         return (
-                          <ControlButton
+                          <Button
                             variant="unstyled"
                             key={`${projectWork.project.stateDeviceId ?? ''}:${projectWork.project.key}`}
                             type="button"
-                            data-testid={`cloud-work-project-${projectId}`}
+                            data-testid={'cloud-work-project-' + projectId}
                             onClick={() => handleSelectProject(projectId)}
-                            className="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-blue-500"
+                            className="flex min-h-12 w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left hover:bg-muted"
                           >
-                            <FolderGit2 className="h-4 w-4 shrink-0 text-text-secondary" />
+                            <Folder
+                              aria-hidden
+                              className="size-7 shrink-0 fill-focus/20 text-focus/80"
+                              strokeWidth={1.5}
+                            />
                             <span className="min-w-0 flex-1">
-                              <span className="block truncate text-sm font-medium text-text-primary">
-                                {projectWork.project.name}
+                              <span className="flex items-center gap-2">
+                                <span className="truncate text-sm font-medium">
+                                  {projectWork.project.name}
+                                </span>
+                                {device?.cloud_upgrade_reminder && (
+                                  <span className="shrink-0 text-xs text-focus">
+                                    {t('workbench.connection_update_available')}
+                                  </span>
+                                )}
                               </span>
                               <span className="block truncate text-xs text-text-secondary">
-                                {[device?.name || workspace?.deviceName, workspace?.workspacePath]
-                                  .filter(Boolean)
-                                  .join(' · ')}
+                                {workspace?.workspacePath}
                               </span>
                             </span>
-                            <span className="shrink-0 text-xs text-text-muted">
-                              {workspace?.available
-                                ? t('workbench.cloud_work_project_available', '可用')
-                                : t('workbench.cloud_work_project_unavailable', '不可用')}
+                            {hostName && (
+                              <span className="hidden max-w-[30%] items-center gap-2 text-xs text-text-secondary md:flex">
+                                <HostIcon className="size-4 shrink-0" aria-hidden />
+                                <span className="truncate">{hostName}</span>
+                              </span>
+                            )}
+                            <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-text-secondary">
+                              <span
+                                aria-hidden
+                                className={
+                                  workspace?.available
+                                    ? 'size-1.5 rounded-full bg-success'
+                                    : 'size-1.5 rounded-full bg-text-muted'
+                                }
+                              />
+                              {t(
+                                workspace?.available
+                                  ? 'workbench.cloud_work_project_available'
+                                  : 'workbench.cloud_work_project_unavailable'
+                              )}
                             </span>
-                          </ControlButton>
+                            <ChevronRight className="size-4 shrink-0 text-text-muted" aria-hidden />
+                          </Button>
                         )
                       })}
                     </div>
-                  ) : (
-                    <div
-                      data-testid="cloud-work-projects-empty"
-                      className="rounded-xl border border-border px-4 py-8 text-center text-sm text-text-secondary"
-                    >
-                      {t('workbench.cloud_work_no_projects', '还没有云端项目')}
-                    </div>
-                  )}
-                </section>
-              </div>
+                    <CloudWorkPagination
+                      page={page}
+                      pages={pages}
+                      testId="cloud-work-projects"
+                      openPage={setProjectPage}
+                    />
+                  </>
+                ) : projectsFailed || deviceCheck === 'unavailable' ? null : loadingProjects ||
+                  loadingDevices ? (
+                  <p
+                    role="status"
+                    data-testid="cloud-work-projects-loading"
+                    className="text-sm text-text-secondary"
+                  >
+                    {t('workbench.cloud_work_projects_loading')}
+                  </p>
+                ) : (
+                  <div
+                    data-testid="cloud-work-projects-empty"
+                    className="flex items-center justify-center gap-2 rounded-xl bg-surface px-3 py-6 text-sm text-text-secondary"
+                  >
+                    <FolderGit2 className="size-4" aria-hidden />
+                    {t('workbench.cloud_work_no_projects')}
+                  </div>
+                )}
+              </section>
+              {isDesktop && (
+                <div
+                  data-testid="cloud-work-local-device-guidance"
+                  className="mt-4 flex items-center gap-2 border-t border-border pt-3 text-xs text-text-secondary"
+                >
+                  <Info aria-hidden className="size-3.5 shrink-0" />
+                  <span>{t('workbench.cloud_work_local_device_guidance')}</span>
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    className="ml-auto shrink-0 px-0 text-xs"
+                    data-testid="cloud-work-local-version-button"
+                    onClick={() => navigateTo('/settings/about')}
+                  >
+                    {t('workbench.cloud_work_local_version')}
+                  </Button>
+                </div>
+              )}
             </div>
           </main>
         </WorkbenchRouteLayout>

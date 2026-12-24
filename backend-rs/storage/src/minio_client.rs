@@ -89,6 +89,8 @@ pub enum StorageError {
     /// `None` and the endpoint renders 500 `Failed to retrieve attachment
     /// data`).
     Unavailable,
+    /// The object exceeded the caller's byte budget while streaming.
+    TooLarge,
     /// The object is absent: the object store answered `404`, which `minio-py`
     /// surfaces as an `S3Error` with a `NoSuchKey`/`NoSuchObject`/`NotFound`
     /// code. The attachment read path collapses this into the same `None` as
@@ -307,7 +309,7 @@ pub async fn get_object_limited(
         .content_length()
         .is_some_and(|len| len > limit as u64)
     {
-        return Err(StorageError::Unavailable);
+        return Err(StorageError::TooLarge);
     }
     let mut body = Vec::new();
     while let Some(chunk) = response
@@ -316,7 +318,7 @@ pub async fn get_object_limited(
         .map_err(|_| StorageError::Unavailable)?
     {
         if chunk.len() > limit - body.len() {
-            return Err(StorageError::Unavailable);
+            return Err(StorageError::TooLarge);
         }
         body.extend_from_slice(&chunk);
     }
@@ -385,13 +387,11 @@ pub async fn put_transcript_object(
     key: &str,
     body: &[u8],
 ) -> Result<(), StorageError> {
-    if body.len() > crate::minio_multipart::PART_BYTES {
-        crate::minio_multipart::put(client, config, key, body, "application/octet-stream").await
-    } else {
-        crate::minio_multipart::put_single(client, config, key, body).await
-    }
+    put_object(client, config, key, body).await
 }
 
+/// Match minio-py put_object for both single-part and multipart uploads.
+/// Both paths sign the content length of each nonempty request body.
 pub async fn put_object_with_content_type(
     client: &impl MinioHttp,
     config: &MinioConfig,
@@ -399,41 +399,10 @@ pub async fn put_object_with_content_type(
     body: &[u8],
     content_type: &str,
 ) -> Result<(), StorageError> {
-    let host = config.host();
-    let uri = format!("/{}/{}", config.bucket, encode_object_path(key));
-    let url = format!("{}://{host}{uri}", config.scheme());
-    let amz_date = s3_signing::amz_timestamp_now();
-    let payload_sha256 = s3_signing::hex_sha256(body);
-    let signed = s3_signing::sign_headers(
-        &config.access_key,
-        &config.secret_key,
-        &config.region,
-        "PUT",
-        &uri,
-        &amz_date,
-        &payload_sha256,
-        &[
-            ("host", host),
-            ("content-type", content_type),
-            ("x-amz-content-sha256", &payload_sha256),
-            ("x-amz-date", &amz_date),
-        ],
-    );
-    let response = object_request(client, brz_http::Method::PUT, &url, &config.bucket)
-        .map_err(|_| StorageError::Unavailable)?
-        .header("authorization", signed.authorization)
-        .header("x-amz-content-sha256", signed.content_sha256)
-        .header("x-amz-date", signed.amz_date)
-        .header("content-type", content_type)
-        .header("user-agent", "MinIO (Linux; x86_64) minio-py/7.2.20")
-        .body(body.to_vec())
-        .send()
-        .await
-        .map_err(|_| StorageError::Unavailable)?;
-    if response.status().is_success() {
-        Ok(())
+    if body.len() > crate::minio_multipart::PART_BYTES {
+        crate::minio_multipart::put(client, config, key, body, content_type).await
     } else {
-        Err(StorageError::Unavailable)
+        crate::minio_multipart::put_single(client, config, key, body, content_type).await
     }
 }
 

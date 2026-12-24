@@ -275,7 +275,28 @@ struct MoveAfterInactive<'a, Tx: MysqlTransaction> {
     mysql: &'a brz_mysql::MysqlService,
     moved: bool,
 }
-impl<Tx: MysqlTransaction> MysqlQuery for MoveAfterInactive<'_, Tx> {
+impl<Tx: MysqlTransaction> MysqlExecutor for MoveAfterInactive<'_, Tx> {
+    async fn fetch_one<S: AsRef<str> + Send, A: MysqlArgs + Send, T: FromMysqlRow + Send>(
+        &mut self,
+        sql: S,
+        args: A,
+    ) -> MysqlResult<T> {
+        MysqlTransaction::fetch_one(self.transaction, sql, args).await
+    }
+
+    fn fetch<'a, S, A, T>(
+        &'a mut self,
+        sql: S,
+        args: A,
+    ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'a
+    where
+        S: AsRef<str> + Send + 'a,
+        A: MysqlArgs + Send + 'a,
+        T: FromMysqlRow + Send + 'a,
+    {
+        MysqlTransaction::fetch(self.transaction, sql, args)
+    }
+
     async fn fetch_all<S, A, T>(&mut self, sql: S, args: A) -> MysqlResult<Vec<T>>
     where
         S: AsRef<str> + Send,

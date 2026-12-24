@@ -8,6 +8,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
 use brz_redis::RedisService;
+
 use serde_json::json;
 use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
@@ -94,7 +95,9 @@ async fn next_attempts(
         .expect("legacy recovery requires Redis");
     let page = pipeline_recovery::scan(&state.mysql, *cursor).await?;
     *cursor = pipeline_recovery::index(redis, &page, epoch).await?;
-    Ok(pipeline_recovery::reserve_due(redis, epoch(), available).await?)
+    let sampled = epoch().as_secs_f64();
+    let now = Duration::try_from_secs_f64(sampled)?;
+    Ok(pipeline_recovery::reserve_due(redis, now, available).await?)
 }
 
 fn epoch() -> Duration {

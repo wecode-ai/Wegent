@@ -79,6 +79,49 @@ pub(crate) async fn collect<M: Mysql, R: Redis + Clone>(
     request_id: &str,
     message_id: Option<i64>,
 ) -> Result<Collected, String> {
+    if super::package_runtime::is_target(target_url) {
+        let app = ctx
+            .app
+            .ok_or("Embedded Chat dispatch lost application state")?;
+        if let Err(error) = claim_embedded_dispatch(app, request).await {
+            if error == wegent_responses_streaming::streaming_bridge::SUBTASK_NOT_DISPATCHABLE
+                && let Some(redis) = app.redis.as_ref()
+            {
+                let mut cancelled =
+                    ExecutionEvent::new(EventType::Cancelled, request.task_id, request.subtask_id);
+                cancelled.message_id = message_id;
+                if let Err(error) =
+                    crate::internal_callback::close_project_chat_stream(app, redis, &cancelled)
+                        .await
+                {
+                    let mut pending = cancelled.to_value();
+                    pending[crate::internal_callback::recovery::EMBEDDED_CHAT] =
+                        serde_json::json!(crate::internal_callback::recovery::CLOSE_ONLY);
+                    if let Err(error) = crate::internal_callback::recovery::track(
+                        app.recovery_mode,
+                        redis,
+                        request.task_id,
+                        request.subtask_id,
+                        Some(&pending),
+                    )
+                    .await
+                    {
+                        tracing::warn!(%error, task_id = request.task_id, "could not schedule fenced Chat stream recovery");
+                    }
+                    tracing::warn!(
+                        ?error,
+                        task_id = request.task_id,
+                        "could not close fenced Chat stream"
+                    );
+                }
+            }
+            return Err(error);
+        }
+    }
+    let _stream = ctx
+        .app
+        .filter(|_| super::package_runtime::is_image_target(target_url))
+        .map(|app| app.shutdown.register(request.subtask_id));
     let consumer = sse_sync::ConsumerContext {
         host: ctx,
         local: ProcessLocalEmit,
@@ -92,6 +135,26 @@ pub(crate) async fn collect<M: Mysql, R: Redis + Clone>(
     sse_sync::collect(&consumer, target_url, request, request_id, message_id).await
 }
 
+pub(super) async fn claim_embedded_dispatch(
+    app: &AppState,
+    request: &ExecutionRequest,
+) -> Result<(), String> {
+    let (task_id, subtask_id) = (request.task_id, request.subtask_id);
+    let tables = crate::internal_callback::tables(app);
+    let (tasks, subtasks) = completion::resolve_tables(Some(app), tables, task_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let ready = wegent_execution_completion::persist::claim_embedded_chat_dispatch(
+        &app.mysql, &tasks, &subtasks, task_id, subtask_id,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    if !ready {
+        return Err(wegent_responses_streaming::streaming_bridge::SUBTASK_NOT_DISPATCHABLE.into());
+    }
+    Ok(())
+}
+
 /// Package execution and automatic pipeline stages use the callback's durable
 /// terminal and notification path.
 impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M, R> {
@@ -100,7 +163,12 @@ impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M,
             Failure::persisted("Chat Shell dispatch lost application state".to_owned())
         })?;
         let result = if self.recover_terminal {
-            crate::internal_callback::process_background_shell_event(app, event.clone()).await
+            crate::internal_callback::process_background_shell_event(
+                app,
+                event.clone(),
+                self.package_mode,
+            )
+            .await
         } else {
             crate::internal_callback::process_execution_event(
                 app,
@@ -121,7 +189,7 @@ impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M,
     }
 
     /// `StatusUpdatingEmitter`'s terminal branch: collect, persist, publish.
-    async fn complete(&self, event: &ExecutionEvent) -> Result<(), Failure> {
+    async fn complete(&self, event: &ExecutionEvent, subscription: bool) -> Result<(), Failure> {
         if self.package_mode || self.recover_terminal {
             return self.emit_package_event(event).await;
         }
@@ -141,7 +209,7 @@ impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M,
         // `StatusUpdatingEmitter`'s terminal branch. The create flow wraps an
         // `SSEResultEmitter`, so the callback's `task:status` owner pre-read does
         // not run here.
-        let committed = completion::complete_terminal_event(
+        let committed = completion::finish_terminal_event(
             &completion,
             event.task_id,
             event.subtask_id,
@@ -151,6 +219,9 @@ impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M,
             event.error_code.as_deref(),
             None,
             None,
+            None,
+            None,
+            subscription,
         )
         .await
         .map_err(|_| Failure::terminal_persistence("Could not save the execution result"))?;
@@ -238,7 +309,7 @@ impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M,
         // `result.error_type` from the classified error code, so the persisted
         // terminal row carries the Source's result payload instead of a NULL one.
         let result = failure.result();
-        let Ok(Some(committed)) = completion::complete_terminal_event(
+        let Ok(Some(committed)) = completion::finish_terminal_event(
             &completion,
             request.task_id,
             request.subtask_id,
@@ -248,6 +319,9 @@ impl<M: Mysql, R: Redis> sse_sync::ExecutionLifecycle for ConsumerContext<'_, M,
             failure.error_code,
             None,
             None,
+            None,
+            None,
+            request.is_subscription,
         )
         .await
         else {

@@ -1,50 +1,36 @@
 # Wegent backend-rs contributor guide
 
-Read the repository [contributor guide](../AGENTS.md) first. This directory is
-the primary implementation for new Backend APIs and the Rust side of the
-remaining incremental API migration.
+Read the [repository guide](../AGENTS.md) first.
 
 ## API ownership
 
-- Implement every **new Backend API** here. Register its handler with
-  `Application`, add it to the active `WEGENT_RS_ROUTES_FILE`, and add focused
-  tests in the same change. Do not add a duplicate Python fallback handler.
-- Implement an existing API here only when it is an active Rust-owned API:
-  it has a Rust handler registered by `Application` and the active
-  `WEGENT_RS_ROUTES_FILE` selects the same method and path.
-- Keep existing APIs that are not selected for Rust in `backend/`.
-- Do not copy a behavior change into both implementations unless the task
-  explicitly requires parity on both runtime paths.
+- Implement all new non-knowledge-base APIs here. Register handlers with
+  `Application` and check the method and path in the assembled router.
+- Legacy is read-only. Any change to a Legacy API, including a bug fix,
+  requires migrating the entire endpoint to Rust in the same change.
+  Test the requested change and existing behavior with Python fallback disabled.
+- Upgrade Rust dependencies only within explicit task scope.
 
-The checked-in `config/routes.toml` is the inventory of active Rust-owned APIs,
-including migrated and newly added routes; every other request is forwarded to
-Python. Shared Rust modules such as authentication, MySQL, and
-FastAPI-compatibility helpers do not by themselves make an API Rust-owned.
+## Finding Legacy source
 
-## Finding Rust-owned APIs
+The [public Legacy image](../.github/scripts/legacy-image.txt) `2026122201`
+was built from [Wegent `42b35f8fa4`](https://github.com/wecode-ai/Wegent/tree/42b35f8fa4d5aebda458d4c226db241cc891cea6/backend/app).
+From the repository root, search a route fragment and inspect its handler:
 
-Treat `config/routes.toml` as the checked-in inventory of public APIs owned by
-Rust. For an existing API, find its matching `[[routes]]` entry by method and
-path, then verify that `Application` registers the corresponding Rust handler.
-If the task sets `WEGENT_RS_ROUTES_FILE`, inspect that effective file instead.
-Do not create or maintain a separate endpoint list; the route configuration is
-the single source of truth. Creating or migrating a Rust API must update the
-handler, route entry, and focused compatibility tests in the same change.
+```bash
+rev=42b35f8fa4d5aebda458d4c226db241cc891cea6
+git grep -n 'runtime-settings' "$rev" -- backend/app
+git show "$rev:backend/app/api/endpoints/devices.py"
+```
 
-For a new Backend API, changing `config/routes.toml` and adding its Rust handler
-are part of the feature change. Moving an existing Python-owned endpoint to Rust
-or adding or upgrading a Rust dependency remains migration work and requires
-explicit task scope. If handler registration and route selection disagree, stop
-and ask for direction.
+For a different image, use its `org.opencontainers.image.revision` label.
 
 ## Migration compatibility
 
-For a Rust-owned API, preserve the observable Python contract unless the task
-explicitly changes it: method and path matching, authentication, request and
-response JSON shape, status codes, error bodies, headers, uploads, streaming,
-and upgrade behavior. Use the existing Python endpoint and its tests as the
-compatibility reference. Keep gateway fallback behavior intact for all
-non-selected routes.
+Use the API contract, callers and observed Legacy behavior as references.
+Preserve method and path, permissions, validation, side effects, response
+formats, errors and streaming unless the task explicitly changes them.
+Keep fallback intact for unmatched routes.
 
 ## Rust conventions and verification
 

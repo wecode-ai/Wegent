@@ -192,21 +192,23 @@ fn mysql_datetime(value: NaiveDateTime) -> String {
 
 fn parse_datetime(value: Option<&str>, field: &str) -> Result<Option<NaiveDateTime>, FastApiError> {
     value
-        .map(|value| {
-            // The desktop date picker submits a calendar date. Pydantic
-            // interprets that form as midnight, without a local time offset.
-            if value.len() == 10
-                && let Ok(date) = value.parse::<NaiveDate>()
-            {
-                return Ok(date.and_time(NaiveTime::MIN));
-            }
-            value
-                .parse::<DateTime<Utc>>()
-                .map(|value| value.naive_utc())
-                .or_else(|_| value.parse::<NaiveDateTime>())
-                .map_err(|_| validation(&[field], "Input should be a valid datetime"))
-        })
+        .map(parse_issue_datetime)
         .transpose()
+        .map_err(|_| validation(&[field], "Input should be a valid datetime"))
+}
+
+pub(crate) fn parse_issue_datetime(value: &str) -> Result<NaiveDateTime, chrono::ParseError> {
+    // The desktop date picker submits a calendar date. Pydantic
+    // interprets that form as midnight, without a local time offset.
+    if value.len() == 10
+        && let Ok(date) = value.parse::<NaiveDate>()
+    {
+        return Ok(date.and_time(NaiveTime::MIN));
+    }
+    value
+        .parse::<DateTime<Utc>>()
+        .map(|value| value.naive_utc())
+        .or_else(|_| value.parse::<NaiveDateTime>())
 }
 
 fn validation(fields: &[&str], message: &str) -> FastApiError {

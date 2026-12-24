@@ -19,7 +19,7 @@ pub(crate) use crate::git_repositories::projection::ProviderRepo;
 pub(crate) use crate::git_repositories::projection::page_slice;
 use crate::git_repositories::projection::{
     decode_cached, git_info_items, map_cached, map_gerrit, map_gitea, map_gitee, map_gitlab,
-    map_strict, opt_str, provider_api_base_url, repo_values, write_cache,
+    map_strict, opt_str, provider_api_base_url, write_cache,
 };
 use brz_json::OpaqueJson;
 use wegent_identity::repository_credentials::decrypt_git_token;
@@ -293,6 +293,47 @@ async fn fetch_flat(
     }))
 }
 
+/// Each GitLab page starts with Bearer authentication. A 401 alone permits
+/// retrying the same page with Private-Token.
+async fn gitlab_page(
+    client: &Client,
+    domain: &str,
+    token: &str,
+    page: i64,
+    limit: i64,
+) -> Option<Vec<Value>> {
+    let url = format!("{}/projects", Provider::Gitlab.api_base_url(domain));
+    let query = [
+        ("per_page", limit.to_string()),
+        ("page", page.to_string()),
+        ("order_by", "last_activity_at".to_string()),
+        ("membership", "true".to_string()),
+    ];
+    let request = || {
+        client
+            .get(&url)
+            .ok()
+            .map(|request| request.header("accept", "application/json").query(&query))
+    };
+    let response = request()?
+        .header("authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .ok()?;
+    let body = if response.status().as_u16() == 401 {
+        drop(response);
+        send_json(request()?.header("private-token", token)).await?
+    } else if response.status().is_success() {
+        response.json::<Value>().await.ok()?
+    } else {
+        return None;
+    };
+    let Value::Array(items) = body else {
+        return None;
+    };
+    Some(items)
+}
+
 /// gitlab `/projects` with the Bearer-then-Private-Token 401 retry.
 async fn fetch_gitlab(
     client: &Client,
@@ -302,44 +343,8 @@ async fn fetch_gitlab(
     limit: i64,
     user: UserRef<'_>,
 ) -> Result<Option<ProviderFetch>, MapError> {
-    let url = format!(
-        "{}/projects",
-        Provider::Gitlab.api_base_url(&entry.git_domain)
-    );
-    let query = [
-        ("per_page", limit.to_string()),
-        ("page", page.to_string()),
-        ("order_by", "last_activity_at".to_string()),
-        ("membership", "true".to_string()),
-    ];
-    let Ok(bearer) = client.get(&url).map(|request| {
-        request
-            .header("authorization", format!("Bearer {}", entry.git_token))
-            .header("accept", "application/json")
-            .query(&query)
-    }) else {
-        return Ok(None);
-    };
-    let body = match send_status_json(bearer).await {
-        None => return Ok(None),
-        Some((401, None)) => {
-            let Ok(private) = client.get(&url).map(|request| {
-                request
-                    .header("private-token", entry.git_token.clone())
-                    .header("accept", "application/json")
-                    .query(&query)
-            }) else {
-                return Ok(None);
-            };
-            match send_json(private).await {
-                Some(body) => body,
-                None => return Ok(None),
-            }
-        }
-        Some((_, Some(body))) => body,
-        Some(_) => return Ok(None),
-    };
-    let Value::Array(items) = body else {
+    let Some(items) = gitlab_page(client, &entry.git_domain, &entry.git_token, page, limit).await
+    else {
         return Ok(None);
     };
     let mapped: Vec<ProviderRepo> = items
@@ -348,7 +353,7 @@ async fn fetch_gitlab(
         .collect::<Result<_, _>>()?;
     let mut refresh = Vec::new();
     if (mapped.len() as i64) < limit {
-        write_cache(cache, user.id, &entry.git_domain, &repo_values(&mapped)).await;
+        write_cache(cache, user.id, &entry.git_domain, &mapped).await;
     } else {
         refresh.push(refresh_request(Provider::Gitlab, entry, user));
     }
@@ -390,12 +395,7 @@ async fn fetch_gitea(
         return Ok(None);
     };
     let mapped = map_gitea(&items, &entry.git_domain)?;
-    let total = response
-        .headers
-        .get("x-total-count")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<i64>().ok());
-    let has_more = match total {
+    let has_more = match response.total {
         Some(total) => (mapped.len() as i64) < total,
         None => (mapped.len() as i64) >= limit,
     };
@@ -403,7 +403,7 @@ async fn fetch_gitea(
     if has_more {
         refresh.push(refresh_request(Provider::Gitea, entry, user));
     } else {
-        write_cache(cache, user.id, &entry.git_domain, &repo_values(&mapped)).await;
+        write_cache(cache, user.id, &entry.git_domain, &mapped).await;
     }
     Ok(Some(ProviderFetch {
         repos: mapped,
@@ -443,7 +443,7 @@ async fn fetch_gerrit(
     };
     let mut repos = map_gerrit(&entry.git_domain, &projects);
     repos.sort_by(|a, b| a.full_name.cmp(&b.full_name));
-    write_cache(cache, user.id, &entry.git_domain, &repo_values(&repos)).await;
+    write_cache(cache, user.id, &entry.git_domain, &repos).await;
     Ok(Some(ProviderFetch {
         repos: page_slice(&repos, page, limit),
         refresh: Vec::new(),
@@ -500,38 +500,38 @@ async fn refresh_inner(
     };
     let mut page = 1;
     loop {
-        let items = match refresh_page(client, request, page, per_page).await? {
-            Some(items) if !items.is_empty() => items,
-            _ => break,
+        let Some(batch) = refresh_page(client, request, page, per_page).await? else {
+            // Failed pages must never overwrite the previous complete cache.
+            return Ok(());
         };
-        let len = items.len() as i64;
-        all.extend(items);
-        if len < per_page || page >= max_page {
+        let len = batch.repos.len() as i64;
+        all.extend(batch.repos);
+        let complete = batch
+            .total
+            .map_or(len < per_page, |total| all.len() as i64 >= total);
+        if len == 0 || complete || page >= max_page {
             break;
         }
         page += 1;
     }
-    write_cache(
-        cache,
-        request.user_id,
-        &request.git_domain,
-        &repo_values(&all),
-    )
-    .await;
+    write_cache(cache, request.user_id, &request.git_domain, &all).await;
     Ok(())
 }
 
-/// One full-fetch page. `None` means the page request failed or ended; the
-/// source's `except Exception` then aborts the loop. The gitea loop uses the
-/// page-size fallback rather than its `X-Total-Count` shortcut: the fetched
-/// content is identical, at most one extra empty page.
+struct RefreshPage {
+    repos: Vec<ProviderRepo>,
+    total: Option<i64>,
+}
+
+/// None denotes a failed request. An empty successful page completes the cache.
 async fn refresh_page(
     client: &Client,
     request: &RefreshRequest,
     page: i64,
     per_page: i64,
-) -> Result<Option<Vec<ProviderRepo>>, MapError> {
-    match request.provider {
+) -> Result<Option<RefreshPage>, MapError> {
+    let mut total = None;
+    let repos = match request.provider {
         Provider::Github | Provider::Gitee => {
             let url = format!(
                 "{}/user/repos",
@@ -560,46 +560,28 @@ async fn refresh_page(
             let Value::Array(items) = body else {
                 return Ok(None);
             };
-            Ok(Some(match request.provider {
+            match request.provider {
                 Provider::Github => map_strict(&items, &request.git_domain, "github")?,
                 Provider::Gitee => map_gitee(&items, &request.git_domain)?,
                 _ => unreachable!(),
-            }))
+            }
         }
         Provider::Gitlab => {
-            let url = format!(
-                "{}/projects",
-                Provider::Gitlab.api_base_url(&request.git_domain)
-            );
-            let Some(builder) = client
-                .get(&url)
-                .map(|request_builder| {
-                    request_builder
-                        .header("private-token", request.git_token.clone())
-                        .header("accept", "application/json")
-                        .query(&[
-                            ("per_page", per_page.to_string()),
-                            ("page", page.to_string()),
-                            ("order_by", "last_activity_at".to_string()),
-                            ("membership", "true".to_string()),
-                        ])
-                })
-                .ok()
+            let Some(items) = gitlab_page(
+                client,
+                &request.git_domain,
+                &request.git_token,
+                page,
+                per_page,
+            )
+            .await
             else {
                 return Ok(None);
             };
-            let Some(response) = send_full(builder).await else {
-                return Ok(None);
-            };
-            let Value::Array(items) = response.value else {
-                return Ok(None);
-            };
-            Ok(Some(
-                items
-                    .iter()
-                    .map(|item| map_gitlab(item, &request.git_domain))
-                    .collect::<Result<_, _>>()?,
-            ))
+            items
+                .iter()
+                .map(|item| map_gitlab(item, &request.git_domain))
+                .collect::<Result<_, _>>()?
         }
         Provider::Gitea => {
             let url = format!(
@@ -622,13 +604,14 @@ async fn refresh_page(
             else {
                 return Ok(None);
             };
-            let Some(body) = send_json(builder).await else {
+            let Some(response) = send_full(builder).await else {
                 return Ok(None);
             };
-            let Value::Array(items) = body else {
+            total = response.total;
+            let Value::Array(items) = response.value else {
                 return Ok(None);
             };
-            Ok(Some(map_gitea(&items, &request.git_domain)?))
+            map_gitea(&items, &request.git_domain)?
         }
         Provider::Gerrit => {
             let url = format!(
@@ -653,9 +636,10 @@ async fn refresh_page(
             };
             let mut repos = map_gerrit(&request.git_domain, &projects);
             repos.sort_by(|a, b| a.full_name.cmp(&b.full_name));
-            Ok(Some(repos))
+            repos
         }
-    }
+    };
+    Ok(Some(RefreshPage { repos, total }))
 }
 
 fn page_query(limit: i64, page: i64, sort_key: &str) -> [(String, String); 3] {
@@ -726,44 +710,9 @@ pub(crate) async fn search_fallback_page(
             Ok(Some(map_gitee(&items, &entry.git_domain)?))
         }
         Provider::Gitlab => {
-            let url = format!(
-                "{}/projects",
-                Provider::Gitlab.api_base_url(&entry.git_domain)
-            );
-            let query = [
-                ("per_page", "100".to_string()),
-                ("page", "1".to_string()),
-                ("order_by", "last_activity_at".to_string()),
-                ("membership", "true".to_string()),
-            ];
-            let Ok(bearer) = client.get(&url).map(|request| {
-                request
-                    .header("authorization", format!("Bearer {}", entry.git_token))
-                    .header("accept", "application/json")
-                    .query(&query)
-            }) else {
-                return Ok(None);
-            };
-            let body = match send_status_json(bearer).await {
-                None => return Ok(None),
-                Some((401, None)) => {
-                    let Ok(private) = client.get(&url).map(|request| {
-                        request
-                            .header("private-token", entry.git_token.clone())
-                            .header("accept", "application/json")
-                            .query(&query)
-                    }) else {
-                        return Ok(None);
-                    };
-                    match send_json(private).await {
-                        Some(body) => body,
-                        None => return Ok(None),
-                    }
-                }
-                Some((_, Some(body))) => body,
-                Some(_) => return Ok(None),
-            };
-            let Value::Array(items) = body else {
+            let Some(items) =
+                gitlab_page(client, &entry.git_domain, &entry.git_token, 1, 100).await
+            else {
                 return Ok(None);
             };
             Ok(Some(
@@ -824,36 +773,25 @@ async fn send_json(builder: RequestBuilder) -> Option<Value> {
     response.json::<Value>().await.ok()
 }
 
-/// Like [`send_json`] but keeps the status so gitlab's 401 retry can react.
-/// A non-2xx, non-401 status is a domain skip.
-async fn send_status_json(builder: RequestBuilder) -> Option<(u16, Option<Value>)> {
-    let response = builder.send().await.ok()?;
-    let status = response.status().as_u16();
-    if status == 401 {
-        return Some((401, None));
-    }
-    if !response.status().is_success() {
-        return None;
-    }
-    let value = response.json::<Value>().await.ok()?;
-    Some((status, Some(value)))
-}
-
 /// Send a request and decode a successful body with its response headers.
 async fn send_full(builder: RequestBuilder) -> Option<JsonBody> {
     let response = builder.send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
-    let headers = response.headers().clone();
+    let total = response
+        .headers()
+        .get("x-total-count")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<i64>().ok());
     let value = response.json::<Value>().await.ok()?;
-    Some(JsonBody { value, headers })
+    Some(JsonBody { value, total })
 }
 
 /// A decoded JSON body with its response headers.
 struct JsonBody {
     value: Value,
-    headers: brz_http::reqwest::header::HeaderMap,
+    total: Option<i64>,
 }
 
 #[cfg(test)]
@@ -870,6 +808,9 @@ mod tests {
 
     #[async_trait]
     impl RepositoryCache for StubCache {
+        async fn delete(&self, _: &str) -> brz_redis::RedisResult<i64> {
+            unreachable!("read-only test cache")
+        }
         async fn get(&self, key: &str) -> Option<Vec<u8>> {
             self.entries.get(key).cloned()
         }

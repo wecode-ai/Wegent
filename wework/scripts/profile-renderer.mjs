@@ -140,6 +140,7 @@ const rendererTimingEvents = new Set([
 const rendererTimingMarkers = new Set([
   'wework-profile:idle-start',
   'wework-profile:idle-end',
+  'wework-profile:single-task-input',
   'wework-profile:single-task-start',
   'wework-profile:single-task-end',
   'wework-profile:turn-started',
@@ -201,7 +202,11 @@ export function formatRendererThreadTiming(
   )
   const start = markers.find(({ name }) => name === 'wework-profile:single-task-start')?.ts
   const end = markers.findLast(({ name }) => name === 'wework-profile:single-task-end')?.ts
-  const turnStart = markers.find(({ name }) => name === 'wework-profile:turn-started')?.ts
+  // Preserve activity between input and the first turn update without extending the CPU window.
+  const turnStart = markers.find(
+    ({ name }) =>
+      name === 'wework-profile:single-task-input' || name === 'wework-profile:turn-started'
+  )?.ts
   const turnEnd = markers.findLast(({ name }) => name === 'wework-profile:turn-settled')?.ts
   const idleStart = markers.find(({ name }) => name === 'wework-profile:idle-start')?.ts
   const idleEnd = markers.findLast(({ name }) => name === 'wework-profile:idle-end')?.ts
@@ -274,7 +279,7 @@ export function formatRendererThreadTiming(
     if (ph === 'M' && name === 'thread_name' && rendererThreadName.test(args?.name))
       return [{ name, ph, pid, tid, ts: 0, args: { name: args.name } }]
     if (ph === 'I' && rendererTimingMarkers.has(name) && Number.isFinite(ts))
-      return [{ name, ph, pid, tid, ts, s: 't' }]
+      return [{ name, ph, pid, tid, ts, s: 't', ...(Number.isFinite(tts) && { tts }) }]
     if (name === 'TimerInstall' || name === 'TimerRemove' || name === 'TimerFire') {
       const key = rendererTimerKey({ pid, tid, args })
       const fire = name === 'TimerFire'
@@ -1848,6 +1853,12 @@ export function createDesktopScenario({
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
+        const prepareRendererHeap = async () => {
+          await command('HeapProfiler.collectGarbage')
+          await evaluate(
+            'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
+          )
+        }
         const readAnimations = () =>
           evaluate(`(${readRendererAnimations.toString()})()`).catch(() => ({ unavailable: true }))
         if (capture && threadTiming)
@@ -1860,10 +1871,7 @@ export function createDesktopScenario({
         try {
           // Finish trace setup before collecting warmup garbage. Its variable startup cost
           // otherwise shifts the idle window into V8's delayed memory-reduction cycle.
-          await command('HeapProfiler.collectGarbage')
-          await evaluate(
-            'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
-          )
+          await prepareRendererHeap()
           idleStartMetrics = await readRendererMetrics?.()
           await mark('idle-start')
           idleStart = await sampleCpu()
@@ -2011,8 +2019,12 @@ export function createDesktopScenario({
           )
           readSingleTaskRendererMetrics = readRendererMetrics
           markSingleTask = mark
+          // Isolate the turn from the preceding idle profile's delayed V8 collection.
+          // Finish setup before tracing input, delivery and settlement, including all in-turn GC.
+          await prepareRendererHeap()
         }
         await singleTaskTrace?.start()
+        if (enforceBudgets) await mark('single-task-input')
 
         const controller = new AbortController()
         const collect = async () => {
@@ -2269,12 +2281,11 @@ export function createDesktopScenario({
           ).catch(() => '')
           report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
           // Surface wall time and thread CPU together without changing the wall-time gate.
-          for (const { status, task } of singleTaskTrace?.result?.turnTasks ?? []) {
+          for (const { status, task, timing } of singleTaskTrace?.result?.turnTasks ?? []) {
             if (!task || task.dur < limits.maxTurnUpdateLongTaskMs * 1000) continue
             console.warn('[renderer-profile] Long turn update', {
               status,
-              wallMs: task.dur / 1000,
-              threadCpuMs: Number.isFinite(task.tdur) ? task.tdur / 1000 : null,
+              ...timing,
             })
           }
         }

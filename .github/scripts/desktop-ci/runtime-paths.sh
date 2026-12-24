@@ -78,7 +78,7 @@ select_shared_feature_checkpoints() {
       ;;
   esac
   case "$path" in
-    *[Aa]uth* | *[Cc]redential* | *[Pp]ermission* | *[Aa]ccess* | *[Pp]lugin* | backend-rs/config/routes.toml)
+    *[Aa]uth* | *[Cc]redential* | *[Pp]ermission* | *[Aa]ccess* | *[Pp]lugin* | backend-rs/be-server/src/startup/routes.rs)
       select_account_auth_checkpoints
       select_target "cloud:connector-oauth"
       select_target "core:human-interactions-device-scope"
@@ -288,7 +288,7 @@ classify_path() {
       backend/tests/services/test_cloud_project* | \
       backend/tests/services/test_loop_item_assignment.py | \
       backend/tests/test_collaboration_permission_guard.py | \
-      backend/integration_checks/test_rust_collaboration_permissions_mysql.py | \
+      backend-rs/tests/integration/test_rust_collaboration_permissions_mysql.py | \
       packages/collaboration/src/project-manage/* | \
       packages/collaboration/src/CollaborationApp* | \
       packages/collaboration/src/http-api/createSharedWorkspaceHttpApi* | \

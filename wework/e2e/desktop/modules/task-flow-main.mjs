@@ -98,6 +98,7 @@ import {
   buildExecutor,
   mcpElicitationConfigToml,
   prepareHarnessRuntimeRoots,
+  prepareModelMatrixSkills,
   prepareRemoteDeviceConversationModel,
   resolveDesktopCodexBinary,
   toolDetailsMcpConfigToml,
@@ -315,6 +316,7 @@ import {
   selectE2EModel,
   sendPromptUntilScenarioRequest,
   shouldConfigureToolDetailsMcp,
+  shouldRunModelRouting,
   shouldRunDesktopCheckpoint,
   shouldRunPluginSegment,
   shouldStopAfterDesktopCheckpoint,
@@ -1366,6 +1368,11 @@ async function main() {
     cwd: workspacePath,
   })
 
+  // Codex caches skill discovery errors. Finish both files before the first workspace scan.
+  if (shouldRunModelRouting() || MIXED_TOOL_TURNS_ONLY) {
+    await prepareModelMatrixSkills(workspacePath)
+  }
+
   const appIdentifier = `io.wecode.wework.e2e.run${process.pid}`
   let desktopScenario
   const control = new DesktopE2EServer(workspacePath, workspacePath, null, {
@@ -1538,7 +1545,9 @@ async function main() {
       })
       const servicesReady = Promise.all([
         executorBinary ?? control.guard(buildExecutor()),
-        control.guard(cloudEnvironment.startBackend()),
+        control.guard(
+          cloudEnvironment.startBackend({ seedCloudModels: desktopScenario?.requiresCloudModels })
+        ),
       ])
       if (
         desktopScenario?.preparesBundledRuntime &&

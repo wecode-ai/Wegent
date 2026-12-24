@@ -12,6 +12,8 @@ mod flexible_auth_error;
 pub mod headers;
 pub mod internal_auth;
 pub mod jwt_compat;
+pub mod marketplace_upload;
+pub mod personal_key;
 pub mod runtime_model_auth;
 pub mod sensitive_data;
 pub mod share_token;

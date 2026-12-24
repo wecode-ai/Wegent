@@ -17,13 +17,21 @@
 //! - local: `loop_item_service.list_attachments` — the item access check
 //!   (`loop_item_service.get`) followed by the `loop_items` attachment rows
 //!   ordered by `created_at DESC`.
-//!
-//! The recorded case is a local item with no attachments, so the response is
-//! `[]`.
 
 mod content;
 pub mod handler;
+mod import;
 
 mod external;
+pub use external::{
+    attachment_content_limited,
+    feedback::{delete_gitlab, upload_feedback, upload_gitlab},
+    list_external_attachments,
+};
 pub mod repository;
 pub(crate) mod response;
+
+mod upload;
+
+pub use response::AttachmentResponse;
+pub use upload::{AttachmentUpload, store_attachment};

@@ -729,30 +729,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn active_route_inventory_selects_assistant_share_operations() {
-        let config = crate::load_routes_config(std::path::Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../config/routes.toml"
-        )))
-        .unwrap();
-        let routes = crate::RouteTable::compile(config).unwrap();
-        assert!(routes.matches(&http::Method::POST, "/api/v1/assistant-shares"));
-        assert!(routes.matches(
-            &http::Method::PUT,
-            "/api/v1/cloud-projects/8201/personal-team-bindings/weekly"
-        ));
-        assert!(routes.matches(&http::Method::GET, "/api/v1/assistant-shares/7/team/weekly"));
-        assert!(routes.matches(
-            &http::Method::PATCH,
-            "/api/v1/assistant-shares/7/team/weekly"
-        ));
-        assert!(routes.matches(
-            &http::Method::DELETE,
-            "/api/v1/assistant-shares/team/weekly/recipients/8"
-        ));
-    }
-
-    #[test]
     fn direct_use_and_copy_are_independently_authorized() {
         let definition = serde_json::from_value(serde_json::json!({
             "kind":"assistant","definition":{"id":"data","name":"Data","prompt":"Review metrics"}

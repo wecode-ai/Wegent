@@ -14,7 +14,7 @@ use crate::plugins_installed::desired_capabilities::load_installed_plugins_for_i
 use crate::plugins_installed::plugin_sync_protocol::{self, PluginSyncState};
 use crate::plugins_installed::write_coordination::{business_revision, coordination_error};
 use crate::plugins_marketplace::db::{InstalledKindRow, KIND_COLUMNS};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 use wegent_plugin_store::PluginDeviceInstallationRow;
 
 use super::{
@@ -42,9 +42,10 @@ pub(super) async fn record_versioned_result<Q>(
     devices: Option<&DeviceIdentitySnapshot>,
     initial_version: (Option<i64>, i64),
     snapshot_fence: Option<&PluginSyncState>,
+    delta: bool,
 ) -> MysqlResult<()>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     let Some(metadata) = payload.get("plugin_sync") else {
         return Ok(());
@@ -57,7 +58,7 @@ where
     // Source `record_versioned_result` opens with `lock_plugin_sync_state` and
     // only checks the lease again at its `before_flush`/`before_commit`
     // boundaries; there is no ownership probe before this read.
-    let sync_state = plugin_sync_protocol::lock_plugin_sync_state(session, user_id).await?;
+    let mut sync_state = plugin_sync_protocol::lock_plugin_sync_state(session, user_id).await?;
     // Under READ COMMITTED a dispatch can advance the watermark between the
     // two reads. Return a retryable conflict before filtering stale entries,
     // even if that filter would leave no writes to trigger the commit CAS.
@@ -88,15 +89,27 @@ where
     let mut arguments = vec![crate::sql_support::StatementArg::Int(user_id)];
     arguments.extend(id_arguments);
     let installs: Vec<InstalledKindRow> = session.fetch_all(&statement, arguments).await?;
-    let current = load_installed_plugins_for_ids_with_devices(
-        session,
-        user_id,
-        device_id,
-        &ids,
-        devices,
-        result.device_binding.as_ref(),
-    )
-    .await
+    let current = if delta {
+        crate::plugins_installed::desired_capabilities::load_delta_plugins(
+            session,
+            user_id,
+            device_id,
+            &ids,
+            result.device_binding.as_ref(),
+            None,
+        )
+        .await
+    } else {
+        load_installed_plugins_for_ids_with_devices(
+            session,
+            user_id,
+            device_id,
+            &ids,
+            devices,
+            result.device_binding.as_ref(),
+        )
+        .await
+    }
     .map_err(build_failure)?;
     let current: HashMap<i64, Value> = current
         .into_iter()
@@ -112,6 +125,7 @@ where
         .map(|item| (SyncItem::text(&item.id).unwrap_or_default(), item.clone()))
         .collect();
     let mut flush = PendingFlush::default();
+    let mut acknowledged = Vec::new();
     for installed in &installs {
         if generation
             < plugin_sync_protocol::plugin_snapshot_watermark(
@@ -138,6 +152,7 @@ where
             if stable_plugin(desired) != stable_plugin(previous) {
                 continue;
             }
+            acknowledged.push((device_id, installed.id, generation));
             record_desired_install(
                 session, user_id, device_id, installed, result, item, &mut flush,
             )
@@ -149,6 +164,7 @@ where
             else {
                 continue;
             };
+            acknowledged.push((device_id, installed.id, generation));
             if result.success
                 && item
                     .as_ref()
@@ -176,6 +192,20 @@ where
         complete,
         &ids,
     );
+    if delta {
+        if let Some(guard) = guard {
+            guard.check().await?;
+        }
+        plugin_sync_protocol::flush_acknowledgement(
+            session,
+            user_id,
+            &mut sync_state,
+            &document,
+            &acknowledged,
+        )
+        .await?;
+        return flush.flush_with_guard(session, None).await;
+    }
     // Assigning the state document dirties the row even when every value is
     // unchanged, so the source's `before_flush` lease check runs before the
     // (possibly empty) flush.

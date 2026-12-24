@@ -32,7 +32,72 @@ const CANCEL_RESTART = '[data-testid="cancel-restart-device-button"]'
 const WAITING_ONLINE = /处于离线状态|is restarting and offline/i
 const RECOVERED = /重新在线|back online/i
 
+const CLOUD_WORK_LOADING_TEST_IDS = ['cloud-work-devices-loading', 'cloud-work-projects-loading']
+
+export async function observeWithoutCloudWorkLoading(
+  control,
+  { selector = '[data-testid="cloud-work-page"]', label },
+  action
+) {
+  await control.command('startTestIdPresenceObserver', selector, {
+    value: JSON.stringify(CLOUD_WORK_LOADING_TEST_IDS),
+  })
+  let stopped = false
+  try {
+    await action()
+    stopped = true
+    const result = JSON.parse(await control.command('stopTestIdPresenceObserver', 'body'))
+    assert.equal(
+      result.connected,
+      true,
+      `Cloud Work loading observer root detached during ${label}`
+    )
+    assert.deepEqual(
+      result.matchedTestIds,
+      [],
+      `Cloud Work unexpectedly flashed loading status (${result.matchedTestIds.join(', ')}) during ${label}`
+    )
+  } finally {
+    if (!stopped) {
+      await control.command('stopTestIdPresenceObserver', 'body').catch(() => undefined)
+    }
+  }
+}
+
+async function verifyDeviceRenameWithoutLoadingFlicker(control, deviceId, originalName) {
+  const renamed = `${originalName}-renamed`
+  const renameButton = `[data-testid="connection-rename-button-${deviceId}"]`
+  const renameInput = `[data-testid="connection-rename-input-${deviceId}"]`
+  const renameSave = `[data-testid="connection-rename-save-${deviceId}"]`
+  const deviceSelect = `[data-testid="cloud-work-select-${deviceId}"]`
+  const waitForExactName = expected =>
+    waitForCondition(
+      async () => (await control.command('getText', deviceSelect)).trim() === expected,
+      DEFAULT_STEP_TIMEOUT_MS,
+      `Device name did not update to "${expected}"`
+    )
+  await observeWithoutCloudWorkLoading(control, { label: 'cloud-device-rename' }, async () => {
+    await control.command('clickWhenEnabled', renameButton)
+    await control.command('fill', renameInput, { value: renamed })
+    await control.command('clickWhenEnabled', renameSave)
+    await control.command('waitFor', renameInput, {
+      visible: false,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await waitForExactName(renamed)
+    await control.command('clickWhenEnabled', renameButton)
+    await control.command('fill', renameInput, { value: originalName })
+    await control.command('clickWhenEnabled', renameSave)
+    await control.command('waitFor', renameInput, {
+      visible: false,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await waitForExactName(originalName)
+  })
+}
+
 async function useTerminal(control, deviceId = CLOUD_DEVICE_ID) {
+  await control.command('clickWhenEnabled', '[data-testid="cloud-work-select-' + deviceId + '"]')
   await control.command('click', `[data-testid="connection-terminal-button-${deviceId}"]`)
   await control.command('waitFor', TERMINAL_PANEL, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
 }
@@ -102,7 +167,14 @@ async function verifyUpgradeReminder(control, cloud) {
   await control.command('navigate', 'body', { value: '/cloud-work' })
   await useTerminal(control)
   await control.command('waitFor', UPGRADE_REMINDER, { visible: false, stableMs: 250 })
+  await control.command('clickWhenEnabled', '[data-testid="cloud-work-filter-offline"]')
+  await control.command('waitFor', `[data-testid="connection-device-${CLOUD_DEVICE_ID}"]`, {
+    visible: false,
+  })
+  await control.command('waitFor', TERMINAL_PANEL)
   await closeTerminal(control)
+  await control.command('waitFor', TERMINAL_PANEL, { visible: false })
+  await control.command('clickWhenEnabled', '[data-testid="cloud-work-filter-online"]')
 }
 
 async function verifyWorkspaceReminderActions(control, cloud, createProject) {
@@ -511,6 +583,10 @@ async function verifyUnconfiguredRestart(control, cloud, controls) {
 }
 
 async function openRestartDialog(control) {
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="cloud-work-select-' + CLOUD_DEVICE_ID + '"]'
+  )
   await control.command('click', `[data-testid="connection-more-button-${CLOUD_DEVICE_ID}"]`)
   await control.command('click', `[data-testid="connection-restart-menu-item-${CLOUD_DEVICE_ID}"]`)
 }
@@ -631,15 +707,35 @@ export async function verifyCloudDeviceLifecycleFlow(control, cloud, createProje
   )
   await control.command('navigate', 'body', { value: '/cloud-work' })
   await control.command('waitFor', deviceCard, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="cloud-work-select-' + CLOUD_DEVICE_ID + '"]'
+  )
   await control.command('waitFor', versionBadge, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
   await captureVerificationScreenshot(control, 'cloud-device-01-online.png')
   assert.match(await control.command('getText', versionBadge), /有新版本|update available/i)
+  await control.command(
+    'waitFor',
+    '[data-testid="cloud-work-projects-empty"], [data-testid^="cloud-work-project-"]',
+    { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
+  await verifyDeviceRenameWithoutLoadingFlicker(
+    control,
+    CLOUD_DEVICE_ID,
+    currentDevice.name || CLOUD_DEVICE_ID
+  )
 
   await verifyAssistantReminder(control, cloud)
   await simulateNextReminderDay(control)
-  await control.command('navigate', 'body', { value: '/cloud-work' })
-  await control.command('waitFor', deviceCard, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
-  await verifyCloudDeviceRestartFocus(control, cloud)
+  await observeWithoutCloudWorkLoading(
+    control,
+    { selector: 'body', label: 'cloud-work-revisit-available' },
+    async () => {
+      await control.command('navigate', 'body', { value: '/cloud-work' })
+      await control.command('waitFor', deviceCard, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+      await verifyCloudDeviceRestartFocus(control, cloud)
+    }
+  )
   await openRestartDialog(control)
   if (cloud.usePublicSandboxController) {
     await verifyUnconfiguredRestart(control, cloud, {
@@ -693,56 +789,65 @@ export async function verifyCloudDeviceLifecycleFlow(control, cloud, createProje
     assert.ok(confirmation.includes(testLatestVersion), 'Latest Executor version missing')
     assert.match(confirmation, /短暂离线|temporarily go offline/i)
     await captureVerificationScreenshot(control, 'cloud-device-restart-confirmation.png')
-    await control.command('click', '[data-testid="confirm-restart-device-button"]')
-    await waitForRestartStatus(
+    await observeWithoutCloudWorkLoading(
       control,
-      restartStatus,
-      /短暂离线|briefly go offline/i,
-      'The forced request did not show the temporary offline reminder'
-    )
-    assert.equal((await cloud.waitForSandboxRestartRequest()).sandboxId, MANAGED_CLOUD_SANDBOX_ID)
-    assert.equal(cloud.sandboxRestartRequestCount(), 1)
-    console.log('[cloud-device-lifecycle] Version badge confirmed a forced sandbox restart')
-    await assert.rejects(control.command('click', terminalButton), /disabled/)
-    await assert.rejects(control.command('click', moreButton), /disabled/)
-    await captureVerificationScreenshot(control, 'cloud-device-restart-pending.png')
+      { label: 'cloud-device-restart-polling' },
+      async () => {
+        await control.command('click', '[data-testid="confirm-restart-device-button"]')
+        await waitForRestartStatus(
+          control,
+          restartStatus,
+          /短暂离线|briefly go offline/i,
+          'The forced request did not show the temporary offline reminder'
+        )
+        assert.equal(
+          (await cloud.waitForSandboxRestartRequest()).sandboxId,
+          MANAGED_CLOUD_SANDBOX_ID
+        )
+        assert.equal(cloud.sandboxRestartRequestCount(), 1)
+        console.log('[cloud-device-lifecycle] Version badge confirmed a forced sandbox restart')
+        await assert.rejects(control.command('click', terminalButton), /disabled/)
+        await assert.rejects(control.command('click', moreButton), /disabled/)
+        await captureVerificationScreenshot(control, 'cloud-device-restart-pending.png')
 
-    restart.allowShutdown()
-    await waitForRestartStatus(
-      control,
-      restartStatus,
-      /处于离线状态|is restarting and offline/i,
-      'Wework did not observe the real Executor going offline'
-    )
-    for (const deviceId of [CLOUD_DEVICE_ID, SANDBOX_SIBLING_ID]) {
-      await cloud.waitForDeviceStatus(
-        deviceId,
-        'offline',
-        deviceId === CLOUD_DEVICE_ID
-          ? cloud.remoteExecutorLogPath
-          : cloud.remoteDockerExecutorLogPath
-      )
-    }
-    await assert.rejects(control.command('click', terminalButton), /disabled/)
-    await assert.rejects(control.command('click', moreButton), /disabled/)
-    await captureVerificationScreenshot(control, 'cloud-device-restart-offline.png')
+        restart.allowShutdown()
+        await waitForRestartStatus(
+          control,
+          restartStatus,
+          /处于离线状态|is restarting and offline/i,
+          'Wework did not observe the real Executor going offline'
+        )
+        for (const deviceId of [CLOUD_DEVICE_ID, SANDBOX_SIBLING_ID]) {
+          await cloud.waitForDeviceStatus(
+            deviceId,
+            'offline',
+            deviceId === CLOUD_DEVICE_ID
+              ? cloud.remoteExecutorLogPath
+              : cloud.remoteDockerExecutorLogPath
+          )
+        }
+        await assert.rejects(control.command('click', terminalButton), /disabled/)
+        await assert.rejects(control.command('click', moreButton), /disabled/)
+        await captureVerificationScreenshot(control, 'cloud-device-restart-offline.png')
 
-    restart.allowStartup()
-    await waitForRestartStatus(
-      control,
-      restartStatus,
-      /重新在线|back online/i,
-      'The cloud device card did not report recovery after the Executor reconnected'
+        restart.allowStartup()
+        await waitForRestartStatus(
+          control,
+          restartStatus,
+          /重新在线|back online/i,
+          'The cloud device card did not report recovery after the Executor reconnected'
+        )
+        await control.command('waitFor', terminalButton, {
+          enabled: true,
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
+        await control.command('waitFor', moreButton, {
+          enabled: true,
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
+        await captureVerificationScreenshot(control, 'cloud-device-restart-recovered.png')
+      }
     )
-    await control.command('waitFor', terminalButton, {
-      enabled: true,
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
-    await control.command('waitFor', moreButton, {
-      enabled: true,
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
-    await captureVerificationScreenshot(control, 'cloud-device-restart-recovered.png')
 
     const completed = await restart.finish()
     assert.equal(completed?.sibling.status, 'online')

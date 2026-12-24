@@ -367,6 +367,13 @@ impl RuntimeWorkRpcHandler {
         };
         let mut events = Vec::new();
         for mut event in pending {
+            if self.superseded_outcome_followup(user, &event) {
+                event["status"] = json!("handled");
+                store
+                    .save_stand_in_event(user, &event)
+                    .map_err(settings_error)?;
+                continue;
+            }
             if event["kind"] == "connection"
                 && !inquiries.is_empty()
                 && source_provider(&event["source"])
@@ -712,6 +719,14 @@ impl RuntimeWorkRpcHandler {
             })
             .collect::<Result<_, _>>()?;
         let kind = required(action, "kind")?;
+        if selected.len() == 1 && self.superseded_outcome_followup(user, &selected[0]) {
+            let mut event = selected.into_iter().next().unwrap();
+            event["status"] = json!("handled");
+            store
+                .save_stand_in_event(user, &event)
+                .map_err(settings_error)?;
+            return Ok(Some(json!({"success":true,"superseded":true})));
+        }
         let mut result = json!({"success":true});
         match kind {
             "suggest_action" => {
@@ -1277,9 +1292,16 @@ impl RuntimeWorkRpcHandler {
                 .personal_stand_in(user, &self.device_id)
                 .map_err(settings_error)?;
             let gate = self.task_send_gate(&format!("automation-operation:{}", run.automation_id));
-            let _guard = gate.lock().await;
-            self.dispatch_arrangement(&run, &settings).await?;
-            return Ok(json!({"success":true}));
+            // Poll calendar admission off the coordinator stack. Keep the operation
+            // locked until the sender stops, even if the coordinator is cancelled.
+            let guard = gate.lock_owned().await;
+            let handler = self.clone();
+            return super::dispatch::isolated_admission(move || async move {
+                let _guard = guard;
+                handler.dispatch_arrangement(&run, &settings).await?;
+                Ok(json!({"success":true}))
+            })
+            .await;
         }
         if events.iter().any(|event| event["kind"] == "assignment") {
             if events.len() != 1 {

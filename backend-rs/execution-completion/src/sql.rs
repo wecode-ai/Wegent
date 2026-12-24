@@ -120,6 +120,6 @@ pub fn team_by_owner() -> &'static str {
      kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
      kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
      kinds.updated_at AS kinds_updated_at \nFROM kinds \n\
-     WHERE kinds.user_id = ? AND kinds.kind = 'Team' AND kinds.namespace = ? \
-     AND kinds.name = ? AND kinds.is_active IS true \n LIMIT 1"
+     WHERE kinds.user_id = ? AND kinds.kind = 'Team' AND kinds.name = ? \
+     AND kinds.namespace = ? AND kinds.is_active IS true \n LIMIT 1"
 }

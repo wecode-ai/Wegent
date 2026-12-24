@@ -26,18 +26,22 @@ const test = base.extend<{
       const state = <T>(operation: string): T => {
         if (!process.env.DATABASE_URL) throw new Error('Share E2E requires isolated DATABASE_URL')
         return JSON.parse(
-          execFileSync('uv', ['run', '--no-sync', 'python', 'tests/e2e/legacy_share_state.py'], {
-            cwd: resolve(process.cwd(), '../backend'),
-            env: { ...process.env, PYTHONPATH: '.:..' },
-            encoding: 'utf8',
-            timeout: 30_000,
-            input: JSON.stringify({
-              operation,
-              prefix,
-              owner: ADMIN_USER.username,
-              viewer: REGULAR_USER.username,
-            }),
-          })
+          execFileSync(
+            'uv',
+            ['run', '--no-sync', 'python', '../backend-rs/tests/e2e/legacy_share_state.py'],
+            {
+              cwd: resolve(process.cwd(), '../backend'),
+              env: { ...process.env, PYTHONPATH: '../backend-rs/tests/.legacy:.:..' },
+              encoding: 'utf8',
+              timeout: 30_000,
+              input: JSON.stringify({
+                operation,
+                prefix,
+                owner: ADMIN_USER.username,
+                viewer: REGULAR_USER.username,
+              }),
+            }
+          )
         ) as T
       }
       let seeded = false

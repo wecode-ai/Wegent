@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-Celery application configuration for Subscription Scheduler.
+Celery application configuration for knowledge jobs and Code Wiki plans.
 
 This module configures Celery for distributed task execution,
 separating trigger from execution to enable parallel processing
@@ -56,34 +56,6 @@ def build_beat_schedule() -> dict:
             "task": "app.tasks.subscription_tasks.check_due_subscriptions",
             "schedule": float(settings.FLOW_SCHEDULER_INTERVAL_SECONDS),
         },
-        "scan-robot-queue": {
-            "task": "app.tasks.robot_queue_tasks.scan_robot_queue",
-            "schedule": float(settings.ROBOT_QUEUE_SCAN_INTERVAL_SECONDS),
-            "options": {
-                # A maintenance scan older than one interval has been replaced
-                # by a newer scan and must not delay execution tasks.
-                "expires": float(settings.ROBOT_QUEUE_SCAN_INTERVAL_SECONDS),
-                "priority": 0,
-            },
-        },
-        "check-due-project-automations": {
-            "task": "app.tasks.project_automation_tasks.check_due_project_automations",
-            "schedule": float(settings.FLOW_SCHEDULER_INTERVAL_SECONDS),
-        },
-        "check-pending-project-incoming-events": {
-            "task": (
-                "app.tasks.project_automation_tasks."
-                "check_pending_project_incoming_events"
-            ),
-            "schedule": float(settings.FLOW_SCHEDULER_INTERVAL_SECONDS),
-        },
-        "check-due-project-event-subscriptions": {
-            "task": (
-                "app.tasks.project_automation_tasks."
-                "check_due_project_event_subscriptions"
-            ),
-            "schedule": float(settings.FLOW_SCHEDULER_INTERVAL_SECONDS),
-        },
         "scan-stale-index-tasks": {
             "task": "app.tasks.knowledge_tasks.scan_stale_index_tasks",
             "schedule": 5 * 60,  # every 5 minutes
@@ -97,10 +69,6 @@ def build_beat_schedule() -> dict:
         "sync-external-documents": {
             "task": "app.tasks.external_document_sync_tasks.sync_external_documents",
             "schedule": crontab.from_string(settings.EXTERNAL_DOC_SYNC_CRON),
-        },
-        "sync-plugin-upstreams": {
-            "task": "app.tasks.plugin_marketplace_tasks.sync_plugin_upstreams",
-            "schedule": 6 * 60 * 60,
         },
     }
 
@@ -124,11 +92,6 @@ celery_app = Celery(
         "app.tasks.knowledge_tasks",
         "app.tasks.external_document_sync_tasks",
         "app.tasks.dingtalk_auto_sync_tasks",
-        "app.tasks.robot_queue_tasks",
-        "app.tasks.project_automation_tasks",
-        "app.tasks.plugin_marketplace_tasks",
-        "app.tasks.collaboration_tasks",
-        "app.tasks.video_tasks",
     ],
 )
 
@@ -178,6 +141,8 @@ celery_app.conf.update(
 
 
 # Configure Celery logging to use the same format as backend (with request_id)
+
+
 def _apply_backend_format(logger: logging.Logger) -> None:
     """
     Apply backend log format to all existing handlers of *logger*,
@@ -228,16 +193,6 @@ def setup_celery_task_logger(logger, *args, **kwargs):
     and write to the rotating log file.
     """
     _apply_backend_format(logger)
-
-
-@worker_process_init.connect
-def register_subscription_completion_handlers(*args, **kwargs):
-    """Keep subscription completion handling active in standalone workers."""
-    from app.tasks.subscription_tasks import (
-        _ensure_subscription_task_event_handlers_registered,
-    )
-
-    _ensure_subscription_task_event_handlers_registered()
 
 
 @worker_process_init.connect

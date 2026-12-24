@@ -5,9 +5,11 @@
   "type": "module",
   "exports": {
     "./runner-selection": "./src/runner-selection.ts",
+    "./project-integrations/connector": "./src/project-integrations/connector.ts",
+    "./project-integrations/protocol": "./src/project-integrations/protocol.ts",
+    "./project-integrations": "./src/project-integrations/index.ts",
     "./project-workbench": "./src/project-workbench/index.ts",
     "./weworkLinks": "./src/weworkLinks.ts",
-    "./platform-task-continuation": "./src/platform-task-continuation.ts",
     "./workbench-layout": "./src/workbench-layout.ts",
     "./tailwind-preset": "./tailwind-preset.js",
     ".": {
@@ -491,6 +493,7 @@
       "types": "./src/controls/RangeSlider.tsx",
       "import": "./src/controls/RangeSlider.tsx"
     },
+    "./controls/ListPagination": "./src/controls/ListPagination.tsx",
     "./controls/SegmentedControl": {
       "types": "./src/controls/SegmentedControl.tsx",
       "import": "./src/controls/SegmentedControl.tsx"
@@ -558,6 +561,10 @@
     "./controls/DeleteIconButton": {
       "types": "./src/controls/DeleteIconButton.tsx",
       "import": "./src/controls/DeleteIconButton.tsx"
+    },
+    "./controls/PanelActionRow": {
+      "types": "./src/controls/PanelActionRow.tsx",
+      "import": "./src/controls/PanelActionRow.tsx"
     },
     "./controls/IconButton": {
       "types": "./src/controls/IconButton.tsx",
@@ -646,6 +653,8 @@
   },
   "dependencies": {
     "@chenglou/pretext": "0.0.8",
+    "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
+    "@noble/hashes": "2.0.1",
     "@panzoom/panzoom": "4.6.2",
     "@pierre/highlights": "0.4.0",
     "@streamdown/math": "1.0.3",
@@ -655,6 +664,7 @@
     "@wegent/chat-core": "workspace:*",
     "class-variance-authority": "^0.7.1",
     "dompurify": "3.4.13",
+    "es-module-lexer": "2.1.0",
     "fflate": "0.8.3",
     "jszip": "3.10.1",
     "katex": "0.16.47",
@@ -668,6 +678,7 @@
     "prosemirror-state": "^1.4.4",
     "prosemirror-tables": "^1.8.5",
     "prosemirror-view": "^1.42.0",
+    "quickjs-emscripten-core": "0.32.0",
     "react-markdown": "^10.1.0",
     "rehype-sanitize": "6.0.0",
     "remark-breaks": "^4.0.0",

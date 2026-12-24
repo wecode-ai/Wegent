@@ -55,6 +55,7 @@ mod provider;
 pub use page_cache::{IssuePageCache, PageCacheKey, new_issue_page_cache};
 pub use provider::ProviderError;
 pub use provider::get_issue;
+pub(crate) use provider::selected_issues;
 
 use projection::{LoopItemResponse, issue_response_for_caller};
 use provider::request_issue_page;
@@ -562,15 +563,46 @@ enum IssueLabel {
     Other(serde::de::IgnoredAny),
 }
 
+pub fn with_parent(description: &str, parent: Option<&str>) -> String {
+    let content = description
+        .lines()
+        .filter(|line| !line.trim_start().starts_with(PARENT_MARKER))
+        .collect::<Vec<_>>()
+        .join("\n");
+    match parent.filter(|s| !s.is_empty()) {
+        Some(id) => format!("{}\n\n{PARENT_MARKER} {id}", content.trim_end())
+            .trim()
+            .to_owned(),
+        None => content.trim_end().to_owned(),
+    }
+}
+
 impl PageIssue {
-    /// Provider descriptions omit the parent marker stored in the issue body.
-    pub fn description(&self, provider: &str) -> String {
-        let body = if provider == "github" {
+    pub(crate) fn attachment_time(&self, existing: bool) -> Option<&str> {
+        self.updated_at
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if existing {
+                    self.created_at.as_deref().filter(|s| !s.is_empty())
+                } else {
+                    None
+                }
+            })
+    }
+
+    pub fn raw_body(&self, provider: &str) -> &str {
+        if provider == "github" {
             self.body.as_deref()
         } else {
             self.description.as_deref()
-        };
-        body.unwrap_or_default()
+        }
+        .unwrap_or_default()
+    }
+
+    /// Provider descriptions omit the parent marker stored in the issue body.
+    pub fn description(&self, provider: &str) -> String {
+        self.raw_body(provider)
             .lines()
             .filter(|line| !line.trim().starts_with(PARENT_MARKER))
             .collect::<Vec<_>>()

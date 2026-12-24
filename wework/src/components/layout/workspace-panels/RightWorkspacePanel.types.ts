@@ -23,6 +23,7 @@ import {
   type EmbeddedBrowserPageState,
 } from '@/lib/embedded-browser'
 
+import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { DeviceInfo, ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import type { GitPatchAction } from '@/api/environment'
 import type { DesktopReviewState } from '../desktopWorkbenchPaneTypes'
@@ -111,6 +112,7 @@ export interface RightWorkspacePanelProps {
   openTabs: RightWorkspacePanelTab[]
   currentProject: ProjectWithTasks | null
   canBrowseFiles: boolean
+  projectChatOverride?: WorkbenchPaneContextValue['projectChat']
   currentRuntimeTask: RuntimeTaskAddress | null
   devices: DeviceInfo[]
   workspaceTarget: WorkspaceTarget | null
@@ -188,6 +190,7 @@ export interface RightWorkspacePanelProps {
   onOpenReviewSourceFile?: (path: string, lineStart?: number, lineEnd?: number) => void
   onApplyReviewPatch?: (action: GitPatchAction, patch: string) => Promise<void>
   onRestoreConversation?: () => void
+  onForwardToMainComposer?: (text: string) => void
   getChatInitialInput?: (tab: RightWorkspaceChatTab) => string | undefined
   getChatInitialAddress?: (tab: RightWorkspaceChatTab) => RuntimeTaskAddress | null | undefined
   onChatAddressChange?: (tab: RightWorkspaceChatTab, address: RuntimeTaskAddress | null) => void

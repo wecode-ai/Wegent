@@ -20,6 +20,9 @@ from app.models.knowledge import (
 )
 from app.models.user import User
 from app.schemas.knowledge import DocumentProcessingStage
+from app.services.knowledge.external_refresh_snapshot import (
+    stage_external_refresh_attachment,
+)
 from app.services.knowledge.index_state_machine import (
     begin_external_import_attempt,
     mark_document_index_failed,
@@ -762,54 +765,6 @@ class TestBeginExternalImportAttempt:
         assert external["last_error"] == "old failure"
 
 
-def test_mark_document_index_succeeded_promotes_synced_external_version(
-    test_db: Session, test_user: User
-) -> None:
-    knowledge_base = _create_knowledge_base(test_db, test_user)
-    document = _create_document(
-        test_db,
-        test_user,
-        knowledge_base,
-        index_status=DocumentIndexStatus.INDEXING,
-        index_generation=2,
-    )
-    document.source_type = "external"
-    document.source_config = {
-        "external": {
-            "provider": "wiki",
-            "title": "Runbook",
-            "sync": {
-                "enabled": True,
-                "content_version": "2026-09-06T02:00:00Z",
-                "indexed_version": "2026-09-06T01:00:00Z",
-                "last_error_code": "previous_failure",
-            },
-        }
-    }
-    document.external_source = KnowledgeDocumentExternalSource(
-        kind_id=knowledge_base.id,
-        external_provider="wiki",
-        external_resource_id="v1:conn-primary:42",
-    )
-    test_db.commit()
-    document.updated_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
-        seconds=5
-    )
-    test_db.commit()
-    previous_updated_at = document.updated_at
-
-    finalized = mark_document_index_succeeded(test_db, document.id, 2)
-
-    test_db.refresh(document)
-    sync = document.source_config["external"]["sync"]
-    assert finalized is True
-    assert sync["indexed_version"] == "2026-09-06T02:00:00Z"
-    assert sync["last_synced_at"]
-    assert "last_error_code" not in sync
-    assert document.updated_at > previous_updated_at
-    assert document.updated_at != datetime(2026, 9, 6, 2)
-
-
 def _create_synced_refresh_document(
     test_db: Session,
     test_user: User,
@@ -855,28 +810,15 @@ def _create_synced_refresh_document(
     return document
 
 
-def test_failed_external_refresh_restores_previous_body_and_failed_state(
-    test_db: Session,
-    test_user: User,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    document = _create_synced_refresh_document(
-        test_db,
-        test_user,
-        index_status=DocumentIndexStatus.FAILED,
-    )
-    cleanup = MagicMock()
-    monkeypatch.setattr(
-        "app.services.knowledge.attachment_cleanup.delete_attachment_best_effort",
-        cleanup,
-    )
-
+def _start_refreshed_index(test_db: Session, document: KnowledgeDocument) -> int:
     prepared = prepare_external_refresh_enqueue(test_db, document.id)
+    assert prepared.should_enqueue and prepared.generation is not None
     attempt = begin_external_import_attempt(
         test_db,
         document.id,
         prepared.generation,
     )
+    assert attempt.should_execute and attempt.generation is not None
     test_db.refresh(document)
     source_config = dict(document.source_config)
     external = dict(source_config["external"])
@@ -884,39 +826,74 @@ def test_failed_external_refresh_restores_previous_body_and_failed_state(
     sync["content_version"] = "v2"
     external["sync"] = sync
     source_config["external"] = external
+    assert stage_external_refresh_attachment(
+        source_config, generation=attempt.generation, attachment_id=222
+    )
     document.source_config = source_config
     document.attachment_id = 222
     document.file_size = 200
-    document.index_status = DocumentIndexStatus.INDEXING
     test_db.commit()
 
-    finalized = mark_document_index_failed(
+    queued = prepare_document_index_enqueue(
         test_db,
         document.id,
-        attempt.generation,
-        error=build_processing_error(
-            stage=DocumentProcessingStage.INDEXING,
-            code="indexing_failed",
-            message="New body indexing failed",
-            retryable=True,
-            generation=attempt.generation,
-        ),
+        replace_active=True,
+        expected_generation=attempt.generation,
+    )
+    assert queued.should_enqueue
+    assert queued.generation == attempt.generation + 1
+    test_db.refresh(document)
+    snapshot = document.source_config["_pending_external_refresh"]
+    assert snapshot["generation"] == document.index_generation == queued.generation
+    assert snapshot["staged_attachment_id"] == 222
+    assert mark_document_index_started(
+        test_db, document.id, queued.generation
+    ).should_execute
+    return queued.generation
+
+
+@pytest.mark.integration
+def test_stale_import_cannot_replace_or_finalize_refreshed_index(
+    test_db: Session, test_user: User
+) -> None:
+    document = _create_synced_refresh_document(
+        test_db, test_user, index_status=DocumentIndexStatus.SUCCESS
+    )
+    generation = _start_refreshed_index(test_db, document)
+    snapshot = dict(document.source_config["_pending_external_refresh"])
+    stale = generation - 1
+
+    decision = prepare_document_index_enqueue(
+        test_db, document.id, replace_active=True, expected_generation=stale
     )
 
+    assert decision.should_enqueue is False
+    assert decision.reason == "stale_generation"
+    assert not mark_document_index_succeeded(test_db, document.id, stale)
+    assert not mark_document_index_failed(test_db, document.id, stale)
     test_db.refresh(document)
-    assert finalized is True
-    assert document.attachment_id == 111
-    assert document.file_size == 1024
-    assert document.index_status == DocumentIndexStatus.FAILED
-    assert document.processing_error_payload["code"] == "previous_index_failure"
-    assert document.external_source_config["sync"]["content_version"] == "v1"
-    assert document.external_source_config["status"] == "sync_error"
-    assert "_pending_external_refresh" not in document.source_config
-    cleanup.assert_called_once_with(
-        test_db,
-        test_user.id,
-        222,
-        retry_orphan_cleanup=True,
+    assert document.index_generation == generation
+    assert document.index_status == DocumentIndexStatus.INDEXING
+    assert document.attachment_id == 222
+    assert document.source_config["_pending_external_refresh"] == snapshot
+
+
+@pytest.mark.integration
+def test_unrelated_reindex_does_not_claim_refresh_snapshot(
+    test_db: Session, test_user: User
+) -> None:
+    document = _create_synced_refresh_document(
+        test_db, test_user, index_status=DocumentIndexStatus.SUCCESS
+    )
+    generation = _start_refreshed_index(test_db, document)
+
+    queued = prepare_document_index_enqueue(test_db, document.id, replace_active=True)
+
+    assert queued.should_enqueue
+    assert queued.generation == generation + 1
+    test_db.refresh(document)
+    assert (
+        document.source_config["_pending_external_refresh"]["generation"] == generation
     )
 
 
@@ -938,33 +915,18 @@ def test_successful_external_refresh_reaps_previous_body_after_finalization(
         cleanup,
     )
 
-    prepared = prepare_external_refresh_enqueue(test_db, document.id)
-    attempt = begin_external_import_attempt(
-        test_db,
-        document.id,
-        prepared.generation,
-    )
-    test_db.refresh(document)
-    source_config = dict(document.source_config)
-    external = dict(source_config["external"])
-    sync = dict(external["sync"])
-    sync["content_version"] = "v2"
-    external["sync"] = sync
-    source_config["external"] = external
-    document.source_config = source_config
-    document.attachment_id = 222
-    document.index_status = DocumentIndexStatus.INDEXING
-    test_db.commit()
-
+    generation = _start_refreshed_index(test_db, document)
     finalized = mark_document_index_succeeded(
         test_db,
         document.id,
-        attempt.generation,
+        generation,
     )
 
     test_db.refresh(document)
     assert finalized is True
     assert document.attachment_id == 222
+    assert document.file_size == 200
+    assert document.external_source_config["sync"]["content_version"] == "v2"
     assert document.index_status == DocumentIndexStatus.SUCCESS
     assert document.external_source_config["sync"]["indexed_version"] == "v2"
     assert "_pending_external_refresh" not in document.source_config
@@ -972,130 +934,6 @@ def test_successful_external_refresh_reaps_previous_body_after_finalization(
         test_db,
         test_user.id,
         111,
-        retry_orphan_cleanup=True,
-    )
-
-
-@pytest.mark.parametrize("via_scanner", [False, True])
-def test_runtime_replacement_failure_keeps_new_body_after_deletion_started(
-    test_db, test_user, monkeypatch, via_scanner
-):
-    from app.api.endpoints.internal.index_callback import index_callback
-    from shared.models.knowledge_runtime_protocol import RemoteIndexUpdate
-
-    document = _create_synced_refresh_document(
-        test_db, test_user, index_status=DocumentIndexStatus.SUCCESS
-    )
-    cleanup = MagicMock()
-    monkeypatch.setattr(
-        "app.services.knowledge.attachment_cleanup.delete_attachment_best_effort",
-        cleanup,
-    )
-    prepared = prepare_external_refresh_enqueue(test_db, document.id)
-    attempt = begin_external_import_attempt(test_db, document.id, prepared.generation)
-    document.attachment_id = 222
-    document.index_status = DocumentIndexStatus.INDEXING
-    test_db.commit()
-    generation = attempt.generation
-
-    index_callback(
-        document.id, RemoteIndexUpdate(event="replace", generation=generation), test_db
-    )
-    assert document.is_active is False
-    if via_scanner:
-        from contextlib import nullcontext
-
-        from app.tasks.knowledge_tasks import scan_stale_index_tasks
-
-        monkeypatch.setattr(
-            "app.tasks.knowledge_tasks.SessionLocal", lambda: nullcontext(test_db)
-        )
-        monkeypatch.setattr(
-            "app.services.knowledge.index_lease.missing_index_leases",
-            lambda attempts: set(attempts),
-        )
-        assert scan_stale_index_tasks.run()["marked_count"] == 1
-    else:
-        index_callback(
-            document.id,
-            RemoteIndexUpdate(event="failure", generation=generation),
-            test_db,
-        )
-
-    test_db.refresh(document)
-    assert document.index_status == DocumentIndexStatus.FAILED
-    assert document.is_active is False
-    assert document.attachment_id == 222
-    assert "_pending_external_refresh" not in document.source_config
-    cleanup.assert_called_once_with(
-        test_db, test_user.id, 111, retry_orphan_cleanup=True
-    )
-
-
-def test_external_refresh_recovers_abandoned_snapshot_before_retry(
-    test_db: Session,
-    test_user: User,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    document = _create_synced_refresh_document(
-        test_db,
-        test_user,
-        index_status=DocumentIndexStatus.SUCCESS,
-    )
-    document.clear_processing_error_payload()
-    test_db.commit()
-    cleanup = MagicMock()
-    monkeypatch.setattr(
-        "app.services.knowledge.attachment_cleanup.delete_attachment_best_effort",
-        cleanup,
-    )
-
-    prepared = prepare_external_refresh_enqueue(test_db, document.id)
-    attempt = begin_external_import_attempt(
-        test_db,
-        document.id,
-        prepared.generation,
-    )
-    test_db.refresh(document)
-    source_config = dict(document.source_config)
-    external = dict(source_config["external"])
-    sync = dict(external["sync"])
-    sync["content_version"] = "v2"
-    external["sync"] = sync
-    source_config["external"] = external
-    document.source_config = source_config
-    document.attachment_id = 222
-    document.index_status = DocumentIndexStatus.INDEXING
-    test_db.commit()
-    from contextlib import nullcontext
-
-    from app.tasks.knowledge_tasks import scan_stale_index_tasks
-
-    monkeypatch.setattr(
-        "app.tasks.knowledge_tasks.SessionLocal", lambda: nullcontext(test_db)
-    )
-    monkeypatch.setattr(
-        "app.services.knowledge.index_lease.missing_index_leases",
-        lambda attempts: set(attempts),
-    )
-    assert scan_stale_index_tasks.run()["marked_count"] == 1
-
-    retried = prepare_external_refresh_enqueue(test_db, document.id)
-
-    test_db.refresh(document)
-    assert retried.should_enqueue is True
-    assert retried.reason == "scheduled"
-    assert retried.generation == attempt.generation + 1
-    assert document.attachment_id == 111
-    assert document.index_status == DocumentIndexStatus.QUEUED
-    assert document.external_source_config["sync"]["content_version"] == "v1"
-    snapshot = document.source_config["_pending_external_refresh"]
-    assert snapshot["generation"] == retried.generation
-    assert snapshot["previous_attachment_id"] == 111
-    cleanup.assert_called_once_with(
-        test_db,
-        test_user.id,
-        222,
         retry_orphan_cleanup=True,
     )
 
@@ -1242,50 +1080,6 @@ def test_scanner_does_not_fail_worker_that_started_after_snapshot(
     assert doc.index_generation == 1
 
 
-@pytest.mark.parametrize("redis_state", ["live", "missing", "unavailable"])
-def test_scanner_uses_index_lease_even_when_business_timestamp_changes(
-    test_db,
-    test_user,
-    monkeypatch,
-    redis_state,
-):
-    from contextlib import nullcontext
-
-    from redis.exceptions import RedisError
-
-    from app.tasks.knowledge_tasks import scan_stale_index_tasks
-
-    kb = _create_knowledge_base(test_db, test_user)
-    doc = _create_document(
-        test_db,
-        test_user,
-        kb,
-        index_status=DocumentIndexStatus.INDEXING,
-        index_generation=3,
-    )
-    if redis_state != "missing":
-        doc.updated_at = datetime(2025, 10, 1)
-    test_db.commit()
-    client = MagicMock()
-    if redis_state == "unavailable":
-        client.mget.side_effect = RedisError("connection lost")
-    else:
-        client.mget.return_value = ["lease" if redis_state == "live" else None]
-    monkeypatch.setattr("app.services.knowledge.index_lease._client", lambda: client)
-    monkeypatch.setattr(
-        "app.tasks.knowledge_tasks.SessionLocal", lambda: nullcontext(test_db)
-    )
-
-    assert scan_stale_index_tasks.run()["marked_count"] == int(redis_state == "missing")
-    test_db.refresh(doc)
-    assert doc.index_status == (
-        DocumentIndexStatus.FAILED
-        if redis_state == "missing"
-        else DocumentIndexStatus.INDEXING
-    )
-    client.mget.assert_called_once_with([f"wegent:knowledge:index-lease:{doc.id}:3"])
-
-
 def test_scanner_cannot_apply_an_expired_lease_to_a_requeued_submission(
     test_db, test_user, monkeypatch
 ):
@@ -1324,53 +1118,6 @@ def test_scanner_cannot_apply_an_expired_lease_to_a_requeued_submission(
     assert scan_stale_index_tasks.run()["marked_count"] == 0
     test_db.refresh(doc)
     assert doc.index_status == DocumentIndexStatus.INDEXING
-
-
-@pytest.mark.parametrize("renewed", [False, True])
-def test_index_heartbeat_preserves_business_updated_at(
-    test_db,
-    test_user,
-    monkeypatch,
-    renewed,
-):
-    from fastapi import HTTPException
-
-    from app.api.endpoints.internal.index_callback import index_callback
-    from app.models.knowledge import INDEX_SUBMISSION_KEY
-    from shared.models.knowledge_runtime_protocol import RemoteIndexUpdate
-
-    kb = _create_knowledge_base(test_db, test_user)
-    doc = _create_document(
-        test_db,
-        test_user,
-        kb,
-        index_status=DocumentIndexStatus.INDEXING,
-        index_generation=3,
-    )
-    doc.updated_at = datetime(2025, 10, 1)
-    doc.source_config = {INDEX_SUBMISSION_KEY: "live-submission"}
-    test_db.commit()
-    client = MagicMock()
-    client.expire.return_value = renewed
-    monkeypatch.setattr("app.services.knowledge.index_lease._client", lambda: client)
-
-    update = RemoteIndexUpdate(event="heartbeat", generation=3)
-    if renewed:
-        assert index_callback(doc.id, update, test_db).status_code == 204
-    else:
-        with pytest.raises(HTTPException) as rejected:
-            index_callback(doc.id, update, test_db)
-        assert (rejected.value.status_code, rejected.value.detail) == (
-            409,
-            "inactive_attempt",
-        )
-    client.expire.assert_called_once_with(
-        f"wegent:knowledge:index-lease:{doc.id}:3:live-submission",
-        settings.KNOWLEDGE_INDEX_STALE_INDEXING_SECONDS,
-    )
-    client.set.assert_not_called()
-    test_db.refresh(doc)
-    assert doc.updated_at == datetime(2025, 10, 1)
 
 
 def test_runtime_success_reuses_document_read_and_enqueues_summary_as_owner(

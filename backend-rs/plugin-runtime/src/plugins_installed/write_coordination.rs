@@ -29,6 +29,7 @@ pub(crate) use native::{
 };
 pub(super) use scoped::BatchLeasePoll;
 pub(crate) use scoped::installation_write_revision;
+pub(super) use scoped::{installation_scope, installed_write_name};
 
 const LEASE_SECONDS: u64 = 180;
 pub(super) const ACQUIRE_WAIT: Duration = Duration::from_secs(3);
@@ -40,7 +41,7 @@ pub(super) const ACQUIRE_WAIT: Duration = Duration::from_secs(3);
 const ACQUIRE_RETRY: Duration = Duration::from_millis(100);
 // A bounded operation avoids keeping a renewal task alive after cancellation.
 // Business-record revision checks reject conflicting suspended writers.
-const OPERATION_BUDGET: Duration = Duration::from_secs(20);
+pub(super) const OPERATION_BUDGET: Duration = Duration::from_secs(20);
 /// redis-py `Lock.release`'s immutable Lua bytes, verbatim from
 use wegent_backend_persistence::redis_lock::{RELEASE_SCRIPT, RELEASE_SHA};
 const POLICY_QUERY: &str = "SELECT id, json, is_active FROM kinds WHERE user_id = ? AND kind = \

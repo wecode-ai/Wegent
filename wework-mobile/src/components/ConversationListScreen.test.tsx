@@ -1,3 +1,17 @@
+const delayedWrite = vi.hoisted(() => vi.fn<() => Promise<void>>())
+const storedPins = vi.hoisted(() => new Map<string, string>())
+vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'sha256' },
+  digestStringAsync: async (_: string, scope: string) => scope,
+}))
+vi.mock('expo-secure-store', () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'local',
+  getItemAsync: async (key: string) => storedPins.get(key) ?? null,
+  setItemAsync: async (key: string, value: string) => {
+    await delayedWrite()
+    storedPins.set(key, value)
+  },
+}))
 vi.mock('./ConversationMenu', () => ({
   ConversationMenu: (props: {
     renderRow?: (input: object) => React.ReactNode
@@ -17,7 +31,7 @@ vi.mock('./SwipeArchiveRow', () => ({
 }))
 vi.mock('./ProjectMenu', () => ({ ProjectMenu: 'ProjectMenu' }))
 import React from 'react'
-import { FlatList, Keyboard, ScrollView, StyleSheet, View } from 'react-native'
+import { VirtualizedList, Keyboard, ScrollView, StyleSheet, View } from 'react-native'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -77,14 +91,20 @@ vi.mock('react-native', () => ({
     React.useImperativeHandle(ref, () => ({ scrollTo: environment.scrollDeviceStrip }))
     return React.createElement('View', props)
   },
-  FlatList: ({
+  VirtualizedList: ({
     data,
+    getItem,
+    getItemCount,
+    keyExtractor,
     renderItem,
     ListHeaderComponent,
     ListEmptyComponent,
     testID,
   }: {
-    data: unknown[]
+    data: unknown
+    getItem: (data: unknown, index: number) => unknown
+    getItemCount: (data: unknown) => number
+    keyExtractor: (item: unknown) => string
     renderItem: (value: { item: unknown }) => React.ReactNode
     ListHeaderComponent?: React.ReactNode
     ListEmptyComponent?: React.ReactNode
@@ -92,10 +112,11 @@ vi.mock('react-native', () => ({
   }) => (
     <View testID={testID}>
       {ListHeaderComponent}
-      {!data.length ? ListEmptyComponent : null}
-      {data.map((item, index) => (
-        <React.Fragment key={index}>{renderItem({ item })}</React.Fragment>
-      ))}
+      {!getItemCount(data) ? ListEmptyComponent : null}
+      {Array.from({ length: Math.min(getItemCount(data), 20) }, (_, index) => {
+        const item = getItem(data, index)
+        return <React.Fragment key={keyExtractor(item)}>{renderItem({ item })}</React.Fragment>
+      })}
     </View>
   ),
 }))
@@ -134,6 +155,7 @@ describe('new conversation controls', () => {
   afterEach(async () => {
     if (renderer) await act(() => renderer.unmount())
     setDiagnosticRecording(false)
+    storedPins.clear()
     environment.platform = 'ios'
     environment.keyboardVisible = false
     vi.clearAllMocks()
@@ -156,6 +178,7 @@ describe('new conversation controls', () => {
       <ConversationListScreen
         failures={[]}
         onRetryFailure={vi.fn()}
+        devicePinScope="user-a"
         devices={devices}
         conversations={conversations}
         workspaces={workspaces}
@@ -220,7 +243,9 @@ describe('new conversation controls', () => {
   it('does not attach list layout diagnostics while recording is disabled', async () => {
     setDiagnosticRecording(false)
     await render([computer])
-    expect(renderer.root.findAllByType(FlatList).every(list => !list.props.onLayout)).toBe(true)
+    expect(renderer.root.findAllByType(VirtualizedList).every(list => !list.props.onLayout)).toBe(
+      true
+    )
   })
 
   it('refreshes the device inventory independently without refreshing conversations', async () => {
@@ -328,6 +353,69 @@ describe('new conversation controls', () => {
     expect(renderer.root.findByType('TextInput' as never).props.testID).toBe('conversation-search')
   })
 
+  it('retains pending pins across a disconnect and serializes the next selection', async () => {
+    const gate = Promise.withResolvers<void>()
+    delayedWrite.mockReturnValueOnce(gate.promise)
+    const { pressable, rerender } = await render([computer, { ...computer, device_id: 'b' }])
+    await act(async () => {
+      pressable('device-pin-b').props.onPress()
+    })
+    await rerender({ showDeviceFilters: false })
+    await rerender()
+    expect(pressable('device-pin-b').props.accessibilityState.selected).toBe(true)
+    await act(async () => {
+      pressable('device-pin-app-record-11').props.onPress()
+    })
+    await act(async () => gate.resolve())
+    await rerender({ showDeviceFilters: false })
+    await rerender()
+    expect([...storedPins.values()]).toEqual([JSON.stringify(['b', 'app-record-11'])])
+  })
+
+  it('pins multiple devices in order without changing selection, restores them and isolates accounts', async () => {
+    const devices = [computer, { ...computer, device_id: 'b' }, { ...computer, device_id: 'c' }]
+    const { pressable, onSelectDevice, rerender } = await render(devices)
+    const order = () =>
+      renderer.root
+        .findAllByType('Pressable' as never)
+        .map(row => row.props.testID)
+        .filter(id => id?.startsWith('device-option-'))
+    const pin = (id: string) =>
+      act(async () => {
+        await pressable('device-pin-' + id).props.onPress()
+      })
+    await act(async () => {
+      pressable('device-pin-c').props.onPress()
+      pressable('device-pin-b').props.onPress()
+    })
+    const initial = [
+      'device-option-all',
+      'device-option-app-record-11',
+      'device-option-b',
+      'device-option-c',
+    ]
+    const pinned = [
+      'device-option-all',
+      'device-option-c',
+      'device-option-b',
+      'device-option-app-record-11',
+    ]
+    expect(order()).toEqual(pinned)
+    expect(onSelectDevice).not.toHaveBeenCalled()
+    expect(pressable('device-option-app-record-11').props.accessibilityState.selected).toBe(true)
+    await rerender({ devicePinScope: 'user-b' })
+    expect(order()).toEqual(initial)
+    await rerender()
+    expect(order()).toEqual(pinned)
+    await pin('c')
+    expect(order()).toEqual([
+      'device-option-all',
+      'device-option-b',
+      'device-option-app-record-11',
+      'device-option-c',
+    ])
+  })
+
   it('reveals the restored device and leaves deliberate horizontal browsing alone', async () => {
     const localDevice = { ...computer, id: 12, device_id: 'app-record-12', name: 'local-device' }
     const { pressable, rerender } = await render([computer, localDevice], [], [], {
@@ -339,8 +427,12 @@ describe('new conversation controls', () => {
     await act(() => {
       strip().props.onLayout(layout(0, 320))
       pressable('device-option-all').props.onLayout(layout(16, 60))
-      pressable('device-option-app-record-11').props.onLayout(layout(84, 260))
-      pressable('device-option-app-record-12').props.onLayout(layout(352, 144))
+      renderer.root
+        .findByProps({ testID: 'device-pill-app-record-11' })
+        .props.onLayout(layout(84, 260))
+      renderer.root
+        .findByProps({ testID: 'device-pill-app-record-12' })
+        .props.onLayout(layout(352, 144))
     })
     expect(environment.scrollDeviceStrip).not.toHaveBeenCalled()
     await act(() => strip().props.onContentSizeChange(520, 60))
@@ -375,7 +467,7 @@ describe('new conversation controls', () => {
       expect(viewport.findByType('TextInput' as never).props.testID).toBe('conversation-search')
       expect(viewport.findAllByProps({ testID: 'conversation-list' }).length).toBeGreaterThan(0)
       const results = viewport
-        .findAllByType(FlatList)
+        .findAllByType(VirtualizedList)
         .find(node => node.props.testID === 'conversation-list')!
       expect(results.props.keyboardDismissMode).toBe(platform === 'ios' ? 'interactive' : 'on-drag')
       expect(results.props.keyboardShouldPersistTaps).toBe('handled')
@@ -409,6 +501,75 @@ describe('new conversation controls', () => {
     sidebar = renderer.root.findByType('WorkbenchSidebar' as never)
     expect(sidebar.props.visible).toBe(false)
     expect(onSettings).toHaveBeenCalledOnce()
+  })
+
+  it('expands large sections without rereading offscreen tasks or rebuilding unchanged menus', async () => {
+    const readTitle = vi.fn(() => 'match')
+    const conversations = Array.from({ length: 10000 }, (_, index): ConversationItem => ({
+      address: { deviceId: computer.device_id, taskId: String(index) },
+      sourceWorkspacePath: '/repo',
+      get title() {
+        return readTitle()
+      },
+      deviceName: computer.name,
+      projectName: 'Repo',
+      updatedAt: 1,
+      running: false,
+      pinned: index === 0,
+    }))
+    const actions = vi.fn(() => ({
+      threadId: null,
+      canPin: false,
+      pinned: false,
+      onPin: vi.fn(),
+      onRename: vi.fn(),
+      onArchive: vi.fn(),
+      onSettings: vi.fn(),
+    }))
+    const workspace: RuntimeDeviceWorkspace = {
+      deviceId: computer.device_id,
+      deviceName: computer.name,
+      deviceStatus: 'online',
+      workspacePath: '/repo',
+      available: true,
+      tasks: [],
+    }
+    const { pressable, rerender } = await render(
+      [computer],
+      [{ projectName: 'Repo', workspace }],
+      conversations,
+      {
+        search: 'match',
+        conversationActions: actions,
+      }
+    )
+    const toggle = (id: string) => act(() => pressable(id).props.onPress())
+    const count = () => {
+      const list = renderer.root.findByType(VirtualizedList)
+      return list.props.getItemCount(list.props.data)
+    }
+    expect(count()).toBe(10003)
+    readTitle.mockClear()
+    actions.mockClear()
+    await rerender({ search: 'match', conversationActions: actions, refreshing: true })
+    expect(readTitle).not.toHaveBeenCalled()
+    await toggle('section-pinned-toggle')
+    expect(count()).toBe(10004)
+    expect(pressable('conversation-0')).toBeDefined()
+    expect(actions).toHaveBeenCalledTimes(1)
+    await toggle('project-Repo')
+    expect(count()).toBe(5)
+    await toggle('section-projects-toggle')
+    expect(count()).toBe(4)
+    await toggle('section-projects-toggle')
+    expect(count()).toBe(5)
+    await toggle('project-Repo')
+    expect(count()).toBe(10004)
+    expect(pressable('conversation-1')).toBeDefined()
+    expect(readTitle.mock.calls.length).toBeLessThan(100)
+    await rerender({ search: 'unmatched' })
+    expect(count()).toBe(4)
+    expect(pressable('conversation-0')).toBeUndefined()
   })
 
   it('shows real pinned conversations only after expanding the pinned section', async () => {
@@ -490,7 +651,7 @@ describe('new conversation controls', () => {
       rows()[1]!.props.onOpen()
     })
     expect(rows().map(row => row.props.open)).toEqual([false, true])
-    await act(() => renderer.root.findByType(FlatList).props.onScrollBeginDrag())
+    await act(() => renderer.root.findByType(VirtualizedList).props.onScrollBeginDrag())
     expect(rows().every(row => !row.props.open)).toBe(true)
     await act(() => rows()[0]!.props.onOpen())
     await state.rerender({ search: 'first' })

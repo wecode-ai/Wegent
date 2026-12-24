@@ -30,6 +30,11 @@ use crate::task_store_statements::{
 /// trait, so `dyn TaskStore` still exposes every method.
 #[async_trait]
 pub trait TaskStoreCreate: Send + Sync {
+    /// Reserve a user-scoped key for a placeholder. Base tables use AUTO_INCREMENT.
+    async fn reserve_placeholder(&self, _user_id: i64) -> MysqlResult<Option<(String, i64)>> {
+        Ok(None)
+    }
+
     /// Physical or routed tables for an existing turn, resolved on the caller's transaction.
     async fn message_storage_tables_on(
         &self,
@@ -106,6 +111,22 @@ pub trait TaskStoreCreate: Send + Sync {
         sql: &mut dyn RequestSql,
         task_id: i64,
     ) -> MysqlResult<crate::task_store_executor_reference::AssistantExecutor>;
+
+    /// A migrated legacy task uses the verified index owner for its new
+    /// subtasks. Base tables still use AUTO_INCREMENT.
+    async fn reserve_owner_turn_ids(&self, _owner: i64) -> MysqlResult<Option<(i64, i64)>> {
+        Ok(None)
+    }
+
+    /// Reserve identifiers for the new task's turn before the task rename
+    /// flush. Single-table stores leave both identifiers to AUTO_INCREMENT.
+    async fn reserve_new_turn_ids(
+        &self,
+        _task_id: i64,
+        _with_assistant: bool,
+    ) -> MysqlResult<Option<(i64, i64)>> {
+        Ok(None)
+    }
 
     /// The subtask `begin_nested()` block (qs30-34) for an executor the caller
     /// already resolved.
@@ -344,12 +365,16 @@ pub struct WorkspacePayload {
 
 /// `create_pending_task_shell_with_workspace` inputs.
 pub struct CreateTaskShellRequest<'a> {
+    /// An existing inactive Placeholder and the visibility namespace of its row.
+    pub reservation: Option<(i64, &'a str)>,
     pub user_id: i64,
     pub client_origin: &'a str,
     pub is_group_chat: bool,
     pub project_id: i64,
     pub created_at: &'a str,
     pub updated_at: &'a str,
+    pub workspace_created_at: &'a str,
+    pub workspace_updated_at: &'a str,
     /// The placeholder name (`task-pending-{uuid4().hex}`); the caller supplies
     /// a fresh value so the row is never a stale literal.
     pub pending_name: &'a str,
@@ -410,7 +435,33 @@ async fn insert_task_shell_rows(
         client_origin: request.client_origin,
         is_group_chat: i64::from(request.is_group_chat),
     };
-    let task_id = insert_task_row_on(sql, route, table, with_id, &task_row).await?;
+    let task_id = if let Some((id, namespace)) = request.reservation {
+        // This compare-and-set also excludes foreign, already promoted and
+        // concurrently consumed reservations before any Workspace is written.
+        let updated = sql.execute_statement(
+            route,
+            &format!("UPDATE {table} SET kind='Task', name=?, namespace=?, json=?, is_active=1, updated_at=?, project_id=?, client_origin=?, is_group_chat=? WHERE id=? AND user_id=? AND kind='Placeholder' AND is_active=0"),
+            vec![
+                StatementArg::Str(task_row.name.into()),
+                StatementArg::Str(namespace.into()),
+                StatementArg::Str(task_row.json.into()),
+                StatementArg::Str(task_row.updated_at.into()),
+                StatementArg::Int(task_row.project_id),
+                StatementArg::Str(task_row.client_origin.into()),
+                StatementArg::Int(task_row.is_group_chat),
+                StatementArg::Int(id),
+                StatementArg::Int(task_row.user_id),
+            ],
+        ).await?;
+        if updated.rows_affected != 1 {
+            return Err(brz_mysql::MysqlError::InvalidQuery {
+                reason: "Task reservation unavailable".into(),
+            });
+        }
+        id
+    } else {
+        insert_task_row_on(sql, route, table, with_id, &task_row).await?
+    };
 
     let workspace = (request.workspace)(task_id);
     let workspace_row = NewTaskRow {
@@ -421,8 +472,8 @@ async fn insert_task_shell_rows(
         namespace: &workspace.namespace,
         json: &workspace.json,
         is_active: 1,
-        created_at: request.created_at,
-        updated_at: request.updated_at,
+        created_at: request.workspace_created_at,
+        updated_at: request.workspace_updated_at,
         project_id: 0,
         client_origin: request.client_origin,
         is_group_chat: 0,
@@ -506,6 +557,7 @@ mod tests {
     /// Records every statement issued through the caller-owned handle.
     #[derive(Default)]
     struct RecordedRequestSql {
+        reject_update: bool,
         calls: Mutex<Vec<(RouteKey, String, usize)>>,
     }
 
@@ -528,7 +580,7 @@ mod tests {
                 .unwrap()
                 .push((route, sql.to_string(), arguments.len()));
             Ok(brz_mysql::MysqlExecution {
-                rows_affected: 1,
+                rows_affected: u64::from(!(self.reject_update && sql.starts_with("UPDATE"))),
                 last_insert_id: 42,
             })
         }
@@ -649,12 +701,15 @@ mod tests {
             json: "{\"kind\": \"Workspace\"}".to_string(),
         };
         let request = CreateTaskShellRequest {
+            reservation: None,
             user_id: 509,
             client_origin: "frontend",
             is_group_chat: false,
             project_id: 2571,
             created_at: "2026-10-25 19:09:17.335721",
             updated_at: "2026-10-25 19:09:17.335721",
+            workspace_created_at: "2026-10-25 19:09:17.335722",
+            workspace_updated_at: "2026-10-25 19:09:17.335723",
             pending_name: "task-pending-7bb581d77ac088dffe1f3b75c2fab96e",
             workspace: &workspace,
         };
@@ -688,6 +743,68 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn reserved_shell_consumes_only_an_owned_unused_placeholder() {
+        let workspace = |id: i64| {
+            assert_eq!(id, 99);
+            WorkspacePayload {
+                name: format!("workspace-{id}"),
+                namespace: "default".into(),
+                json: "{}".into(),
+            }
+        };
+        let request = CreateTaskShellRequest {
+            reservation: Some((99, "system")),
+            user_id: 509,
+            client_origin: "frontend",
+            is_group_chat: false,
+            project_id: 0,
+            created_at: "",
+            updated_at: "",
+            workspace_created_at: "",
+            workspace_updated_at: "",
+            pending_name: "pending",
+            workspace: &workspace,
+        };
+        for allocation in [None, Some((99, 100))] {
+            let mut sql = RecordedRequestSql::default();
+            let result = insert_task_shell_rows(
+                &mut sql,
+                RouteKey::User(509),
+                "{{tasks}}",
+                allocation,
+                &request,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result, (99, if allocation.is_some() { 100 } else { 42 }));
+            let calls = sql.calls();
+            assert_eq!(calls.len(), 2);
+            assert!(
+                calls[0]
+                    .1
+                    .contains("WHERE id=? AND user_id=? AND kind='Placeholder' AND is_active=0")
+            );
+            assert!(calls[1].1.starts_with("INSERT INTO {{tasks}}"));
+            let mut rejected = RecordedRequestSql {
+                reject_update: true,
+                ..Default::default()
+            };
+            assert!(
+                insert_task_shell_rows(
+                    &mut rejected,
+                    RouteKey::User(509),
+                    "{{tasks}}",
+                    allocation,
+                    &request
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(rejected.calls().len(), 1);
+        }
+    }
+
     /// The Source's `begin_nested()` block reaches the database as a nested
     /// SDK savepoint on the request transaction, never as a hand-written
     /// `SAVEPOINT` statement (`ai-strict` owns transaction control).
@@ -712,12 +829,15 @@ mod tests {
                 json: "{\"kind\": \"Workspace\"}".to_string(),
             };
             let request = CreateTaskShellRequest {
+                reservation: None,
                 user_id: 509,
                 client_origin: "frontend",
                 is_group_chat: false,
                 project_id: 2571,
                 created_at: "2026-10-25 19:09:17.335721",
                 updated_at: "2026-10-25 19:09:17.335721",
+                workspace_created_at: "2026-10-25 19:09:17.335722",
+                workspace_updated_at: "2026-10-25 19:09:17.335723",
                 pending_name: "task-pending-7bb581d77ac088dffe1f3b75c2fab96e",
                 workspace: &workspace,
             };

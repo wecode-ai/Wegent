@@ -40,7 +40,7 @@ pub mod project_routing_diagnostics;
 pub mod project_runner_recovery;
 pub mod project_store;
 
-mod cloud_files;
+pub mod cloud_files;
 mod cloud_project_automations;
 pub use cloud_project_automations::{feedback_handoff, schedule as automation_schedule};
 mod cloud_projects_members;
@@ -149,8 +149,8 @@ impl ProjectState {
     }
 }
 
-pub struct LoopItemReads<'a> {
-    pub mysql: &'a MysqlService,
+pub struct LoopItemReads<'a, M = MysqlService> {
+    pub mysql: &'a M,
     pub user_reader: &'a dyn UserByIdReader,
 }
 
@@ -186,18 +186,4 @@ pub fn registered_routes() -> Vec<(&'static str, u16)> {
         .collect()
 }
 
-/// FastAPI boolean query parsing (pydantic v2 accepted literals).
-pub(crate) fn query_bool(name: &str, value: &str) -> Result<bool, http_compat::FastApiError> {
-    match value.to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" | "on" | "y" | "t" => Ok(true),
-        "false" | "0" | "no" | "off" | "n" | "f" => Ok(false),
-        _ => Err(http_compat::FastApiError::request_validation(
-            serde_json::json!([{
-                "type": "bool_parsing",
-                "loc": ["query", name],
-                "msg": "Input should be a valid boolean, unable to interpret input",
-                "input": value,
-            }]),
-        )),
-    }
-}
+use wegent_http_compat::validation::query_bool;

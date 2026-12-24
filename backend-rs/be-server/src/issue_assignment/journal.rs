@@ -3,7 +3,7 @@
 
 //! Current assignment events and their index share the Issue write transaction.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlRow, MysqlTransaction};
 use chrono::Utc;
@@ -99,7 +99,20 @@ pub(super) async fn record(
     tx: &mut brz_mysql::MysqlTransactionService,
     scope: &Scope<'_>,
     input: &NewAssignment<'_>,
-) -> MysqlResult<(Assignment, Option<LoopNodeSchema>)> {
+    schema: Option<Arc<LoopNodeSchema>>,
+) -> MysqlResult<(Assignment, Option<Arc<LoopNodeSchema>>)> {
+    record_with_context(tx, scope, input, None, schema).await
+}
+
+/// External label updates already resolve the recipient and inspect the
+/// index table in this transaction. Keep the event tied to that snapshot.
+pub(super) async fn record_with_context(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    scope: &Scope<'_>,
+    input: &NewAssignment<'_>,
+    resolved_user: Option<&super::repository::User>,
+    schema: Option<Arc<LoopNodeSchema>>,
+) -> MysqlResult<(Assignment, Option<Arc<LoopNodeSchema>>)> {
     let issue = quote_sql_literal(scope.issue);
     let _: (String,) = tx
         .fetch_one(
@@ -132,6 +145,7 @@ pub(super) async fn record(
         };
     if let Some(existing) = active.iter().rev().find(|event| matches_member(event))
         && input.repeat == Repeat::Reuse
+        && input.trigger != "collaboration_round"
         && (existing.metadata.trigger.as_deref() != Some("default") || input.trigger == "default")
     {
         return Ok((
@@ -139,16 +153,29 @@ pub(super) async fn record(
                 id: existing.comment.id.clone(),
                 created: false,
             },
-            None,
+            schema,
         ));
     }
 
     // The target's name is captured when writing the event. A matching
     // immutable event keeps the name from its original assignment.
-    let target_name = input.name;
-    let schema = LoopNodeSchema::load(tx).await?;
+    let recipient = if resolved_user.is_none() && input.member_type == "human" {
+        match input.member_id.parse::<i32>() {
+            Ok(id) => super::active_assignee(tx, id).await?,
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let target_name = resolved_user
+        .or(recipient.as_ref())
+        .map_or(input.name, |user| user.user_name.as_str());
+    let schema = match schema {
+        Some(schema) => schema,
+        None => Arc::new(LoopNodeSchema::load(tx).await?),
+    };
     let mut cancellations = Vec::new();
-    if input.member_type == "human" && step.is_empty() {
+    if (input.member_type == "human" || input.trigger == "collaboration_round") && step.is_empty() {
         let mut active = active.into_iter().peekable();
         for (event, raw) in events.iter().zip(raw_metadata) {
             if !active
@@ -173,7 +200,11 @@ pub(super) async fn record(
             {
                 receipt.insert("state".into(), json!("cancelled"));
                 receipt.insert("reasonCode".into(), json!("superseded"));
-                receipt.insert("updatedAt".into(), json!(Utc::now().to_rfc3339()));
+                let cancelled = Utc::now();
+                receipt.insert(
+                    "updatedAt".into(),
+                    json!(cancelled.to_rfc3339_opts(chrono::SecondsFormat::Micros, false)),
+                );
                 update_comment(tx, &event.id, &raw).await?;
             }
             cancellations.push(json!({
@@ -188,8 +219,10 @@ pub(super) async fn record(
             }));
         }
     }
+    let mut rows = Vec::with_capacity(cancellations.len() + 1);
     for cancellation in cancellations {
-        insert_comment(tx, &schema, scope, &store::id(), &cancellation).await?;
+        let cancellation_id = store::id();
+        rows.push(comment_fields(scope, &cancellation_id, &cancellation));
     }
     let id = store::id();
     let mut event = json!({
@@ -203,7 +236,9 @@ pub(super) async fn record(
         "trigger": input.trigger,
         "receipt_tracking": true,
     });
-    insert_comment(tx, &schema, scope, &id, &event).await?;
+    // Flush superseded assignments and their replacement in journal order.
+    rows.push(comment_fields(scope, &id, &event));
+    schema.insert_many(tx, rows).await?;
     if input.member_type == "human"
         && input.notify
         && input.workflow_step.is_empty()
@@ -218,7 +253,7 @@ pub(super) async fn record(
             "reasonCode": "awaiting_device_ack",
             "runtimeTaskId": null,
             "deliveryId": null,
-            "updatedAt": Utc::now().to_rfc3339(),
+            "updatedAt": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros,false),
         });
         update_comment(tx, &id, &event).await?;
     }
@@ -243,28 +278,17 @@ async fn update_comment(
     Ok(())
 }
 
-async fn insert_comment(
-    tx: &mut brz_mysql::MysqlTransactionService,
-    schema: &LoopNodeSchema,
-    scope: &Scope<'_>,
-    id: &str,
-    metadata: &Value,
-) -> MysqlResult<()> {
-    schema
-        .insert(
-            tx,
-            BTreeMap::from([
-                ("id", quote_sql_literal(id)),
-                ("resource_type", "'comment'".into()),
-                ("cloud_project_id", quote_sql_literal(scope.project)),
-                ("loop_item_id", quote_sql_literal(scope.issue)),
-                ("created_by_user_id", scope.actor.to_string()),
-                ("updated_by_user_id", scope.actor.to_string()),
-                ("status", "'active'".into()),
-                ("metadata", json_literal(metadata)),
-            ]),
-        )
-        .await
+fn comment_fields(scope: &Scope<'_>, id: &str, metadata: &Value) -> BTreeMap<&'static str, String> {
+    BTreeMap::from([
+        ("id", quote_sql_literal(id)),
+        ("resource_type", "'comment'".into()),
+        ("cloud_project_id", quote_sql_literal(scope.project)),
+        ("loop_item_id", quote_sql_literal(scope.issue)),
+        ("created_by_user_id", scope.actor.to_string()),
+        ("updated_by_user_id", scope.actor.to_string()),
+        ("status", "'active'".into()),
+        ("metadata", json_literal(metadata)),
+    ])
 }
 
 async fn refresh_index(
@@ -317,5 +341,33 @@ async fn refresh_index(
             )
             .await?;
     }
+    Ok(())
+}
+
+/// The round already admitted agents and sent human notices. Only replace
+/// root assignments here, leaving workflow-step assignments untouched.
+pub(crate) async fn record_round_owner(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    issue: &store::Node,
+    actor: i32,
+    member_type: &str,
+    member_id: &str,
+    name: &str,
+) -> MysqlResult<()> {
+    let scope = Scope {
+        project: &issue.cloud_project_id,
+        issue: &issue.id,
+        actor,
+    };
+    let input = NewAssignment {
+        member_type,
+        member_id,
+        name,
+        workflow_step: "",
+        notify: false,
+        trigger: "collaboration_round",
+        repeat: Repeat::Reuse,
+    };
+    record(tx, &scope, &input, None).await?;
     Ok(())
 }

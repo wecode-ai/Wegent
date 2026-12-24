@@ -21,7 +21,7 @@ use brz_http_server::{Response, StatusCode};
 use serde_json::json;
 
 use super::protocol::{self, InboundMessage, RpcRequest};
-use super::tools::{self, Literal, Param, ParamKind, Tool};
+use super::tools::{Literal, Param, ParamKind, Tool};
 use super::transport;
 
 /// `_CARDS_MCP_SPEC.service_name` and the FastMCP server name.
@@ -72,6 +72,48 @@ pub(crate) static CARDS_TOOLS: &[Tool] = &[Tool {
     generated_docstring: true,
 }];
 
+/// The decorator registry preserves import order. Deployment tools load
+/// before the built-in cards module.
+pub struct CardTools(serde_json::Value);
+
+impl CardTools {
+    pub fn with_extensions(extensions: &[Tool]) -> Self {
+        let tools = extensions.iter().chain(CARDS_TOOLS).map(Tool::listing);
+        Self(json!({ "tools": tools.collect::<Vec<_>>() }))
+    }
+
+    pub fn listing(&self) -> &serde_json::Value {
+        &self.0
+    }
+}
+
+impl Default for CardTools {
+    fn default() -> Self {
+        Self::with_extensions(&[])
+    }
+}
+
+#[brz_http_server::get("/mcp/cards/sse", access = public)]
+async fn internal_cards_sse_get(
+    #[header("accept")] accept: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+) -> Response {
+    cards_sse_get(accept, protocol_version, origin).await
+}
+
+#[brz_http_server::post("/mcp/cards/sse", access = public)]
+async fn internal_cards_sse_post(
+    #[inject(state)] state: &std::sync::Arc<crate::AppState>,
+    #[header("accept")] accept: Option<&str>,
+    #[header("content-type")] content_type: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+    body: &[u8],
+) -> Response {
+    cards_sse_post(state, accept, content_type, protocol_version, origin, body).await
+}
+
 /// `GET /api/mcp/cards/sse`: open the server-to-client SSE stream.
 #[brz_http_server::get("/api/mcp/cards/sse", access = public)]
 async fn cards_sse_get(
@@ -98,6 +140,7 @@ async fn cards_sse_get(
 /// `POST /api/mcp/cards/sse`: exchange one JSON-RPC message.
 #[brz_http_server::post("/api/mcp/cards/sse", access = public)]
 async fn cards_sse_post(
+    #[inject(state)] state: &std::sync::Arc<crate::AppState>,
     #[header("accept")] accept: Option<&str>,
     #[header("content-type")] content_type: Option<&str>,
     #[header("mcp-protocol-version")] protocol_version: Option<&str>,
@@ -106,7 +149,7 @@ async fn cards_sse_post(
 ) -> Response {
     let response = match transport::prepare_message(accept, content_type, protocol_version, body) {
         Ok(InboundMessage::Request(request)) => {
-            transport::json_response(StatusCode::OK, dispatch(&request))
+            transport::json_response(StatusCode::OK, dispatch(&state.card_tools, &request))
         }
         // Notifications and client responses are acknowledged with `202` and
         // have no persistent effect in stateless mode.
@@ -117,7 +160,7 @@ async fn cards_sse_post(
 }
 
 /// Builds the JSON-RPC reply for one request.
-fn dispatch(request: &RpcRequest) -> String {
+fn dispatch(cards: &CardTools, request: &RpcRequest) -> String {
     match request.method.as_str() {
         "initialize" => protocol::success_body(
             &request.id,
@@ -129,7 +172,7 @@ fn dispatch(request: &RpcRequest) -> String {
         "resources/templates/list" => {
             protocol::success_body(&request.id, &json!({ "resourceTemplates": [] }))
         }
-        "tools/list" => protocol::success_body(&request.id, &tools::tool_listing(CARDS_TOOLS)),
+        "tools/list" => protocol::success_body(&request.id, cards.listing()),
         "tools/call" => protocol::error_body(
             &request.id,
             protocol::INVALID_PARAMS,
@@ -163,24 +206,27 @@ mod tests {
     #[test]
     fn initialize_reports_the_recorded_cards_identity() {
         // Recorded `POST /api/mcp/cards/sse` initialize body (275 bytes).
-        let value: Value = serde_json::from_str(&dispatch(&request(
-            "initialize",
-            json!(0),
-            Some(json!({
-                "protocolVersion": "2025-11-25",
-                "capabilities": {
-                    "roots": { "listChanged": true },
-                    "elicitation": { "form": {}, "url": {} }
-                },
-                "clientInfo": {
-                    "name": "claude-code",
-                    "title": "Claude Code",
-                    "version": "2.1.308",
-                    "description": "Anthropic's agentic coding tool",
-                    "websiteUrl": "https://claude.com/claude-code"
-                }
-            })),
-        )))
+        let value: Value = serde_json::from_str(&dispatch(
+            &CardTools::default(),
+            &request(
+                "initialize",
+                json!(0),
+                Some(json!({
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {
+                        "roots": { "listChanged": true },
+                        "elicitation": { "form": {}, "url": {} }
+                    },
+                    "clientInfo": {
+                        "name": "claude-code",
+                        "title": "Claude Code",
+                        "version": "2.1.308",
+                        "description": "Anthropic's agentic coding tool",
+                        "websiteUrl": "https://claude.com/claude-code"
+                    }
+                })),
+            ),
+        ))
         .unwrap();
         assert_eq!(
             value,
@@ -203,8 +249,11 @@ mod tests {
 
     #[test]
     fn tools_list_publishes_the_card_block_surface() {
-        let value: Value =
-            serde_json::from_str(&dispatch(&request("tools/list", json!(1), None))).unwrap();
+        let value: Value = serde_json::from_str(&dispatch(
+            &CardTools::default(),
+            &request("tools/list", json!(1), None),
+        ))
+        .unwrap();
         let tools = value["result"]["tools"].as_array().expect("tools array");
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["name"], "create_async_video_card");
@@ -265,20 +314,11 @@ mod tests {
     }
 
     #[test]
-    fn route_table_defers_both_registered_cards_transport_methods() {
+    fn registers_both_cards_transport_methods() {
         const PATH: &str = "/api/mcp/cards/sse";
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const GET: u16 = 1 << 1;
         const POST: u16 = 1 << 5;
-
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&file).expect("routes file loads");
-        let table = crate::RouteTable::compile(config).expect("routes compile");
-        assert!(!table.matches(&http::Method::GET, PATH));
-        assert!(!table.matches(&http::Method::POST, PATH));
-        for method in [http::Method::PUT, http::Method::DELETE] {
-            assert!(!table.matches(&method, PATH));
-        }
 
         let mut registered = 0u16;
         for entry in

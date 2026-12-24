@@ -27,7 +27,7 @@ use jsonwebtoken::Algorithm;
 use sha2::{Digest, Sha256};
 
 use crate::user_reader::{USER_BY_NAME_QUERY, UserRecord};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 /// Source `OAuth2PasswordBearer.make_not_authenticated_error`.
 const NOT_AUTHENTICATED_DETAIL: &str = "Not authenticated";
@@ -60,11 +60,15 @@ const API_KEY_COLUMNS: &str = "api_keys.id AS api_keys_id, \
 /// sibling endpoints that will reuse this lookup.
 #[derive(Debug, FromMysqlRow)]
 pub struct UserRow {
+    #[mysql(rename = "users_id")]
     pub id: i64,
     #[allow(dead_code)]
+    #[mysql(rename = "users_user_name")]
     pub user_name: String,
+    #[mysql(rename = "users_is_active")]
     pub is_active: bool,
     #[allow(dead_code)]
+    #[mysql(rename = "users_role")]
     pub role: String,
 }
 
@@ -285,7 +289,7 @@ pub(crate) async fn verify_personal_api_key_on<Q>(
     api_key: &str,
 ) -> MysqlResult<Option<UserRecord>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     let key_hash = format!("{:x}", Sha256::digest(api_key.as_bytes()));
     let statement = format!(
@@ -339,7 +343,7 @@ pub async fn find_user_row_by_name_on<Q>(
     user_name: &str,
 ) -> MysqlResult<Option<UserRecord>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     let row: Option<brz_mysql::MysqlRow> = query
         .fetch_optional(USER_BY_NAME_QUERY, (user_name,))
@@ -358,13 +362,10 @@ where
 /// `find_user_by_name` on a borrowed session handle.
 pub async fn find_user_by_name_on<Q>(query: &mut Q, user_name: &str) -> MysqlResult<Option<UserRow>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     query
-        .fetch_optional(
-            "SELECT id, user_name, is_active, `role` FROM users WHERE user_name = ? LIMIT 1",
-            (user_name,),
-        )
+        .fetch_optional(crate::auth::user_by_name_text_query(user_name), ())
         .await
 }
 

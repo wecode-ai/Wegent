@@ -11,13 +11,13 @@ use super::assignment_events::{ActiveEvent, active_events};
 use super::http_error::HttpError;
 use super::item_response::ProjectFacts;
 use super::loop_repository::{LoopItemRepository, TaskItemFullRow};
-use brz_mysql::MysqlService;
+use brz_mysql::Mysql;
 
 /// The item's assignment comments may already be read by the shared
 /// `active_for_issues` batch. `None` falls back to the per-item read the
 /// single-item projection uses.
 pub async fn human_task_binding_with_comments(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     item: &TaskItemFullRow,
     current_user_id: i32,
     project: &ProjectFacts<'_>,
@@ -117,7 +117,13 @@ fn direct_task_binding(issue_id: &str, assignment_id: &str) -> Value {
     })
 }
 
-/// `direct_human_assignment_id`: `uuid5(NAMESPACE_URL, ...)`.
+/// Historical collaboration rounds share a stable UUID across notification and Task.
+pub fn collaboration_human_assignment_id(dispatch: &str, round: &str, assignment: &str) -> String {
+    uuid5_url(&format!(
+        "wegent:collaboration-human:{dispatch}:{round}:{assignment}"
+    ))
+}
+
 pub fn direct_human_assignment_id(issue_id: &str, assignment_id: &str) -> String {
     uuid5_url(&format!("wegent:direct-human:{issue_id}:{assignment_id}"))
 }
