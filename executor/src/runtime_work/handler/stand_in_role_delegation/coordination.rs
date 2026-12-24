@@ -78,6 +78,28 @@ pub(in crate::runtime_work::handler) fn validate_coordination_assignment(
     Ok(())
 }
 
+pub(super) fn validate_role_assignment(
+    actor: &RuntimeTaskLink,
+    issue: &Value,
+    request: &Value,
+) -> Result<(), AppIpcError> {
+    let grant = &request["intent"][ISSUE_GRANT]["coordination"];
+    if !grant.is_null() {
+        let current =
+            issue_coordination_scope(&actor.runtime_handle["origin"]).ok_or_else(denied)?;
+        if grant["scope"] != current {
+            return Err(denied());
+        }
+    }
+    if !grant.is_null()
+        || request["preparedCoordination"].is_object()
+        || request["coordinatedResult"].is_object()
+    {
+        validate_coordination_assignment(actor, issue)?;
+    }
+    Ok(())
+}
+
 pub(in crate::runtime_work::handler) fn coordination_is_current(
     actor: &RuntimeTaskLink,
     request: &Value,
@@ -832,7 +854,13 @@ mod tests {
         actor.runtime_handle = json!({"origin":origin,"standInRoleConsumedResults":["consumed"]});
         let mut issue = json!({"assignee_user_id":7,"metadata":{"assignment_history":[{}]}});
         assert!(validate_coordination_assignment(&actor, &issue).is_ok());
+        let direct = json!({"intent":intent});
+        assert!(validate_role_assignment(&actor, &issue, &direct).is_ok());
+        let mut reassigned = actor.clone();
+        reassigned.runtime_handle["origin"]["coordinationAssignmentId"] = json!("issue-2");
         issue["metadata"]["assignment_history"] = json!([{}, {}]);
+        assert!(validate_coordination_assignment(&reassigned, &issue).is_ok());
+        assert!(validate_role_assignment(&reassigned, &issue, &direct).is_err());
         assert!(validate_coordination_assignment(&actor, &issue).is_err());
         let root = tempfile::tempdir().unwrap();
         let _guard = crate::test_env::lock();

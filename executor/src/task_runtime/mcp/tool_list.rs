@@ -63,6 +63,22 @@ fn select(context: &SpaceMcpRequestContext) -> ToolList {
     static LIMITED: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(&LIMITED_TOOLS));
     match context.surface {
         WeworkMcpSurface::StandIn => ToolList::Scoped(stand_in::tools(context)),
+        WeworkMcpSurface::Control if context.control.as_ref().is_some_and(|c| c.ci_only()) => {
+            static CI_TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
+                CONTROL
+                    .tools
+                    .iter()
+                    .filter(|tool| {
+                        tool["name"].as_str().is_some_and(|name| {
+                            crate::workbench_control::CI_OPERATIONS.contains(&name)
+                        })
+                    })
+                    .cloned()
+                    .collect()
+            });
+            static CI: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(&CI_TOOLS));
+            ToolList::Shared(&CI)
+        }
         WeworkMcpSurface::Control => ToolList::Shared(&CONTROL),
         WeworkMcpSurface::Notifications => ToolList::Scoped(
             tools()

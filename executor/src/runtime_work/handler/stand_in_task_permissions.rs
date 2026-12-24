@@ -512,6 +512,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let permission_source = StandInPermissionSource::from_queued_request(&turn.request);
         let resource_event_turn = turn.request.extra.contains_key("resource_event_keys");
+        let ci_event = super::control::connection_events::ci::is_ci_input(&turn.request);
         let use_saved_stand_in_permissions =
             permission_source != StandInPermissionSource::SourcePolicy && !resource_event_turn;
         let (saved_permissions, issue_command_approval, private_chat, private_conversation) = {
@@ -551,9 +552,18 @@ impl RuntimeWorkRpcHandler {
                                 && super::super::conversation_sessions::is_stand_in_issue_origin(
                                     origin,
                                 );
-                            let saved = (issue || use_saved_stand_in_permissions)
-                                .then(|| task_permissions(link))
-                                .flatten();
+                            let saved = if ci_event {
+                                // Source events never inherit grants. Carry only tighter limits
+                                // from the current task into the native launch.
+                                let (permissions, required) =
+                                    stand_in_task_permissions::task_permission_state(link);
+                                permissions
+                                    .or_else(|| required.then(StandInTaskPermissions::default))
+                            } else {
+                                (issue || use_saved_stand_in_permissions)
+                                    .then(|| task_permissions(link))
+                                    .flatten()
+                            };
                             let role_account_changed = use_saved_stand_in_permissions
                                 && matches!(
                                     permission_source,
@@ -624,7 +634,32 @@ impl RuntimeWorkRpcHandler {
                     }
                 }
             }
-            let (permissions, issue_command_approval) = if issue {
+            let (permissions, issue_command_approval) = if ci_event {
+                let saved = if let Some(origin) = turn
+                    .request
+                    .extra
+                    .get("origin")
+                    .filter(|origin| origin["type"] == "issue_dispatch")
+                {
+                    self.resolve_issue_permissions_with_account(
+                        &turn.local_task_id,
+                        origin,
+                        saved,
+                        issue_grant,
+                    )
+                    .ok_or_else(super::stand_in_role_delegation::denied)?
+                    .grant
+                } else {
+                    saved
+                };
+                let manual = saved
+                    .and_then(|p| p.command_approval)
+                    .filter(|mode| *mode == crate::protocol::StandInCommandApproval::Manual);
+                (
+                    saved.filter(|p| p.permission_mode == StandInPermissionMode::ReadOnly),
+                    manual,
+                )
+            } else if issue {
                 match issue_origin.filter(|(_, _, bound)| *bound).and_then(
                     |(origin, identity, _)| {
                         self.resolve_bound_issue_permissions(&origin, &identity, saved, issue_grant)
@@ -651,7 +686,9 @@ impl RuntimeWorkRpcHandler {
             )
         };
         turn.request.stand_in_task_permissions = saved_permissions;
-        if turn
+        if ci_event && issue_command_approval.is_some() {
+            turn.request.stand_in_command_approval = issue_command_approval;
+        } else if turn
             .request
             .extra
             .get("origin")

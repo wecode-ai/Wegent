@@ -1879,12 +1879,13 @@ impl RuntimeWorkRpcHandler {
         }
         let quota = turn.request.extra.contains_key(quota_recovery::MARKER);
         let setup = project_preparation::needs_preparation(turn) || quota;
-        let issue_grant_owner = ((!turn.request.extra.contains_key("resource_event_keys")
-            && self.store.read_loaded_task(&turn.local_task_id, |link| {
-                (super::stand_in_task_permissions::task_permissions(link).is_none()
-                    || needs_restored_issue_credentials(&turn.request))
-                    && self.owned_issue_origin(link).is_some()
-            }) == Some(true))
+        let issue_grant_owner = (super::control::connection_events::ci::is_ci_input(&turn.request)
+            || (!turn.request.extra.contains_key("resource_event_keys")
+                && self.store.read_loaded_task(&turn.local_task_id, |link| {
+                    (super::stand_in_task_permissions::task_permissions(link).is_none()
+                        || needs_restored_issue_credentials(&turn.request))
+                        && self.owned_issue_origin(link).is_some()
+                }) == Some(true))
             || !matches!(
                 self.saved_issue_role_requires_launch_verification(&turn.local_task_id),
                 Ok(false)
@@ -2140,7 +2141,14 @@ impl RuntimeWorkRpcHandler {
                 .await?;
             self.prepare_creation_branch(&mut turn.request).await?;
             self.persist_prepared_project_workspace(&turn)?;
+            use super::control::connection_events::ci;
+            let repositories = ci::workspace_repositories(&turn.request).await?;
             self.store.update_task(&turn.local_task_id, |link| {
+                if let Some(keys) = repositories {
+                    if link.runtime_handle.get(ci::REPOSITORIES).is_none() {
+                        link.runtime_handle[ci::REPOSITORIES] = keys;
+                    }
+                }
                 link.workspace_path = turn.request.cwd().unwrap_or_default().to_owned();
                 link.runtime_workspace_roots = turn.request.runtime_workspace_roots.clone();
                 if let Some(managed) = managed_paths.clone() {
@@ -2754,7 +2762,24 @@ impl RuntimeWorkRpcHandler {
         revalidate_role: bool,
     ) -> bool {
         let mut role_launch = None;
-        let grant = if refresh_credentials {
+        let grant = if !revalidate_role
+            && super::control::connection_events::ci::is_ci_input(&turn.request)
+        {
+            tokio::select! {
+                biased;
+                _ = self.wait_for_issue_grant_cancellation(&turn) => None,
+                result = tokio::time::timeout(ISSUE_ACCOUNT_GRANT_TIMEOUT,
+                    async {
+                        self.authorize_queued_ci(&turn.local_task_id, &turn.request).await?;
+                        match self.bound_issue_account_role(&turn.local_task_id) {
+                            Some(role) => self.read_issue_account_grant(role).await.map(Some),
+                            None => Ok(None),
+                        }
+                    }) => {
+                    Some(result.unwrap_or_else(|_| Err(AppIpcError::new("cloud_unavailable", "Timed out verifying CI wait authority"))))
+                }
+            }
+        } else if refresh_credentials {
             let used_restore_permit = restore_permit.take().is_some();
             let mut uncredentialed = turn.request.clone();
             uncredentialed.clear_backend_credentials();

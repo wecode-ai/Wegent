@@ -10,9 +10,13 @@ impl RuntimeWorkRpcHandler {
         let task = context.task_id.as_str();
         let link = self
             .store
-            .get_task(task)
+            .read_task(task, RuntimeTaskLink::shell_execution_snapshot)
             .ok_or_else(|| invalid("Conversation not found"))?;
-        self.authorize_control_target(&context, &link).await?;
+        if context.ci_only() {
+            self.authorize_ci_task(&context, &link).await?;
+        } else {
+            self.authorize_control_target(&context, &link).await?;
+        }
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
         let id = self.subscription_id(task, &key);
@@ -26,7 +30,8 @@ impl RuntimeWorkRpcHandler {
                     .ok_or_else(|| invalid("Subscription not found in this conversation"))
             },
         )?;
-        if record["device_id"] != self.device_id
+        if (context.ci_only() && !ci::bound(&record, &link))
+            || record["device_id"] != self.device_id
             || record["task_id"] != task
             || !matches!(
                 record["status"].as_str(),
@@ -77,7 +82,7 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| invalid("Subscription is required"))?;
         let link = self
             .store
-            .get_task(task)
+            .read_task(task, RuntimeTaskLink::shell_execution_snapshot)
             .filter(|link| link.status != "archived" && !self.archived_link_is_deleted(link))
             .ok_or_else(|| invalid("Conversation not found"))?;
         let mut request = runtime_event_request_from_link(&link);
@@ -86,10 +91,8 @@ impl RuntimeWorkRpcHandler {
             &self.device_id,
             task,
         );
-        let mut context = ControlContext::from_request(&request)
-            .ok_or_else(|| invalid("Conversation no longer permits personal control"))?;
+        let mut context = self.event_context(&request, &link)?;
         context.use_runtime_backend = true;
-        self.validate_control_context(&context)?;
         Ok((context, key.to_owned()))
     }
 

@@ -59,12 +59,13 @@ pub(super) fn configure(
 }
 
 pub(super) fn needs_preparation(turn: &SpawnTurnRequest) -> bool {
-    turn.request.extra.contains_key("creation_branch")
-        || turn.request.extra.contains_key(DEFERRED_ENVIRONMENT)
-        || turn
-            .request
-            .extra
-            .contains_key("deferred_worktree_source_path")
+    request_needs_preparation(&turn.request)
+}
+
+pub(super) fn request_needs_preparation(request: &ExecutionRequest) -> bool {
+    request.extra.contains_key("creation_branch")
+        || request.extra.contains_key(DEFERRED_ENVIRONMENT)
+        || request.extra.contains_key("deferred_worktree_source_path")
 }
 
 impl RuntimeWorkRpcHandler {

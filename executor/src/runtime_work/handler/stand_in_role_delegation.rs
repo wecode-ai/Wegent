@@ -16,6 +16,8 @@ use crate::task_runtime::{
 use crate::workbench_control::read_budget::ReadBudget;
 use sha2::{Digest, Sha256};
 
+use super::control::connection_events::ci;
+
 mod branches;
 mod continuation;
 mod coordination;
@@ -241,7 +243,10 @@ impl RuntimeWorkRpcHandler {
         caller_command: Option<&str>,
         reservation: AssistantTaskReservation<'_>,
     ) -> Result<Value, AppIpcError> {
-        self.with_current_delegation_command(actor, caller_command, false, || {
+        let requires_owner = reservation.intent["roleDelegation"]
+            .get(ci::TARGET)
+            .is_some();
+        self.with_current_delegation_command(actor, caller_command, requires_owner, || {
             reservation
                 .store
                 .reserve_stand_in_role_request(
@@ -1004,9 +1009,7 @@ impl RuntimeWorkRpcHandler {
             let (issue, allowed) = self
                 .validate_issue_task_source(store, &original, &settings, user, None)
                 .await?;
-            if row["preparedCoordination"].is_object() || row["coordinatedResult"].is_object() {
-                validate_coordination_assignment(&original, &issue)?;
-            }
+            coordination::validate_role_assignment(&original, &issue, row)?;
             if require_cross_device && !allowed {
                 return Err(issue_channel_denied());
             }
@@ -1106,7 +1109,7 @@ impl RuntimeWorkRpcHandler {
         let native_failed = row["intent"]["sourceRoute"].is_null()
             && self.local_task_link(id).is_some_and(|link| {
                 owned_role_task(&link, user, &self.device_id)
-                    && link.status == "failed"
+                    && role_assignment_status(&link) == "failed"
                     && !self.is_busy_local_task(id)
                     && role_attempt(&link) == attempt
             });
@@ -1148,7 +1151,11 @@ impl RuntimeWorkRpcHandler {
         if identity.device != self.device_id
             || !owned_role_task(&actor, identity.user, &self.device_id)
             || matches!(actor.status.as_str(), "archived" | "cancelled")
-            || !continuation::matches_delegation_command(&actor, caller_command, false)
+            || !continuation::matches_delegation_command(
+                &actor,
+                caller_command,
+                args.get(ci::TARGET).is_some(),
+            )
             || identity.work.is_some()
             || identity.role.as_deref() != origin["standInId"].as_str()
             || !(identity_conversation
@@ -1467,7 +1474,22 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        let metadata = delegation_metadata(&actor, actor_role, role_id)?;
+        let mut metadata = delegation_metadata(&actor, actor_role, role_id)?;
+        if let Some(target) = args.get(ci::TARGET) {
+            // Only an owner turn or verified assignment can issue a new grant.
+            // A result, mention or delegated child cannot mint another one.
+            if name != "delegate_role_task"
+                || args.get("taskId").is_some()
+                || has_prepare_after
+                || role_id == "@primary"
+                || !(identity_conversation
+                    || (issue_delegation
+                        && issue_scope::trusted_issue_dispatch(&actor, caller_command)))
+            {
+                return Err(denied());
+            }
+            metadata[ci::TARGET] = json!(ci::canonical_target(target)?);
+        }
         let root = metadata["root"].as_str().ok_or_else(denied)?;
         let request = super::stand_in_tasks::required(args, "requestId")?;
         let brief = super::stand_in_tasks::required(args, "message")?;
@@ -1895,13 +1917,14 @@ impl RuntimeWorkRpcHandler {
             {
                 continue;
             }
-            let error = if link.status == "failed" {
+            let status = role_assignment_status(&link);
+            let error = if status == "failed" {
                 role_failure_error_code(&link)
             } else {
                 link.runtime_handle["lastErrorCode"].clone()
             };
             let mut row = json!({"taskId":link.local_task_id,"parentTaskId":origin["sourceTaskId"],
-                "roleId":origin["standInId"],"title":link.title,"status":link.status,
+                "roleId":origin["standInId"],"title":link.title,"status":status,
                 "interaction":link.interaction_status,"errorCode":error});
             if let Some(request) = requests.remove(&link.local_task_id).filter(|request| {
                 let intent = &request["intent"];
@@ -1947,6 +1970,25 @@ impl RuntimeWorkRpcHandler {
         }));
         Ok(json!({"tasks":tasks}))
     }
+}
+
+pub(super) fn role_assignment_status(link: &RuntimeTaskLink) -> &str {
+    let result = &link.runtime_handle["standInResult"];
+    if link.status == "done"
+        && matches!(
+            result["status"].as_str(),
+            Some("waiting_ci" | "cancelled" | "failed")
+        )
+        && result["generation"] == completion_generation(&link.runtime_handle)
+    {
+        return match result["status"].as_str() {
+            Some("failed") if result["ciDeliveryRejected"] == true => "failed",
+            Some("cancelled") => "cancelled",
+            Some("waiting_ci") => "running",
+            _ => &link.status,
+        };
+    }
+    &link.status
 }
 
 pub(super) fn role_attempt(link: &RuntimeTaskLink) -> u64 {
@@ -2260,6 +2302,11 @@ pub(super) fn validate_remote_intent<'a>(
     let root = required(branch, "root")?;
     let ancestors = branch["ancestors"].as_array().ok_or_else(denied)?;
     let roles = branch["roles"].as_array().ok_or_else(denied)?;
+    if let Some(target) = branch.get(ci::TARGET) {
+        if role == "@primary" || ancestors.len() != 1 || ci::canonical_target(target)? != *target {
+            return Err(denied());
+        }
+    }
     let has_repositories = intent
         .get("repositories")
         .is_some_and(|value| !value.is_null());

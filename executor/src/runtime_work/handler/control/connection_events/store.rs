@@ -25,6 +25,7 @@ pub(super) enum Scope<'a> {
     Row(&'a str, &'a str),
     Task(&'a str),
     AwaitingEvent(&'a str),
+    ActiveTaskWaits(&'a str),
     Waiting(&'a str),
     TaskProjection(&'a str),
     TaskEvents(&'a str),
@@ -184,7 +185,11 @@ fn save(
         let projection = crate::runtime_work::response::task_connection_subscriptions([record]);
         serde_json::to_string(&projection.first()).map_err(storage)?
     } else if section == "operations" {
-        serde_json::to_string(&public_subscription(record)).map_err(storage)?
+        let mut projection = public_subscription(record);
+        if let Some(scope) = record.get("ci_binding") {
+            projection["ci_binding"] = scope.clone();
+        }
+        serde_json::to_string(&projection).map_err(storage)?
     } else {
         "{}".into()
     };
@@ -223,6 +228,7 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
         Scope::Row(section, id) => ("SELECT section,id,value FROM records WHERE section=?1 AND id=?2", vec![section,id]),
         Scope::Task(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1", vec![task]),
         Scope::AwaitingEvent(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed')", vec![task]),
+        Scope::ActiveTaskWaits(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed','pending')", vec![task]),
         Scope::TaskProjection(task) => (TASK_PROJECTION_SQL, vec![task]),
         Scope::Waiting(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND waiting=1", vec![task]),
         Scope::TaskEvents(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 UNION ALL SELECT section,id,value FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section='operations' AND task=?1)", vec![task]),

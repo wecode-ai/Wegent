@@ -1102,6 +1102,12 @@ impl RuntimeWorkRpcHandler {
         ) {
             runtime_handle.insert("origin".to_owned(), origin.clone());
         }
+        if !super::project_preparation::request_needs_preparation(&request) {
+            use super::control::connection_events::ci;
+            if let Some(keys) = ci::workspace_repositories(&request).await? {
+                link.runtime_handle[ci::REPOSITORIES] = keys;
+            }
+        }
         if super::super::conversation_sessions::is_identity_conversation(&link)
             && link.runtime_handle["origin"]["type"] == "issue_dispatch"
             && side_source.is_none()

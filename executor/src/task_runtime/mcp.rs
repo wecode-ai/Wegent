@@ -216,6 +216,7 @@ pub(super) enum ContextAuthority {
         direct_configuration: bool,
     },
     Conversation {
+        ci_attempt: Option<Value>,
         device: String,
         task: String,
         direct_configuration: bool,
@@ -231,6 +232,11 @@ impl SpaceMcpRequestContext {
         if conversation {
             let control = self.control.as_ref()?;
             return Some(ContextAuthority::Conversation {
+                ci_attempt: control
+                    .request
+                    .extra
+                    .get("standInDelegation")
+                    .map(|d| d["attempt"].clone()),
                 device: control.device_id.clone(),
                 task: control.task_id.clone(),
                 direct_configuration: crate::workbench_control::direct_configuration_request(
@@ -583,7 +589,7 @@ pub fn is_space_mcp_command() -> bool {
 pub(crate) fn control_mcp_client_config(
     request: &ExecutionRequest,
 ) -> Result<Option<SpaceMcpClientConfig>, String> {
-    let Some(context) = crate::workbench_control::ControlContext::from_request(request) else {
+    let Some(context) = crate::workbench_control::ControlContext::for_event_tools(request) else {
         return Ok(None);
     };
     if !crate::workbench_control::available(&context) {
@@ -707,7 +713,9 @@ pub(crate) async fn handle_request_with_context(
                     "version": env!("CARGO_PKG_VERSION")
                 }
             });
-            if context.control.is_some() {
+            if context.control.as_ref().is_some_and(|c| c.ci_only()) {
+                initialized["instructions"] = json!(crate::workbench_control::CI_INSTRUCTIONS);
+            } else if context.control.is_some() {
                 initialized["capabilities"]["resources"] = json!({});
                 initialized["instructions"] = json!(crate::workbench_control::INSTRUCTIONS);
             } else if context.surface == WeworkMcpSurface::StandIn
@@ -717,16 +725,16 @@ pub(crate) async fn handle_request_with_context(
             result_response(id, initialized)
         }),
         "ping" => id.map(|id| result_response(id, json!({}))),
-        "resources/list" if context.control.is_some() => id.map(|id| {
+        "resources/list" if context.control.as_ref().is_some_and(|c| c.matches_request()) => id.map(|id| {
             result_response(
                 id,
                 json!({"resources": crate::workbench_control::apps::resources()}),
             )
         }),
-        "resources/templates/list" if context.control.is_some() => {
+        "resources/templates/list" if context.control.as_ref().is_some_and(|c| c.matches_request()) => {
             id.map(|id| result_response(id, json!({"resourceTemplates":[]})))
         }
-        "resources/read" if context.control.is_some() => id.map(|id| {
+        "resources/read" if context.control.as_ref().is_some_and(|c| c.matches_request()) => id.map(|id| {
             let resource = request
                 .pointer("/params/uri")
                 .and_then(Value::as_str)

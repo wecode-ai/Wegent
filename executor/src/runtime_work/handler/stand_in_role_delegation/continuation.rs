@@ -320,6 +320,10 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         branch["root"] = json!(task_root);
+        // Follow-ups keep the original CI target. Callers cannot add or replace it.
+        if let Some(target) = intent["roleDelegation"].get(ci::TARGET) {
+            branch[ci::TARGET] = target.clone();
+        }
         if intent["roleDelegation"] != branch
             || intent["sourceTaskId"] != source
             || intent["sourceDevice"] != self.device_id

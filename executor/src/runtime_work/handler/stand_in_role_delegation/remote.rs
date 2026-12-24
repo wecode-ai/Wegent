@@ -509,12 +509,8 @@ impl RuntimeWorkRpcHandler {
                 )
                 .await
                 .map_err(|error| log_denial("issue_context", error))?;
-            if request["preparedCoordination"].is_object()
-                || request["coordinatedResult"].is_object()
-            {
-                validate_coordination_assignment(&actor, &issue)
-                    .map_err(|error| log_denial("issue_context", error))?;
-            }
+            coordination::validate_role_assignment(&actor, &issue, &request)
+                .map_err(|error| log_denial("issue_context", error))?;
             if require_cross_device && !allowed {
                 return Ok(json!({"verified":false,"issueChannelCrossDeviceAllowed":false}));
             }

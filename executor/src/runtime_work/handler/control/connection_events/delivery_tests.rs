@@ -142,7 +142,9 @@ fn already_failed_pr_status_starts_one_turn_in_the_original_conversation() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(verify_preexisting_pr_failure_delivery(Value::Null));
+        .block_on(Box::pin(verify_preexisting_pr_failure_delivery(
+            Value::Null,
+        )));
 }
 
 #[test]
@@ -158,7 +160,99 @@ fn personal_issue_conversation_receives_pr_status_in_its_existing_session() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(verify_preexisting_pr_failure_delivery(origin));
+        .block_on(Box::pin(verify_preexisting_pr_failure_delivery(origin)));
+}
+
+#[test]
+fn assignment_wait_survives_a_comment_but_not_reassignment() {
+    let mut link = RuntimeTaskLink::default();
+    link.runtime_handle = json!({"origin":{
+        "type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
+        "userId":0,"deviceId":"desktop","runtimeTaskId":"task","standInId":"developer",
+        "projectStore":"local","cloudProjectId":"project","loopItemId":"issue",
+        "trigger":"assignment","humanAssignmentId":"initial"
+    }});
+    let record = json!({"ci_binding":ci::binding(&link).unwrap()});
+    link.runtime_handle["origin"]["trigger"] = json!("mention");
+    link.runtime_handle["origin"]["triggerCommentId"] = json!("comment");
+    link.runtime_handle["origin"]["coordinationAssignmentId"] = json!("initial");
+    assert!(ci::same_scope(&record, &link));
+    link.runtime_handle["origin"]["coordinationAssignmentId"] = json!("replacement");
+    assert!(!ci::same_scope(&record, &link));
+}
+
+#[test]
+fn delegated_ci_delivers_once_in_the_original_session_without_personal_control() {
+    verify_delegated_ci(None);
+}
+
+const GITLAB_MR: &str = "https://git.example/group/sub/repo/-/merge_requests/1";
+const GITHUB_PR: &str = "https://github.com/org/repo/pull/1";
+
+#[test]
+fn delegated_ci_scope_is_explicit_and_cannot_expand_to_the_workspace() {
+    for url in [
+        "http://github.com/org/repo/pull/1",
+        "https://user@github.com/org/repo/pull/1",
+        "https://git.example/org/repo/pull/1",
+        "https://github.com/org/repo/-/merge_requests/1",
+        "https://git.example/group/sub/repo/-/pipelines/1",
+        "https://github.com/org/repo/pull/0",
+        "https://github.com/org/repo/pull/9007199254740992",
+        "https://github.com/org//repo/pull/1",
+    ] {
+        assert!(ci::canonical_target(&json!(url)).is_err(), "{url}");
+    }
+    let project = |len| {
+        json!(format!(
+            "https://git.example/g/{}/-/merge_requests/1",
+            "r".repeat(len)
+        ))
+    };
+    assert!(ci::canonical_target(&project(510)).is_ok());
+    assert!(ci::canonical_target(&project(511)).is_err());
+    let target =
+        ci::canonical_target(&json!("https://github.com/Org/Repo/pull/1?tab=checks#ci")).unwrap();
+    assert_eq!(target, GITHUB_PR);
+    let mut link = RuntimeTaskLink::default();
+    link.runtime_handle = json!({"origin":{"type":"stand_in_task","roleDelegation":{}},
+        "executionRequest":{"message":GITHUB_PR}});
+    let source = json!({"providerId":"@wegent/dsh-connection-git/github","kind":"repository",
+        "name":"org/repo","profile":"[\"https://github.com\",\"7\"]",
+        "monitoredObjects":[{"entityKind":"change_request","number":1}]});
+    assert!(ci::check_repository(&link, &source).is_err());
+    link.runtime_handle["origin"]["roleDelegation"][ci::TARGET] = json!(target);
+    assert!(ci::check_repository(&link, &source).is_ok());
+    let wait = json!({"ci_binding":ci::binding(&link).unwrap()});
+    link.runtime_handle["changeRequests"] = json!([GITHUB_PR]);
+    link.runtime_handle["origin"]["roleDelegation"][ci::TARGET] = json!(GITLAB_MR);
+    assert!(!ci::same_scope(&wait, &link));
+    assert!(ci::check_repository(&link, &source).is_err());
+}
+
+#[test]
+fn gitlab_mr_without_workspace_delivers_only_the_delegated_target() {
+    verify_delegated_ci(Some(GITLAB_MR));
+}
+
+#[test]
+fn github_pr_without_workspace_delivers_only_the_delegated_target() {
+    verify_delegated_ci(Some(GITHUB_PR));
+}
+
+fn verify_delegated_ci(target: Option<&str>) {
+    let _lock = crate::test_env::lock();
+    let mut origin = json!({"type":"stand_in_task","initiatedBy":"stand_in","userId":0,
+        "deviceId":"control-test-device","sourceTaskId":"parent","standInId":"developer","askBeforeAct":true,
+        "roleDelegation":{"ancestors":["parent"],"root":"caller"}});
+    if let Some(url) = target {
+        origin["roleDelegation"][ci::TARGET] = json!(url);
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(Box::pin(verify_preexisting_pr_failure_delivery(origin)));
 }
 
 async fn verify_preexisting_pr_failure_delivery(origin: Value) {
@@ -169,7 +263,28 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
     let sha = "a".repeat(40);
     let observed_sha = sha.clone();
     let thread = "c0dd0000-0000-4000-8000-000000000001";
-    let topic = "https://github.com/org/repo/pull/1";
+    let delegated = origin["type"] == "stand_in_task";
+    let scoped = origin["roleDelegation"].get(ci::TARGET).is_some();
+    let gitlab = delegated && origin["roleDelegation"][ci::TARGET] != GITHUB_PR;
+    let (topic, instance, repo, provider) = if gitlab {
+        (
+            GITLAB_MR,
+            "https://git.example",
+            "group/sub/repo",
+            "@wegent/dsh-connection-git/gitlab",
+        )
+    } else {
+        (
+            if scoped {
+                "https://github.com/Org/Repo/pull/1"
+            } else {
+                GITHUB_PR
+            },
+            "https://github.com",
+            if scoped { "Org/Repo" } else { "org/repo" },
+            "@wegent/dsh-connection-git/github",
+        )
+    };
     let failed_at = (chrono::Utc::now() - chrono::Duration::minutes(2)).to_rfc3339();
     let app = axum::Router::new().route(
         "/wework/connections/v1/rpc",
@@ -179,16 +294,29 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
             async move {
                 let input = &body["input"];
                 let result = match body["method"].as_str().unwrap() {
+                    "listResources" if delegated => {
+                        let query: Value = serde_json::from_str(input["query"].as_str().unwrap()).unwrap();
+                        assert_eq!(query["repository"], repo);
+                        assert_eq!(query["instance"], instance);
+                        assert_eq!(query["monitoredObjects"],json!([{"entityKind":"change_request","number":1}]));
+                        json!({"items":[{"providerId":provider,"profile":json!([instance,"7"]).to_string(),
+                            "kind":"repository","id":"42","name":repo,"transport":"cli","monitoredObjects":query["monitoredObjects"]}]})
+                    }
                     "validate" => input.clone(),
                     "initializeObservation" => json!({"checkpoint":{},"source":input}),
                     "collectObservation" => {
                         assert_eq!(input["source"]["observeCurrentStatus"], true);
                         assert!(failed_at.as_str() < input["source"]["enabledAfter"].as_str().unwrap());
+                        let payload = if gitlab {
+                            json!({"sha":sha,"head_pipeline":{"status":"failed"},"conclusion":"failure"})
+                        } else {
+                            json!({"headRefOid":sha,"statusCheckRollup":{"state":"FAILURE"},"conclusion":"failure"})
+                        };
                         json!({"events":[{
                             "id":"fresh-status-sample","eventType":"git.event","topicId":topic,
                             "at":chrono::Utc::now().to_rfc3339(),
                             "external":{"eventType":"tracked.status","headSha":sha,
-                                "payload":{"headRefOid":sha,"statusCheckRollup":{"state":"FAILURE"},"conclusion":"failure"}}
+                                "payload":payload}
                         }],"nextCheckpoint":{}})
                     }
                     method => panic!("Unexpected connection method: {method}"),
@@ -203,7 +331,10 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
     let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
     install_native_history(&mut handler, root.path(), vec![], None);
     let mut resumed = json!({"thread":{"id":thread,"modelProvider":"~"}});
-    if origin.is_object() {
+    if delegated {
+        resumed["activePermissionProfile"] = json!({"id":"wework-source-read"});
+        resumed["approvalsReviewer"] = json!("user");
+    } else if origin.is_object() {
         resumed["activePermissionProfile"] = json!({"id":"wework-source-project"});
         resumed["approvalsReviewer"] = json!("auto_review");
     }
@@ -241,6 +372,45 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
     link.workspace_path = root.path().to_string_lossy().into_owned();
     link.runtime_handle = json!({"runtime":"codex","executionRequest":{"user_id":7,
         "bot":[{"shell_type":"Codex"}],"model_config":{"model_id":"gpt-test","api_key":"synthetic-key"}}});
+    if delegated {
+        workbench_control::register(&handler.device_id, std::sync::Arc::new(handler.clone()));
+        let mut parent = seed(&handler, "parent");
+        parent.runtime_handle = json!({"origin":{"type":"stand_in_identity","userId":0,"deviceId":"control-test-device","standInId":"@primary"},
+            "executionRequest":{"user_id":0}});
+        handler.store.upsert_task(parent);
+        link.runtime_handle["executionRequest"]["user_id"] = json!(0);
+        link.runtime_handle["taskPermissions"] = json!({"permissionMode":"workspace-write"});
+        link.runtime_handle["executionRequest"]["standInDelegation"] = json!({"userId":0,"sourceTaskId":"parent","readSources":[],"attempt":0,
+                "roleDelegation":origin["roleDelegation"]});
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let mut settings = store.personal_stand_in(0, &handler.device_id).unwrap();
+        settings["roles"] = json!([{"id":"developer","name":"Developer","enabled":true,
+            "prompt":"Check CI","executionDeviceId":handler.device_id,
+            "collaboration":{"enabled":false,"allProjects":true,"projects":[],"excludedProjects":[],"tags":[]}}]);
+        store
+            .save_personal_stand_in(0, &handler.device_id, settings)
+            .unwrap();
+        let intent = json!({"requestId":"initial","roleId":"developer","sourceDevice":handler.device_id,
+            "targetDevice":handler.device_id,"sourceTaskId":"parent","message":"Check CI",
+            "roleDelegation":origin["roleDelegation"]});
+        let reservation = store
+            .reserve_stand_in_role_request("caller", 0, "caller", &intent, 16)
+            .unwrap();
+        assert!(reservation.get("attempt").is_none());
+        store
+            .record_stand_in_role_task_address("caller", 0, 0, &handler.device_id)
+            .unwrap();
+    }
+    if delegated && !scoped {
+        fs::create_dir(root.path().join(".git")).unwrap();
+        fs::write(
+            root.path().join(".git/config"),
+            "[remote \"origin\"]
+url = git@git.example:group/sub/repo.git
+",
+        )
+        .unwrap();
+    }
     link.runtime_handle["origin"] = origin;
     let mut execution = runtime_event_request_from_link(&link);
     crate::runtime_work::api_context::inject_current_session(
@@ -248,8 +418,29 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
         "control-test-device",
         "caller",
     );
-    let control = ControlContext::from_request(&execution)
-        .expect("The existing conversation must have personal control");
+    let control = if delegated {
+        link.runtime_handle[ci::REPOSITORIES] = ci::workspace_repositories(&execution)
+            .await
+            .unwrap()
+            .unwrap();
+        if scoped {
+            assert_eq!(link.runtime_handle[ci::REPOSITORIES], json!({}));
+            assert!(link.runtime_handle["changeRequests"].is_null());
+        } else {
+            fs::write(
+                root.path().join(".git/config"),
+                "[remote \"origin\"]
+url = git@git.example:other/repo.git
+",
+            )
+            .unwrap();
+        }
+        assert!(ControlContext::from_request(&execution).is_none());
+        ControlContext::for_event_tools(&execution).unwrap()
+    } else {
+        ControlContext::from_request(&execution)
+            .expect("The existing conversation must have personal control")
+    };
     handler.store.upsert_task(link);
 
     let goal = handler
@@ -257,25 +448,139 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
         .await
         .unwrap();
     assert_eq!(goal["accepted"], true, "{goal}");
-    let request = json!({
+    let mut request = json!({
         "subscription_key":"failed-pr", "git_wait":"merge", "head_sha":sha, "wait_for_event":true,
         "source":{"providerId":"@wegent/dsh-connection-git/github","profile":"[\"https://github.com\",\"7\"]",
             "kind":"repository","id":"42","name":"org/repo","transport":"cli",
             "monitoredObjects":[{"entityKind":"change_request","number":1}]},
         "continuation":"Inspect the CI failure"
     });
-    let subscribed = handler
+    if delegated {
+        let discover = |number| {
+            json!({
+                "provider_id":provider, "kind":"repository",
+                "query":json!({"instance":instance,"repository":repo,
+                    "monitoredObjects":[{"entityKind":"change_request","number":number}]}).to_string()
+            })
+        };
+        let resource =
+            workbench_control::call(&control, "list_connection_event_resources", discover(1)).await;
+        assert_eq!(resource["isError"], false, "{resource}");
+        request["source"] = resource["structuredContent"]["items"][0].clone();
+        assert_eq!(request["source"]["providerId"], provider);
+        assert_eq!(request["source"]["name"], repo);
+        if scoped {
+            let denied =
+                workbench_control::call(&control, "list_connection_event_resources", discover(2))
+                    .await;
+            assert_eq!(denied["isError"], true, "{denied}");
+            let mut other = request.clone();
+            other["source"]["monitoredObjects"][0]["number"] = json!(2);
+            let denied =
+                workbench_control::call(&control, "subscribe_connection_events", other).await;
+            assert_eq!(denied["isError"], true, "{denied}");
+        }
+        for (name, args) in [
+            ("get_control_context", json!({})),
+            (
+                "invoke_capability",
+                json!({"name":"list_conversations","arguments":{}}),
+            ),
+            (
+                "list_connection_event_providers",
+                json!({"provider_id":"wework/timer"}),
+            ),
+            (
+                "list_connection_event_resources",
+                json!({"provider_id":"@wegent/dsh-connection-git/github","kind":"personal","query":"{}"}),
+            ),
+            (
+                "subscribe_connection_events",
+                json!({"source":request["source"],"subscription_key":"all","match":{},"continuation":"Inspect"}),
+            ),
+        ] {
+            assert_eq!(
+                workbench_control::call(&control, name, args).await["isError"],
+                true,
+                "{name}"
+            );
+        }
+        let mut foreign = request.clone();
+        foreign["source"]["name"] = json!("other/repo");
+        assert_eq!(
+            workbench_control::call(&control, "subscribe_connection_events", foreign).await
+                ["isError"],
+            true
+        );
+    }
+    let subscribed = if delegated {
+        let result =
+            workbench_control::call(&control, "subscribe_connection_events", request.clone()).await;
+        assert_eq!(result["isError"], false, "{result}");
+        result["structuredContent"].clone()
+    } else {
+        handler
+            .control_operation(&control, "subscribe_connection_events", request.clone())
+            .await
+            .unwrap()
+    };
+    assert_eq!(subscribed["subscription"]["status"], "armed");
+    assert!(subscribed.get("conflict_subscription").is_none());
+    let replay = handler
         .control_operation(&control, "subscribe_connection_events", request.clone())
         .await
         .unwrap();
-    assert_eq!(subscribed["subscription"]["status"], "armed");
-    assert!(subscribed.get("conflict_subscription").is_none());
-    let observer_source = request["source"].clone();
-    let replay = handler
-        .control_operation(&control, "subscribe_connection_events", request)
-        .await
-        .unwrap();
     assert_eq!(replay, subscribed);
+    if delegated {
+        let mut checks = request.clone();
+        checks["git_wait"] = json!("checks");
+        checks["subscription_key"] = json!("checks-for-same-head");
+        let other = handler
+            .control_operation(&control, "subscribe_connection_events", checks)
+            .await
+            .unwrap();
+        assert_eq!(
+            other["subscription"]["observation_id"],
+            subscribed["subscription"]["observation_id"]
+        );
+        let (cancel, _cancellation) = tokio::sync::oneshot::channel();
+        let (_stop, stopped) = tokio::sync::oneshot::channel();
+        let turn = handler.start_local_task_execution("caller".into(), cancel, stopped);
+        handler
+            .poll_conversation_connection_events(true)
+            .await
+            .unwrap();
+        let pending = handler
+            .control_operation(&control, "list_connection_event_subscriptions", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(pending["items"].as_array().unwrap().len(), 2);
+        assert!(pending["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["status"] == "pending"));
+        assert!(!handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .has_queued_task("caller"));
+        assert!(handler.finish_local_task("caller", turn, Some(thread.into()), "done"));
+        let waiting = handler.store.get_task("caller").unwrap();
+        assert_eq!(
+            waiting.runtime_handle["standInResult"]["status"],
+            "waiting_ci"
+        );
+        assert!(handler.stand_in_result_delivery(&waiting).is_none());
+        handler
+            .set_stand_in_task_permissions(json!({
+                "taskId":"caller","userId":0,
+                "taskPermissions":{"permissionMode":"read-only","commandApproval":"manual"}
+            }))
+            .await
+            .unwrap();
+    }
+    let observer_source = request["source"].clone();
     let observed = handler
         .connection_observer_operation(
             "start",
@@ -296,17 +601,6 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
         .poll_conversation_connection_events(true)
         .await
         .unwrap();
-    let subscriptions = handler
-        .control_operation(&control, "list_connection_event_subscriptions", json!({}))
-        .await
-        .unwrap();
-    let items = subscriptions["items"].as_array().unwrap();
-    assert_eq!(items.len(), 1, "{subscriptions}");
-    assert_eq!(
-        items[0]["subscription_key"],
-        subscribed["subscription"]["subscription_key"]
-    );
-    assert_eq!(items[0]["status"], "delivered");
     let requests_path = root.path().join("requests.jsonl");
     let starts = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -327,11 +621,116 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
     })
     .await
     .expect("The failure observation must start and finish a native turn");
+    if delegated {
+        handler
+            .dispatch_conversation_connection_events(true, false)
+            .await
+            .unwrap();
+        let operations = event_store::read(
+            &handler.event_subscription_path(),
+            event_store::Scope::Task("caller"),
+            |state| Ok(state["operations"].clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            operations
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|row| row["reused_operation_id"].is_string())
+                .count(),
+            1
+        );
+        assert!(!handler.is_busy_local_task("caller"));
+    }
+    let subscriptions = handler
+        .control_operation(&control, "list_connection_event_subscriptions", json!({}))
+        .await
+        .unwrap();
+    let items = subscriptions["items"].as_array().unwrap();
+    assert_eq!(
+        items.len(),
+        if delegated { 2 } else { 1 },
+        "{subscriptions}"
+    );
+    assert!(items
+        .iter()
+        .any(|item| item["subscription_key"] == subscribed["subscription"]["subscription_key"]));
+    assert!(
+        items.iter().all(|item| item["status"] == "delivered"),
+        "{subscriptions}"
+    );
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0]["params"]["threadId"], thread);
     let input = starts[0]["params"]["input"].to_string();
     assert!(input.contains("Inspect the CI failure"));
     assert!(input.contains("fresh-status-sample"));
+    if delegated {
+        let finished = handler.store.get_task("caller").unwrap();
+        assert!(finished.runtime_handle.get("delegatedCiWait").is_none());
+        assert_eq!(finished.runtime_handle["standInResult"]["status"], "done");
+        assert_eq!(starts[0]["params"]["permissions"], "wework-source-read");
+        assert_eq!(starts[0]["params"]["approvalsReviewer"], "user");
+
+        request["git_wait"] = json!("checks");
+        for key in ["first", "second"] {
+            request["subscription_key"] = json!(key);
+            let result = handler
+                .control_operation(&control, "subscribe_connection_events", request.clone())
+                .await
+                .unwrap();
+            assert_eq!(result["subscription"]["status"], "armed");
+        }
+        handler.record_stand_in_completion_outbox("caller", "done");
+        for (key, expected) in [
+            ("first", "waiting_ci"),
+            ("second", "cancelled"),
+            ("second", "cancelled"),
+        ] {
+            Box::pin(handler.cancel_connection_subscription_from_ui(
+                json!({"taskId":"caller","subscriptionKey":key}),
+            ))
+            .await
+            .unwrap();
+            let current = handler.store.get_task("caller").unwrap();
+            assert_eq!(current.runtime_handle["standInResult"]["status"], expected);
+            assert_eq!(
+                crate::runtime_work::handler::stand_in_role_delegation::role_assignment_status(
+                    &current
+                ),
+                if expected == "waiting_ci" {
+                    "running"
+                } else {
+                    "cancelled"
+                }
+            );
+        }
+        request["subscription_key"] = json!("branch");
+        let active = handler
+            .control_operation(&control, "subscribe_connection_events", request)
+            .await
+            .unwrap();
+        assert_eq!(active["subscription"]["status"], "armed");
+        handler.record_stand_in_completion_outbox("caller", "done");
+        handler
+            .request_role_cancellation(
+                json!({"userId":0,"taskId":"parent","root":"caller","branchTaskId":"caller"}),
+            )
+            .await
+            .unwrap();
+        Box::pin(handler.flush_local_role_cancellations())
+            .await
+            .unwrap();
+        let stopped = handler.store.get_task("caller").unwrap();
+        assert_eq!(
+            stopped.runtime_handle["standInResult"]["status"],
+            "cancelled"
+        );
+        assert!(stopped.runtime_handle.get("delegatedCiWait").is_none());
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let result = store.stand_in_role_request("caller", 0).unwrap().unwrap();
+        assert_eq!(result["resultStatus"], "cancelled", "{result}");
+    }
     handler
         .codex_app_server
         .request("test/stop", json!({}))

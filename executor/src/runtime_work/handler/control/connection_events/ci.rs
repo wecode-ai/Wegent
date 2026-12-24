@@ -1,0 +1,569 @@
+//! Delegated CI waits never authorize a personal operation or choose a target task.
+use super::*;
+use crate::runtime_work::handler::{stand_in, stand_in_role_delegation as roles};
+
+const GITHUB: &str = "@wegent/dsh-connection-git/github";
+const GITLAB: &str = "@wegent/dsh-connection-git/gitlab";
+
+// Initial local reservations omit the attempt. Explicit invalid values are never initial.
+fn attempt(value: &Value) -> Result<u64, AppIpcError> {
+    match value.get("attempt") {
+        None => Ok(0),
+        Some(number) => number.as_u64().ok_or_else(denied),
+    }
+}
+
+pub(in crate::runtime_work::handler) fn projection_error() -> AppIpcError {
+    AppIpcError::new(
+        "control_storage_failed",
+        "Could not persist the delegated CI wait on its task",
+    )
+}
+
+pub(super) fn denied() -> AppIpcError {
+    AppIpcError::new(
+        "permission_denied",
+        "CI waits require an authorized task and its delegated PR/MR or a Git resource in its workspace",
+    )
+}
+
+pub(in crate::runtime_work::handler) fn is_ci_input(request: &ExecutionRequest) -> bool {
+    request.extra.contains_key("resource_event_keys")
+        && request.extra.get("origin").is_some_and(|origin| {
+            origin["initiatedBy"] == "stand_in"
+                && matches!(
+                    origin["type"].as_str(),
+                    Some("issue_dispatch" | "stand_in_task")
+                )
+        })
+}
+
+// Keep this proof local. A cloud snapshot alone cannot attest to a delegated attempt.
+pub(super) fn binding(link: &RuntimeTaskLink) -> Option<Value> {
+    let origin = &link.runtime_handle["origin"];
+    if origin["type"] != "stand_in_task"
+        && !(origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in")
+    {
+        return None;
+    }
+    // A comment can reuse an assignment and change trigger fields between turns.
+    let assignment = roles::issue_coordination_scope(origin);
+    let delegation = &link.runtime_handle["executionRequest"]["standInDelegation"];
+    Some(json!(format!(
+        "{:x}",
+        Sha256::digest(wegent_protocol::connection_events::canonical_json(&json!(
+            [
+                assignment.as_ref().unwrap_or(origin),
+                origin["backendUrl"],
+                delegation["attempt"],
+                delegation["followupRequestId"]
+            ]
+        )))
+    )))
+}
+
+pub(in crate::runtime_work::handler) fn waiting(link: &RuntimeTaskLink) -> bool {
+    link.runtime_handle
+        .get("delegatedCiWait")
+        .is_some_and(|waits| {
+            binding(link).is_some_and(|scope| scope.as_str().is_some_and(|key| waits[key] == true))
+        })
+}
+
+pub(super) fn same_scope(record: &Value, link: &RuntimeTaskLink) -> bool {
+    record.get("ci_binding") == binding(link).as_ref()
+}
+
+pub(in crate::runtime_work::handler) fn bound(record: &Value, link: &RuntimeTaskLink) -> bool {
+    record["task_id"] == link.local_task_id
+        && record["device_id"] == link.runtime_handle["origin"]["deviceId"]
+        && record["ci_binding"].is_string()
+        && same_scope(record, link)
+}
+
+impl RuntimeWorkRpcHandler {
+    pub(super) fn check_current_ci_binding(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        self.store
+            .read_task(&link.local_task_id, |current| {
+                // Cancelling the last CI wait leaves the conversation available
+                // for idempotent cancellation and a new explicit wait.
+                !matches!(current.status.as_str(), "archived" | "cancelled")
+                    && roles::role_assignment_status(current) != "failed"
+                    && current.thread_id == link.thread_id
+                    && current.runtime_handle[REPOSITORIES] == link.runtime_handle[REPOSITORIES]
+                    && current.runtime_handle["changeRequests"]
+                        == link.runtime_handle["changeRequests"]
+                    && current.workspace_path == link.workspace_path
+                    && current.runtime_workspace_roots == link.runtime_workspace_roots
+                    && current.runtime_handle["origin"] == link.runtime_handle["origin"]
+                    && current.runtime_handle["executionRequest"]["standInDelegation"]
+                        == link.runtime_handle["executionRequest"]["standInDelegation"]
+            })
+            .filter(|ok| *ok)
+            .map(|_| ())
+            .ok_or_else(denied)
+    }
+
+    pub(super) fn check_ci_caller(
+        &self,
+        context: &ControlContext,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        let saved = &link.runtime_handle;
+        let user = saved["origin"]["userId"].as_i64().ok_or_else(denied)?;
+        if !context.permits_ci("subscribe_connection_events")
+            || context.task_id != link.local_task_id
+            || context.device_id != self.device_id
+            || !roles::owned_role_task(link, user, &self.device_id)
+            || context.request.extra.get("origin") != saved.get("origin")
+            || context.request.extra.get("standInDelegation")
+                != saved["executionRequest"].get("standInDelegation")
+            || binding(link).is_none()
+        {
+            return Err(denied());
+        }
+        self.check_current_ci_binding(link)
+    }
+
+    pub(super) fn event_context(
+        &self,
+        request: &ExecutionRequest,
+        link: &RuntimeTaskLink,
+    ) -> Result<ControlContext, AppIpcError> {
+        let context = ControlContext::for_event_tools(request)
+            .ok_or_else(|| invalid("Conversation no longer permits personal control"))?;
+        if context.ci_only() {
+            self.check_ci_caller(&context, link)?;
+        } else {
+            self.validate_control_context(&context)?;
+        }
+        Ok(context)
+    }
+
+    pub(in crate::runtime_work::handler) async fn authorize_queued_ci(
+        &self,
+        task: &str,
+        request: &ExecutionRequest,
+    ) -> Result<(), AppIpcError> {
+        let link = self
+            .store
+            .read_task(task, RuntimeTaskLink::shell_execution_snapshot)
+            .ok_or_else(denied)?;
+        if request.extra.get("origin") != link.runtime_handle.get("origin")
+            || request.extra.get("standInDelegation")
+                != link.runtime_handle["executionRequest"].get("standInDelegation")
+        {
+            return Err(denied());
+        }
+        let mut execution = runtime_event_request_from_link(&link);
+        crate::runtime_work::api_context::inject_current_session(
+            &mut execution,
+            &self.device_id,
+            task,
+        );
+        let context = self.event_context(&execution, &link)?;
+        self.authorize_ci_task(&context, &link).await
+    }
+
+    pub(super) async fn authorize_ci_task(
+        &self,
+        context: &ControlContext,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        self.check_ci_caller(context, link)?;
+        let origin = &link.runtime_handle["origin"];
+        let user = origin["userId"].as_i64().ok_or_else(denied)?;
+        if user != 0 || self.backend_connection_snapshot()?.is_some() {
+            self.verify_runtime_user(origin).await?;
+        }
+        self.validate_stand_in_lifecycle(&context.request, &context.task_id)?;
+        if origin["type"] == "issue_dispatch" {
+            let store = self
+                .issue_store_pool
+                .open(&self.task_store_path)
+                .map_err(stand_in::settings_error)?;
+            let settings = store
+                .read_personal_stand_in(user, &self.device_id)
+                .map_err(stand_in::settings_error)?;
+            let (issue, _) = self
+                .validate_issue_task_source(&store, link, &settings, user, None)
+                .await?;
+            // A mention alone does not authorize an ongoing assignment wait.
+            roles::validate_coordination_assignment(link, &issue)?;
+        } else if origin["roleDelegation"].is_object() {
+            let store = self
+                .issue_store_pool
+                .open(&self.task_store_path)
+                .map_err(stand_in::settings_error)?;
+            let row = store
+                .stand_in_role_request(&context.task_id, user)
+                .map_err(stand_in::settings_error)?
+                .ok_or_else(denied)?;
+            let intent = &row["intent"];
+            let settings = store
+                .read_personal_stand_in(user, &self.device_id)
+                .map_err(stand_in::settings_error)?;
+            let enabled = crate::task_runtime::personal_stand_in::stand_in_identities(&settings)
+                .into_iter()
+                .any(|role| {
+                    role["id"] == intent["roleId"]
+                        && role["enabled"] == true
+                        && (role["id"] == "@primary" || self.stand_in_role_runs_here(&role))
+                });
+            if !enabled
+                || row["cancelRequested"] == true
+                || row["cancelGroup"] == true
+                || !row["terminalError"].is_null()
+                || !row["resultReceipt"].is_null()
+                || !intent["targetDevice"]
+                    .as_str()
+                    .is_some_and(|target| self.stand_in_device_runs_here(target))
+                || !(if intent["sourceRoute"].is_null() {
+                    intent["sourceDevice"] == self.device_id
+                        && roles::role_intent_matches_link(link, intent)
+                } else {
+                    roles::remote_role_intent_matches_link(link, intent)
+                })
+                || attempt(&row)?
+                    != attempt(&link.runtime_handle["executionRequest"]["standInDelegation"])?
+                || intent["followupRequestId"]
+                    != link.runtime_handle["executionRequest"]["standInDelegation"]
+                        ["followupRequestId"]
+            {
+                return Err(denied());
+            }
+            if intent.get(roles::ISSUE_GRANT).is_some() {
+                self.verify_saved_issue_role_launch(&context.task_id)
+                    .await?;
+            }
+        } else if link.runtime_handle["executionRequest"]["standInDelegation"]["sourceMessageId"]
+            .is_string()
+        {
+            self.source_task_parent(link)?;
+        } else {
+            let parent = origin["sourceTaskId"].as_str().ok_or_else(denied)?;
+            if !self
+                .store
+                .read_task(parent, |source| {
+                    roles::owned_role_task(source, user, &self.device_id)
+                        && !matches!(source.status.as_str(), "archived" | "cancelled")
+                        && source.runtime_handle["origin"]["type"] == "stand_in_identity"
+                })
+                .is_some_and(|ok| ok)
+            {
+                return Err(denied());
+            }
+        }
+        self.check_current_ci_binding(link)
+    }
+
+    pub(in crate::runtime_work::handler) async fn cancel_role_ci_waits(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        let task = &link.local_task_id;
+        let scope = binding(link).ok_or_else(denied)?;
+        let gate = self.task_send_gate(&format!("connection-events:{task}"));
+        let _guard = gate.lock().await;
+        let mut cancelled = Vec::new();
+        let projected = event_store::update_and_read(
+            &self.event_subscription_path(),
+            event_store::Scope::ActiveTaskWaits(task),
+            |state| {
+                for record in state["operations"]
+                    .as_object_mut()
+                    .ok_or_else(denied)?
+                    .values_mut()
+                {
+                    if record["ci_binding"] == scope
+                        && record["device_id"] == self.device_id
+                        && matches!(
+                            record["status"].as_str(),
+                            Some("preparing" | "armed" | "pending")
+                        )
+                    {
+                        record["status"] = json!("cancelled");
+                        mark_cloud_cancellation(record);
+                        cancelled.push(json!({"task_id":task,"device_id":self.device_id,
+                            "ci_binding":scope,"operation_id":record["operation_id"]}));
+                    }
+                }
+                Ok(())
+            },
+            event_store::Scope::TaskProjection(task),
+        )?;
+        if !self.project_task_connection_subscriptions(task, projected) {
+            return Err(projection_error());
+        }
+        // The journal may have committed before an earlier task write failed.
+        let receipt = json!({"task_id":task, "device_id":self.device_id, "ci_binding":scope});
+        self.settle_delegated_ci_wait(task, &receipt, "cancelled")?;
+        for record in cancelled {
+            self.remove_queued_event_continuation(&record).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn ci_operation(
+        &self,
+        context: &ControlContext,
+        operation: &str,
+        args: &Value,
+    ) -> Result<Option<Value>, AppIpcError> {
+        let link = self
+            .store
+            .read_task(&context.task_id, RuntimeTaskLink::shell_execution_snapshot)
+            .ok_or_else(denied)?;
+        if operation == "cancel_connection_event_subscription" {
+            // An owner may stop a bound wait even after the underlying Issue closes.
+            self.check_ci_caller(context, &link)?;
+            let user = link.runtime_handle["origin"]["userId"]
+                .as_i64()
+                .ok_or_else(denied)?;
+            if user != 0 || self.backend_connection_snapshot()?.is_some() {
+                self.verify_runtime_user(&link.runtime_handle["origin"])
+                    .await?;
+            }
+            return Ok(None);
+        }
+        self.authorize_ci_task(context, &link).await?;
+        match operation {
+            "list_connection_event_providers" => {
+                let provider = args["provider_id"].as_str();
+                if provider.is_some_and(|id| !matches!(id, GITHUB | GITLAB)) {
+                    return Err(denied());
+                }
+                let mut catalog = call_scoped(
+                    "catalog",
+                    None,
+                    json!({"providerId":provider}),
+                    Some(&task_scope(&context.task_id)),
+                )
+                .await?;
+                catalog["items"]
+                    .as_array_mut()
+                    .ok_or_else(denied)?
+                    .retain(|item| matches!(item["id"].as_str(), Some(GITHUB | GITLAB)));
+                Ok(Some(connection_event_provider_catalog(catalog, provider)?))
+            }
+            "list_connection_event_resources" => {
+                if args["kind"] != "repository" || args.get("cursor").is_some() {
+                    return Err(denied());
+                }
+                let query: Value = serde_json::from_str(args["query"].as_str().ok_or_else(denied)?)
+                    .map_err(|_| denied())?;
+                if query.as_object().is_none_or(|fields| fields.len() != 3) {
+                    return Err(denied());
+                }
+                let source = json!({"providerId":args["provider_id"], "profile":json!([query["instance"]]).to_string(),
+                    "name":query["repository"],"kind":"repository","monitoredObjects":query["monitoredObjects"]});
+                check_repository(&link, &source)?;
+                self.check_current_ci_binding(&link)?;
+                Ok(None)
+            }
+            "subscribe_connection_events" => {
+                if args.get("git_wait").is_none() || args["wait_for_event"] != true {
+                    return Err(denied());
+                }
+                let source = &args["source"];
+                check_repository(&link, source)?;
+                self.check_current_ci_binding(&link)?;
+                Ok(None)
+            }
+            "list_connection_event_subscriptions" => Ok(None),
+            _ => Err(denied()),
+        }
+    }
+}
+
+pub(super) async fn verify_discovery(task: &str, source: &Value) -> Result<(), AppIpcError> {
+    let profile: Value = serde_json::from_str(source["profile"].as_str().ok_or_else(denied)?)
+        .map_err(|_| denied())?;
+    let query = json!({"instance":profile[0],"repository":source["name"],"monitoredObjects":source["monitoredObjects"]});
+    let discovered = call_scoped(
+        "listResources",
+        source["providerId"].as_str(),
+        json!({"kind":"repository","query":query.to_string(),"cursor":null}),
+        Some(&task_scope(task)),
+    )
+    .await?;
+    if discovered["items"]
+        .as_array()
+        .is_none_or(|items| items.as_slice() != std::slice::from_ref(source))
+    {
+        return Err(denied());
+    }
+
+    Ok(())
+}
+
+// Explicit scope belongs to the admitted branch, never to URLs in the brief.
+pub(in crate::runtime_work::handler) const TARGET: &str = "ciChangeRequest";
+
+pub(in crate::runtime_work::handler) fn canonical_target(
+    input: &Value,
+) -> Result<String, AppIpcError> {
+    let invalid = || invalid("ciChangeRequest requires one HTTPS GitHub PR or GitLab MR URL");
+    let raw = input
+        .as_str()
+        .filter(|s| s.len() <= 2048)
+        .ok_or_else(invalid)?;
+    let url = change_request_url(raw)?;
+    let github = url.host_str() == Some("github.com");
+    let route = if github {
+        "/pull/"
+    } else {
+        "/-/merge_requests/"
+    };
+    let (repo, number) = url
+        .path()
+        .trim_end_matches('/')
+        .strip_prefix('/')
+        .and_then(|path| path.rsplit_once(route))
+        .ok_or_else(invalid)?;
+    if (github && url.port().is_some())
+        || !conditions::valid_repository(repo, github)
+        || !number.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    // The connector accepts only safe integer IDs and returns the server's repository spelling.
+    let number = number.parse::<u64>().map_err(|_| invalid())?;
+    if !(1..=9_007_199_254_740_991).contains(&number) {
+        return Err(invalid());
+    }
+    let mut target = format!(
+        "{}/{repo}{route}{number}",
+        url.origin().ascii_serialization()
+    );
+    if github {
+        // Keep retries idempotent even when a GitHub URL uses different casing.
+        target.make_ascii_lowercase();
+    }
+    Ok(target)
+}
+
+pub(super) fn check_repository(link: &RuntimeTaskLink, source: &Value) -> Result<(), AppIpcError> {
+    let object = &source["monitoredObjects"][0];
+    let mode = if object["entityKind"] == "change_request" {
+        "checks"
+    } else {
+        "run"
+    };
+    let (topic, _, github) = conditions::selection(source, mode)?;
+    let profile: Value = serde_json::from_str(source["profile"].as_str().ok_or_else(denied)?)
+        .map_err(|_| denied())?;
+    let instance = profile[0].as_str().ok_or_else(denied)?;
+    let repo = source["name"].as_str().ok_or_else(denied)?;
+    if object.as_object().is_none_or(|fields| fields.len() != 2)
+        || !instance.starts_with("https://")
+        || github != (instance == "https://github.com")
+        || !topic.starts_with(&format!("{instance}/{repo}/"))
+    {
+        return Err(denied());
+    }
+    let origin = &link.runtime_handle["origin"];
+    if let Some(target) = origin["roleDelegation"].get(TARGET) {
+        // An explicit target also narrows a role that happens to have a workspace.
+        if origin["type"] != "stand_in_task"
+            || mode != "checks"
+            || !target.as_str().is_some_and(|url| {
+                if github {
+                    url.eq_ignore_ascii_case(&topic)
+                } else {
+                    url == topic
+                }
+            })
+        {
+            return Err(denied());
+        }
+        return Ok(());
+    }
+    if link.runtime_handle["changeRequests"]
+        .as_array()
+        .is_some_and(|urls| urls.iter().any(|url| url == &topic))
+    {
+        return Ok(());
+    }
+    let key = repository_key(instance, repo);
+    link.runtime_handle[REPOSITORIES]
+        .get(&key)
+        .filter(|v| **v == true)
+        .map(|_| ())
+        .ok_or_else(denied)
+}
+
+// Capture only canonical repository fingerprints before the first model turn.
+// A later workspace edit cannot grant another account or repository.
+pub(in crate::runtime_work::handler) const REPOSITORIES: &str = "delegatedCiRepositories";
+
+fn repository_key(instance: &str, repo: &str) -> String {
+    format!("{:x}", Sha256::digest(format!("{instance}\0{repo}")))
+}
+
+fn remote_key(remote: &str) -> Option<String> {
+    let url = if let Some(rest) = remote.strip_prefix("git@") {
+        let (host, path) = rest.split_once(':')?;
+        url::Url::parse(&format!("https://{host}/{path}")).ok()?
+    } else {
+        url::Url::parse(remote).ok()?
+    };
+    if !matches!(url.scheme(), "https" | "ssh") || url.query().is_some() || url.fragment().is_some()
+    {
+        return None;
+    }
+    let mut instance = format!("https://{}", url.host()?);
+    if url.scheme() == "https" {
+        if let Some(port) = url.port() {
+            instance.push_str(&format!(":{port}"));
+        }
+    }
+    let path = url.path().trim_matches('/');
+    Some(repository_key(
+        &instance,
+        path.strip_suffix(".git").unwrap_or(path),
+    ))
+}
+
+pub(in crate::runtime_work::handler) async fn workspace_repositories(
+    request: &ExecutionRequest,
+) -> Result<Option<Value>, AppIpcError> {
+    let Some(origin) = request.extra.get("origin") else {
+        return Ok(None);
+    };
+    if origin["initiatedBy"] != "stand_in"
+        || !matches!(
+            origin["type"].as_str(),
+            Some("stand_in_task" | "issue_dispatch")
+        )
+    {
+        return Ok(None);
+    }
+    if origin["roleDelegation"].get(TARGET).is_some() {
+        return Ok(Some(json!({})));
+    }
+    let mut roots = request.runtime_workspace_roots.clone();
+    if let Some(cwd) = request.cwd().filter(|path| !path.is_empty()) {
+        roots.push(cwd.to_owned());
+    }
+    tokio::task::spawn_blocking(move || {
+        roots.sort_unstable();
+        roots.dedup();
+        let mut keys = json!({});
+        for root in roots {
+            let Some(info) = crate::runtime_work::response::git_info_for_workspace(None, &root)
+            else {
+                continue;
+            };
+            if let Some(key) = info["originUrl"].as_str().and_then(remote_key) {
+                keys[key] = json!(true);
+            }
+        }
+        Some(keys)
+    })
+    .await
+    .map_err(|_| denied())
+}

@@ -156,6 +156,14 @@ impl StandInCompletion {
                     }
                 }
             }
+            // Yielding to a CI wait ends the native turn, not the assignment.
+            // Keep child acknowledgements above, but do not send a final result.
+            if status == "done" && super::control::connection_events::ci::waiting(link) {
+                link.runtime_handle["standInResult"] = json!({
+                    "status":"waiting_ci", "generation":generation
+                });
+                return completion;
+            }
             let recorded = &link.runtime_handle["standInResult"];
             // Archive/cancel reconciliation can confirm the same terminal
             // execution again. Its observation time is not a new result.
@@ -196,6 +204,43 @@ impl StandInCompletion {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn settle_delegated_ci_wait(
+        &self,
+        id: &str,
+        record: &Value,
+        status: &str,
+    ) -> Result<(), AppIpcError> {
+        let mut completion = StandInCompletion::default();
+        let updated = self.store.settle_task(
+            id,
+            |link| {
+                let result = &link.runtime_handle["standInResult"];
+                if !super::control::connection_events::ci::waiting(link)
+                    && result["status"] == "waiting_ci"
+                    && result["generation"] == completion_generation(&link.runtime_handle)
+                    && super::control::connection_events::ci::bound(record, link)
+                {
+                    // The original turn already acknowledged any child results.
+                    completion = StandInCompletion::record(link, status, false, Outcome::Unknown);
+                    if status == "failed" {
+                        link.runtime_handle["standInResult"]["ciDeliveryRejected"] = json!(true);
+                        link.runtime_handle["standInResult"]["errorCode"] =
+                            record["error_code"].clone();
+                    }
+                }
+                (false, None)
+            },
+            || (),
+        );
+        updated.ok_or_else(super::control::connection_events::ci::projection_error)?;
+        if completion.requires_notification() {
+            if let Some(link) = self.local_task_link(id) {
+                self.notify_stand_in_completion(&link, completion);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn record_stand_in_completion_outbox(&self, id: &str, status: &str) {
         self.record_stand_in_completion(id, status, None);
     }

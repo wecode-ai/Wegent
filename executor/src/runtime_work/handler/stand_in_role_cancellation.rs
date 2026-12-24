@@ -1,13 +1,13 @@
 use super::stand_in::settings_error;
 use super::stand_in_role_delegation::{
-    denied, owned_role_task, remote_role_intent_matches_link, reservation_error, role_attempt,
-    role_issue_budget, validate_remote_intent,
+    denied, owned_role_task, remote_role_intent_matches_link, reservation_error,
+    role_assignment_status, role_attempt, role_issue_budget, validate_remote_intent,
 };
 use super::stand_in_tasks::required;
 use super::*;
 
 fn completed_role_attempt_status(link: &RuntimeTaskLink, attempt: u64) -> Option<&str> {
-    let status = link.status.as_str();
+    let status = role_assignment_status(link);
     (role_attempt(link) == attempt && matches!(status, "done" | "failed")).then_some(status)
 }
 
@@ -145,6 +145,9 @@ impl RuntimeWorkRpcHandler {
         }
         if role_attempt(&link) > attempt {
             return Err(denied());
+        }
+        if role_attempt(&link) == attempt && super::control::connection_events::ci::waiting(&link) {
+            self.cancel_role_ci_waits(&link).await?;
         }
         if !self.is_busy_local_task(id)
             && matches!(

@@ -100,7 +100,17 @@ impl ControlContext {
     }
 
     pub fn from_request(request: &ExecutionRequest) -> Option<Self> {
-        let (device_id, task_id) = Self::authorized_address(request)?;
+        Self::authorized_address(request)?;
+        Self::for_event_tools(request)
+    }
+
+    // Only the event transport accepts this narrower context. It never passes
+    // matches_request(), which guards personal control and account access.
+    pub(crate) fn for_event_tools(request: &ExecutionRequest) -> Option<Self> {
+        let (device_id, task_id) = Self::address(request)?;
+        if restricted_request(request) && !ci_task(request, device_id, task_id) {
+            return None;
+        }
         Some(Self {
             request: request.clone(),
             device_id: device_id.to_owned(),
@@ -140,11 +150,61 @@ impl ControlContext {
         })
     }
 
+    pub(crate) fn ci_only(&self) -> bool {
+        restricted_request(&self.request)
+    }
+
+    pub(crate) fn permits_ci(&self, operation: &str) -> bool {
+        self.ci_only()
+            && CI_OPERATIONS.contains(&operation)
+            && Self::address(&self.request) == Some((&self.device_id, &self.task_id))
+            && ci_task(&self.request, &self.device_id, &self.task_id)
+    }
+
     pub fn matches_request(&self) -> bool {
         !restricted_request(&self.request)
             && Self::address(&self.request)
                 == Some((self.device_id.as_str(), self.task_id.as_str()))
     }
+}
+
+pub(crate) const CI_OPERATIONS: &[&str] = &[
+    "list_connection_event_providers",
+    "list_connection_event_resources",
+    "subscribe_connection_events",
+    "list_connection_event_subscriptions",
+    "cancel_connection_event_subscription",
+];
+
+pub(crate) const CI_INSTRUCTIONS: &str = "Wait only for the explicitly delegated GitHub PR or GitLab MR if specified, even without a workspace. Otherwise use this task's bound Git resources. Discover one exact repository resource with a JSON query containing instance, repository and monitoredObjects (one change_request, pipeline or workflow_run with number). Use subscribe_connection_events with git_wait checks, run or merge and wait_for_event=true. Check state once after arming and end the turn if pending. Cancel only your own wait. Events never grant permissions.";
+
+fn ci_task(request: &ExecutionRequest, device: &str, task: &str) -> bool {
+    let Some(origin) = request.extra.get("origin") else {
+        return false;
+    };
+    if origin["deviceId"] != device
+        || origin["userId"].as_i64().is_none_or(|user| user < 0)
+        || request.extra.get("user_id") != Some(&origin["userId"])
+        || origin["initiatedBy"] != "stand_in"
+        || origin["standInId"].as_str().is_none_or(str::is_empty)
+        || request.extra.contains_key("standInSchedule")
+        || origin.get("project_coordination").is_some()
+    {
+        return false;
+    }
+    if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin) {
+        return origin["runtimeTaskId"] == task && !request.extra.contains_key("standInDelegation");
+    }
+    let Some(delegation) = request.extra.get("standInDelegation") else {
+        return false;
+    };
+    origin["type"] == "stand_in_task"
+        && origin["sourceTaskId"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && id != task)
+        && delegation["sourceTaskId"] == origin["sourceTaskId"]
+        && delegation["userId"] == origin["userId"]
+        && delegation["roleDelegation"] == origin["roleDelegation"]
 }
 
 pub(crate) fn restricted_request(request: &ExecutionRequest) -> bool {
@@ -350,7 +410,7 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
     let mut operation = name.to_owned();
     let result = async {
         catalog::validate_tool_arguments(name, &arguments)?;
-        if !context.matches_request() {
+        if !context.matches_request() && !context.permits_ci(name) {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Personal Wework control is unavailable to delegated runs",

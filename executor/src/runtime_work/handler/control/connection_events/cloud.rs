@@ -423,7 +423,8 @@ impl RuntimeWorkRpcHandler {
         if !signal["deliveryId"].is_null()
             && matches!(record["status"].as_str(), Some("pending" | "resuming_goal"))
         {
-            self.collect_conversation_subscription(&id, record).await?;
+            self.collect_or_cancel_subscription(&id, record, true)
+                .await?;
         }
         let record = event_store::read(
             &self.event_subscription_path(),

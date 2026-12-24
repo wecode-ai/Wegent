@@ -18,6 +18,7 @@ import {
 } from './response-protocol.mjs'
 
 const DELEGATED_ISSUE = 'Feature implementation request'
+const DELEGATED_MR = 'https://git.example/group/sub/repo/-/merge_requests/17'
 const DEV_RESULT = 'Implemented change and verified tests.'
 const DELEGATED_PUBLIC = 'Implementation verified and ready for review.'
 const REPORT_SUMMARY = '看板事项汇总：已完成委派开发与核验。'
@@ -88,6 +89,25 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
           searchCallId: `${id}-discovery`,
           toolCallId: id,
         })
+      const ciTool = (id, name, args) =>
+        reply(
+          response,
+          mcpToolRequestEvents(body, {
+            toolName: name,
+            directToolName: `mcp__wework_control__${name}`,
+            argumentsValue: args,
+            searchCallId: `${id}-discovery`,
+            toolCallId: id,
+          }).events
+        )
+      const checkedCiAccess = id => {
+        if (has(id)) {
+          assert.deepEqual(result(id).items, [], 'A new assignment has only its own CI waits')
+          return true
+        }
+        ciTool(id, 'list_connection_event_subscriptions', {})
+        return false
+      }
       const say = message => reply(response, [assistantMessage(message)])
       const single = (name, id, args) => reply(response, tool(name, id, args).events)
       const sendCalls = (name, calls) => {
@@ -308,6 +328,23 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
           return true
         }
         if (userMessages.some(item => modelMessageText(item).includes(devPrompt(branch)))) {
+          if (!checkedCiAccess(`specialist-ci-waits-${branch.key}`)) return true
+          if (branch === remote) {
+            const id = 'specialist-outside-ci-target'
+            if (!has(id)) {
+              ciTool(id, 'list_connection_event_resources', {
+                provider_id: '@wegent/dsh-connection-git/gitlab',
+                kind: 'repository',
+                query: JSON.stringify({
+                  instance: 'https://git.example',
+                  repository: 'group/sub/repo',
+                  monitoredObjects: [{ entityKind: 'change_request', number: 18 }],
+                }),
+              })
+              return true
+            }
+            assert.match(readMcpToolOutput(body, id), /permission_denied/)
+          }
           const call = `dev-exec-probe-${branch.key}`
           const pendingExec = accountCommandResult(body.input, call)
           if (pendingExec?.sessionId) {
@@ -400,8 +437,10 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
         return true
       }
       if (latestUserText.includes(DELEGATED_ISSUE)) {
+        if (!checkedCiAccess('assignment-ci-waits')) return true
         const calls = dispatch('issue-dev-branch', '实现并验证变更', devPrompt)
         calls[0].args.repositories = integration.siteRepositories()
+        calls[1].args.ciChangeRequest = DELEGATED_MR
         if (!has('delegated-directory')) single('list_delegate_roles', 'delegated-directory')
         else if (!complete(calls)) {
           const { roles } = result('delegated-directory')
@@ -416,6 +455,8 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
               assert.equal(role.workspace?.executionMode, 'git_worktree')
               assert.equal(role.workspace?.selectionSupported, true)
               assert.equal(role.workspace?.roots.length, 2)
+            } else {
+              assert.deepEqual(role.workspace, { selectionSupported: false })
             }
           }
           sendCalls('delegate_role_task', calls)
@@ -650,6 +691,10 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
       for (const branch of branches) {
         assert.equal(branch.devExecVerified, true)
         branch.originalTask = await specialistTask(branch)
+        assert.equal(
+          branch.originalTask.runtimeHandle.origin.roleDelegation.ciChangeRequest,
+          branch === remote ? DELEGATED_MR : undefined
+        )
         assert.ok(
           branch.originalTask.threadId,
           'The prepared action must resume a real specialist session'
@@ -732,6 +777,10 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
         assert.equal(branch.coordinationRuns, 1)
         branch.resumedTask = await specialistTask(branch)
         assert.equal(branch.resumedTask.threadId, branch.originalTask.threadId)
+        assert.equal(
+          branch.resumedTask.runtimeHandle.origin.roleDelegation.ciChangeRequest,
+          branch === remote ? DELEGATED_MR : undefined
+        )
         assert.equal(coordinated.find(row => row.taskId === branch.taskId).attempt, branch.attempt)
         assert.equal(coordinated.find(row => row.taskId === branch.triggerId).attempt, 0)
       }

@@ -6,6 +6,7 @@ use wegent_protocol::connection_events::{
 };
 mod admission;
 mod arm;
+pub(in crate::runtime_work::handler) mod ci;
 mod cloud;
 mod conditions;
 mod goal_reconciliation;
@@ -170,19 +171,21 @@ impl RuntimeWorkRpcHandler {
         thread: &str,
         request: &mut ExecutionRequest,
     ) -> bool {
-        let change_requests = self
+        let (change_requests, scope) = self
             .store
             .read_task(task, |link| {
-                link.runtime_handle["changeRequests"]
-                    .as_array()
-                    .map(|urls| {
-                        urls.iter()
-                            .filter_map(Value::as_str)
-                            .filter_map(|url| canonical_pr(url).ok())
-                            .collect::<Vec<_>>()
-                    })
+                let change_requests =
+                    link.runtime_handle["changeRequests"]
+                        .as_array()
+                        .map(|urls| {
+                            urls.iter()
+                                .filter_map(Value::as_str)
+                                .filter_map(|url| canonical_pr(url).ok())
+                                .collect::<Vec<_>>()
+                        });
+                (change_requests, ci::binding(link))
             })
-            .flatten();
+            .unwrap_or((None, None));
         let path = self.event_subscription_path();
         let task = task.to_owned();
         let thread = thread.to_owned();
@@ -193,7 +196,8 @@ impl RuntimeWorkRpcHandler {
                     .into_iter()
                     .flat_map(|records| records.values())
                     .filter(|record| {
-                        record["session"]["engine"] == "Codex" && record["session"]["id"] == thread
+                        record.get("ci_binding") == scope.as_ref()
+                            && record["session"]["engine"] == "Codex" && record["session"]["id"] == thread
                     })
                     .map(|record| {
                         let source = &record["source"];
@@ -384,28 +388,72 @@ impl RuntimeWorkRpcHandler {
             event_store::Scope::TaskProjection(task),
         )?;
         if let Some(task) = record["task_id"].as_str() {
-            self.project_task_connection_subscriptions(task, projected);
+            let persisted = self.project_task_connection_subscriptions(task, projected);
+            if record["ci_binding"].is_string() {
+                if !persisted {
+                    return Err(ci::projection_error());
+                }
+                if record["status"] == "cancelled" {
+                    self.settle_delegated_ci_wait(task, record, "cancelled")?;
+                } else if record["status"] == "delivered"
+                    && record["reused_operation_id"].is_string()
+                {
+                    // The matching event was already processed by a previous turn.
+                    // No second native completion will arrive for this wait.
+                    self.settle_delegated_ci_wait(task, record, "done")?;
+                } else if record["status"] == "needs_attention"
+                    && record["delivery_rejected"] == true
+                {
+                    self.settle_delegated_ci_wait(task, record, "failed")?;
+                }
+            }
         }
         Ok(())
     }
 
-    pub(super) fn project_task_connection_subscriptions(&self, task: &str, mut projected: Value) {
-        let Value::Object(operations) = projected["operations"].take() else {
+    pub(super) fn project_task_connection_subscriptions(
+        &self,
+        task: &str,
+        mut projected: Value,
+    ) -> bool {
+        let Value::Object(mut operations) = projected["operations"].take() else {
             unreachable!("event subscription projection always contains operations");
         };
+        let mut waits = serde_json::Map::new();
+        for record in operations.values_mut() {
+            if let Some(Value::String(scope)) = record
+                .as_object_mut()
+                .and_then(|fields| fields.remove("ci_binding"))
+            {
+                if record["wait_for_event"] == true
+                    && matches!(
+                        record["status"].as_str(),
+                        Some("preparing" | "armed" | "pending")
+                    )
+                {
+                    waits.insert(scope, Value::Bool(true));
+                }
+            }
+        }
         let subscriptions = Value::Array(
             crate::runtime_work::response::task_connection_subscriptions(operations.values()),
         );
         let mut changed = false;
-        self.store.update_task_without_snapshot(task, |link| {
+        let persisted = self.store.update_task_without_snapshot(task, |link| {
+            if !waits.is_empty() {
+                link.runtime_handle["delegatedCiWait"] = Value::Object(waits);
+            } else if let Some(handle) = link.runtime_handle.as_object_mut() {
+                handle.remove("delegatedCiWait");
+            }
             if link.runtime_handle["connectionEventSubscriptions"] != subscriptions {
                 link.runtime_handle["connectionEventSubscriptions"] = subscriptions;
                 changed = true;
             }
         });
-        if changed {
+        if changed && persisted.is_some() {
             emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
         }
+        persisted.is_some()
     }
 
     pub(super) async fn control_connection_events(
@@ -414,6 +462,14 @@ impl RuntimeWorkRpcHandler {
         operation: &str,
         args: Value,
     ) -> Result<Value, AppIpcError> {
+        if context.ci_only() {
+            if !context.permits_ci(operation) {
+                return Err(ci::denied());
+            }
+            if let Some(result) = Box::pin(self.ci_operation(context, operation, &args)).await? {
+                return Ok(result);
+            }
+        }
         if operation == "validate_connection_manifest" {
             return self
                 .connection_call("validateManifest", None, args["manifest"].clone())
@@ -455,9 +511,11 @@ impl RuntimeWorkRpcHandler {
         let task = &context.task_id;
         let link = self
             .store
-            .get_task(task)
+            .read_task(task, RuntimeTaskLink::shell_execution_snapshot)
             .ok_or_else(|| invalid("Conversation not found"))?;
-        self.authorize_control_target(context, &link).await?;
+        if !context.ci_only() {
+            self.authorize_control_target(context, &link).await?;
+        }
         if operation == "start_temporary_connection" {
             return self
                 .start_temporary_connection(
@@ -470,13 +528,17 @@ impl RuntimeWorkRpcHandler {
         }
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
+        if context.ci_only() {
+            self.check_ci_caller(context, &link)?;
+        }
         if operation == "list_connection_event_subscriptions" {
+            let binding = ci::binding(&link);
             return event_store::read(
                 &self.event_subscription_path(),
                 event_store::Scope::Task(task),
                 |state| {
                     Ok(
-                        json!({"items":state["operations"].as_object().unwrap().values().map(public_subscription).collect::<Vec<_>>()}),
+                        json!({"items":state["operations"].as_object().unwrap().values().filter(|record| record.get("ci_binding") == binding.as_ref()).map(public_subscription).collect::<Vec<_>>()}),
                     )
                 },
             );
@@ -499,6 +561,9 @@ impl RuntimeWorkRpcHandler {
                         .ok_or_else(|| invalid("Subscription not found in this conversation"))
                 },
             )?;
+            if context.ci_only() && !ci::bound(&record, &link) {
+                return Err(ci::denied());
+            }
             record["status"] = json!("cancelled");
             self.save_event_subscription(&id, &record)?;
             self.remove_queued_event_continuation(&record).await?;
@@ -779,14 +844,46 @@ impl RuntimeWorkRpcHandler {
             }
             return self.save_event_subscription(id, &record);
         }
+        self.collect_or_cancel_subscription(id, record, false).await
+    }
+
+    async fn collect_or_cancel_subscription(
+        &self,
+        id: &str,
+        record: Value,
+        cloud: bool,
+    ) -> Result<(), AppIpcError> {
         if let Err(error) = self.collect_conversation_subscription(id, record).await {
             let mut record = event_store::read(
                 &self.event_subscription_path(),
                 event_store::Scope::Row("operations", id),
                 |state| Ok(state["operations"][id].clone()),
             )?;
+            let revoked = record["ci_binding"].is_string()
+                && matches!(
+                    error.code.as_str(),
+                    "permission_denied"
+                        | "source_removed"
+                        | "stand_in_stopped"
+                        | "stand_in_role_stopped"
+                        | "invalid_assignment"
+                        | "issue_terminal"
+                        | "role_unavailable"
+                        | "native_session_changed"
+                );
+            if cloud && !revoked {
+                return Err(error);
+            }
             record["error_code"] = json!(error.code);
+            if revoked {
+                record["status"] = json!("cancelled");
+            }
             self.save_event_subscription(id, &record)?;
+            if revoked {
+                self.remove_queued_event_continuation(&record).await?;
+                self.finish_cloud_connection_cancellation(id, &mut record)
+                    .await?;
+            }
         }
         Ok(())
     }
@@ -799,14 +896,14 @@ impl RuntimeWorkRpcHandler {
         let task = record["task_id"].as_str().unwrap().to_owned();
         let Some(link) = self
             .store
-            .get_task(&task)
+            .read_task(&task, RuntimeTaskLink::shell_execution_snapshot)
             .filter(|link| link.status != "archived" && !self.archived_link_is_deleted(link))
         else {
             record["status"] = json!("cancelled");
             return self.save_event_subscription(id, &record);
         };
         if let Err(error) = session::validate(&record, &link) {
-            if error.code != "native_session_changed" {
+            if record["ci_binding"].is_string() || error.code != "native_session_changed" {
                 return Err(error);
             }
             record["status"] = json!("cancelled");
@@ -829,9 +926,7 @@ impl RuntimeWorkRpcHandler {
             &self.device_id,
             &task,
         );
-        let context = ControlContext::from_request(&request)
-            .ok_or_else(|| invalid("Conversation no longer permits personal control"))?;
-        self.validate_control_context(&context)?;
+        let context = self.event_context(&request, &link)?;
         if record["status"] == "preparing" {
             self.prepare_event_subscription(id, &mut record).await?;
             if record["status"] == "cancelled" {
@@ -909,6 +1004,31 @@ impl RuntimeWorkRpcHandler {
         if record["status"] != "pending" || link.interaction_status.is_some() {
             return Ok(());
         }
+        if context.ci_only() {
+            // A queued acknowledgement would clear the wait while the subscribing
+            // turn can still report completion. Keep the event durable until idle.
+            if self.is_busy_for_message_sequence(&task) {
+                return Ok(());
+            }
+            session::validate(&record, &link)?;
+            Box::pin(self.authorize_ci_task(&context, &link))
+                .await
+                .map_err(|error| {
+                    // Only an absent authorization source is terminal. A provider
+                    // lookup or a transport failure must retain its own retry policy.
+                    if error.code == "not_found" {
+                        AppIpcError::new(
+                            "source_removed",
+                            "The CI assignment is no longer available",
+                        )
+                    } else {
+                        error
+                    }
+                })?;
+            if self.is_busy_for_message_sequence(&task) {
+                return Ok(());
+            }
+        }
         // Serialize the final Goal check and durable send acceptance with user
         // pause/clear actions. Events accepted first may run; a pause accepted
         // first cancels the wait and can never be overwritten by collection.
@@ -973,6 +1093,12 @@ impl RuntimeWorkRpcHandler {
             mark_event_delivered(&mut record, reused.then_some(command));
         } else {
             record["status"] = json!("needs_attention");
+            // A transport error may have occurred after admission. Only an explicit
+            // rejection proves that no native turn will settle this assignment.
+            if context.ci_only() && operation["delivery_status"] == "rejected" {
+                record["delivery_rejected"] = json!(true);
+                record["error_code"] = operation["result"]["code"].clone();
+            }
         }
         self.save_event_subscription(id, &record)?;
         drop(goal_guard);
