@@ -5,6 +5,7 @@ import type {
   RuntimeProjectWork,
 } from './runtime-task-api-types'
 import type { RuntimeTaskAddress } from './runtime'
+import { runtimeProjectUiId } from './runtime-project'
 
 interface WorkspaceTasks {
   projectIndex: number | null
@@ -20,9 +21,14 @@ interface TaskLocations {
 type DeviceTasks = Map<string, TaskLocations>
 
 // Published inventory membership and order are immutable. Summary updates share the index.
-const inventories = new WeakMap<RuntimeWorkListResponse, Map<string, DeviceTasks>>()
+interface Inventory {
+  tasks: Map<string, DeviceTasks>
+  projects: Map<number, number>
+}
 
-function taskLocations(runtimeWork: RuntimeWorkListResponse): Map<string, DeviceTasks> {
+const inventories = new WeakMap<RuntimeWorkListResponse, Inventory>()
+
+function inventory(runtimeWork: RuntimeWorkListResponse): Inventory {
   const existing = inventories.get(runtimeWork)
   if (existing) return existing
 
@@ -62,13 +68,17 @@ function taskLocations(runtimeWork: RuntimeWorkListResponse): Map<string, Device
   }
   // Standalone chats take precedence for task lookup, independently of project lookup.
   runtimeWork.chats.forEach((workspace, index) => addWorkspace(workspace, null, index))
-  runtimeWork.projects.forEach((project, projectIndex) =>
+  const projects = new Map<number, number>()
+  runtimeWork.projects.forEach((project, projectIndex) => {
+    const id = runtimeProjectUiId(project.project)
+    if (!projects.has(id)) projects.set(id, projectIndex)
     project.deviceWorkspaces.forEach((workspace, index) =>
       addWorkspace(workspace, projectIndex, index)
     )
-  )
-  inventories.set(runtimeWork, index)
-  return index
+  })
+  const result = { tasks: index, projects }
+  inventories.set(runtimeWork, result)
+  return result
 }
 
 function workspaceAt(runtimeWork: RuntimeWorkListResponse, location: WorkspaceTasks) {
@@ -79,7 +89,17 @@ function workspaceAt(runtimeWork: RuntimeWorkListResponse, location: WorkspaceTa
 }
 
 function findTaskLocations(runtimeWork: RuntimeWorkListResponse, address: RuntimeTaskAddress) {
-  return taskLocations(runtimeWork).get(address.deviceId)?.get(address.taskId)
+  return inventory(runtimeWork).tasks.get(address.deviceId)?.get(address.taskId)
+}
+
+/** Resolve the first matching project, including when its task is outside the current page. */
+export function findRuntimeProjectWorkByUiId(
+  work: RuntimeWorkListResponse | null | undefined,
+  id: number
+): RuntimeProjectWork | null {
+  if (!work) return null
+  const index = inventory(work).projects.get(id)
+  return index === undefined ? null : work.projects[index]
 }
 
 export function findRuntimeTask(
@@ -153,6 +173,6 @@ export function replaceRuntimeTaskSummaries(
   }
   if (projects === runtimeWork.projects && chats === runtimeWork.chats) return runtimeWork
   const updated = { ...runtimeWork, projects, chats }
-  if (membershipUnchanged) inventories.set(updated, taskLocations(runtimeWork))
+  if (membershipUnchanged) inventories.set(updated, inventory(runtimeWork))
   return updated
 }

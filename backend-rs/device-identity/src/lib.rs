@@ -128,6 +128,22 @@ impl DeviceKindRow {
         }
     }
 
+    /// Resolve a public control target without defaulting malformed route fields to Local.
+    pub fn control_identity(&self) -> Option<RuntimeRouteIdentity> {
+        if !self.remote_control_enabled() {
+            return None;
+        }
+        let spec = match self.json.as_object()?.get("spec") {
+            None => DeviceSpec::default(),
+            Some(value) if value.is_object() => match DeviceSpec::deserialize(value) {
+                Ok(spec) => spec,
+                Err(_) => return None,
+            },
+            Some(_) => return None,
+        };
+        identity_with_spec(self, spec)
+    }
+
     /// `device.json.get("spec", {})` parsed into the typed projection.
     fn spec(&self) -> DeviceSpec {
         self.json
@@ -586,32 +602,28 @@ where
 
 /// Source `app/services/device/runtime_route.py::_identity_from_device`.
 pub fn identity_from_device(device: &DeviceKindRow) -> Option<RuntimeRouteIdentity> {
-    let runtime_device_id = runtime_device_id(device);
+    identity_with_spec(device, device.spec())
+}
+
+fn identity_with_spec(device: &DeviceKindRow, spec: DeviceSpec) -> Option<RuntimeRouteIdentity> {
+    let device_type = DeviceType::from_spec(&spec);
+    let runtime_device_id = runtime_device_id_with_spec(device, &spec, device_type);
     // `if not runtime_device_id: return None`.
     if runtime_device_id.is_empty() {
         return None;
     }
     Some(RuntimeRouteIdentity {
-        logical_device_id: record_route_id(device),
-        device_type: DeviceType::from_spec(&device.spec()),
+        logical_device_id: record_route_id_with_type(device, device_type),
+        device_type,
         runtime_device_id,
-        app_device_id: device
-            .spec()
-            .app_device_id
-            .filter(|id| !id.trim().is_empty()),
-        runtime_instance_id: runtime_instance_id(device),
+        app_device_id: spec.app_device_id.filter(|id| !id.trim().is_empty()),
+        runtime_instance_id: spec
+            .runtime_instance_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string),
     })
-}
-
-/// Source `app/services/device/runtime_route.py::_runtime_instance_id`.
-fn runtime_instance_id(device: &DeviceKindRow) -> Option<String> {
-    device
-        .spec()
-        .runtime_instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
 }
 
 /// Source `app/services/device/runtime_route.py::_runtime_device_id`.

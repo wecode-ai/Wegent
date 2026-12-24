@@ -17,6 +17,16 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { ModelOptions, ModelSelectionConfig, UnifiedModel } from '@/types/api'
 import { useStandInModels } from './useStandInModels'
 
+const selectionIndexes = new WeakMap<UnifiedModel[], ReturnType<typeof createModelSelectionIndex>>()
+
+function selectionIndex(models: UnifiedModel[]) {
+  const cached = selectionIndexes.get(models)
+  if (cached) return cached
+  const index = createModelSelectionIndex(models)
+  selectionIndexes.set(models, index)
+  return index
+}
+
 const CONVERSATION_BEHAVIORAL_OPTIONS = [
   'reasoning',
   'speed',
@@ -34,7 +44,8 @@ export function useStandInConversationModel(
   services: WorkbenchServices | undefined,
   settings: WorkspaceStandInSettings,
   active = true,
-  persisted?: StandInConversationPersistedModel
+  persisted?: StandInConversationPersistedModel,
+  boundProvider: string | null = null
 ): ConversationModelControls & {
   refreshModelCatalog(): void
   retryCatalog(): void
@@ -45,8 +56,14 @@ export function useStandInConversationModel(
   const catalogSettings = persistedModelName
     ? { ...settings, model: undefined, modelOptions: undefined }
     : settings
-  const catalog = useStandInModels(services, catalogSettings, active)
-  const catalogIndex = useMemo(() => createModelSelectionIndex(catalog.models), [catalog.models])
+  const catalog = useStandInModels(
+    services,
+    catalogSettings,
+    active,
+    undefined,
+    persistedSelection?.options?.providerInstanceId ?? boundProvider
+  )
+  const catalogIndex = useMemo(() => selectionIndex(catalog.models), [catalog.models])
   const matchedPersistedModel = persistedModelName ? catalogIndex.find(persistedSelection) : null
   const persistedFallbackModel = persistedModelName
     ? (modelFromTaskSnapshot(persistedSelection) ?? {
