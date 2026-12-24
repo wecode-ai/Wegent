@@ -585,9 +585,9 @@ impl RuntimeWorkRpcHandler {
                     let event_request = if route_nested {
                         route_request
                     } else {
-                        self.request_for_codex_event(
+                        self.map_codex_event_request(
                             &local_task_id,
-                            &route_request,
+                            route_request,
                             notification_turn_id.as_deref(),
                         )
                     };

@@ -112,15 +112,9 @@ async fn execute_device_command(
     // Observation commands are owned Runtime operations, never shell commands.
     // The Runtime resolves the owner and the live installation in one lookup.
     if let Some(command) = ObservationCommand::parse(&request)? {
-        let started = std::time::Instant::now();
-        let receipt = state
-            .observation_rpc
-            .call(state, i64::from(user.0.id), &device_id, command)
-            .await?;
-        return Ok(DeviceCommandResponse::observation(
-            receipt,
-            started.elapsed(),
-        ));
+        return command
+            .execute(state, i64::from(user.0.id), &device_id)
+            .await;
     }
     let services = DeviceCommandServices {
         mysql: &state.mysql,

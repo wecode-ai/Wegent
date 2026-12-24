@@ -114,6 +114,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   currentProject,
   canBrowseFiles,
   currentRuntimeTask,
+  projectChatOverride,
   devices,
   workspaceTarget,
   fileWorkspaceTarget = workspaceTarget,
@@ -544,6 +545,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
               <TemporaryChatPanel
                 currentProject={currentProject}
                 source={currentRuntimeTask}
+                projectChatOverride={projectChatOverride}
                 instanceId={tab}
                 initialInput={getChatInitialInput?.(tab)}
                 initialAddress={getChatInitialAddress?.(tab)}

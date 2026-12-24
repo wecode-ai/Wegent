@@ -406,8 +406,18 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
       // A second complete desktop restart must reconstruct the final reply and
       // stopped Goal from disk without starting another model continuation.
       const openGoalConversation = async () => {
-        await control.command('waitFor', `[data-testid="runtime-local-task-row-${goalTask}"]`)
-        await control.command('click', `[data-testid="runtime-local-task-row-${goalTask}"]`)
+        // A collapsed project does not mount its conversation rows after restart.
+        await control.command('setExpanded', '[data-testid="project-item-button"]', {
+          value: 'true',
+          visible: true,
+        })
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="runtime-local-task-open-${goalTask}"]`,
+          {
+            visible: true,
+          }
+        )
         await control.command('waitFor', ACTIVE_WORKBENCH_SELECTOR, {
           text: `${goalMarker}_COMPLETE`,
         })

@@ -298,7 +298,7 @@ Open **bottom-left account menu → Settings**, then select the group and page b
 | Integrations → Browser          | Download directory, browser data and cache                                                                   | `/settings/browser`                     |
 | Coding → Execution environments | Node.js and execution-environment configuration. See [Settings and data](./settings.md)                      | `/settings/execution-environments`      |
 | Coding → Open with              | Manage detected local app visibility, order and refresh; desktop only. See [Workbench](./workbench.md#file-tree-path-menu-and-ide) | `/settings/coding/openers`              |
-| Coding → Coding tools           | Configure [conversation tools and terminal coding tools](./settings.md#local-coding-harnesses)                                                               | `/settings/harnesses`                   |
+| Coding → Coding tools           | Configure [conversation tools and terminal coding tools](./settings.md#local-coding-harnesses), including Antigravity billing on macOS | `/settings/harnesses`                   |
 | Coding → Hooks                  | Configure tool and asynchronous lifecycle Hooks; see [settings](./settings.md#hooks-controls)                | `/settings/hooks`                       |
 | Coding → Git hosting            | GitHub / GitLab connections; Git plugin entry in developer mode. See [Git connections](./git-connections.md) | `/settings/git-hosting`                 |
 | Coding → Worktrees              | Worktree location, retention and cleanup; Git plugin entry in developer mode                                 | `/settings/worktrees`                   |
