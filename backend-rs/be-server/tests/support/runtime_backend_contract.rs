@@ -39,6 +39,7 @@ const REPLY: &str = "/api/v1/personal-issues/contract-personal-issue/assistant-r
 pub async fn verify(base: &str, mysql: &MysqlService) {
     seed(mysql).await;
     let session = token(7, 300);
+    verify_repository_and_archive_routes(base, &session).await;
     let (status, grant) = request_path(base, "POST", CONNECTOR, Some(DEVICE_KEY), None).await;
     assert_eq!(status, 200, "Device must be able to mint a connector token");
     let connector_token = grant["access_token"].as_str().unwrap();
@@ -336,5 +337,31 @@ async fn seed(mysql: &MysqlService) {
             )
             .await
             .unwrap();
+    }
+}
+
+async fn verify_repository_and_archive_routes(base: &str, session: &str) {
+    let refresh = "/api/git/repositories/refresh";
+    assert_eq!(request_path(base, "POST", refresh, None, None).await.0, 401);
+    let (status, body) = request_path(base, "POST", refresh, Some(session), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        body,
+        json!({"success":true, "message":"Repository cache cleared successfully", "cleared_domains":[]})
+    );
+
+    let missing = json!({"deviceId":"absent-device","localTaskId":"task"});
+    for (operation, payload, expected) in [
+        ("archive", missing.clone(), 404),
+        ("archive-project", json!({}), 400),
+        ("delete", json!({"deviceId":"absent-device"}), 422),
+        ("delete-bulk", json!({"items":[missing]}), 404),
+        ("list", json!({"projectId":0}), 422),
+    ] {
+        let path = format!("/api/runtime-work/archived-conversations/{operation}");
+        let denied = request_path(base, "POST", &path, None, Some(payload.clone())).await;
+        assert_eq!(denied.0, 401, "{operation}");
+        let (status, body) = request_path(base, "POST", &path, Some(session), Some(payload)).await;
+        assert_eq!(status, expected, "{operation}: {body}");
     }
 }

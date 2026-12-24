@@ -849,15 +849,17 @@ export interface StandInExecutorApi {
   ): Promise<{ items: RuntimeTaskSummary[] }>
   catalog(
     deviceId: string,
-    options?: { includeCodex?: boolean; inventoryOnly?: boolean }
+    options?: { includeCodex?: boolean; inventoryOnly?: boolean; billingOnly?: boolean }
   ): Promise<{
     models: RunnerModel[]
+    antigravity_app_key?: boolean
     provider_instances?: {
       id: string
       label: string
       runtime: RunnerModel['runtime']
       available: boolean
       managed_model_available?: boolean
+      use_for_new_chats?: boolean
     }[]
     runtimes?: RunnerModel['runtime'][]
     errors?: string[]

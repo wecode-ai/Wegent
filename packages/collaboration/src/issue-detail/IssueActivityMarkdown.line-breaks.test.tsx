@@ -136,6 +136,38 @@ it('keeps a streamed list in its Markdown context across appends and rewrites', 
   expect(container.querySelector('ul + p')?.textContent).toBe('Done.')
 })
 
+it('opens workspace files at the lines linked in an assistant reply', async () => {
+  const onOpenFile = vi.fn()
+  const content = [
+    '[source](src/runtime/mcp.rs#L583)',
+    '[range](./src/a%20b.rs#L2-L4)',
+    '[literal](src/name%23L5)',
+    '[absolute](file:///workspace/main.rs#L9)',
+    '[legacy](src/main.rs:12-14)',
+    '[web](https://example.com/src/main.rs#L7)',
+  ].join(' ')
+  await act(async () =>
+    root.render(<AssistantMarkdown content={content} onOpenFile={onOpenFile} />)
+  )
+
+  const links = container.querySelectorAll<HTMLButtonElement>(
+    'button[data-testid="assistant-markdown-link"]'
+  )
+  await act(async () => {
+    for (const link of links) link.click()
+  })
+  expect(onOpenFile.mock.calls).toEqual([
+    ['src/runtime/mcp.rs', { lineStart: 583 }],
+    ['./src/a b.rs', { lineStart: 2, lineEnd: 4 }],
+    ['src/name#L5'],
+    ['/workspace/main.rs', { lineStart: 9 }],
+    ['src/main.rs', { lineStart: 12, lineEnd: 14 }],
+  ])
+  expect(container.querySelector('a')?.getAttribute('href')).toBe(
+    'https://example.com/src/main.rs#L7'
+  )
+})
+
 it('filters link protocols when a streamed plain list gains links', async () => {
   const render = (content: string) =>
     act(async () => root.render(<AssistantMarkdown content={content} isStreaming />))

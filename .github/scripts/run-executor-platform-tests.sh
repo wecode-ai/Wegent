@@ -26,8 +26,18 @@ fi
 # Linux runs the whole Executor suite. Repeat its main crate on Windows for
 # native paths, named pipes and PowerShell, and on macOS for native auth
 # changes and full regressions.
-if [[ "$RUNNER_OS" != macOS || "$MACOS_EXECUTOR" == true ]]; then
+if [[ "$RUNNER_OS" != macOS || "$MACOS_EXECUTOR" == true || "${ANTIGRAVITY_APP:-false}" == true ]]; then
   packages+=(-p wegent-executor)
+fi
+if [[ "$RUNNER_OS" == macOS && "${ANTIGRAVITY_APP:-false}" == true ]]; then
+  WEWORK_E2E_ANTIGRAVITY_BINARY="$(bash "$(dirname "$0")/prepare-antigravity-macos.sh")"
+  export WEWORK_E2E_ANTIGRAVITY_BINARY
+  run_platform_tests acp_providers::app_key::tests --include-ignored --test-threads=1 \
+    | tee "${WEWORK_E2E_ANTIGRAVITY_BINARY%/*}/results"
+  grep -Fq '::app_key_native_acp_protocol ... ok' "${WEWORK_E2E_ANTIGRAVITY_BINARY%/*}/results"
+fi
+
+if [[ "$RUNNER_OS" != macOS || "$MACOS_EXECUTOR" == true ]]; then
   if [[ "$RUNNER_OS" == Windows ]]; then
     run_platform_tests app::windows_plugin_recovery_tests::named_pipe_health_responds_while_plugin_recovery_is_pending --exact
   fi
