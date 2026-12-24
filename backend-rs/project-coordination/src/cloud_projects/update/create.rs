@@ -116,13 +116,23 @@ async fn workspace(
     requested: Option<i64>,
     owner: i32,
 ) -> Result<i64, MysqlError> {
-    let (id, role) = if let Some(id) = requested {
-        let role:Option<String>=tx.fetch_optional("SELECT IF(k.user_id=?, 'Owner',m.`role`) FROM kinds k LEFT JOIN resource_members m ON m.resource_type='Workspace' AND m.resource_id=k.id AND m.entity_type='user' AND m.entity_id=? AND m.status='approved' WHERE k.kind='CollaborationWorkspace' AND k.is_active=TRUE AND k.id=? AND (k.user_id=? OR m.id IS NOT NULL) LIMIT 1 FOR UPDATE",(owner,owner.to_string(),id,owner)).await?;
-        let role = role.ok_or_else(|| invalid("Workspace not found"))?;
+    let entity = owner.to_string();
+    let (id, role, member) = if let Some(id) = requested {
+        let access: Option<(String, Option<String>)> = tx
+            .fetch_optional(
+                "SELECT IF(k.user_id=?, 'Owner',m.`role`), m.status FROM kinds k
+             LEFT JOIN resource_members m ON m.resource_type='Workspace' AND m.resource_id=k.id
+                AND m.entity_type='user' AND m.entity_id=?
+             WHERE k.kind='CollaborationWorkspace' AND k.is_active=TRUE AND k.id=?
+               AND (k.user_id=? OR m.status='approved') LIMIT 1 FOR UPDATE",
+                (owner, entity.as_str(), id, owner),
+            )
+            .await?;
+        let (role, status) = access.ok_or_else(|| invalid("Workspace not found"))?;
         if !matches!(role.as_str(), "Owner" | "Maintainer" | "Developer") {
             return Err(invalid("Insufficient permission"));
         }
-        (id, "Developer")
+        (id, "Developer", status.map(|status| (status, role)))
     } else {
         let _: i64 = tx
             .fetch_one("SELECT id FROM users WHERE id=? FOR UPDATE", (owner,))
@@ -135,9 +145,33 @@ async fn workspace(
             tx.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.isDefault',CAST('false' AS JSON),'$.status.version',COALESCE(JSON_EXTRACT(json,'$.status.version'),1)+1), updated_at=NOW() WHERE user_id=? AND namespace='default' AND kind='CollaborationWorkspace' AND is_active=TRUE AND JSON_EXTRACT(json,'$.spec.isDefault')=TRUE",(owner,)).await?;
             tx.execute("INSERT INTO kinds(user_id,kind,name,namespace,json,is_active,created_at,updated_at) VALUES (?,'CollaborationWorkspace','默认空间','default',?,TRUE,NOW(),NOW())",(owner,Json(doc))).await?.last_insert_id as i64
         };
-        (id, "Maintainer")
+        let member: Option<(String, String)> = tx
+            .fetch_optional(
+                "SELECT status, `role` FROM resource_members WHERE resource_type='Workspace'
+             AND resource_id=? AND entity_type='user' AND entity_id=? FOR UPDATE",
+                (id, entity.as_str()),
+            )
+            .await?;
+        (id, "Maintainer", member)
     };
-    tx.execute("INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,user_id,`role`,status,requested_at,created_at,updated_at) VALUES ('Workspace',?,'user',?,?,?,'approved',NOW(),NOW(),NOW()) ON DUPLICATE KEY UPDATE status='approved',`role`=IF(?='Maintainer','Maintainer',`role`)",(id,owner.to_string(),owner,role,role)).await?;
+    // A duplicate-key upsert can lock the primary-key end gap before the
+    // project grants are inserted. Use the membership locked above instead.
+    if let Some((status, current_role)) = member {
+        let promote = role == "Maintainer" && current_role != role;
+        if status != "approved" || promote {
+            tx.execute(
+                "UPDATE resource_members SET status='approved', `role`=IF(?, 'Maintainer', `role`)
+                 WHERE resource_type='Workspace' AND resource_id=? AND entity_type='user' AND entity_id=?",
+                (promote, id, entity.as_str()),
+            ).await?;
+        }
+    } else {
+        tx.execute(
+            "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,user_id,`role`,status,requested_at,created_at,updated_at)
+             VALUES ('Workspace',?,'user',?,?,?,'approved',NOW(),NOW(),NOW())",
+            (id, entity.as_str(), owner, role),
+        ).await?;
+    }
     Ok(id)
 }
 
@@ -172,6 +206,23 @@ async fn create_project(
     #[auth] user: FlexibleUser,
     body: Value,
 ) -> Result<Response, Error> {
+    project_created(state, user, body).await
+}
+
+#[brz_http_server::post("/api/v1/cloud-projects",group=project_coordination)]
+async fn create_cloud_project(
+    #[inject(state)] state: &ProjectState,
+    #[auth] user: FlexibleUser,
+    body: Value,
+) -> Result<Response, Error> {
+    project_created(state, user, body).await
+}
+
+async fn project_created(
+    state: &ProjectState,
+    user: FlexibleUser,
+    body: Value,
+) -> Result<Response, Error> {
     let result = create_for_user(state, &user.0, &body).await?;
     Ok(Response::owned_bytes(
         StatusCode::CREATED,
@@ -186,28 +237,20 @@ pub async fn create_for_user(
 ) -> Result<Value, Error> {
     let args = parse(body, &state.jwt_key)?;
     let owner = user.id;
-    let id=state.mysql.with_transaction(async |tx|{
-        let parent=workspace(tx,args.workspace,owner).await?;
-        let key=match args.key{Some(k)=>k,None=>key(tx,&args.name).await?};
-        let uuid=new_uuid();
-        let project=insert(tx,"project",json!({"public_id":uuid,"project_key":key,"name":args.name,"description":args.description,"created_by_user_id":owner,"storage_prefix":format!("projects/{uuid}"),"status":"active","metadata":args.metadata})).await?;
-        let id=project.parse::<i64>().map_err(|_|invalid("Invalid project ID"))?;
-        let mut grants=vec![("workspace",parent.to_string(),0,"Owner",owner),("user",owner.to_string(),owner,"Maintainer",0)];
-        if let Some(role)=args.public_role.as_deref(){grants.push(("authenticated_users","*".into(),0,role,owner))}
-        for (entity,entity_id,user_id,role,inviter) in grants{
-            tx.execute("INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,user_id,`role`,status,invited_by_user_id,requested_at,created_at,updated_at) VALUES ('CloudProject',?,?,?,?,?,'approved',?,NOW(),NOW(),NOW())",(id,entity,entity_id,user_id,role,inviter)).await?;
-        }
-        Ok(id)
-    }).await.map_err(|e|{
-        if let MysqlError::InvalidQuery{reason}= &e{
-            match reason.as_str(){
-                "Workspace not found"=>return Error::detail(StatusCode::NOT_FOUND,reason),
-                "Insufficient permission"=>return Error::detail(StatusCode::FORBIDDEN,reason),
-                "Could not generate project key"=>return Error::detail(StatusCode::SERVICE_UNAVAILABLE,reason),
-                _=>{}
+    let id = create_in_db(&state.mysql, owner, args).await.map_err(|e| {
+        if let MysqlError::InvalidQuery { reason } = &e {
+            match reason.as_str() {
+                "Workspace not found" => return Error::detail(StatusCode::NOT_FOUND, reason),
+                "Insufficient permission" => return Error::detail(StatusCode::FORBIDDEN, reason),
+                "Could not generate project key" => {
+                    return Error::detail(StatusCode::SERVICE_UNAVAILABLE, reason);
+                }
+                _ => {}
             }
         }
-        if matches!(e.database_code(),Some(1062|1452)){return Error::detail(StatusCode::CONFLICT,"Cloud project could not be created")}
+        if matches!(e.database_code(), Some(1062 | 1452)) {
+            return Error::detail(StatusCode::CONFLICT, "Cloud project could not be created");
+        }
         internal_error(e)
     })?;
     let project = collaboration_access::authorized_projects(&state.mysql, owner, Some(id), None)
@@ -219,6 +262,27 @@ pub async fn create_for_user(
     let result = project.response(owner, &user.user_name);
     serde_json::to_value(result).map_err(|_| Error::internal())
 }
+
+async fn create_in_db(
+    mysql: &brz_mysql::MysqlService,
+    owner: i32,
+    args: Create,
+) -> Result<i64, MysqlError> {
+    mysql.with_transaction(async |tx| {
+        let parent=workspace(tx,args.workspace,owner).await?;
+        let key=match args.key{Some(k)=>k,None=>key(tx,&args.name).await?};
+        let uuid=new_uuid();
+        let project=insert(tx,"project",json!({"public_id":uuid,"project_key":key,"name":args.name,"description":args.description,"created_by_user_id":owner,"storage_prefix":format!("projects/{uuid}"),"status":"active","metadata":args.metadata})).await?;
+        let id=project.parse::<i64>().map_err(|_|invalid("Invalid project ID"))?;
+        let mut grants=vec![("workspace",parent.to_string(),0,"Owner",owner),("user",owner.to_string(),owner,"Maintainer",0)];
+        if let Some(role)=args.public_role.as_deref(){grants.push(("authenticated_users","*".into(),0,role,owner))}
+        for (entity,entity_id,user_id,role,inviter) in grants{
+            tx.execute("INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,user_id,`role`,status,invited_by_user_id,requested_at,created_at,updated_at) VALUES ('CloudProject',?,?,?,?,?,'approved',?,NOW(),NOW(),NOW())",(id,entity,entity_id,user_id,role,inviter)).await?;
+        }
+        Ok(id)
+    }).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,3 +300,7 @@ mod tests {
         assert_eq!(args.metadata["membership_mode"], "inherit");
     }
 }
+
+#[cfg(test)]
+#[path = "create_mysql_tests.rs"]
+mod mysql_tests;

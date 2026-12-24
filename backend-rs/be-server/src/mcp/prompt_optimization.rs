@@ -60,6 +60,26 @@ pub(crate) static PROMPT_OPTIMIZATION_TOOLS: &[Tool] = &[
     },
 ];
 
+#[brz_http_server::get("/mcp/prompt-optimization/sse", access = public)]
+async fn internal_prompt_optimization_sse_get(
+    #[header("accept")] accept: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+) -> Response {
+    prompt_optimization_sse_get(accept, protocol_version, origin).await
+}
+
+#[brz_http_server::post("/mcp/prompt-optimization/sse", access = public)]
+async fn internal_prompt_optimization_sse_post(
+    #[header("accept")] accept: Option<&str>,
+    #[header("content-type")] content_type: Option<&str>,
+    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
+    body: &[u8],
+) -> Response {
+    prompt_optimization_sse_post(accept, content_type, protocol_version, origin, body).await
+}
+
 /// `GET /api/mcp/prompt-optimization/sse`: open the server-to-client SSE
 /// stream (`StreamableHTTPServerTransport._handle_get_request`).
 #[brz_http_server::get("/api/mcp/prompt-optimization/sse", access = public)]

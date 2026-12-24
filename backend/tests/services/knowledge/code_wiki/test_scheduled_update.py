@@ -637,20 +637,15 @@ def test_worker_rechecks_the_plan_after_marking_its_execution_running(
     test_db.add(execution)
     test_db.commit()
 
-    update_execution_status = (
-        scheduled_update.subscription_service.execution_manager.update_execution_status
-    )
+    start = scheduled_update.task_ipc.start_subscription
 
-    def delete_plan_after_running(db: Session, **kwargs: Any) -> bool:
-        updated = update_execution_status(db, **kwargs)
-        if kwargs["status"] == BackgroundExecutionStatus.RUNNING:
-            delete_scheduled_update(db, knowledge_base=wiki)
+    def delete_plan_after_running(db: Session, execution_id: int) -> bool:
+        updated = start(db, execution_id)
+        delete_scheduled_update(db, knowledge_base=wiki)
         return updated
 
     monkeypatch.setattr(
-        scheduled_update.subscription_service.execution_manager,
-        "update_execution_status",
-        delete_plan_after_running,
+        scheduled_update.task_ipc, "start_subscription", delete_plan_after_running
     )
     monkeypatch.setattr(
         scheduled_update,
@@ -678,12 +673,12 @@ def test_worker_stops_when_marking_its_execution_running_fails(
         json={"spec": {"codeWikiRef": {"id": 34}}},
     )
     db = Mock()
-    db.get.side_effect = [plan, SimpleNamespace()]
+    db.get.side_effect = [plan, SimpleNamespace(subscription_id=plan.id)]
     update_execution_status = Mock(return_value=False)
     start_run = Mock()
     monkeypatch.setattr(
-        scheduled_update.subscription_service.execution_manager,
-        "update_execution_status",
+        scheduled_update.task_ipc,
+        "start_subscription",
         update_execution_status,
     )
     monkeypatch.setattr(scheduled_update, "start_run", start_run)

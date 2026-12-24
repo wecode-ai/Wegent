@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_db
 from app.core import security
 from app.core.wiki_config import wiki_settings
+from app.ipc import launch as task_ipc
 from app.models.kind import Kind
 from app.models.user import User
 from app.models.wiki import WikiGeneration, WikiGenerationStatus
@@ -60,7 +61,6 @@ from app.schemas.knowledge import (
     KnowledgeBaseType,
     ResourceScope,
 )
-from app.services.adapters.task_kinds import task_kinds_service
 from app.services.knowledge import KnowledgeService
 from app.services.knowledge.code_wiki.diagnostics import diagnose
 from app.services.knowledge.code_wiki.generation import (
@@ -623,7 +623,6 @@ def get_code_wiki_status(
 async def cancel_code_wiki_generation(
     knowledge_base_id: int,
     generation_id: int,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
@@ -653,12 +652,7 @@ async def cancel_code_wiki_generation(
             detail="Code wiki generation has no task to cancel",
         )
 
-    await task_kinds_service.cancel_task(
-        db=db,
-        task_id=generation.task_id,
-        user_id=generation.user_id,
-        background_task_runner=background_tasks.add_task,
-    )
+    await task_ipc.cancel(db=db, user_id=generation.user_id, task_id=generation.task_id)
     finish_run(
         db,
         generation=generation,

@@ -21513,17 +21513,15 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('keeps settled deviceInventory stable during background refreshes and only re-enters syncing from idle or unavailable', async () => {
     let pendingListDevices = deferred<DeviceInfo[]>()
     const listDevices = vi.fn().mockImplementation(() => pendingListDevices.promise)
+    const listTeams = vi.fn().mockResolvedValue([])
+    const listRuntimeWork = vi.fn().mockResolvedValue(createRuntimeWork({ projects: [] }))
     const services = createWorkbenchServices({
       deviceApi: {
         listDevices: vi
           .fn()
           .mockResolvedValue([createDevice({ device_id: 'local-device', device_type: 'local' })]),
       } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
-      cloudBackgroundApi: {
-        listTeams: vi.fn().mockResolvedValue([]),
-        listDevices,
-        listRuntimeWork: vi.fn().mockResolvedValue(createRuntimeWork({ projects: [] })),
-      },
+      cloudBackgroundApi: { listTeams, listDevices, listRuntimeWork },
     })
 
     const observed: string[] = []
@@ -21539,6 +21537,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       return (
         <div>
           <span data-testid="device-inventory-status">{cloudWorkStatus.deviceInventory}</span>
+          <span data-testid="inventory-cloud-status">{cloudWorkStatus.availability}</span>
           <button type="button" onClick={() => void refreshDevices({ cloudOnly: true })}>
             refresh cloud only
           </button>
@@ -21599,6 +21598,9 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     observed.length = 0
     pendingListDevices = deferred<DeviceInfo[]>()
+    expect(listRuntimeWork).toHaveBeenCalledTimes(1)
+    listTeams.mockRejectedValueOnce(new Error('gateway unavailable'))
+    listRuntimeWork.mockRejectedValueOnce(new Error('gateway unavailable'))
     await userEvent.click(screen.getByText('refresh all devices'))
     await waitFor(() => expect(listDevices).toHaveBeenCalledTimes(4))
     expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('empty')
@@ -21611,6 +21613,9 @@ describe('WorkbenchProvider runtime tasks', () => {
     await waitFor(() =>
       expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('unavailable')
     )
+    await waitFor(() =>
+      expect(screen.getByTestId('inventory-cloud-status')).toHaveTextContent('unavailable')
+    )
     pendingListDevices = deferred<DeviceInfo[]>()
     await userEvent.click(screen.getByText('refresh cloud only'))
     await waitFor(() =>
@@ -21620,7 +21625,58 @@ describe('WorkbenchProvider runtime tasks', () => {
       pendingListDevices.resolve([cloudDevice])
     })
     await waitFor(() =>
-      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('available')
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent(/^available$/)
     )
+    // Device-only recovery must also clear the project and team failures from the outage.
+    await waitFor(() =>
+      expect(screen.getByTestId('inventory-cloud-status')).toHaveTextContent(/^available$/)
+    )
+    expect(listTeams).toHaveBeenCalledTimes(3)
+    expect(listRuntimeWork).toHaveBeenCalledTimes(3)
+    expect(listDevices).toHaveBeenCalledTimes(5)
+
+    // A project read started before the outage may fail after a successful device retry.
+    // Only the latest inventory can be used, even if the gateway goes offline again.
+    for (const disconnectAgain of [false, true]) {
+      const readsBefore = listRuntimeWork.mock.calls.length
+      const teamsBefore = listTeams.mock.calls.length
+      const delayedProjects = deferred<RuntimeWorkListResponse>()
+      listRuntimeWork.mockImplementationOnce(() => delayedProjects.promise)
+      pendingListDevices = deferred<DeviceInfo[]>()
+      await userEvent.click(screen.getByText('refresh all devices'))
+      await waitFor(() => expect(listRuntimeWork).toHaveBeenCalledTimes(readsBefore + 1))
+      await act(async () => pendingListDevices.reject(new Error('offline')))
+      await waitFor(() =>
+        expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('unavailable')
+      )
+      pendingListDevices = deferred<DeviceInfo[]>()
+      await userEvent.click(screen.getByText('refresh cloud only'))
+      await act(async () => pendingListDevices.resolve([cloudDevice]))
+      await waitFor(() =>
+        expect(screen.getByTestId('device-inventory-status')).toHaveTextContent(/^available$/)
+      )
+      if (disconnectAgain) {
+        pendingListDevices = deferred<DeviceInfo[]>()
+        await userEvent.click(screen.getByText('refresh cloud only'))
+        await act(async () => pendingListDevices.reject(new Error('offline again')))
+        expect(screen.getByTestId('device-inventory-status')).toHaveTextContent('unavailable')
+      }
+      await act(async () => delayedProjects.reject(new Error('old gateway request failed')))
+      if (disconnectAgain) {
+        expect(listRuntimeWork).toHaveBeenCalledTimes(readsBefore + 1)
+        pendingListDevices = deferred<DeviceInfo[]>()
+        await userEvent.click(screen.getByText('refresh cloud only'))
+        await act(async () => pendingListDevices.resolve([cloudDevice]))
+      }
+      await waitFor(() =>
+        expect(screen.getByTestId('inventory-cloud-status')).toHaveTextContent(/^available$/)
+      )
+      expect(listRuntimeWork).toHaveBeenCalledTimes(readsBefore + 2)
+      expect(listTeams).toHaveBeenCalledTimes(teamsBefore + 1)
+      expect(listRuntimeWork.mock.calls.at(-1)?.[0].signal).toBe(
+        listDevices.mock.calls.at(-1)?.[0].signal
+      )
+    }
+    expect(listDevices).toHaveBeenCalledTimes(11)
   })
 })

@@ -246,6 +246,9 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                       userLabel={userLabel}
                       failures={runtime.failures}
                       onRetryFailure={runtime.retryFailure}
+                      devicePinScope={
+                        config ? JSON.stringify([config.apiBaseUrl, userId]) : 'local'
+                      }
                       showDeviceFilters={runtime.cloudConnected}
                       allDevicesSelected={runtime.allDevicesSelected}
                       conversations={runtime.conversations}
@@ -271,9 +274,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                         void runtime.openConversation(item)
                         navigation.navigate('conversation')
                       }}
-                      onSelectDevice={deviceId => {
-                        runtime.selectDevice(deviceId)
-                      }}
+                      onSelectDevice={runtime.selectDevice}
                       onSettings={() => openSettings(navigation)}
                       search={search}
                       refreshing={runtime.refreshing}
@@ -392,6 +393,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                     onSelectPermissionMode={runtime.selectPermissionMode}
                     onSelectWorkspace={runtime.selectWorkspace}
                     onSend={runtime.send}
+                    followUp={runtime.followUp}
                     onStop={runtime.stop}
                     onRequestUserInputSubmit={runtime.respondToUserInput}
                     onRequestUserInputSkip={runtime.skipUserInput}

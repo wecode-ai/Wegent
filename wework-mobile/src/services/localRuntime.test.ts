@@ -620,6 +620,15 @@ describe('phone-local PC protocol adapter', () => {
       { uri: 'file:///phone/note.txt', name: 'note.txt', mimeType: 'text/plain' },
       deviceId
     )
+    await api.guideTask({ deviceId, taskId: 'task' }, 'See note', 'guide', [attachment.id])
+    expect(native.requestAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'runtime.tasks.guidance',
+        params: expect.objectContaining({
+          attachments: [expect.objectContaining({ local_path: '/root/attachments/1/note.txt' })],
+        }),
+      })
+    )
     expect(native.importFileAsync).toHaveBeenCalledWith({
       accountScope: scope,
       uri: 'file:///phone/note.txt',
@@ -657,14 +666,32 @@ describe('phone-local PC protocol adapter', () => {
 
   it('dispatches goal continuation atomically and never sends local IDs to Backend', async () => {
     const { api, native } = await setup()
-    await api.setGoal({ deviceId, taskId: 'task' }, 'finish')
-    expect(native.requestAsync).toHaveBeenCalledExactlyOnceWith({
-      accountScope: scope,
-      method: 'runtime.tasks.goal.set',
-      params: { address: { deviceId, taskId: 'task' }, objective: 'finish', status: 'active' },
-      timeoutMs: 75_000,
-      userWork: { taskId: 'task', title: 'finish' },
-    })
+    const address = { deviceId, taskId: 'task', workspacePath: create.workspacePath }
+    const initialGoal = { objective: 'finish', status: 'active' as const, tokenBudget: null }
+    await api.sendMessage(
+      address,
+      'finish',
+      'user-2',
+      {
+        modelName: create.modelId,
+        modelType: create.modelType,
+        options: create.modelOptions,
+      },
+      { initialGoal }
+    )
+    expect(native.requestAsync).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        accountScope: scope,
+        method: 'runtime.tasks.send',
+        params: expect.objectContaining({
+          address,
+          message: 'finish',
+          clientUserMessageId: 'user-2',
+          initialGoal,
+        }),
+        userWork: { taskId: 'task', title: 'Wework 正在执行' },
+      })
+    )
     const fetch = vi.spyOn(globalThis, 'fetch')
     await expect(new RuntimeApi(config).cancelTask({ deviceId, taskId: 'task' })).rejects.toThrow(
       '尚未就绪'

@@ -50,6 +50,16 @@ async fn get_project_board_snapshot(
     board_snapshot(state, &http, project_id, &current_user).await
 }
 
+#[brz_http_server::get("/api/v1/projects/:project_id/board-snapshot", group = project_coordination)]
+async fn get_project_board_snapshot_alias(
+    #[inject(state)] state: &ProjectState,
+    #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
+    project_id: &str,
+    #[auth] current_user: SessionUser,
+) -> Result<ProjectBoardSnapshotResponse, FastApiError> {
+    get_project_board_snapshot(state, http, project_id, current_user).await
+}
+
 /// The `ProjectBoardSnapshotResponse` payload returned by the source.
 #[derive(Debug, Serialize)]
 struct ProjectBoardSnapshotResponse {

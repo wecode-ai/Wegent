@@ -113,6 +113,18 @@ async fn assign_loop_item(
     .await
 }
 
+#[brz_http_server::post("/api/v1/projects/:project_id/loop-items/:item_id/assign")]
+async fn assign_loop_item_alias(
+    #[inject(state)] state: &Arc<AppState>,
+    #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
+    project_id: &str,
+    item_id: &str,
+    #[auth] principal: TransactionFlexibleUser,
+    body: Value,
+) -> Result<LoopItemResponse, FastApiError> {
+    assign_loop_item(state, http, project_id, item_id, principal, body).await
+}
+
 pub(crate) async fn write_board_item(
     state: &Arc<AppState>,
     user: UserRow,

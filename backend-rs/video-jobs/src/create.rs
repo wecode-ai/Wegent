@@ -7,6 +7,9 @@
 mod intent;
 #[path = "create_media.rs"]
 mod media;
+pub use media::normalize_prompt;
+mod tool;
+pub use tool::{VideoInput, start_tool};
 #[path = "create_research.rs"]
 mod research;
 #[path = "create_seedance.rs"]
@@ -184,18 +187,22 @@ async fn video(
     if !persist(state, &poll, "polling").await? {
         return Ok(());
     }
+    enqueue(state, &poll).await
+}
+
+async fn enqueue(state: &VideoJobs, poll: &Poll) -> Result<()> {
     if state.background_jobs.is_enabled(super::POLL) {
         state
             .background_jobs
             .submit(
                 super::POLL,
-                &poll,
+                poll,
                 Some(chrono::Utc::now() + chrono::Duration::seconds(super::interval())),
                 Some(format!("video_poll_{}:{}", poll.subtask_id, poll.job_id)),
             )
             .await?;
     } else {
-        let payload = serde_json::to_value(&poll)?;
+        let payload = serde_json::to_value(poll)?;
         let kwargs = payload.as_object().expect("serialized poll");
         let task_id = format!("video_poll_{}", poll.subtask_id);
         let queue = wegent_backend_config::env_or_dotenv("CELERY_TASK_DEFAULT_QUEUE")

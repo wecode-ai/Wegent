@@ -19,13 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.core.config import settings
-from app.models.task import TaskResource
 from app.services.auth import verify_internal_service_token
-from app.services.chat.webpage_ws_chat_emitter import (
-    get_extended_emitter,
-    get_main_event_loop,
-)
-from app.stores.tasks import task_store
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +65,7 @@ class LocalChatStopRequest(BaseModel):
     timeout: float = Field(gt=0, le=5)
 
 
-@router.post("/tasks/{task_id}/stop-local-chat", status_code=204)
+# @router.post("/tasks/{task_id}/stop-local-chat", status_code=204)
 def stop_local_chat(task_id: int, body: LocalChatStopRequest) -> Response:
     """Acknowledge exit of the Chat run owned by this standalone process."""
     if not settings.STANDALONE_MODE:
@@ -108,6 +102,13 @@ def update_task_services(
     Returns:
         ServiceResponse with updated app data
     """
+    from app.models.task import TaskResource
+    from app.services.chat.webpage_ws_chat_emitter import (
+        get_extended_emitter,
+        get_main_event_loop,
+    )
+    from app.stores.tasks import task_store
+
     task = task_store.get_task_by_states(
         db,
         task_id=request.task_id,
@@ -174,6 +175,9 @@ def get_task_services(
     Returns:
         ServiceResponse with app data
     """
+    from app.models.task import TaskResource
+    from app.stores.tasks import task_store
+
     task = task_store.get_task_by_states(
         db,
         task_id=task_id,

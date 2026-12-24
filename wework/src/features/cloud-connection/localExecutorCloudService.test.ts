@@ -104,6 +104,43 @@ describe('localExecutorCloudService restart recovery', () => {
     }
   })
 
+  test('restores only the cached plugin scope when an offline write loses its executor', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const service = createLocalExecutorCloudService()
+    const offline = {
+      ...CONNECTED_INPUT,
+      isConnected: false,
+      token: null,
+      restorePluginScope: true,
+    }
+    try {
+      mocks.applyLocalExecutorCloudConnection
+        .mockRejectedValueOnce(new Error('executor exiting'))
+        .mockResolvedValue({ connected: false })
+      service.observe(offline)
+      service.handleExecutorRestarted()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.applyLocalExecutorCloudConnection).toHaveBeenCalledTimes(2)
+      expect(mocks.applyLocalExecutorCloudConnection.mock.lastCall?.[0]).toMatchObject({
+        restorePluginScope: true,
+        isConnected: false,
+        token: null,
+        user: { id: 1 },
+      })
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(mocks.applyLocalExecutorCloudConnection).toHaveBeenCalledTimes(2)
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).not.toHaveBeenCalled()
+      service.observe({ ...offline, restorePluginScope: false })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.applyLocalExecutorCloudConnection.mock.lastCall?.[0].restorePluginScope).toBe(
+        false
+      )
+    } finally {
+      service.dispose()
+      warn.mockRestore()
+    }
+  })
+
   test('handleExecutorRestarted interrupts retry backoff and retries runtime config after transient failure', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined)

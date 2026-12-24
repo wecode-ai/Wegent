@@ -91,6 +91,7 @@ test('preserves the async answer pairing while hiding the redundant summary afte
   asyncQuestion.renderPayload.delivery = 'async'
   const response: WorkbenchMessage = {
     id: 'answer',
+    questionReplies: [{ questionItemId: 'async', questionId: 'scope', answer: 'Local' }],
     role: 'user',
     content: 'Local',
     createdAt: '',

@@ -38,7 +38,7 @@ fn request_hash_matches_the_recorded_source_slot() {
     // The recorded `PluginSyncState.localIntents[adc55c…][2769336]` slot stores
     // this `requestHash` for `action=install`, `target=36`, no release, order 10.
     assert_eq!(
-        request_hash("install", 36, None, false, 10),
+        request_hash(None, 36, None, false, 10),
         "5cad457c88b7ca503d3f298fdf2cb54088e884f208e8f91aced76fe0d8c010d0"
     );
 }
@@ -54,7 +54,7 @@ fn request_hash_python_json_encoding() {
             br#"{"action":"install","intentOrder":3,"payload":{"releaseId":131,"restoreDeleted":true},"target":7}"#
         )
     );
-    assert_eq!(request_hash("install", 7, Some(131), true, 3), expected);
+    assert_eq!(request_hash(None, 7, Some(131), true, 3), expected);
 }
 
 fn recorded_state() -> Value {

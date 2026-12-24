@@ -283,7 +283,7 @@ test('runs one legacy two-Bot Team directly, as Issue assignee and as a dispatch
     cleanup.unshift(`bots/${secondBotName}`)
     const owner = await apiRequest<{ id: number }>(request, '/api/users/me')
     const team: { id: number } = JSON.parse(
-      await runIsolatedDatabasePython('tests/e2e/legacy_pipeline_team.py', {
+      await runIsolatedDatabasePython('../backend-rs/tests/e2e/legacy_pipeline_team.py', {
         name: teamName,
         owner: owner.id,
         bots: [

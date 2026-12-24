@@ -62,11 +62,7 @@ pub async fn resolve_node_scope(
     let mut sources = artifact
         .source_document_ids
         .map_or_else(Vec::new, |ids| ids.0);
-    let available: Vec<(i64,)> = mysql.fetch_all(
-        "SELECT id FROM knowledge_documents WHERE kind_id=? AND index_status='success' AND is_active=true AND JSON_CONTAINS(?, CAST(id AS JSON))",
-        (knowledge_base_id, serde_json::to_string(&sources).map_err(internal)?),
-    ).await.map_err(internal)?;
-    let available: std::collections::HashSet<i64> = available.into_iter().map(|(id,)| id).collect();
+    let available = available_documents(mysql, knowledge_base_id, &sources).await?;
     sources.retain(|id| available.contains(id));
     if sources.is_empty() {
         return Err(invalid("Mind map source documents are no longer available"));
@@ -94,4 +90,18 @@ fn internal(error: impl std::fmt::Debug) -> FastApiError {
         brz_http_server::StatusCode::SERVICE_UNAVAILABLE,
         "Artifact generation is unavailable",
     )
+}
+
+/// Return the active, indexed subset of the requested knowledge-base documents.
+pub async fn available_documents(
+    mysql: &brz_mysql::MysqlService,
+    knowledge_base_id: i64,
+    sources: &[i64],
+) -> Result<std::collections::HashSet<i64>, FastApiError> {
+    let available: Vec<(i64,)> = mysql.fetch_all(
+        "SELECT id FROM knowledge_documents WHERE kind_id=? AND index_status='success' AND is_active=true AND JSON_CONTAINS(?, CAST(id AS JSON))",
+        (knowledge_base_id, serde_json::to_string(sources).map_err(internal)?),
+    ).await.map_err(internal)?;
+    let available: std::collections::HashSet<i64> = available.into_iter().map(|(id,)| id).collect();
+    Ok(available)
 }
