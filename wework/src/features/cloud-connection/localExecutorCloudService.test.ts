@@ -103,6 +103,35 @@ describe('localExecutorCloudService restart recovery', () => {
     }
   })
 
+  test('overflow reports each requested grant and reconciles independent catalog changes', async () => {
+    const deadline = () => ({ expiresAtMs: Date.now() + 900_000, expiresInSeconds: 900 })
+    mocks.renewConnectorToken.mockImplementation(async () => deadline())
+    mocks.synchronizeConnectorApps.mockImplementation(
+      async ({ slug, configured, onConfigured }) => {
+        if (!configured) onConfigured(deadline())
+        return { changed: false, callableSlugs: slug ? [slug] : ['available'] }
+      }
+    )
+    const service = createLocalExecutorCloudService()
+    try {
+      service.observe(CONNECTED_INPUT)
+      await vi.advanceTimersByTimeAsync(0)
+      for (let i = 0; i < 32; i++) notifyConnectorAuthorizationChanged('app-' + i)
+      const missing = notifyConnectorAuthorizationChanged('missing')
+      const available = notifyConnectorAuthorizationChanged('available')
+      await expect(missing).resolves.toBe(false)
+      await expect(available).resolves.toBe(true)
+      const catalogs = () =>
+        mocks.synchronizeConnectorApps.mock.calls.filter(([input]) => !input.slug)
+      expect(catalogs()).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(900_000)
+      expect(catalogs()).toHaveLength(3)
+      expect(catalogs().at(-1)?.[0].configured).toBe(true)
+    } finally {
+      service.dispose()
+    }
+  })
+
   test('reapplies backend auth before reconfiguring Codex runtime when a restarted executor loses configuration', async () => {
     const order: string[] = []
     mocks.applyLocalExecutorCloudConnection.mockImplementation(async () => {

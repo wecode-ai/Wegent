@@ -49,6 +49,7 @@ export const agentEditorMessages = {
       credentialHelp: '服务会用请求头验证身份，保存配置不会测试凭据。',
       oauthHelp: '请连接 Wegent，并使用无自定义请求头的服务地址匹配已发布的应用。',
       unavailable: '未找到唯一匹配的应用，请联系管理员核对服务地址和可见范围。',
+      ambiguous: '多个应用使用这个地址。请在应用连接中核对账号，或使用智能体中已绑定的应用。',
       retry: '读取连接失败，重试',
       connected: '我的账号已授权',
       disconnected: '我的账号未授权',
@@ -150,6 +151,8 @@ export const agentEditorMessages = {
         'Connect to Wegent and use an address without custom headers to match a published app.',
       unavailable:
         'No unique app matches. Ask an administrator to check its address and visibility.',
+      ambiguous:
+        'Several apps use this address. Check your accounts in Connections or use the app already linked to the agent.',
       retry: 'Could not load connection. Retry',
       connected: 'My account is connected',
       disconnected: 'My account is not connected',

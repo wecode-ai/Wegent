@@ -421,6 +421,7 @@ export function mapCollaborationOwnedAgentDto(
     ...(typeof row.completed_tasks_30d === "number" ? { completedTasks30d: row.completed_tasks_30d } : {}),
     ...(row.has_fixed_device === true ? { hasFixedDevice: true } : {}),
     ...(row.has_fixed_model === true ? { hasFixedModel: true } : {}),
+    ...(Array.isArray(row.connector_slugs) ? { connectorSlugs: row.connector_slugs.filter((slug): slug is string => typeof slug === "string") } : {}),
     ...(row.can_delegate === true ? { canDelegate: true } : {}),
     ...(row.can_maintain === true ? { canMaintain: true } : {}),
     ...(typeof row.shared === "boolean" ? { shared: row.shared } : {}),

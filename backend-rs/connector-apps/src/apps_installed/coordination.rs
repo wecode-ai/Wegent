@@ -134,7 +134,7 @@ pub(super) async fn turn(hash: &[u8; 32]) -> Result<Turn, McpError> {
         match timeout(BUDGET, redis.get::<_, String>(&key)).await {
             Ok(Ok(None)) => return Ok(Turn::Follower),
             Ok(Ok(Some(_))) => {}
-            _ => return Err(super::admission::busy()),
+            _ => return Ok(Turn::Local),
         }
     }
     Err(super::admission::busy())
@@ -145,6 +145,7 @@ pub(super) async fn published(
     app: &service::ConnectorApp,
     user: i64,
     access: &str,
+    previous: &super::db::KindRow,
 ) -> Result<Vec<UpstreamTool>, McpError> {
     // The follower observes publication immediately after the writer releases the lease.
     // Read the bound grant on the writer to avoid a stale replica.
@@ -152,7 +153,18 @@ pub(super) async fn published(
         .await
         .map_err(|_| super::admission::busy())?;
     let current = ConnectorConnection::from_row(&row);
-    if current.access_token_encrypted != access || !service::fresh_surface(&current, app) {
+    if current.access_token_encrypted != access
+        || super::connection::response(Some(&current)).status != "connected"
+    {
+        return Err(super::admission::busy());
+    }
+    if current.tool_summaries.is_empty()
+        && current.last_error.is_none()
+        && current.tools_discovered_at > ConnectorConnection::from_row(previous).tools_discovered_at
+    {
+        return Ok(Vec::new());
+    }
+    if !service::fresh_surface(&current, app) {
         return Err(super::admission::busy());
     }
     current

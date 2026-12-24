@@ -9,6 +9,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { Button } from '../markdown/Button'
 import type { CollaborationLocale } from '../i18n'
 import type { agentEditorMessages } from './agentEditorMessages'
@@ -47,13 +48,13 @@ async function match(adapter: Adapter, signal: AbortSignal, address: string, slu
       app.auth_type === 'oauth2' &&
       (slug ? app.slug === slug : app.oauth_resource_sha256 === digest)
   )
-  if (apps.length > 1) throw new Error('Ambiguous MCP resource')
+  if (apps.length > 1) return 'ambiguous' as const
   return apps[0]
 }
 
 function connectionStore(adapter: Adapter | null, address: string, slug?: string, initial?: App) {
   let controller: AbortController | undefined
-  let state: App | 'loading' | 'error' | 'failed' | undefined =
+  let state: App | 'ambiguous' | 'loading' | 'error' | 'failed' | undefined =
     initial ?? (adapter ? 'loading' : undefined)
   const listeners = new Set<() => void>()
   function update(next: typeof state) {
@@ -116,17 +117,11 @@ export function AgentMcpConnection({
   disabled: boolean
 }) {
   const adapter = useContext(AgentMcpConnections)
+  const initialApp =
+    initial?.adapter === adapter && initial?.app.slug === slug ? initial?.app : undefined
   const store = useMemo(
-    () =>
-      connectionStore(
-        adapter,
-        address,
-        slug,
-        initial && initial.adapter === adapter && initial.app.slug === slug
-          ? initial.app
-          : undefined
-      ),
-    [adapter, address, slug, initial]
+    () => connectionStore(adapter, address, slug, initialApp),
+    [adapter, address, slug, initialApp]
   )
   const app = useSyncExternalStore(store.subscribe, store.read, store.read)
   const [confirm, setConfirm] = useState<typeof store>()
@@ -145,6 +140,7 @@ export function AgentMcpConnection({
         </Button>
       </div>
     )
+  if (app === 'ambiguous') return <p className="text-xs">{labels.ambiguous}</p>
   if (!adapter || !app || app === 'failed')
     return <p className="text-xs">{adapter ? labels.unavailable : labels.oauthHelp}</p>
   if (app === 'loading') return <p>{labels.auth.checking}</p>
@@ -221,4 +217,60 @@ export function AgentMcpConnection({
       )}
     </div>
   )
+}
+
+export function SharedMcpConnections({
+  adapter,
+  slugs,
+  labels,
+}: {
+  adapter: Adapter
+  slugs: string[]
+  labels: (typeof agentEditorMessages)[CollaborationLocale]['mcp']
+}) {
+  const key = slugs.join(',')
+  const resource = useMemo(
+    () =>
+      createAsyncResource(key, async signal => {
+        const apps = new Map<string, App>()
+        const requested = key.split(',')
+        for (let start = 0; start < requested.length; start += 32) {
+          const batch = requested.slice(start, start + 32)
+          const rows = await adapter.list(signal, batch.join(','))
+          for (const app of rows) if (app.auth_type === 'oauth2') apps.set(app.slug, app)
+        }
+        return apps
+      }),
+    [adapter, key]
+  )
+  const state = useSyncExternalStore(resource.subscribe, resource.getSnapshot, resource.getSnapshot)
+  const apps = state.data
+  if (state.status === 'error')
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        data-testid="shared-mcp-retry"
+        onClick={() => void resource.reload()}
+      >
+        {labels.retry}
+      </Button>
+    )
+  if (!apps) return <p>{labels.auth.checking}</p>
+  return slugs.map(slug => {
+    const app = apps.get(slug)
+    return app ? (
+      <AgentMcpConnection
+        key={slug}
+        id={'shared-mcp-' + slug}
+        slug={slug}
+        initial={{ adapter, app }}
+        labels={labels}
+        disabled={false}
+      />
+    ) : (
+      <p key={slug}>{labels.unavailable}</p>
+    )
+  })
 }

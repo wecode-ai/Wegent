@@ -15,6 +15,7 @@ export function editableHttp(value: unknown): value is HttpService {
   return (
     record(value) &&
     typeof value.url === 'string' &&
+    !value.url.includes('${{') &&
     (value.type === undefined || value.type === 'http' || value.type === 'streamable-http') &&
     Object.keys(value).every(key => ['type', 'url', 'headers'].includes(key)) &&
     (value.headers === undefined ||
@@ -100,7 +101,7 @@ export function validHeaders(entries: [string, string][]) {
 export function resourceUrl(value: string) {
   if (!URL.canParse(value)) return null
   const url = new URL(value)
-  return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash
+  return url.protocol === 'https:' && !url.username && !url.password && !/[?#]/.test(url.href)
     ? url
     : null
 }
@@ -134,10 +135,11 @@ export async function declaresOAuth(resource: URL, signal: AbortSignal) {
         size += value.length
         if (size > 65536) {
           await reader.cancel()
-          return false
+          break
         }
         text += decoder.decode(value, { stream: true })
       }
+      if (size > 65536) continue
       const data: unknown = JSON.parse(text + decoder.decode())
       if (
         record(data) &&

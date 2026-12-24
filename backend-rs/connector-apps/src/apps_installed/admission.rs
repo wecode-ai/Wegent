@@ -121,8 +121,50 @@ pub(crate) async fn run<T>(
     if !ready() {
         return Err(busy());
     }
+    let (result, (code, delay)) = with_capacity(&origin, user, discovery, async {
+        if !ready() {
+            return Err(busy());
+        }
+        Ok(STATUS
+            .scope(Cell::new((0, 0)), async {
+                let work = crate::oauth::personal::PUBLIC
+                    .scope(crate::oauth::personal::custom(&app.slug), work);
+                let result = if discovery {
+                    tokio::time::timeout(Duration::from_secs(30), work)
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(McpError::Transport("MCP discovery timed out".into()))
+                        })
+                } else {
+                    work.await
+                };
+                (result, STATUS.with(Cell::get))
+            })
+            .await)
+    })
+    .await??;
+    let mut f = FAILURES.lock().unwrap();
+    if code == 429 {
+        f.record(personal, 1, Duration::from_secs(delay));
+    } else if code >= 500 {
+        f.record(origin, 5, Duration::from_secs(10));
+    } else if result.is_ok() {
+        f.clear(&origin);
+        f.clear(&probe);
+    } else if discovery && code == 0 {
+        f.record(probe, 1, Duration::from_secs(3));
+    }
+    result
+}
+
+pub(crate) async fn with_capacity<T>(
+    origin: &str,
+    user: i64,
+    discovery: bool,
+    work: impl Future<Output = T>,
+) -> Result<T, McpError> {
     let waiting = WAITING.try_acquire().map_err(|_| busy())?;
-    let target = Limit::get(origin.clone(), 32);
+    let target = Limit::get(origin.to_owned(), 32);
     let caller = Limit::get(format!("user:{user}"), 8);
     let _permits = tokio::time::timeout(Duration::from_secs(2), async {
         let u = caller.permits.acquire().await.unwrap();
@@ -137,39 +179,12 @@ pub(crate) async fn run<T>(
     .await
     .map_err(|_| busy())?;
     drop(waiting);
-    if !ready() {
-        return Err(busy());
-    }
-    let lease = super::coordination::enter(&origin).await?;
-    let (result, (code, delay)) = STATUS
-        .scope(Cell::new((0, 0)), async {
-            let work = crate::oauth::personal::PUBLIC
-                .scope(crate::oauth::personal::custom(&app.slug), work);
-            let result = if discovery {
-                tokio::time::timeout(Duration::from_secs(30), work)
-                    .await
-                    .unwrap_or_else(|_| Err(McpError::Transport("MCP discovery timed out".into())))
-            } else {
-                work.await
-            };
-            (result, STATUS.with(Cell::get))
-        })
-        .await;
+    let lease = super::coordination::enter(origin).await?;
+    let result = work.await;
     if let Some(lease) = lease {
         lease.release().await;
     }
-    let mut f = FAILURES.lock().unwrap();
-    if code == 429 {
-        f.record(personal, 1, Duration::from_secs(delay));
-    } else if code >= 500 {
-        f.record(origin, 5, Duration::from_secs(10));
-    } else if result.is_ok() {
-        f.clear(&origin);
-        f.clear(&probe);
-    } else if discovery && code == 0 {
-        f.record(probe, 1, Duration::from_secs(3));
-    }
-    result
+    Ok(result)
 }
 
 #[tokio::test(start_paused = true)]

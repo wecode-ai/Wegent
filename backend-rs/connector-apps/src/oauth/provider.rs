@@ -269,6 +269,11 @@ pub(super) async fn discover(resource: &str, custom: bool) -> Result<Metadata, F
             "token_endpoint",
             "registration_endpoint",
         ] {
+            if field == "registration_endpoint"
+                && metadata[field].as_str().is_none_or(str::is_empty)
+            {
+                continue;
+            }
             super::personal::client(&endpoint(field, field)?)
                 .await
                 .map_err(|_| discovery_failure())?;

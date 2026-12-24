@@ -130,7 +130,8 @@ async fn connector_tools(
     let eager = connected
         .into_iter()
         .filter(|app| !compact || app.tool_loading_mode != "lazy");
-    let tools = list_connected_tools(&state.mysql, eager, user, &grants).await?;
+    let tools =
+        list_connected_tools(&state.mysql, eager, user, &grants, app_scope.is_some()).await?;
     Ok(ConnectorToolListResponse {
         tools,
         deferred_tools,

@@ -6,7 +6,9 @@ import { AgentAvatar } from '../agent-form/AgentAvatar'
 import { CollaborationSectionHeader } from './CollaborationSectionHeader'
 import section from './CollaborationSection.module.css'
 import { Bot, Layers, Monitor, Trash2 } from 'lucide-react'
-import { AgentMcpConnections } from '../agent-form/AgentMcpConnection'
+import { agentEditorMessages } from '../agent-form/agentEditorMessages'
+import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
+import { SharedMcpConnections, AgentMcpConnections } from '../agent-form/AgentMcpConnection'
 import { useContext, useRef, type ReactNode } from 'react'
 import { useFocusRequest } from '../dom-events'
 import { Button } from '../markdown/Button'
@@ -275,7 +277,9 @@ export function AgentProfileLayout({
   )
 }
 
-export function AgentProfile(props: AgentProps & { onBack(): void }) {
+export function AgentProfile(
+  props: AgentProps & { locale: keyof typeof agentEditorMessages; onBack(): void }
+) {
   const connections = useContext(AgentMcpConnections)
   const { item, copy, messages, onBack } = props
   const { agent, name, workspaces, permissions } = item
@@ -348,15 +352,30 @@ export function AgentProfile(props: AgentProps & { onBack(): void }) {
           <dt>{copy.personalApps}</dt>
           <dd>
             <p>{copy.personalAppsHint}</p>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              data-testid="collaboration-agent-personal-apps"
-              onClick={connections.manage}
-            >
-              {copy.manageApps}
-            </Button>
+            {agent.connectorSlugs?.length ? (
+              <CollapsibleRoot key={agent.id}>
+                <CollapsibleTrigger data-testid="collaboration-agent-personal-apps">
+                  {copy.manageApps}
+                </CollapsibleTrigger>
+                <CollapsiblePanel keepMounted={false} className="space-y-3">
+                  <SharedMcpConnections
+                    adapter={connections}
+                    slugs={agent.connectorSlugs}
+                    labels={agentEditorMessages[props.locale].mcp}
+                  />
+                </CollapsiblePanel>
+              </CollapsibleRoot>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="collaboration-agent-personal-apps"
+                onClick={connections.manage}
+              >
+                {copy.manageApps}
+              </Button>
+            )}
           </dd>
         </div>
       )}

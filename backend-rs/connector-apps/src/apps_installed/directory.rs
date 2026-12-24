@@ -77,12 +77,12 @@ pub(crate) async fn discover<M: brz_mysql::Mysql>(
         .tools
         .get_or_init(|| async {
             use super::coordination::{self, Turn};
-            let lease = if let (Some(_), Some(access)) = (row, access) {
+            let lease = if let (Some(previous), Some(access)) = (row, access) {
                 match coordination::turn(&discovery.key).await? {
                     Turn::Leader(lease) => Some(lease),
                     Turn::Follower => {
                         let _ = discovery.saved.set(());
-                        return coordination::published(mysql, app, user_id, access)
+                        return coordination::published(mysql, app, user_id, access, previous)
                             .await
                             .map(Arc::from);
                     }
@@ -140,7 +140,7 @@ pub(crate) async fn discover<M: brz_mysql::Mysql>(
     result.clone()
 }
 
-async fn save<M: brz_mysql::Mysql>(
+pub(crate) async fn save<M: brz_mysql::Mysql>(
     mysql: &M,
     app: &ConnectorApp,
     row: &super::db::KindRow,

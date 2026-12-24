@@ -290,6 +290,7 @@ function startConnectors(input: LocalExecutorCloudInput) {
   let cancelled = false
   let revision = 0
   let renewal: ReturnType<typeof setTimeout> | undefined
+  let catalogTimer: ReturnType<typeof setTimeout> | undefined
   let renewing: Promise<void> | undefined
   const retries = new Map<string | undefined, ReturnType<typeof setTimeout>>()
   const current = () => !cancelled
@@ -317,19 +318,20 @@ function startConnectors(input: LocalExecutorCloudInput) {
       })
   }
 
-  async function publish(slug?: string): Promise<boolean> {
-    if (cancelled || !apiBaseUrl || !authToken) return false
+  async function publish(slug?: string): Promise<ReadonlySet<string> | undefined> {
+    if (cancelled || !apiBaseUrl || !authToken) return undefined
     clearTimeout(retries.get(slug))
     retries.delete(slug)
     await renewing
-    if (cancelled) return false
+    if (cancelled) return undefined
     const scope = revision ? slug : undefined
-    const requestedRevision = scope ? revision : nextConnectorSyncRevision()
+    const requestedRevision = revision || nextConnectorSyncRevision()
     try {
       const result = await synchronizeConnectorApps({
         apiBaseUrl,
         token: authToken,
         slug: scope,
+        configured: Boolean(revision),
         syncRevision: requestedRevision,
         isCurrent: current,
         onConfigured: deadline => {
@@ -337,39 +339,59 @@ function startConnectors(input: LocalExecutorCloudInput) {
           scheduleRenewal(deadline)
         },
       })
-      if (cancelled) return false
+      if (cancelled) return undefined
       if (result.changed) notifyLocalPluginSkillsChanged()
-      return !slug || result.callableSlugs.includes(slug)
+      if (!scope) {
+        clearTimeout(catalogTimer)
+        catalogTimer = setTimeout(() => void enqueue(), 15 * 60_000)
+      }
+      return new Set(result.callableSlugs)
     } catch (error) {
-      if (cancelled) return false
+      if (cancelled) return undefined
       await renewing
-      if (cancelled) return false
+      if (cancelled) return undefined
       if (revision > requestedRevision) return publish(slug)
       if (!(error instanceof ConnectorSyncAbortedError))
         console.error('[CloudConnection] Failed to synchronize connector authorization', error)
-      if (retries.size < 32)
-        retries.set(
-          slug,
-          setTimeout(() => void enqueue(slug), 30_000)
-        )
-      return false
+      const retry = retries.size < 32 ? slug : undefined
+      if (retry === undefined) {
+        retries.forEach(timer => clearTimeout(timer))
+        retries.clear()
+      }
+      retries.set(
+        retry,
+        setTimeout(() => void enqueue(retry), 30_000)
+      )
+      return undefined
     }
   }
 
-  // Coalesce queued changes by slug. A burst beyond the bound converges via a single full sync.
-  const pending = new Map<string | undefined, Promise<boolean>>()
-  let tail: Promise<boolean> | undefined
-  function enqueue(requested?: string) {
-    const slug = pending.size >= 32 ? undefined : requested
+  // Overflow shares one full publication, but each receipt checks its own slug.
+  type Publication = ReturnType<typeof publish>
+  const pending = new Map<
+    string | undefined,
+    { publication: Publication; receipt: Promise<boolean> }
+  >()
+  let tail: Publication | undefined
+  function enqueue(slug?: string): Promise<boolean> {
     const queued = pending.get(slug)
-    if (queued) return queued
+    if (queued) return queued.receipt
+    if (slug && pending.size >= 32) {
+      const full = pending.get(undefined) ?? queue()
+      return full.publication.then(result => result?.has(slug) ?? false)
+    }
+    return queue(slug).receipt
+  }
+  function queue(slug?: string) {
     const next = (tail ?? Promise.resolve()).then(() => {
       pending.delete(slug)
       return publish(slug)
     })
-    pending.set(slug, next)
     tail = next
-    return next
+    const receipt = next.then(result => Boolean(result && (!slug || result.has(slug))))
+    const task = { publication: next, receipt }
+    pending.set(slug, task)
+    return task
   }
   function onChange(event: Event) {
     const detail = (event as CustomEvent<ConnectorAuthorizationChange>).detail
@@ -402,6 +424,7 @@ function startConnectors(input: LocalExecutorCloudInput) {
     cancelled = true
     window.removeEventListener(CONNECTOR_AUTHORIZATION_CHANGED_EVENT, onChange)
     clearTimeout(renewal)
+    clearTimeout(catalogTimer)
     retries.forEach(timer => clearTimeout(timer))
   }
 }

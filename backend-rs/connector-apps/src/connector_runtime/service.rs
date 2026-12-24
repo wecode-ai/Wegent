@@ -37,6 +37,7 @@ pub(crate) async fn list_connected_tools<'a, M>(
     connected: impl Iterator<Item = &'a ConnectorApp> + Send,
     user: &UserRow,
     grants: &apps::Grants,
+    scoped: bool,
 ) -> Result<Vec<ConnectorTool>, FastApiError>
 where
     M: Mysql,
@@ -96,7 +97,7 @@ where
                         );
                     }
                 }
-                return tools;
+                return Ok(tools);
             }
             // `_upstream_tools` wraps `_server_config` and session failures into a
             // 502 `HTTPException`, which `list_tools` skips.
@@ -107,7 +108,7 @@ where
                 .and_then(|grant| cached_runtime_tools(app, &grant.connection))
             {
                 tools.extend(cached);
-                return tools;
+                return Ok(tools);
             }
             let (headers, attempted_access) = match apps::session_headers(mysql, app, user).await {
                 Ok(headers) => headers,
@@ -118,7 +119,7 @@ where
                         %error,
                         "skipping unavailable connector during tool discovery"
                     );
-                    return tools;
+                    return Ok(tools);
                 }
             };
             let upstream = match crate::apps_installed::directory::discover(
@@ -132,9 +133,15 @@ where
             .await
             {
                 Ok(upstream) => upstream,
+                Err(mcp::McpError::Busy) if scoped => {
+                    return Err(FastApiError::detail(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "MCP discovery busy",
+                    ));
+                }
                 Err(error) => {
                     tracing::warn!(connector=%app.slug,%error,"skipping unavailable connector");
-                    return tools;
+                    return Ok(tools);
                 }
             };
             let allowlist = &app.tool_allowlist;
@@ -144,11 +151,15 @@ where
                 }
                 tools.push(tool_from_upstream(app, tool));
             }
-            tools
+            Ok(tools)
         },
     )
     .await;
-    Ok(batches.into_iter().flatten().collect())
+    let mut tools = Vec::new();
+    for batch in batches {
+        tools.extend(batch?);
+    }
+    Ok(tools)
 }
 
 /// `_tool_from_upstream`: project one upstream tool into a `ConnectorTool`.
@@ -335,6 +346,7 @@ async fn call_mcp_tool<M: Mysql>(
                 metadata.get("outputSchema")?.clone(),
             ))
         });
+    let from_cache = cached.is_some();
     let cached = if cached.is_none()
         && let Some(grant) = connection
     {
@@ -396,8 +408,26 @@ async fn call_mcp_tool<M: Mysql>(
                 Some(json!({"name":tool_name,"arguments":Value::Object(coerced)})),
             )
             .await?;
-        if result["isError"] != true && !output.is_null() {
-            validate_output(&output, &result)?;
+        if result["isError"] != true
+            && !output.is_null()
+            && let Err(error) = validate_output(&output, &result)
+        {
+            if !from_cache {
+                return Err(error);
+            }
+            // Revalidate the completed result. Never replay a potentially mutating call.
+            let tools = mcp::list_tools_session(&mut session).await?;
+            if let (Some(grant), Some(access)) = (connection, attempted_access) {
+                crate::apps_installed::directory::save(mysql, app, &grant.row, access, &tools)
+                    .await;
+            }
+            let tool = tools
+                .iter()
+                .find(|tool| tool.name == upstream_name)
+                .ok_or(error)?;
+            if let Some(schema) = &tool.output_schema {
+                validate_output(&schema.to_value(), &result)?;
+            }
         }
         Ok(Some(mcp::ToolCall::from_result(&result)))
     };

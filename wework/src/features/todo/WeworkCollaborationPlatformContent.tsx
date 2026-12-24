@@ -101,9 +101,8 @@ import { useCollaborationProjectPins } from './useCollaborationProjectPins'
 const DEFAULT_LOCAL_VIEWER_IDS = [LOCAL_USER.id]
 
 export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPlatformProps) {
-  const cloudConnection = useOptionalCloudConnection()
+  const { apiBaseUrl, token, isConnected } = useOptionalCloudConnection()
   const connections = useMemo(() => {
-    const { apiBaseUrl, token, isConnected } = cloudConnection
     if (!isConnected || !apiBaseUrl || !token) return null
     return {
       manage: () => navigateTo('/settings/external-systems'),
@@ -128,7 +127,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
         notifyConnectorAuthorizationChanged(slug)
       },
     }
-  }, [cloudConnection.isConnected, cloudConnection.apiBaseUrl, cloudConnection.token])
+  }, [isConnected, apiBaseUrl, token])
 
   return (
     <AgentMcpConnections.Provider value={connections}>

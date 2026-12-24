@@ -45,6 +45,7 @@ export async function synchronizeConnectorApps({
   apiBaseUrl,
   token,
   requestedAtMs = Date.now(),
+  configured = false,
   slug,
   syncRevision = nextConnectorSyncRevision(),
   onConfigured,
@@ -55,6 +56,7 @@ export async function synchronizeConnectorApps({
   slug?: string
   /** When the caller started the attempt; keeps the deadline off clock drift. */
   requestedAtMs?: number
+  configured?: boolean
   /** Revision allocated when the attempt started; never regenerated later. */
   syncRevision?: number
   /** Called once the runtime accepted the connector token. */
@@ -70,7 +72,7 @@ export async function synchronizeConnectorApps({
     if (!isCurrent()) throw new ConnectorSyncAbortedError()
   }
   checkCurrent()
-  if (!slug) {
+  if (!slug && !configured) {
     const deadline = await renewConnectorToken(
       apiBaseUrl,
       token,

@@ -69,12 +69,18 @@ describe('MCP authentication', () => {
     vi.stubGlobal('fetch', request)
     expect(await declaresOAuth(new URL(url), new AbortController().signal)).toBe(true)
     expect(cancel).toHaveBeenCalledOnce()
+    request
+      .mockResolvedValueOnce(new Response('x'.repeat(65537)))
+      .mockResolvedValueOnce(metadata(url))
+    expect(await declaresOAuth(new URL(url), new AbortController().signal)).toBe(true)
   })
 
   it('does not treat missing metadata as anonymous or an OAuth grant', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('blocked')))
     expect(await declaresOAuth(new URL(url), new AbortController().signal)).toBe(false)
     expect(serviceAuth({ url })).toBe('unknown')
+    expect(resourceUrl(url + '?')).toBeNull()
+    expect(resourceUrl(url + '#')).toBeNull()
     expect(resourceUrl(url + '?token=example')).toBeNull()
     expect(resourceUrl('https://user@example.test')).toBeNull()
   })
@@ -82,6 +88,7 @@ describe('MCP authentication', () => {
     expect(serviceAuth({ headers: { Authorization: 'Bearer ${{task_token}}' } })).toBe('task')
     expect(serviceAuth({ headers: { 'X-API-Key': 'example' } })).toBe('credential')
     expect(serviceAuth({})).toBe('hidden')
+    expect(editableHttp({ url: managedServer('linear').url })).toBe(false)
     expect(editableHttp({ url, oauth: {} })).toBe(false)
     expect(
       validHeaders([

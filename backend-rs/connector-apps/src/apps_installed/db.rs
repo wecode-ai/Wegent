@@ -330,6 +330,29 @@ pub async fn personal_connector_user<M: Mysql>(
 }
 
 /// Match the exact slug even with a case-insensitive database collation.
+/// Shared profiles request only the referenced definitions. Grants are batched by user_responses.
+pub(crate) async fn referenced_apps(mysql: &impl Mysql, scope: &str) -> MysqlResult<Vec<KindRow>> {
+    let refs = scope.split(',').collect::<HashSet<_>>();
+    let names = refs
+        .iter()
+        .map(|s| quote_sql_literal(s))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.namespace = 'system' AND kinds.user_id = 0 \
+         AND kinds.kind IN ('ConnectorApp','PersonalConnectorApp') AND kinds.is_active = 1 AND kinds.name IN ({names})"
+    );
+    let rows: Vec<KindRow> = mysql.fetch_all(sql, ()).await?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| {
+            refs.contains(row.kinds_name.as_str())
+                && (row.kinds_kind == "PersonalConnectorApp")
+                    == crate::oauth::personal::custom(&row.kinds_name)
+        })
+        .collect())
+}
+
 pub(crate) async fn scoped_catalog<M: Mysql>(
     mysql: &M,
     slug: Option<&str>,

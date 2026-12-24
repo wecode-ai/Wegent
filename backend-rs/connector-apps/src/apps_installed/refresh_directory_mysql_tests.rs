@@ -294,6 +294,7 @@ async fn unreadable_credentials_are_configuration_faults_not_missing_authorizati
                     &service::grants(&mysql, apps.iter(), user.users_id)
                         .await
                         .unwrap(),
+                    false,
                 )
                 .await
                 .unwrap();
@@ -350,6 +351,7 @@ async fn gateway_directory_errors_are_bound_to_the_requested_grant() {
                             &service::grants(&mysql, apps.iter(), user.users_id)
                                 .await
                                 .unwrap(),
+                            false,
                         )
                         .await
                     }
@@ -563,6 +565,7 @@ async fn installed_and_runtime_reuse_one_directory_across_database_time_zones() 
                 apps.iter(),
                 &user(),
                 &grants,
+                false,
             )
             .await
             .unwrap();
@@ -596,6 +599,9 @@ async fn shared_personal_mcp_requires_independent_grants() {
             let row=a.unwrap();
             assert_eq!(row.kinds_id,b.unwrap().kinds_id);
             let slug=&row.kinds_name;
+            let referenced = db::referenced_apps(&mysql, &format!("{slug},missing,{slug}")).await.unwrap();
+            assert_eq!(referenced.len(), 1);
+            assert_eq!(referenced[0].kinds_id, row.kinds_id);
             assert_eq!(db::user_catalog(&mysql,USER_ID).await.unwrap().len(),1);
             assert!(db::user_catalog(&mysql,USER_ID+1).await.unwrap().is_empty());
             assert!(db::list_connector_app_kinds(&mysql).await.unwrap().is_empty());

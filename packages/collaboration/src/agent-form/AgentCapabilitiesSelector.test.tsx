@@ -10,6 +10,8 @@ import {
   type AgentCapabilitiesLabels,
   type AgentCapabilitySkill,
 } from "./AgentCapabilitiesSelector";
+import { AgentMcpConnections, SharedMcpConnections } from './AgentMcpConnection'
+import { agentEditorMessages } from './agentEditorMessages'
 import { AgentMcpServices } from './AgentMcpServices'
 import { type AgentMcpDraft, parseAgentMcpServers, type UnifiedAgentPluginRef } from "./types";
 
@@ -122,6 +124,29 @@ describe("AgentCapabilitiesSelector", () => {
       vi.unstubAllGlobals()
       vi.useRealTimers()
     }
+  })
+
+  it('shows independent sign-in actions for shared connectors absent from the personal catalog', async () => {
+    const slugs = ['umcp-' + 'a'.repeat(32), 'umcp-' + 'b'.repeat(32)]
+    const list = vi.fn(async (_signal: AbortSignal, scope?: string) =>
+      scope === slugs.join(',') ? slugs.map(slug => ({
+        slug, name: slug, auth_type: 'oauth2',
+        connection: { status: 'disconnected', external_account_name: null },
+      })) : []
+    )
+    const adapter = {
+      list,
+      manage: vi.fn(),
+      authorize: (slug: string) => <span data-testid={'authorize-' + slug} />,
+      disconnect: async () => {},
+    }
+    await act(async () => root.render(
+      <AgentMcpConnections.Provider value={adapter}>
+        <SharedMcpConnections adapter={adapter} slugs={slugs} labels={agentEditorMessages.en.mcp} />
+      </AgentMcpConnections.Provider>
+    ))
+    expect(list).toHaveBeenCalledTimes(1)
+    for (const slug of slugs) expect(element('authorize-' + slug)).toBeTruthy()
   })
 
   it('preserves HTTP headers through form edits and rejects duplicate names before serialization', () => {
