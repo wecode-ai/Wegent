@@ -575,27 +575,29 @@ class RealCloudEnvironment {
     throw new Error(`Cloud backend did not start after ${attempts} attempts`)
   }
 
+  async startLegacyBackend() {
+    const port = await reservePort()
+    const name = `wegent-legacy-${process.pid}-${port}`
+    await runChecked(
+      'bash',
+      [join(repoDir, '.github/scripts/start-e2e-legacy.sh'), name, String(port)],
+      {
+        cwd: repoDir,
+        env: this.backendEnv,
+      }
+    )
+    this.legacyContainer = name
+    // Plugin coordination checks read the delivery and retry events across both processes.
+    const logs = spawn('docker', ['logs', '--follow', name], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    appendProcessOutput(logs.stdout, this.backendLogPath, logs)
+    appendProcessOutput(logs.stderr, this.backendLogPath, logs)
+    this.backendEnv.LEGACY_BACKEND_URL = `http://127.0.0.1:${port}`
+  }
+
   async launchBackendAttempt(rustLogDirectory) {
-    if (process.env.WEWORK_E2E_LEGACY === '1') {
-      const port = await reservePort()
-      const name = `wegent-legacy-${process.pid}-${port}`
-      await runChecked(
-        'bash',
-        [join(repoDir, '.github/scripts/start-e2e-legacy.sh'), name, String(port)],
-        {
-          cwd: repoDir,
-          env: this.backendEnv,
-        }
-      )
-      this.legacyContainer = name
-      // Plugin coordination checks read the delivery and retry events across both processes.
-      const logs = spawn('docker', ['logs', '--follow', name], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
-      appendProcessOutput(logs.stdout, this.backendLogPath, logs)
-      appendProcessOutput(logs.stderr, this.backendLogPath, logs)
-      this.backendEnv.LEGACY_BACKEND_URL = `http://127.0.0.1:${port}`
-    }
+    await this.startLegacyBackend()
     this.pythonBackend = spawn(
       'uv',
       [
@@ -843,7 +845,7 @@ class RealCloudEnvironment {
   }
 
   async legacyFixtureRoot() {
-    if (!this.legacyContainer) return join(repoDir, 'backend')
+    assert.ok(this.legacyContainer, 'Legacy backend is required for publisher fixtures')
     // Keep white-box helpers and their ORM from the same pinned image. Run it on
     // the test host so package paths and local object storage remain usable.
     if (!this.fixtureRoot) {
