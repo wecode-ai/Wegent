@@ -302,8 +302,8 @@ async function verifyInboxHistory(control, { click, wait, story, request }, issu
   const address = await story.publishInbox()
   const contact = 'issue-contact-agent-' + story.supplied
   await click(control, contact)
-  const result = byId('issue-agent-result') + '[data-status="completed"]'
-  const completed = id => result + '[data-run-id="' + id + '"]'
+  const result = byId('issue-agent-result')
+  const completed = id => result + '[data-status="completed"][data-run-id="' + id + '"]'
   await wait(control, completed(previous), { visible: true })
   await wait(control, byId('issue-run-device') + ':enabled', { visible: true })
   await click(control, 'issue-run-device')
@@ -316,12 +316,22 @@ async function verifyInboxHistory(control, { click, wait, story, request }, issu
   await wait(control, '[role="listbox"]', { visible: false })
   await control.command('fill', byId('issue-agent-message'), { value: PLUGIN_REFINEMENT_PROMPT })
   await click(control, 'issue-agent-send')
-  const fresh = result + ':not([data-run-id="' + previous + '"])'
-  await wait(control, fresh, { visible: true, timeoutMs: MODEL_REQUEST_TIMEOUT_MS })
+  const fresh = result + '[data-run-id]:not([data-run-id="' + previous + '"])'
+  await wait(control, fresh + '[data-status]:not([data-status="running"])', {
+    visible: true,
+    timeoutMs: MODEL_REQUEST_TIMEOUT_MS,
+  })
+  const run = await control.command('getAttribute', fresh, { value: 'data-run-id' })
+  assert.equal(
+    await control.command('getAttribute', fresh, { value: 'data-status' }),
+    'completed',
+    'Expected a completed inbox delivery for run ' + run
+  )
   assert.equal(await control.command('getText', fresh + ' p'), PLUGIN_REFINEMENT_COMPLETION_TEXT)
   const latest = await request(
     '/api/v1/personal-issues/' + issueId + '/agents/' + story.supplied + '/runs?history=true'
   )
+  assert.equal(latest.run_id, run)
   assert.equal(latest.instance_id, address)
   assert.equal(latest.previous_receipt_id, previous)
   assert.equal(latest.previous_run_id, null)

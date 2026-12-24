@@ -136,7 +136,8 @@ pub(crate) fn check_issue_grant<'a>(
 ) -> crate::llm_proxy::IssueGrantCheck<'a> {
     Box::pin(async move {
         let active:Option<(Option<String>,)>=tx.fetch_optional(
-            format!("SELECT r.metadata->>'$.instance_id' FROM loop_items r JOIN users u ON u.id=r.created_by_user_id AND u.is_active=TRUE
+            format!("SELECT CAST(r.metadata->>'$.instance_id' AS CHAR CHARACTER SET utf8mb4) AS instance_id
+             FROM loop_items r JOIN users u ON u.id=r.created_by_user_id AND u.is_active=TRUE
              WHERE r.id=? AND r.resource_type='agent_run' AND r.status='running'
              AND r.updated_at>={DATABASE_NOW_SQL} - INTERVAL 6 MINUTE AND r.created_by_user_id=?
              AND r.assignee_team_id=? AND r.loop_item_id=? FOR SHARE"),
