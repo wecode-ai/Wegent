@@ -18,10 +18,8 @@ pub(super) async fn initialize(
         .as_ref()
         .context("Subscription history requires Redis")?;
     let key = format!("chat:history:{task}");
-    if let Some(cached) = redis.get::<_, RedisBytes>(&key).await?
-        && serde_json::from_slice::<Vec<Value>>(cached.as_ref())
-            .is_ok_and(|history| !history.is_empty())
-    {
+    let cached = redis.get::<_, RedisBytes>(&key).await?;
+    if has_history(cached.as_deref()) {
         return Ok(());
     }
     // Cold cache: reuse rows refreshed for memory and load the remaining window.
@@ -52,18 +50,7 @@ pub(super) async fn initialize(
         entries,
         super::model::setting("CHAT_HISTORY_MAX_MESSAGES", 50) as usize,
     );
-    if !messages.is_empty() {
-        redis
-            .set_with(
-                &key,
-                serde_json::to_string(&messages)?,
-                SetOptions::default().with_expiration(SetExpiration::Seconds(
-                    super::model::setting("CHAT_HISTORY_EXPIRE_SECONDS", 7200),
-                )),
-            )
-            .await?;
-    }
-    Ok(())
+    write_rebuilt_history(redis, &key, cached.as_deref(), &messages).await
 }
 
 /// `initialize_redis_chat_history` (`task_manager.py:674-727`): when a reused
@@ -78,10 +65,8 @@ pub(crate) async fn initialize_from_subtasks<R: brz_redis::Redis>(
         return Ok(());
     }
     let key = format!("chat:history:{task_id}");
-    if let Some(cached) = redis.get::<_, RedisBytes>(&key).await?
-        && serde_json::from_slice::<Vec<Value>>(cached.as_ref())
-            .is_ok_and(|history| !history.is_empty())
-    {
+    let cached = redis.get::<_, RedisBytes>(&key).await?;
+    if has_history(cached.as_deref()) {
         return Ok(());
     }
     entries.sort_by_key(|entry| entry.0);
@@ -89,14 +74,46 @@ pub(crate) async fn initialize_from_subtasks<R: brz_redis::Redis>(
         entries,
         super::model::setting("CHAT_HISTORY_MAX_MESSAGES", 50) as usize,
     );
-    if !messages.is_empty() {
+    write_rebuilt_history(redis, &key, cached.as_deref(), &messages).await
+}
+
+fn has_history(cached: Option<&[u8]>) -> bool {
+    cached.is_some_and(|value| {
+        serde_json::from_slice::<Vec<Value>>(value).is_ok_and(|history| !history.is_empty())
+    })
+}
+
+async fn write_rebuilt_history<R: Redis>(
+    redis: &R,
+    key: &str,
+    cached: Option<&[u8]>,
+    messages: &[Value],
+) -> Result<()> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+    let value = serde_json::to_string(messages)?;
+    let ttl = super::model::setting("CHAT_HISTORY_EXPIRE_SECONDS", 7200);
+    if let Some(cached) = cached {
+        // Repair empty or malformed data only if it is still the value we read.
+        let seconds = ttl.to_string();
+        let _: i64 = redis
+            .eval(
+                "if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end \
+                 redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) \
+                 return 1",
+                [key],
+                [cached, value.as_bytes(), seconds.as_bytes()],
+            )
+            .await?;
+    } else {
         redis
             .set_with(
-                &key,
-                serde_json::to_string(&messages)?,
-                SetOptions::default().with_expiration(SetExpiration::Seconds(
-                    super::model::setting("CHAT_HISTORY_EXPIRE_SECONDS", 7200),
-                )),
+                key,
+                value,
+                SetOptions::default()
+                    .with_expiration(SetExpiration::Seconds(ttl))
+                    .if_absent(),
             )
             .await?;
     }
@@ -123,10 +140,7 @@ pub(crate) async fn initialize_group_turn(
         return Ok(());
     };
     let key = format!("chat:history:{task}");
-    if let Some(cached) = redis.get::<_, RedisBytes>(&key).await?
-        && serde_json::from_slice::<Vec<Value>>(cached.as_ref())
-            .is_ok_and(|history| !history.is_empty())
-    {
+    if has_history(redis.get::<_, RedisBytes>(&key).await?.as_deref()) {
         return Ok(());
     }
     let entries = app

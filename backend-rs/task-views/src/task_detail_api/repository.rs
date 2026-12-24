@@ -226,7 +226,7 @@ pub async fn list_subtasks_after(
         .iter()
         .map(decode_subtask_row)
         .collect::<brz_mysql::MysqlResult<Vec<_>>>()?;
-    subtasks.sort_by_key(|row| (row.message_id, row.created_at, row.id));
+    subtasks.sort_unstable_by_key(|row| (row.message_id, row.created_at, row.id));
     Ok(subtasks)
 }
 
