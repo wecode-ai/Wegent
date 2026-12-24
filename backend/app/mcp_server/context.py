@@ -36,7 +36,6 @@ class MCPRequestContext:
     token_info: MCPAuthInfo
     tool_name: str
     server_name: str
-    automation_source: dict[str, str | None] | None = None
 
 
 def get_mcp_context() -> Optional[MCPRequestContext]:
