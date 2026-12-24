@@ -139,7 +139,7 @@ export function ProjectAppearancePicker({
   const rootRef = useRef<HTMLDivElement>(null)
   // Focus while the popup commits so the closing menu sees focus moved into
   // the picker and skips restoring focus to the page.
-  useCommitFocusRequest(rootRef, anchor, { preventScroll: true })
+  useCommitFocusRequest(rootRef, anchor ?? undefined, { preventScroll: true })
   useEscapeKey(onClose, Boolean(anchor), rootRef)
 
   const options = FAN_OPTIONS.map((option, index) => {
