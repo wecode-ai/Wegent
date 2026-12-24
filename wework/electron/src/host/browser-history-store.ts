@@ -140,9 +140,15 @@ export class BrowserHistoryStore {
   private readonly terms = new WeakMap<BrowserHistoryEntry, { url: string; title?: string }>()
   private loaded = false
   private sequence = 0
+  private requestedGeneration = 0
+  private clearedGeneration = 0
   private operation = Promise.resolve()
 
   constructor(private readonly path: string) {}
+
+  get generation() {
+    return this.requestedGeneration
+  }
 
   private matches(entry: BrowserHistoryEntry, needle: string) {
     let terms = this.terms.get(entry)
@@ -183,9 +189,12 @@ export class BrowserHistoryStore {
     url: string,
     visitTimeMs: number,
     title: string | null,
-    actor?: BrowserHistoryActor
+    actor?: BrowserHistoryActor,
+    generation = this.generation
   ): Promise<string | null> {
     return this.run(async () => {
+      // A navigation begun before a failed clear still belongs in history.
+      if (generation < this.clearedGeneration) return null
       await this.load()
       if (!isHistoryRecordableUrl(url)) return null
       const id = `history-${visitTimeMs}-${++this.sequence}`
@@ -256,6 +265,7 @@ export class BrowserHistoryStore {
   }
 
   clear(since = 0, prerequisite?: Promise<void> | void): Promise<void> {
+    const generation = ++this.requestedGeneration
     return this.run(async () => {
       if (prerequisite) await prerequisite
       if (since > 0) {
@@ -263,12 +273,13 @@ export class BrowserHistoryStore {
         const retained = this.entries.filter(entry => entry.visitTimeMs < since)
         await this.persist(retained)
         this.entries = retained
-        return
+      } else {
+        // Explicit clearing can replace a corrupt file without parsing its contents.
+        await this.persist([])
+        this.entries = []
+        this.loaded = true
       }
-      // Explicit clearing can replace a corrupt file without parsing its contents.
-      await this.persist([])
-      this.entries = []
-      this.loaded = true
+      this.clearedGeneration = generation
     })
   }
 

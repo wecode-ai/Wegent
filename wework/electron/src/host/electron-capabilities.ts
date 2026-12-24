@@ -96,6 +96,7 @@ import {
 import type { DesktopHostEventBroker } from './desktop-host-events.js'
 import type { SecureValueStore } from './secure-value-store.js'
 import { printWebContents } from './browser-page-actions.js'
+import { MAX_BROWSER_LABEL_LENGTH } from './browser-tab-directory.js'
 import type { BrowserAnnotationController } from './browser-annotation-controller.js'
 import { RotatingLog } from '../runtime/rotating-log.js'
 import { registerMicrophoneDiagnostics } from './microphone-diagnostics.js'
@@ -736,14 +737,17 @@ export function createElectronCapabilityRouter(
       optionalStringParam(params, 'error')
     )
   )
-  router.register('browser.setViewportObserver', params =>
-    browser.setViewportObserver(
-      stringParam(params, 'label'),
-      stringParam(params, 'observerId'),
-      stringParam(params, 'windowLabel'),
-      requiredBooleanParam(params, 'observed')
-    )
-  )
+  router.register('browser.setViewportObservers', params => {
+    const windowLabel = stringParam(params, 'windowLabel')
+    const observed = requiredBooleanParam(params, 'observed')
+    if (windowLabel !== params.windowLabel) invalidParam('windowLabel')
+    const targets = browserTargets(params, 'observerId', (label, observerId) => ({
+      label,
+      observerId,
+    }))
+    for (const { label, observerId } of targets)
+      browser.setViewportObserver(label, observerId, windowLabel, observed)
+  })
   router.register('browser.navigate', params => {
     const source = browserOpenSourceParam(params)
     const agentAttributed = booleanParam(params, 'agentAttributed') === true
@@ -901,14 +905,10 @@ export function createElectronCapabilityRouter(
     browser.close(stringParam(params, 'label'), optionalStringParam(params, 'expectedNativeLabel'))
   )
   router.register('browser.closeMany', params => {
-    if (!Array.isArray(params.targets)) invalidParam('targets')
-    const targets = Array.from(params.targets, item => {
-      const target = objectValue(item, 'targets')
-      const label = stringParam(target, 'label')
-      const nativeLabel = stringParam(target, 'nativeLabel')
-      if (label !== target.label || nativeLabel !== target.nativeLabel) invalidParam('targets')
-      return { label, nativeLabel }
-    })
+    const targets = browserTargets(params, 'nativeLabel', (label, nativeLabel) => ({
+      label,
+      nativeLabel,
+    }))
     browser.closeMany(targets)
   })
   router.register('browser.clearData', params =>
@@ -2562,6 +2562,22 @@ function requireActiveIsolatedClipboardLease(
       'The isolated clipboard is available only while the Wework window is focused'
     )
   }
+}
+
+function browserTargets<T>(
+  params: Record<string, unknown>,
+  key: 'nativeLabel' | 'observerId',
+  make: (label: string, id: string) => T
+) {
+  if (!Array.isArray(params.targets)) invalidParam('targets')
+  return Array.from(params.targets, item => {
+    const target = objectValue(item, 'targets')
+    const label = stringParam(target, 'label')
+    const id = stringParam(target, key)
+    if (label.length > MAX_BROWSER_LABEL_LENGTH || label !== target.label || id !== target[key])
+      invalidParam('targets')
+    return make(label, id)
+  })
 }
 
 function stringParam(params: Record<string, unknown>, key: string): string {

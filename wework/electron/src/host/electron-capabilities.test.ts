@@ -522,7 +522,9 @@ function createIsolatedClipboardRouter(
   },
   services?: Partial<ElectronDesktopServices>,
   storedPreferences: Record<string, unknown> = { workbenchMode: 'developer' },
-  browser?: Partial<Pick<EmbeddedBrowserManager, 'setActiveTab' | 'closeMany'>>
+  browser?: Partial<
+    Pick<EmbeddedBrowserManager, 'setActiveTab' | 'closeMany' | 'setViewportObserver'>
+  >
 ) {
   const notificationNavigation = {
     events: {
@@ -592,15 +594,16 @@ test('allows a foreground workspace with no selected browser tab and rejects mal
   ).rejects.toThrow(/activeTabLabel/)
 })
 
-test('validates the entire browser close batch before closing any guest', async () => {
+test('validates browser batches before closing guests or detaching observers', async () => {
   const closeMany = vi.fn()
+  const setViewportObserver = vi.fn()
   const { router } = createIsolatedClipboardRouter(
     true,
     undefined,
     undefined,
     undefined,
     undefined,
-    { closeMany }
+    { closeMany, setViewportObserver }
   )
   const tab = { label: 'task-1', nativeLabel: 'guest-1' }
   const invoke = (targets: unknown[]) =>
@@ -616,6 +619,22 @@ test('validates the entire browser close batch before closing any guest', async 
   const targets = [tab, { label: 'task-2', nativeLabel: 'guest-2' }]
   await invoke(targets)
   expect(closeMany).toHaveBeenCalledExactlyOnceWith(targets)
+  const detach = (items: unknown[]) =>
+    router.invoke(WEWORK_APP_PRINCIPAL, 'browser.setViewportObservers', {
+      targets: items,
+      windowLabel: 'main',
+      observed: false,
+    })
+  const first = { label: 'task-1', observerId: 'active' }
+  await expect(
+    detach([first, { label: 'x'.repeat(161), observerId: 'invalid' }])
+  ).rejects.toMatchObject({ code: 'invalid_params' })
+  expect(setViewportObserver).not.toHaveBeenCalled()
+  await detach([first, { label: 'task-1', observerId: 'previous' }])
+  expect(setViewportObserver.mock.calls).toEqual([
+    ['task-1', 'active', 'main', false],
+    ['task-1', 'previous', 'main', false],
+  ])
 })
 
 test('forwards browser open source through open, navigate, and reload capabilities', async () => {

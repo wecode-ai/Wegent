@@ -749,14 +749,12 @@ export async function completeEmbeddedBrowserViewportResize(
   })
 }
 
-export async function setEmbeddedBrowserViewportObserver(
-  label: string,
-  observerId: string,
+export async function setEmbeddedBrowserViewportObservers(
+  targets: Array<{ label: string; observerId: string }>,
   observed: boolean
 ): Promise<void> {
-  await invokeDesktopHost<void>('browser.setViewportObserver', {
-    label,
-    observerId,
+  await invokeDesktopHost<void>('browser.setViewportObservers', {
+    targets,
     windowLabel: getDesktopWindowLabel(),
     observed,
   })

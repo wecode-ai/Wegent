@@ -18,6 +18,7 @@ import { BrowserAnnotationController } from './browser-annotation-controller.js'
 import { sanitizePageFilename } from './browser-page-actions.js'
 import { DownloadTargetPolicy } from './download-target-policy.js'
 import { BrowserProfileStore } from './browser-profile-store.js'
+import * as storageTasks from './browser-storage-task.js'
 
 describe('EmbeddedBrowserManager lifecycle', () => {
   beforeEach(() => {
@@ -113,6 +114,48 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
+  })
+
+  test('only a successful clear discards visits that started before it', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'browser-history-clear-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    onTestFinished(async () => {
+      await manager.stop()
+      await rm(directory, { recursive: true, force: true })
+    })
+    const contents = new FakeWebContents()
+    const label = 'history'
+    const url = 'https://example.test/first'
+    manager.attach(label, contents as unknown as WebContents)
+    await manager.open({
+      label,
+      url,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      visible: true,
+      navigateExisting: true,
+    })
+    const query = { text: '', endTimeMs: null, offset: 0, maxResults: 10 }
+    await manager.downloads.list()
+    const lock = new DatabaseSync(join(directory, 'browser-download-history.sqlite'))
+    try {
+      lock.exec('BEGIN EXCLUSIVE')
+      contents.emit('did-start-navigation', {}, url, false, true)
+      contents.commitUrl(url)
+      const failed = manager.clearData(['downloads', 'history'], 'hour')
+      contents.emit('did-finish-load')
+      await expect(failed).rejects.toMatchObject({ errcode: 5 })
+      await expect(manager.searchHistory(query)).resolves.toMatchObject([{ url }])
+    } finally {
+      lock.close()
+    }
+    const success = manager.clearData(['downloads', 'history'], 'hour')
+    contents.emit('did-finish-load')
+    const next = 'https://example.test/next'
+    contents.emit('did-start-navigation', {}, next, false, true)
+    contents.commitUrl(next)
+    contents.emit('did-finish-load')
+    await success
+    await expect(manager.searchHistory(query)).resolves.toMatchObject([{ url: next }])
   })
 
   test('bounds managed DSH cookies through the existing browser request hook', async () => {
@@ -2462,10 +2505,24 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       })
 
       await writeFile(expectedPath, 'downloaded file')
-      for (const cb of doneListeners) cb({}, 'completed')
-      const downloadEvents = events.filter(event => event.type === 'download')
-      expect(downloadEvents.at(-1)?.payload).toMatchObject({ status: 'finished' })
-      expect(downloadEvents.every(event => !('url' in event.payload))).toBe(true)
+      const index = Promise.withResolvers<never>()
+      const worker = vi
+        .spyOn(storageTasks, 'runBrowserStorageTask')
+        .mockReturnValueOnce(index.promise)
+      const search = manager.downloads.search('video')
+      try {
+        expect(worker).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: 'index', table: 'downloads' })
+        )
+        for (const cb of doneListeners) cb({}, 'completed')
+        const downloadEvents = events.filter(event => event.type === 'download')
+        expect(downloadEvents.at(-1)?.payload).toMatchObject({ status: 'finished' })
+        expect(downloadEvents.every(event => !('url' in event.payload))).toBe(true)
+      } finally {
+        index.reject(new Error('Index unavailable'))
+        worker.mockRestore()
+        await expect(search).rejects.toThrow('Index unavailable')
+      }
 
       const preventedEventsStart = events.length
       const preventedItem = {
@@ -2531,6 +2588,20 @@ describe('EmbeddedBrowserManager lifecycle', () => {
           db.close()
         }
         expect((await restored.downloads.list()).downloads).toHaveLength(1)
+        const worker = vi
+          .spyOn(storageTasks, 'runBrowserStorageTask')
+          .mockRejectedValueOnce(new Error('Worker unavailable'))
+        try {
+          await expect(restored.clearData(['downloads'], 'hour')).rejects.toThrow(
+            'Worker unavailable'
+          )
+          expect(worker).toHaveBeenCalledWith(
+            expect.objectContaining({ kind: 'clearDownloads', since: expect.any(Number) })
+          )
+          expect((await restored.downloads.list()).downloads).toHaveLength(1)
+        } finally {
+          worker.mockRestore()
+        }
         await restored.clearData(null)
         expect((await restored.downloads.list()).downloads).toEqual([])
         expect(await readFile(moved, 'utf8')).toBe('downloaded file')

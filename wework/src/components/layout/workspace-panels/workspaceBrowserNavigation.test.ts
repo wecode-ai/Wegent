@@ -9,6 +9,7 @@ import {
 import { normalizeBrowserUrl } from '@/lib/browser-url'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import {
+  canUseEmbeddedBrowser,
   navigateEmbeddedBrowser,
   openEmbeddedBrowser,
   readEmbeddedBrowserPageState,
@@ -26,6 +27,7 @@ import { useDesktopPanePanelActions } from '../useDesktopPanePanelActions'
 import type { RightWorkspaceBrowserTab, RightWorkspacePanelTab } from './RightWorkspacePanel.types'
 import { BrowserAddressBar } from './BrowserAddressBar'
 import { createBrowserNavigation } from './workspaceBrowserNavigation'
+import { createWorkspaceBrowserSession } from './workspaceBrowserSession'
 import {
   createBrowserSessionInitial,
   type BrowserSessionModel,
@@ -34,6 +36,7 @@ import {
 
 vi.mock('@/lib/embedded-browser', async importOriginal => ({
   ...(await importOriginal<typeof import('@/lib/embedded-browser')>()),
+  canUseEmbeddedBrowser: vi.fn(() => false),
   setEmbeddedBrowserActiveTab: vi.fn(async () => undefined),
   openEmbeddedBrowser: vi.fn(),
   navigateEmbeddedBrowser: vi.fn(async () => undefined),
@@ -42,7 +45,10 @@ vi.mock('@/lib/embedded-browser', async importOriginal => ({
   setEmbeddedBrowserBounds: vi.fn(async () => undefined),
 }))
 
-vi.mock('@/api/dsh/desktopHost', () => ({ invokeDesktopHost: vi.fn(async () => undefined) }))
+vi.mock('@/api/dsh/desktopHost', () => ({
+  invokeDesktopHost: vi.fn(async () => undefined),
+  subscribeDesktopHostEvents: () => () => {},
+}))
 vi.mock('@/telemetry/client', () => ({ track: vi.fn() }))
 // These actions need only panel types. Keep the full desktop view out of this unit suite.
 vi.mock('./RightWorkspacePanel', () => ({}))
@@ -138,6 +144,67 @@ function browserPanel(count: number, confirmDownload?: () => Promise<boolean>) {
   vi.mocked(invokeDesktopHost).mockClear()
   return { state, actions: result.current }
 }
+
+test('batches viewport detach on session disposal and cleans up a late registration by ID', async () => {
+  const late = Promise.withResolvers<void>()
+  const host = vi.mocked(invokeDesktopHost)
+  const stop: Array<() => void> = []
+  vi.mocked(canUseEmbeddedBrowser).mockReturnValue(true)
+  host
+    .mockClear()
+    .mockImplementation((method, params) =>
+      method === 'browser.setViewportObservers' && params?.observed
+        ? late.promise
+        : Promise.resolve()
+    )
+  const updates = () =>
+    host.mock.calls.filter(([method]) => method === 'browser.setViewportObservers')
+  try {
+    for (let index = 0; index < 65; index++) {
+      const label = 'tab-' + index
+      const options = {
+        label,
+        active: false,
+        browserTabId: label,
+        transferFromLabel: 'previous-' + index,
+        transferredUrl: 'https://example.test/',
+        transferredNativeLabel: 'guest-' + index,
+        codeCommentCount: 0,
+        codeCommentContexts: [],
+        geometry: null,
+        t: (key: string) => key,
+      } as BrowserSessionOptions
+      const session = createWorkspaceBrowserSession(options, {
+        panel: null,
+        host: null,
+        addressInput: null,
+      })
+      stop.push(session.observe(options).subscribe(() => {}))
+      if (!index) host.mockResolvedValue(undefined)
+    }
+    await act(async () => {})
+    const registrations = updates()
+    expect(registrations).toHaveLength(65)
+    const targets = registrations.flatMap(([, params]) => params!.targets)
+    expect(targets).toHaveLength(65)
+    host.mockClear()
+    await act(async () => {
+      for (const unsubscribe of stop.splice(0)) unsubscribe()
+    })
+    const detach = (items: unknown[]) => [
+      'browser.setViewportObservers',
+      { windowLabel: 'main', observed: false, targets: items },
+    ]
+    expect(updates()).toEqual([detach(targets)])
+    await act(async () => late.resolve())
+    expect(updates()).toEqual([detach(targets), detach([targets[0]])])
+  } finally {
+    late.resolve()
+    for (const unsubscribe of stop) unsubscribe()
+    vi.mocked(canUseEmbeddedBrowser).mockReturnValue(false)
+    host.mockResolvedValue(undefined)
+  }
+})
 
 test('publishes one batch closure and keeps both search indexes current through a rename and reopen', async () => {
   const { state, actions } = browserPanel(66)

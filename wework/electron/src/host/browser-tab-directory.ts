@@ -1,5 +1,7 @@
 import type { WebContents } from 'electron'
 
+export const MAX_BROWSER_LABEL_LENGTH = 160
+
 export type TabPurpose = 'user' | 'temporary' | 'deliverable' | 'handoff'
 export type HandoffState = 'waiting' | 'site_changed' | 'cancelled'
 

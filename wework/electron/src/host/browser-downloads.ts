@@ -73,6 +73,7 @@ interface PendingDownload {
 export class BrowserDownloads {
   private db: DatabaseSync | undefined
   private revision = 0
+  private pendingClears = 0
   private historyReadFailed = false
   private historyUnavailable = false
   private readonly exportFragment = '#wework-export-' + randomUUID() + '-'
@@ -264,6 +265,10 @@ export class BrowserDownloads {
   }
 
   private saveFinished(record: BrowserDownloadRecord) {
+    // Only an earlier clear can remove the completion from the renderer's history.
+    // Index creation can delay persistence but must not keep a finished download active.
+    const afterClear = this.pendingClears > 0
+    const notify = () => this.publish({ ...record, revision: ++this.revision })
     void writeBrowserStore(this.db, () => {
       try {
         const db = this.database()
@@ -278,9 +283,9 @@ export class BrowserDownloads {
         console.warn('[downloads] Failed to save completed download to history', error)
       }
       this.publishHistoryStatus()
-      // A completion queued behind a clear must also reach the renderer after that clear.
-      this.publish({ ...record, revision: ++this.revision })
+      if (afterClear) notify()
     })
+    if (!afterClear) notify()
   }
 
   private restoreUnsaved(db: DatabaseSync): void {
@@ -370,6 +375,15 @@ export class BrowserDownloads {
   }
 
   clearHistory(since = 0) {
+    const clearing = this.clearStoredHistory(since)
+    if (!clearing) return
+    this.pendingClears++
+    return clearing.finally(() => {
+      this.pendingClears--
+    })
+  }
+
+  private clearStoredHistory(since: number) {
     if (since > 0) {
       const db = this.database()
       return writeBrowserStore(db, async () => {

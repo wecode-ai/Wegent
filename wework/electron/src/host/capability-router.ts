@@ -81,7 +81,7 @@ export const HOST_CAPABILITIES = [
   'browser.setDeviceMetrics',
   'browser.setRightPanelShortcut',
   'browser.completeViewportResize',
-  'browser.setViewportObserver',
+  'browser.setViewportObservers',
   'browser.setZoom',
   'clipboard.convertImageToPng',
   'clipboard.readWorkspacePaths',

@@ -40,7 +40,12 @@ import {
 } from '../shared/browser-profile.js'
 import { BrowserExtensions } from './browser-extensions.js'
 import { BrowserProfileStore } from './browser-profile-store.js'
-import { BrowserTabDirectory, tabDocumentId, type BrowserTab } from './browser-tab-directory.js'
+import {
+  BrowserTabDirectory,
+  MAX_BROWSER_LABEL_LENGTH,
+  tabDocumentId,
+  type BrowserTab,
+} from './browser-tab-directory.js'
 import { currentChooser } from './browser-trigger-events.js'
 import { TabConsole } from './browser-diagnostics.js'
 import { BrowserDownloads } from './browser-downloads.js'
@@ -333,7 +338,6 @@ export class EmbeddedBrowserManager {
   private readonly approvedUploads = new BrowserApprovedUploads()
   private agentCursorSequence = 0
   private eventSequence = 0
-  private historyGeneration = 0
   private readonly rightPanelShortcuts = new Map<string, string>()
 
   constructor(
@@ -739,7 +743,7 @@ export class EmbeddedBrowserManager {
       deviceMetrics: new BrowserDeviceMetricsController(contents),
       navigationError: null,
       historyVisit: null,
-      historyGeneration: this.historyGeneration,
+      historyGeneration: this.history.generation,
       nextActor: input.url === 'about:blank' ? undefined : agentAttributed ? 'agent' : 'user',
       ...(agentAttributed ? { agentAttributed: true } : {}),
       navigationRevision: 0,
@@ -1060,7 +1064,7 @@ export class EmbeddedBrowserManager {
         this.agentApprovals.cancelLabel(entry.label)
         entry.navigationError = null
         entry.historyVisit = null
-        entry.historyGeneration = this.historyGeneration
+        entry.historyGeneration = this.history.generation
         if (!isInPlace) {
           if (entry.managedNavigationOwner && !entry.managedNavigationOwner.sawStart) {
             entry.managedNavigationOwner.sawStart = true
@@ -2707,7 +2711,15 @@ export class EmbeddedBrowserManager {
   }
 
   closeMany(targets: Iterable<{ label: string; nativeLabel: string }>): void {
-    for (const { label, nativeLabel } of targets) this.close(label, nativeLabel)
+    const errors: unknown[] = []
+    for (const { label, nativeLabel } of targets) {
+      try {
+        this.close(label, nativeLabel)
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Failed to close some browser tabs')
   }
 
   private scheduleAgentCursorHide(label: string): void {
@@ -2751,7 +2763,6 @@ export class EmbeddedBrowserManager {
         })
       : undefined
     const clearHistory = clearAll || kinds.includes('history')
-    if (clearHistory) this.historyGeneration += 1
     await Promise.all([
       downloads,
       permissions,
@@ -3095,7 +3106,7 @@ export class EmbeddedBrowserManager {
 
   private async recordHistoryVisit(entry: BrowserEntry): Promise<void> {
     const url = this.currentVisibleUrl(entry)
-    if (!url || entry.handoff || entry.historyGeneration !== this.historyGeneration) return
+    if (!url || entry.handoff) return
     try {
       if (!this.profile.display().recordHistory) return
     } catch {
@@ -3108,7 +3119,8 @@ export class EmbeddedBrowserManager {
       url,
       Date.now(),
       entry.contents.getTitle(),
-      entry.visitActor
+      entry.visitActor,
+      entry.historyGeneration
     )
   }
 
@@ -3287,7 +3299,8 @@ function validBounds(bounds: BrowserBounds): BrowserBounds {
 
 function requiredLabel(label: string): string {
   const value = label?.trim()
-  if (!value || value.length > 160) throw new Error('Embedded browser label is invalid')
+  if (!value || value.length > MAX_BROWSER_LABEL_LENGTH)
+    throw new Error('Embedded browser label is invalid')
   return value
 }
 
