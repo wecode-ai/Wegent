@@ -51,8 +51,16 @@ function errorMessageFor(code: string): string {
   }
 }
 
-async function ensureAndroidLocaleInstalled(): Promise<void> {
-  if (Platform.OS !== 'android') return
+async function prepareAndroidDictation(): Promise<void> {
+  if (Number(Platform.Version) < 33) {
+    throw new VoiceSetupError('本地语音输入需要 Android 13 或更高版本')
+  }
+  if (!ExpoSpeechRecognitionModule.isRecognitionAvailable()) {
+    throw new VoiceSetupError('当前设备没有可用的本地语音识别服务')
+  }
+  if (!ExpoSpeechRecognitionModule.supportsOnDeviceRecognition()) {
+    throw new VoiceSetupError(androidOfflineMessage())
+  }
   try {
     const support = await ExpoSpeechRecognitionModule.getSupportedLocales({
       androidRecognitionServicePackage: 'com.google.android.as',
@@ -147,19 +155,12 @@ export function useComposerVoiceInput({
       if (!permission.granted) {
         throw new VoiceSetupError('请在系统设置中允许 WeWork 使用麦克风')
       }
-      if (Platform.OS === 'android' && Number(Platform.Version) < 33) {
-        throw new VoiceSetupError('本地语音输入需要 Android 13 或更高版本')
+      // iOS checks the requested locale on the native recognizer. The global
+      // probes describe the system default locale, which may not be Mandarin.
+      if (Platform.OS === 'android') {
+        await prepareAndroidDictation()
+        if (attemptRef.current !== attempt) return
       }
-      if (!ExpoSpeechRecognitionModule.isRecognitionAvailable()) {
-        throw new VoiceSetupError('当前设备没有可用的本地语音识别服务')
-      }
-      if (!ExpoSpeechRecognitionModule.supportsOnDeviceRecognition()) {
-        throw new VoiceSetupError(
-          Platform.OS === 'android' ? androidOfflineMessage() : '当前设备不支持中文离线语音识别'
-        )
-      }
-      await ensureAndroidLocaleInstalled()
-      if (attemptRef.current !== attempt) return
       startTimeoutRef.current = setTimeout(() => {
         if (stateRef.current !== 'starting') return
         setErrorMessage('无法启动本地语音识别')

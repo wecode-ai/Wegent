@@ -138,6 +138,8 @@ describe('ChatComposer', () => {
     speech.listeners.clear()
     speech.abort.mockClear()
     speech.requestPermissionsAsync.mockClear()
+    speech.requestMicrophonePermissionsAsync.mockClear()
+    speech.supportsOnDeviceRecognition.mockReset()
     speech.start.mockClear()
     speech.stop.mockClear()
   })
@@ -682,6 +684,24 @@ describe('ChatComposer', () => {
       '发出去',
       expect.objectContaining({ pursueGoal: false })
     )
+  })
+
+  it('starts Mandarin offline even when the default iOS recognizer lacks offline support', async () => {
+    const platform = Platform.OS
+    Object.assign(Platform, { OS: 'ios' })
+    speech.supportsOnDeviceRecognition.mockReturnValue(false)
+    try {
+      await render()
+      await act(async () => element('composer-voice-mic').props.onPress())
+      expect(speech.start).toHaveBeenCalledWith(
+        expect.objectContaining({ lang: 'zh-CN', requiresOnDeviceRecognition: true })
+      )
+      await act(() => speech.emit('error', { error: 'language-not-supported' }))
+      expect(element('composer-voice-error').props.children).toBe('当前设备不支持中文离线语音识别')
+      expect(speech.start).toHaveBeenCalledOnce()
+    } finally {
+      Object.assign(Platform, { OS: platform })
+    }
   })
 
   it('keeps the latest iOS dictation segment when stop ends without a final result', async () => {
