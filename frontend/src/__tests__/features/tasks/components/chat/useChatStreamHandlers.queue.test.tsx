@@ -6,10 +6,11 @@ import {
   createMessageSendQueue,
   type PreparedChatSend,
 } from '@/features/tasks/session/messageSendQueue'
-import type { TaskDetail } from '@/types/api'
+import type { TaskDetail, TaskDetailSubtask } from '@/types/api'
 import type React from 'react'
 
 const mockContextSendMessage = jest.fn()
+const mockContextStopStream = jest.fn().mockResolvedValue(undefined)
 const mockSetTaskInputMessage = jest.fn()
 const mockResetAttachment = jest.fn()
 const mockResetContexts = jest.fn()
@@ -54,7 +55,7 @@ jest.mock('@/features/tasks/session/TaskSession', () => ({
     refreshSelectedTaskDetail: mockRefreshSelectedTaskDetail,
     markTaskAsViewed: jest.fn(),
     sendMessage: mockContextSendMessage,
-    stopStream: jest.fn(),
+    stopStream: mockContextStopStream,
     recoverCurrentTask: mockCheckHealth,
     taskState: {
       taskId: currentTaskIdMock ?? 0,
@@ -181,6 +182,36 @@ describe('useChatStreamHandlers queue integration', () => {
       subtasks: [],
     } as unknown as TaskDetail
     mockSendChatGuidance.mockResolvedValue({ success: true })
+  })
+
+  it('passes running subtasks when stopping before the first stream starts', async () => {
+    activeStreamSubtaskIdMock = undefined
+    const runningSubtask = {
+      id: 46,
+      role: 'assistant',
+      status: 'RUNNING',
+      bots: [{ shell_type: 'Chat' }],
+    } as unknown as TaskDetailSubtask
+    selectedTaskDetailMock = {
+      id: 42,
+      status: 'RUNNING',
+      is_group_chat: false,
+      team: { id: 5, name: 'Team' },
+      subtasks: [runningSubtask],
+    } as unknown as TaskDetail
+
+    const { result } = renderQueueableHook()
+
+    await act(async () => {
+      await result.current.stopStream()
+    })
+
+    expect(mockContextStopStream).toHaveBeenCalledTimes(1)
+    expect(mockContextStopStream).toHaveBeenCalledWith(
+      42,
+      [runningSubtask],
+      expect.objectContaining({ id: 5, name: 'Team' })
+    )
   })
 
   it('restores a queued follow-up after remounting and sends it once the original task is ready', async () => {

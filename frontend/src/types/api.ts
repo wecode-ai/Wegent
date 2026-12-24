@@ -371,6 +371,8 @@ export interface TaskDetail {
   completed_at?: string
   user: User
   team: Team
+  /** Subtasks included by the task-detail response */
+  subtasks?: TaskDetailSubtask[]
   workbench?: WorkbenchData | null
   model_id?: string | null // Model name used for this task
   is_group_chat?: boolean // Whether this task is a group chat

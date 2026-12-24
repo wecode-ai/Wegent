@@ -391,18 +391,21 @@ export function useChatStreamHandlers({
   }, [taskState?.messages])
   const isStreaming = Boolean(runtimeDerived?.isStreaming) || hasPendingUserMessage
 
-  // Stop stream wrapper
-  // Note: subtasks parameter is no longer passed to contextStopStream
-  // The streaming subtask info is now obtained from TaskStateMachine state
+  // Stop stream wrapper.
+  // The state machine owns active streams, but a task may already be RUNNING
+  // before the first chat:start arrives (for example, while its executor pod
+  // is still Pending). Pass the selected task subtasks so the message syncer
+  // can recover the running assistant subtask from task detail in that window.
+  const selectedSubtasks = selectedTaskDetail?.subtasks
+  const selectedTaskTeam =
+    typeof selectedTaskDetail?.team === 'object' ? selectedTaskDetail.team : undefined
   const stopStream = useCallback(async () => {
     const taskIdToStop = currentTaskId || pendingTaskId
 
     if (taskIdToStop && taskIdToStop > 0) {
-      const team =
-        typeof selectedTaskDetail?.team === 'object' ? selectedTaskDetail.team : undefined
-      await contextStopStream(taskIdToStop, undefined, team)
+      await contextStopStream(taskIdToStop, selectedSubtasks, selectedTaskTeam)
     }
-  }, [currentTaskId, pendingTaskId, contextStopStream, selectedTaskDetail?.team])
+  }, [currentTaskId, pendingTaskId, contextStopStream, selectedSubtasks, selectedTaskTeam])
 
   const notifyStreamingJoinWarning = useCallback(
     (title: string) => {
