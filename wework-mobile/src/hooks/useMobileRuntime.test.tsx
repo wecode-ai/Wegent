@@ -1103,6 +1103,34 @@ describe('creating a conversation on the only computer', () => {
     expect(state.messages).toEqual([])
   })
 
+  it.each(['homeDirectory', 'createDirectory'] as const)(
+    'ignores a retired draft while %s is pending',
+    async operation => {
+      mocks.devices.mockResolvedValue({ items: [socketDevice] })
+      const pending = deferred<string>()
+      mocks[operation].mockReturnValueOnce(pending.promise)
+      await act(() => {
+        renderer = create(<Harness />)
+      })
+      await act(() => state.startNewConversation())
+      let sent!: Promise<boolean>
+      await act(async () => {
+        sent = state.send('old draft')
+      })
+      expect(mocks[operation]).toHaveBeenCalledOnce()
+      await act(() => state.startNewConversation())
+      await act(async () => {
+        pending.resolve('/home/example')
+        expect(await sent).toBe(false)
+      })
+      if (operation === 'homeDirectory') expect(mocks.createDirectory).not.toHaveBeenCalled()
+      expect(mocks.create).not.toHaveBeenCalled()
+      expect(state.currentAddress).toBeNull()
+      expect(state.messages).toEqual([])
+      expect(state.error).toBeNull()
+    }
+  )
+
   it.each(['cloud', 'remote'] as const)(
     'creates on a %s device through the existing PC home_dir and mkdir_p flow',
     async deviceType => {

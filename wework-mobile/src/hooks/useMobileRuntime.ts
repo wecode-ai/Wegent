@@ -688,6 +688,9 @@ export function useMobileRuntime(
       )
       const userMessageId = Crypto.randomUUID()
       let sendTransition: RuntimeSendTransition | null = null
+      const selection = selectionRevisionRef.current
+      const draftIsCurrent = () =>
+        selectionRevisionRef.current === selection && !currentAddressRef.current
       let provisionalAddress: RuntimeTaskAddress | null = null
       dispatchMessages({
         type: 'optimistic-user',
@@ -745,7 +748,8 @@ export function useMobileRuntime(
           ? selectedWorkspace.workspacePath
           : standaloneChatWorkspace
             ? undefined
-            : await createConversationWorkspace(api, deviceId, message, taskId)
+            : await createConversationWorkspace(api, deviceId, message, taskId, draftIsCurrent)
+        if (!draftIsCurrent()) return false
         provisionalAddress = {
           deviceId,
           taskId,
@@ -824,6 +828,7 @@ export function useMobileRuntime(
         dispatchToAddress(resolvedAddress, { type: 'user-delivered', id: userMessageId })
         return true
       } catch (cause) {
+        if (!sendTransition && selectionRevisionRef.current !== selection) return false
         if (sendTransition && lifecycle.sendRejected(sendTransition)) {
           if (sendTransition.previousRunning !== true) {
             recordMobileTaskOutcome(sendTransition.address, 'runtime.task.failed')
@@ -911,8 +916,7 @@ export function useMobileRuntime(
     local,
     currentAddress,
     selectedWorkspace,
-    target.deviceId,
-    setError
+    target.deviceId
   )
 
   const projectActions = useProjectActions({

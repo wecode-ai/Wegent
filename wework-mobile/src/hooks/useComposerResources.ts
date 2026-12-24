@@ -7,26 +7,18 @@ import type {
   RuntimeDeviceWorkspace,
   RuntimeUploadAsset,
 } from '@/types/runtime'
-import { messageFrom } from './mobileRuntimeHelpers'
 
 export function useComposerResources(
   api: RuntimeApi,
   local: LocalRuntime | undefined,
   address: RuntimeTaskAddress | null,
   selectedWorkspace: RuntimeDeviceWorkspace | null,
-  deviceId: string | null,
-  setError: (error: string | null) => void
+  deviceId: string | null
 ) {
   const uploadAttachment = useCallback(
     async (asset: RuntimeUploadAsset) => {
-      try {
-        setError(null)
-        if (!deviceId) throw new Error('请先选择在线 Executor')
-        return await api.uploadAttachment(asset, deviceId)
-      } catch (cause) {
-        setError(messageFrom(cause))
-        throw cause
-      }
+      if (!deviceId) throw new Error('请先选择在线 Executor')
+      return api.uploadAttachment(asset, deviceId)
     },
     [api, deviceId]
   )

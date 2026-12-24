@@ -1,5 +1,5 @@
 import { uploadedImagePreview } from '@/domain/mobileUploadPreview'
-import { Platform } from 'react-native'
+import { Alert, Platform } from 'react-native'
 import { getDocumentAsync } from 'expo-document-picker'
 import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
@@ -491,24 +491,31 @@ describe('ChatComposer', () => {
     vi.mocked(getDocumentAsync).mockResolvedValue({ canceled: false, assets: [file] })
     const image = { id: 12, filename: file.name, mimeType: file.mimeType, fileSize: file.size }
     const upload = vi.fn().mockResolvedValue(image)
-    const props = await render({ conversationKey: 'a', onUploadAttachment: upload })
+    const props = await render({ conversationKey: 'a', draftEntry: 0, onUploadAttachment: upload })
+    vi.mocked(Alert.alert).mockClear()
     const pick = () =>
       renderer.root.findByType('ComposerContextMenu' as never).props.onPickDocument()
+    let entry = 0
     const switchTo = (key: string) =>
-      act(() => renderer.update(<ChatComposer {...props} conversationKey={key} />))
+      act(() =>
+        renderer.update(<ChatComposer {...props} draftEntry={++entry} conversationKey={key} />)
+      )
     for (const id of [10, 11]) {
       let finish!: () => void
       upload.mockImplementationOnce(
         () =>
-          new Promise(resolve => {
-            finish = () => resolve({ ...image, id })
+          new Promise((resolve, reject) => {
+            finish = () =>
+              id === 10 ? resolve({ ...image, id }) : reject(new Error('retired upload'))
           })
       )
       let pending!: Promise<void>
       await act(async () => {
         pending = pick()
       })
+      await act(() => element('chat-input').props.onChangeText('private draft'))
       await switchTo('b')
+      expect(element('chat-input').props.value).toBe('')
       expect(element('composer-attachment').props.disabled).toBe(false)
       await act(() => pick())
       await switchTo('a')
@@ -518,6 +525,7 @@ describe('ChatComposer', () => {
       })
       expect(element('chat-send')).toBeUndefined()
       expect(element('composer-attachment-preview-12')).toBeUndefined()
+      expect(Alert.alert).not.toHaveBeenCalled()
     }
     await act(() => pick())
     await act(() => element('chat-send').props.onPress())

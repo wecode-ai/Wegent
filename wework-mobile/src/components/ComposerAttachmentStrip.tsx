@@ -38,7 +38,7 @@ export function ComposerAttachmentStrip({
 
   return (
     <>
-      {showPhotoReorderHint ? (
+      {showPhotoReorderHint && imageTotal > 1 ? (
         <Pressable
           accessibilityLabel="隐藏图片排序提示"
           accessibilityRole="button"

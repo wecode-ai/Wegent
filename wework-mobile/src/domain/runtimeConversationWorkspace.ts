@@ -17,9 +17,11 @@ export async function createConversationWorkspace(
   deviceApi: ConversationWorkspaceDeviceApi,
   deviceId: string,
   message: string,
-  taskId: string
+  taskId: string,
+  isCurrent?: () => boolean
 ): Promise<string> {
   const homeDirectory = await deviceApi.getHomeDirectory(deviceId)
+  if (isCurrent && !isCurrent()) throw new Error('会话已切换')
   const workspacePath = buildConversationWorkspacePath(homeDirectory, message, taskId)
   await deviceApi.createDirectory(deviceId, workspacePath)
   return workspacePath

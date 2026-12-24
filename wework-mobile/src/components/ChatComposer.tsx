@@ -1,5 +1,6 @@
 import { ComposerSurface } from './ComposerSurface'
 import { primaryComposerSubmitOptions } from '../../../packages/collaboration/src/composer/composerInputTypes'
+import { createTransferLimiter } from '@/services/mobileAbort'
 import { showErrorAlert } from '@/services/errorAlerts'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import * as DocumentPicker from 'expo-document-picker'
@@ -58,6 +59,7 @@ interface ChatComposerProps {
   onUploadAttachment: (asset: RuntimeUploadAsset) => Promise<RuntimeAttachment>
   planModeActive: boolean
   conversationKey?: string
+  draftEntry?: number
   attachmentScopeKey?: string
   followUp?: import('@/hooks/mobileRuntimeTypes').MobileRuntimeState['followUp']
   running: boolean
@@ -85,6 +87,7 @@ const defaultTestIDs: ChatComposerTestIDs = {
 
 const emptyMenuAnchor: ComposerMenuAnchor = { x: 12, y: 120, width: 320, height: 56 }
 
+const uploadFile = createTransferLimiter(2)
 const COMPACT_COMPOSER_HEIGHT = 48
 const composerLineHeight = 24
 const compactInputVerticalInset = (COMPACT_COMPOSER_HEIGHT - composerLineHeight) / 2
@@ -121,6 +124,7 @@ export function ChatComposer({
   onFocusRequestHandled,
   disabled: sending,
   conversationKey,
+  draftEntry,
   attachmentScopeKey = conversationKey,
   followUp,
   emptyContextPlaceholder = '跟进',
@@ -167,14 +171,30 @@ export function ChatComposer({
   const [selectedApps, setSelectedApps] = useState<RuntimeComposerApp[]>([])
   const [uploading, setUploading] = useState(false)
   // A picker can finish after leaving and reopening the same conversation.
-  const draft = useMemo(() => ({ active: false }), [attachmentScopeKey])
+  const entry = useRef({ draftEntry, conversationKey })
   useLayoutEffect(() => {
-    draft.active = true
+    if (
+      entry.current.draftEntry !== draftEntry &&
+      (entry.current.conversationKey !== conversationKey || conversationKey?.startsWith('new:'))
+    ) {
+      setMessage('')
+      setSelectedApps([])
+      setGoalDraftActive(false)
+    }
+    entry.current = { draftEntry, conversationKey }
+  }, [draftEntry, conversationKey])
+  const draft = useMemo(
+    () => ({ controller: null as AbortController | null }),
+    [attachmentScopeKey]
+  )
+  useLayoutEffect(() => {
+    draft.controller = new AbortController()
     setAttachments(current => (current.length ? [] : current))
     setReorderingAttachmentId(null)
     setUploading(false)
     return () => {
-      draft.active = false
+      draft.controller?.abort()
+      draft.controller = null
     }
   }, [draft])
   const [menuVisible, setMenuVisible] = useState(false)
@@ -286,7 +306,7 @@ export function ChatComposer({
       }))
     )
       return
-    if (!draft.active) return
+    if (!draft.controller) return
     setMessage('')
     setAttachments([])
     setReorderingAttachmentId(null)
@@ -294,24 +314,48 @@ export function ChatComposer({
     setGoalDraftActive(false)
   }
 
-  const moveImageAttachment = (attachmentId: number, direction: -1 | 1) => {
-    dismissPhotoReorderHint()
-    setAttachments(current => {
-      const imageIndices = current
-        .map((item, idx) => (item.previewUri ? idx : -1))
-        .filter(idx => idx >= 0)
-      const pos = imageIndices.findIndex(idx => current[idx]?.id === attachmentId)
-      const targetPos = pos + direction
-      if (pos < 0 || targetPos < 0 || targetPos >= imageIndices.length) return current
-      const next = [...current]
-      const fromIndex = imageIndices[pos]!
-      const toIndex = imageIndices[targetPos]!
-      const temp = next[fromIndex]!
-      next[fromIndex] = next[toIndex]!
-      next[toIndex] = temp
-      return next
-    })
-  }
+  const attachmentStrip = useMemo(() => {
+    const moveImageAttachment = (attachmentId: number, direction: -1 | 1) => {
+      dismissPhotoReorderHint()
+      setAttachments(current => {
+        const imageIndices = current
+          .map((item, idx) => (item.previewUri ? idx : -1))
+          .filter(idx => idx >= 0)
+        const pos = imageIndices.findIndex(idx => current[idx]?.id === attachmentId)
+        const targetPos = pos + direction
+        if (pos < 0 || targetPos < 0 || targetPos >= imageIndices.length) return current
+        const next = [...current]
+        const fromIndex = imageIndices[pos]!
+        const toIndex = imageIndices[targetPos]!
+        const temp = next[fromIndex]!
+        next[fromIndex] = next[toIndex]!
+        next[toIndex] = temp
+        return next
+      })
+    }
+
+    return attachments.length || uploading ? (
+      <ComposerAttachmentStrip
+        attachments={attachments}
+        canPreview={Boolean(filePreview)}
+        reorderingAttachmentId={reorderingAttachmentId}
+        showPhotoReorderHint={!photoHintDismissed}
+        uploading={uploading}
+        onDismissPhotoHint={dismissPhotoReorderHint}
+        onLongPressPhoto={attachmentId => {
+          dismissPhotoReorderHint()
+          setReorderingAttachmentId(current => (current === attachmentId ? null : attachmentId))
+        }}
+        onMoveImage={moveImageAttachment}
+        onOpenAttachment={attachment => filePreview?.openAttachment(attachment)}
+        onRemoveAttachment={attachmentId => {
+          setReorderingAttachmentId(null)
+          setAttachments(current => current.filter(item => item.id !== attachmentId))
+        }}
+        onStopReorder={() => setReorderingAttachmentId(null)}
+      />
+    ) : null
+  }, [attachments, uploading, filePreview, reorderingAttachmentId, photoHintDismissed])
 
   const voice = useComposerVoiceInput({
     onTranscript: (text, send) => {
@@ -353,11 +397,14 @@ export function ChatComposer({
   }
 
   const uploadAssets = async (assets: RuntimeUploadAsset[]) => {
-    if (!draft.active || !assets.length) return
+    if (!draft.controller || !assets.length) return
     setUploading(true)
     try {
-      const uploaded = await Promise.all(assets.map(onUploadAttachment))
-      if (!draft.active) return
+      const { signal } = draft.controller
+      const uploaded = await Promise.all(
+        assets.map(asset => uploadFile(signal, () => onUploadAttachment(asset)))
+      )
+      if (!draft.controller) return
       const composerAttachments = uploaded.map<ComposerAttachmentItem>((attachment, index) => ({
         id: attachment.id,
         filename: assets[index]?.name || attachment.filename,
@@ -377,9 +424,9 @@ export function ChatComposer({
         ...composerAttachments.filter(item => !current.some(existing => existing.id === item.id)),
       ])
     } catch (cause) {
-      if (draft.active) showErrorAlert(cause, { title: '无法添加附件' })
+      if (draft.controller) showErrorAlert(cause, { title: '无法添加附件' })
     } finally {
-      if (draft.active) setUploading(false)
+      if (draft.controller) setUploading(false)
     }
   }
 
@@ -598,32 +645,7 @@ export function ChatComposer({
               </View>
             </View>
           ) : null}
-          {attachments.length || uploading ? (
-            <ComposerAttachmentStrip
-              attachments={attachments}
-              canPreview={Boolean(filePreview)}
-              reorderingAttachmentId={reorderingAttachmentId}
-              showPhotoReorderHint={
-                !photoHintDismissed &&
-                attachments.filter(item => Boolean(item.previewUri)).length > 1
-              }
-              uploading={uploading}
-              onDismissPhotoHint={dismissPhotoReorderHint}
-              onLongPressPhoto={attachmentId => {
-                dismissPhotoReorderHint()
-                setReorderingAttachmentId(current =>
-                  current === attachmentId ? null : attachmentId
-                )
-              }}
-              onMoveImage={moveImageAttachment}
-              onOpenAttachment={attachment => filePreview?.openAttachment(attachment)}
-              onRemoveAttachment={attachmentId => {
-                setReorderingAttachmentId(null)
-                setAttachments(current => current.filter(item => item.id !== attachmentId))
-              }}
-              onStopReorder={() => setReorderingAttachmentId(null)}
-            />
-          ) : null}
+          {attachmentStrip}
           {selectedApps.length ? (
             <View style={styles.selectedApps}>
               {selectedApps.map(app => {
