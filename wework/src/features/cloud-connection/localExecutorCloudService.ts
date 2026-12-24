@@ -1,3 +1,4 @@
+import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import {
   CONNECTOR_AUTHORIZATION_CHANGED_EVENT,
   type ConnectorAuthorizationChange,
@@ -302,6 +303,7 @@ function startConnectors(input: LocalExecutorCloudInput) {
   // A slow tool or a busy executor must not hold up a credential renewal.
   function renew() {
     if (cancelled || !apiBaseUrl || !authToken || renewing) return
+    clearTimeout(renewal)
     const next = nextConnectorSyncRevision()
     renewing = renewConnectorToken(apiBaseUrl, authToken, next, Date.now(), current)
       .then(deadline => {
@@ -318,7 +320,10 @@ function startConnectors(input: LocalExecutorCloudInput) {
       })
   }
 
-  async function publish(slug?: string): Promise<ReadonlySet<string> | undefined> {
+  async function publish(
+    slug?: string,
+    canRecover = true
+  ): Promise<ReadonlySet<string> | undefined> {
     if (cancelled || !apiBaseUrl || !authToken) return undefined
     clearTimeout(retries.get(slug))
     retries.delete(slug)
@@ -348,9 +353,18 @@ function startConnectors(input: LocalExecutorCloudInput) {
       return new Set(result.callableSlugs)
     } catch (error) {
       if (cancelled) return undefined
+      // Another writer can advance the executor without advancing this renderer.
+      // Join a pending renewal or acquire a fresh revision before republishing once.
+      if (
+        canRecover &&
+        revision === requestedRevision &&
+        error instanceof DshExecutorTransportError &&
+        error.code === 'connector_sync_superseded'
+      )
+        renew()
       await renewing
       if (cancelled) return undefined
-      if (revision > requestedRevision) return publish(slug)
+      if (canRecover && revision > requestedRevision) return publish(slug, false)
       if (!(error instanceof ConnectorSyncAbortedError))
         console.error('[CloudConnection] Failed to synchronize connector authorization', error)
       const retry = retries.size < 32 ? slug : undefined

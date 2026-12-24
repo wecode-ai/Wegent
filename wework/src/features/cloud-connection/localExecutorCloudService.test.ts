@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import { notifyConnectorAuthorizationChanged } from '@/api/cloud/connectorApps'
 import { createLocalExecutorCloudService } from './localExecutorCloudService'
 
@@ -99,6 +100,40 @@ describe('localExecutorCloudService restart recovery', () => {
       await expect(receipt).resolves.toBe(true)
     } finally {
       release()
+      service.dispose()
+    }
+  })
+
+  test('recovers a scoped authorization when another writer advances the executor revision', async () => {
+    const deadline = { expiresAtMs: Date.now() + 900_000, expiresInSeconds: 900 }
+    let executorRevision = 0
+    mocks.renewConnectorToken.mockImplementation(async (_url, _token, revision) => {
+      executorRevision = Math.max(executorRevision, revision)
+      return deadline
+    })
+    mocks.synchronizeConnectorApps.mockImplementation(
+      async ({ slug, syncRevision, configured, onConfigured }) => {
+        if (syncRevision !== executorRevision && configured)
+          throw new DshExecutorTransportError('connector_sync_superseded', 'Configuration changed')
+        if (!configured) {
+          executorRevision = syncRevision
+          onConfigured(deadline)
+        }
+        return { changed: false, callableSlugs: slug ? [slug] : [] }
+      }
+    )
+    const service = createLocalExecutorCloudService()
+    try {
+      service.observe(CONNECTED_INPUT)
+      await vi.advanceTimersByTimeAsync(10)
+      executorRevision = Date.now() * 1000
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(notifyConnectorAuthorizationChanged('linear')).resolves.toBe(true)
+      expect(mocks.renewConnectorToken).toHaveBeenCalledTimes(1)
+      expect(
+        mocks.synchronizeConnectorApps.mock.calls.filter(([input]) => !input.slug)
+      ).toHaveLength(1)
+    } finally {
       service.dispose()
     }
   })
