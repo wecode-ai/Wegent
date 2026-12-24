@@ -153,8 +153,8 @@ pub(super) async fn persist_turn(
     // member committed a message since this transaction's first read.
     let mut transaction_options = brz_mysql::MysqlTransactionOptions::default();
     if !device_rest && payload.task_id.is_some() {
-        transaction_options = transaction_options
-            .with_isolation_level(brz_mysql::MysqlIsolationLevel::ReadCommitted);
+        transaction_options =
+            transaction_options.with_isolation_level(brz_mysql::MysqlIsolationLevel::ReadCommitted);
     }
     let outcome = transaction_outcome::run_with_options(
         &state.mysql,
@@ -266,6 +266,26 @@ pub(super) async fn persist_turn(
                     }
                 }
                 if !device_rest && let Some(task_id) = payload.task_id {
+                    let is_owner = scope.task_owner_user_id == user_id;
+                    let owner_user_id: i32 = scope
+                        .task_owner_user_id
+                        .try_into()
+                        .map_err(|_| FastApiError::internal())?;
+                    if let Err(error) = session::lock_continuable_task(
+                        &mut *sql,
+                        state.task_store.table_templates().tasks,
+                        scope.task_route,
+                        task_id,
+                        owner_user_id,
+                        scope.is_subscription && is_owner,
+                    )
+                    .await
+                    {
+                        let message = error
+                            .detail_message()
+                            .unwrap_or_else(|| "Task not found".to_owned());
+                        return Ok(Completion::Rollback(Err(error_ack(message))));
+                    }
                     let use_candidate_query = scope.is_subscription
                         || scope.task_json.pointer("/spec/is_group_chat").and_then(Value::as_bool) == Some(true);
                     match validate_interactive_form_answer_on(
@@ -866,7 +886,9 @@ pub(super) async fn persist_turn(
             let memory_enabled = if group_history {
                 false
             } else {
-                let memory_user = match crate::user_reader::get_by_id_refresh(&state.mysql, user_id).await {
+                let memory_user = match crate::user_reader::get_by_id_refresh(&state.mysql, user_id)
+                    .await
+                {
                     Ok(Some(user)) => user,
                     Ok(None) => {
                         tracing::error!(user_id, "chat:send memory user refresh lost the row");

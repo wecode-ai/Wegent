@@ -213,7 +213,7 @@ pub async fn list_subtasks_after(
     let base = wegent_task_store::task_store_statements::subtasks_by_task_statement(
         store.table_templates().subtasks,
     );
-    let statement = format!("{base} AND message_id > ? ORDER BY message_id, created_at, id");
+    let statement = format!("{base} AND message_id > ?");
     let mut handle = mysql;
     let rows = handle
         .fetch_all_rows(
@@ -222,7 +222,12 @@ pub async fn list_subtasks_after(
             vec![StatementArg::Int(task_id), StatementArg::Int(cursor)],
         )
         .await?;
-    rows.iter().map(decode_subtask_row).collect()
+    let mut subtasks = rows
+        .iter()
+        .map(decode_subtask_row)
+        .collect::<brz_mysql::MysqlResult<Vec<_>>>()?;
+    subtasks.sort_by_key(|row| (row.message_id, row.created_at, row.id));
+    Ok(subtasks)
 }
 
 pub async fn sender_names(

@@ -657,7 +657,7 @@ async fn append_subtasks(
 }
 
 /// Recheck the current state after history reads and hold the task through the insert.
-async fn lock_continuable_task(
+pub(crate) async fn lock_continuable_task(
     sql: &mut dyn RequestSql,
     tasks: &str,
     route: RouteKey,
