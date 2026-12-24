@@ -15,6 +15,10 @@ use sha2::{Digest, Sha256};
 
 const CONFIRM_CONNECTION_WORK_ONCE: &str = "The owner requested native confirmation for this run only. Continue only the unfinished operation in this original work. Read its existing source context and execution history first. Do not resend anything already sent, do not replay all received messages, and never retry an unknown delivery. Prepare the exact recipient and complete contents and invoke the tool so the owner can confirm that specific operation. This does not change the source's persistent authorization.";
 
+pub(super) fn custom_codex_connection(runtime: &str, origin: &Value) -> bool {
+    is_codex_runtime(runtime) && crate::runtime_work::custom_connection_work(origin)
+}
+
 pub(super) fn manual_source_processing(request: &ExecutionRequest) -> bool {
     ["standInManualDispatch", "standInManualConfirmation"]
         .iter()
@@ -350,8 +354,7 @@ impl RuntimeWorkRpcHandler {
     // refresh verifies every bound message and rechecks the live policies.
     pub(super) fn custom_connection_role(&self, turn: &SpawnTurnRequest) -> Option<(i64, String)> {
         let origin = turn.request.extra.get("origin")?;
-        if !is_codex_runtime(&turn.runtime)
-            || !crate::runtime_work::custom_connection_work(origin)
+        if !custom_codex_connection(&turn.runtime, origin)
             || origin["initiatedBy"] != "stand_in"
             || origin["deviceId"] != self.device_id
         {
@@ -722,9 +725,7 @@ impl RuntimeWorkRpcHandler {
             .filter_map(|message| message["recordId"].as_str().map(str::to_owned))
             .collect::<Vec<_>>();
         let client_id = dingtalk_client_id(work_id, &ids);
-        let mut origin = json!({"type":"connection_work","initiatedBy":"stand_in","userId":user,"standInId":role["id"],"roleName":role["name"],"deviceId":self.device_id,"workId":work_id,"manual":manual,"sourceProvider":crate::task_runtime::personal_stand_in::source_provider(&pending[0]["source"])});
-        ask |= manual && !crate::runtime_work::custom_connection_work(&origin);
-        origin["askBeforeAct"] = json!(ask);
+        let mut origin = json!({"type":"connection_work","initiatedBy":"stand_in","userId":user,"standInId":role["id"],"roleName":role["name"],"deviceId":self.device_id,"workId":work_id,"askBeforeAct":ask || manual,"manual":manual,"sourceProvider":crate::task_runtime::personal_stand_in::source_provider(&pending[0]["source"])});
         let context_pending =
             crate::task_runtime::mcp::connection_context::summarize(json!(pending));
         let gap_instructions =
@@ -745,7 +746,7 @@ impl RuntimeWorkRpcHandler {
         {
             config["workspace"]["executionMode"] = json!("git_worktree");
         }
-        config["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":ask});
+        config["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":ask || manual});
         let mut dispatch = json!({"taskId":task_id,"title":work["title"],"message":prompt,"origin":origin,"clientUserMessageId":client_id,"queueIfBusy":true});
         if !manual {
             dispatch["commandId"] = json!(client_id);
@@ -770,8 +771,14 @@ impl RuntimeWorkRpcHandler {
                 return Err(error);
             }
         };
+        if custom_codex_connection(payload["runtime"].as_str().unwrap_or_default(), &origin) {
+            origin["askBeforeAct"] = json!(ask);
+            payload["origin"]["askBeforeAct"] = json!(ask);
+            payload["manualStandInDispatch"] = json!(manual);
+        } else {
+            payload["manualStandInConfirmation"] = json!(manual);
+        }
         payload["executionRequest"]["origin"] = origin;
-        payload["manualStandInDispatch"] = json!(manual);
         payload["executionRequest"]["user_id"] = json!(user);
         payload["executionRequest"]["standInSourceBindings"] = json!(pending
             .iter()

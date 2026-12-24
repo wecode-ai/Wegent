@@ -65,14 +65,10 @@ impl RuntimeWorkRpcHandler {
         turn: &mut SpawnTurnRequest,
         grant: Option<&ConnectionGrant>,
     ) {
-        if !crate::runtime_work::util::is_codex_runtime(&turn.runtime) {
-            return;
-        }
-        let Some(origin) = turn
-            .request
-            .extra
-            .get("origin")
-            .filter(|origin| crate::runtime_work::custom_connection_work(origin))
+        let Some(origin) =
+            turn.request.extra.get("origin").filter(|origin| {
+                super::stand_in_work::custom_codex_connection(&turn.runtime, origin)
+            })
         else {
             return;
         };
