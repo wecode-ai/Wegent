@@ -269,12 +269,7 @@ impl LocalTaskStore {
             let entity = Self::coordination_event_version(&json!([change.kind, change.entity_id]));
             let Some(item) = current_issue(&tx, project_id, &change.issue_id)? else {
                 drop_entity(&tx, &context, &entity)?;
-                if let Some(active) = state["activeWork"].as_object_mut() {
-                    active.remove(&change.issue_id);
-                }
-                if let Some(questions) = state["questions"].as_object_mut() {
-                    questions.remove(&change.issue_id);
-                }
+                planning::forget_issue(&mut state, &change.issue_id);
                 continue;
             };
             let comment = if change.kind == "comment" {
@@ -339,6 +334,7 @@ impl LocalTaskStore {
                     Some(view) => view.clone(),
                     None => {
                         let Some(item) = current_issue(&tx, project_id, &issue)? else {
+                            planning::forget_issue(&mut state, &issue);
                             stale.push(event["sourceEntity"].clone());
                             continue;
                         };

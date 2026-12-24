@@ -1464,12 +1464,27 @@ async fn enabled_responsibilities_wake_a_quiet_coordinator_without_replaying_aft
         .is_err());
     let mut resolved = pending[0].clone();
     resolved["status"] = json!("handled");
+    resolved["lastActionId"] = json!("original");
     reopened.save_stand_in_event(7, &resolved).unwrap();
     let state = reopened.stand_in_processing_state(7).unwrap();
     let entry = &state["planning"]["@primary"];
     assert_ne!(entry["eventId"], resolved["id"]);
     assert!(!reopened.stand_in_has_due_work(7).unwrap());
     assert!(reopened.pending_stand_in_events(7).unwrap().is_empty());
+    reopened.save_stand_in_event(7, &resolved).unwrap();
+    let action =
+        json!({"id":"original","kind":"suggest_action","arguments":{"eventIds":[resolved["id"]]}});
+    let replay = handler
+        .execute_coordinator_action(&reopened, 7, &settings, &action)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(replay["alreadyHandled"], true);
+    assert_eq!(
+        reopened.stand_in_processing_state(7).unwrap()["planning"],
+        state["planning"]
+    );
+    resolved["lastActionId"] = json!("foreign");
     assert!(reopened.save_stand_in_event(7, &resolved).is_err());
     let mut disabled = settings;
     disabled["primary"]["initiative"]["mode"] = json!("reactive");
@@ -1477,4 +1492,30 @@ async fn enabled_responsibilities_wake_a_quiet_coordinator_without_replaying_aft
     assert!(handler
         .validate_intake_role(&stand_in_identities(&disabled).pop().unwrap(), &pending[0])
         .is_err());
+}
+
+#[tokio::test]
+async fn planning_task_without_command_receipt_does_not_consume_the_review() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut settings) = fixture(root.path());
+    settings["primary"]["prompt"] = json!("Track release readiness");
+    settings["primary"]["initiative"] = json!({"mode":"autonomous","reviewIntervalMinutes":240,"maxConcurrentWork":1,"allowCreateIssue":false,"includeExistingIssues":false});
+    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let event = store.pending_stand_in_events(7).unwrap().pop().unwrap();
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: planning::task_id(&event),
+        status: "active".into(),
+        running: true,
+        runtime_handle: json!({"origin":{"type":"stand_in_task","initiatedBy":"stand_in","userId":7,
+            "standInId":"@primary","planningEvent":event["id"],"planningRevision":event["planningRevision"]}}),
+        ..Default::default()
+    });
+    let action = json!({"id":"create","kind":"create_work","arguments":{"eventIds":[event["id"]],
+        "roleId":"@primary","title":"Release","message":"Check the release notes"}});
+    let error = handler
+        .execute_coordinator_action(&store, 7, &settings, &action)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "command_recovery_required");
+    assert_eq!(store.pending_stand_in_events(7).unwrap(), vec![event]);
 }

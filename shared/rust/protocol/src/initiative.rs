@@ -78,6 +78,13 @@ pub fn transition(
         "updatedBy": actor,
         "updatedAt": at,
     });
+    // Policy edits fence commands, but keep the same owner's work lineage.
+    if active && enabled && owner {
+        binding["trackingGeneration"] = previous
+            .get("trackingGeneration")
+            .unwrap_or(&previous["generation"])
+            .clone();
+    }
     if let Some(policy) = policy {
         binding["initiative"] = policy;
     }
@@ -110,6 +117,7 @@ mod tests {
         .unwrap();
         assert_eq!(edited["sourceCutoff"], "start");
         assert_eq!(edited["generation"], "two");
+        assert_eq!(edited["trackingGeneration"], "one");
         assert_eq!(
             transition(&edited, 1, "a", false, &input, || unreachable!()),
             Err(CONFLICT)
@@ -124,5 +132,6 @@ mod tests {
         )
         .unwrap();
         assert!(takeover.get("initiative").is_none());
+        assert!(takeover.get("trackingGeneration").is_none());
     }
 }

@@ -135,14 +135,7 @@ fn refresh_tracked(
     }
     for (id, row) in ids.iter().zip(rows) {
         if row.is_null() {
-            for key in ["activeWork", "outcomes", "questions"] {
-                if let Some(map) = state[key].as_object_mut() {
-                    map.remove(id);
-                }
-            }
-            if state["lastReview"]["issueId"] == id.as_str() {
-                state["lastReview"] = Value::Null;
-            }
+            planning::forget_issue(state, id);
             continue;
         }
         if row["kind"] != "issue"

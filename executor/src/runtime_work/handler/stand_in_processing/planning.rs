@@ -12,6 +12,13 @@ fn denied() -> AppIpcError {
     )
 }
 
+pub(super) fn task_id(event: &Value) -> String {
+    format!(
+        "assistant-plan-{}",
+        LocalTaskStore::coordination_event_version(&event["id"])
+    )
+}
+
 impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) fn validate_planning_role(
         &self,
@@ -23,6 +30,50 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         InitiativePolicy::parse(&role["initiative"]).map_err(|_| denied())
+    }
+
+    fn planned_work_admitted(
+        &self,
+        task: &str,
+        user: i64,
+        role_id: &str,
+        event: &Value,
+    ) -> Result<bool, AppIpcError> {
+        let Some(link) = self.local_task_link(task) else {
+            return Ok(false);
+        };
+        let origin = &link.runtime_handle["origin"];
+        if origin["planningEvent"] != event["id"]
+            || origin["userId"] != user
+            || origin["standInId"] != role_id
+            || origin["planningRevision"] != event["planningRevision"]
+        {
+            return Err(denied());
+        }
+        // A task link is persisted before queue admission. Only the matching
+        // journal entry proves that this event's command was accepted.
+        let key = super::super::command_journal::key(task, required(event, "id")?);
+        let journal = self
+            .command_journal
+            .lock()
+            .expect("command journal poisoned");
+        if let Some(command) = journal.get(&key) {
+            if command.turn.request.extra.get("user_id") != Some(&event["userId"]) {
+                return Err(denied());
+            }
+            command.require_confirmed_delivery()?;
+            return Ok(true);
+        }
+        if link.running
+            || runtime_session_id_from_link(&link).is_some()
+            || !matches!(link.status.as_str(), "active" | "failed")
+        {
+            return Err(AppIpcError::new(
+                "command_recovery_required",
+                "Missing planning command receipt",
+            ));
+        }
+        Ok(false)
     }
 
     pub(super) async fn dispatch_planned_work(
@@ -48,10 +99,7 @@ impl RuntimeWorkRpcHandler {
                 "Assistant work brief is too long",
             ));
         }
-        let task = format!(
-            "assistant-plan-{}",
-            LocalTaskStore::coordination_event_version(&event["id"])
-        );
+        let task = task_id(event);
         let role_id = required(role, "id")?;
         let state = store
             .stand_in_processing_state(user)
@@ -61,15 +109,13 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        if let Some(link) = self.local_task_link(&task) {
-            if link.runtime_handle["origin"]["planningEvent"] != event["id"] {
-                return Err(denied());
-            }
+        if self.planned_work_admitted(&task, user, role_id, event)? {
             return Ok(json!({"taskId":task,"alreadyExists":true}));
         }
         if self.store.planning_at_capacity(
             user,
             role_id,
+            &task,
             usize::from(policy.max_concurrent_work.get()),
         ) {
             let retry = chrono::Utc::now() + chrono::Duration::minutes(5);
@@ -85,7 +131,8 @@ impl RuntimeWorkRpcHandler {
             "commandId":event["id"], "clientUserMessageId":event["id"], "automaticStandIn":true,
         });
         let payload = self.prepare_stand_in_execution(input, &config).await?;
-        Box::pin(self.create_task(payload)).await?;
+        let result = Box::pin(self.create_task(payload)).await?;
+        super::super::stand_in_execution::accepted_stand_in_result(result)?;
         Ok(json!({"success":true,"taskId":task}))
     }
 }

@@ -237,17 +237,31 @@ impl LocalTaskStore {
     }
 
     pub fn save_stand_in_event(&self, user: i64, event: &Value) -> Result<(), TaskRuntimeError> {
-        let connection = self.connection()?;
-        let existing = get_item_from(&connection, event["id"].as_str().unwrap_or_default(), EVENT)?;
-        if event["userId"] != user || !existing.is_some_and(|row| row.metadata["userId"] == user) {
-            return Err(TaskRuntimeError::TaskNotFound);
-        }
-        if event["kind"] == "assistant_planning" && event["status"] == "handled" {
-            let tx = connection.unchecked_transaction()?;
-            super::stand_in_planning::complete(&tx, user, event)?;
+        let mut connection = self.connection()?;
+        let id = event["id"].as_str().unwrap_or_default();
+        if event["kind"] == "assistant_planning" {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let stored = get_item_from(&tx, id, EVENT)?
+                .filter(|row| row.metadata["userId"] == user && event["userId"] == user)
+                .ok_or(TaskRuntimeError::TaskNotFound)?
+                .metadata;
+            if stored["status"] != "pending" {
+                return if stored == *event && event["status"] == "handled" {
+                    Ok(())
+                } else {
+                    Err(TaskRuntimeError::VersionConflict)
+                };
+            }
+            if event["status"] == "handled" {
+                super::stand_in_planning::complete(&tx, user, event)?;
+            }
             write(&tx, EVENT, event)?;
             tx.commit()?;
             return Ok(());
+        }
+        let existing = get_item_from(&connection, id, EVENT)?;
+        if event["userId"] != user || !existing.is_some_and(|row| row.metadata["userId"] == user) {
+            return Err(TaskRuntimeError::TaskNotFound);
         }
         write(&connection, EVENT, event)
     }

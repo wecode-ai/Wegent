@@ -80,6 +80,9 @@ pub(super) fn call(
             json!({"snapshot":super::connection_context::summarize(state["snapshot"].clone()),"actions":actions,"recentSuggestions":suggestions}),
         );
     }
+    if name == "schedule_followup" && arguments.get("eventIds").is_some() {
+        return Err("schedule_followup does not accept eventIds".into());
+    }
     let events = arguments["eventIds"].as_array();
     if !matches!(name, "read_work" | "schedule_followup") {
         let events = events
@@ -417,6 +420,14 @@ mod tests {
         store.save_stand_in_processing_state(7, &current).unwrap();
         let work = json!({"eventIds":["plan"],"roleId":"review","title":"Unapproved","message":"Start now"});
         assert!(call(&store, &identity, "create_work", work).is_err());
+        let mut followup = json!({
+            "taskId": "work",
+            "at": (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
+            "reason": "Check progress"
+        });
+        assert!(call(&store, &identity, "schedule_followup", followup.clone()).is_err());
+        followup["eventIds"] = json!(["outside-batch"]);
+        assert!(call(&store, &identity, "schedule_followup", followup).is_err());
         assert_eq!(store.stand_in_actions(7).unwrap().len(), 1);
     }
 }

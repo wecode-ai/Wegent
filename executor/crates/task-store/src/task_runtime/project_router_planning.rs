@@ -8,6 +8,43 @@ pub(super) fn policy(target: &Value) -> Option<InitiativePolicy> {
         .filter(|policy| policy.mode != InitiativeMode::Reactive)
 }
 
+// One indexed pointer per uninterrupted ownership period. An offline device
+// may miss multiple edits. Never inherit snapshots, batches or their authority.
+pub(super) fn inherit_work(tx: &Connection, state: &mut Value) -> Result<(), TaskRuntimeError> {
+    let target = &state["target"];
+    let Some(root) = target["binding"].get("trackingGeneration") else {
+        return Ok(());
+    };
+    let anchor = generation_context(target, root);
+    let key = format!("tracking:{anchor}");
+    let latest: Option<String> = tx.query_row(
+        "SELECT receipt FROM project_router_receipts WHERE context_id=?1 AND snapshot_id='tracking'",
+        [&key], |row| row.get(0)
+    ).optional()?;
+    if let Some(mut previous) = get_item_from(tx, latest.as_ref().unwrap_or(&anchor), KIND)? {
+        for key in ["activeWork", "outcomes"] {
+            state[key] = previous.metadata[key].take();
+        }
+    }
+    tx.execute(
+        "INSERT INTO project_router_receipts(context_id,snapshot_id,receipt) VALUES(?1,'tracking',?2)
+         ON CONFLICT(context_id,snapshot_id) DO UPDATE SET receipt=excluded.receipt",
+        params![key, state["id"].as_str()],
+    )?;
+    Ok(())
+}
+
+pub(super) fn forget_issue(state: &mut Value, id: &str) {
+    for key in ["activeWork", "outcomes", "questions"] {
+        if let Some(map) = state[key].as_object_mut() {
+            map.remove(id);
+        }
+    }
+    if state["lastReview"]["issueId"] == id {
+        state["lastReview"] = Value::Null;
+    }
+}
+
 pub(super) fn candidate(target: &Value, issue: &Value) -> Option<Value> {
     let id = issue["id"].as_str()?;
     if !issue["binding"].is_null() || issue["status"] == "completed" {
@@ -263,6 +300,38 @@ mod tests {
                 "reviewIntervalMinutes":240,"allowCreateIssue":false,"maxConcurrentWork":1}}},
             "nextReviewAt":"2020-01-01T00:00:00Z"
         })
+    }
+
+    #[test]
+    fn policy_changes_carry_only_work_across_missed_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(dir.path().join("project.sqlite")).unwrap();
+        let mut target = json!({"projectStore":"local","projectId":"a","groupId":"g","userId":7,"deviceId":"d",
+            "binding":{"userId":7,"deviceId":"d","enabled":true,"generation":"first"}});
+        store.register_project_router_target(&target).unwrap();
+        {
+            let tx = store.connection().unwrap();
+            let mut previous = read_on(&tx, &target).unwrap();
+            previous["activeWork"]["open"] = json!({"status":"running"});
+            previous["outcomes"]["done"] = json!({"title":"Result"});
+            previous["batch"] = json!({"status":"dispatching"});
+            save_on(&tx, &mut previous).unwrap();
+        }
+        target["binding"]["trackingGeneration"] = json!("first");
+        for revision in ["second", "fourth"] {
+            target["binding"]["generation"] = json!(revision);
+            store.register_project_router_target(&target).unwrap();
+            let mut current = store.project_router_state(&target).unwrap();
+            assert!(current["batch"].is_null());
+            assert_eq!(current["activeWork"]["open"]["status"], "running");
+            assert_eq!(current["outcomes"]["done"]["title"], "Result");
+            if revision == "second" {
+                current["outcomes"]["another"] = json!({"title":"Later"});
+                save_on(&store.connection().unwrap(), &mut current).unwrap();
+            } else {
+                assert_eq!(current["outcomes"]["another"]["title"], "Later");
+            }
+        }
     }
 
     #[test]

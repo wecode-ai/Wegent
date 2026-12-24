@@ -39,6 +39,7 @@ impl RuntimeWorkStore {
         &self,
         user: i64,
         role: &str,
+        candidate: &str,
         limit: usize,
     ) -> bool {
         self.refresh_index_from_disk_if_changed();
@@ -52,6 +53,7 @@ impl RuntimeWorkStore {
                 active
                     .range("assistant-plan-".to_owned()..)
                     .take_while(|id| id.starts_with("assistant-plan-"))
+                    .filter(|id| id.as_str() != candidate)
                     .take(limit)
                     .count()
                     >= limit

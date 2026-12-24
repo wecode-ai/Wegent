@@ -712,6 +712,22 @@ impl RuntimeWorkRpcHandler {
             })
             .collect::<Result<_, _>>()?;
         let kind = required(action, "kind")?;
+        // The worker can restart after committing the event but before saving the action.
+        if let [event] = selected.as_slice() {
+            if event["kind"] == "assistant_planning" && event["status"] == "handled" {
+                if !action["id"].is_string() || event["lastActionId"] != action["id"] {
+                    return Err(AppIpcError::new(
+                        "stale_context",
+                        "Planning event was already resolved",
+                    ));
+                }
+                let mut receipt = json!({"success":true,"alreadyHandled":true});
+                if kind == "create_work" {
+                    receipt["taskId"] = json!(planning::task_id(event));
+                }
+                return Ok(Some(receipt));
+            }
+        }
         if selected.len() == 1 && self.superseded_outcome_followup(user, &selected[0]) {
             let mut event = selected.into_iter().next().unwrap();
             event["status"] = json!("handled");

@@ -31,6 +31,10 @@ fn first_rows_by_id(rows: &[Value]) -> HashMap<&str, &Value> {
 }
 
 pub fn context_id(target: &Value) -> String {
+    generation_context(target, &target["binding"]["generation"])
+}
+
+fn generation_context(target: &Value, generation: &Value) -> String {
     format!(
         "project:{}",
         LocalTaskStore::coordination_event_version(&json!([
@@ -39,7 +43,7 @@ pub fn context_id(target: &Value) -> String {
             target["groupId"],
             target["userId"],
             target["deviceId"],
-            target["binding"]["generation"]
+            generation
         ]))
     )
 }
@@ -121,6 +125,7 @@ impl LocalTaskStore {
             }
         }
         let mut state = json!({"id":id,"target":target,"version":0,"known":{},"events":[],"receipts":{},"batch":null,"snapshot":null,"error":null,"questions":{}});
+        planning::inherit_work(&tx, &mut state)?;
         save_on(&tx, &mut state)?;
         tx.commit()?;
         Ok(())

@@ -47,19 +47,13 @@ async fn create_planned_issue(
         RECEIPT,
         &[project_id, group_id, &input.title.to_lowercase()],
     );
-    let group = groups::authorize(&state.mysql, project_id, group_id, user)
-        .await
-        .map_err(|_| FastApiError::forbidden("Project group unavailable"))?;
-    if group["leader"]["kind"] != "agent" || group["version"] != body["groupVersion"] {
-        return Err(stale());
-    }
     let (receipt, created) = transaction_outcome::run(
         &state.mysql,
         async |tx| {
             let mut project = repository::lock_project(tx, numeric)
                 .await
                 .map_err(HttpError::internal)?;
-            authorize_creation(tx, &project, &group, actor.id, &context, &body).await?;
+            authorize_creation(tx, &project, actor.id, &context, &body).await?;
             let metadata = &project.metadata.as_ref().ok_or_else(stale)?.0;
             input.check_provider(metadata["task_provider"].as_str())?;
             if let Some(previous) = project_store::locked(tx, RECEIPT, &key)
@@ -115,7 +109,6 @@ async fn create_planned_issue(
 async fn authorize_creation(
     tx: &mut brz_mysql::MysqlTransactionService,
     project: &repository::LockedProject,
-    group: &Value,
     actor: i32,
     context: &Value,
     body: &Value,
@@ -148,7 +141,14 @@ async fn authorize_creation(
     )
     .await
     .map_err(|_| FastApiError::forbidden("Project coordination is unavailable"))?;
-    lock_group_version(tx, group).await
+    // Participant access can change without advancing the group version.
+    let group = groups::authorize_on(&mut &mut *tx, &project.id, group_id, user)
+        .await
+        .map_err(|_| FastApiError::forbidden("Project group unavailable"))?;
+    if group["leader"]["kind"] != "agent" || group["version"] != body["groupVersion"] {
+        return Err(stale());
+    }
+    lock_group_version(tx, &group).await
 }
 
 async fn lock_group_version(

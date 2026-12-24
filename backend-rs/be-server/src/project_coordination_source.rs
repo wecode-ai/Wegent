@@ -189,7 +189,9 @@ async fn read_page(
         ) else {
             return Ok(json!({"error":"invalid_cursor"}));
         };
-        let (mut page, rows) = comments::query_with_messages_on(tx, user, &query).await?;
+        let (mut page, rows) =
+            comments::query_with_messages_on(tx, user, &query, comments::Activation::Replay)
+                .await?;
         source = page["sources"][0].take();
         messages = rows;
         if source["unavailable"] == true || !source["retentionGap"].is_null() {
