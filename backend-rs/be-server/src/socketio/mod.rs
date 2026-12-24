@@ -81,5 +81,5 @@ pub use device::{BindShell, RegisterPayload, Registered};
 #[cfg(test)]
 #[test]
 fn the_downlink_pool_stays_concurrent() {
-    assert_eq!(runtime::RPC_WORKER_COUNT, 4);
+    assert_eq!(runtime::RPC_WORKER_COUNT, 32);
 }

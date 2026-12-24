@@ -22,18 +22,12 @@ from app.services.share.share_webhook import (
     send_share_request_notification,
     send_share_review_notification,
 )
-from app.services.share.task_share_service import TaskShareService, task_share_service
-from app.services.share.team_share_service import TeamShareService, team_share_service
 
 # Register the namespace entity resolver for open-source group-level permissions
 register_entity_resolver("namespace", NamespaceEntityResolver)
 
 __all__ = [
     "UnifiedShareService",
-    "TeamShareService",
-    "team_share_service",
-    "TaskShareService",
-    "task_share_service",
     "KnowledgeShareService",
     "knowledge_share_service",
     "send_share_request_notification",
