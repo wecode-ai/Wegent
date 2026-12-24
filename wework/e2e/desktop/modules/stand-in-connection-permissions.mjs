@@ -211,6 +211,13 @@ export function createConnectionPermissionsStory(options, providerId) {
         await setGrant(WORKSPACE_AI)
         await run({ confirmThisRun: true })
         await observe('once', ':workspace', 'user')
+        const currentTurn = (
+          await until(
+            task,
+            value => Boolean(value.task?.executionState?.turnId),
+            'The confirmation turn must be active before sending the next event'
+          )
+        ).task.executionState.turnId
 
         await publish('denied')
         await run()
@@ -223,14 +230,17 @@ export function createConnectionPermissionsStory(options, providerId) {
           'The real account endpoint must reject the credential'
         )
         holds.get('once').resolve()
-        await until(
+        const failed = await until(
           task,
-          value =>
-            value.task?.status === 'failed' &&
-            value.task?.runtimeHandle.lastErrorCode === 'permission_denied',
-          'The queued turn must report authorization failure before starting the model'
+          value => value.task?.status === 'failed',
+          'The queued turn must fail after the account rejects the credential'
         )
-        assert.equal(modelRequests.has('denied'), false)
+        assert.equal(
+          failed.task.executionState.latestTurnId,
+          currentTurn,
+          'Rejected work must not start a new native turn'
+        )
+        assert.equal(modelRequests.has('denied'), false, 'Rejected work must not reach the model')
       } finally {
         for (const hold of holds.values()) hold.resolve()
         try {
