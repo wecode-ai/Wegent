@@ -290,10 +290,13 @@ export class EmbeddedBrowserBridge {
         : scope
     const label = routeLabel(this.browser, baseLabel)
     if (!label) return staleTab()
-    if (typeof baseLabel !== 'string') {
-      request = { ...request, expectedGuestId: this.browser.guestIdentity(label) ?? undefined }
-    }
     const action = request.action
+    const observable = isObservableAction(action)
+    const guestId =
+      observable || typeof baseLabel !== 'string' ? this.browser.guestIdentity(label) : null
+    if (typeof baseLabel !== 'string') {
+      request = { ...request, expectedGuestId: guestId ?? undefined }
+    }
     const privateStep = this.browser.handoff?.(label)
     const privacyRevision = this.browser.privacyRevision?.(label)
     if (privateStep && !['tabs', 'status', 'finishTabs'].includes(action)) {
@@ -301,7 +304,6 @@ export class EmbeddedBrowserBridge {
       if (action === 'tab' || action === 'present') return { ok: true, ...state }
       return { ...agentControlPausedResult(action), ...state }
     }
-    const observable = isObservableAction(action)
     const mutating = isMutatingAction(action)
     const target = actionTarget(request)
     if (mutating && this.browser.isAgentControlPaused(label)) {
@@ -314,8 +316,14 @@ export class EmbeddedBrowserBridge {
       })
       return result
     }
+    // A cancelled operation can settle after its tab closed or the label was reused.
+    const operationKey = `${guestId}:${label}`
+    const stillCurrent = () => guestId === null || this.browser.guestIdentity(label) === guestId
     if (observable) {
-      this.activeObservableOps.set(label, (this.activeObservableOps.get(label) ?? 0) + 1)
+      this.activeObservableOps.set(
+        operationKey,
+        (this.activeObservableOps.get(operationKey) ?? 0) + 1
+      )
       this.browser.emitAgentState(label, 'running', {
         action,
         target,
@@ -325,9 +333,9 @@ export class EmbeddedBrowserBridge {
 
     const releaseObservable = (): number => {
       if (!observable) return 0
-      const remaining = Math.max(0, (this.activeObservableOps.get(label) ?? 1) - 1)
-      if (remaining === 0) this.activeObservableOps.delete(label)
-      else this.activeObservableOps.set(label, remaining)
+      const remaining = Math.max(0, (this.activeObservableOps.get(operationKey) ?? 1) - 1)
+      if (remaining === 0) this.activeObservableOps.delete(operationKey)
+      else this.activeObservableOps.set(operationKey, remaining)
       return remaining
     }
 
@@ -353,6 +361,7 @@ export class EmbeddedBrowserBridge {
           : null
       if (observable) {
         const remaining = releaseObservable()
+        if (!stillCurrent()) return result
         const error = object?.error as { code?: unknown; message?: unknown } | undefined
         const errorCode = typeof error?.code === 'string' ? error.code : null
         const nextStatus = object?.ok === false ? 'needs_user' : 'idle'
@@ -378,7 +387,11 @@ export class EmbeddedBrowserBridge {
     } catch (error) {
       if (observable) {
         const remaining = releaseObservable()
-        if (remaining === 0 && !(error instanceof BrowserViewportResizeSupersededError)) {
+        if (
+          remaining === 0 &&
+          stillCurrent() &&
+          !(error instanceof BrowserViewportResizeSupersededError)
+        ) {
           this.browser.emitAgentState(label, 'error', {
             action,
             target,

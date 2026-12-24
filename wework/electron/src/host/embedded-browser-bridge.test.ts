@@ -246,9 +246,10 @@ describe('EmbeddedBrowserBridge', () => {
     { approved: true, takeover: false },
     { approved: false, takeover: false },
     { approved: true, takeover: true },
+    { approved: false, takeover: false, replace: true },
   ])(
-    'settles the original operation (approved=$approved, takeover=$takeover)',
-    async ({ approved, takeover }) => {
+    'settles the original operation (approved=$approved, takeover=$takeover, replace=$replace)',
+    async ({ approved, takeover, replace }) => {
       const executorHome = await mkdtemp(join(tmpdir(), 'wework-browser-bridge-'))
       const browser = fakeBrowser()
       const approvals = new BrowserAgentApprovals(() => undefined)
@@ -284,6 +285,19 @@ describe('EmbeddedBrowserBridge', () => {
       await vi.waitFor(() => expect(approvals.latest('workspace-browser')).not.toBeNull())
       expect(completed).toBe(false)
       expect(browser.evaluate).toHaveBeenCalledTimes(1)
+      if (replace) {
+        const states = vi.mocked(browser.manager.emitAgentState).mock.calls
+        const beforeClose = states.length
+        approvals.cancelLabel('workspace-browser', { closing: true })
+        browser.guestIdentity.mockReturnValue(2)
+        await expect(response).resolves.toMatchObject({
+          ok: true,
+          data: { ok: false, error: { code: 'approval_cancelled' } },
+        })
+        expect(states).toHaveLength(beforeClose)
+        expect(browser.evaluate).toHaveBeenCalledTimes(1)
+        return
+      }
       vi.mocked(browser.manager.isAgentControlPaused).mockReturnValue(takeover)
       approvals.resolve(
         'workspace-browser',

@@ -1,4 +1,7 @@
 import { expect, test, vi } from 'vitest'
+import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { createBrowserAgentApprovalSource } from '@/features/notifications/browserAgentApprovalSource'
+import { createWorkspaceBrowserSession } from '@/components/layout/workspace-panels/workspaceBrowserSession'
 import type { BrowserSessionOptions } from '@/components/layout/workspace-panels/workspaceBrowserSessionTypes'
 
 type HostEvent = { type: string; sequence: number; payload: Record<string, unknown> }
@@ -30,29 +33,44 @@ vi.mock('@/api/dsh/desktopHost', () => ({
   invokeDesktopHost: vi.fn(async () => ({})),
   subscribeDesktopHostEvents: (listener: (event: HostEvent) => void) => host.subscribe(listener),
 }))
+vi.mock('@/telemetry/client', () => ({ track: vi.fn() }))
 vi.mock('@/lib/runtime-environment', () => ({
   isElectronRuntime: () => true,
   getDesktopWindowLabel: () => 'main',
 }))
 
 import {
-  listenEmbeddedBrowserAgentState,
   listenEmbeddedBrowserFindRequests,
   listenEmbeddedBrowserTabEvents,
 } from './embedded-browser'
 
-test('delivers each closed tab from a single host event to approval listeners', async () => {
+test('publishes one approval snapshot after closing more tabs than the host event history holds', async () => {
   host.reset()
-  const closed: string[] = []
-  const stop = await listenEmbeddedBrowserAgentState(event => {
-    if (event.status === 'closed') closed.push(event.label)
+  const labels = Array.from({ length: 1025 }, (_, index) => 'tab-' + index)
+  const source = createBrowserAgentApprovalSource()
+  const restored = Promise.withResolvers<void>()
+  const counts: number[] = []
+  const createdAtUnixMs = Date.now()
+  vi.mocked(invokeDesktopHost).mockResolvedValueOnce(
+    [...labels, 'keep'].map(label => ({
+      label,
+      status: 'needs_user',
+      createdAtUnixMs,
+      approval: { approvalId: label, expiresAtUnixMs: createdAtUnixMs + 60_000 },
+    }))
+  )
+  const stop = source.subscribe(() => {
+    counts.push(source.getSnapshot().pendingCount)
+    restored.resolve()
   })
   try {
-    const labels = Array.from({ length: 1025 }, (_, index) => 'tab-' + index)
+    await restored.promise
     host.emit('browser.event', { type: 'agent-state', payload: { labels, status: 'closed' } })
-    expect(closed).toEqual(labels)
+    expect(counts).toEqual([1026, 1])
+    expect(source.getSnapshot().activeNotice?.label).toBe('keep')
   } finally {
-    stop?.()
+    stop()
+    await Promise.resolve()
   }
 })
 
@@ -134,8 +152,6 @@ test('rekeys routed events after a label migration and removes handlers on stop'
 })
 
 test('a delayed history clear preserves the newer completion, notice and unread count', async () => {
-  const { createWorkspaceBrowserSession } =
-    await import('@/components/layout/workspace-panels/workspaceBrowserSession')
   const options = {
     label: 'tab',
     browserTabId: 'tab',
