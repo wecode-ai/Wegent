@@ -4,7 +4,7 @@
 
 //! Change grants and retire revoked installations in the same transaction.
 use crate::plugins_installed::write_coordination::{
-    PluginWriteLease, complete_plugin_write, coordination_error, http_error,
+    OPERATION_BUDGET, PluginWriteLease, complete_plugin_write, coordination_error, http_error,
 };
 use crate::{
     PluginState,
@@ -26,6 +26,8 @@ use brz_mysql::{
 };
 use futures_util::{StreamExt, stream};
 use serde::Deserialize;
+use std::collections::BTreeMap;
+use tokio::time::{Instant, timeout_at};
 
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
 #[path = "access_revocation.rs"]
@@ -75,54 +77,164 @@ fn validate(body: &[u8]) -> Result<Update, FastApiError> {
     Ok(req)
 }
 
-async fn update<'a>(
-    tx: &mut MysqlTransactionService,
-    state: &'a PluginState,
-    held: &mut Vec<Lease<'a>>,
+enum Phase {
+    Check(Vec<i64>, Vec<String>),
+    Done(Vec<(i64, i64)>),
+}
+
+struct Edit<'a> {
     owner: i64,
     plugin: i64,
-    req: &Update,
-) -> Result<Completion<Vec<(i64, i64)>>, FastApiError> {
-    let row:Option<(String,String,bool,String,String)>=tx.fetch_optional(
-        "SELECT status,visibility,allow_copy,catalog_namespace,slug FROM plugins WHERE id=? AND owner_user_id=? FOR UPDATE",
-        (plugin,owner)).await.map_err(db_error)?;
-    let (status, visibility, copy, namespace, slug) =
-        row.ok_or_else(|| FastApiError::not_found("Owned plugin not found"))?;
-    if status != "published" || visibility != "personal" {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Plugin is not shareable",
-        ));
+    req: &'a Update,
+    prior: Option<revocation::Audience>,
+    membership: BTreeMap<i64, bool>,
+    deadline: Instant,
+}
+
+impl Edit<'_> {
+    async fn validate_access(
+        &self,
+        tx: &mut MysqlTransactionService,
+        state: &PluginState,
+        preflight: bool,
+    ) -> Result<(bool, String, grants::Access), FastApiError> {
+        let (owner, plugin, req) = (self.owner, self.plugin, self.req);
+        let lock = if preflight { "" } else { " FOR UPDATE" };
+        let row: Option<(String, String, bool, String, String)> = tx
+            .fetch_optional(
+                format!(
+                    "SELECT status,visibility,allow_copy,catalog_namespace,slug \
+                     FROM plugins WHERE id=? AND owner_user_id=?{lock}"
+                ),
+                (plugin, owner),
+            )
+            .await
+            .map_err(db_error)?;
+        let (status, visibility, copy, namespace, slug) =
+            row.ok_or_else(|| FastApiError::not_found("Owned plugin not found"))?;
+        if status != "published" || visibility != "personal" {
+            return Err(FastApiError::detail(
+                StatusCode::CONFLICT,
+                "Plugin is not shareable",
+            ));
+        }
+        let targets = match req.scope {
+            Scope::Private => &[][..],
+            Scope::Restricted => &req.targets,
+        };
+        let access =
+            grants::validate(tx, &state.entity_resolvers, owner, targets, req.allow_copy).await?;
+        if matches!(req.scope, Scope::Restricted) && access.is_empty() {
+            return Err(FastApiError::detail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Restricted sharing requires at least one member or department",
+            ));
+        }
+        let name = crate::plugins_installed::auto_update::kind_name(&namespace, &slug);
+        Ok((copy, name, access))
     }
-    let targets = match req.scope {
-        Scope::Private => &[][..],
-        Scope::Restricted => &req.targets,
-    };
-    let access =
-        grants::validate(tx, &state.entity_resolvers, owner, targets, req.allow_copy).await?;
-    if matches!(req.scope, Scope::Restricted) && access.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Restricted sharing requires at least one member or department",
-        ));
-    }
-    let name = crate::plugins_installed::auto_update::kind_name(&namespace, &slug);
-    let revoked = revocation::stage(tx, state, held, owner, plugin, &name, &access)
-        .await
-        .map_err(http_error)?;
-    let allow = access.allow_copy;
-    if copy != allow {
-        tx.execute(
-            "UPDATE plugins SET allow_copy=?, updated_at=? WHERE id=?",
-            (allow, chrono::Local::now().naive_local(), plugin),
+
+    async fn apply<'a>(
+        &mut self,
+        tx: &mut MysqlTransactionService,
+        state: &'a PluginState,
+        held: &mut Vec<Lease<'a>>,
+    ) -> Result<Completion<Phase>, FastApiError> {
+        let (owner, plugin, req) = (self.owner, self.plugin, self.req);
+        let preflight = self.prior.is_none()
+            && matches!(req.scope, Scope::Restricted)
+            && req
+                .targets
+                .iter()
+                .any(|t| t.entity_type == "org_department");
+        let (copy, name, access) = self.validate_access(tx, state, preflight).await?;
+        let departments: Vec<_> = access.ids("org_department").map(str::to_owned).collect();
+        let snapshot = (!departments.is_empty()).then_some(&mut self.prior);
+        let broad = revocation::lookup_scope(tx, plugin, copy, snapshot)
+            .await
+            .map_err(http_error)?;
+        let (mut rows, mut missing) = timeout_at(
+            self.deadline,
+            revocation::candidates(tx, owner, plugin, &name, &access, broad, preflight),
         )
         .await
-        .map_err(db_error)?;
+        .map_err(|_| http_error(coordination_error("plugin_write_busy")))?
+        .map_err(http_error)?;
+        // End the read transaction before any directory I/O. A concurrent install
+        // or lost group grant can introduce a new account on the locked pass.
+        if preflight {
+            return Ok(Completion::Rollback(Phase::Check(missing, departments)));
+        }
+        if !departments.is_empty() {
+            missing.retain(|user| !self.membership.contains_key(user));
+            if !missing.is_empty() {
+                return Ok(Completion::Rollback(Phase::Check(missing, departments)));
+            }
+            rows.retain(|r| self.membership.get(&r.0) == Some(&false));
+        }
+        let revoked = revocation::stage(tx, state, held, plugin, &rows, self.deadline)
+            .await
+            .map_err(http_error)?;
+        let allow = access.allow_copy;
+        if copy != allow {
+            tx.execute(
+                "UPDATE plugins SET allow_copy=?, updated_at=? WHERE id=?",
+                (allow, chrono::Local::now().naive_local(), plugin),
+            )
+            .await
+            .map_err(db_error)?;
+        }
+        access.replace(tx, plugin, owner).await?;
+        revocation::verify(held).await.map_err(http_error)?;
+        Ok(Completion::Commit(Phase::Done(revoked)))
     }
-    access.replace(tx, plugin, owner).await?;
-    revocation::verify(held).await.map_err(http_error)?;
-    Ok(Completion::Commit(revoked))
+
+    async fn run<'a>(
+        &mut self,
+        app: &'a PluginState,
+        held: &mut Vec<Lease<'a>>,
+    ) -> Result<Vec<(i64, i64)>, FastApiError> {
+        // One initial lookup and at most one supplemental batch. Never reapply writes.
+        for pass in 0..=2 {
+            let phase = transaction_outcome::run_with_options(
+                &app.mysql,
+                MysqlTransactionOptions::default()
+                    .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
+                async |tx| self.apply(tx, app, held).await,
+                FastApiError::internal,
+            )
+            .await?;
+            match phase {
+                Phase::Done(revoked) => return Ok(revoked),
+                Phase::Check(users, departments) if pass < 2 => {
+                    if users.is_empty() {
+                        continue;
+                    }
+                    let unavailable = || http_error(coordination_error("plugin_write_unavailable"));
+                    let results = timeout_at(
+                        self.deadline,
+                        app.entity_resolvers.revocation_membership(
+                            app.redis.as_ref(),
+                            &users,
+                            "org_department",
+                            &departments,
+                        ),
+                    )
+                    .await
+                    .map_err(|_| unavailable())?
+                    .map_err(|_| unavailable())?;
+                    for user in users {
+                        self.membership
+                            .insert(user, *results.get(&user).ok_or_else(unavailable)?);
+                    }
+                }
+                _ => break,
+            }
+        }
+        Err(http_error(coordination_error("plugin_write_conflict")))
+    }
 }
+
 fn db_error(_: brz_mysql::MysqlError) -> FastApiError {
     FastApiError::internal()
 }
@@ -140,13 +252,15 @@ async fn update_marketplace_plugin_access(
     let owner = i64::from(user.id);
     let count = complete_plugin_write(&state.write_tracker, async move {
         let mut held = Vec::new();
-        let result = transaction_outcome::run_with_options(
-            &app.mysql,
-            MysqlTransactionOptions::default()
-                .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-            async |tx| update(tx, &app, &mut held, owner, plugin_id, &req).await,
-            FastApiError::internal,
-        )
+        let result = Edit {
+            owner,
+            plugin: plugin_id,
+            req: &req,
+            prior: None,
+            membership: BTreeMap::new(),
+            deadline: Instant::now() + OPERATION_BUDGET,
+        }
+        .run(&app, &mut held)
         .await;
         stream::iter(held)
             .for_each_concurrent(8, |lease| lease.release())

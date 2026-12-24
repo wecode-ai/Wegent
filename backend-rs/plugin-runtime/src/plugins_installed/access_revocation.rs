@@ -3,59 +3,84 @@
 
 //! The catalog row excludes new installs until grants and device removals commit.
 use super::*;
-use crate::permissions::ResolutionPurpose;
 use crate::plugins_installed::write_coordination::{
-    ACQUIRE_WAIT, OPERATION_BUDGET, business_revision, installation_write_revision,
+    ACQUIRE_WAIT, business_revision, installation_write_revision,
 };
 use brz_mysql::MysqlResult;
-use futures_util::TryStreamExt;
 use serde_json::Value;
 use std::collections::HashSet;
 
-type Recipient = (i64, i64, String, Value);
+pub(super) type Recipient = (i64, i64, String, Value);
 
-async fn recipients(
+const GRANTS: &str =
+    "FROM resource_members WHERE resource_type IN ('Plugin','PLUGIN') AND resource_id=?";
+// Today's group membership cannot identify former members with legacy aliases.
+// Only canonical decimal account IDs can safely narrow the installation query.
+const BROAD: &str = "(entity_type<>'user' OR entity_id NOT REGEXP '^[1-9][0-9]*$' \
+                      OR CAST(entity_id AS UNSIGNED)>2147483647)";
+
+type Grant = (i64, String, String, String, bool);
+#[derive(PartialEq)]
+pub(super) struct Audience {
+    copy: bool,
+    grants: Vec<Grant>,
+}
+
+pub(super) async fn lookup_scope(
+    tx: &mut MysqlTransactionService,
+    plugin: i64,
+    copy: bool,
+    snapshot: Option<&mut Option<Audience>>,
+) -> MysqlResult<bool> {
+    let Some(snapshot) = snapshot else {
+        let broad: Option<(i64,)> = tx
+            .fetch_optional(format!("SELECT id {GRANTS} AND {BROAD} LIMIT 1"), (plugin,))
+            .await?;
+        return Ok(broad.is_some());
+    };
+    // Comparing grant rows also detects a replacement when allow_copy is unchanged.
+    let grants: Vec<Grant> = tx
+        .fetch_all(
+            format!("SELECT id,entity_type,entity_id,status,{BROAD} {GRANTS} ORDER BY id"),
+            (plugin,),
+        )
+        .await?;
+    let broad = grants.iter().any(|grant| grant.4);
+    let current = Audience { copy, grants };
+    match snapshot {
+        Some(old) if *old != current => return Err(coordination_error("plugin_write_conflict")),
+        None => *snapshot = Some(current),
+        _ => {}
+    }
+    Ok(broad)
+}
+
+async fn recipients<T: brz_mysql::FromMysqlRow + Send>(
     tx: &mut MysqlTransactionService,
     owner: i64,
     plugin: i64,
     name: &str,
-) -> MysqlResult<Vec<Recipient>> {
-    const SELECT: &str = "SELECT user_id,id,name,JSON_OBJECT('spec',JSON_OBJECT( \
-        'revision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.revision'),'0') AS JSON), \
-        'writeRevision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.writeRevision'),'0') AS JSON)))";
+    broad: bool,
+    select: &str,
+    order: &str,
+) -> MysqlResult<Vec<T>> {
     const FILTER: &str = "WHERE kind='InstalledPlugin' AND namespace='default' AND is_active=true \
         AND user_id<>? AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.pluginId'))=?";
-    const GRANTS: &str =
-        "FROM resource_members WHERE resource_type IN ('Plugin','PLUGIN') AND resource_id=?";
-    // Read the old audience under the catalog lock, before replacing grants.
-    // Today's group membership cannot identify former members with legacy aliases.
-    // Only narrow by canonical decimal IDs for kinds.user_id (INT). MySQL
-    // casts malformed strings to a numeric prefix instead of rejecting them.
-    let needs_full_lookup: Option<(i64,)> = tx
-        .fetch_optional(
-            format!(
-                "SELECT id {GRANTS} AND (entity_type<>'user' OR entity_id NOT REGEXP '^[1-9][0-9]*$' \
-                 OR CAST(entity_id AS UNSIGNED)>?) LIMIT 1"
-            ),
-            (plugin, i64::from(i32::MAX)),
-        )
-        .await?;
     let id = plugin.to_string();
-    if needs_full_lookup.is_some() {
+    if broad {
         return tx
             .fetch_all(
-                format!("{SELECT} FROM kinds {FILTER} ORDER BY user_id,name,id"),
+                format!("{select} FROM kinds {FILTER} ORDER BY {order}"),
                 (owner, id),
             )
             .await;
     }
-    // Only direct grants remain. Drive the alias lookup from those accounts
-    // even with large audiences, excluding canonical names already selected.
+    // Drive alias lookups from previous direct grants, excluding canonical names.
     tx.fetch_all(
-        format!("{SELECT} FROM kinds {FILTER} AND name=? UNION ALL \
-                 {SELECT} FROM (SELECT DISTINCT CAST(entity_id AS SIGNED) AS account_id {GRANTS}) AS prior \
+        format!("{select} FROM kinds {FILTER} AND name=? UNION ALL \
+                 {select} FROM (SELECT DISTINCT CAST(entity_id AS SIGNED) AS account_id {GRANTS}) AS prior \
                  STRAIGHT_JOIN kinds ON kinds.user_id=prior.account_id \
-                 {FILTER} AND name<>? ORDER BY user_id,name,id"),
+                 {FILTER} AND name<>? ORDER BY {order}"),
         (owner, id.as_str(), name, plugin, owner, id.as_str(), name),
     ).await
 }
@@ -64,16 +89,10 @@ pub(super) async fn stage<'a>(
     tx: &mut MysqlTransactionService,
     app: &'a PluginState,
     held: &mut Vec<Lease<'a>>,
-    owner: i64,
     plugin: i64,
-    name: &str,
-    access: &grants::Access,
+    rows: &[Recipient],
+    deadline: tokio::time::Instant,
 ) -> MysqlResult<Vec<(i64, i64)>> {
-    let deadline = tokio::time::Instant::now() + OPERATION_BUDGET;
-    let mut rows = recipients(tx, owner, plugin, name).await?;
-    tokio::time::timeout_at(deadline, retain_revoked(tx, app, access, &mut rows))
-        .await
-        .map_err(|_| coordination_error("plugin_write_busy"))??;
     if rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -91,9 +110,9 @@ pub(super) async fn stage<'a>(
         );
     }
     verify(held).await?;
-    deactivate(tx, &rows, plugin).await?;
-    stage_removals(tx, &rows).await?;
-    Ok(rows.into_iter().map(|(user, id, ..)| (user, id)).collect())
+    deactivate(tx, rows, plugin).await?;
+    stage_removals(tx, rows).await?;
+    Ok(rows.iter().map(|(user, id, ..)| (*user, *id)).collect())
 }
 
 pub(super) async fn verify(leases: &[Lease<'_>]) -> MysqlResult<()> {
@@ -104,71 +123,70 @@ pub(super) async fn verify(leases: &[Lease<'_>]) -> MysqlResult<()> {
     Ok(())
 }
 
-// Resolve only installed accounts. An explicit grant, an approved membership in a
-// granted group or its descendants, or a registered external grant keeps the install.
-async fn retain_revoked(
+// Recompute local grants on every pass, including after acquiring the catalog lock.
+pub(super) async fn candidates(
     tx: &mut MysqlTransactionService,
-    app: &PluginState,
+    owner: i64,
+    plugin: i64,
+    name: &str,
     access: &grants::Access,
-    rows: &mut Vec<Recipient>,
-) -> MysqlResult<()> {
+    broad: bool,
+    preflight: bool,
+) -> MysqlResult<(Vec<Recipient>, Vec<i64>)> {
+    const SELECT: &str = "SELECT user_id,id,name,JSON_OBJECT('spec',JSON_OBJECT( \
+        'revision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.revision'),'0') AS JSON), \
+        'writeRevision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.writeRevision'),'0') AS JSON)))";
     let direct: HashSet<_> = access.ids("user").collect();
-    rows.retain(|(user, ..)| !direct.contains(user.to_string().as_str()));
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let departments: Vec<String> = access.ids("org_department").map(str::to_owned).collect();
-    if !access.has_namespaces() && departments.is_empty() {
-        return Ok(());
-    }
-    let mut users: Vec<_> = rows.iter().map(|r| r.0).collect();
+    let mut rows = Vec::new();
+    let mut users: Vec<i64> = if preflight {
+        recipients(tx, owner, plugin, name, broad, "SELECT user_id", "user_id").await?
+    } else {
+        rows = recipients::<Recipient>(tx, owner, plugin, name, broad, SELECT, "user_id,name,id")
+            .await?;
+        rows.retain(|r| !direct.contains(r.0.to_string().as_str()));
+        if !access.has_namespaces() && access.ids("org_department").next().is_none() {
+            return Ok((rows, Vec::new()));
+        }
+        rows.iter().map(|r| r.0).collect()
+    };
     users.dedup();
-    let mut retained = HashSet::new();
+    if preflight {
+        users.retain(|u| !direct.contains(u.to_string().as_str()));
+    }
     if access.has_namespaces() {
-        for batch in users.chunks(1000) {
-            let placeholders = vec!["?"; batch.len()].join(",");
-            let args = batch
-                .iter()
-                .map(|id| Str(id.to_string()))
-                .collect::<Vec<_>>();
-            let memberships:Vec<(String,String)> = tx.fetch_all(format!(
+        let retained = group_members(tx, &users, access).await?;
+        rows.retain(|r| !retained.contains(&r.0));
+        users.retain(|u| !retained.contains(u));
+    }
+    Ok((rows, users))
+}
+
+async fn group_members(
+    tx: &mut MysqlTransactionService,
+    users: &[i64],
+    access: &grants::Access,
+) -> MysqlResult<HashSet<i64>> {
+    let mut retained = HashSet::new();
+    for batch in users.chunks(1000) {
+        let placeholders = vec!["?"; batch.len()].join(",");
+        let args = batch
+            .iter()
+            .map(|id| Str(id.to_string()))
+            .collect::<Vec<_>>();
+        let memberships:Vec<(String,String)> = tx.fetch_all(format!(
                 "SELECT m.entity_id,n.name FROM resource_members m JOIN namespace n ON n.id=m.resource_id \
                  WHERE m.entity_type='user' AND m.entity_id IN ({placeholders}) \
                  AND m.resource_type IN ('Namespace','NAMESPACE') AND m.status IN ('approved','APPROVED') \
                  AND n.is_active=true"), args).await?;
-            for (id, path) in memberships {
-                if access.includes_namespace(&path)
-                    && let Ok(user) = id.parse::<i64>()
-                {
-                    retained.insert(user);
-                }
+        for (id, path) in memberships {
+            if access.includes_namespace(&path)
+                && let Ok(user) = id.parse::<i64>()
+            {
+                retained.insert(user);
             }
         }
     }
-    if !departments.is_empty() {
-        users.retain(|user| !retained.contains(user));
-        let departments = &departments;
-        let matched: Vec<_> = stream::iter(users)
-            .map(|user| async move {
-                let ids = app
-                    .entity_resolvers
-                    .match_bindings(
-                        app.redis.as_ref(),
-                        user,
-                        "org_department",
-                        departments,
-                        ResolutionPurpose::ResourceAccess,
-                    )
-                    .await?;
-                Ok::<_, brz_mysql::MysqlError>((!ids.is_empty()).then_some(user))
-            })
-            .buffer_unordered(8)
-            .try_collect()
-            .await?;
-        retained.extend(matched.into_iter().flatten());
-    }
-    rows.retain(|(user, ..)| !retained.contains(user));
-    Ok(())
+    Ok(retained)
 }
 
 // The same identity and both revision fences as an individual account uninstall.

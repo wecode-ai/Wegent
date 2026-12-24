@@ -12,10 +12,49 @@ use anyhow::Context as _;
 #[path = "local_sync_completion_mysql_tests.rs"]
 mod completion_tests;
 
-struct TestDepartment;
+struct TestDepartment(brz_mysql::MysqlService);
 
 #[async_trait::async_trait]
 impl EntityResolver<brz_redis::RedisService> for TestDepartment {
+    async fn revocation_membership(
+        &self,
+        _: Option<&brz_redis::RedisService>,
+        users: &[i64],
+        ids: &[String],
+    ) -> brz_mysql::MysqlResult<std::collections::BTreeMap<i64, bool>> {
+        if ids == ["unavailable"] {
+            return Ok(Default::default());
+        }
+        if ids == ["concurrent-edit"] {
+            self.0
+                .execute("UPDATE plugins SET allow_copy=true WHERE id=991002", ())
+                .await?;
+        }
+        if ids == ["during-install"] {
+            // Take the installer's shared lock on another connection during each
+            // directory lookup. NOWAIT proves the editor released its row lock.
+            self.0.with_transaction(async |tx| {
+                let _: (i64,) = tx.fetch_one(
+                    "SELECT id FROM plugins WHERE id=991002 FOR SHARE NOWAIT", ()
+                ).await?;
+                if users == [81001] {
+                    tx.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES \
+                        (81003,'InstalledPlugin','default','just-installed',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",()).await?;
+                }
+                Ok(())
+            }).await?;
+        }
+        Ok(users
+            .iter()
+            .map(|&user| {
+                (
+                    user,
+                    user == 81001 && (ids == ["eng"] || ids == ["during-install"]),
+                )
+            })
+            .collect())
+    }
+
     async fn match_bindings(
         &self,
         _: &EntityResolvers,
@@ -122,7 +161,7 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
     state.mysql = mysql.clone();
     state
         .entity_resolvers
-        .register("org_department", TestDepartment);
+        .register("org_department", TestDepartment(mysql.clone()));
     state.user_reader = Arc::new(crate::user_reader::PublicUserReader::new(mysql.clone()));
     state.auth = AuthConfig {
         jwt_key: "local-sync-contract-test".into(),
@@ -477,6 +516,28 @@ async fn verify_plugin_sharing(
     mysql.execute("DELETE FROM resource_members WHERE resource_type='Namespace' AND resource_id=22 AND entity_type='user' AND entity_id='81003'",()).await?;
     assert_eq!(save(mixed, 200).await?["revocationPendingCount"], 1);
     let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='former-member'",()).await?;
+    assert!(!active);
+    let change_department = |id: &str| {
+        json!({"scope":"restricted","targets":[
+            {"entityType":"org_department","entityId":id,"displayName":"Department"}
+        ]})
+    };
+    let original = read(&access).await?;
+    save(change_department("unavailable"), 503).await?;
+    assert_eq!(read(&access).await?, original);
+    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81001 AND kind='InstalledPlugin' AND namespace='default' AND name='legacy-alias'",()).await?;
+    assert!(active);
+
+    save(change_department("concurrent-edit"), 503).await?;
+    let concurrent = read(&access).await?;
+    assert_eq!(concurrent["targets"], original["targets"]);
+    assert_eq!(concurrent["allowCopy"], true);
+
+    // The old group still allows another account to install before the edit commits.
+    mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,requested_at,created_at,updated_at) VALUES ('Namespace',22,'user','81003','approved',NOW(),NOW(),NOW())",()).await?;
+    let concurrent = save(change_department("during-install"), 200).await?;
+    assert_eq!(concurrent["revocationPendingCount"], 1);
+    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='just-installed'",()).await?;
     assert!(!active);
     let retained = save(json!({"scope":"restricted","targets":[department]}), 200).await?;
     assert_eq!(retained["targets"], json!([department]));
