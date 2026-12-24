@@ -42,6 +42,7 @@ import { verifyStandInUtf8AttachmentPreview } from '../modules/stand-in-attachme
 
 const USER = 9001
 const TASK = `stand-in-chat-${USER}-primary`
+const SCOPED_REQUEST = 'STAND_IN_SEPARATE_COLLABORATION_CHAT'
 const FIRST = 'STAND_IN_SESSION_FIRST_QUESTION'
 const SECOND = 'STAND_IN_SESSION_SECOND_CLEAN_CONTEXT'
 const FOLLOWUP = 'STAND_IN_SESSION_FOLLOWUP'
@@ -302,6 +303,8 @@ export function createDesktopScenario({
   }
 
   return {
+    // Sessions use the default Executor Codex model and the real account backend.
+    requiresCloudModels: false,
     async prepareApp({ appEnvironment } = {}) {
       if (downloadsPath && appEnvironment) {
         await mkdir(downloadsPath, { recursive: true })
@@ -345,7 +348,9 @@ export function createDesktopScenario({
         ?.at(-1)
       let events
       let responsePhase = null
-      if (segmentPrompt === ROLE_SEGMENT_FOLLOWUP) {
+      if (input.includes(SCOPED_REQUEST)) {
+        events = [assistantMessage('仅协作会话可见')]
+      } else if (segmentPrompt === ROLE_SEGMENT_FOLLOWUP) {
         events = [assistantMessage(ROLE_SEGMENT_REPLY)]
       } else if (segmentPrompt === ROLE_SEGMENT_SEED) {
         events = [assistantMessage('专用助理的初始记录')]
@@ -624,6 +629,28 @@ export function createDesktopScenario({
           uiTimeoutMs
         )
       const editor = `${CHAT} [data-testid="chat-message-input"][contenteditable="true"]`
+      // The same assistant has a separate conversation outside the empty direct chat.
+      const scoped = await send(SCOPED_REQUEST, { conversationScope: 'collaboration' })
+      assert.equal(scoped.taskId, TASK + '-collaboration')
+      const bell = '[data-testid="wework-notifications-button"]'
+      await control.command('clickWhenEnabled', bell)
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="wework-notifications-category-stand_in"]'
+      )
+      await control.command(
+        'waitFor',
+        '[data-testid="wework-notification-task-' + scoped.taskId + '"][data-unread="true"]'
+      )
+      await control.command('clickWhenEnabled', bell)
+      await control.command('waitFor', '[data-testid="wework-notifications-popover"]', {
+        visible: false,
+      })
+      assert.equal(
+        await control.command('getElementCount', '[data-testid="personal-stand-in-unread-count"]'),
+        '0',
+        'The notification belongs to the separate conversation, not the empty direct chat'
+      )
       await control.command('fill', editor, { value: FIRST })
       try {
         await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)

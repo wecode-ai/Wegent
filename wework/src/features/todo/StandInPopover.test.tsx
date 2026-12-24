@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { type ReactNode, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -25,6 +25,8 @@ import {
   collectRuntimeTaskReminderItems,
   EMPTY_RUNTIME_TASK_REMINDERS,
 } from '@/features/workbench/runtimeTaskReminders'
+import { useStandInMessageReminders } from '@/features/workbench/useStandInMessageReminders'
+import { defaultNotificationPreferences } from '@/features/notifications/notificationPreferences'
 import { runtimeItem } from '@/features/notifications/standInNotifications.fixtures'
 import {
   RuntimeTaskRemindersContext,
@@ -870,14 +872,42 @@ it('shows and announces only the current chat count across sessions and device a
       },
     ],
   })
-  const store = new RuntimeTaskLifecycleStore()
+  const store = new RuntimeTaskLifecycleStore('stand-in-session-badges')
+  const devices = [
+    makeDevice('local', 'local'),
+    makeDevice('cloud', 'cloud', { runtimeInstanceId: 'cloud-runtime' }),
+  ]
+  const {
+    result,
+    rerender: changeOwner,
+    unmount,
+  } = renderHook(
+    (userId: number) =>
+      useStandInMessageReminders(items, store, defaultNotificationPreferences, devices, userId),
+    { initialProps: 7 }
+  )
+  act(() => {
+    for (const item of items.slice(1)) {
+      store.messageReceipts.observe(
+        item.key,
+        [{ id: 'reply', createdAt: Date.now() + 1, text: 'answer' }],
+        false
+      )
+    }
+  })
+  expect(result.current.standInUnreadCount).toBe(1)
+  changeOwner(8)
+  expect(result.current.standInUnreadCount).toBe(0)
+  changeOwner(7)
+  expect(result.current.standInUnreadCount).toBe(1)
+  act(() => store.messageReceipts.markRead(items[2].key))
+  expect(result.current.standInUnreadCount).toBe(0)
+  expect(result.current.unreadMessageCounts.get(items[1].key)).toBe(1)
+  unmount()
   const page = (
     <StandInOverviewPage
       {...props}
-      devices={[
-        makeDevice('local', 'local'),
-        makeDevice('cloud', 'cloud', { runtimeInstanceId: 'cloud-runtime' }),
-      ]}
+      devices={devices}
       initialDeviceId="local"
       primaryDeviceId="local"
     />
