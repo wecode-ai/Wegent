@@ -46,15 +46,16 @@ pub(super) fn track_dispatch(
     result: &Value,
 ) -> Result<(), TaskRuntimeError> {
     // A reactive dispatch can still be running when this owner enables planning.
+    let review_on_completion = policy(&state["target"]).is_some();
     let anchor = tracking_context_id(&state["target"]);
     if let Some(id) = tracking_head(tx, &anchor)?.filter(|id| state["id"] != id.as_str()) {
         let mut current = get_item_from(tx, &id, KIND)?
             .ok_or(TaskRuntimeError::VersionConflict)?
             .metadata;
-        record_work(tx, &mut current, issue, result)?;
+        record_work(tx, &mut current, issue, result, review_on_completion)?;
         return save_on(tx, &mut current);
     }
-    record_work(tx, state, issue, result)
+    record_work(tx, state, issue, result, review_on_completion)
 }
 
 fn record_work(
@@ -62,7 +63,29 @@ fn record_work(
     state: &mut Value,
     issue: &str,
     result: &Value,
+    review_on_completion: bool,
 ) -> Result<(), TaskRuntimeError> {
+    let execution = &result["execution"];
+    let mut view = json!({"id":issue,"executionState":execution["status"]});
+    // The local feed may already have consumed completion before receipt recovery.
+    if state["target"]["projectStore"] == "local" {
+        let project = state["target"]["projectId"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing project"))?;
+        let Some(item) = feed::current_issue(tx, project, issue)? else {
+            forget_issue(state, issue);
+            return Ok(());
+        };
+        if let Some(id) = execution["id"].as_i64() {
+            if item.execution_id != Some(id) {
+                // A newer assignment does not belong to this receipt.
+                return Ok(());
+            }
+            view["executionState"] = json!(item.execution_state);
+        }
+        view["title"] = json!(item.title);
+        view["status"] = json!(item.status);
+    }
     if state["nextReviewAt"].is_null() {
         if let Some(policy) = policy(&state["target"]) {
             let interval =
@@ -70,21 +93,8 @@ fn record_work(
             state["nextReviewAt"] = json!((Utc::now() + interval).to_rfc3339());
         }
     }
-    let status = &result["execution"]["status"];
-    let mut view = json!({"id":issue,"executionState":status});
-    // Local feeds may already have passed the completion event. Cloud feeds
-    // refresh tracked Issues under the viewer's permissions before each review.
-    if state["target"]["projectStore"] == "local" && finished(status) {
-        let Some(item) = projections::get_item_fields(tx, issue, "task")?.filter(|item| {
-            item.cloud_project_id.as_deref() == state["target"]["projectId"].as_str()
-        }) else {
-            forget_issue(state, issue);
-            return Ok(());
-        };
-        view["title"] = json!(item.title);
-        view["status"] = json!(item.status);
-    }
-    state["activeWork"][issue] = json!({"startedAt":now()});
+    state["activeWork"][issue] =
+        json!({"startedAt":now(),"reviewOnCompletion":review_on_completion});
     observe(state, &view);
     Ok(())
 }
@@ -339,10 +349,11 @@ pub(super) fn observe(state: &mut Value, issue: &Value) {
     };
     let status = &issue["executionState"];
     if issue["status"] == "completed" || finished(status) || status == "cancelled" {
+        let admitted_for_review = work["reviewOnCompletion"] == true;
         active.remove(id);
         if status != "cancelled"
             && issue["status"] != "completed"
-            && policy(&state["target"]).is_some()
+            && (admitted_for_review || policy(&state["target"]).is_some())
         {
             state["outcomes"][id] = json!({"issueId":id,"title":issue["title"],"status":issue["status"],"executionState":status});
         }
@@ -374,13 +385,21 @@ mod tests {
     fn policy_changes_carry_only_work_across_missed_edits() {
         let dir = tempfile::tempdir().unwrap();
         let store = LocalTaskStore::open(dir.path().join("project.sqlite")).unwrap();
-        let mut target = json!({"projectStore":"local","projectId":"a","groupId":"g","userId":7,"deviceId":"d",
+        let (project, item) = local_task(&store);
+        let mut target = json!({"projectStore":"local","projectId":project.id,"groupId":"g","userId":7,"deviceId":"d",
             "binding":{"userId":7,"deviceId":"d","enabled":true,"generation":"first"}});
         target["binding"]["initiative"] = state()["target"]["binding"]["initiative"].take();
         store.register_project_router_target(&target).unwrap();
         {
             let tx = store.connection().unwrap();
             let mut previous = read_on(&tx, &target).unwrap();
+            track_dispatch(
+                &tx,
+                &mut previous,
+                &item.id,
+                &json!({"execution":{"status":"queued"}}),
+            )
+            .unwrap();
             previous["activeWork"]["open"] = json!({"status":"running"});
             previous["outcomes"]["done"] = json!({"title":"Result"});
             previous["batch"] = json!({"status":"dispatching"});
@@ -400,6 +419,11 @@ mod tests {
             assert_eq!(current["activeWork"]["open"]["status"], "running");
             assert_eq!(current["outcomes"]["done"]["title"], "Result");
             if revision == "second" {
+                observe(
+                    &mut current,
+                    &json!({"id":item.id,"executionState":"succeeded"}),
+                );
+                assert!(current["activeWork"][&item.id].is_null());
                 assert!(review(&mut current, &json!({}), &[]).is_null());
                 current["outcomes"]["another"] = json!({"title":"Later"});
                 current["activeWork"]["reactiveOnly"] = json!({"status":"running"});
@@ -413,16 +437,31 @@ mod tests {
                 let plan = review(&mut current, &json!({}), &[]);
                 assert_eq!(plan["outcomes"]["done"]["title"], "Result");
                 assert_eq!(plan["outcomes"]["another"]["title"], "Later");
+                assert_eq!(plan["outcomes"][&item.id]["executionState"], "succeeded");
                 assert!(plan["outcomes"]["reactiveOnly"].is_null());
             }
         }
+    }
+
+    fn local_task(store: &LocalTaskStore) -> (LoopItem, LoopItem) {
+        let project = store
+            .create_project(serde_json::from_value(json!({"name":"Coordination"})).unwrap())
+            .unwrap();
+        let item = store
+            .create_task(
+                &project.id,
+                serde_json::from_value(json!({"title":"Shared work"})).unwrap(),
+            )
+            .unwrap();
+        (project, item)
     }
 
     #[test]
     fn late_receipt_uses_current_capacity_without_reviving_finished_work() {
         let dir = tempfile::tempdir().unwrap();
         let store = LocalTaskStore::open(dir.path().join("project.sqlite")).unwrap();
-        let mut target = json!({"projectStore":"local","projectId":"a","groupId":"g","userId":7,"deviceId":"d",
+        let (project, item) = local_task(&store);
+        let mut target = json!({"projectStore":"local","projectId":project.id,"groupId":"g","userId":7,"deviceId":"d",
             "binding":{"userId":7,"deviceId":"d","enabled":true,"generation":"first",
                 "initiative":state()["target"]["binding"]["initiative"]}});
         store.register_project_router_target(&target).unwrap();
@@ -431,7 +470,7 @@ mod tests {
             let tx = store.connection().unwrap();
             let mut dispatch = read_on(&tx, &original).unwrap();
             dispatch["batch"] = json!({"id":"batch","status":"dispatching","effects":[
-                {"commandId":"send","issueId":"work","status":"pending","eventIds":[]}
+                {"commandId":"send","issueId":item.id,"status":"pending","eventIds":[]}
             ]});
             save_on(&tx, &mut dispatch).unwrap();
         }
@@ -449,56 +488,76 @@ mod tests {
         let mut current = store.project_router_state(&target).unwrap();
         assert_eq!(capacity(&current), Some(0));
         assert!(current["batch"].is_null());
-        assert_eq!(current["activeWork"]["work"]["status"], "queued");
+        assert_eq!(current["activeWork"][&item.id]["status"], "queued");
         observe(
             &mut current,
-            &json!({"id":"work","executionState":"succeeded"}),
+            &json!({"id":item.id,"executionState":"succeeded"}),
         );
         save_on(&store.connection().unwrap(), &mut current).unwrap();
         record();
         let finished = store.project_router_state(&target).unwrap();
         assert_eq!(capacity(&finished), Some(1));
-        assert_eq!(finished["outcomes"]["work"]["executionState"], "succeeded");
+        assert_eq!(
+            finished["outcomes"][&item.id]["executionState"],
+            "succeeded"
+        );
     }
 
     #[test]
     fn terminal_first_receipts_do_not_consume_capacity_or_restart_cancelled_work() {
         let dir = tempfile::tempdir().unwrap();
         let store = LocalTaskStore::open(dir.path().join("project.sqlite")).unwrap();
-        let project = store
-            .create_project(serde_json::from_value(json!({"name":"Coordination"})).unwrap())
-            .unwrap();
-        let item = store
-            .create_task(
-                &project.id,
-                serde_json::from_value(json!({"title":"Shared work"})).unwrap(),
-            )
-            .unwrap();
+        let (project, item) = local_task(&store);
         let mut state = state();
         state["target"]["projectStore"] = json!("local");
         state["target"]["projectId"] = json!(project.id);
         let tx = store.connection().unwrap();
+        tx.execute(
+            "INSERT INTO loop_item_executions(loop_item_id,cloud_project_id,agent_id,status,created_at,updated_at)
+             VALUES(?1,?2,'runner','completed',?3,?3)",
+            params![item.id, project.id, now()],
+        ).unwrap();
+        let execution_id = tx.last_insert_rowid();
+        let mut delayed = state.clone();
+        track_dispatch(
+            &tx,
+            &mut delayed,
+            &item.id,
+            &json!({"execution":{"id":execution_id,"status":"queued"}}),
+        )
+        .unwrap();
+        assert_eq!(capacity(&delayed), Some(1));
+        assert_eq!(delayed["outcomes"][&item.id]["executionState"], "succeeded");
         track_dispatch(
             &tx,
             &mut state,
             &item.id,
-            &json!({"execution":{"status":"succeeded"}}),
+            &json!({"execution":{"id":execution_id,"status":"succeeded"}}),
         )
         .unwrap();
-        track_dispatch(
-            &tx,
-            &mut state,
-            "stopped",
-            &json!({"execution":{"status":"cancelled"}}),
-        )
-        .unwrap();
+
         let plan = review(&mut state, &json!({}), &[]);
         let done = &plan["outcomes"][&item.id];
         assert_eq!(done["title"], "Shared work");
         assert_eq!(done["status"], json!(item.status));
         assert_eq!(capacity(&state), Some(1));
         assert_eq!(done["executionState"], "succeeded");
-        assert!(state["outcomes"]["stopped"].is_null());
+        let mut stopped = state.clone();
+        stopped["outcomes"] = Value::Null;
+        tx.execute(
+            "UPDATE loop_item_executions SET status='cancelled' WHERE id=?1",
+            [execution_id],
+        )
+        .unwrap();
+        track_dispatch(
+            &tx,
+            &mut stopped,
+            &item.id,
+            &json!({"execution":{"id":execution_id,"status":"queued"}}),
+        )
+        .unwrap();
+        assert_eq!(capacity(&stopped), Some(1));
+        assert!(stopped["outcomes"][&item.id].is_null());
     }
 
     #[test]
