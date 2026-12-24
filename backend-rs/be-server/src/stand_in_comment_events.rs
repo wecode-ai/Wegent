@@ -472,6 +472,13 @@ fn can_read(
     }
 }
 
+fn verified_stand_in_owner(row: &MessageRow, identity: &Value) -> Option<i64> {
+    if row.sender_type != "agent" || !identity["role_id"].is_string() {
+        return None;
+    }
+    identity["user_id"].as_i64().filter(|id| *id > 0)
+}
+
 fn stand_in(row: &MessageRow, viewer: i32) -> Value {
     let metadata = row.metadata();
     let identity = &metadata["stand_in"];
@@ -484,12 +491,9 @@ fn stand_in(row: &MessageRow, viewer: i32) -> Value {
     if owned_automation {
         return json!({"userId":row.sender_id,"deviceId":automation["device_id"],"taskId":automation["task_id"]});
     }
-    let mut result = if row.sender_type == "agent"
-        && identity["user_id"].as_i64().is_some_and(|id| id > 0)
-        && identity["role_id"].is_string()
-    {
-        let mut author = json!({"userId":identity["user_id"].to_string()});
-        if identity["user_id"] == i64::from(viewer) {
+    let mut result = if let Some(owner) = verified_stand_in_owner(row, identity) {
+        let mut author = json!({"userId":owner.to_string()});
+        if owner == i64::from(viewer) {
             author["roleId"] = identity["role_id"].clone();
         }
         author
@@ -539,11 +543,9 @@ fn render_event(
     // live assignment. Never use an assistant label or unverified mention.
     let assignment = issue.assignment_id.as_ref().filter(|id| {
         issue.project_id.is_none()
-            && row.sender_type == "agent"
             && metadata["stand_in"]["assignment_id"].as_str() == Some(id.as_str())
-            && issue
-                .assignee_user_id
-                .is_some_and(|user| assistant["userId"] == user.to_string())
+            && verified_stand_in_owner(row, &metadata["stand_in"])
+                .is_some_and(|owner| issue.assignee_user_id == Some(owner))
     });
     let tags = issue
         .tags

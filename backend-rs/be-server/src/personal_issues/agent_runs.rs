@@ -15,7 +15,7 @@ use crate::{
     loop_item_executions::agent_offer::AgentOffer,
     responses::create::{ghost, shell, wework},
 };
-use inbox::{Admission, Context, admit};
+use inbox::{Admission, Context};
 use std::{sync::Arc, time::Duration};
 use wegent_execution_preparation::mcp_servers;
 use wegent_identity::runtime_model_auth::IssueModelRun;
@@ -654,7 +654,7 @@ pub(super) async fn verify_receipt_recovery(
         matches!(
             state
                 .mysql
-                .with_transaction(async |tx| admit(tx, &scope, id, None).await)
+                .with_transaction(async |tx| inbox::admit(tx, &scope, id, None).await)
                 .await
                 .unwrap(),
             Admission::Accepted

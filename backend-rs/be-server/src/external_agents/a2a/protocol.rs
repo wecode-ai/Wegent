@@ -65,10 +65,8 @@ fn parts(object: &Value) -> Option<String> {
     for part in parts {
         if let Some(text) = part["text"].as_str() {
             content.push(text.to_owned())
-        } else if let Some(data) = part.get("data") {
-            content.push(data.to_string())
         } else {
-            return None;
+            content.push(part.get("data")?.to_string())
         }
     }
     Some(content.join("\n"))
