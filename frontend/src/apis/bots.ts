@@ -42,6 +42,7 @@ export interface CreateBotRequest {
 }
 
 export interface UpdateBotRequest {
+  rebind_model?: boolean
   execution_policy?: import('@wegent/collaboration').AgentExecutionPolicy | null
   model_policy?: import('@wegent/collaboration').AgentModelPolicy | null
   name?: string

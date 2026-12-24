@@ -12,6 +12,7 @@ import {
   type RunnerModelIdentity,
 } from '@wegent/collaboration'
 import type { UpdateBotRequest } from '@/apis/bots'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Button } from '@/components/ui/button'
 import { apiClient } from '@/apis/client'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -51,15 +52,27 @@ function ModelFields({ bot, runtime, testId, readOnly, readChanges }: Props) {
     [deviceId]
   )
   const routing = useAgentRouting(api, runtime, undefined, { defer: true })
+  const [useSavedPolicy, setUseSavedPolicy] = useState(false)
   const [initialized, setInitialized] = useState(false)
   if (!initialized) {
     setInitialized(true)
     routing.load(bot.execution_policy ?? undefined, bot.model_policy ?? undefined)
   }
   useImperativeHandle(readChanges, () => () => {
-    if (!routing.changed) return {}
+    if (!routing.changed) {
+      if (!useSavedPolicy || readOnly) return {}
+      return {
+        rebind_model: true,
+        execution_policy: bot.execution_policy,
+        model_policy: bot.model_policy,
+      }
+    }
     if (!routing.valid) throw new Error(t('common:bot.errors.model_not_available_for_shell'))
-    return { execution_policy: routing.executionPolicy, model_policy: routing.modelPolicy }
+    return {
+      rebind_model: true,
+      execution_policy: routing.executionPolicy,
+      model_policy: routing.modelPolicy,
+    }
   })
   const legacy = bot.agent_config?.bind_model
   const saved = bot.model_policy?.model?.cloud_model
@@ -96,6 +109,16 @@ function ModelFields({ bot, runtime, testId, readOnly, readChanges }: Props) {
         <p role="status" className="text-sm text-text-secondary">
           {t('bot.policy_conflict', { name: String(legacy) })}
         </p>
+      )}
+      {Boolean(conflict) && !readOnly && !routing.changed && (
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox
+            data-testid={testId + '-use-policy'}
+            checked={useSavedPolicy}
+            onCheckedChange={checked => setUseSavedPolicy(checked === true)}
+          />
+          {t('bot.use_saved_policy')}
+        </label>
       )}
       {routing.error && (
         <div role="alert">

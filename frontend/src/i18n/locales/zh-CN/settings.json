@@ -210,6 +210,7 @@
   },
   "bot": {
     "change_policy_model": "更换模型",
+    "use_saved_policy": "保存时使用当前策略并移除旧模型绑定",
     "policy_conflict": "旧模型绑定（{{name}}）与当前策略不同。更换模型后会移除旧绑定。",
     "policy_not_listed": "已保存的模型不在当前可选列表中，仍可保存其他设置。",
     "secondary_llm_model_placeholder": "选择 LLM 模型",

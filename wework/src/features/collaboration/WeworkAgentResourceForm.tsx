@@ -336,7 +336,11 @@ function AgentResourceFormContent({
     const token = saveOperation.begin()
     if (!token) return
     try {
-      const saved = await api.updateAgent({ teamId: detail.teamId, botId: detail.botId }, spec)
+      const saved = await api.updateAgent(
+        { teamId: detail.teamId, botId: detail.botId },
+        spec,
+        routing.changed
+      )
       if (!saveOperation.owns(token)) return
       await onSaved({
         name: saved.displayName || saved.name,

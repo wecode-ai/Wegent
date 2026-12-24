@@ -318,9 +318,10 @@ export function createAgentResourceApi(
      */
     async updateAgent(
       target: { teamId: number; botId: number },
-      spec: UnifiedAgentSpec
+      spec: UnifiedAgentSpec,
+      rebindModel = false
     ): Promise<CreatedAgentResource> {
-      await client.put(`/bots/${target.botId}`, botCapabilityPayload(spec))
+      await client.put(`/bots/${target.botId}`, botCapabilityPayload(spec, rebindModel))
       const saved = await client.put<CreatedAgentResource>(`/teams/${target.teamId}`, {
         displayName: spec.displayName.trim(),
         description: spec.description?.trim(),

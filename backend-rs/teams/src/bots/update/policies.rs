@@ -35,7 +35,7 @@ fn merge(spec: &mut Value, body: &Value) -> Result<bool, FastApiError> {
             "Environment and model policies must be configured together",
         ));
     }
-    Ok(changed)
+    Ok(changed || (body["rebind_model"] == true && !body["model_policy"].is_null()))
 }
 
 fn runtime<'a>(
@@ -67,6 +67,7 @@ fn runtime<'a>(
 fn legacy_selection<'a>(
     body: &'a Value,
     spec: &Value,
+    current: Option<&KindRow>,
 ) -> Result<Option<Selection<'a>>, FastApiError> {
     let config = &body["agent_config"];
     if config.is_null()
@@ -80,8 +81,17 @@ fn legacy_selection<'a>(
     let kind = config["bind_model_type"].as_str();
     let cloud = &spec["model_policy"]["model"]["cloud_model"];
     let legacy = &spec["modelRef"];
-    if (legacy["name"] == name && legacy["namespace"].as_str().unwrap_or("default") == ns)
-        || (cloud["name"] == name
+    let id = body["model_id"].as_i64();
+    let same_legacy =
+        legacy["name"] == name && legacy["namespace"].as_str().unwrap_or("default") == ns;
+    if (same_legacy
+        && ((kind.is_none() && id.is_none())
+            || current.is_some_and(|row| {
+                kind.is_none_or(|k| k == model_kind(row)) && id.is_none_or(|i| i == row.kinds_id)
+            })))
+        || (legacy.is_null()
+            && id.is_none()
+            && cloud["name"] == name
             && cloud["namespace"] == ns
             && kind.is_none_or(|k| cloud["type"] == k))
     {
@@ -99,16 +109,21 @@ fn legacy_selection<'a>(
     {
         return Err(reselect());
     }
-    Ok(Some(Selection {
-        name,
-        ns,
-        kind,
-        id: body["model_id"].as_i64(),
-    }))
+    Ok(Some(Selection { name, ns, kind, id }))
 }
 
 fn reselect() -> FastApiError {
     bad("Select a model from the execution settings to change this Bot's binding")
+}
+
+fn model_kind(row: &KindRow) -> &'static str {
+    if row.kinds_user_id == 0 {
+        "public"
+    } else if row.kinds_namespace == "default" {
+        "user"
+    } else {
+        "group"
+    }
 }
 
 fn cloud_policy(
@@ -128,13 +143,7 @@ fn cloud_policy(
         .as_str()
         .filter(|v| !v.is_empty())
         .unwrap_or(&row.kinds_name);
-    let kind = if row.kinds_user_id == 0 {
-        "public"
-    } else if row.kinds_namespace == "default" {
-        "user"
-    } else {
-        "group"
-    };
+    let kind = model_kind(row);
     if selection.kind != Some(kind)
         || selection.id.is_some_and(|id| id != row.kinds_id)
         || row.kinds_namespace != selection.ns
@@ -149,12 +158,17 @@ fn cloud_policy(
     )
 }
 
+pub(super) struct Components<'a> {
+    pub shell: Option<&'a OwnedKindRow>,
+    pub shell_changed: bool,
+    pub model: Option<&'a KindRow>,
+}
+
 pub(super) async fn apply(
     state: &TeamsState,
     editor: &SessionUser,
     bot: &BotRow,
-    shell: Option<&OwnedKindRow>,
-    shell_changed: bool,
+    current: Components<'_>,
     body: &Value,
     spec: &mut Value,
 ) -> Result<bool, FastApiError> {
@@ -162,11 +176,11 @@ pub(super) async fn apply(
     if spec["execution_policy"].is_null() {
         return Ok(false);
     }
-    let selection = legacy_selection(body, spec)?;
-    if !changed && !shell_changed && selection.is_none() {
+    let selection = legacy_selection(body, spec, current.model)?;
+    if !changed && !current.shell_changed && selection.is_none() {
         return Ok(true);
     }
-    let runtime = runtime(shell, spec)?;
+    let runtime = runtime(current.shell, spec)?;
     if let Some(choice) = selection {
         let row = choice
             .resolve(state, bot, editor.id.into(), &Value::Null)
@@ -219,14 +233,49 @@ fn unchanged_web_and_runner_saves_preserve_both_historical_bindings() {
     let mut spec = json!({"modelRef":{"name":"shown"},"execution_policy":{"mode":"user_select","environment_id":null},
         "model_policy":{"mode":"fixed","model":{"runtime":"codex","source":"cloud","cloud_model":{"name":"saved","namespace":"default","type":"public"}}}});
     let original = spec.clone();
+    let explicit = json!({"rebind_model":true, "model_policy":spec["model_policy"]});
+    assert!(merge(&mut spec, &explicit).unwrap());
+    let public =
+        json!({"model_id": 42, "agent_config":{"bind_model":"shown","bind_model_type":"public"}});
+    let mut current = KindRow {
+        kinds_id: 41,
+        kinds_user_id: 7,
+        kinds_name: "shown".to_owned(),
+        kinds_namespace: "default".to_owned(),
+        kinds_json: brz_mysql::Json(json!({}).into()),
+    };
+    assert!(
+        legacy_selection(&public, &spec, Some(&current))
+            .unwrap()
+            .is_some()
+    );
+    current.kinds_user_id = 0;
+    assert!(
+        legacy_selection(&public, &spec, Some(&current))
+            .unwrap()
+            .is_some()
+    );
+    current.kinds_id = 42;
+    assert!(
+        legacy_selection(&public, &spec, Some(&current))
+            .unwrap()
+            .is_none()
+    );
     for body in [
         json!({"shell_name":"Codex","agent_config":{"bind_model":"shown"}}),
         json!({"agent_config":{}}),
         json!({"execution_policy":{"mode":"user_select"},"model_policy":spec["model_policy"]}),
     ] {
         assert!(!merge(&mut spec, &body).unwrap());
-        assert!(legacy_selection(&body, &spec).unwrap().is_none());
+        assert!(legacy_selection(&body, &spec, None).unwrap().is_none());
         assert_eq!(spec, original);
     }
-    assert!(legacy_selection(&json!({"agent_config":{"bind_model":"ambiguous"}}), &spec).is_err());
+    assert!(
+        legacy_selection(
+            &json!({"agent_config":{"bind_model":"ambiguous"}}),
+            &spec,
+            None
+        )
+        .is_err()
+    );
 }

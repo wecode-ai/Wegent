@@ -210,6 +210,7 @@
   },
   "bot": {
     "change_policy_model": "Change model",
+    "use_saved_policy": "Use the saved policy and remove the legacy binding on save",
     "policy_conflict": "The legacy binding ({{name}}) differs from this policy. Changing the model removes the legacy binding.",
     "policy_not_listed": "The saved model is not in the current list. You can still save other settings.",
     "secondary_llm_model_placeholder": "Select an LLM model",

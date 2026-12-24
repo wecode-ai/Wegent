@@ -216,8 +216,11 @@ async fn apply_update(
         state,
         editor,
         &bot,
-        shell.as_ref(),
-        shell_changed,
+        policies::Components {
+            shell: shell.as_ref(),
+            shell_changed,
+            model: model.as_ref(),
+        },
         body,
         &mut doc["spec"],
     )
