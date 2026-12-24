@@ -11,6 +11,7 @@ import type { ReactNode, RefObject } from 'react'
 import { useState } from 'react'
 import { Button as ControlButton } from './Button'
 import type { DiagramArtifact } from './diagramArtifact'
+import { diagramButton, diagramToolbar } from './diagramControls'
 import { copyDiagramPng, renderDiagramPng, saveDiagramPng } from './diagramImageExport'
 import { useMarkdownServices } from './MarkdownServices'
 
@@ -76,10 +77,7 @@ export function DiagramImageActions({
     : t('workbench.diagram_full_screen', '全屏查看')
 
   return (
-    <div
-      data-search-excluded
-      className="absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-lg border border-border bg-background/90 p-1 shadow-sm backdrop-blur"
-    >
+    <div data-search-excluded className={`${diagramToolbar} bottom-3 right-3`}>
       <ControlButton
         variant="unstyled"
         type="button"
@@ -87,9 +85,9 @@ export function DiagramImageActions({
         aria-label={copyLabel}
         disabled={!getArtifact || copyState === 'busy'}
         onClick={() => void runAction(setCopyState, copyDiagramPng)}
-        className="flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7"
+        className={diagramButton}
       >
-        <ActionIcon state={copyState} idleIcon={<Copy className="h-4 w-4" />} />
+        <ActionIcon state={copyState} idleIcon={<Copy />} />
       </ControlButton>
       <ControlButton
         variant="unstyled"
@@ -98,9 +96,9 @@ export function DiagramImageActions({
         aria-label={saveLabel}
         disabled={!getArtifact || saveState === 'busy'}
         onClick={() => void runAction(setSaveState, blob => saveDiagramPng(blob, filename))}
-        className="flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7"
+        className={diagramButton}
       >
-        <ActionIcon state={saveState} idleIcon={<Download className="h-4 w-4" />} />
+        <ActionIcon state={saveState} idleIcon={<Download />} />
       </ControlButton>
       {onToggleFullscreen ? (
         <ControlButton
@@ -110,9 +108,9 @@ export function DiagramImageActions({
           data-testid={fullscreen ? 'diagram-exit-fullscreen-button' : 'diagram-fullscreen-button'}
           aria-label={fullscreenLabel}
           onClick={onToggleFullscreen}
-          className="flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary md:h-7 md:w-7"
+          className={diagramButton}
         >
-          {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          {fullscreen ? <Minimize2 /> : <Maximize2 />}
         </ControlButton>
       ) : null}
     </div>
@@ -120,8 +118,8 @@ export function DiagramImageActions({
 }
 
 function ActionIcon({ state, idleIcon }: { state: ActionState; idleIcon: ReactNode }) {
-  if (state === 'busy') return <LoaderCircle className="h-4 w-4 animate-spin" />
-  if (state === 'success') return <Check className="h-4 w-4 text-emerald-500" />
-  if (state === 'error') return <TriangleAlert className="h-4 w-4 text-red-500" />
+  if (state === 'busy') return <LoaderCircle className="animate-spin" />
+  if (state === 'success') return <Check className="text-emerald-500" />
+  if (state === 'error') return <TriangleAlert className="text-red-500" />
   return idleIcon
 }

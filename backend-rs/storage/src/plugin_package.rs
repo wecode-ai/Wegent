@@ -54,6 +54,27 @@ impl Storage {
             http: minio_client::build_client()?,
         })
     }
+    /// Remove only superseded staging objects, after the catalog transaction commits.
+    /// Slow storage must not hold up an approved release or delay the upload ticket.
+    pub fn discard_staging(keys: Vec<String>) {
+        if keys.is_empty() {
+            return;
+        }
+        tokio::spawn(async move {
+            use futures_util::{StreamExt, stream};
+            let Ok(store) = Self::new() else { return };
+            let remove = stream::iter(keys).for_each_concurrent(4, |key| {
+                let store = &store;
+                async move {
+                    if key.starts_with("plugins/staging/") {
+                        let _ = store.delete(&key).await;
+                    }
+                }
+            });
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(10), remove).await;
+        });
+    }
+
     pub async fn get(&self, key: &str) -> Result<Vec<u8>> {
         minio_client::get_object(&self.http, &self.config, key)
             .await

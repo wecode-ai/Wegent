@@ -808,9 +808,14 @@ class TestGetBoundKnowledgeBaseIds:
         mock_query.first.return_value = mock_task
         mock_query.all.return_value = [mock_kb]
 
-        with patch(
-            "app.services.knowledge.knowledge_service.KnowledgeService.can_directly_access_knowledge_base",
-            return_value=True,
+        with (
+            patch("app.ipc.tasks.snapshot", return_value=mock_task.json),
+            patch("app.ipc.tasks.is_member", return_value=True),
+            patch("app.ipc.tasks.backfill", return_value=True),
+            patch(
+                "app.services.knowledge.knowledge_service.KnowledgeService.can_directly_access_knowledge_base",
+                return_value=True,
+            ),
         ):
             result = _get_bound_knowledge_base_ids(mock_db, task_id=100, user_id=1)
 
@@ -836,7 +841,11 @@ class TestGetBoundKnowledgeBaseIds:
         mock_query.filter.return_value = mock_query
         mock_query.first.return_value = mock_task
 
-        result = _get_bound_knowledge_base_ids(mock_db, task_id=100, user_id=1)
+        with (
+            patch("app.ipc.tasks.snapshot", return_value=mock_task.json),
+            patch("app.ipc.tasks.is_member", return_value=True),
+        ):
+            result = _get_bound_knowledge_base_ids(mock_db, task_id=100, user_id=1)
 
         assert result == []
 
@@ -851,7 +860,8 @@ class TestGetBoundKnowledgeBaseIds:
         mock_query.filter.return_value = mock_query
         mock_query.first.return_value = None
 
-        result = _get_bound_knowledge_base_ids(mock_db, task_id=999, user_id=1)
+        with patch("app.ipc.tasks.snapshot", return_value=None):
+            result = _get_bound_knowledge_base_ids(mock_db, task_id=999, user_id=1)
 
         assert result == []
 
@@ -1412,7 +1422,7 @@ class TestKBRefAutoMigration:
         mock_db.query.return_value = mock_query
         mock_query.filter.return_value = mock_query
 
-        with patch.object(service, "get_task", return_value=mock_task):
+        with patch.object(service, "_binding_task", return_value=mock_task):
             # Mock resolve_kb_refs_batch to return KB with needs_migration=True
             with patch.object(
                 service,
@@ -1446,7 +1456,7 @@ class TestKBRefAutoMigration:
         mock_kb = Mock(spec=Kind)
         mock_kb.id = 10
 
-        with patch.object(service, "get_task", return_value=mock_task):
+        with patch.object(service, "_binding_task", return_value=mock_task):
             # Mock resolve_kb_refs_batch to return KB with needs_migration=False
             with patch.object(
                 service,
@@ -1475,17 +1485,12 @@ class TestKBRefAutoMigration:
 
         refs_to_migrate = [(0, 10), (1, 20)]
 
-        with patch("app.stores.tasks.sqlalchemy_task_store.flag_modified") as mock_flag:
+        with patch("app.ipc.tasks.backfill", return_value=True) as write:
             service._batch_migrate_kb_refs(mock_db, mock_task, refs_to_migrate)
-
-            # Verify refs were updated with IDs
-            kb_refs = mock_task.json["spec"]["knowledgeBaseRefs"]
-            assert kb_refs[0]["id"] == 10
-            assert kb_refs[1]["id"] == 20
-            # Verify flag_modified was called
-            mock_flag.assert_called_once_with(mock_task, "json")
-            # Verify commit was called
-            mock_db.commit.assert_called_once()
+            write.assert_called_once_with(
+                100, mock_task.json["spec"]["knowledgeBaseRefs"], refs_to_migrate
+            )
+            mock_db.commit.assert_not_called()
 
 
 @pytest.mark.unit

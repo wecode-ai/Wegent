@@ -141,6 +141,16 @@ export function canSyncLocalLogin(target: LocalConnectorAuthTarget): boolean {
   return target.purpose === 'managed_recovery' && !target.accountId && !target.connectionId
 }
 
+/** Device management may use an independent profile. Keep explicit account recovery targeted. */
+export function deviceAuthTarget(target: LocalConnectorAuthTarget): LocalConnectorAuthTarget {
+  if (!canSyncLocalLogin(target)) return target
+  return {
+    ...target,
+    purpose: 'local_with_sync',
+    ...(target.localAuth?.managedRecovery ? { preferLocalLogin: true } : {}),
+  }
+}
+
 interface LocalConnectorAuthHealthOptions {
   bypassCache?: boolean
   prepareRuntime?: boolean
@@ -252,6 +262,9 @@ export function localConnectorAuthHealth(
         }
       }
       if (
+        // A completed transfer may replace the CLI profile with a managed
+        // logout target. Coalesce concurrent reads, but resolve it on reopen.
+        target.purpose !== 'local_with_sync' &&
         !result.localSyncPending &&
         localQrManageActionFromHealth(result) === 'logout' &&
         !isGithubCliTarget(target)
@@ -404,6 +417,35 @@ export function localConnectorAuthDisplayState(
     return 'refreshing'
   }
   return null
+}
+
+export type PluginDetailAuthState = 'connected' | 'disconnected' | 'disabled' | 'pending'
+
+/** Plugin details manage the device login. Remote sources still need the full cloud state. */
+export function pluginDetailAuthState(
+  health: LocalConnectorAuthResult,
+  target: LocalConnectorAuthTarget,
+  previous?: PluginDetailAuthState
+): PluginDetailAuthState | null {
+  if (health.reasonCode === 'plugin_auth_account_selection_required') return null
+  if (target.purpose === 'managed_recovery') {
+    if (health.localSyncPending && health.localAvailable === true) return 'connected'
+    if (health.managedState === 'unavailable' && health.probeOutcome === 'retryable_failure') {
+      if (health.localAvailable === false) return 'disconnected'
+      return health.localAvailable === true && previous !== 'disabled' ? 'connected' : null
+    }
+    // A separate CLI profile can outlive a revoked cloud grant. Explicit plugin logout
+    // disables synchronization and must stay signed out even if that profile survives.
+    if (target.localAuth?.managedRecovery && health.localAvailable === true) {
+      if (health.reasonCode === 'plugin_auth_sync_disabled') return 'disabled'
+      if (health.reasonCode === 'plugin_auth_disconnected') return 'connected'
+    }
+  }
+  const state = localConnectorAuthDisplayState(health)
+  if (state === null || state === 'disabled' || state === 'disconnected') return state
+  if (state === 'connected' || state === 'local_only' || health.localAvailable === true)
+    return 'connected'
+  return 'pending'
 }
 
 export function pollIntervalMs(localAuth?: PluginLocalAuthDefinition | null): number {

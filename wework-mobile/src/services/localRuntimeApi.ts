@@ -5,6 +5,7 @@ import type {
   RuntimeAttachment,
   RuntimeCreateRequest,
   RuntimeCreateResponse,
+  RuntimeSendOptions,
   RuntimeSendResponse,
   RuntimeTaskAddress,
   RuntimeUploadAsset,
@@ -114,11 +115,12 @@ export class LocalRuntimeApi {
     message: string,
     clientUserMessageId: string,
     selection: ModelSelectionConfig,
-    attachmentIds: number[]
+    options: RuntimeSendOptions = {}
   ): Promise<RuntimeSendResponse> {
+    const { attachmentIds = [], queueIfBusy = false, initialGoal } = options
     this.assertDevice(address.deviceId)
     const context = this.modelContext(selection.modelType)
-    await this.models?.sync(this.runtime, selection.modelName)
+    await this.models?.sync(this.runtime, selection.modelName, queueIfBusy)
     this.assertModelContext(context)
     const executionRequest = this.executionRequest(
       {
@@ -140,6 +142,8 @@ export class LocalRuntimeApi {
       message,
       clientUserMessageId,
       modelSelection: selection,
+      ...(queueIfBusy ? { queueIfBusy } : {}),
+      ...(initialGoal ? { initialGoal } : {}),
       executionRequest,
     })
   }
@@ -181,6 +185,14 @@ export class LocalRuntimeApi {
     }
   }
 
+  resolveAttachments(ids: number[] = []): Attachment[] {
+    return ids.map(id => {
+      const attachment = this.attachments.get(id)
+      if (!attachment) throw new Error('附件属于另一台设备或已过期，请在当前设备重新添加')
+      return attachment
+    })
+  }
+
   private executionRequest(
     input: {
       taskId: string
@@ -205,11 +217,7 @@ export class LocalRuntimeApi {
       input.selection,
       context ? { ...context.config, token: context.token } : null
     )
-    const attachments = (input.attachmentIds ?? []).map(id => {
-      const attachment = this.attachments.get(id)
-      if (!attachment) throw new Error('附件属于另一台设备或已过期，请在当前设备重新添加')
-      return attachment
-    })
+    const attachments = this.resolveAttachments(input.attachmentIds)
     return buildLocalRuntimeExecutionRequest({
       ...input,
       runtime: 'codex',

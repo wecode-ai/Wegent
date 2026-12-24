@@ -8,6 +8,7 @@ pub(in crate::plugin_account_auth) struct MigrationState {
     package: PreparedPackage,
     root: PathBuf,
     generation: String,
+    pub(in crate::plugin_account_auth) logged_out: bool,
     pub(in crate::plugin_account_auth) context: Option<Value>,
 }
 
@@ -24,6 +25,7 @@ impl MigrationState {
             package: package.clone(),
             root: root.into(),
             generation: String::new(),
+            logged_out: false,
             context: None,
         };
         let Some(path) = state.target()? else {
@@ -32,6 +34,13 @@ impl MigrationState {
         // Pin the source and its generation together, before export or enrollment.
         blocking_target(path.clone(), move || {
             let lock = lock_attempt(&path)?;
+            if let Some(scope) = &state.scope {
+                state.logged_out = crate::plugin_account_auth::local_lifecycle::logged_out(
+                    &directory(&state.home, scope),
+                    state.package.installed_plugin_id,
+                    &state.package.connector_slug,
+                )?;
+            }
             state.context = for_package(&path, &state.package)?;
             state.generation = current_generation(&lock)?;
             Ok(state)

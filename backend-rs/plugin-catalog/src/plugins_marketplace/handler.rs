@@ -4,8 +4,6 @@
 
 //! `GET /api/plugins/marketplace` handlers (source
 //! `app/api/endpoints/installed_plugins.py` + `PluginMarketplaceService`).
-#[path = "access_update.rs"]
-mod access_update;
 use brz_http_server::{HttpResponse, StatusCode};
 use serde_json::json;
 
@@ -212,7 +210,7 @@ struct AccessTarget {
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PluginAccess {
+pub struct PluginAccess {
     plugin_id: i64,
     scope: &'static str,
     targets: Vec<AccessTarget>,
@@ -238,11 +236,21 @@ async fn get_marketplace_plugin_access(
     plugin_id: i64,
     #[header("x-request-id")] request_id: Option<&str>,
 ) -> Result<HttpResponse<PluginAccess>, FastApiError> {
+    plugin_access(&state.mysql, user.id.into(), plugin_id, 0, request_id).await
+}
+
+pub async fn plugin_access(
+    mysql: &brz_mysql::MysqlService,
+    owner: i64,
+    plugin_id: i64,
+    revoked: usize,
+    request_id: Option<&str>,
+) -> Result<HttpResponse<PluginAccess>, FastApiError> {
     use super::db::UserRepository;
-    let plugin = UserRepository::find_plugin_by_id(&state.mysql, plugin_id)
+    let plugin = UserRepository::find_plugin_by_id(mysql, plugin_id)
         .await
         .map_err(|e| detail_error(e.into()))?
-        .filter(|plugin| plugin.owner_user_id == i64::from(user.id))
+        .filter(|plugin| plugin.owner_user_id == owner)
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Owned plugin not found"))?;
     if plugin.status != "published" || plugin.visibility != "personal" {
         return Err(FastApiError::detail(
@@ -250,7 +258,7 @@ async fn get_marketplace_plugin_access(
             "Plugin is not shareable",
         ));
     }
-    let targets = UserRepository::list_plugin_grants_for_plugin(&state.mysql, plugin.id)
+    let targets = UserRepository::list_plugin_grants_for_plugin(mysql, plugin.id)
         .await
         .map_err(|e| detail_error(e.into()))?
         .into_iter()
@@ -260,10 +268,9 @@ async fn get_marketplace_plugin_access(
             display_name: grant.entity_display_name,
         })
         .collect();
-    attach_request_id(
-        HttpResponse::new(access_view(plugin.id, plugin.allow_copy, targets)),
-        request_id,
-    )
+    let mut view = access_view(plugin.id, plugin.allow_copy, targets);
+    view.revocation_pending_count = revoked;
+    attach_request_id(HttpResponse::new(view), request_id)
 }
 
 #[test]

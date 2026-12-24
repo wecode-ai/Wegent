@@ -52,6 +52,26 @@ pub(crate) async fn dispatch(app: &AppState, request: &ExecutionRequest) -> Resu
     wegent_video_jobs::dispatch(&services(app), request, &Completion(app)).await
 }
 
+pub(crate) async fn start_tool(
+    app: &AppState,
+    user: i64,
+    task_id: i64,
+    subtask_id: i64,
+    config: Value,
+    input: wegent_video_jobs::VideoInput,
+) -> Result<Value> {
+    wegent_video_jobs::start_tool(
+        &services(app),
+        user,
+        task_id,
+        subtask_id,
+        config,
+        input,
+        &Completion(app),
+    )
+    .await
+}
+
 struct Completion<'a>(&'a AppState);
 
 #[async_trait::async_trait]

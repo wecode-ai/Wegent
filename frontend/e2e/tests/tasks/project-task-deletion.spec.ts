@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { resolve } from 'node:path'
+import { delimiter, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Page, Request } from '@playwright/test'
 
@@ -13,7 +13,8 @@ type DeletionScope = { task_ids: string[]; count: number }
 type BatchResult = { busy_task_ids: string[]; deleted_task_ids: string[] }
 
 async function holdTaskLock(projectId: number, ownerId: number, taskId: string) {
-  const child = spawn('uv', ['run', 'python', '-m', 'tests.e2e_hold_project_task_lock'], {
+  const child = spawn('uv', ['run', 'python', '-m', 'e2e.e2e_hold_project_task_lock'], {
+    env: { ...process.env, PYTHONPATH: ['.', '..', '../backend-rs/tests'].join(delimiter) },
     cwd: resolve(process.cwd(), '../backend'),
     stdio: ['pipe', 'pipe', 'pipe'],
   })

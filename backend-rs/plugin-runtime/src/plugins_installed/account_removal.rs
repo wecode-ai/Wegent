@@ -44,7 +44,7 @@ pub(super) async fn excluded(
     Ok(Some(snapshot.resolve_shared(user, &source)))
 }
 
-fn destinations(rows: &[DeviceKindRow], cloud_only: bool) -> Vec<String> {
+pub(super) fn destinations(rows: &[DeviceKindRow], cloud_only: bool) -> Vec<String> {
     rows.iter()
         .filter_map(|row| {
             let identity = identity_from_device(row);
@@ -122,7 +122,7 @@ pub(in crate::plugins_installed::marketplace_install::local_mutation) fn schedul
     });
 }
 
-async fn drain(
+pub(super) async fn drain(
     app: &PluginState,
     user: i64,
     id: i64,

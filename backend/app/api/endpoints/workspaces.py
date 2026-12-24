@@ -226,6 +226,24 @@ def add_workspace_member(
     )
 
 
+def update_workspace_member(
+    workspace_id: int,
+    member_user_id: int,
+    values: WorkspaceMemberUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+) -> WorkspaceMemberResponse:
+    return WorkspaceMemberResponse.model_validate(
+        workspace_service.update_member(
+            db,
+            workspace_id,
+            member_user_id,
+            current_user.id,
+            values,
+        )
+    )
+
+
 def remove_workspace_member(
     workspace_id: int,
     member_user_id: int,
@@ -352,6 +370,17 @@ async def add_workspace_execution_environment(
     )
 
 
+def remove_workspace_execution_environment(
+    workspace_id: int,
+    device_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+) -> None:
+    workspace_service.remove_execution_environment(
+        db, workspace_id, device_id, current_user.id
+    )
+
+
 async def initialize_workspace_execution_environment(
     workspace_id: int,
     values: ExecutionEnvironmentInitialize,
@@ -368,6 +397,16 @@ async def initialize_workspace_execution_environment(
     return _response(db, workspace, current_user)
 
 
+def list_workspace_projects(
+    workspace_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+) -> CloudProjectListResponse:
+    return CloudProjectListResponse(
+        items=list_project_responses(db, current_user, workspace_id)
+    )
+
+
 def create_workspace_project(
     workspace_id: int,
     values: CloudProjectCreate,
@@ -380,3 +419,41 @@ def create_workspace_project(
         values.model_copy(update={"workspace_id": str(workspace_id)}),
     )
     return _project_response(db, project, current_user)
+
+
+async def list_runner_catalog(
+    project_id: str | None = None,
+    device_id: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+):
+    from app.services.runner_catalog import environment_catalog
+
+    return await environment_catalog(db, current_user.id, project_id, device_id)
+
+
+def create_workspace_runner(
+    workspace_id: int,
+    values: WorkspaceRunnerCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+):
+    from app.services.workspaces.runner_registration import register_runner
+
+    return register_runner(db, workspace_id, current_user.id, values.name)
+
+
+async def revoke_workspace_runner(
+    workspace_id: int,
+    environment_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+):
+    from app.core.socketio import get_sio
+    from app.services.device_service import device_service
+    from app.services.workspaces.runner_registration import revoke_runner
+
+    device = revoke_runner(db, workspace_id, current_user.id, environment_id)
+    online = await device_service.get_device_online_info(device.user_id, device.name)
+    if online and online.get("socket_id"):
+        await get_sio().disconnect(online["socket_id"], namespace="/local-executor")

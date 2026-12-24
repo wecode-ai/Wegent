@@ -70,3 +70,19 @@ def set_global(
         db, current_user.id, package_name, unit, request, request.value
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def scan_shared_records(
+    unit: str,
+    table: str,
+    package_name: str = Query(alias="package"),
+    limit: int = Query(default=500, ge=1, le=500),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    del current_user
+    return {
+        "records": dsh_plugin_storage_service.scan_shared(
+            db, package_name, unit, table, limit
+        )
+    }

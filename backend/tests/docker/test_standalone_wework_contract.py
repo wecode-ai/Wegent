@@ -236,7 +236,7 @@ def test_standalone_start_uses_hardened_readiness_and_exit_status() -> None:
     assert "mysql+pymysql://root@127.0.0.1:${MYSQL_PORT}/task_manager" in start_script
     assert "mysqld --initialize-insecure --user=mysql" in start_script
     assert "CREATE DATABASE IF NOT EXISTS task_manager" in start_script
-    assert "alembic upgrade head" in start_script
+    assert "/app/wegent-backend-rs db upgrade" in start_script
     assert "exec /app/wegent-backend-rs" in start_script
     assert (
         'WEGENT_PYTHON_UPSTREAM_URL="http://127.0.0.1:${PYTHON_UPSTREAM_PORT}"'

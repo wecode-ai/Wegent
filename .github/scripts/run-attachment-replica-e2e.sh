@@ -55,4 +55,4 @@ docker run -d --name "$broker" --network "$E2E_DOCKER_NETWORK" \
 containers+=("$broker")
 wait_for_container "$replica"
 wait_for_container "$broker"
-uv run --no-sync python tests/e2e/attachment_upload_replica.py
+uv run --no-sync python ../backend-rs/tests/e2e/attachment_upload_replica.py

@@ -1,3 +1,5 @@
+import { useDiagramParts } from './useDiagramParts'
+import { MermaidDiagram } from './MermaidDiagram'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { useMarkdownImages, useMarkdownSections, type MarkdownSection } from './useMarkdownImages'
 import { showErrorAlert } from '@/services/errorAlerts'
@@ -278,8 +280,53 @@ const MarkdownChunk = memo(function MarkdownChunk({
   onCodeCopied?: () => void
   onCopyMessage: () => void
 }) {
-  const filePreview = useMobileFilePreview()
   const { markdown, failures } = useMarkdownImages({ content, images })
+  const parts = useDiagramParts(markdown, streaming)
+  return (
+    <>
+      {parts.map((part, index) => (
+        <MarkdownPart
+          key={index}
+          {...part}
+          markdownStyle={markdownStyle}
+          trailingMargin={index < parts.length - 1 || trailingMargin}
+          streaming={streaming && index === parts.length - 1 && !part.diagram}
+          onCopyMessage={onCopyMessage}
+          onCodeCopied={onCodeCopied}
+        />
+      ))}
+      {failures.map(({ error, retry }, index) => (
+        <ErrorNotice
+          key={index}
+          error={error}
+          title="无法加载图片"
+          testID={`markdown-image-error-${index}`}
+          onRetry={retry}
+        />
+      ))}
+    </>
+  )
+})
+
+const MarkdownPart = memo(function MarkdownPart({
+  markdown,
+  diagram,
+  markdownStyle,
+  trailingMargin,
+  streaming,
+  onCopyMessage,
+  onCodeCopied,
+}: {
+  markdown: string
+  diagram?: string
+  markdownStyle: MarkdownStyle
+  trailingMargin: boolean
+  streaming: boolean
+  onCopyMessage: () => void
+  onCodeCopied?: () => void
+}) {
+  const filePreview = useMobileFilePreview()
+  const { dark } = useTheme()
   const menuItems = useMemo(
     () => [{ text: '复制整条消息', onPress: onCopyMessage }],
     [onCopyMessage]
@@ -295,40 +342,36 @@ const MarkdownChunk = memo(function MarkdownChunk({
     },
     [filePreview]
   )
-  return (
-    <>
-      <EnrichedMarkdownText
-        accessibilityLabels={ACCESSIBILITY_LABELS}
-        allowFontScaling
-        allowTrailingMargin={trailingMargin}
-        containerStyle={styles.container}
-        contextMenuItems={menuItems}
-        enableTaskListItemToggle={false}
-        flavor="github"
-        lineBreakStrategyIOS="standard"
-        markdown={markdown}
-        markdownStyle={markdownStyle}
-        md4cFlags={MARKDOWN_FLAGS}
-        onCopyPress={onCodeCopied}
-        onLinkPress={openLink}
-        selectable
-        selectionMenuConfig={SELECTION_MENU}
-        streamingAnimation={streaming}
-        streamingConfig={STREAMING_CONFIG}
-        testID="assistant-markdown"
-        textBreakStrategy="highQuality"
-        writingDirection="first-strong"
-      />
-      {failures.map(({ error, retry }, index) => (
-        <ErrorNotice
-          key={index}
-          error={error}
-          title="无法加载图片"
-          testID={`markdown-image-error-${index}`}
-          onRetry={retry}
-        />
-      ))}
-    </>
+  const text = (
+    <EnrichedMarkdownText
+      accessibilityLabels={ACCESSIBILITY_LABELS}
+      allowFontScaling
+      allowTrailingMargin={trailingMargin}
+      containerStyle={styles.container}
+      contextMenuItems={menuItems}
+      enableTaskListItemToggle={false}
+      flavor="github"
+      lineBreakStrategyIOS="standard"
+      markdown={markdown}
+      markdownStyle={markdownStyle}
+      md4cFlags={MARKDOWN_FLAGS}
+      onCopyPress={onCodeCopied}
+      onLinkPress={openLink}
+      selectable
+      selectionMenuConfig={SELECTION_MENU}
+      streamingAnimation={streaming}
+      streamingConfig={STREAMING_CONFIG}
+      testID="assistant-markdown"
+      textBreakStrategy="highQuality"
+      writingDirection="first-strong"
+    />
+  )
+  return diagram ? (
+    <MermaidDiagram key={String(dark) + diagram} code={diagram} onCopied={onCodeCopied}>
+      {text}
+    </MermaidDiagram>
+  ) : (
+    text
   )
 })
 

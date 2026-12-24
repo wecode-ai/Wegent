@@ -150,6 +150,94 @@ def list_executions(
     return BackgroundExecutionListResponse(total=total, items=items)
 
 
+def get_stale_executions(
+    hours: int = Query(default=1, ge=1, le=24, description="Hours threshold"),
+    execution_status: Optional[str] = Query(
+        default="RUNNING",
+        alias="status",
+        description="Filter by status (PENDING, RUNNING, etc.)",
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """
+    Get stale executions for debugging purposes.
+
+    Returns executions that have been in the specified status for longer than
+    the given hours threshold. Useful for identifying stuck executions.
+
+    Args:
+        hours: Number of hours to consider as stale (1-24)
+        status: Execution status to filter by (default: RUNNING)
+    """
+    from datetime import timedelta
+
+    from app.models.kind import Kind
+    from app.models.subscription import BackgroundExecution
+
+    # Calculate threshold
+    threshold = datetime.utcnow() - timedelta(hours=hours)
+
+    # Build query - only show user's own executions
+    query = db.query(BackgroundExecution).filter(
+        BackgroundExecution.user_id == current_user.id,
+        BackgroundExecution.created_at < threshold,
+    )
+
+    # Filter by status if provided
+    if execution_status:
+        query = query.filter(BackgroundExecution.status == execution_status)
+
+    executions = query.order_by(BackgroundExecution.created_at.desc()).limit(50).all()
+
+    # Convert to BackgroundExecutionInDB
+    result = []
+    for exec in executions:
+        exec_dict = {
+            "id": exec.id,
+            "user_id": exec.user_id,
+            "subscription_id": exec.subscription_id,
+            "task_id": exec.task_id,
+            "trigger_type": exec.trigger_type,
+            "trigger_reason": exec.trigger_reason,
+            "prompt": exec.prompt,
+            "status": BackgroundExecutionStatus(exec.status),
+            "result_summary": exec.result_summary,
+            "error_message": exec.error_message,
+            "retry_attempt": exec.retry_attempt,
+            "started_at": exec.started_at,
+            "completed_at": exec.completed_at,
+            "created_at": exec.created_at,
+            "updated_at": exec.updated_at,
+        }
+
+        # Get subscription details
+        subscription = (
+            db.query(Kind)
+            .filter(
+                Kind.id == exec.subscription_id,
+                Kind.kind == "Subscription",
+            )
+            .first()
+        )
+        if subscription:
+            subscription_crd = validate_subscription_for_read(subscription.json)
+            internal = subscription.json.get("_internal", {})
+            exec_dict["subscription_name"] = subscription.name
+            exec_dict["subscription_display_name"] = subscription_crd.spec.displayName
+            exec_dict["task_type"] = subscription_crd.spec.taskType.value
+
+            team_id = internal.get("team_id")
+            if team_id:
+                team = db.query(Kind).filter(Kind.id == team_id).first()
+                if team:
+                    exec_dict["team_name"] = team.name
+
+        result.append(BackgroundExecutionInDB(**exec_dict))
+
+    return result
+
+
 def get_execution(
     execution_id: int,
     db: Session = Depends(get_db),
@@ -209,6 +297,98 @@ def delete_execution(
 
 
 # ========== Webhook Trigger Endpoint ==========
+
+
+async def trigger_subscription_webhook(
+    webhook_token: str,
+    request: Request,
+    x_webhook_signature: Optional[str] = Header(None, alias="X-Webhook-Signature"),
+    db: Session = Depends(get_db),
+):
+    """
+    Trigger a Subscription via webhook.
+
+    This endpoint is called by external systems to trigger event-based subscriptions.
+    The payload will be available as {{webhook_data}} in the prompt template.
+
+    If the Subscription has a webhook_secret configured, the request must include
+    a valid HMAC-SHA256 signature in the X-Webhook-Signature header.
+
+    Signature format: sha256=<hex_digest>
+
+    To generate the signature:
+    1. Get the raw request body
+    2. Compute HMAC-SHA256 using the webhook secret
+    3. Set header: X-Webhook-Signature: sha256=<hex_digest>
+    """
+    # Get the subscription first to check if signature verification is required
+    subscription = subscription_service.get_subscription_by_webhook_token(
+        db, webhook_token=webhook_token
+    )
+    if not subscription:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Subscription not found or disabled",
+        )
+
+    # Get internal data for webhook secret
+    internal = subscription.json.get("_internal", {})
+    webhook_secret = internal.get("webhook_secret")
+
+    # Read the raw body for signature verification
+    body = await request.body()
+
+    # Verify signature if the subscription has a secret configured
+    if webhook_secret:
+        if not x_webhook_signature:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Missing X-Webhook-Signature header",
+            )
+
+        # Parse signature (format: sha256=<hex_digest>)
+        if not x_webhook_signature.startswith("sha256="):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid signature format. Expected: sha256=<hex_digest>",
+            )
+
+        provided_signature = x_webhook_signature[7:]  # Remove "sha256=" prefix
+
+        # Compute expected signature
+        expected_signature = hmac.new(
+            webhook_secret.encode("utf-8"),
+            body,
+            hashlib.sha256,
+        ).hexdigest()
+
+        # Constant-time comparison to prevent timing attacks
+        if not hmac.compare_digest(provided_signature, expected_signature):
+            logger.warning(
+                f"[webhook] Invalid signature for subscription {subscription.id}, "
+                f"token={webhook_token[:8]}..."
+            )
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid signature",
+            )
+
+    # Parse the payload
+    payload: Dict[str, Any] = {}
+    if body:
+        try:
+            import json
+
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            # If not valid JSON, treat as empty payload
+            pass
+
+    return subscription_service.trigger_subscription_by_webhook(
+        db=db,
+        webhook_token=webhook_token,
+        payload=payload,
+    )
 
 
 # ========== Subscription CRUD with Dynamic ID ==========
@@ -286,4 +466,119 @@ def toggle_subscription(
     )
 
 
+def trigger_subscription(
+    subscription_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """
+    Manually trigger a Subscription execution.
+
+    Creates a new execution record and queues the task for immediate execution.
+    This is useful for testing subscriptions or running them outside their normal schedule.
+    """
+    return subscription_service.trigger_subscription_manually(
+        db=db,
+        subscription_id=subscription_id,
+        user_id=current_user.id,
+    )
+
+
 # ========== Preview Confirmation Endpoint ==========
+
+
+def confirm_subscription_preview(
+    preview_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(security.get_current_user),
+):
+    """
+    Confirm a subscription preview and create the actual subscription.
+    """
+    import json
+
+    import redis
+
+    from app.core.config import settings
+    from app.schemas.subscription import (
+        SubscriptionCreate,
+        SubscriptionTaskType,
+        SubscriptionTriggerType,
+    )
+
+    # Get preview data from Redis
+    try:
+        client = redis.from_url(settings.REDIS_URL, decode_responses=True)
+        key = f"subscription:preview:{preview_id}"
+        data = client.get(key)
+        if not data:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Preview not found or expired",
+            )
+        preview_data = json.loads(data)
+    except redis.ConnectionError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable",
+        )
+    except json.JSONDecodeError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Invalid preview data",
+        )
+
+    # Validate user matches preview
+    if preview_data.get("user_id") != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to confirm this preview",
+        )
+
+    # Parse expires_at if present
+    expires_at = None
+    expires_at_str = preview_data.get("expires_at")
+    if expires_at_str:
+        try:
+            expires_at = datetime.fromisoformat(expires_at_str.replace("Z", "+00:00"))
+        except (ValueError, AttributeError):
+            pass
+
+    # Build model_ref if present
+    model_ref = None
+    if preview_data.get("model_name"):
+        model_ref = {
+            "name": preview_data["model_name"],
+            "namespace": preview_data.get("model_namespace", "default"),
+        }
+
+    # Create subscription
+    subscription_data = SubscriptionCreate(
+        name=f"sub-{preview_data['display_name'].lower().replace(' ', '-')[:30]}-{preview_id.split('_')[1][:8]}",
+        namespace=preview_data.get("team_namespace", "default"),
+        display_name=preview_data["display_name"],
+        description=preview_data.get("description"),
+        task_type=SubscriptionTaskType.COLLECTION,
+        trigger_type=SubscriptionTriggerType(preview_data["trigger_type"]),
+        trigger_config=preview_data["trigger_config"],
+        team_id=preview_data["team_id"],
+        prompt_template=preview_data["prompt_template"],
+        preserve_history=preview_data.get("preserve_history", False),
+        history_message_count=preview_data.get("history_message_count", 10),
+        retry_count=preview_data.get("retry_count", 1),
+        timeout_seconds=preview_data.get("timeout_seconds", 600),
+        enabled=True,
+        model_ref=model_ref,
+        expires_at=expires_at,
+    )
+
+    result = subscription_service.create_subscription(
+        db=db,
+        subscription_in=subscription_data,
+        user_id=current_user.id,
+    )
+
+    # Clear preview from Redis
+    client.delete(key)
+
+    return result

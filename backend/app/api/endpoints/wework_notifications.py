@@ -29,3 +29,62 @@ def send_notification(
     user: User = Depends(get_current_user_jwt_apikey_tasktoken),
 ) -> WeworkNotification:
     return send_wework_notification(db, user_id=user.id, values=values)
+
+
+def write_notification_preferences(
+    values: NotificationPreferencesUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> NotificationPreferences:
+    try:
+        return update_notification_preferences(db, user=user, values=values)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+def read_all_notifications(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> None:
+    db.query(WeworkNotification).filter(
+        WeworkNotification.user_id == user.id,
+        WeworkNotification.is_read.is_(False),
+    ).update(
+        {
+            "is_read": True,
+            "read_status_changed_at": datetime.now(timezone.utc).replace(tzinfo=None),
+        }
+    )
+    db.commit()
+
+
+def read_notification(
+    notification_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> WeworkNotification:
+    row = (
+        db.query(WeworkNotification)
+        .filter(
+            WeworkNotification.id == notification_id,
+            WeworkNotification.user_id == user.id,
+        )
+        .first()
+    )
+    if row is None:
+        raise HTTPException(404, "Notification not found")
+    if not row.is_read:
+        db.query(WeworkNotification).filter(
+            WeworkNotification.id == row.id,
+            WeworkNotification.is_read.is_(False),
+        ).update(
+            {
+                "is_read": True,
+                "read_status_changed_at": datetime.now(timezone.utc).replace(
+                    tzinfo=None
+                ),
+            }
+        )
+        db.commit()
+        db.refresh(row)
+    return row

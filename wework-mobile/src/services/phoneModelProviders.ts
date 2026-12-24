@@ -70,6 +70,9 @@ function snapshot(providers: ModelProvider[]): PhoneProviderSnapshot {
 /** One serialized phone-owned document, independent of optional Backend accounts. */
 export class PhoneModelProviderStore {
   private mutation: Promise<unknown> = Promise.resolve()
+  get configurationVersion(): object {
+    return this.mutation
+  }
   private reading: Promise<ModelProvider[]> | null = null
   private readonly listeners = new Set<() => void>()
   subscribe(listener: () => void): () => void {

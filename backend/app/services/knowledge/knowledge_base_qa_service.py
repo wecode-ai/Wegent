@@ -12,13 +12,14 @@ QA history including user questions, assistant answers, and retrieval results.
 import logging
 import math
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
+from app.ipc.client import socket_path
+from app.ipc.conversations import ConversationPair, conversation_pairs
 from app.models.kind import Kind
-from app.models.subtask import Subtask, SubtaskRole
 from app.schemas.knowledge_qa_history import (
     EmbeddingConfigInfo,
     HybridWeightsInfo,
@@ -30,8 +31,10 @@ from app.schemas.knowledge_qa_history import (
     QAHistoryResponse,
     RetrievalConfigInfo,
 )
-from app.stores.tasks import subtask_store
 from shared.models.db.subtask_context import SubtaskContext
+
+if TYPE_CHECKING:
+    from app.models.subtask import Subtask
 
 logger = logging.getLogger(__name__)
 
@@ -129,8 +132,18 @@ class KnowledgeBaseQAService:
 
         # Build QA history items
         items = []
+        pairs = conversation_pairs(
+            socket_path(),
+            [
+                {"subtask_id": ctx.subtask_id, "user_id": ctx.user_id}
+                for ctx in contexts
+            ],
+        )
         for ctx in contexts:
-            item = KnowledgeBaseQAService._build_qa_history_item(db, ctx)
+            pair = pairs.get(ctx.subtask_id)
+            if pair is None:
+                continue
+            item = KnowledgeBaseQAService._assemble_item(db, ctx, pair)
             if item:
                 items.append(item)
 
@@ -159,6 +172,9 @@ class KnowledgeBaseQAService:
             QAHistoryItem or None if data is incomplete
         """
         try:
+            from app.models.subtask import SubtaskRole
+            from app.stores.tasks import subtask_store
+
             # Get the USER subtask that this context belongs to
             user_subtask = subtask_store.get_by_id_and_role(
                 db,
@@ -192,6 +208,27 @@ class KnowledgeBaseQAService:
                 db, user_subtask
             )
 
+            return KnowledgeBaseQAService._assemble_item(
+                db,
+                context,
+                ConversationPair(
+                    task_id=user_subtask.task_id,
+                    subtask_id=user_subtask.id,
+                    user_prompt=user_subtask.prompt,
+                    assistant_answer=assistant_answer,
+                ),
+            )
+        except Exception as e:
+            logger.error(
+                f"Error building QA history item for context {context.id}: {e}"
+            )
+            return None
+
+    @staticmethod
+    def _assemble_item(
+        db: Session, context: SubtaskContext, pair: ConversationPair
+    ) -> Optional[QAHistoryItem]:
+        try:
             # Parse knowledge base result from context
             kb_result = KnowledgeBaseQAService._parse_knowledge_base_result(context)
 
@@ -205,12 +242,12 @@ class KnowledgeBaseQAService:
                 )
 
             return QAHistoryItem(
-                task_id=user_subtask.task_id,
+                task_id=pair.task_id,
                 user_id=context.user_id,
-                subtask_id=user_subtask.id,
+                subtask_id=pair.subtask_id,
                 subtask_context_id=context.id,
-                user_prompt=user_subtask.prompt,
-                assistant_answer=assistant_answer,
+                user_prompt=pair.user_prompt,
+                assistant_answer=pair.assistant_answer,
                 knowledge_base_result=kb_result,
                 knowledge_base_config=kb_config,
                 created_at=context.created_at,
@@ -223,7 +260,7 @@ class KnowledgeBaseQAService:
             return None
 
     @staticmethod
-    def _get_assistant_answer(db: Session, user_subtask: Subtask) -> Optional[str]:
+    def _get_assistant_answer(db: Session, user_subtask: "Subtask") -> Optional[str]:
         """
         Get the assistant's answer for a user subtask.
 
@@ -235,6 +272,9 @@ class KnowledgeBaseQAService:
             Assistant's answer text or None
         """
         try:
+            from app.models.subtask import SubtaskRole
+            from app.stores.tasks import subtask_store
+
             # Find ASSISTANT subtask by task_id and parent_id matching USER's message_id
             assistant_subtask = subtask_store.get_by_task_parent_id_and_role(
                 db,
