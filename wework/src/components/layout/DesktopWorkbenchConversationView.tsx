@@ -1,7 +1,7 @@
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { findRuntimeProvider, resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
-import { memo, useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
 import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { useRuntimeComposerCatalog } from '@/components/chat/composer/useRuntimeComposerCatalog'
@@ -30,10 +30,20 @@ import type { DesktopWorkbenchPaneRenderModel } from './desktopWorkbenchPaneChro
 import { DeviceStatusPrompt } from './DeviceStatusPrompt'
 import { TaskDetailScrollArea } from './TaskDetailScrollArea'
 import { SupervisorSuggestionCards } from './TaskSupervisorControl'
+import {
+  HandoffRecoveryBanner,
+  HandoffSegmentDivider,
+  PendingHandoffBanner,
+} from '@/components/chat/HandoffSegmentDivider'
+import type { HandoffSegmentRecord } from '@/types/api'
 import { runtimeProjectWorkKey } from '@/lib/runtime-project'
 import { TaskIssueShare, type TaskIssueShareHandle } from '@/features/todo/TaskIssueShare'
+import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
 import { WorkbenchHarnessModelSelector } from './WorkbenchHarnessModelSelector'
-import { WorkbenchHarnessSelector } from './WorkbenchHarnessSelector'
+import {
+  WorkbenchHarnessSelector,
+  type WorkbenchHarnessSelectorProps,
+} from './WorkbenchHarnessSelector'
 import { useWorkbenchParallelModels } from './useWorkbenchParallelModels'
 import { useDesktopConversationMessageActions } from './useDesktopConversationMessageActions'
 import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
@@ -44,6 +54,42 @@ import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteract
 import { runtimeConversationTurnGuidanceIds } from '@wegent/chat-core/runtime-conversation-turns'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type { RequestUserInputPayload } from '@wegent/chat-core/runtime'
+
+interface HandoffDividerAnchorEntry {
+  segment: HandoffSegmentRecord
+  previousSessionId: string | null
+}
+
+// MessageList already supplies both sides of each visible gap. Index the segment
+// boundaries once, without scanning the entire conversation on every new message.
+function handoffDividerIndex(segments: readonly HandoffSegmentRecord[]) {
+  if (segments.length <= 1) return null
+  const byMessage = new Map<string, HandoffDividerAnchorEntry[]>()
+  const byTurn = new Map<string, HandoffDividerAnchorEntry[]>()
+  for (let i = 1; i < segments.length; i += 1) {
+    const segment = segments[i]
+    const entry = { segment, previousSessionId: segments[i - 1].nativeSessionId ?? null }
+    const retryId = (segment.handoffMeta as { retryClientMessageId?: unknown } | null)
+      ?.retryClientMessageId
+    const keys = new Set([
+      segment.sourceClientMessageId,
+      typeof retryId === 'string' ? retryId : null,
+    ])
+    for (const key of keys) {
+      if (key) {
+        const entries = byMessage.get(key) ?? []
+        entries.push(entry)
+        byMessage.set(key, entries)
+      }
+    }
+    if (segment.firstTurnId) {
+      const entries = byTurn.get(segment.firstTurnId) ?? []
+      entries.push(entry)
+      byTurn.set(segment.firstTurnId, entries)
+    }
+  }
+  return { byMessage, byTurn }
+}
 
 const PendingInteractionView = memo(function PendingInteractionView({
   deviceId,
@@ -200,6 +246,9 @@ function DesktopWorkbenchConversationSurface({
     selectedToolId,
     conversationTools,
     chooseConversationTool,
+    canSwitchTools,
+    pendingHandoffTarget,
+    restoreOriginalTool,
     nativeFallbackRuntimes,
     conversationToolCatalogError,
     retryConversationToolCatalog,
@@ -315,20 +364,82 @@ function DesktopWorkbenchConversationSurface({
       pendingRequestUserInput?.questions?.[0]?.id === '__mcp_approval')
 
   const { messages: paneMessages, transcript } = paneSession
+  const handoffDividerAnchors = useMemo(
+    () => handoffDividerIndex(model.handoffSegments),
+    [model.handoffSegments]
+  )
+  const renderHandoffGapAfterMessage = useMemo(() => {
+    if (!handoffDividerAnchors) return undefined
+    const { byMessage, byTurn } = handoffDividerAnchors
+    return (
+      message: { turnId?: string | null },
+      next?: { id: string; clientUserMessageId?: string | null; turnId?: string | null }
+    ) => {
+      if (!next || (next.turnId && message.turnId === next.turnId)) return undefined
+      const entries =
+        (next.clientUserMessageId ? byMessage.get(next.clientUserMessageId) : undefined) ??
+        byMessage.get(next.id) ??
+        (next.turnId ? byTurn.get(next.turnId) : undefined)
+      if (!entries || entries.length === 0) return undefined
+      if (entries.length === 1) {
+        const { segment, previousSessionId } = entries[0]
+        return (
+          <HandoffSegmentDivider
+            key={segment.segmentId}
+            segment={segment}
+            previousSessionId={previousSessionId}
+          />
+        )
+      }
+      return (
+        <div className="space-y-1">
+          {entries.map(({ segment, previousSessionId }) => (
+            <HandoffSegmentDivider
+              key={segment.segmentId}
+              segment={segment}
+              previousSessionId={previousSessionId}
+            />
+          ))}
+        </div>
+      )
+    }
+  }, [handoffDividerAnchors])
   const hasTask = currentRuntimeTask !== null
-  const newChatToolSelector = !hasTask && (
-    <WorkbenchHarnessSelector
-      conversationToolLabel={conversationToolLabel}
-      conversationTools={conversationTools}
-      setup={model.toolSetup}
-      onError={paneSession.setError}
-      selectedToolId={selectedToolId}
-      nativeFallbackRuntimes={nativeFallbackRuntimes}
-      catalogError={conversationToolCatalogError}
-      onRetryCatalog={retryConversationToolCatalog}
-      onConversationToolChange={chooseConversationTool}
-      onOpenChange={setToolMenuOpen}
-    />
+  const toolMenu = useMemo<WorkbenchHarnessSelectorProps | undefined>(
+    () =>
+      canSwitchTools
+        ? {
+            conversationToolLabel,
+            conversationTools,
+            setup: model.toolSetup,
+            boundAgentTab: model.boundAgentTab,
+            onError: paneSession.setError,
+            selectedToolId,
+            nativeFallbackRuntimes,
+            catalogError: conversationToolCatalogError,
+            onRetryCatalog: retryConversationToolCatalog,
+            onConversationToolChange: chooseConversationTool,
+            onOpenChange: setToolMenuOpen,
+          }
+        : undefined,
+    [
+      canSwitchTools,
+      conversationToolLabel,
+      conversationTools,
+      model.toolSetup,
+      model.boundAgentTab,
+      paneSession.setError,
+      selectedToolId,
+      nativeFallbackRuntimes,
+      conversationToolCatalogError,
+      retryConversationToolCatalog,
+      chooseConversationTool,
+      setToolMenuOpen,
+    ]
+  )
+  const newChatToolSelector = useMemo(
+    () => (!hasTask && toolMenu ? <WorkbenchHarnessSelector {...toolMenu} /> : null),
+    [hasTask, toolMenu]
   )
   const transcriptLoading = paneSession.transcriptLoading
   const selectionSharingMounted = hasTask && paneVisible && workbenchVisible
@@ -347,6 +458,97 @@ function DesktopWorkbenchConversationSurface({
     submit: submitWorkbenchInput,
     setError: paneSession.setError,
   })
+  const { setInputForScope, scopeKey } = paneSession
+  const handleFillSupervisorDraft = useCallback(
+    (suggestion: { message: string }) => {
+      setInputForScope(scopeKey, suggestion.message)
+    },
+    [setInputForScope, scopeKey]
+  )
+  const handleAcceptSupervisorSuggestion = useCallback(
+    (suggestion: Parameters<typeof resolveTaskSupervisorSuggestion>[0]) =>
+      resolveTaskSupervisorSuggestion(suggestion, 'accepted'),
+    [resolveTaskSupervisorSuggestion]
+  )
+  const handleDismissSupervisorSuggestion = useCallback(
+    (suggestion: Parameters<typeof resolveTaskSupervisorSuggestion>[0]) =>
+      resolveTaskSupervisorSuggestion(suggestion, 'dismissed'),
+    [resolveTaskSupervisorSuggestion]
+  )
+  const reportScopedHandoffRetryError = useStableEvent(
+    (submittedScopeKey: string, error: unknown) => {
+      if (paneSession.scopeKey === submittedScopeKey) {
+        paneSession.setError(error instanceof Error ? error.message : String(error))
+      }
+    }
+  )
+  const { selectHandoffHarnessModel, missingHarnessModel, nativeCliSession } = model
+  const saveNewChatModel = useStableEvent((option: LocalHarnessModelOption | null) => {
+    if (!selectedHarnessPreference) return
+    setLocalHarnessModelKeys(current => ({
+      ...current,
+      [selectedHarnessPreference.id]: option?.key ?? null,
+    }))
+    const localHarnesses = localHarnessPreferences.map(preference =>
+      preference.id === selectedHarnessPreference.id
+        ? { ...preference, modelKey: option?.key ?? null }
+        : preference
+    )
+    void updateAppPreferences({ localHarnesses }).catch(error => {
+      console.error('Failed to save harness model selection:', error)
+      setCentralHarnessError(t('workbench.harness_model_save_failed', '编码工具模型选择保存失败'))
+    })
+  }, paneSession.scopeKey)
+  const harnessId = selectedHarnessPreference?.id
+  const workbenchPicker = useMemo(
+    () => ({
+      toolMenu: hasTask ? toolMenu : undefined,
+      nativeCliSession,
+      harness:
+        hasTask && activeNewChatLauncher !== 'conversation' && harnessId
+          ? {
+              harnessId,
+              models: harnessModelOptions,
+              selectedModel: selectedHarnessModel,
+              selectionUnavailable: missingHarnessModel,
+              onModelChange: (option: LocalHarnessModelOption | null) =>
+                selectHandoffHarnessModel(option?.key ?? null),
+            }
+          : undefined,
+    }),
+    [
+      hasTask,
+      toolMenu,
+      nativeCliSession,
+      activeNewChatLauncher,
+      harnessId,
+      harnessModelOptions,
+      selectedHarnessModel,
+      missingHarnessModel,
+      selectHandoffHarnessModel,
+    ]
+  )
+  const harnessModelSelector = useMemo(() => {
+    if (hasTask || activeNewChatLauncher === 'conversation' || !harnessId) return undefined
+    return (
+      <WorkbenchHarnessModelSelector
+        compact
+        harnessId={harnessId}
+        models={harnessModelOptions}
+        selectedModel={selectedHarnessModel}
+        selectionUnavailable={missingHarnessModel}
+        onModelChange={saveNewChatModel}
+      />
+    )
+  }, [
+    hasTask,
+    activeNewChatLauncher,
+    harnessId,
+    harnessModelOptions,
+    missingHarnessModel,
+    saveNewChatModel,
+    selectedHarnessModel,
+  ])
   const newTaskChat = useMemo(
     () =>
       parallelComposer.selection
@@ -543,6 +745,7 @@ function DesktopWorkbenchConversationSurface({
                 contentClassName={rightPanelExpanded ? 'invisible' : undefined}
                 messageListClassName={cn(DESKTOP_MESSAGE_LIST_CLASS, 'transition-none')}
                 layoutRevision={`${chatViewportLockedWidth ?? chatColumnWidth}:${chatColumnMaxWidth}:${environmentInfoPanelSpacerActive}`}
+                renderGapAfterMessage={renderHandoffGapAfterMessage}
                 contentFooter={
                   isCreatingWorktree ? (
                     <WorktreeCreationStatus className="py-8" />
@@ -650,12 +853,30 @@ function DesktopWorkbenchConversationSurface({
                                 {!showSequenceDuringApproval && supervisor && (
                                   <SupervisorSuggestionCards
                                     suggestions={supervisor.suggestions}
-                                    onAccept={suggestion =>
-                                      resolveTaskSupervisorSuggestion(suggestion, 'accepted')
+                                    onFillDraft={handleFillSupervisorDraft}
+                                    onAccept={handleAcceptSupervisorSuggestion}
+                                    onDismiss={handleDismissSupervisorSuggestion}
+                                  />
+                                )}
+                                {model.recoverableHandoffSegment && !pendingHandoffTarget && (
+                                  <HandoffRecoveryBanner
+                                    segment={model.recoverableHandoffSegment}
+                                    retrying={model.retryingHandoffSegment}
+                                    onRetry={() => {
+                                      const scopeKey = paneSession.scopeKey
+                                      void model.retryActiveHandoffSegment().catch(error => {
+                                        reportScopedHandoffRetryError(scopeKey, error)
+                                      })
+                                    }}
+                                  />
+                                )}
+                                {pendingHandoffTarget && (
+                                  <PendingHandoffBanner
+                                    targetLabel={
+                                      pendingHandoffTarget.modelLabel ??
+                                      pendingHandoffTarget.runtime
                                     }
-                                    onDismiss={suggestion =>
-                                      resolveTaskSupervisorSuggestion(suggestion, 'dismissed')
-                                    }
+                                    onRestoreOriginal={restoreOriginalTool}
                                   />
                                 )}
                                 <ScopedDraftChatInput
@@ -686,6 +907,7 @@ function DesktopWorkbenchConversationSurface({
                                   }
                                   projectWork={projectWork}
                                   showProjectWorkBar={false}
+                                  workbenchPicker={workbenchPicker}
                                   queuedMessages={paneQueuedMessages}
                                   guidanceMessages={paneGuidanceMessages}
                                   codeComments={paneSession.codeCommentContexts}
@@ -873,6 +1095,7 @@ function DesktopWorkbenchConversationSurface({
                       }
                       projectWork={emptyProjectWork}
                       projectWorkBarMiddleContext={projectSpaceContext}
+                      workbenchPicker={workbenchPicker}
                       projectWorkBarTrailingContext={newChatToolSelector}
                       toolbarLeadingContext={
                         presentation === 'popout' ? newChatToolSelector : undefined
@@ -888,34 +1111,9 @@ function DesktopWorkbenchConversationSurface({
                             onSelectModel={() => undefined}
                             onSelectModelOption={() => undefined}
                           />
-                        ) : activeNewChatLauncher !== 'conversation' &&
-                          selectedHarnessPreference ? (
-                          <WorkbenchHarnessModelSelector
-                            harnessId={selectedHarnessPreference.id}
-                            models={harnessModelOptions}
-                            selectedModel={selectedHarnessModel}
-                            onModelChange={model => {
-                              setLocalHarnessModelKeys(current => ({
-                                ...current,
-                                [selectedHarnessPreference.id]: model?.key ?? null,
-                              }))
-                              const localHarnesses = localHarnessPreferences.map(preference =>
-                                preference.id === selectedHarnessPreference.id
-                                  ? { ...preference, modelKey: model?.key ?? null }
-                                  : preference
-                              )
-                              void updateAppPreferences({ localHarnesses }).catch(error => {
-                                console.error('Failed to save harness model selection:', error)
-                                setCentralHarnessError(
-                                  t(
-                                    'workbench.harness_model_save_failed',
-                                    '编码工具模型选择保存失败'
-                                  )
-                                )
-                              })
-                            }}
-                          />
-                        ) : undefined
+                        ) : (
+                          harnessModelSelector
+                        )
                       }
                       showWorkspaceMenu={showComposerProjectMenuAction}
                       queuedMessages={paneQueuedMessages}

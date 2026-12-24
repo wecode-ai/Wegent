@@ -1,6 +1,7 @@
 import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
 import type { RuntimeTaskAddress, RuntimeWorkListResponse } from '@/types/api'
 import type { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
+import { isNewerRuntimeTaskSnapshotRevision } from '@/features/workbench/runtimeTaskLifecycle/projection'
 
 interface PaneContextObservation {
   active: boolean
@@ -24,15 +25,29 @@ function hasResolvedExecutionAddress(current: RuntimeTaskAddress, resolved: Runt
   )
 }
 
+function pickFresherRuntimeTaskSummary(
+  listedTask: ReturnType<typeof findRuntimeTask>,
+  lifecycleTask: ReturnType<typeof findRuntimeTask>
+) {
+  if (listedTask && lifecycleTask) {
+    return isNewerRuntimeTaskSnapshotRevision(
+      lifecycleTask.snapshotRevision,
+      listedTask.snapshotRevision
+    )
+      ? lifecycleTask
+      : listedTask
+  }
+  return listedTask ?? lifecycleTask ?? null
+}
+
 export function readDesktopPaneRuntimeTaskSummary(
   store: RuntimeTaskLifecycleStore,
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   address: RuntimeTaskAddress | null | undefined
 ) {
-  return (
-    findRuntimeTask(runtimeWork, address) ??
-    store.selectTask(store.getSnapshot(), address)?.task ??
-    null
+  return pickFresherRuntimeTaskSummary(
+    findRuntimeTask(runtimeWork, address),
+    store.selectTask(store.getSnapshot(), address)?.task ?? null
   )
 }
 
@@ -41,13 +56,22 @@ function buildPaneContext(
   runtimeTaskSummary: ReturnType<typeof findRuntimeTask>,
   connectionEventSubscriptions: unknown
 ) {
+  const handoffOrRuntimeTransitioned = Boolean(
+    currentRuntimeTask &&
+    runtimeTaskSummary &&
+    (runtimeTaskSummary.runtime !== currentRuntimeTask.runtime ||
+      runtimeTaskSummary.threadId === null ||
+      (runtimeTaskSummary.handoffCount ?? 0) > 0)
+  )
   const currentRuntimeConversationSource: RuntimeTaskAddress | null =
     currentRuntimeTask && runtimeTaskSummary
       ? {
           ...currentRuntimeTask,
           runtime: runtimeTaskSummary.runtime,
           workspacePath: runtimeTaskSummary.workspacePath || currentRuntimeTask.workspacePath,
-          threadId: runtimeTaskSummary.threadId ?? currentRuntimeTask.threadId,
+          threadId: handoffOrRuntimeTransitioned
+            ? (runtimeTaskSummary.threadId ?? undefined)
+            : (runtimeTaskSummary.threadId ?? currentRuntimeTask.threadId),
           runtimeHandle: runtimeTaskSummary.runtimeHandle ?? currentRuntimeTask.runtimeHandle,
         }
       : currentRuntimeTask
@@ -100,7 +124,7 @@ export function createDesktopPaneContextSource(store: RuntimeTaskLifecycleStore)
         if (snapshot && lifecycleSnapshot === next) return snapshot
         lifecycleSnapshot = next
         const lifecycleTask = store.selectTask(next, current)?.task
-        const summary = listedTask ?? lifecycleTask ?? null
+        const summary = pickFresherRuntimeTaskSummary(listedTask, lifecycleTask ?? null)
         const eventTask = lifecycleTask ?? summary ?? current
         const subscriptions = eventTask?.runtimeHandle?.connectionEventSubscriptions
         if (

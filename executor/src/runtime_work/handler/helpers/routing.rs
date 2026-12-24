@@ -638,7 +638,10 @@ fn runtime_event_request_from_link(link: &RuntimeTaskLink) -> ExecutionRequest {
     request
 }
 
-fn store_runtime_execution_request(runtime_handle: &mut Value, request: &ExecutionRequest) {
+pub(in crate::runtime_work::handler) fn store_runtime_execution_request(
+    runtime_handle: &mut Value,
+    request: &ExecutionRequest,
+) {
     let mut persisted = request.clone();
     persisted.task_id.clear();
     persisted.subtask_id.clear();

@@ -24,6 +24,7 @@ import {
   isRuntimeGoalSnapshotCurrent,
   reconcileRuntimeConversationQueueAfterTransportReplacement,
   runtimeConversationKey,
+  setRuntimeConversationHandoffSegments,
 } from '../runtimeConversationCache'
 import { subscribeSystemResume } from '@/desktop/systemResume'
 import {
@@ -62,7 +63,7 @@ const RECOVERY_MAX_RETRY_DELAY_MS = 30_000
 const ACTIVE_TURN_SETTLEMENT_CHECK_MS = 5_000
 
 interface LifecycleEventPayload {
-  task?: import('@/types/api').RuntimeTaskSummary
+  task?: import('@/types/api').RuntimeTaskSummary | null
   taskId?: string
   subtaskId?: string
   deviceId?: string
@@ -661,6 +662,16 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       onRuntimeSupervisorUpdated: payload => {
         const address = matchingLifecycleAddress(store, payload)
         if (address && payload.task) store.syncRuntimeTask(address, payload.task)
+      },
+      onRuntimeTaskHandoff: payload => {
+        const address = matchingLifecycleAddress(store, payload)
+        if (!address) return
+        if (payload.task) store.syncRuntimeTask(address, payload.task)
+        if (payload.segments && payload.segments.length > 0) {
+          setRuntimeConversationHandoffSegments(address, payload.segments)
+        } else if (payload.segment) {
+          setRuntimeConversationHandoffSegments(address, [payload.segment])
+        }
       },
       onRuntimeTurnUpdated: payload => {
         const address = matchingLifecycleAddress(store, payload)

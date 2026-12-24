@@ -483,7 +483,14 @@ impl RuntimeWorkRpcHandler {
         apply_runtime_payload_metadata(&mut request, payload);
         let task = runtime_task_id(payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required with commandId"))?;
-        let runtime = string_field(payload, "runtime").unwrap_or_else(|| "codex".to_owned());
+        let runtime = string_field(payload, "runtime")
+            .or_else(|| {
+                payload
+                    .get("handoffTarget")
+                    .or_else(|| payload.get("handoff_target"))
+                    .and_then(|target| string_field(target, "runtime"))
+            })
+            .unwrap_or_else(|| "codex".to_owned());
         let turn = SpawnTurnRequest {
             claude_edit: None,
             scoped_followup: None,

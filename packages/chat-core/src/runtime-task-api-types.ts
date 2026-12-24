@@ -1,3 +1,4 @@
+import type { LocalRuntimeExecutionInput } from './local-runtime-execution'
 import type { QuickPhraseMode } from './composer-quick-phrases'
 import type { ModelOptions, ModelType } from './models'
 import type {
@@ -35,6 +36,71 @@ export interface RuntimeExecutionState {
   error?: string | null
   outcome: 'succeeded' | 'failed' | 'cancelled' | null
   executionOutcome?: 'succeeded' | 'failed' | 'cancelled' | null
+}
+
+export type HandoffExecutionState =
+  | 'pending_launch'
+  | 'running'
+  | 'recovery_required'
+  | 'completed'
+  | 'failed'
+
+export interface HandoffContextMetadata {
+  reason: string
+  fromRuntime: string
+  fromModelLabel: string
+  estimatedTokens: number
+  tokenCap: number
+  omittedTurns: number
+  includedTurns: number
+  includedWorkspaceDiff: boolean
+}
+
+export interface HandoffSegmentRecord {
+  taskId: string
+  segmentSeq: number
+  segmentId: string
+  runtime: RuntimeName
+  providerInstanceId?: string | null
+  providerRevision?: string | null
+  modelLabel: string
+  nativeSessionId?: string | null
+  baselineCommitOid?: string | null
+  startOrdinal?: number | null
+  endOrdinal?: number | null
+  sourceClientMessageId?: string | null
+  firstTurnId?: string | null
+  executionState: HandoffExecutionState
+  handoffReason: string
+  handoffMeta?: HandoffContextMetadata | Record<string, unknown> | null
+  startedAt: number
+  endedAt?: number | null
+}
+
+export interface HandoffTargetPayload
+  extends Pick<LocalRuntimeExecutionInput, 'runtimeExecutablePath' | 'runtimePermissionMode'> {
+  expectedSegmentId?: string | null
+  runtime: RuntimeName
+  providerInstanceId?: string | null
+  modelSelection?: ModelSelectionConfig | null
+  modelOptions?: Record<string, string>
+  modelLabel?: string
+  permissionProfile?: unknown
+  reason?: 'provider_switch' | 'context_overflow' | 'device_handoff'
+}
+
+export interface RuntimeHandoffSegmentsResponse {
+  success: boolean
+  taskId: string
+  activeSegmentId?: string | null
+  segments: HandoffSegmentRecord[]
+  error?: string | null
+}
+
+export interface RuntimeHandoffRetryRequest {
+  address: RuntimeTaskAddress
+  segmentId: string
+  message: string
 }
 
 export interface RuntimeTaskSummary {
@@ -75,6 +141,10 @@ export interface RuntimeTaskSummary {
   children?: Record<string, unknown>[]
   supervisor?: RuntimeSupervisorState | null
   supervisorCompletionPending?: boolean
+  supervisorConfigRevision?: number
+  activeSegmentId?: string | null
+  activeSegmentSeq?: number | null
+  handoffCount?: number
 }
 
 export interface RuntimeProjectRef {
@@ -209,6 +279,8 @@ export interface RuntimeSendRequest {
   additional_context?: RuntimeAdditionalContext
   /** A guidance correction replaces an existing guidance row instead of adding a user message. */
   guidanceCorrection?: RuntimeGuidanceCorrection
+  /** Explicit portable handoff target for mid-thread execution tool switching. */
+  handoffTarget?: HandoffTargetPayload
 }
 
 export interface RuntimeGuidanceCorrection {
@@ -233,6 +305,9 @@ export interface RuntimeSendResponse {
   compaction_item_id?: string
   error?: string | null
   code?: string | null
+  replayed?: boolean
+  recoveryRequired?: boolean
+  segment?: HandoffSegmentRecord
 }
 
 export interface RuntimeTaskCancelRequest extends RuntimeTaskAddress {
@@ -263,6 +338,9 @@ export interface RuntimeGuidanceResponse {
   turn_id?: string
   error?: string | null
   code?: string | null
+  replayed?: boolean
+  recoveryRequired?: boolean
+  segment?: HandoffSegmentRecord
 }
 
 export type RuntimeGoalExecutionStatus = 'running' | 'recovering' | 'needsAttention'

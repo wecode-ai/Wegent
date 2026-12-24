@@ -220,7 +220,13 @@ export function ComposerToolbar({
         showSummary={showPermissionSummary}
         density="dense"
         {...selectedPermissionControls}
-        supportedModes={supportedPermissionModes ?? selectedPermissionControls.supportedModes}
+        supportedModes={
+          supportedPermissionModes && selectedPermissionControls.supportedModes
+            ? supportedPermissionModes.filter(mode =>
+                selectedPermissionControls.supportedModes?.includes(mode)
+              )
+            : (supportedPermissionModes ?? selectedPermissionControls.supportedModes)
+        }
         supportedCommandApprovals={commandApprovals}
         aiCommandApprovalHelp={aiCommandApprovalHelp}
         onCommandApprovalChange={

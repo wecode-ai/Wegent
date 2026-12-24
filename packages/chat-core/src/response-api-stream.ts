@@ -312,6 +312,26 @@ export function emitDecodedResponseApiEvent(
     return;
   }
 
+  if (eventName === "runtime.task.handoff") {
+    handlers.onRuntimeTaskHandoff?.({
+      ...base,
+      ...(data.task && typeof data.task === "object"
+        ? { task: data.task as RuntimeSupervisorEventPayload["task"] }
+        : {}),
+      segment:
+        data.segment && typeof data.segment === "object"
+          ? (data.segment as import("./runtime-task-api-types").HandoffSegmentRecord)
+          : null,
+      ...(Array.isArray(data.segments)
+        ? {
+            segments:
+              data.segments as import("./runtime-task-api-types").HandoffSegmentRecord[],
+          }
+        : {}),
+    });
+    return;
+  }
+
   if (eventName === "runtime.turn.updated") {
     const status = stringField(data, "status");
     if (status !== "started" && status !== "settled") return;

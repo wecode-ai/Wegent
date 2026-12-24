@@ -96,6 +96,13 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
         if let Some(keys) = payload.get("resourceEventKeys") {
             input["resourceEventKeys"] = keys.clone();
         }
+        if let Some(target) = payload
+            .get("handoffTarget")
+            .or_else(|| payload.get("handoff_target"))
+            .filter(|v| !v.is_null())
+        {
+            input["handoffTarget"] = target.clone();
+        }
         request
             .extra
             .insert("runtime_command_input".to_owned(), input);
@@ -220,12 +227,16 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
             .extra
             .insert("user_selected_skills".to_owned(), json!(skill_names));
     }
-    if let Some(additional_context) = payload
+    crate::runtime_work::api_context::strip_untrusted_portable_handoff_context(&mut request.extra);
+    if let Some(mut additional_context) = payload
         .get("additionalContext")
         .or_else(|| payload.get("additional_context"))
         .filter(|value| value.is_object())
         .cloned()
     {
+        if let Some(map) = additional_context.as_object_mut() {
+            map.remove(crate::runtime_work::api_context::PORTABLE_HANDOFF_CONTEXT_KEY);
+        }
         request
             .extra
             .insert("additionalContext".to_owned(), additional_context);
@@ -326,7 +337,13 @@ fn runtime_generated_user_message(payload: &Value) -> Option<Value> {
     let source = payload.get("source").filter(|value| value.is_object())?;
     if !matches!(
         string_field(source, "source").as_deref(),
-        Some("im" | "connection_event" | "connection_work" | "wework_control")
+        Some(
+            "im" | "connection_event"
+                | "connection_work"
+                | "wework_control"
+                | "supervisor"
+                | "handoff_retry"
+        )
     ) {
         return None;
     }
@@ -462,7 +479,7 @@ pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Va
     }
 }
 
-fn immutable_execution_origin(runtime_handle: &Value) -> bool {
+pub(crate) fn immutable_execution_origin(runtime_handle: &Value) -> bool {
     let Some(origin) = runtime_origin(runtime_handle) else {
         return false;
     };

@@ -25,12 +25,31 @@ export interface RuntimeTurnUpdatedPayload {
   status: RuntimeTurnUpdateStatus;
 }
 
+export type RuntimeSupervisorReviewMode = "fast" | "deep";
+export type RuntimeSupervisorTriggerMode =
+  | "interval"
+  | "on_turn_complete"
+  | "manual";
+
+export interface RuntimeSupervisorReviewTargets {
+  filePaths?: string[];
+  commitRange?: string;
+  includeUntracked?: boolean;
+}
+
 export interface RuntimeSupervisorState {
   mode: RuntimeSupervisorMode;
   status: RuntimeSupervisorStatus;
   instructions: string;
   modelSelection?: ModelSelectionConfig | null;
   intervalSeconds?: number;
+  reviewMode?: RuntimeSupervisorReviewMode;
+  triggerMode?: RuntimeSupervisorTriggerMode;
+  reviewTargets?: RuntimeSupervisorReviewTargets | null;
+  baselineCommitOid?: string | null;
+  maxAutoCorrectionsPerUserTurn?: number;
+  consecutiveAutoCorrections?: number;
+  dataEgressAcknowledged?: boolean;
   lastEvaluatedAt?: number | null;
   lastError?: string | null;
   suggestions: RuntimeSupervisorSuggestion[];
@@ -277,6 +296,16 @@ export interface ProjectTaskAssignedPayload {
   assignmentId?: string;
   recipientUserId?: string;
 }
+export interface RuntimeTaskHandoffEventPayload {
+  taskId?: string;
+  subtaskId?: string;
+  deviceId?: string;
+  runtime?: import("./runtime").RuntimeName;
+  segment?: import("./runtime-task-api-types").HandoffSegmentRecord | null;
+  segments?: import("./runtime-task-api-types").HandoffSegmentRecord[];
+  task?: import("./runtime-task-api-types").RuntimeTaskSummary | null;
+}
+
 export interface ChatStreamHandlers {
   scope?: ChatStreamScope;
   onChatStart?: (payload: ChatStartPayload) => void;
@@ -301,6 +330,7 @@ export interface ChatStreamHandlers {
   onRuntimeGoalUpdated?: (payload: RuntimeGoalEventPayload) => void;
   onRuntimeGoalCleared?: (payload: RuntimeGoalEventPayload) => void;
   onRuntimeSupervisorUpdated?: (payload: RuntimeSupervisorEventPayload) => void;
+  onRuntimeTaskHandoff?: (payload: RuntimeTaskHandoffEventPayload) => void;
   onRuntimeTurnUpdated?: (payload: RuntimeTurnUpdatedPayload) => void;
   onRuntimePlanUpdated?: (payload: RuntimePlanEventPayload) => void;
   onGuidanceApplied?: (payload: RuntimeGuidanceAppliedPayload) => void;

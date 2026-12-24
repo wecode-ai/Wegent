@@ -1,5 +1,6 @@
 import { dequal } from 'dequal'
 import {
+  advancesHandoffSegment,
   isRuntimeGoalExecutionActive,
   isRuntimeTaskAuthoritativeCompletion,
   isRuntimeTaskConfirmedActive,
@@ -102,7 +103,10 @@ export function reduceRuntimeTaskLifecycle(
               runtimeHandle: { ...event.task.runtimeHandle, origin: previousOrigin },
             }
           : event.task
-      if (event.task.executionState || state.task?.executionState) {
+      if (
+        event.task.executionState ||
+        (state.task?.executionState && !advancesHandoffSegment(state.task, task))
+      ) {
         return reduceNativeSnapshot(state, { ...event, task })
       }
       const goalExecutionActive = isRuntimeGoalExecutionActive(event.task)

@@ -28,6 +28,7 @@ export {
 import { isRecord } from "./runtime-transcript-blocks";
 import type {
   ChatStreamHandlers,
+  RuntimeTaskHandoffEventPayload,
   RuntimeTransportReplacedPayload,
   RuntimeWorkChangedPayload,
 } from "./runtime-stream-types";
@@ -136,6 +137,7 @@ export interface RuntimeTaskStreamHandlers {
   onRuntimeGoalUpdated?: (payload: RuntimeGoalEventPayload) => void;
   onRuntimeGoalCleared?: (payload: RuntimeGoalEventPayload) => void;
   onRuntimeSupervisorUpdated?: (payload: RuntimeSupervisorEventPayload) => void;
+  onRuntimeTaskHandoff?: (payload: RuntimeTaskHandoffEventPayload) => void;
   onRuntimeTurnUpdated?: (payload: RuntimeTurnUpdatedPayload) => void;
   onRuntimePlanUpdated?: (payload: RuntimePlanEventPayload) => void;
   onGuidanceApplied?: (payload: RuntimeGuidanceAppliedPayload) => void;
@@ -213,6 +215,10 @@ export interface RuntimeConversationStreamHandlers {
   onRuntimeSupervisorUpdated?: (
     address: RuntimeTaskAddress,
     payload: RuntimeSupervisorEventPayload,
+  ) => void;
+  onRuntimeTaskHandoff?: (
+    address: RuntimeTaskAddress,
+    payload: RuntimeTaskHandoffEventPayload,
   ) => void;
   onRuntimeTurnUpdated?: (
     address: RuntimeTaskAddress,
@@ -324,6 +330,8 @@ export function createRuntimeConversationStreamHandlers(
           handlers.onRuntimeGoalCleared?.(address, payload),
         onRuntimeSupervisorUpdated: (payload) =>
           handlers.onRuntimeSupervisorUpdated?.(address, payload),
+        onRuntimeTaskHandoff: (payload) =>
+          handlers.onRuntimeTaskHandoff?.(address, payload),
         onRuntimeTurnUpdated: (payload) =>
           handlers.onRuntimeTurnUpdated?.(address, payload),
         onRuntimePlanUpdated: (payload) =>
@@ -374,6 +382,8 @@ export function createRuntimeConversationStreamHandlers(
       forward(payload, (entry) => entry.onRuntimeGoalCleared?.(payload)),
     onRuntimeSupervisorUpdated: (payload) =>
       forward(payload, (entry) => entry.onRuntimeSupervisorUpdated?.(payload)),
+    onRuntimeTaskHandoff: (payload) =>
+      forward(payload, (entry) => entry.onRuntimeTaskHandoff?.(payload)),
     onRuntimeTurnUpdated: (payload) =>
       forward(payload, (entry) => entry.onRuntimeTurnUpdated?.(payload)),
     onRuntimePlanUpdated: (payload) =>
@@ -1292,6 +1302,10 @@ export function createRuntimeTaskStreamHandlers(
     onRuntimeSupervisorUpdated: (payload) => {
       if (!isRuntimeTaskStreamPayload(address, payload)) return;
       handlers.onRuntimeSupervisorUpdated?.(payload);
+    },
+    onRuntimeTaskHandoff: (payload) => {
+      if (!isRuntimeTaskStreamPayload(address, payload)) return;
+      handlers.onRuntimeTaskHandoff?.(payload);
     },
     onRuntimeTurnUpdated: (payload) => {
       if (!isRuntimeTaskStreamPayload(address, payload)) return;

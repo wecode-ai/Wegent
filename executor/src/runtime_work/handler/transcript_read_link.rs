@@ -136,7 +136,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(None);
         }
         let eligible = |link: &RuntimeTaskLink| {
-            link.runtime == "claude_code"
+            matches!(link.runtime.as_str(), "claude_code" | "acp")
                 && !link.has_platform_history()
                 && !link.ephemeral
                 && link.status != "interrupted"

@@ -188,6 +188,7 @@ impl RuntimeWorkRpcHandler {
         shell: PreparedShell<'_>,
     ) -> impl FnOnce() + Send + '_ {
         let PreparedShell {
+            provider_turn_id,
             session,
             journal_session,
             command: command_id,
@@ -199,8 +200,13 @@ impl RuntimeWorkRpcHandler {
         let (stopped_tx, stopped_rx) = oneshot::channel();
         let platform_task = platform_task.map(|task| (journal_session.clone(), task));
         let observed_at = super::robot_queue_rpc::next_runtime_status_observation();
-        let (generation, link) =
-            self.register_execution(session.to_owned(), cancel_tx, stopped_rx, platform_task);
+        let (generation, link) = self.register_execution(
+            session.to_owned(),
+            cancel_tx,
+            stopped_rx,
+            platform_task,
+            provider_turn_id,
+        );
         let guard = Arc::new(ScheduledTurnGuard::new(
             self.clone(),
             journal_session,
@@ -229,7 +235,8 @@ impl RuntimeWorkRpcHandler {
         cancel: oneshot::Sender<()>,
         stopped: oneshot::Receiver<()>,
     ) -> u64 {
-        let (generation, link) = self.register_execution(local_task_id, cancel, stopped, None);
+        let (generation, link) =
+            self.register_execution(local_task_id, cancel, stopped, None, None);
         if let Some(link) = link {
             self.project_runtime_link_status_now(&link);
         }
@@ -245,6 +252,7 @@ impl RuntimeWorkRpcHandler {
             String,
             Arc<dyn wegent_execution_contracts::ipc::PlatformTurn>,
         )>,
+        provider_turn_id: Option<String>,
     ) -> (u64, Option<RuntimeTaskLink>) {
         let execution_id = self.next_execution_id.fetch_add(1, Ordering::Relaxed);
         let control = ActiveLocalExecution {
@@ -277,6 +285,9 @@ impl RuntimeWorkRpcHandler {
             let _ = previous.cancel.send(());
         }
         let link = self.store.update_task(&local_task_id, |link| {
+            if let Some(id) = provider_turn_id.as_deref().filter(|id| !id.is_empty()) {
+                link.runtime_handle["lastTurnId"] = json!(id);
+            }
             crate::runtime_work::lifecycle::begin_native_request(link);
             apply_local_execution_state(link, true, None);
             let started_at = now_ms().max(link.updated_at.max(link.recency_at).saturating_add(1));
@@ -930,17 +941,22 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         execution_id: u64,
         result: &crate::agents::CodexAppServerTurn,
+        aborted_handoff_first_turn: bool,
         status: &str,
         recovered: bool,
         parent_turn: Option<&str>,
     ) -> bool {
+        let thread_id = (!aborted_handoff_first_turn).then(|| result.thread_id.clone());
         let outcome = Outcome::from_execution(&result.outcome);
         self.finish_local_task_with_update(local_task_id, execution_id, status, outcome, |link| {
             if let Some(turn) = parent_turn.filter(|turn| {
-                crate::runtime_work::lifecycle::native_execution_state(link).is_none_or(|state| {
-                    state.outcome.is_none()
-                        && state.latest_turn_id.as_deref().is_none_or(|id| id == *turn)
-                })
+                thread_id.is_some()
+                    && crate::runtime_work::lifecycle::native_execution_state(link).is_none_or(
+                        |state| {
+                            state.outcome.is_none()
+                                && state.latest_turn_id.as_deref().is_none_or(|id| id == *turn)
+                        },
+                    )
             }) {
                 super::stand_in_subagents::record_native_child_parent_outcome(
                     link,
@@ -949,10 +965,13 @@ impl RuntimeWorkRpcHandler {
                     matches!(&result.outcome, ExecutionOutcome::Completed { .. }),
                 );
             }
+            if thread_id.is_none() {
+                link.thread_id = None;
+            }
             if recovered {
-                apply_terminal_execution_state(link, Some(result.thread_id.clone()), status)
+                apply_terminal_execution_state(link, thread_id.clone(), status)
             } else {
-                complete_local_execution_link(link, Some(result.thread_id.clone()), status)
+                complete_local_execution_link(link, thread_id.clone(), status)
             }
         })
     }

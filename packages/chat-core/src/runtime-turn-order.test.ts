@@ -60,6 +60,17 @@ describe("latest-page reconciliation with itemless historical turns", () => {
 });
 
 describe("native positions mixed with streamed turns", () => {
+  it('keeps separate persisted turns when a page starts with a reused assistant item ID', () => {
+    const reply = (id: string, index: number): RuntimeConversationTurn => ({
+      id, position: index, runtimeMessageIndex: index, status: 'done',
+      items: [{ type: 'assistant_text', id: 'shared', content: id, createdAt: '' }],
+    })
+    const newer = reply('newer', 16)
+    const earlier = reply('earlier', 5)
+    const history = hydrateRuntimeConversationTurns([newer], [earlier], [])
+    expect(projectRuntimeConversationTurns(history).map(message => message.content))
+      .toEqual(['earlier', 'newer'])
+  })
   it('keeps overlapping rollout positions ordered across multiple history pages', () => {
     const current = { ...latest, position: 10 }
     const previous = { ...older, sessionOffset: -1, position: 100 }

@@ -63,6 +63,15 @@ export function useDesktopPaneConversationActions({
         instructions: config.instructions,
         modelSelection: config.modelSelection,
         intervalSeconds: config.intervalSeconds,
+        ...(config.reviewMode ? { reviewMode: config.reviewMode } : {}),
+        ...(config.triggerMode ? { triggerMode: config.triggerMode } : {}),
+        ...(config.reviewTargets !== undefined ? { reviewTargets: config.reviewTargets } : {}),
+        ...(config.maxAutoCorrectionsPerUserTurn !== undefined
+          ? { maxAutoCorrectionsPerUserTurn: config.maxAutoCorrectionsPerUserTurn }
+          : {}),
+        ...(config.dataEgressAcknowledged !== undefined
+          ? { dataEgressAcknowledged: config.dataEgressAcknowledged }
+          : {}),
       })
       if (!response.accepted) {
         throw new Error(response.error || t('workbench.supervisor_set_failed'))
@@ -180,13 +189,22 @@ export function useDesktopPaneConversationActions({
       mode: RuntimeSupervisorMode,
       instructions: string,
       modelSelection: ModelSelectionConfig | null,
-      intervalSeconds: number
+      intervalSeconds: number,
+      extra?: Pick<
+        TaskSupervisorConfig,
+        | 'reviewMode'
+        | 'triggerMode'
+        | 'reviewTargets'
+        | 'maxAutoCorrectionsPerUserTurn'
+        | 'dataEgressAcknowledged'
+      >
     ) => {
-      const config = {
+      const config: TaskSupervisorConfig = {
         mode,
         instructions,
         modelSelection,
         intervalSeconds,
+        ...(extra ?? {}),
       }
       if (!currentRuntimeTask) {
         setPendingSupervisorConfig(config)
@@ -231,19 +249,19 @@ export function useDesktopPaneConversationActions({
   const resolveTaskSupervisorSuggestion = useCallback(
     async (suggestion: RuntimeSupervisorSuggestion, status: 'accepted' | 'dismissed') => {
       if (!currentRuntimeTask || !runtimeWorkApi) return
-      if (status === 'accepted') {
-        await submitPaneInput(suggestion.message, { guideWhenBusy: true })
-      }
       const response = await runtimeWorkApi.resolveRuntimeSupervisor({
         address: currentRuntimeTask,
         suggestionId: suggestion.id,
         status,
+        ...(status === 'accepted'
+          ? { send: true, clientUserMessageId: `supervisor-accept-${suggestion.id}` }
+          : {}),
       })
       if (!response.accepted) {
         throw new Error(response.error || t('workbench.supervisor_resolve_failed'))
       }
     },
-    [currentRuntimeTask, runtimeWorkApi, submitPaneInput, t]
+    [currentRuntimeTask, runtimeWorkApi, t]
   )
   return {
     connectorAuthCard,

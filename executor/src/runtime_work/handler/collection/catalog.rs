@@ -262,12 +262,19 @@ impl RuntimeWorkRpcHandler {
             }
             pages += 1;
             fetched += data.len();
+            let candidates = data
+                .iter()
+                .filter_map(|thread| thread["id"].as_str().map(str::trim))
+                .collect::<Vec<_>>();
+            let Ok(frozen) = self.store.frozen_codex_threads(&candidates) else {
+                return (Vec::new(), false);
+            };
             threads.extend(data.drain(..).filter(|thread| {
                 thread["id"]
                     .as_str()
                     .map(str::trim)
                     .filter(|id| !id.is_empty())
-                    .is_none_or(|id| self.store.public_catalog_identity(id))
+                    .is_none_or(|id| !frozen.contains(id) && self.store.public_catalog_identity(id))
             }));
             cursor = string_field(&response, "nextCursor");
             if cursor.is_none() {

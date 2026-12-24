@@ -105,6 +105,8 @@ import type {
   RuntimeSupervisorResponse,
   RuntimeSupervisorRunNowRequest,
   RuntimeSupervisorSetRequest,
+  RuntimeHandoffRetryRequest,
+  RuntimeHandoffSegmentsResponse,
   RuntimeGoalStatus,
   RuntimeTaskAddress,
   RuntimeTaskArchiveResponse,
@@ -197,6 +199,7 @@ import { WEWORK_MIN_EXECUTOR_VERSION } from '@/lib/device-capabilities'
 import { LOCAL_EXECUTOR_PLACEHOLDER } from '@/lib/workbench-device'
 import { normalizeModelOptionAliases } from '@/lib/model-ui'
 import {
+  isClaudeCodeSupervisorSelection,
   isNativeSupervisorSelection,
   supervisorModelNeedsCodex,
   supportsSupervisorModelApi,
@@ -1210,13 +1213,28 @@ function buildSupervisorRuntimeModelConfig(
   if (isNativeSupervisorSelection(selection)) {
     throw new Error(i18n.t('workbench.supervisor_model_unavailable'))
   }
+  const isClaudeCode = isClaudeCodeSupervisorSelection(selection)
   const config = localRuntimeModelConfig(
-    'text',
+    isClaudeCode ? 'claude_code' : 'text',
     false,
     selection.modelName,
     selection.modelType,
     selection.options
   )
+  if (isClaudeCode) {
+    // Never overwrite `wework_model_kind: 'model-interface'` so Electron host secret
+    // materialization (`hasNativeModelReference`) still populates the real API key.
+    if (config.wework_model_kind !== 'model-interface') {
+      config.wework_model_kind = 'claude-code'
+    }
+    config.runtime = 'claude_code'
+    config.runnerModelRuntime = 'claude_code'
+    const rawModelId =
+      typeof config.model_id === 'string' && config.model_id.trim()
+        ? config.model_id.trim()
+        : selection.modelName
+    config.model_id = rawModelId.replace(/^claude_code:/, '')
+  }
   if (
     config.wework_model_kind === 'model-interface' &&
     !supportsSupervisorModelApi(config.upstream_api_format)
@@ -1754,7 +1772,6 @@ async function createLocalRuntimeSendPayload(
     ...(savedProjectId ? { cloudProjectId: savedProjectId } : {}),
     ...(data.modelOptions ? { modelOptions: normalizeModelOptionAliases(data.modelOptions) } : {}),
   }
-  const collaborationMode = runtimeCollaborationMode(normalizedData.modelOptions)
   const workspacePath = stringValue(data.address.workspacePath)
   const addressRecord = recordValue(normalizedData.address)
   const taskId = stringValue(addressRecord.taskId)
@@ -1772,7 +1789,43 @@ async function createLocalRuntimeSendPayload(
     taskId,
     ...(workspacePath ? { workspacePath } : {}),
   }
-  const runtime = runtimeForLocalAddress(normalizedAddress) ?? getDefaultRuntimeProvider().id
+  const handoffTarget = normalizedData.handoffTarget
+  const runtime = handoffTarget
+    ? normalizeRuntimeProviderId(handoffTarget.runtime)
+    : (runtimeForLocalAddress(normalizedAddress) ?? getDefaultRuntimeProvider().id)
+  const effectiveModelId = handoffTarget
+    ? (handoffTarget.modelSelection?.modelName ?? undefined)
+    : normalizedData.modelId
+  const effectiveModelType = handoffTarget
+    ? (handoffTarget.modelSelection?.modelType ?? undefined)
+    : (normalizedData.modelType ?? undefined)
+  // On cross-runtime handoff, never leak source-tool options (such as providerInstanceId
+  // from ACP or reasoning effort from Codex) into the target runtime's modelOptions.
+  // Preserve target options even on native-fallback tools where `modelSelection` is null,
+  // and map `handoffTarget.permissionProfile` back into `permissionMode` for client builders.
+  const handoffPermissionMode =
+    handoffTarget?.permissionProfile === ':read-only'
+      ? 'read-only'
+      : handoffTarget?.permissionProfile === ':workspace'
+        ? 'workspace-write'
+        : handoffTarget?.permissionProfile === ':danger-full-access'
+          ? 'full-access'
+          : undefined
+  const effectiveModelOptions = handoffTarget
+    ? normalizeModelOptionAliases({
+        ...(handoffPermissionMode ? { permissionMode: handoffPermissionMode } : {}),
+        ...(handoffTarget.modelOptions ?? {}),
+        ...(handoffTarget.modelSelection?.options ?? {}),
+        ...(runtime === 'acp' && handoffTarget.providerInstanceId
+          ? { providerInstanceId: handoffTarget.providerInstanceId }
+          : {}),
+      })
+    : normalizedData.modelOptions
+  if (effectiveModelOptions && runtime !== 'acp') {
+    delete effectiveModelOptions.providerInstanceId
+  }
+  const collaborationMode = runtimeCollaborationMode(effectiveModelOptions)
+  const isNewSegmentSession = Boolean(handoffTarget)
   const teamId = recordValue(handle.wegentTeam).id
   const wegentTeamId = typeof teamId === 'number' && teamId > 0 ? teamId : undefined
   const executionDeviceId = await executionDeviceFor(
@@ -1794,15 +1847,15 @@ async function createLocalRuntimeSendPayload(
             {
               schemaVersion: 3,
               wegentTeamId,
-              newSession: false,
+              newSession: isNewSegmentSession,
               deviceId: executionDeviceId ?? localDeviceId,
               workspacePath: workspacePath ?? undefined,
               taskId,
               runtime: normalizeRuntimeProviderId(runtime),
               message: normalizedData.message,
-              modelId: normalizedData.modelId,
-              modelType: normalizedData.modelType,
-              modelOptions: normalizedData.modelOptions,
+              modelId: effectiveModelId,
+              modelType: effectiveModelType,
+              modelOptions: effectiveModelOptions,
               attachments: normalizedData.attachments,
               additionalContext: normalizedData.additionalContext,
               cloudProjectId: normalizedData.cloudProjectId,
@@ -1817,16 +1870,24 @@ async function createLocalRuntimeSendPayload(
   const payload = { ...normalizedData } as Record<string, unknown>
   delete payload.modelId
   delete payload.modelType
+  if (handoffTarget) {
+    if (effectiveModelOptions && Object.keys(effectiveModelOptions).length > 0) {
+      payload.modelOptions = effectiveModelOptions
+    } else {
+      delete payload.modelOptions
+    }
+    delete payload.collaborationMode
+  }
   return {
     ...payload,
     taskId,
     address: normalizedAddress,
-    ...(normalizedData.modelId
+    ...(effectiveModelId
       ? {
           modelSelection: {
-            modelName: normalizedData.modelId,
-            modelType: normalizedData.modelType ?? null,
-            options: normalizedData.modelOptions ?? {},
+            modelName: effectiveModelId,
+            modelType: effectiveModelType ?? null,
+            options: effectiveModelOptions ?? {},
           },
         }
       : {}),
@@ -1843,12 +1904,18 @@ async function createLocalRuntimeSendPayload(
       (await buildLocalRuntimeExecutionRequest({
         taskId,
         runtime,
+        ...(runtime === 'claude_code' && handoffTarget
+          ? {
+              runtimeExecutablePath: handoffTarget.runtimeExecutablePath,
+              runtimePermissionMode: handoffTarget.runtimePermissionMode,
+            }
+          : {}),
         title: taskId,
         message: normalizedData.message,
         turnSeed,
-        modelId: normalizedData.modelId,
-        modelType: normalizedData.modelType,
-        modelOptions: normalizedData.modelOptions,
+        modelId: effectiveModelId,
+        modelType: effectiveModelType,
+        modelOptions: effectiveModelOptions,
         cloudModelGateway,
         resolveProxy,
         attachments: normalizedData.attachments,
@@ -1859,7 +1926,7 @@ async function createLocalRuntimeSendPayload(
         executionDeviceId,
         workspacePath,
         workspaceSource: 'local_path',
-        newSession: false,
+        newSession: isNewSegmentSession,
         clientUserMessageId: normalizedData.clientUserMessageId,
         ephemeral: data.ephemeral,
         requireLocalCodexCatalog,
@@ -2475,8 +2542,12 @@ export function createRuntimeWorkApiFromIpc(
   const prepareAddressModel = (deviceId: string, data: RuntimeSendRequest) =>
     prepareRuntimeModel({
       deviceId,
-      runtime: runtimeForLocalAddress(data.address) ?? undefined,
-      modelId: data.modelId,
+      runtime: data.handoffTarget
+        ? normalizeRuntimeProviderId(data.handoffTarget.runtime)
+        : (runtimeForLocalAddress(data.address) ?? undefined),
+      modelId: data.handoffTarget
+        ? (data.handoffTarget.modelSelection?.modelName ?? undefined)
+        : data.modelId,
     })
 
   const prepareRuntimeMessagePayload = async (data: RuntimeSendRequest, deviceId: string) => {
@@ -2900,6 +2971,122 @@ export function createRuntimeWorkApiFromIpc(
       data: RuntimeSupervisorResolveRequest
     ): Promise<RuntimeSupervisorResponse> {
       return requestWithLocalDevice('runtime.tasks.supervisor.resolve', data)
+    },
+    listHandoffSegments(address: RuntimeTaskAddress): Promise<RuntimeHandoffSegmentsResponse> {
+      return requestWithLocalDevice('runtime.tasks.handoff.segments', {
+        taskId: address.taskId,
+        address,
+      })
+    },
+    async retryHandoffSegment(data: RuntimeHandoffRetryRequest): Promise<RuntimeSendResponse> {
+      const deviceId = await resolveDeviceId({ address: data.address })
+      const runtime = runtimeForLocalAddress(data.address) ?? getDefaultRuntimeProvider().id
+      const handle = data.address.runtimeHandle as
+        | {
+            modelSelection?: {
+              modelName?: string
+              modelType?: ModelType | null
+              options?: Record<string, string>
+            }
+            modelOptions?: Record<string, string>
+            providerInstanceId?: string
+            runtimePermissionProfile?: string
+            wegentTeam?: { id?: number }
+            executionDeviceId?: string
+          }
+        | null
+        | undefined
+      const modelSelection = handle?.modelSelection
+      if (
+        !(await prepareRuntimeModel({
+          deviceId,
+          runtime,
+          modelId: modelSelection?.modelName ?? undefined,
+        }))
+      ) {
+        throw modelCatalogSyncCancelled()
+      }
+      const persistedPermissionMode =
+        handle?.runtimePermissionProfile === ':read-only'
+          ? 'read-only'
+          : handle?.runtimePermissionProfile === ':workspace'
+            ? 'workspace-write'
+            : handle?.runtimePermissionProfile === ':danger-full-access'
+              ? 'full-access'
+              : undefined
+      const modelOptions: Record<string, string> | undefined =
+        modelSelection?.options ||
+        handle?.modelOptions ||
+        handle?.providerInstanceId ||
+        persistedPermissionMode
+          ? normalizeModelOptionAliases({
+              ...(persistedPermissionMode ? { permissionMode: persistedPermissionMode } : {}),
+              ...(handle?.modelOptions ?? {}),
+              ...(modelSelection?.options ?? {}),
+              ...(handle?.providerInstanceId && runtime === 'acp'
+                ? { providerInstanceId: handle.providerInstanceId }
+                : {}),
+            })
+          : undefined
+      if (modelOptions && runtime !== 'acp') {
+        delete modelOptions.providerInstanceId
+      }
+      const teamId = recordValue(handle?.wegentTeam).id
+      const wegentTeamId = typeof teamId === 'number' && teamId > 0 ? teamId : undefined
+      const executionDeviceId = await executionDeviceFor(
+        {
+          wegentTeamId,
+          executionDeviceId: stringValue(handle?.executionDeviceId) ?? undefined,
+        },
+        options
+      )
+      const materializedExecutionRequest = wegentTeamId
+        ? (
+            await materializeTeamRuntimeTask(
+              {
+                schemaVersion: 3,
+                wegentTeamId,
+                newSession: true,
+                deviceId: executionDeviceId ?? deviceId,
+                workspacePath: stringValue(data.address.workspacePath) ?? undefined,
+                taskId: data.address.taskId,
+                runtime: normalizeRuntimeProviderId(runtime),
+                message: data.message,
+                modelId: modelSelection?.modelName ?? undefined,
+                modelType: modelSelection?.modelType ?? undefined,
+                modelOptions,
+              },
+              options.materializeRuntimeTask
+            )
+          ).payload.executionRequest
+        : null
+      const executionRequest =
+        materializedExecutionRequest ??
+        (await buildLocalRuntimeExecutionRequest({
+          taskId: data.address.taskId,
+          runtime,
+          title: data.address.taskId,
+          message: data.message,
+          turnSeed: createRuntimeTurnSeed(),
+          cloudModelGateway: options.cloudModelGateway,
+          resolveProxy,
+          localDeviceId: deviceId,
+          workspacePath: stringValue(data.address.workspacePath),
+          workspaceSource: 'local_path',
+          ...(modelSelection?.modelName ? { modelId: modelSelection.modelName } : {}),
+          ...(modelSelection?.modelType ? { modelType: modelSelection.modelType } : {}),
+          ...(modelOptions ? { modelOptions } : {}),
+          newSession: true,
+          requireLocalCodexCatalog,
+          user,
+        }))
+      return requestWithLocalDevice('runtime.tasks.handoff.retry', {
+        taskId: data.address.taskId,
+        address: data.address,
+        segmentId: data.segmentId,
+        message: data.message,
+        executionRequest,
+      })
     },
     openRuntimeWorkspace(data: RuntimeWorkspaceOpenRequest): Promise<RuntimeWorkspaceOpenResponse> {
       return requestWithLocalDevice('runtime.workspaces.open', data)

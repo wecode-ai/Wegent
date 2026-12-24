@@ -1507,6 +1507,23 @@ export function createHybridWorkbenchServices(
     resolveRuntimeSupervisor(data) {
       return routeByAddress(data.address).resolveRuntimeSupervisor(data)
     },
+    listHandoffSegments(address) {
+      return (
+        routeByAddress(address).listHandoffSegments?.(address) ??
+        Promise.resolve({
+          success: true,
+          taskId: address.taskId,
+          activeSegmentId: null,
+          segments: [],
+        })
+      )
+    },
+    retryHandoffSegment(data) {
+      return (
+        routeByAddress(data.address).retryHandoffSegment?.(data) ??
+        Promise.resolve({ accepted: false, taskId: data.address.taskId, code: 'unsupported' })
+      )
+    },
     openRuntimeWorkspace(data: RuntimeWorkspaceOpenRequest) {
       return runtimeApiForDevice(data.deviceId).then(api => api.openRuntimeWorkspace(data))
     },
@@ -2602,6 +2619,7 @@ function filterRuntimeChatStreamHandlers(
     onRuntimeGoalCleared: route(handlers.onRuntimeGoalCleared),
     onRuntimeMessageSequenceChanged: route(handlers.onRuntimeMessageSequenceChanged),
     onRuntimeSupervisorUpdated: route(handlers.onRuntimeSupervisorUpdated),
+    onRuntimeTaskHandoff: route(handlers.onRuntimeTaskHandoff),
     onRuntimeTurnUpdated: route(handlers.onRuntimeTurnUpdated),
     onRuntimePlanUpdated: route(handlers.onRuntimePlanUpdated),
     onGuidanceApplied: route(handlers.onGuidanceApplied),

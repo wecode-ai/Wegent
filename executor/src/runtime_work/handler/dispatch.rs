@@ -546,11 +546,17 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.supervisor.clear" => {
                 boxed_rpc(move || async move { self.clear_task_supervisor(payload).await })
             }
-            "runtime.tasks.supervisor.run_now" => {
+            "runtime.tasks.supervisor.run_now" | "runtime.tasks.supervisor.review_now" => {
                 boxed_rpc(move || async move { self.run_task_supervisor_now(payload).await })
             }
             "runtime.tasks.supervisor.resolve" => {
                 boxed_rpc(move || async move { self.resolve_task_supervisor(payload).await })
+            }
+            "runtime.tasks.handoff.segments" => {
+                boxed_rpc(move || async move { self.list_handoff_segments(payload).await })
+            }
+            "runtime.tasks.handoff.retry" => {
+                boxed_rpc(move || async move { self.retry_handoff_segment(payload).await })
             }
             "runtime.keybindings.get" => {
                 boxed_rpc(move || async move { self.get_keybindings().await })

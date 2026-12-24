@@ -31,6 +31,8 @@ import type {
   RuntimeSupervisorResponse,
   RuntimeSupervisorRunNowRequest,
   RuntimeSupervisorSetRequest,
+  RuntimeHandoffRetryRequest,
+  RuntimeHandoffSegmentsResponse,
   RuntimeIMNotificationSettingsResponse,
   RuntimeArchiveProjectConversationsRequest,
   RuntimeArchivedConversationBulkRequest,
@@ -256,6 +258,21 @@ export function createRuntimeWorkApi(client: HttpClient) {
       data: RuntimeSupervisorResolveRequest
     ): Promise<RuntimeSupervisorResponse> {
       return client.post('/runtime-work/supervisor/resolve', data)
+    },
+    listHandoffSegments(address: RuntimeTaskAddress): Promise<RuntimeHandoffSegmentsResponse> {
+      return Promise.resolve({
+        success: true,
+        taskId: address.taskId,
+        activeSegmentId: null,
+        segments: [],
+      })
+    },
+    retryHandoffSegment(data: RuntimeHandoffRetryRequest): Promise<RuntimeSendResponse> {
+      return Promise.resolve({
+        accepted: false,
+        taskId: data.address.taskId,
+        code: 'remote_control_disabled',
+      })
     },
     openRuntimeWorkspace(data: RuntimeWorkspaceOpenRequest): Promise<RuntimeWorkspaceOpenResponse> {
       return client.post('/runtime-work/workspaces/open', data)

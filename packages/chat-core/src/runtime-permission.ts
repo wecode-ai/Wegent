@@ -38,6 +38,21 @@ export function runtimePermissionProfile(mode: RuntimePermissionMode): string {
   }
 }
 
+export function runtimePermissionModeFromProfile(
+  profile: unknown,
+): RuntimePermissionMode | null {
+  switch (profile) {
+    case ":read-only":
+      return "read-only";
+    case ":workspace":
+      return "workspace-write";
+    case ":danger-full-access":
+      return "full-access";
+    default:
+      return null;
+  }
+}
+
 export const RUNTIME_COMMAND_APPROVAL_OPTION = "commandApproval";
 
 export const RUNTIME_COMMAND_APPROVAL_MODES = [

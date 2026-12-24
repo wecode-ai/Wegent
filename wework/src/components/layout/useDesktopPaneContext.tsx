@@ -234,7 +234,7 @@ export function useDesktopPaneContext({
       },
       setRuntimeTaskSelectedModelAndOptions: (
         address: NonNullable<typeof currentRuntimeTask>,
-        model: (typeof splitModels)[number],
+        model: (typeof splitModels)[number] | null,
         options: typeof splitSelectedModelOptions
       ) => {
         splitSetRuntimeTaskSelectedModelAndOptions(address, model, options)

@@ -64,17 +64,21 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn native_task_holds_capacity(&self, task_id: &str) -> bool {
         self.store
-            .read_task(task_id, |link| {
-                link.runtime == "codex"
-                    && native_execution_state(link).is_some_and(|state| {
-                        state.process_generation.is_some()
-                            && state.phase != NativeExecutionPhase::Idle
-                            && !state.awaits_admission()
-                    })
-            })
+            .read_task(task_id, native_task_holds_capacity_for_link)
             .unwrap_or(false)
     }
+}
 
+pub(super) fn native_task_holds_capacity_for_link(link: &RuntimeTaskLink) -> bool {
+    link.runtime == "codex"
+        && native_execution_state(link).is_some_and(|state| {
+            state.process_generation.is_some()
+                && state.phase != NativeExecutionPhase::Idle
+                && !state.awaits_admission()
+        })
+}
+
+impl RuntimeWorkRpcHandler {
     pub(super) fn release_settled_native_capacity(
         &self,
         task_id: &str,
@@ -634,6 +638,62 @@ impl RuntimeWorkRpcHandler {
             })
         }) {
             self.mark_active_local_execution_native_turn_settled(task_id, execution_id);
+        }
+        if owned_turn && settling_execution_id.is_some() {
+            if let Some(ref codex_result) = result {
+                if request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                    == Some(&Value::Bool(true))
+                {
+                    if let (Some(segment_id), Some(tok)) = (
+                        request
+                            .extra
+                            .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
+                            .and_then(Value::as_str),
+                        request
+                            .extra
+                            .get("handoffLaunchToken")
+                            .and_then(Value::as_str),
+                    ) {
+                        let completed = matches!(
+                            codex_result.outcome,
+                            ExecutionOutcome::Completed { .. }
+                                | ExecutionOutcome::WaitingForUserInput { .. }
+                        );
+                        let thread = (!codex_result.thread_id.trim().is_empty())
+                            .then_some(codex_result.thread_id.as_str());
+                        if completed {
+                            if let Some(tid) = thread {
+                                if self
+                                    .store
+                                    .bind_handoff_segment_native_session_fenced(
+                                        task_id, segment_id, tid, tok,
+                                    )
+                                    .unwrap_or(false)
+                                {
+                                    if let Ok(Some(account_scope)) =
+                                        self.store.sync_enrollment(task_id)
+                                    {
+                                        let _ = self.store.bind_handoff_lineage_session(
+                                            task_id,
+                                            segment_id,
+                                            &account_scope,
+                                            &request.subtask_id,
+                                            tid,
+                                        );
+                                    }
+                                    self.finish_handoff_segment_fenced(
+                                        task_id,
+                                        segment_id,
+                                        crate::runtime_work::store::HandoffExecutionState::Completed,
+                                        Some(tid),
+                                        tok,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         let terminal_snapshot = (owned_turn && result.is_some()).then(|| link.clone());
         self.publish_native_execution(task_id, request, link);

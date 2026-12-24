@@ -13,6 +13,7 @@ export {
 } from '@wegent/collaboration/conversation/conversationViewportCache'
 import type { RuntimePaneMessageAction } from './runtimePaneMessages'
 import type {
+  HandoffSegmentRecord,
   RuntimeGoal,
   RuntimeGuidanceAppliedPayload,
   RuntimePlanEventPayload,
@@ -65,6 +66,7 @@ import {
   metadataByConversation,
   MAX_RUNTIME_SUBAGENT_STATUSES,
   notifyRuntimeConversation,
+  notifyRuntimeConversationMetadata,
   scheduleStreamingConversationNotification,
   projectedMessagesByConversation,
   queuedMessagesByConversation,
@@ -81,9 +83,11 @@ import {
 export {
   cacheRuntimeConversationQueuedMessagesByKey,
   getRuntimeConversationCacheStats,
+  getRuntimeConversationMessageStructureRevision,
   isRuntimeConversationArchived,
   runtimeConversationKey,
   subscribeRuntimeConversation,
+  subscribeRuntimeConversationMetadata,
   syncRuntimeConversationDeviceAliases,
   type RuntimeConversationMetadata,
 } from './runtimeConversationCacheStore'
@@ -120,10 +124,100 @@ export function beginRuntimeConversationOperation(
   }
 }
 
+export const EMPTY_HANDOFF_SEGMENTS: readonly HandoffSegmentRecord[] = []
+
 export const EMPTY_RUNTIME_CONVERSATION_METADATA: RuntimeConversationMetadata = {
   goal: null,
   taskPlan: null,
   subagentStatuses: [],
+  handoffSegments: EMPTY_HANDOFF_SEGMENTS,
+}
+
+const handoffStateOrder = {
+  pending_launch: 0,
+  running: 1,
+  recovery_required: 2,
+  failed: 3,
+  completed: 4,
+}
+
+function retryAttempt(segment: HandoffSegmentRecord): number {
+  const attempt = (segment.handoffMeta as { retryAttempt?: unknown } | null)?.retryAttempt
+  return typeof attempt === 'number' && Number.isSafeInteger(attempt) ? attempt : 0
+}
+
+function shouldReplaceSegment(a: HandoffSegmentRecord, b: HandoffSegmentRecord): boolean {
+  if (a.segmentId !== b.segmentId || a.endedAt != null) return false
+  const attemptDelta = retryAttempt(b) - retryAttempt(a)
+  if (attemptDelta !== 0) return attemptDelta > 0
+  if (a.firstTurnId && b.firstTurnId !== a.firstTurnId) return false
+  if (a.nativeSessionId && b.nativeSessionId !== a.nativeSessionId) return false
+  const stateDelta = handoffStateOrder[b.executionState] - handoffStateOrder[a.executionState]
+  if (stateDelta !== 0) return stateDelta > 0
+  return (
+    a.nativeSessionId !== b.nativeSessionId ||
+    a.firstTurnId !== b.firstTurnId ||
+    a.sourceClientMessageId !== b.sourceClientMessageId ||
+    a.startOrdinal !== b.startOrdinal ||
+    a.endedAt !== b.endedAt ||
+    a.endOrdinal !== b.endOrdinal
+  )
+}
+
+export function getRuntimeConversationHandoffSegments(
+  address: RuntimeTaskAddress
+): readonly HandoffSegmentRecord[] {
+  return (
+    metadataByConversation.get(runtimeConversationKey(address))?.handoffSegments ??
+    EMPTY_HANDOFF_SEGMENTS
+  )
+}
+
+function mergeHandoffSegments(
+  current: readonly HandoffSegmentRecord[],
+  incoming: readonly HandoffSegmentRecord[]
+): readonly HandoffSegmentRecord[] {
+  if (!incoming.length) return current
+  // Complete histories are indexed by sequence. A viewer can receive a suffix
+  // before its first snapshot, so use an ordered lookup for gaps.
+  let updated: HandoffSegmentRecord[] | undefined
+  for (const segment of incoming) {
+    const records = updated ?? current
+    let index = segment.segmentSeq
+    if (
+      index > records.length ||
+      (index < records.length && records[index]?.segmentSeq !== index) ||
+      (index === records.length && records.length && records[index - 1].segmentSeq !== index - 1)
+    ) {
+      let end = records.length
+      index = 0
+      while (index < end) {
+        const middle = Math.floor((index + end) / 2)
+        if (records[middle].segmentSeq < segment.segmentSeq) index = middle + 1
+        else end = middle
+      }
+    }
+    const previous = records[index]
+    if (previous?.segmentSeq === segment.segmentSeq) {
+      if (!shouldReplaceSegment(previous, segment)) continue
+      updated ??= current.slice()
+      updated[index] = segment
+    } else {
+      updated ??= current.slice()
+      updated.splice(index, 0, segment)
+    }
+  }
+  return updated ?? current
+}
+
+export function setRuntimeConversationHandoffSegments(
+  address: RuntimeTaskAddress,
+  segments: readonly HandoffSegmentRecord[]
+): void {
+  updateRuntimeConversationMetadata(address, current => {
+    const next = mergeHandoffSegments(current.handoffSegments, segments)
+    return next === current.handoffSegments ? current : { ...current, handoffSegments: next }
+  })
 }
 
 export function getRuntimeConversationMetadata(
@@ -304,7 +398,8 @@ export function completeRuntimeConversationHydration(
   snapshotTurns: RuntimeConversationTurn[],
   threadId?: string | null,
   supersededTurnIds: string[] = [],
-  loadedRanges: LoadedTranscriptRange[] = EMPTY_LOADED_TRANSCRIPT_RANGES
+  loadedRanges: LoadedTranscriptRange[] = EMPTY_LOADED_TRANSCRIPT_RANGES,
+  handoffSegments?: readonly HandoffSegmentRecord[]
 ): WorkbenchMessage[] {
   const key = runtimeConversationKey(address)
   const hydration = hydrationByConversation.get(key)
@@ -316,9 +411,43 @@ export function completeRuntimeConversationHydration(
   ])
   if (superseded.size > 0) supersededTurnIdsByConversation.set(key, superseded)
 
+  // After a switch to Codex the first native page can cover only the tail
+  // of the cached history. Its earlier pages now precede that same native session.
+  let local = turnsByConversation.get(key) ?? []
+  const boundary = snapshotTurns[0]
+  if (
+    boundary?.sessionOffset === -1 &&
+    boundary.runtimeMessageIndex !== undefined &&
+    local[0]?.sessionOffset === undefined &&
+    local[0]?.runtimeMessageIndex !== undefined &&
+    local[0].runtimeMessageIndex < boundary.runtimeMessageIndex
+  ) {
+    const start = boundary.runtimeMessageIndex
+    local = local.map(turn =>
+      turn.sessionOffset === undefined &&
+      turn.runtimeMessageIndex !== undefined &&
+      turn.runtimeMessageIndex < start
+        ? { ...turn, sessionOffset: -1 }
+        : turn
+    )
+  } else if (
+    boundary?.runtimeMessageIndex !== undefined &&
+    boundary.sessionOffset === undefined &&
+    local[0]?.sessionOffset === -1 &&
+    local[0].runtimeMessageIndex !== undefined
+  ) {
+    // On return to a cached provider the page uses task-wide indexes again.
+    // Discard session-local positions before merging, otherwise the smaller
+    // native position wins over the correct index of the newly frozen turn.
+    local = local.map(turn => ({
+      ...turn,
+      sessionOffset: undefined,
+      position: turn.runtimeMessageIndex,
+    }))
+  }
   let prepended: RuntimeConversationTurn[] | undefined
   const turns = hydrateRuntimeConversationTurns(
-    turnsByConversation.get(key) ?? [],
+    local,
     snapshotTurns,
     hydration.bufferedActions,
     !changedThread,
@@ -334,8 +463,23 @@ export function completeRuntimeConversationHydration(
       key,
       mergeTranscriptRanges(getRuntimeConversationLoadedRanges(address), loadedRanges)
     )
+  let handoffMetadataChanged = false
+  if (Array.isArray(handoffSegments)) {
+    const current = metadataByConversation.get(key) ?? EMPTY_RUNTIME_CONVERSATION_METADATA
+    const normalized = mergeHandoffSegments(current.handoffSegments, handoffSegments)
+    if (normalized !== current.handoffSegments) {
+      cacheBoundedEntry(metadataByConversation, key, {
+        ...current,
+        handoffSegments: normalized,
+      })
+      handoffMetadataChanged = true
+    }
+  }
   cancelPendingStreamingNotification(key)
   notifyRuntimeConversation(key)
+  if (handoffMetadataChanged) {
+    notifyRuntimeConversationMetadata(key)
+  }
   return projectRuntimeConversationMessages(key, turns)
 }
 
@@ -497,7 +641,13 @@ export function applyRuntimeConversationAction(
   const cacheStartedAt = measureStart ? performance.now() : 0
   // A pending composer input has no prior transcript entry to invalidate.
   const changed = interruption || action.type === 'reset' ? undefined : (action.subtaskId ?? [])
-  cacheRuntimeConversationTurns(key, nextTurns, changed)
+  const streamingContentOnly =
+    nextTurns.length === currentTurns.length &&
+    (action.type === 'assistant_chunk' ||
+      action.type === 'block_created' ||
+      action.type === 'block_updated' ||
+      action.type === 'file_changes_updated')
+  cacheRuntimeConversationTurns(key, nextTurns, changed, !streamingContentOnly)
   const publishStartedAt = measureStart ? performance.now() : 0
   publishRuntimeConversationAction(key, action, nextTurns)
   if (measureStart) {
@@ -987,6 +1137,7 @@ function updateRuntimeConversationMetadata(
   if (next === current) return
   cacheBoundedEntry(metadataByConversation, key, next)
   notifyRuntimeConversation(key)
+  notifyRuntimeConversationMetadata(key)
 }
 
 function updateRuntimeSubagentStatuses(

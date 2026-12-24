@@ -8,6 +8,8 @@ import {
   clearRuntimeConversationCacheForTests,
   evictRuntimeConversation,
   getRuntimeConversationLoadedRanges,
+  getRuntimeConversationHandoffSegments,
+  setRuntimeConversationHandoffSegments,
   getRuntimeConversationTurns,
   subscribeRuntimeConversation,
   syncRuntimeConversationDeviceAliases,
@@ -47,6 +49,98 @@ function deferred<T>() {
   return { promise, resolve }
 }
 afterEach(clearRuntimeConversationCacheForTests)
+
+test('retains earlier cached turns before a partial frozen page when switching to Codex', async () => {
+  const turn = (id: string, index: number) => ({
+    id,
+    status: 'done',
+    messageIndex: index,
+    position: index,
+    items: [{ type: 'assistant_text' as const, id: id + '-answer', content: id }],
+  })
+  const first = turn('first', 0)
+  const second = turn('second', 2)
+  await synchronizeRuntimeConversation(
+    async () => ({ ...response(''), runtime: 'claude_code', turns: [first, second] }),
+    address
+  )
+  await synchronizeRuntimeConversation(
+    async () => ({
+      ...response(''),
+      threadId: 'new',
+      turns: [
+        { ...second, sessionOffset: -1 },
+        { ...turn('current', 0), messageIndex: undefined },
+      ],
+    }),
+    address
+  )
+  expect(getRuntimeConversationTurns(address).map(t => t.id)).toEqual([
+    'first',
+    'second',
+    'current',
+  ])
+  await synchronizeRuntimeConversation(
+    async () => ({
+      ...response(''),
+      runtime: 'claude_code',
+      turns: [second, turn('current', 4), turn('next', 6)],
+    }),
+    address
+  )
+  expect(getRuntimeConversationTurns(address).map(t => t.id)).toEqual([
+    'first',
+    'second',
+    'current',
+    'next',
+  ])
+})
+
+test('merges a switch during a slow snapshot and only reuses complete handoff history', async () => {
+  const segment = (segmentSeq: number) => ({
+    taskId: address.taskId,
+    segmentSeq,
+    segmentId: String(segmentSeq),
+    runtime: 'codex' as const,
+    modelLabel: 'Example',
+    executionState: 'completed' as const,
+    handoffReason: 'provider_switch',
+    startedAt: segmentSeq,
+  })
+  const started = deferred<boolean>()
+  const pending = deferred<RuntimeTranscriptResponse>()
+  const slow = synchronizeRuntimeConversation(async () => {
+    started.resolve(true)
+    return pending.promise
+  }, address)
+  await started.promise
+  setRuntimeConversationHandoffSegments(address, [{ ...segment(1), endedAt: 2 }, segment(2)])
+  pending.resolve({ ...response('previous'), handoffSegments: [segment(0), segment(1)] })
+  await slow
+  expect(getRuntimeConversationHandoffSegments(address)).toEqual([
+    segment(0),
+    { ...segment(1), endedAt: 2 },
+    segment(2),
+  ])
+  await synchronizeRuntimeConversation(async request => {
+    expect(request.knownCompletedHandoffSegmentId).toBe('2')
+    return response('latest')
+  }, address)
+  expect(getRuntimeConversationHandoffSegments(address)).toHaveLength(3)
+  const failed = { ...segment(3), firstTurnId: 'old', executionState: 'failed' as const }
+  setRuntimeConversationHandoffSegments(address, [failed])
+  setRuntimeConversationHandoffSegments(address, [{ ...failed, executionState: 'running' }])
+  expect(getRuntimeConversationHandoffSegments(address).at(-1)).toEqual(failed)
+  const retry = {
+    ...segment(3),
+    firstTurnId: 'retry',
+    handoffMeta: { retryAttempt: 1 },
+    executionState: 'running' as const,
+  }
+  setRuntimeConversationHandoffSegments(address, [retry])
+  setRuntimeConversationHandoffSegments(address, [failed])
+  expect(getRuntimeConversationHandoffSegments(address).at(-1)).toEqual(retry)
+})
 
 test.each([
   undefined,

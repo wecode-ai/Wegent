@@ -452,7 +452,7 @@ export function titleModelForGeneration(
 
 type RuntimeModelGuardRequest = Pick<
   RuntimeSendRequest,
-  'address' | 'modelId' | 'modelType' | 'modelOptions' | 'modelSelection'
+  'address' | 'modelId' | 'modelType' | 'modelOptions' | 'modelSelection' | 'handoffTarget'
 >
 
 interface ModelCatalogIndex {
@@ -689,22 +689,24 @@ export function useWorkbenchRuntimeMessaging({
           )
         : undefined
       const responseAttachments = response ? requestUserInputResponseAttachments(response) : []
-      const request = await prepareRuntimeContinuationModel(
-        applyReadyRuntimeTaskModel(
-          responseAttachments.length
-            ? {
-                ...input,
-                ...(input.requestUserInputResponse
-                  ? { requestUserInputResponse: response }
-                  : { request_user_input_response: response }),
-                attachments: responseAttachments,
-              }
-            : input
-        ),
-        state.runtimeWork,
-        () => executorClient.runtime.listRuntimeWork(),
-        persistentModeEnabled
-      )
+      const preparedInput = responseAttachments.length
+        ? {
+            ...input,
+            ...(input.requestUserInputResponse
+              ? { requestUserInputResponse: response }
+              : { request_user_input_response: response }),
+            attachments: responseAttachments,
+          }
+        : input
+      // Handoff selects a new segment. Never fill its model from the outgoing task.
+      const request = input.handoffTarget
+        ? preparedInput
+        : await prepareRuntimeContinuationModel(
+            applyReadyRuntimeTaskModel(preparedInput),
+            state.runtimeWork,
+            () => executorClient.runtime.listRuntimeWork(),
+            persistentModeEnabled
+          )
       if (!request.attachments?.length) return request
       const prepared = await prepareRuntimeAttachmentsForDevice(
         request.address.deviceId,
@@ -736,6 +738,20 @@ export function useWorkbenchRuntimeMessaging({
 
   const blockRuntimeSendForUnavailableModel = useCallback(
     (request: RuntimeModelGuardRequest, options?: RuntimePaneActionOptions): boolean => {
+      if (request.handoffTarget) {
+        const target = request.handoffTarget.modelSelection
+        if (
+          !target ||
+          !lookupCatalogModelForSelection(modelCatalogIndex, target)?.compatibilityDisabled
+        )
+          return false
+        reportSendBlocked(
+          i18n.t('workbench.harness_model_required', '请选择可用的 Wework 模型'),
+          undefined,
+          options
+        )
+        return true
+      }
       const { address } = request
       const isCurrentTask =
         state.currentRuntimeTask && isSameRuntimeTaskIdentity(state.currentRuntimeTask, address)

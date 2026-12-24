@@ -120,9 +120,12 @@ impl RuntimeWorkRpcHandler {
                 matches!(
                     key.as_str(),
                     "runtime"
+                        | "providerInstanceId"
+                        | "providerRevision"
                         | "wegentTeam"
                         | "modelSelection"
                         | "model_selection"
+                        | "runtimePermissionProfile"
                         | "origin"
                         | "cloudProjectId"
                         | "cloud_project_id"
@@ -599,6 +602,14 @@ impl RuntimeWorkRpcHandler {
         .iter()
         .any(|key| payload[*key] == true);
         let interaction_history_only = payload["interactionHistoryOnly"] == true;
+        let is_paginated_cursor = payload
+            .get("beforeCursor")
+            .or_else(|| payload.get("before_cursor"))
+            .or_else(|| payload.get("afterCursor"))
+            .or_else(|| payload.get("after_cursor"))
+            .and_then(Value::as_str)
+            .is_some_and(|v| !v.trim().is_empty());
+        let known_completed_segment = string_field(&payload, "knownCompletedHandoffSegmentId");
         let mut response = self.read_transcript(payload).await?;
         if presentation_read {
             if let Some(link) = self.store.get_task_summary(&task_id).filter(|link| {
@@ -616,12 +627,31 @@ impl RuntimeWorkRpcHandler {
                 response["acceptedClientUserMessageIds"] = json!(accepted);
             }
         }
-        if let Some(origin) = self
+        let canonical_task_id = self.canonical_local_task_id(&task_id);
+        let (origin, handoff_count, active_segment_id) = self
             .store
-            .read_task(&task_id, |link| link.runtime_handle.get("origin").cloned())
-            .flatten()
-        {
+            .read_task(&canonical_task_id, |link| {
+                (
+                    link.runtime_handle.get("origin").cloned(),
+                    link.handoff_count,
+                    link.active_segment_id.clone(),
+                )
+            })
+            .unwrap_or((None, 0, None));
+        if let Some(origin) = origin {
             response["origin"] = origin;
+        }
+        if handoff_count > 0
+            && presentation_read
+            && !interaction_history_only
+            && !is_paginated_cursor
+            && (known_completed_segment.is_none() || known_completed_segment != active_segment_id)
+        {
+            let segments = self
+                .store
+                .handoff_segments_for_task(&canonical_task_id)
+                .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+            response["handoffSegments"] = json!(segments);
         }
         if interaction_history_only {
             project_interaction_history(&mut response);
@@ -761,6 +791,95 @@ impl RuntimeWorkRpcHandler {
                 return Ok(response);
             }
         }
+        // Cross-segment frozen history scrollback: serve older frozen messages directly
+        // from SQLite in O(log N + page_size) using a narrow task projection before
+        // `transcript_read_link` so we never hydrate/clone full in-memory links or call Codex.
+        if historical_link.is_none() {
+            if let Some(before_ord) = before_cursor
+                .as_deref()
+                .and_then(|raw| raw.strip_prefix(FROZEN_HANDOFF_BEFORE_CURSOR_PREFIX))
+                .and_then(|ord_str| ord_str.parse::<i64>().ok())
+            {
+                if let Some((workspace_path, runtime, running_hint, linked_session_id)) =
+                    self.store.read_task(&local_task_id, |task| {
+                        (
+                            task.workspace_path.clone(),
+                            task.runtime.clone(),
+                            task.running,
+                            runtime_session_id_from_link(task),
+                        )
+                    })
+                {
+                    let page_limit = limit.unwrap_or(20).clamp(10, 50);
+                    let (frozen_rows, has_more) = self
+                        .store
+                        .read_frozen_handoff_messages_before(
+                            &local_task_id,
+                            Some(before_ord),
+                            page_limit,
+                        )
+                        .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+                    let next_before_cursor = if has_more {
+                        frozen_rows
+                            .first()
+                            .map(|(ord, _)| format!("{FROZEN_HANDOFF_BEFORE_CURSOR_PREFIX}{ord}"))
+                    } else {
+                        None
+                    };
+                    let mut frozen_msgs: Vec<Value> = frozen_rows
+                        .into_iter()
+                        .map(|(ordinal, mut msg)| {
+                            msg["messageIndex"] = json!(ordinal);
+                            msg
+                        })
+                        .collect();
+                    if let Ok(Some(presentations)) = self
+                        .store
+                        .read_presentations_for_messages(&local_task_id, &frozen_msgs)
+                    {
+                        if !presentations.is_empty() {
+                            let page_messages = frozen_msgs.clone();
+                            attach_user_message_presentations_for_page(
+                                &mut frozen_msgs,
+                                presentations,
+                                &page_messages,
+                                &[],
+                                false,
+                                false,
+                            );
+                        }
+                    }
+                    if conversation_context_only {
+                        project_conversation_context_messages(&mut frozen_msgs);
+                    }
+                    let canonical_turns = frozen_handoff_turns(&frozen_msgs);
+                    let local_execution_running = self.is_active_local_task(&local_task_id);
+                    let session_id =
+                        runtime_session_id_from_payload(&payload).or(linked_session_id);
+                    let mut response = transcript_response(TranscriptResponseInput {
+                        canonical_turns: Some(canonical_turns),
+                        local_task_id: local_task_id.clone(),
+                        workspace_path,
+                        runtime,
+                        messages: frozen_msgs,
+                        context_usage: None,
+                        running: local_execution_running || running_hint,
+                        pagination: TranscriptPagination::Opaque {
+                            before_cursor: next_before_cursor,
+                            after_cursor: None,
+                        },
+                        full_content: false,
+                        conversation_context_only,
+                        turn_item_source: TranscriptTurnItemSource::CachedMessages,
+                        turn_navigation: Vec::new(),
+                    });
+                    if let Some(ref tid) = session_id {
+                        response["threadId"] = json!(tid);
+                    }
+                    return Ok(response);
+                }
+            }
+        }
         let historical_session = historical_link.is_some();
         let (local_link, bounded_native_page) = if let Some(link) = historical_link {
             (Some(link), false)
@@ -835,15 +954,24 @@ impl RuntimeWorkRpcHandler {
                     && !platform_history
             }) {
                 let mut messages = self.claude_cached_messages(link, true);
+                let mut truncated_prefix = 0usize;
+                if link.handoff_count > 0 {
+                    let (stitched, skipped) =
+                        self.prepend_frozen_handoff_messages(&local_task_id, messages, true);
+                    messages = stitched;
+                    truncated_prefix = skipped;
+                }
                 let mut superseded = superseded_transcript_turn_ids(&link.runtime_handle);
                 superseded.extend(self.store.shell_revision_sources(link).map_err(|error| {
                     AppIpcError::new("runtime_storage_unavailable", error.to_string())
                 })?);
                 retain_visible_transcript_turns(&mut messages, &superseded);
+                let mut nav = transcript_turn_navigation(&messages);
+                shift_navigation_entries(&mut nav, truncated_prefix);
                 return Ok(transcript_navigation_response(
                     local_task_id,
                     link.workspace_path.clone(),
-                    transcript_turn_navigation(&messages),
+                    nav,
                 ));
             }
             if let Some(link) = local_link.as_ref().filter(|link| {
@@ -852,6 +980,13 @@ impl RuntimeWorkRpcHandler {
                     || !runtime_has_provider_transcript_reader(&link.runtime)
             }) {
                 let mut messages = cached_temporary_transcript_messages(link);
+                let mut truncated_prefix = 0usize;
+                if link.handoff_count > 0 && !link.ephemeral && !platform_history {
+                    let (stitched, skipped) =
+                        self.prepend_frozen_handoff_messages(&local_task_id, messages, false);
+                    messages = stitched;
+                    truncated_prefix = skipped;
+                }
                 append_unique_transcript_messages(
                     &mut messages,
                     self.active_codex_transcript_messages(&local_task_id),
@@ -865,31 +1000,136 @@ impl RuntimeWorkRpcHandler {
                     false,
                     false,
                 );
+                let mut nav = transcript_turn_navigation(&messages);
+                shift_navigation_entries(&mut nav, truncated_prefix);
                 return Ok(transcript_navigation_response(
                     local_task_id,
                     link.workspace_path.clone(),
-                    transcript_turn_navigation(&messages),
+                    nav,
                 ));
             }
+            let codex_handoff_frozen_nav = |mut active_nav: Vec<Value>| -> Vec<Value> {
+                if direct_thread_override
+                    || platform_history
+                    || !local_link
+                        .as_ref()
+                        .is_some_and(|link| !link.ephemeral && link.handoff_count > 0)
+                {
+                    return active_nav;
+                }
+                let frozen_total = self
+                    .store
+                    .frozen_handoff_end_and_count(&local_task_id)
+                    .ok()
+                    .flatten()
+                    .map_or(0, |(_, count)| count);
+                let Ok((frozen_rows, _)) =
+                    self.store
+                        .read_frozen_handoff_messages_before(&local_task_id, None, 500)
+                else {
+                    return active_nav;
+                };
+                if frozen_rows.is_empty() {
+                    return active_nav;
+                }
+                let ordinals: Vec<i64> = frozen_rows.iter().map(|(ord, _)| *ord).collect();
+                let mut frozen_msgs: Vec<Value> =
+                    frozen_rows.into_iter().map(|(_, msg)| msg).collect();
+                let effective_frozen_total = frozen_total.max(frozen_msgs.len());
+                let truncated_prefix = effective_frozen_total.saturating_sub(frozen_msgs.len());
+                if let Ok(Some(presentations)) = self
+                    .store
+                    .read_presentations_for_messages(&local_task_id, &frozen_msgs)
+                {
+                    if !presentations.is_empty() {
+                        attach_user_message_presentations_for_page(
+                            &mut frozen_msgs,
+                            presentations,
+                            &[],
+                            &[],
+                            false,
+                            false,
+                        );
+                    }
+                }
+                // Rewrite frozen entries to emit opaque `handoff-frozen-before:<cursor_ord>`
+                // cursors pointing to the NEXT frozen turn's user ordinal (or `frozen_end + 1`
+                // for the final frozen turn) so jumping loads the full prompt+response turn.
+                let frozen_end_exclusive = ordinals.last().copied().unwrap_or(0).saturating_add(1);
+                let mut combined = transcript_turn_navigation(&frozen_msgs);
+                let user_ordinals: Vec<Option<i64>> = combined
+                    .iter()
+                    .map(|entry| {
+                        entry
+                            .get("messageIndex")
+                            .and_then(Value::as_u64)
+                            .and_then(|n| usize::try_from(n).ok())
+                            .and_then(|idx| ordinals.get(idx).copied())
+                    })
+                    .collect();
+                for (i, entry) in combined.iter_mut().enumerate() {
+                    if let Some(obj) = entry.as_object_mut() {
+                        let next_turn_ord = user_ordinals
+                            .get(i + 1)
+                            .and_then(|ord| *ord)
+                            .unwrap_or(frozen_end_exclusive);
+                        obj.insert(
+                            "cursor".to_owned(),
+                            json!(format!(
+                                "{FROZEN_HANDOFF_BEFORE_CURSOR_PREFIX}{next_turn_ord}"
+                            )),
+                        );
+                    }
+                }
+                shift_navigation_entries(&mut combined, truncated_prefix);
+                shift_navigation_entries(&mut active_nav, effective_frozen_total);
+                let seen_turns: HashSet<String> = combined
+                    .iter()
+                    .filter_map(|entry| {
+                        entry
+                            .get("turnId")
+                            .or_else(|| entry.get("id"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .collect();
+                for entry in active_nav {
+                    if entry
+                        .get("turnId")
+                        .or_else(|| entry.get("id"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|tid| seen_turns.contains(tid))
+                    {
+                        continue;
+                    }
+                    combined.push(entry);
+                }
+                for (turn_idx, entry) in combined.iter_mut().enumerate() {
+                    if let Some(obj) = entry.as_object_mut() {
+                        obj.insert("turnIndex".to_owned(), json!(turn_idx));
+                    }
+                }
+                combined
+            };
             if !direct_thread_override
                 && local_link
                     .as_ref()
                     .is_some_and(provider_transcript_is_unmaterialized)
             {
                 return Ok(transcript_navigation_response(
-                    local_task_id,
+                    local_task_id.clone(),
                     local_link
                         .as_ref()
                         .map(|link| link.workspace_path.clone())
                         .unwrap_or_default(),
-                    Vec::new(),
+                    codex_handoff_frozen_nav(Vec::new()),
                 ));
             }
             let Some(thread_id) = session_id else {
                 return Ok(transcript_navigation_response(
-                    local_task_id,
+                    local_task_id.clone(),
                     workspace_path(&payload).unwrap_or_default(),
-                    Vec::new(),
+                    codex_handoff_frozen_nav(Vec::new()),
                 ));
             };
             if !refresh {
@@ -900,10 +1140,11 @@ impl RuntimeWorkRpcHandler {
                         .filter(|path| !path.trim().is_empty())
                         .or_else(|| workspace_path(&payload))
                         .unwrap_or_default();
+                    let active_nav = transcript_navigation_from_codex_turns(navigation);
                     return Ok(transcript_navigation_response(
-                        local_task_id,
+                        local_task_id.clone(),
                         workspace_path,
-                        transcript_navigation_from_codex_turns(navigation),
+                        codex_handoff_frozen_nav(active_nav),
                     ));
                 }
             }
@@ -939,10 +1180,11 @@ impl RuntimeWorkRpcHandler {
                     refresh,
                 )
                 .await?;
+            let active_nav = transcript_navigation_from_codex_turns(navigation);
             return Ok(transcript_navigation_response(
-                local_task_id,
+                local_task_id.clone(),
                 workspace_path,
-                transcript_navigation_from_codex_turns(navigation),
+                codex_handoff_frozen_nav(active_nav),
             ));
         }
         if let Some(link) = local_link.as_ref().filter(|link| {
@@ -954,7 +1196,7 @@ impl RuntimeWorkRpcHandler {
                     && !direct_thread_override
                     && provider_transcript_is_unmaterialized(link))
         }) {
-            let mut messages = if link.ephemeral || platform_history {
+            let cached_only = if link.ephemeral || platform_history {
                 let mut messages = cached_temporary_transcript_messages(link);
                 append_unique_transcript_messages(
                     &mut messages,
@@ -963,6 +1205,183 @@ impl RuntimeWorkRpcHandler {
                 messages
             } else {
                 cached_runtime_transcript_messages(link)
+            };
+            let active_only_handoff = !link.ephemeral
+                && !platform_history
+                && link.handoff_count > 0
+                && !direct_thread_override
+                && {
+                    let first_frozen_id = self
+                        .store
+                        .first_frozen_message_id(&local_task_id)
+                        .ok()
+                        .flatten();
+                    first_frozen_id.is_some()
+                        && (cached_only.is_empty()
+                            || cached_only
+                                .first()
+                                .and_then(|m| m.get("id").and_then(Value::as_str))
+                                != first_frozen_id.as_deref())
+                };
+            // Case 1: Active-only handoff on initial load with small/empty in-memory slice
+            // (e.g., unbound Codex segment or fresh post-handoff ACP/Claude segment with
+            // fewer messages than `page_budget`): stitch bounded frozen rows up to
+            // `page_budget` and return proper `TranscriptPagination::Opaque` so
+            // `hasMoreBefore` and `rangeStart: null` stay accurate for scrollback.
+            let page_budget = limit.unwrap_or(50).clamp(20, 100);
+            if active_only_handoff
+                && !include_full_content
+                && before_cursor.is_none()
+                && after_cursor.is_none()
+                && cached_only.len() < page_budget
+            {
+                let frozen_limit = page_budget.saturating_sub(cached_only.len()).max(1);
+                let (frozen_rows, has_more_frozen) = self
+                    .store
+                    .read_frozen_handoff_messages_before(&local_task_id, None, frozen_limit)
+                    .unwrap_or_default();
+                let opaque_before = if has_more_frozen {
+                    frozen_rows.first().map(|(earliest_ord, _)| {
+                        format!("{FROZEN_HANDOFF_BEFORE_CURSOR_PREFIX}{earliest_ord}")
+                    })
+                } else {
+                    None
+                };
+                let active_ids: HashSet<String> = cached_only
+                    .iter()
+                    .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .collect();
+                let frozen_only: Vec<Value> = frozen_rows
+                    .into_iter()
+                    .map(|(_, msg)| msg)
+                    .filter(|msg| {
+                        !msg.get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| active_ids.contains(id))
+                    })
+                    .collect();
+                let mut messages = Vec::with_capacity(frozen_only.len() + cached_only.len());
+                messages.extend(frozen_only);
+                messages.extend(cached_only);
+                if matches!(link.runtime.as_str(), "claude_code" | "acp") {
+                    messages.extend(self.pending_claude_approval_message(&local_task_id));
+                }
+                // Resolve presentations strictly for the bounded page (`O(K * log P)`),
+                // falling back to in-memory filtering ONLY when SQLite is absent (`None`).
+                let presentations = match self
+                    .store
+                    .read_presentations_for_messages(&local_task_id, &messages)
+                {
+                    Ok(Some(rows)) => rows,
+                    _ => {
+                        let page_client_ids: HashSet<&str> = messages
+                            .iter()
+                            .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+                            .filter_map(|m| {
+                                m.get("clientUserMessageId")
+                                    .and_then(Value::as_str)
+                                    .or_else(|| m.get("id").and_then(Value::as_str))
+                            })
+                            .collect();
+                        if page_client_ids.is_empty() {
+                            Vec::new()
+                        } else {
+                            user_message_presentations(link)
+                                .into_iter()
+                                .filter(|p| {
+                                    p.get("clientUserMessageId")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|cid| page_client_ids.contains(cid))
+                                })
+                                .collect()
+                        }
+                    }
+                };
+                if !presentations.is_empty() {
+                    let page_messages = messages.clone();
+                    attach_user_message_presentations_for_page(
+                        &mut messages,
+                        presentations,
+                        &page_messages,
+                        &[],
+                        false,
+                        false,
+                    );
+                }
+                if conversation_context_only {
+                    project_conversation_context_messages(&mut messages);
+                }
+                log_runtime_transcript_finished(RuntimeTranscriptLog {
+                    started_at,
+                    local_task_id: &local_task_id,
+                    thread_id: session_id.as_deref().unwrap_or(""),
+                    source: "runtime_handle_handoff_stitched",
+                    refresh,
+                    running_hint,
+                    limit,
+                    before_cursor: before_cursor.as_deref(),
+                    after_cursor: after_cursor.as_deref(),
+                    message_count: messages.len(),
+                    running: link.running,
+                });
+                let canonical_turns =
+                    transcript_canonical_turns(&messages, TranscriptTurnItemSource::CachedMessages);
+                let mut response = transcript_response(TranscriptResponseInput {
+                    canonical_turns: Some(canonical_turns),
+                    local_task_id: local_task_id.clone(),
+                    workspace_path: link.workspace_path.clone(),
+                    runtime: link.runtime.clone(),
+                    messages,
+                    context_usage: None,
+                    running: local_execution_running || link.running,
+                    pagination: TranscriptPagination::Opaque {
+                        before_cursor: opaque_before,
+                        after_cursor: None,
+                    },
+                    full_content: false,
+                    conversation_context_only,
+                    turn_item_source: TranscriptTurnItemSource::CachedMessages,
+                    turn_navigation: Vec::new(),
+                });
+                if let Some(ref tid) = session_id {
+                    response["threadId"] = json!(tid);
+                }
+                return Ok(finalize_cached_transcript(
+                    response,
+                    link,
+                    local_execution_running || link.running,
+                    false,
+                    self.store
+                        .shell_revision_sources(link)
+                        .map_err(|error| {
+                            AppIpcError::new("runtime_storage_unavailable", error.to_string())
+                        })?
+                        .into_iter()
+                        .collect(),
+                ));
+            }
+            let mut messages = if active_only_handoff && include_full_content {
+                let (frozen_rows, _) = self
+                    .store
+                    .read_frozen_handoff_messages_before(&local_task_id, None, 500)
+                    .unwrap_or_default();
+                let active_ids: HashSet<String> = cached_only
+                    .iter()
+                    .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .collect();
+                let mut combined: Vec<Value> = frozen_rows
+                    .into_iter()
+                    .map(|(_, msg)| msg)
+                    .filter(|msg| {
+                        !msg.get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| active_ids.contains(id))
+                    })
+                    .collect();
+                combined.extend(cached_only);
+                combined
+            } else {
+                cached_only
             };
             if !direct_thread_override && matches!(link.runtime.as_str(), "claude_code" | "acp") {
                 messages.extend(self.pending_claude_approval_message(&local_task_id));
@@ -992,7 +1411,149 @@ impl RuntimeWorkRpcHandler {
                 message_count: messages.len(),
                 running: link.running,
             });
-            return Ok(cached_transcript_response(
+            // Keep `cached_transcript_response` in the same unified global `offset:<pos>`
+            // coordinate space (`0..(frozen_count + active_len)`) as
+            // `read_bounded_claude_transcript` so cursors never collide or skip rows when
+            // pending approvals or interrupted states clear between scroll steps.
+            let frozen_bounds = if active_only_handoff && !include_full_content {
+                self.store
+                    .frozen_handoff_end_and_count(&local_task_id)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let frozen_offset = frozen_bounds.map_or(0, |(_, count)| count);
+            let parsed_before_offset = before_cursor
+                .as_deref()
+                .and_then(|c| c.strip_prefix("offset:"))
+                .and_then(|s| s.parse::<usize>().ok());
+            let parsed_after_offset = after_cursor
+                .as_deref()
+                .and_then(|c| c.strip_prefix("offset:"))
+                .and_then(|s| s.parse::<usize>().ok());
+            // When a cursor window touches the frozen prefix (`before - limit < frozen_offset`
+            // or `after < frozen_offset`), serve that global position range directly from SQLite
+            // `runtime_work_visible_messages` (`O(log N + page_size)`) instead of dropping frozen rows.
+            let page_limit = limit.unwrap_or(50).clamp(1, 200);
+            if frozen_offset > 0
+                && (parsed_before_offset
+                    .is_some_and(|p| p.saturating_sub(page_limit) < frozen_offset)
+                    || parsed_after_offset.is_some_and(|p| p < frozen_offset))
+            {
+                let (start_pos, end_pos, mut slice_msgs, total_visible) =
+                    if let Some(global_before) = parsed_before_offset {
+                        let start = global_before.saturating_sub(page_limit);
+                        let (msgs, total) = self
+                            .store
+                            .read_visible_messages_in_position_range(
+                                &local_task_id,
+                                start,
+                                global_before,
+                            )
+                            .unwrap_or_default();
+                        (start, start + msgs.len(), msgs, total)
+                    } else {
+                        let start = parsed_after_offset.unwrap_or(0);
+                        let (msgs, total) = self
+                            .store
+                            .read_visible_messages_in_position_range(
+                                &local_task_id,
+                                start,
+                                start.saturating_add(page_limit),
+                            )
+                            .unwrap_or_default();
+                        (start, start + msgs.len(), msgs, total)
+                    };
+                if !slice_msgs.is_empty() {
+                    if let Ok(Some(presentations)) = self
+                        .store
+                        .read_presentations_for_messages(&local_task_id, &slice_msgs)
+                    {
+                        if !presentations.is_empty() {
+                            attach_user_message_presentations_for_page(
+                                &mut slice_msgs,
+                                presentations,
+                                &[],
+                                &[],
+                                false,
+                                false,
+                            );
+                        }
+                    }
+                    if conversation_context_only {
+                        project_conversation_context_messages(&mut slice_msgs);
+                    }
+                }
+                if end_pos >= total_visible
+                    && !direct_thread_override
+                    && matches!(link.runtime.as_str(), "claude_code" | "acp")
+                {
+                    slice_msgs.extend(self.pending_claude_approval_message(&local_task_id));
+                }
+                for (idx, msg) in slice_msgs.iter_mut().enumerate() {
+                    if let Some(obj) = msg.as_object_mut() {
+                        obj.insert("messageIndex".to_owned(), json!(start_pos + idx));
+                    }
+                }
+                let final_end_pos = start_pos + slice_msgs.len();
+                let canonical_turns = transcript_canonical_turns(
+                    &slice_msgs,
+                    TranscriptTurnItemSource::CachedMessages,
+                );
+                let effective_running = local_execution_running || link.running;
+                let mut page_response = transcript_response(TranscriptResponseInput {
+                    canonical_turns: Some(canonical_turns),
+                    local_task_id: local_task_id.clone(),
+                    workspace_path: link.workspace_path.clone(),
+                    runtime: link.runtime.clone(),
+                    messages: slice_msgs,
+                    context_usage: None,
+                    running: effective_running,
+                    pagination: TranscriptPagination::Opaque {
+                        before_cursor: (start_pos > 0).then(|| format!("offset:{start_pos}")),
+                        after_cursor: (end_pos < total_visible)
+                            .then(|| format!("offset:{end_pos}")),
+                    },
+                    full_content: false,
+                    conversation_context_only,
+                    turn_item_source: TranscriptTurnItemSource::CachedMessages,
+                    turn_navigation: Vec::new(),
+                });
+                page_response["rangeStart"] = json!(start_pos);
+                page_response["rangeEnd"] = json!(final_end_pos);
+                if let Some(ref tid) = session_id {
+                    page_response["threadId"] = json!(tid);
+                }
+                let mut superseded = superseded_transcript_turn_ids(&link.runtime_handle);
+                superseded.extend(self.store.shell_revision_sources(link).map_err(|error| {
+                    AppIpcError::new("runtime_storage_unavailable", error.to_string())
+                })?);
+                return Ok(finalize_cached_transcript(
+                    page_response,
+                    link,
+                    effective_running,
+                    false,
+                    superseded,
+                ));
+            }
+            let shifted_before = before_cursor.as_deref().map(|cursor| {
+                if frozen_offset > 0 {
+                    if let Some(global_pos) = parsed_before_offset {
+                        return format!("offset:{}", global_pos.saturating_sub(frozen_offset));
+                    }
+                }
+                cursor.to_owned()
+            });
+            let shifted_after = after_cursor.as_deref().map(|cursor| {
+                if frozen_offset > 0 {
+                    if let Some(global_pos) = parsed_after_offset {
+                        return format!("offset:{}", global_pos.saturating_sub(frozen_offset));
+                    }
+                }
+                cursor.to_owned()
+            });
+            let mut response = cached_transcript_response(
                 link,
                 self.store.shell_revision_sources(link).map_err(|error| {
                     AppIpcError::new("runtime_storage_unavailable", error.to_string())
@@ -1000,9 +1561,47 @@ impl RuntimeWorkRpcHandler {
                 messages,
                 local_execution_running,
                 limit,
-                before_cursor.as_deref(),
-                after_cursor.as_deref(),
-            ));
+                shifted_before.as_deref(),
+                shifted_after.as_deref(),
+            );
+            if let Some((frozen_end, frozen_count)) = frozen_bounds {
+                if frozen_count > 0 {
+                    // Shift emitted local `offset:<k>` cursors, range bounds, and messageIndex
+                    // values into global `runtime_work_visible_messages` position space.
+                    for key in ["beforeCursor", "afterCursor"] {
+                        if let Some(local_pos) = response[key]
+                            .as_str()
+                            .and_then(|c| c.strip_prefix("offset:"))
+                            .and_then(|s| s.parse::<usize>().ok())
+                        {
+                            response[key] = json!(format!("offset:{}", frozen_count + local_pos));
+                        }
+                    }
+                    if let Some(local_start) = response["rangeStart"].as_u64() {
+                        response["rangeStart"] =
+                            json!(local_start.saturating_add(frozen_count as u64));
+                    }
+                    if let Some(local_end) = response["rangeEnd"].as_u64() {
+                        response["rangeEnd"] = json!(local_end.saturating_add(frozen_count as u64));
+                    }
+                    shift_transcript_response_indices(&mut response, frozen_count);
+                    // Omit partial active-only turnNavigation so the frontend triggers
+                    // lazy `loadTurnNavigation` and includes all frozen predecessor turns.
+                    response["turnNavigation"] = json!([]);
+                    // Case 2: Active-only handoff paginated through `cached_only` down to its start
+                    // (`beforeCursor` is null on backward/initial pagination): transition seamlessly
+                    // to the opaque frozen cursor and set `hasMoreBefore: true` / `rangeStart: null`.
+                    if after_cursor.is_none() && response["beforeCursor"].is_null() {
+                        let next_before = frozen_end.saturating_add(1);
+                        response["beforeCursor"] = json!(format!(
+                            "{FROZEN_HANDOFF_BEFORE_CURSOR_PREFIX}{next_before}"
+                        ));
+                        response["hasMoreBefore"] = json!(true);
+                        response["rangeStart"] = Value::Null;
+                    }
+                }
+            }
+            return Ok(response);
         }
 
         let Some(mut thread_id) = session_id else {
@@ -1375,7 +1974,133 @@ fn project_snapshot_fields(link: &RuntimeTaskLink, supervisor_pending: bool) -> 
     task
 }
 
-fn uses_rollout_history(link: &RuntimeTaskLink) -> bool {
+fn shift_message_index_field(value: &mut Value, delta: u64) {
+    if let Some(obj) = value.as_object_mut() {
+        if let Some(idx) = obj.get("messageIndex").and_then(Value::as_u64) {
+            obj.insert("messageIndex".to_owned(), json!(idx.saturating_add(delta)));
+        }
+    }
+}
+
+fn shift_navigation_entries(navs: &mut [Value], delta: usize) {
+    if delta == 0 {
+        return;
+    }
+    let delta_u64 = delta as u64;
+    for nav in navs {
+        shift_message_index_field(nav, delta_u64);
+        if let Some(obj) = nav.as_object_mut() {
+            if let Some(local_pos) = obj
+                .get("cursor")
+                .and_then(Value::as_str)
+                .and_then(|c| c.strip_prefix("offset:"))
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                obj.insert(
+                    "cursor".to_owned(),
+                    json!(format!("offset:{}", local_pos + delta)),
+                );
+            }
+        }
+    }
+}
+
+fn shift_transcript_response_indices(response: &mut Value, delta: usize) {
+    if delta == 0 {
+        return;
+    }
+    let delta_u64 = delta as u64;
+    if let Some(msgs) = response.get_mut("messages").and_then(Value::as_array_mut) {
+        for msg in msgs {
+            shift_message_index_field(msg, delta_u64);
+        }
+    }
+    if let Some(turns) = response.get_mut("turns").and_then(Value::as_array_mut) {
+        for turn in turns {
+            shift_message_index_field(turn, delta_u64);
+            if let Some(items) = turn.get_mut("items").and_then(Value::as_array_mut) {
+                for item in items {
+                    shift_message_index_field(item, delta_u64);
+                }
+            }
+        }
+    }
+    if let Some(navs) = response
+        .get_mut("turnNavigation")
+        .and_then(Value::as_array_mut)
+    {
+        shift_navigation_entries(navs, delta);
+    }
+}
+
+pub(super) const FROZEN_HANDOFF_BEFORE_CURSOR_PREFIX: &str = "handoff-frozen-before:";
+
+impl RuntimeWorkRpcHandler {
+    fn prepend_frozen_handoff_messages(
+        &self,
+        local_task_id: &str,
+        messages: Vec<Value>,
+        attach_presentations: bool,
+    ) -> (Vec<Value>, usize) {
+        let Ok(Some(first_frozen_id)) = self.store.first_frozen_message_id(local_task_id) else {
+            return (messages, 0);
+        };
+        if messages
+            .first()
+            .and_then(|m| m.get("id").and_then(Value::as_str))
+            == Some(first_frozen_id.as_str())
+        {
+            return (messages, 0);
+        }
+        let frozen_total = self
+            .store
+            .frozen_handoff_end_and_count(local_task_id)
+            .ok()
+            .flatten()
+            .map_or(0, |(_, count)| count);
+        let Ok((frozen_rows, _)) =
+            self.store
+                .read_frozen_handoff_messages_before(local_task_id, None, 500)
+        else {
+            return (messages, 0);
+        };
+        let fetched_frozen = frozen_rows.len();
+        let active_ids: HashSet<String> = messages
+            .iter()
+            .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        let mut stitched: Vec<Value> = frozen_rows
+            .into_iter()
+            .map(|(_, msg)| msg)
+            .filter(|msg| {
+                !msg.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| active_ids.contains(id))
+            })
+            .collect();
+        if attach_presentations && !stitched.is_empty() {
+            if let Ok(Some(presentations)) = self
+                .store
+                .read_presentations_for_messages(local_task_id, &stitched)
+            {
+                if !presentations.is_empty() {
+                    attach_user_message_presentations_for_page(
+                        &mut stitched,
+                        presentations,
+                        &[],
+                        &[],
+                        false,
+                        false,
+                    );
+                }
+            }
+        }
+        stitched.extend(messages);
+        (stitched, frozen_total.saturating_sub(fetched_frozen))
+    }
+}
+
+pub(super) fn uses_rollout_history(link: &RuntimeTaskLink) -> bool {
     // Native timeline paging rejects archived threads. Read their canonical
     // history directly, without unarchiving or resuming an execution.
     link.status == "archived"

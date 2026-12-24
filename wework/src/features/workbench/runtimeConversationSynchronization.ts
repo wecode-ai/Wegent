@@ -25,6 +25,7 @@ import {
   beginRuntimeConversationOperation,
   completeRuntimeConversationHydration,
   getRuntimeConversationTurns,
+  getRuntimeConversationHandoffSegments,
   runtimeConversationKey,
 } from './runtimeConversationCache'
 
@@ -127,10 +128,14 @@ export function synchronizeRuntimeConversation(
       )
     if (controller.signal.aborted) throw cancelledRuntimeRead()
     if (writer.generation !== generation) throw new SupersededConversationRead()
+    const segments = getRuntimeConversationHandoffSegments(address)
+    const last = segments.at(-1)
+    const complete = last?.executionState === 'completed' && last.segmentSeq + 1 === segments.length
     const pageOptions = options.navigationOnly
       ? options
       : {
           ...options,
+          ...(complete ? { knownCompletedHandoffSegmentId: last.segmentId } : {}),
           ...supersededTurnReconciliationOptions(
             address,
             options,
@@ -162,7 +167,8 @@ export function synchronizeRuntimeConversation(
           transcript.turns,
           transcript.threadId,
           transcript.supersededTurnIds,
-          transcriptRangeFromPage(transcript)
+          transcriptRangeFromPage(transcript),
+          transcript.handoffSegments
         )
         if (operation.isCurrent() && !controller.signal.aborted)
           recordRuntimeTranscriptAuthority(

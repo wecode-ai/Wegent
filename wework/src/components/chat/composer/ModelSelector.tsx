@@ -1,3 +1,10 @@
+import {
+  WorkbenchHarnessSelector,
+  type WorkbenchModelPicker,
+} from '@/components/layout/WorkbenchHarnessSelector'
+import { HandoffModelOptions } from '@/components/layout/WorkbenchHarnessModelSelector'
+import { getModelUiMetadata } from '@/lib/model-ui'
+import { Button } from '@wegent/collaboration/markdown/Button'
 import { useCallback, type ReactNode } from 'react'
 import { ModelSelector as SharedModelSelector } from '@wegent/collaboration/controls/ModelSelector'
 import type { ModelSelectorProps } from '@wegent/collaboration/controls/model-selector-types'
@@ -9,6 +16,8 @@ import { useIsMobile } from '@/hooks/useIsMobile'
 import { navigateTo } from '@/lib/navigation'
 import { TOGGLE_MODEL_SELECTOR_COMMAND } from '@/lib/keybindings'
 import { findPanelSlideTransition } from '@/components/layout/workspace-panels/rightWorkspacePanelGeometry'
+
+const EMPTY_MODELS: ModelSelectorProps['models'] = []
 
 function findDesktopRightPanelShell(anchor: HTMLElement | null | undefined): HTMLElement | null {
   const pane = anchor?.closest('[data-active-workbench-pane]')
@@ -55,11 +64,13 @@ function subscribeDesktopViewportRightBoundary(
 }
 
 export function ModelSelector({
+  workbenchPicker,
   emptyState,
   catalogNotice,
   hasConversationContext,
   ...props
 }: ModelSelectorProps & {
+  workbenchPicker?: WorkbenchModelPicker
   emptyState?: ReactNode
   catalogNotice?: ReactNode
   hasConversationContext?: boolean
@@ -71,6 +82,21 @@ export function ModelSelector({
     model?.runtime?.family === 'acp' &&
     (provider === 'antigravity' || provider === 'antigravity_app')
   const { t } = useTranslation('common')
+  const toolMenu = workbenchPicker?.toolMenu
+  const harness = workbenchPicker?.harness
+  const native = workbenchPicker?.nativeCliSession
+  const customState = harness ? (
+    (close: () => void) => <HandoffModelOptions {...harness} close={close} />
+  ) : native ? (
+    <Button
+      data-testid="native-cli-open-model-settings"
+      onClick={() => navigateTo('/settings/personal/models')}
+    >
+      {t('workbench.no_models_add_custom')}
+    </Button>
+  ) : (
+    emptyState
+  )
   const isMobile = useIsMobile()
   const persistentModeEnabled = usePersistentModeEnabled()
   const shortcut = useConfiguredKeybinding(TOGGLE_MODEL_SELECTOR_COMMAND)
@@ -80,15 +106,42 @@ export function ModelSelector({
   return (
     <SharedModelSelector
       {...props}
+      {...(harness || native
+        ? {
+            models: EMPTY_MODELS,
+            selectedModel: null,
+            buttonTestId: harness ? 'workbench-harness-model-selector' : props.buttonTestId,
+            emptyTriggerLabel: harness?.selectedModel
+              ? getModelUiMetadata(harness.selectedModel.model).modelLabel
+              : t(
+                  harness?.selectionUnavailable
+                    ? 'workbench.harness_model_required'
+                    : 'workbench.harness_model_unspecified'
+                ),
+          }
+        : {})}
+      preferredMenuWidth={toolMenu ? 360 : undefined}
+      closeOnModelSelect={Boolean(toolMenu)}
+      showModelNameOnly={Boolean(workbenchPicker)}
+      executionToolLabel={toolMenu?.conversationToolLabel}
+      renderMenu={
+        toolMenu
+          ? (close, models) => (
+              <WorkbenchHarnessSelector {...toolMenu} closeParent={close} mobile={isMobile}>
+                {models}
+              </WorkbenchHarnessSelector>
+            )
+          : undefined
+      }
       hideProviderWhenClosed={compactAntigravity}
       translate={(key, fallback, options) => t(key, fallback ?? key, options)}
       isMobile={isMobile}
       persistentModeEnabled={persistentModeEnabled}
       shortcut={shortcut}
       catalogNotice={catalogNotice}
-      {...(emptyState === undefined
+      {...(customState === undefined
         ? { onOpenModelSettings: () => navigateTo('/settings/personal/models') }
-        : { emptyState })}
+        : { emptyState: customState })}
       onOpenCloudConnections={() => navigateTo('/settings/connections')}
       onFlyoutOpenChange={reportFlyout}
       getViewportRightBoundary={getDesktopViewportRightBoundary}

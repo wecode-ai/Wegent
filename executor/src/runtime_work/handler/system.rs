@@ -27,6 +27,9 @@ const DECISION_PROXY_REGISTER_FORBIDDEN_FIELDS: &[&str] = &[
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn reconcile_and_resume_persisted_turns(&self) -> bool {
+        // Reconcile stale handoff segments FIRST (pure local SQLite partial-index lookup)
+        // before waiting on worktree I/O so incoming sends never see a desynced task row.
+        self.reconcile_stale_handoff_segments_once();
         if !self.reconcile_worktrees_once().await {
             return false;
         }

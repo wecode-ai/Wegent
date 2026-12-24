@@ -4,6 +4,7 @@ import { compareRuntimeTaskSnapshotFreshness } from './projection'
 import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
 import { initialWorkbenchState, workbenchReducer } from '../workbenchReducer'
 import { mergeRuntimeWorkLists } from '../runtimeWorkMerge'
+import { reconcileCurrentRuntimeTaskAddress } from '../workbenchInventoryState'
 import { resolveConversationActiveModelState } from '@/components/layout/workspace-panels/conversationModelControls'
 
 const address = { deviceId: 'device', taskId: 'task', workspacePath: '/work' }
@@ -106,6 +107,50 @@ describe('persistent metadata and native lifecycle ownership', () => {
       snapshotRevision: '101',
       runtimeHandle: { taskPermissions: { permissionMode: 'read-only' } },
     })
+  })
+  test('preserves ACP provider and session handle fields across partial runtime.tasks.get snapshots and clears them on handoff', () => {
+    const store = new RuntimeTaskLifecycleStore('acp-partial-metadata')
+    const acpInitial: RuntimeTaskSummary = {
+      ...previous,
+      runtime: 'acp',
+      snapshotRevision: '100',
+      runtimeHandle: {
+        runtime: 'acp',
+        providerInstanceId: 'antigravity-local',
+        providerRevision: 'rev-1',
+        runtimePermissionProfile: { mode: 'full-access' },
+        executorSession: { sessionId: 'acp-sess-1' },
+      },
+    }
+    store.syncRuntimeTask(address, acpInitial)
+    // Partial `runtime.tasks.get` snapshot omits `runtimePermissionProfile`/`executorSession`/provider fields.
+    store.syncRuntimeTask(address, {
+      ...acpInitial,
+      snapshotRevision: '101',
+      runtimeHandle: { runtime: 'acp' },
+    })
+    expect(store.getTask(address)?.task.runtimeHandle).toMatchObject({
+      runtime: 'acp',
+      providerInstanceId: 'antigravity-local',
+      providerRevision: 'rev-1',
+      runtimePermissionProfile: { mode: 'full-access' },
+      executorSession: { sessionId: 'acp-sess-1' },
+    })
+    // A real handoff transition to `claude_code` clears stale ACP provider/session fields.
+    store.syncRuntimeTask(address, {
+      ...acpInitial,
+      runtime: 'claude_code',
+      activeSegmentId: 'seg-1',
+      handoffCount: 1,
+      snapshotRevision: '102',
+      runtimeHandle: { runtime: 'claude_code' },
+    })
+    const handedOffHandle = store.getTask(address)?.task.runtimeHandle as Record<string, unknown>
+    expect(handedOffHandle.runtime).toBe('claude_code')
+    expect(handedOffHandle.providerInstanceId).toBeUndefined()
+    expect(handedOffHandle.providerRevision).toBeUndefined()
+    expect(handedOffHandle.runtimePermissionProfile).toBeUndefined()
+    expect(handedOffHandle.executorSession).toBeUndefined()
   })
   test('duplicate project and chat projections share metadata without changing the lifecycle winner', () => {
     const project: RuntimeWorkListResponse = {
@@ -264,5 +309,60 @@ describe('persistent metadata and native lifecycle ownership', () => {
     expect(sessionReads).toBe(1)
     expect(compareRuntimeTaskSnapshotFreshness(sameThreadA, earlierThread)).toBe(1)
     expect(sessionReads).toBe(1)
+  })
+  test('merges portable handoff runtime, segment metadata, and reconciles active runtime address', () => {
+    const store = new RuntimeTaskLifecycleStore('handoff-metadata')
+    store.syncRuntimeTask(address, previous)
+    const afterHandoff: RuntimeTaskSummary = {
+      ...previous,
+      runtime: 'claude_code',
+      threadId: null,
+      executionState: undefined,
+      snapshotRevision: '101',
+      activeSegmentId: 'seg-2',
+      activeSegmentSeq: 1,
+      handoffCount: 1,
+      supervisorConfigRevision: 2,
+      runtimeHandle: {
+        ...previous.runtimeHandle,
+        runtime: 'claude_code',
+      },
+    }
+    store.syncRuntimeTask(address, afterHandoff)
+    store.syncRuntimeTask(address, previous)
+    expect(store.getTask(address)?.task?.executionState).toBeUndefined()
+    const synced = store.getTask(address)?.task
+    expect(synced).toMatchObject({
+      runtime: 'claude_code',
+      threadId: null,
+      snapshotRevision: '101',
+      activeSegmentId: 'seg-2',
+      activeSegmentSeq: 1,
+      handoffCount: 1,
+      supervisorConfigRevision: 2,
+      runtimeHandle: {
+        runtime: 'claude_code',
+      },
+    })
+    expect(synced?.runtimeHandle?.executorSession).toBeUndefined()
+    const reconciled = reconcileCurrentRuntimeTaskAddress(
+      {
+        ...address,
+        runtime: 'codex',
+        threadId: 'thread-0',
+        runtimeHandle: {
+          providerInstanceId: 'old-acp',
+          providerRevision: 'old-rev',
+          executorSession: { sessionId: 'old-sess' },
+        },
+      },
+      [],
+      work(afterHandoff)
+    )
+    expect(reconciled?.runtime).toBe('claude_code')
+    expect(reconciled?.threadId).toBeUndefined()
+    expect(reconciled?.runtimeHandle?.providerInstanceId).toBeUndefined()
+    expect(reconciled?.runtimeHandle?.providerRevision).toBeUndefined()
+    expect(reconciled?.runtimeHandle?.executorSession).toBeUndefined()
   })
 })

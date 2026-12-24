@@ -1792,6 +1792,38 @@ test('promotes an explicit request collaboration_mode alias over the task defaul
   }
 })
 
+test('checks the handoff target when the original Antigravity billing model is unavailable', async () => {
+  const model = { name: 'target', type: 'runtime' as const, provider: 'local' as const }
+  const { address, store, messaging, send } = messagingFixture(
+    { models: [model, { ...model, name: 'disabled', compatibilityDisabled: true }] },
+    { selectionResolved: true, billingModelUnavailable: true }
+  )
+  const input = {
+    address: {
+      ...address,
+      runtime: 'acp' as const,
+      runtimeHandle: { providerInstanceId: 'antigravity' },
+    },
+    message: 'Continue',
+  }
+  const handoff = (modelName: string) => ({
+    ...input,
+    handoffTarget: {
+      runtime: 'codex' as const,
+      modelSelection: { modelName, modelType: model.type, options: {} },
+    },
+  })
+  try {
+    expect(await messaging.sendRuntimePaneMessage(input)).toBe(false)
+    expect(await messaging.sendRuntimePaneMessage(handoff('disabled'))).toBe(false)
+    expect(send).not.toHaveBeenCalled()
+    expect(await messaging.sendRuntimePaneMessage(handoff('target'))).toBe(true)
+    expect(send.mock.calls[0][0].handoffTarget).toEqual(handoff('target').handoffTarget)
+  } finally {
+    store.remove(address)
+  }
+})
+
 test('blocks a current-task send whose resolved model is compatibility-disabled', async () => {
   const disabled = {
     name: 'disabled-model',

@@ -3,6 +3,7 @@ import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchCo
 import type { CodeCommentContext } from '@/types/workspace-files'
 import type {
   Attachment,
+  HandoffTargetPayload,
   ModelSelectionConfig,
   RequestUserInputResponse,
   RuntimeGoal,
@@ -58,6 +59,7 @@ export interface RuntimePaneSendOptions {
   onRuntimeTaskCreated?: (address: RuntimeTaskAddress) => void
   onRuntimeTaskCreationAbandoned?: (address: RuntimeTaskAddress) => void
   onRuntimeTaskReady?: (address: RuntimeTaskAddress) => void
+  handoffTarget?: HandoffTargetPayload
 }
 
 export interface SendRuntimeMessageOptions {
@@ -66,6 +68,7 @@ export interface SendRuntimeMessageOptions {
   initialGoal?: RuntimeGoalCreateInput | null
   onError?: (error: string) => void
   silentBusyRetry?: boolean
+  handoffTarget?: HandoffTargetPayload
 }
 
 export interface RuntimeMessageSendResult {

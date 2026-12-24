@@ -156,6 +156,7 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
     onRuntimeGoalCleared: (...args) => activeHandlers(coordinator)?.onRuntimeGoalCleared?.(...args),
     onRuntimeSupervisorUpdated: (...args) =>
       activeHandlers(coordinator)?.onRuntimeSupervisorUpdated?.(...args),
+    onRuntimeTaskHandoff: (...args) => activeHandlers(coordinator)?.onRuntimeTaskHandoff?.(...args),
     onRuntimeTurnUpdated: (...args) => activeHandlers(coordinator)?.onRuntimeTurnUpdated?.(...args),
     onRuntimePlanUpdated: (...args) => activeHandlers(coordinator)?.onRuntimePlanUpdated?.(...args),
     onRuntimeTransportReplaced: (...args) =>

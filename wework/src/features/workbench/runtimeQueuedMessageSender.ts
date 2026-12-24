@@ -4,7 +4,12 @@ import {
   markRuntimeTerminalAdditionalContextDelivered,
   readRuntimeTerminalAdditionalContext,
 } from '@/lib/runtime-terminal-context'
-import type { RuntimeGoalCreateInput, RuntimeSendRequest, RuntimeTaskAddress } from '@/types/api'
+import type {
+  HandoffTargetPayload,
+  RuntimeGoalCreateInput,
+  RuntimeSendRequest,
+  RuntimeTaskAddress,
+} from '@/types/api'
 import type { RuntimePaneQueuedMessage, WorkbenchMessage } from '@/types/workbench'
 import {
   appendAcceptedRuntimeConversationMessage,
@@ -33,6 +38,7 @@ export interface SendRuntimeQueuedMessageOptions {
   onError?: (error: string) => void
   initialGoal?: RuntimeGoalCreateInput | null
   silentBusyRetry?: boolean
+  handoffTarget?: HandoffTargetPayload
 }
 
 export interface RuntimeQueuedMessageSendResult {
@@ -101,6 +107,7 @@ export async function sendRuntimeQueuedMessage(
           ? { expectedThreadId: message.expectedThreadId }
           : {}),
         ...(options.initialGoal ? { initialGoal: options.initialGoal } : {}),
+        ...(options.handoffTarget ? { handoffTarget: options.handoffTarget } : {}),
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(Object.keys(additionalContext).length > 0 ? { additionalContext } : {}),

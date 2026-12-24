@@ -188,16 +188,26 @@ impl RuntimeWorkRpcHandler {
         let task = task.to_owned();
         tokio::spawn(async move {
             let _operation = handler.turn_queue_operation.lock().await;
-            let (previous, queued) = {
+            let (previous, queued, dropped_turns) = {
                 let mut scheduler = handler
                     .turn_scheduler
                     .lock()
                     .expect("turn scheduler poisoned");
                 let previous = scheduler.clone();
+                let mut dropped_turns = Vec::new();
                 scheduler.retain_queued_for_task(&task, |turn| {
-                    !wait(turn).is_some_and(|wait| wait.recovery.turn_id == target.recovery.turn_id)
+                    let keep = !wait(turn)
+                        .is_some_and(|wait| wait.recovery.turn_id == target.recovery.turn_id);
+                    if !keep {
+                        dropped_turns.push(turn.clone());
+                    }
+                    keep
                 });
-                (previous, scheduler.queued_turns.snapshot_with_seq())
+                (
+                    previous,
+                    scheduler.queued_turns.snapshot_with_seq(),
+                    dropped_turns,
+                )
             };
             if let Err(error) = handler
                 .persist_turn_queue(queued, Some(&previous), &[])
@@ -211,6 +221,10 @@ impl RuntimeWorkRpcHandler {
                     "quota Goal cancellation persistence failed",
                     &[("task_id", task), ("code", error.code)],
                 );
+            } else {
+                for dropped in dropped_turns {
+                    handler.fail_removed_handoff_turn(&dropped);
+                }
             }
         });
     }
@@ -741,6 +755,7 @@ impl RuntimeWorkRpcHandler {
                     );
                 });
         }
+        self.fail_removed_handoff_turn(turn);
         self.finish_quota_command(turn).await;
     }
 
@@ -749,6 +764,7 @@ impl RuntimeWorkRpcHandler {
         // Keep the execution visible until a command-free reservation is retired.
         if let Some(key) = recheck_key(turn) {
             if !self.is_current_local_task_execution(&turn.local_task_id, execution) {
+                self.fail_removed_handoff_turn(turn);
                 return;
             }
             let recheck = self
@@ -774,9 +790,10 @@ impl RuntimeWorkRpcHandler {
                         ("code", error.code),
                     ],
                 );
+                self.fail_removed_handoff_turn(turn);
                 return;
             }
-            {
+            let still_current = {
                 let mut preparing = self
                     .preparing_turns
                     .lock()
@@ -789,15 +806,25 @@ impl RuntimeWorkRpcHandler {
                     .get(&turn.local_task_id)
                     .is_some_and(|control| control.execution_id == execution)
                 {
-                    return;
+                    false
+                } else {
+                    preparing.remove(&turn.local_task_id);
+                    true
                 }
-                preparing.remove(&turn.local_task_id);
+            };
+            if !still_current {
+                self.fail_removed_handoff_turn(turn);
+                return;
             }
             self.finish_local_task(&turn.local_task_id, execution, None, "cancelled");
+            self.fail_removed_handoff_turn(turn);
             return;
         }
         if self.finish_local_task(&turn.local_task_id, execution, None, "cancelled") {
+            self.fail_removed_handoff_turn(turn);
             self.finish_quota_command(turn).await;
+        } else {
+            self.fail_removed_handoff_turn(turn);
         }
     }
 

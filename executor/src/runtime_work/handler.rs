@@ -170,6 +170,7 @@ mod git_source_workspace;
 mod git_webhook_setup;
 mod goal_model_route;
 mod goal_status;
+mod handoff;
 mod history_inventory;
 mod history_maintenance;
 mod hooks;
@@ -262,6 +263,7 @@ mod supervisor;
 use concurrency::{
     QueuedTurnSnapshot, ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler,
 };
+pub(super) use supervisor::supervisor_deadline;
 
 mod assistant_history_pagination;
 mod generated_issue_title;
@@ -676,7 +678,6 @@ pub struct RuntimeWorkRpcHandler {
     active_codex_transcript_items: Arc<Mutex<HashMap<String, ActiveCodexTranscriptItems>>>,
     codex_transcript_navigation_cache: Arc<Mutex<HashMap<String, CachedCodexTranscriptNavigation>>>,
     active_request_user_inputs: Arc<Mutex<HashMap<String, ActiveRequestUserInput>>>,
-    supervisor_evaluating: Arc<Mutex<HashSet<String>>>,
     supervisor_model_configs: Arc<Mutex<HashMap<String, Value>>>,
     runtime_model_configs: Arc<Mutex<HashMap<String, Value>>>,
     creation_model_profiles: Arc<Mutex<creation::CreationModelProfiles>>,
@@ -720,6 +721,12 @@ pub struct RuntimeWorkRpcHandler {
     connection_event_store_preparation_pending: Arc<AtomicBool>,
     connection_subscribers: Arc<Mutex<stand_in_ingress::ConnectionSubscribers>>,
     connection_observation_wakeup: Arc<tokio::sync::Notify>,
+    boot_id: Arc<String>,
+    handoff_recovery_reconciled: Arc<Mutex<bool>>,
+    supervisor_cancels: Arc<Mutex<HashMap<String, (u64, watch::Sender<bool>)>>>,
+    supervisor_eval_seq: Arc<std::sync::atomic::AtomicU64>,
+    supervisor_preparation: Arc<tokio::sync::Semaphore>,
+    supervisor_cli_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 struct CodexRuntimeProxyConfig {
@@ -885,6 +892,7 @@ type ShellLaunch<'a> = Box<
 
 /// Authenticated Shell resources prepared synchronously while admission still owns the session.
 struct PreparedShell<'a> {
+    provider_turn_id: Option<String>,
     session: String,
     journal_session: String,
     command: Option<String>,
@@ -903,6 +911,7 @@ impl<'a> PreparedShell<'a> {
         prepare: impl FnOnce(u64, oneshot::Receiver<()>, Arc<ScheduledTurnGuard>) -> F + 'a,
     ) -> Self {
         Self {
+            provider_turn_id: None,
             session,
             journal_session,
             command,
@@ -1337,7 +1346,6 @@ impl RuntimeWorkRpcHandler {
             active_codex_transcript_items: Arc::new(Mutex::new(HashMap::new())),
             codex_transcript_navigation_cache: Arc::new(Mutex::new(HashMap::new())),
             active_request_user_inputs: Arc::new(Mutex::new(HashMap::new())),
-            supervisor_evaluating: Arc::new(Mutex::new(HashSet::new())),
             supervisor_model_configs: Arc::new(Mutex::new(HashMap::new())),
             runtime_model_configs: Arc::new(Mutex::new(HashMap::new())),
             creation_model_profiles: Arc::default(),
@@ -1379,6 +1387,16 @@ impl RuntimeWorkRpcHandler {
             connection_event_store_preparation_pending: Arc::new(AtomicBool::new(false)),
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
+            boot_id: Arc::new(uuid::Uuid::new_v4().to_string()),
+            handoff_recovery_reconciled: Arc::new(Mutex::new(false)),
+            supervisor_cancels: Arc::new(Mutex::new(HashMap::new())),
+            supervisor_eval_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            supervisor_preparation: Arc::new(tokio::sync::Semaphore::new(
+                crate::runtime_work::supervisor_review::MAX_CLI_SUPERVISOR_CONCURRENCY,
+            )),
+            supervisor_cli_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                crate::runtime_work::supervisor_review::MAX_CLI_SUPERVISOR_CONCURRENCY,
+            )),
         };
         let queued = handler
             .turn_scheduler
@@ -1389,6 +1407,7 @@ impl RuntimeWorkRpcHandler {
         handler.project_quota_waits(&queued);
         handler.prepare_connection_event_store();
         handler.reconcile_command_recovery();
+        handler.reconcile_stale_handoff_segments_once();
         handler.spawn_archived_delete_worker(archived_delete_rx);
         crate::workbench_control::register(&handler.device_id, Arc::new(handler.clone()));
         handler

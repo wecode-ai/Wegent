@@ -474,8 +474,33 @@ impl RuntimeWorkRpcHandler {
                     );
                     sink.requires_task_link = requires_task_link;
                     sink.permission_revision = permission_revision;
+                    let mark_early_handoff_failed = || {
+                        if request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                            == Some(&Value::Bool(true))
+                        {
+                            if let (Some(seg_id), Some(tok)) = (
+                                request
+                                    .extra
+                                    .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
+                                    .and_then(Value::as_str),
+                                request
+                                    .extra
+                                    .get("handoffLaunchToken")
+                                    .and_then(Value::as_str),
+                            ) {
+                                handler.finish_handoff_segment_fenced(
+                                    &local_task_id,
+                                    seg_id,
+                                    crate::runtime_work::store::HandoffExecutionState::Failed,
+                                    None,
+                                    tok,
+                                );
+                            }
+                        }
+                    };
                     if let Some(restore_startup) = restore_startup.as_ref() {
                         if !restore_startup.try_activate() {
+                            mark_early_handoff_failed();
                             return;
                         }
                         log_executor_event(
@@ -484,6 +509,7 @@ impl RuntimeWorkRpcHandler {
                         );
                     }
                     if !handler.is_current_local_task_execution(&local_task_id, execution_id) {
+                        mark_early_handoff_failed();
                         return;
                     }
                     let mut authorization = if protected {
@@ -694,11 +720,21 @@ impl RuntimeWorkRpcHandler {
                         .lock()
                         .ok()
                         .and_then(|state| state.native_session.clone());
-                    let session_ready = matches!(
-                        &outcome,
-                        ExecutionOutcome::Completed { .. }
-                            | ExecutionOutcome::WaitingForUserInput { .. }
-                    );
+                    let is_current =
+                        handler.is_current_local_task_execution(&local_task_id, execution_id);
+                    let session_ready = is_current
+                        && matches!(
+                            &outcome,
+                            ExecutionOutcome::Completed { .. }
+                                | ExecutionOutcome::WaitingForUserInput { .. }
+                        );
+                    let handoff_first_turn =
+                        request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                            == Some(&Value::Bool(true));
+                    let handoff_segment_id = request
+                        .extra
+                        .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
+                        .and_then(Value::as_str);
                     let session = if protected {
                         protected_session
                             .as_ref()
@@ -710,6 +746,10 @@ impl RuntimeWorkRpcHandler {
                         // A failed attempt cannot replace the saved binding with a stale marker.
                         session_ready
                             .then(|| crate::agent_session::observed_claude_session(&request, bound))
+                    } else if handoff_first_turn && !session_ready {
+                        // Never bind native_session_id or persist executorSession for a failed
+                        // or cancelled handoff Turn 1 so recovery banner + explicit retry work.
+                        None
                     } else {
                         observed
                             .as_deref()
@@ -727,14 +767,84 @@ impl RuntimeWorkRpcHandler {
                     let actual_session = session
                         .as_ref()
                         .and_then(|session| session["sessionId"].as_str());
-                    if let Some(actual) = actual_session.filter(|_| !protected) {
-                        let _ = handler.store.bind_initial_portable_session(
+                    if let (Some(segment_id), Some(tok)) = (
+                        handoff_segment_id.filter(|_| handoff_first_turn),
+                        request
+                            .extra
+                            .get("handoffLaunchToken")
+                            .and_then(Value::as_str),
+                    ) {
+                        let bind_session = session_ready
+                            .then(|| actual_session.filter(|_| !protected))
+                            .flatten();
+                        if let Some(actual) = bind_session {
+                            if handler
+                                .store
+                                .bind_handoff_segment_native_session_fenced(
+                                    &local_task_id,
+                                    segment_id,
+                                    actual,
+                                    tok,
+                                )
+                                .unwrap_or(false)
+                            {
+                                if let Ok(Some(account_scope)) =
+                                    handler.store.sync_enrollment(&local_task_id)
+                                {
+                                    let _ = handler.store.bind_handoff_lineage_session(
+                                        &local_task_id,
+                                        segment_id,
+                                        &account_scope,
+                                        &request.subtask_id,
+                                        actual,
+                                    );
+                                }
+                            }
+                        }
+                        let state = if session_ready && bind_session.is_some() {
+                            crate::runtime_work::store::HandoffExecutionState::Completed
+                        } else {
+                            crate::runtime_work::store::HandoffExecutionState::Failed
+                        };
+                        let settled = handler.finish_handoff_segment_fenced(
                             &local_task_id,
-                            &request.subtask_id,
-                            actual,
+                            segment_id,
+                            state,
+                            bind_session,
+                            tok,
                         );
+                        if (!session_ready || bind_session.is_none()) && settled && !protected {
+                            let _ = handler.store.update_task_metadata(&local_task_id, |task| {
+                                if task.active_segment_id.as_deref() == Some(segment_id) {
+                                    if let Some(handle) = task.runtime_handle.as_object_mut() {
+                                        handle.remove("executorSession");
+                                    }
+                                }
+                            });
+                        }
                     }
+                    if is_current {
+                        if let Some(actual) = actual_session.filter(|_| !protected) {
+                            let _ = handler.store.bind_initial_portable_session(
+                                &local_task_id,
+                                &request.subtask_id,
+                                actual,
+                            );
+                        }
+                    }
+                    let authorized_handoff_first = handoff_first_turn
+                        && handoff_segment_id.as_deref().is_some_and(|segment_id| {
+                            handler
+                                .store
+                                .is_authorized_handoff_first_turn(
+                                    &local_task_id,
+                                    segment_id,
+                                    &request.subtask_id,
+                                )
+                                .unwrap_or(false)
+                        });
                     if !protected
+                        && !authorized_handoff_first
                         && matches!(outcome, ExecutionOutcome::Completed { .. })
                         && native_session.as_deref() != actual_session
                     {

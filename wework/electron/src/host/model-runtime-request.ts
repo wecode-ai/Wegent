@@ -21,7 +21,10 @@ export interface ModelRuntimeTransport {
 type NativeModelRequests = Map<string, ReturnType<ModelConfigurationStore['runtimeModel']>>
 
 function modelProtocol(value: Record<string, unknown>, inherited: ModelApiFormat): ModelApiFormat {
-  const runtime = value.runtime ?? (value.address as { runtime?: string } | undefined)?.runtime
+  const runtime =
+    value.runtime ??
+    value.runnerModelRuntime ??
+    (value.address as { runtime?: string } | undefined)?.runtime
   if (runtime === 'claude_code') return 'anthropic-messages'
   if (runtime === 'codex') return 'openai-responses'
   return inherited
@@ -83,11 +86,12 @@ export class ModelRuntimeRequest {
       return Promise.all(value.map(item => this.materialize(item, models, protocol, local, trace)))
     const record = value as Record<string, unknown>
     if (record.wework_model_kind === 'model-interface') {
+      const recordProtocol = modelProtocol(record, protocol)
       const requestedProtocol =
-        protocol === 'openai-chat-completions' ||
+        recordProtocol === 'openai-chat-completions' ||
         record.wework_model_interface === 'openai-chat-completions'
           ? 'openai-chat-completions'
-          : protocol
+          : recordProtocol
       // The local Executor already owns the runtime-specific registration. Resolve
       // credentials here only when this reference is sent to a different device.
       if (local && key === 'model_config' && requestedProtocol === 'openai-chat-completions') {
@@ -104,11 +108,24 @@ export class ModelRuntimeRequest {
       return key === 'upstream' ? modelHarnessUpstream(config) : config
     }
     const nextProtocol = modelProtocol(record, protocol)
+    // The address identifies the outgoing segment. Only the execution request belongs to the target.
+    const target = record.handoffTarget
+    const executionProtocol =
+      target && typeof target === 'object'
+        ? modelProtocol(target as Record<string, unknown>, protocol)
+        : nextProtocol
     return Object.fromEntries(
       await Promise.all(
         Object.entries(record).map(async ([name, item]) => [
           name,
-          await this.materialize(item, models, nextProtocol, local, trace, name),
+          await this.materialize(
+            item,
+            models,
+            name === 'executionRequest' ? executionProtocol : nextProtocol,
+            local,
+            trace,
+            name
+          ),
         ])
       )
     )
@@ -151,6 +168,10 @@ export class ModelRuntimeRequest {
     if (protocol === 'openai-chat-completions') config.wework_model_interface = protocol
     for (const option of ['reasoning', 'service_tier'])
       if (reference[option] != null) config[option] = reference[option]
+    if (reference.runtime === 'claude_code' || reference.runnerModelRuntime === 'claude_code') {
+      config.runtime = 'claude_code'
+      config.runnerModelRuntime = 'claude_code'
+    }
     if (local) {
       const proxyUrl = await trace.run('proxy', () =>
         this.resolveProxy(String(config.responses_url), trace)

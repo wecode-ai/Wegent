@@ -32,6 +32,26 @@ impl RuntimeWorkRpcHandler {
         } = context;
         let task = turn.local_task_id.clone();
         let owner = turn.reservation_owner();
+        let handoff_first_launch = if turn
+            .request
+            .extra
+            .get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+            == Some(&Value::Bool(true))
+        {
+            turn.request
+                .extra
+                .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
+                .and_then(Value::as_str)
+                .zip(
+                    turn.request
+                        .extra
+                        .get("handoffLaunchToken")
+                        .and_then(Value::as_str),
+                )
+                .map(|(seg, tok)| (seg.to_owned(), tok.to_owned()))
+        } else {
+            None
+        };
         let invalid_context = |message| AppIpcError::new("invalid_execution_context", message);
 
         let prepared = match turn.runtime.as_str() {
@@ -66,13 +86,28 @@ impl RuntimeWorkRpcHandler {
                 format!("unsupported runtime: {name}"),
             )),
         };
-        match prepared {
+        let result = match prepared {
             Ok(shell) => shell,
             Err(error) => {
                 self.fail_local_task_execution_start(&task, &error, owner);
                 None
             }
+        };
+        // If pre-spawn provider preparation failed (returning None), mark any
+        // handoff first-turn segment Failed immediately so `mark_handoff_segment_running`
+        // cannot wedge it in `running` without a spawned turn closure (P1-1).
+        if result.is_none() {
+            if let Some((seg_id, launch_token)) = handoff_first_launch {
+                self.finish_handoff_segment_fenced(
+                    &task,
+                    &seg_id,
+                    crate::runtime_work::store::HandoffExecutionState::Failed,
+                    None,
+                    &launch_token,
+                );
+            }
         }
+        result
     }
 }
 

@@ -29,7 +29,14 @@ pub(super) fn codex_portable_candidate_input(request: &ExecutionRequest) -> Opti
                 .all(|key| {
                     request.extra.get(key).is_none_or(|value| {
                         value.is_null()
-                            || value.as_object().is_some_and(serde_json::Map::is_empty)
+                            || value.as_object().is_some_and(|obj| {
+                                obj.is_empty()
+                                    || ((key == "additionalContext"
+                                        || key == "additional_context")
+                                        && obj.keys().all(|k| {
+                                            k == crate::runtime_work::api_context::PORTABLE_HANDOFF_CONTEXT_KEY
+                                        }))
+                            })
                             || value.as_array().is_some_and(Vec::is_empty)
                     })
                 })
@@ -70,6 +77,20 @@ impl RuntimeWorkRpcHandler {
         };
         self.set_portable_scope(scope);
         Ok(json!({"accepted": true}))
+    }
+
+    pub(super) fn verified_portable_scope(&self) -> Option<(String, String)> {
+        use sha2::{Digest, Sha256};
+        let backend = self.backend_connection_snapshot().ok().flatten()?;
+        let owner = backend.authenticated_user_id?;
+        let api = format!("{}/api", backend.backend_url.trim_end_matches('/'));
+        let identity = serde_json::to_vec(&json!(["wework-sync-account-v1", api, owner])).ok()?;
+        let connected_scope = format!("{:x}", Sha256::digest(identity));
+        let current = self.portable_scope.lock().ok()?;
+        current
+            .as_ref()
+            .filter(|(scope, _)| scope == &connected_scope)
+            .cloned()
     }
 
     pub(super) fn deliver_portable_shell_input(
@@ -147,6 +168,8 @@ impl RuntimeWorkRpcHandler {
         let handler = self.clone();
         let task = task.to_owned();
         let turn = request.subtask_id.clone();
+        let handoff_first_turn =
+            request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA) == Some(&Value::Bool(true));
         Ok(Some(Box::new(move |thread, delivered| {
             let matching = delivered.filter(|input| Some(*input) == text.as_deref());
             log_executor_event(
@@ -161,7 +184,7 @@ impl RuntimeWorkRpcHandler {
                 ],
             );
             handler
-                .record_codex_portable_input(&task, &turn, thread, matching)
+                .record_codex_portable_input(&task, &turn, thread, matching, handoff_first_turn)
                 .map_err(|_| "Could not verify Codex input provenance".to_owned())
         })))
     }
@@ -172,11 +195,16 @@ impl RuntimeWorkRpcHandler {
         turn: &str,
         thread: &str,
         text: Option<&str>,
+        handoff_first_turn: bool,
     ) -> std::io::Result<()> {
         if let Some(text) = text {
             self.store
                 .bind_initial_portable_session(task, turn, thread)?;
-            let recorded = self.deliver_portable_shell_input(task, turn, Some(thread))?;
+            // On handoff Turn 1, lineage binding is deferred until Turn 1 completes
+            // (`binding_state = 'pending_first_turn'`), so pass `session = None` to
+            // `deliver_continuation` (matching Claude Code and ACP handoff Turn 1).
+            let delivery_session = (!handoff_first_turn).then_some(thread);
+            let recorded = self.deliver_portable_shell_input(task, turn, delivery_session)?;
             log_executor_event(
                 "codex portable input delivery",
                 &[

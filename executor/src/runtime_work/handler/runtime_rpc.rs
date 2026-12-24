@@ -496,10 +496,16 @@ impl RuntimeWorkRpcHandler {
                 .map(Value::take)
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
+            if let Some(root) = payload.as_object_mut() {
+                crate::runtime_work::api_context::strip_untrusted_portable_handoff_context(root);
+            }
             for field in ["executionRequest", "execution_request"] {
                 if let Some(request) = payload.get_mut(field).and_then(Value::as_object_mut) {
                     request.remove(COMPILED_CONTINUATION_ACCOUNT);
                     request.remove(RESTORED_TURN_MARKER);
+                    crate::runtime_work::api_context::strip_untrusted_portable_handoff_context(
+                        request,
+                    );
                 }
             }
             if method == "runtime.tasks.project_snapshot" {

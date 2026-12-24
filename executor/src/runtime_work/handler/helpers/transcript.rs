@@ -58,6 +58,15 @@ fn finalize_cached_transcript(
     history_unavailable: bool,
     superseded: HashSet<String>,
 ) -> Value {
+    // Native positions restart in each provider session. Cached pages already carry
+    // stable task-wide indexes, including when a turn straddles the page boundary.
+    if link.handoff_count > 0 {
+        for turn in response["turns"].as_array_mut().into_iter().flatten() {
+            if let Some(index) = turn["messageIndex"].as_u64() {
+                turn["position"] = json!(index);
+            }
+        }
+    }
     response["historyUnavailable"] = Value::Bool(history_unavailable);
     // Non-provider runtimes own their complete message text locally. Paging
     // limits message count, not text completeness. Native caches are not proof.
@@ -461,6 +470,16 @@ fn merge_preparation_failure_turn(turns: &mut Vec<Value>, turn_id: &str, mut dia
     } else {
         turns.push(diagnostic);
     }
+}
+
+fn frozen_handoff_turns(messages: &[Value]) -> Vec<Value> {
+    let mut turns = transcript_canonical_turns(messages, TranscriptTurnItemSource::CachedMessages);
+    for turn in &mut turns {
+        // All frozen rows precede the active native timeline, even on older pages.
+        turn["sessionOffset"] = json!(-1);
+        turn["position"] = turn["messageIndex"].clone();
+    }
+    turns
 }
 
 fn transcript_canonical_turns(

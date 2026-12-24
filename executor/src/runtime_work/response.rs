@@ -33,6 +33,16 @@ pub(crate) struct RuntimeSupervisorSuggestion {
     pub created_at: i64,
     pub resolved_at: Option<i64>,
     pub source_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_client_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_receipt: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -45,6 +55,22 @@ pub(crate) struct RuntimeSupervisorState {
     pub model_selection: Option<Value>,
     #[serde(default = "default_supervisor_interval_seconds")]
     pub interval_seconds: u64,
+    #[serde(default = "default_supervisor_review_mode")]
+    pub review_mode: String,
+    #[serde(default = "default_supervisor_trigger_mode")]
+    pub trigger_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_targets: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_commit_oid: Option<String>,
+    #[serde(default = "default_supervisor_max_auto_corrections")]
+    pub max_auto_corrections_per_user_turn: u32,
+    #[serde(default)]
+    pub consecutive_auto_corrections: u32,
+    #[serde(default)]
+    pub resume_auto_on_user_send: bool,
+    #[serde(default)]
+    pub data_egress_acknowledged: bool,
     pub last_evaluated_at: Option<i64>,
     #[serde(default)]
     pub last_content_hash: Option<String>,
@@ -52,6 +78,43 @@ pub(crate) struct RuntimeSupervisorState {
     pub suggestions: Vec<RuntimeSupervisorSuggestion>,
     #[serde(default = "legacy_supervisor_completion_review")]
     pub completion_review: Option<RuntimeSupervisorCompletionReview>,
+}
+
+fn default_supervisor_review_mode() -> String {
+    crate::runtime_work::supervisor_review::REVIEW_MODE_FAST.to_owned()
+}
+
+fn default_supervisor_trigger_mode() -> String {
+    crate::runtime_work::supervisor_review::TRIGGER_MODE_INTERVAL.to_owned()
+}
+
+fn default_supervisor_max_auto_corrections() -> u32 {
+    crate::runtime_work::supervisor_review::DEFAULT_MAX_AUTO_CORRECTIONS
+}
+
+impl Default for RuntimeSupervisorState {
+    fn default() -> Self {
+        Self {
+            mode: "auto".to_owned(),
+            status: "active".to_owned(),
+            instructions: String::new(),
+            model_selection: None,
+            interval_seconds: default_supervisor_interval_seconds(),
+            review_mode: default_supervisor_review_mode(),
+            trigger_mode: default_supervisor_trigger_mode(),
+            review_targets: None,
+            baseline_commit_oid: None,
+            max_auto_corrections_per_user_turn: default_supervisor_max_auto_corrections(),
+            consecutive_auto_corrections: 0,
+            resume_auto_on_user_send: false,
+            data_egress_acknowledged: false,
+            last_evaluated_at: None,
+            last_content_hash: None,
+            last_error: None,
+            suggestions: Vec::new(),
+            completion_review: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -144,6 +207,14 @@ pub(crate) struct RuntimeTaskLink {
     pub goal_execution_status: Option<String>,
     pub interaction_status: Option<String>,
     pub supervisor: Option<RuntimeSupervisorState>,
+    #[serde(default)]
+    pub supervisor_config_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_segment_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_segment_seq: Option<i64>,
+    #[serde(default)]
+    pub handoff_count: u64,
     #[serde(skip)]
     pub git_info: Option<Value>,
     pub created_at: i64,
@@ -192,6 +263,8 @@ impl RuntimeTaskLink {
         let completed_at = self.completed_at?;
         if supervisor.mode != "auto"
             || supervisor.status == "disabled"
+            || supervisor.trigger_mode
+                == crate::runtime_work::supervisor_review::TRIGGER_MODE_MANUAL
             || self.running
             || self.status != "done"
         {
@@ -275,6 +348,10 @@ impl RuntimeTaskLink {
             goal_execution_status: None,
             interaction_status: None,
             supervisor: None,
+            supervisor_config_revision: 0,
+            active_segment_id: None,
+            active_segment_seq: None,
+            handoff_count: 0,
             git_info: None,
             created_at: now,
             updated_at: now,
@@ -327,6 +404,10 @@ impl RuntimeTaskLink {
             goal_execution_status: None,
             interaction_status: None,
             supervisor: None,
+            supervisor_config_revision: 0,
+            active_segment_id: None,
+            active_segment_seq: None,
+            handoff_count: 0,
             git_info: None,
             created_at: now,
             updated_at: now,
@@ -451,6 +532,14 @@ impl RuntimeTaskLink {
                 .as_ref()
                 .and_then(|link| link.interaction_status.clone()),
             supervisor,
+            supervisor_config_revision: local_link
+                .as_ref()
+                .map_or(0, |link| link.supervisor_config_revision),
+            active_segment_id: local_link
+                .as_ref()
+                .and_then(|link| link.active_segment_id.clone()),
+            active_segment_seq: local_link.as_ref().and_then(|link| link.active_segment_seq),
+            handoff_count: local_link.as_ref().map_or(0, |link| link.handoff_count),
             git_info,
             created_at,
             updated_at: if running {
@@ -669,7 +758,47 @@ impl RuntimeTaskLink {
             goal_status: self.goal_status.clone(),
             goal_execution_status: self.goal_execution_status.clone(),
             interaction_status: self.interaction_status.clone(),
-            supervisor: self.supervisor.clone(),
+            supervisor: self.supervisor.as_ref().map(|sup| RuntimeSupervisorState {
+                mode: sup.mode.clone(),
+                status: sup.status.clone(),
+                instructions: sup.instructions.clone(),
+                model_selection: sup.model_selection.clone(),
+                interval_seconds: sup.interval_seconds,
+                review_mode: sup.review_mode.clone(),
+                trigger_mode: sup.trigger_mode.clone(),
+                review_targets: sup.review_targets.clone(),
+                baseline_commit_oid: sup.baseline_commit_oid.clone(),
+                max_auto_corrections_per_user_turn: sup.max_auto_corrections_per_user_turn,
+                consecutive_auto_corrections: sup.consecutive_auto_corrections,
+                resume_auto_on_user_send: sup.resume_auto_on_user_send,
+                data_egress_acknowledged: sup.data_egress_acknowledged,
+                last_evaluated_at: sup.last_evaluated_at,
+                last_content_hash: sup.last_content_hash.clone(),
+                last_error: sup.last_error.clone(),
+                completion_review: sup.completion_review.clone(),
+                suggestions: sup
+                    .suggestions
+                    .iter()
+                    .map(|s| RuntimeSupervisorSuggestion {
+                        id: s.id.clone(),
+                        message: s.message.clone(),
+                        rationale: s.rationale.clone(),
+                        status: s.status.clone(),
+                        created_at: s.created_at,
+                        resolved_at: s.resolved_at,
+                        source_turn_id: s.source_turn_id.clone(),
+                        segment_id: s.segment_id.clone(),
+                        target_turn_id: s.target_turn_id.clone(),
+                        config_revision: s.config_revision,
+                        accepted_receipt: None,
+                        accepted_client_message_id: None,
+                    })
+                    .collect(),
+            }),
+            supervisor_config_revision: self.supervisor_config_revision,
+            active_segment_id: self.active_segment_id.clone(),
+            active_segment_seq: self.active_segment_seq,
+            handoff_count: self.handoff_count,
             git_info: self.git_info.clone(),
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -910,6 +1039,10 @@ impl Default for RuntimeTaskLink {
             goal_execution_status: None,
             interaction_status: None,
             supervisor: None,
+            supervisor_config_revision: 0,
+            active_segment_id: None,
+            active_segment_seq: None,
+            handoff_count: 0,
             git_info: None,
             created_at: now,
             updated_at: now,
@@ -1172,10 +1305,30 @@ fn local_task_json_with_location(
             .map(Value::String)
             .unwrap_or(Value::Null),
     );
-    if let Some(supervisor) = link.supervisor.clone() {
+    if let Some(mut supervisor) = link.supervisor {
+        // Strip server-side idempotency receipts before serialization.
+        for suggestion in &mut supervisor.suggestions {
+            suggestion.accepted_receipt = None;
+            suggestion.accepted_client_message_id = None;
+        }
         if let Ok(supervisor) = serde_json::to_value(supervisor) {
             task.insert("supervisor".to_owned(), supervisor);
         }
+    }
+    if link.supervisor_config_revision > 0 {
+        task.insert(
+            "supervisorConfigRevision".to_owned(),
+            json!(link.supervisor_config_revision),
+        );
+    }
+    if let Some(segment_id) = link.active_segment_id.clone() {
+        task.insert("activeSegmentId".to_owned(), Value::String(segment_id));
+    }
+    if let Some(segment_seq) = link.active_segment_seq {
+        task.insert("activeSegmentSeq".to_owned(), json!(segment_seq));
+    }
+    if link.handoff_count > 0 {
+        task.insert("handoffCount".to_owned(), json!(link.handoff_count));
     }
     task.insert("pinned".to_owned(), Value::Bool(link.pinned));
     if let Some(order) = link.pinned_order {

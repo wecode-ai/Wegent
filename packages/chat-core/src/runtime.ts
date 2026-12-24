@@ -125,6 +125,7 @@ export interface CodexMemoryCitation {
 export interface RuntimeTranscriptResponse {
   /** Explicit executor receipts for the client IDs queried by a recovery read. */
   acceptedClientUserMessageIds?: string[];
+  handoffSegments?: import("./runtime-task-api-types").HandoffSegmentRecord[];
   runtimeTurns?: RuntimeTranscriptTurn[] | null;
   supersededTurnIds?: string[];
   origin?: import("./runtime-task-api-types").RuntimeTaskOrigin;
@@ -194,6 +195,8 @@ export type RuntimeTranscriptTurnItem = { position?: number | null } & (
 );
 
 export interface RuntimeTranscriptRequest extends RuntimeTaskAddress {
+  /** Complete cached history ending in this immutable completed segment. */
+  knownCompletedHandoffSegmentId?: string;
   /** Query acceptance independently of which history bodies are loaded. */
   reconcileClientUserMessageIds?: string[];
   /** Scope superseded turn IDs to the cached turns of a paginating viewer. */

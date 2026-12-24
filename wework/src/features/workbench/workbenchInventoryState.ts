@@ -1,3 +1,4 @@
+import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
 import { taskAddressRuntimeField } from '@/providers'
 import { dequal } from 'dequal'
 import type {
@@ -591,20 +592,67 @@ export function reconcileCurrentRuntimeTaskAddress(
     deviceId
   )
   if (!hydratedTask) return currentRuntimeTask
-  const runtimeHandle = mergeRuntimeTaskHandles(
+  const runtimeSwitched = Boolean(
+    hydratedTask.runtime &&
+    currentRuntimeTask.runtime &&
+    hydratedTask.runtime !== currentRuntimeTask.runtime
+  )
+  const currentProviderInstance =
+    typeof currentRuntimeTask.runtimeHandle?.providerInstanceId === 'string'
+      ? currentRuntimeTask.runtimeHandle.providerInstanceId
+      : null
+  const hydratedProviderInstance =
+    typeof hydratedTask.runtimeHandle?.providerInstanceId === 'string'
+      ? hydratedTask.runtimeHandle.providerInstanceId
+      : null
+  const instanceSwitched = Boolean(
+    currentProviderInstance &&
+    hydratedProviderInstance &&
+    currentProviderInstance !== hydratedProviderInstance
+  )
+  const hydratedSummary = findRuntimeTask(runtimeWork, {
+    ...currentRuntimeTask,
+    deviceId,
+  })
+  const segmentSwitched = Boolean(
+    (hydratedSummary?.handoffCount ?? 0) > 0 &&
+    !hydratedTask.threadId &&
+    currentRuntimeTask.threadId
+  )
+  const handoffSwitched = runtimeSwitched || instanceSwitched || segmentSwitched
+  const mergedHandle = mergeRuntimeTaskHandles(
     currentRuntimeTask.runtimeHandle,
     hydratedTask.runtimeHandle
   )
-  return reuseSnapshot(currentRuntimeTask, {
+  let runtimeHandle = mergedHandle
+  if (handoffSwitched && mergedHandle) {
+    const cleaned = { ...mergedHandle }
+    for (const staleKey of [
+      'providerInstanceId',
+      'providerRevision',
+      'executorSession',
+      'runtimePermissionProfile',
+      'modelSelection',
+      'model_selection',
+    ]) {
+      if (!Object.hasOwn(hydratedTask.runtimeHandle ?? {}, staleKey)) {
+        delete cleaned[staleKey]
+      }
+    }
+    runtimeHandle = cleaned
+  }
+  const nextAddress: RuntimeTaskAddress = {
     ...currentRuntimeTask,
-    ...(!currentRuntimeTask.runtime && hydratedTask.runtime
-      ? { runtime: hydratedTask.runtime }
-      : {}),
+    ...(hydratedTask.runtime ? { runtime: hydratedTask.runtime } : {}),
     deviceId,
     workspacePath: hydratedTask.workspacePath,
     ...(hydratedTask.threadId ? { threadId: hydratedTask.threadId } : {}),
     ...(runtimeHandle ? { runtimeHandle } : {}),
-  })
+  }
+  if (handoffSwitched && !hydratedTask.threadId) {
+    delete nextAddress.threadId
+  }
+  return reuseSnapshot(currentRuntimeTask, nextAddress)
 }
 
 export function resolveCurrentProjectAfterRefresh(

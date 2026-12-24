@@ -448,8 +448,16 @@ pub(crate) fn bind_runtime_handle_user_message_presentation_to_turn(
         }
     } else {
         // A plain execution can have a send identity without a display overlay.
-        // Retain only the explicit turn binding; this must not synthesize user text.
-        presentations.push(json!({"clientUserMessageId":client_user_message_id,"turnId":turn_id,"ensureVisible":false}));
+        // Retain the explicit turn (and native thread) binding; this must not synthesize user text.
+        let mut entry = json!({
+            "clientUserMessageId": client_user_message_id,
+            "turnId": turn_id,
+            "ensureVisible": false,
+        });
+        if let Some(thread) = native_thread {
+            entry["sessionThreadId"] = json!(thread);
+        }
+        presentations.push(entry);
     }
 }
 

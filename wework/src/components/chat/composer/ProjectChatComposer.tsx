@@ -1,3 +1,4 @@
+import type { WorkbenchModelPicker } from '@/components/layout/WorkbenchHarnessSelector'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type {
   Attachment,
@@ -144,6 +145,7 @@ interface ProjectChatComposerProps {
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   projectWorkBarEndContext?: ReactNode
+  workbenchPicker?: WorkbenchModelPicker
   modelSelectorOverride?: ReactNode
   modelSelectorEmptyState?: ReactNode
   modelSelectorCatalogNotice?: ReactNode
@@ -246,6 +248,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       projectWorkBar,
       projectWorkBarTrailingContext,
       projectWorkBarEndContext,
+      workbenchPicker,
       modelSelectorOverride,
       modelSelectorEmptyState,
       modelSelectorCatalogNotice,
@@ -493,6 +496,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               onSelectModelAndOptions={onSelectModelAndOptions}
               onSelectModelOption={onSelectModelOption}
               onBlockedModelSelect={onBlockedModelSelect}
+              workbenchPicker={workbenchPicker}
               modelSelectorOverride={modelSelectorOverride}
               modelSelectorEmptyState={modelSelectorEmptyState}
               modelSelectorCatalogNotice={modelSelectorCatalogNotice}

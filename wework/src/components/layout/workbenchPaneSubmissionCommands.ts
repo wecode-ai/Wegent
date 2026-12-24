@@ -325,12 +325,12 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           return true
         }
         if (!currentRuntimeTask) return false
-        if (followsSequence) {
+        if (!options.handoffTarget && followsSequence) {
           setGoalDraftActive(false)
           setQueuedMessages(messages => [...messages, { ...queuedMessage, sequenceFollower: true }])
           return true
         }
-        if (paneIsBusy && options.guideWhenBusy) {
+        if (!options.handoffTarget && paneIsBusy && options.guideWhenBusy) {
           setQueuedMessages(messages => [...messages, { ...baseMessage, status: 'sending' }])
           const response = await setRuntimeGoal({
             address: currentRuntimeTask,
@@ -355,7 +355,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           return true
         }
 
-        if (paneIsBusy) {
+        if (!options.handoffTarget && paneIsBusy) {
           syncRuntimeGoal(lifecycleStore, currentRuntimeTask, draftGoal)
           setGoalDraftActive(false)
           setQueuedMessages(messages => [...messages, queuedMessage])
@@ -365,6 +365,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         let sendError: string | null = null
         const result = await sendRuntimeMessage(queuedMessage, {
           initialGoal,
+          ...(options.handoffTarget ? { handoffTarget: options.handoffTarget } : {}),
           onError: nextError => {
             sendError = nextError
           },
@@ -828,7 +829,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
 
     resetAttachments()
     clearSubmittedInput()
-    if (paneIsBusy || followsSequence) {
+    if (!options.handoffTarget && (paneIsBusy || followsSequence)) {
       if (paneIsBusy && options.interruptWhenBusy) {
         const sent = await interruptAndSendQueuedMessage(queuedMessage)
         if (!sent) {
@@ -855,6 +856,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       ? lifecycleStore.getTask(currentRuntimeTask)
       : null
     const result = await sendRuntimeMessage(queuedMessage, {
+      ...(options.handoffTarget ? { handoffTarget: options.handoffTarget } : {}),
       onError: nextError => {
         sendError = nextError
       },
@@ -864,7 +866,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
     }
     if (result.accepted) {
       clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
-    } else if (isRuntimeTaskBusyError(sendError)) {
+    } else if (!options.handoffTarget && isRuntimeTaskBusyError(sendError)) {
       const lifecycleAfterSend = currentRuntimeTask
         ? lifecycleStore.getTask(currentRuntimeTask)
         : null
@@ -880,7 +882,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       restoreAttachments(inputScopeKey, currentAttachments)
       setErrorForScope(inputScopeKey, sendError ?? i18n.t('workbench.project_chat_send_failed'))
     }
-    return result.accepted || isRuntimeTaskBusyError(sendError)
+    return result.accepted || (!options.handoffTarget && isRuntimeTaskBusyError(sendError))
   }
 
   return { send }
