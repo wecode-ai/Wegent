@@ -77,7 +77,7 @@ const rendererAssetPath = /^\/wework\/app\/assets\/([A-Za-z0-9_.-]+-[A-Za-z0-9_-
 
 const maximumPhaseEvents = 20_000
 const phaseMarkerName =
-  /^wework-profile:(?:(?:idle|single-task|concurrent-conversation|concurrent-pending)-(?:start|end)|turn-(?:started|settled))$/
+  /^wework-profile:(?:(?:idle|single-task|concurrent-conversation|concurrent-pending)-(?:start|end)|single-task-input|turn-(?:started|settled))$/
 export const rendererTaskEventNames = new Set([
   'RunTask',
   'ThreadControllerImpl::RunTask',
