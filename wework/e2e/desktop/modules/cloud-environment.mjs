@@ -842,11 +842,36 @@ class RealCloudEnvironment {
     )
   }
 
+  async legacyFixtureRoot() {
+    if (!this.legacyContainer) return join(repoDir, 'backend')
+    // Keep white-box helpers and their ORM from the same pinned image. Run it on
+    // the test host so package paths and local object storage remain usable.
+    if (!this.fixtureRoot) {
+      const root = await mkdtemp(join(this.ipcDirectory, 'publisher-'))
+      for (const dir of ['app', 'scripts']) {
+        await runChecked('docker', ['cp', `${this.legacyContainer}:/app/${dir}`, root], {
+          cwd: repoDir,
+        })
+      }
+      this.fixtureRoot = root
+    }
+    return this.fixtureRoot
+  }
+
+  async publisherScript(name) {
+    return join(await this.legacyFixtureRoot(), 'scripts', name)
+  }
+
   async publishOfficialSmartApp(sourcePath) {
     assert.ok(this.backendEnv, 'Cloud backend environment is not initialized')
     await runChecked(
       'uv',
-      [...backendUvRunArgs, 'python', 'scripts/publish_official_smart_app.py', sourcePath],
+      [
+        ...backendUvRunArgs,
+        'python',
+        await this.publisherScript('publish_official_smart_app.py'),
+        sourcePath,
+      ],
       {
         cwd: join(repoDir, 'backend'),
         env: this.backendEnv,
@@ -941,7 +966,7 @@ class RealCloudEnvironment {
       [
         ...backendUvRunArgs,
         'python',
-        'scripts/publish_official_plugin.py',
+        await this.publisherScript('publish_official_plugin.py'),
         ...packageRoots,
         ...options,
         '--created-by-user-id',
@@ -2201,6 +2226,7 @@ class RealCloudEnvironment {
     if (this.ipcDirectory) {
       await rm(this.ipcDirectory, { recursive: true, force: true })
       this.ipcDirectory = null
+      this.fixtureRoot = null
     }
     await this.pluginObjectStorage?.stop()
     await this.nevisSandboxService?.stop()

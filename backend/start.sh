@@ -403,7 +403,6 @@ if command -v mysql &> /dev/null; then
     else
         echo -e "${YELLOW}Warning: Cannot connect to MySQL database${NC}"
         echo -e "${YELLOW}Please ensure MySQL is running on port $DB_PORT${NC}"
-        echo -e "${YELLOW}Database migrations will run automatically on first startup (development mode)${NC}"
     fi
 else
     echo -e "${YELLOW}Warning: mysql client not found, skipping database check${NC}"
