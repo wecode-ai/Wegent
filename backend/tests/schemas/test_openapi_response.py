@@ -42,3 +42,21 @@ def test_generation_options_reject_unknown_fields() -> None:
                 }
             },
         )
+
+
+def test_response_create_input_accepts_project_id() -> None:
+    request = ResponseCreateInput(
+        model="default#example-team",
+        input="hello",
+        project_id=2584,
+    )
+    assert request.project_id == 2584
+
+    # Absent and null keep the default API source-group path. Pydantic's lax
+    # int parsing coerces a numeric string, matching `Optional[int]`.
+    assert ResponseCreateInput(model="m", input="x").project_id is None
+    assert ResponseCreateInput(model="m", input="x", project_id=None).project_id is None
+    assert ResponseCreateInput(model="m", input="x", project_id="2584").project_id == 2584
+
+    with pytest.raises(ValidationError):
+        ResponseCreateInput(model="m", input="x", project_id="not-a-number")

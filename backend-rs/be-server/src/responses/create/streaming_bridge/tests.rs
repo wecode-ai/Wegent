@@ -70,6 +70,7 @@ async fn reject_device_queue_admission(cancelled: bool) -> String {
     let input = BridgeInput {
         model_string: "test-model",
         previous_response_id: None,
+        project_id: None,
         request_id: "request-id",
         created_at: TEST_CREATED_AT,
         target_url: None,

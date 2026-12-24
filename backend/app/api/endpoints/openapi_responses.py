@@ -80,6 +80,7 @@ def _task_to_response_object(
         pending_user_input=pending_user_input or None,
         pending_user_input_payload=pending_user_input_payload,
         previous_response_id=previous_response_id,
+        project_id=task_dict.get("project_id") or None,
     )
 
 

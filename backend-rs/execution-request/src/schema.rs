@@ -38,6 +38,11 @@ pub struct ResponseCreateInput {
     pub omit_mcp_binary_output: bool,
     #[serde(default)]
     pub previous_response_id: Option<String>,
+    /// `ResponseCreateInput.project_id`: the project group the created task is
+    /// filed under (`task_manager.py:create_new_task` validates ownership;
+    /// absent falls back to the default API source group).
+    #[serde(default)]
+    pub project_id: Option<i64>,
     /// The Wegent tool declarations (`parse_wegent_tools`). Only the
     /// `wegent_chat_bot` / `skill` shapes the recorded create cases carry are
     /// projected.
@@ -797,5 +802,38 @@ mod tests {
         // No action keeps the original create body untouched.
         let request: ResponseCreateInput = serde_json::from_value(json!({"model": "m"})).unwrap();
         assert!(request.wegent_options.is_none());
+    }
+
+    #[test]
+    fn parses_the_top_level_project_id() {
+        let body: ResponseCreateInput = serde_json::from_value(json!({
+            "model": "m",
+            "project_id": 2584,
+        }))
+        .expect("parse");
+        assert_eq!(body.project_id, Some(2584));
+
+        // Absent and null keep the default-group path; a non-integer value
+        // fails the parse like Pydantic's `Optional[int]` validation.
+        assert_eq!(
+            serde_json::from_value::<ResponseCreateInput>(json!({"model": "m"}))
+                .unwrap()
+                .project_id,
+            None
+        );
+        assert_eq!(
+            serde_json::from_value::<ResponseCreateInput>(
+                json!({"model": "m", "project_id": null})
+            )
+            .unwrap()
+            .project_id,
+            None
+        );
+        assert!(
+            serde_json::from_value::<ResponseCreateInput>(
+                json!({"model": "m", "project_id": "not-a-number"})
+            )
+            .is_err()
+        );
     }
 }

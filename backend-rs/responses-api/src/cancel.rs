@@ -444,6 +444,7 @@ fn minimal_cancelled_response(response_id: &str) -> ResponseObject {
         pending_user_input: None,
         pending_user_input_payload: None,
         previous_response_id: None,
+        project_id: None,
     }
 }
 
@@ -734,6 +735,7 @@ mod tests {
             user_id: 6498,
             json: brz_mysql::Json(OpaqueJson::from(json)),
             created_at: None,
+            project_id: None,
         }
     }
 

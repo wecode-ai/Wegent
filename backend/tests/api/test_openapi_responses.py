@@ -446,6 +446,29 @@ class TestOpenAPIResponseRendering:
         assert response.pending_user_input is None
         assert response.pending_user_input_payload is None
 
+    def test_task_to_response_object_echoes_project_id(self):
+        """The response object echoes the task's project group id."""
+        task_dict = {
+            "id": 44,
+            "status": "COMPLETED",
+            "created_at": datetime.now(),
+            "project_id": 2584,
+        }
+
+        response = _task_to_response_object(task_dict, "default#test-team")
+
+        assert response.project_id == 2584
+
+        # A zero/absent project id is dropped like the source's `or None`.
+        assert _task_to_response_object({**task_dict, "project_id": 0}, "m").project_id is None
+        assert (
+            _task_to_response_object(
+                {key: value for key, value in task_dict.items() if key != "project_id"},
+                "m",
+            ).project_id
+            is None
+        )
+
 
 @pytest.mark.api
 class TestOpenAPIResponsesCancel:

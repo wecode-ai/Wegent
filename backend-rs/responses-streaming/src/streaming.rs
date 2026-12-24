@@ -39,8 +39,10 @@ pub fn framing_events(
     created_at: i64,
     model: &str,
     previous_response_id: Option<String>,
+    project_id: Option<i64>,
 ) -> Vec<Bytes> {
-    let response = ResponseObject::in_progress(task_id, created_at, model, previous_response_id);
+    let response =
+        ResponseObject::in_progress(task_id, created_at, model, previous_response_id, project_id);
     let response = serde_json::to_value(&response).expect("the response object serializes");
     let mut events = Vec::with_capacity(2);
     for (sequence_number, event_type) in
@@ -85,6 +87,7 @@ mod tests {
             1_791_613_529,
             "default#live-topic-generator-poc-v9",
             None,
+            None,
         );
         let first = String::from_utf8(events[0].to_vec()).unwrap();
         assert!(first.starts_with("data: {\"response\": {\"id\": \"resp_388814799879330\""));
@@ -103,10 +106,17 @@ mod tests {
             1_791_613_309,
             "tqt-weather#千问天气通#ali-qwen3.7-plus(公网)",
             Some("resp_893078319851631".to_string()),
+            Some(2584),
         );
         let first = String::from_utf8(events[0].to_vec()).unwrap();
         // `ensure_ascii=False` keeps the Chinese literal.
         assert!(first.contains("千问天气通"));
         assert!(first.contains("\"previous_response_id\": \"resp_893078319851631\""));
+        // The project group id serializes after `previous_response_id`.
+        assert!(
+            first.contains(
+                "\"previous_response_id\": \"resp_893078319851631\", \"project_id\": 2584"
+            )
+        );
     }
 }

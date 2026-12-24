@@ -10,12 +10,14 @@
 //! `{"id": "resp_<task_id>", "object": "response", "created_at": <unix>,
 //! "status": "queued", "error": null, "model": "<request model>", "output": [],
 //! "pending_user_input": null, "pending_user_input_payload": null,
-//! "previous_response_id": null}`.
+//! "previous_response_id": null}`; the echoed `project_id` follows
+//! `previous_response_id` and is omitted when the Task carries none.
 use serde::Serialize;
 use serde_json::Value;
 
 /// `ResponseObject` (OpenAI Responses API shape). The keys serialize in the
-/// recorded order.
+/// recorded order; `project_id` follows `previous_response_id` and is omitted
+/// when the Task carries none.
 #[derive(Debug, Clone, Serialize)]
 pub struct ResponseObject {
     pub id: String,
@@ -28,6 +30,10 @@ pub struct ResponseObject {
     pub pending_user_input: Option<bool>,
     pub pending_user_input_payload: Option<Value>,
     pub previous_response_id: Option<String>,
+    /// The Task's project group id (`task.project_id`), echoed after
+    /// `previous_response_id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<i64>,
 }
 
 impl ResponseObject {
@@ -39,6 +45,7 @@ impl ResponseObject {
         model: &str,
         output: Vec<Value>,
         previous_response_id: Option<String>,
+        project_id: Option<i64>,
     ) -> Self {
         let (pending_user_input, pending_user_input_payload) = extract_pending_user_input_state();
         Self {
@@ -53,6 +60,7 @@ impl ResponseObject {
             pending_user_input: pending_user_input.then_some(true),
             pending_user_input_payload,
             previous_response_id,
+            project_id,
         }
     }
 }
@@ -65,12 +73,14 @@ pub fn extract_pending_user_input_state() -> (bool, Option<Value>) {
 
 impl ResponseObject {
     /// The streaming `response.created` / `response.in_progress` body
-    /// (`output_builder`'s `status="in_progress"`, empty output).
+    /// (`output_builder`'s `status="in_progress"`, empty output). The framing
+    /// events echo the Task's `project_id` alongside `previous_response_id`.
     pub fn in_progress(
         task_id: i64,
         created_at: i64,
         model: &str,
         previous_response_id: Option<String>,
+        project_id: Option<i64>,
     ) -> Self {
         Self {
             id: format!("resp_{task_id}"),
@@ -83,6 +93,7 @@ impl ResponseObject {
             pending_user_input: None,
             pending_user_input_payload: None,
             previous_response_id,
+            project_id,
         }
     }
 }
@@ -133,6 +144,7 @@ mod tests {
             "ns-a#team-alpha",
             Vec::new(),
             None,
+            None,
         );
         assert_eq!(
             serde_json::to_value(&object).expect("serialize"),
@@ -148,6 +160,36 @@ mod tests {
                 "pending_user_input_payload": null,
                 "previous_response_id": null,
             })
+        );
+    }
+
+    #[test]
+    fn queued_object_echoes_the_project_id_after_previous_response_id() {
+        let object = ResponseObject::queued(
+            801_406_538_446_277,
+            1_791_613_442,
+            "ns-a#team-alpha",
+            Vec::new(),
+            Some("resp_801406538446276".to_string()),
+            Some(2584),
+        );
+        let rendered = serde_json::to_string(&object).expect("serialize");
+        // The key serializes after `previous_response_id`.
+        assert!(
+            rendered
+                .contains("\"previous_response_id\":\"resp_801406538446276\",\"project_id\":2584")
+        );
+        // The streaming `in_progress` body carries the same echo.
+        let in_progress = ResponseObject::in_progress(
+            801_406_538_446_277,
+            1_791_613_442,
+            "ns-a#team-alpha",
+            None,
+            Some(2584),
+        );
+        assert_eq!(
+            serde_json::to_value(&in_progress).expect("serialize")["project_id"],
+            json!(2584)
         );
     }
 

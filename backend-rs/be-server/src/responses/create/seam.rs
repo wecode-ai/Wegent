@@ -113,6 +113,10 @@ pub struct DispatchInput<'a> {
     pub model_string: &'a str,
     /// The Task row's `project_id` (`_merge_project_workspace`).
     pub task_project_id: i64,
+    /// The Task's project group id echoed in every response object, after
+    /// `previous_response_id`: the validated request `project_id` / default
+    /// API source group for a new Task, or the reused Task's own group.
+    pub response_project_id: Option<i64>,
     /// The assistant subtask row's executor identity.
     pub executor_name: &'a str,
     pub executor_namespace: &'a str,
@@ -290,6 +294,7 @@ pub async fn dispatch_create(
                 &super::streaming_bridge::BridgeInput {
                     model_string: input.model_string,
                     previous_response_id: input.previous_response_id.clone(),
+                    project_id: input.response_project_id,
                     request_id: input.request_id,
                     created_at,
                     target_url: target.url.as_deref(),
@@ -333,6 +338,7 @@ pub async fn dispatch_create(
             input.model_string,
             output,
             input.previous_response_id.clone(),
+            input.response_project_id,
         );
         return json_response(&object);
     }
@@ -346,6 +352,7 @@ pub async fn dispatch_create(
             &super::streaming_bridge::BridgeInput {
                 model_string: input.model_string,
                 previous_response_id: input.previous_response_id.clone(),
+                project_id: input.response_project_id,
                 request_id: input.request_id,
                 created_at,
                 target_url: target.url.as_deref(),
@@ -384,6 +391,7 @@ pub async fn dispatch_create(
             pending_user_input: pending_user_input.then_some(true),
             pending_user_input_payload,
             previous_response_id: input.previous_response_id.clone(),
+            project_id: input.response_project_id,
         };
         return json_response(&object);
     }
@@ -437,6 +445,7 @@ pub async fn dispatch_create(
         pending_user_input: None,
         pending_user_input_payload: None,
         previous_response_id: input.previous_response_id.clone(),
+        project_id: input.response_project_id,
     };
     json_response(&object)
 }

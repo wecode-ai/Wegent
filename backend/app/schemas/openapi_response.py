@@ -302,6 +302,11 @@ class ResponseCreateInput(BaseModel):
             f"Maximum {MAX_ATTACHMENT_IDS} attachments, each ID must be a positive integer.",
         )
     )
+    project_id: Optional[int] = Field(
+        default=None,
+        description="Project group ID the created task is filed under. "
+        "When omitted, the task falls back to the default API source group.",
+    )
     wegent_options: Optional[WegentOptions] = Field(
         default=None,
         description="Optional Wegent-specific extensions for the Responses API.",
@@ -423,6 +428,8 @@ class ResponseObject(BaseModel):
     pending_user_input: Optional[bool] = None
     pending_user_input_payload: Optional[Dict[str, Any]] = None
     previous_response_id: Optional[str] = None
+    # The task's project group id, echoed after `previous_response_id`.
+    project_id: Optional[int] = None
 
 
 class ResponseDeletedObject(BaseModel):

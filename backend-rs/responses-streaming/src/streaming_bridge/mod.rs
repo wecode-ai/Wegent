@@ -67,6 +67,8 @@ impl LocalEmit for PersistenceOnly {
 pub struct BridgeInput<'a> {
     pub model_string: &'a str,
     pub previous_response_id: Option<String>,
+    /// The Task's project group id, echoed by the framing events.
+    pub project_id: Option<i64>,
     pub request_id: &'a str,
     pub created_at: i64,
     pub target_url: Option<&'a str>,
@@ -208,6 +210,7 @@ impl Bridge {
             input.created_at,
             input.model_string,
             input.previous_response_id.clone(),
+            input.project_id,
         ) {
             queue.push_back(event);
         }

@@ -386,11 +386,18 @@ async fn resolve_create_scope(
         ));
     };
 
-    // `create_new_task`'s API source group (`params.is_api_call`): the group
-    // id is written to the placeholder Task row. A `previous_response_id`
-    // reuse skips task creation, so the source resolves no group.
-    let project_id = if input.previous_response_id.is_none() {
-        crate::task_source_group::get_or_create_task_source_group_on(
+    // `create_new_task`'s project resolution (`task_manager.py:230-262`): an
+    // explicit `project_id` validates the caller's ownership of the active
+    // project (the Responses chain binds `client_origin == "frontend"`) and is
+    // rejected with the source's `404 {"detail": "Project not found"}`;
+    // otherwise `params.is_api_call` resolves the default API source group.
+    // A `previous_response_id` reuse skips task creation, so the top-level
+    // `project_id` is ignored there — the Task's group is immutable.
+    let project_id = match (input.previous_response_id.is_none(), input.project_id) {
+        (true, Some(requested_id)) => {
+            validate_project_on(&mut *transaction, user_id, requested_id).await?
+        }
+        (true, None) => crate::task_source_group::get_or_create_task_source_group_on(
             &mut *transaction,
             state.redis.as_ref(),
             user_id,
@@ -398,9 +405,8 @@ async fn resolve_create_scope(
             "api",
         )
         .await
-        .map_err(source_group_error)?
-    } else {
-        0
+        .map_err(source_group_error)?,
+        (false, _) => 0,
     };
 
     // The source runs `prepare_execution_session` on the request's one SQLAlchemy
@@ -708,6 +714,10 @@ async fn create_response_flow(
     // Task carries the rewrite. The builder reads this snapshot directly.
     let task_json = setup.task_json.clone();
     let task_project_id = setup.workspace_project_id;
+    // `_task_to_response_object`'s `task_dict["project_id"]`: the group the
+    // Task actually landed in — the validated request `project_id` / default
+    // API source group for a new Task, or the reused Task's own group.
+    let response_project_id = (task_project_id > 0).then_some(task_project_id);
 
     // `_get_current_knowledge_base_refs` / `_get_inherited_knowledge_base_refs`
     // (`openapi_responses.py:237-254`): this request's normalized KB refs, else
@@ -756,6 +766,7 @@ async fn create_response_flow(
         pipeline_confirm,
         model_string: &input.model,
         task_project_id,
+        response_project_id,
         device_id,
         executor_name: &setup.assistant_executor_name,
         executor_namespace: &setup.assistant_executor_namespace,
@@ -815,6 +826,41 @@ fn source_group_error(error: crate::task_source_group::SourceGroupError) -> Fast
         }
         crate::task_source_group::SourceGroupError::Mysql(error) => dependency(error),
     }
+}
+
+/// `create_new_task`'s project validation (`task_manager.py:230-240`): the
+/// requested `project_id` must be an active project owned by `user_id` under
+/// the Responses chain's `client_origin == "frontend"`. The read joins the
+/// caller's request transaction like the source's `.with_for_update(read=True)`
+/// query; no row is the source's `404 {"detail": "Project not found"}`.
+async fn validate_project_on(
+    sql: &mut dyn crate::request_sql::RequestSql,
+    user_id: i64,
+    project_id: i64,
+) -> Result<i64, FastApiError> {
+    let row = sql
+        .fetch_optional_row(
+            crate::request_sql::RouteKey::None,
+            "SELECT projects.id AS projects_id \nFROM projects \n\
+             WHERE projects.id = ? AND projects.user_id = ? \
+             AND projects.client_origin = 'frontend' AND projects.is_active = 1 \n LIMIT 1",
+            vec![
+                crate::task_store::StatementArg::Int(project_id),
+                crate::task_store::StatementArg::Int(user_id),
+            ],
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, project_id, user_id, "responses project lookup failed");
+            dependency(error)
+        })?;
+    if row.is_none() {
+        return Err(FastApiError::detail(
+            StatusCode::NOT_FOUND,
+            "Project not found",
+        ));
+    }
+    Ok(project_id)
 }
 
 /// The matching team member's `role` and `prompt` for the resolved bot.
@@ -1076,5 +1122,48 @@ mod tests {
             error.detail_message(),
             Some("Invalid or unauthorized attachment IDs: [12, 31]")
         );
+    }
+
+    /// `create_new_task`'s `params.project_id` check: the validation read is
+    /// the source's ownership predicate (`id`, `user_id`, `client_origin`,
+    /// `is_active`) and passes the requested id through on success.
+    #[tokio::test]
+    async fn an_explicit_project_id_validates_ownership_and_passes_through() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+        let fixture = MysqlRows::start_results(move |sql| {
+            assert!(
+                sql.contains("projects.id = ? AND projects.user_id = ?")
+                    && sql.contains("projects.client_origin = 'frontend'")
+                    && sql.contains("projects.is_active = 1"),
+                "{sql}"
+            );
+            let row = vec![("projects_id", Value::I64(2584))];
+            (row.clone(), vec![row])
+        })
+        .await;
+        let mut sql = &fixture.mysql;
+        assert_eq!(
+            validate_project_on(&mut sql, 6498, 2584).await.unwrap(),
+            2584
+        );
+    }
+
+    /// A requested project the caller does not own (or that is inactive / of
+    /// another client origin) is the source's `404 {"detail": "Project not
+    /// found"}`.
+    #[tokio::test]
+    async fn an_unowned_project_id_is_the_source_404() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+        let fixture = MysqlRows::start_results(|_| {
+            let row = vec![("projects_id", Value::I64(2584))];
+            (row, Vec::new())
+        })
+        .await;
+        let mut sql = &fixture.mysql;
+        let error = validate_project_on(&mut sql, 6498, 2584)
+            .await
+            .expect_err("must fail");
+        assert_eq!(error.status(), StatusCode::NOT_FOUND);
+        assert_eq!(error.detail_message(), Some("Project not found"));
     }
 }

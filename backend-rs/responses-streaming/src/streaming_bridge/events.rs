@@ -813,7 +813,7 @@ mod tests {
     fn text_stream_matches_the_source_event_sequence() {
         let mut state = ResponseState::new("resp_1".into(), "m".into(), 1_792_479_719, None);
         let mut queue = VecDeque::new();
-        for event in framing_events(1, 1_792_479_719, "m", None) {
+        for event in framing_events(1, 1_792_479_719, "m", None, None) {
             queue.push_back(event);
         }
         state.handle_chunk(&mut queue, Chunk::Text("he".into()));
@@ -853,7 +853,7 @@ mod tests {
         // frame and the completed event carries no `blocks`.
         let mut state = ResponseState::new("resp_1".into(), "m".into(), 1_792_479_719, None);
         let mut queue = VecDeque::new();
-        for event in framing_events(1, 1_792_479_719, "m", None) {
+        for event in framing_events(1, 1_792_479_719, "m", None, None) {
             queue.push_back(event);
         }
         state.handle_chunk(&mut queue, Chunk::Text("hello".into()));

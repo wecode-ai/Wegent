@@ -255,6 +255,7 @@ async fn image_stream_uses_the_runtime_request_and_forwards_image_blocks() {
     let input = BridgeInput {
         model_string: "image-agent",
         previous_response_id: None,
+        project_id: None,
         request_id: "test",
         created_at: TEST_CREATED_AT,
         target_url: Some(&url),
@@ -302,7 +303,7 @@ fn callback_bridge(payloads: Vec<Vec<u8>>) -> (Bridge, std::sync::Arc<std::sync:
     let (subscription, connected) =
         super::super::callback_source::test_support::scripted_source(payloads);
     let mut queue = VecDeque::new();
-    for event in framing_events(TEST_TASK_ID, TEST_CREATED_AT, "test-model", None) {
+    for event in framing_events(TEST_TASK_ID, TEST_CREATED_AT, "test-model", None, None) {
         queue.push_back(event);
     }
     let mut poll = tokio::time::interval(CANCEL_POLL_INTERVAL);

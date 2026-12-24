@@ -159,6 +159,7 @@ mod tests {
             user_id: 89,
             json: brz_mysql::Json(brz_json::OpaqueJson::from(json)),
             created_at: None,
+            project_id: None,
         }
     }
 
@@ -201,7 +202,8 @@ mod tests {
     }
 
     /// The exact JSON the source `JSONResponse` renders for a response
-    /// object: field order and explicit `null`s of `ResponseObject`.
+    /// object: field order and explicit `null`s of `ResponseObject`. The
+    /// optional `project_id` is omitted when the Task carries none.
     const PROBE_BODY: &str = concat!(
         r#"{"id":"resp_1","object":"response","created_at":1700000000,"#,
         r#""status":"in_progress","error":null,"model":"default#example-bot","#,
@@ -223,6 +225,7 @@ mod tests {
             pending_user_input: None,
             pending_user_input_payload: None,
             previous_response_id: None,
+            project_id: None,
         }
     }
 
