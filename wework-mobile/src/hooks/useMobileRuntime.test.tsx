@@ -150,6 +150,13 @@ describe('creating a conversation on the only computer', () => {
     expect(state.messages).toEqual([])
     await queue.expedite(id, 'queue')
     expect(queue.getSnapshot()[0]).toMatchObject({ status: 'queued', content: 'now', id })
+    await act(() =>
+      mocks.lifecycleSubscribe.mock.lastCall![0](address, {
+        name: 'response.created',
+        payload: { subtaskId: 'request' },
+      })
+    )
+    mocks.guideTask.mockResolvedValueOnce({ accepted: true, turnId: 'native-turn' })
     await act(async () => {
       await queue.expedite(id, 'guide')
     })
@@ -157,6 +164,22 @@ describe('creating a conversation on the only computer', () => {
     expect(queue.getSnapshot()).toEqual([])
     expect(state.running).toBe(true)
     expect(state.messages[0]).toMatchObject({ runtimeGuidance: true, content: 'now' })
+    expect(state.messages[1]?.blocks?.[0]).toMatchObject({
+      status: 'streaming',
+      subtaskId: 'request',
+    })
+    await act(() =>
+      mocks.conversationSubscribe.mock.lastCall![1]({
+        name: 'response.guidance.applied',
+        payload: {
+          taskId: address.taskId,
+          subtaskId: 'request',
+          data: { clientGuidanceId: id, message: 'now' },
+        },
+      })
+    )
+    expect(state.messages).toHaveLength(2)
+    expect(state.messages[1]?.blocks?.[0]?.status).toBe('done')
     await act(complete)
     expect(mocks.sendMessage).not.toHaveBeenCalled()
   })

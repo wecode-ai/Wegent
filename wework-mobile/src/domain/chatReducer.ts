@@ -1,4 +1,5 @@
 import { userMessageIndices } from './editableGuidance'
+import { applyGuidanceEvent, projectMobileGuidance } from './mobileGuidance'
 import {
   parseRecord,
   record,
@@ -19,6 +20,7 @@ import type {
 } from '@/types/runtime'
 import {
   applyMobileUserInputResponse,
+  pendingMobileUserInput,
   retainPendingMobileUserInput,
   preserveMobileUserInput,
   resolveMobileUserInput,
@@ -83,6 +85,32 @@ interface BlockUpdates {
 }
 
 export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessage[] {
+  if (
+    (action.type === 'stream' && action.event.name === 'response.guidance.applied') ||
+    (action.type === 'follow-up' && action.message.runtimeGuidance && !action.correction)
+  ) {
+    const next =
+      action.type === 'stream'
+        ? applyGuidanceEvent(state, action.event.payload)
+        : projectMobileGuidance(state, action.message)
+    if (next === state) return state
+    const users = userMessageIndices.get(state)
+    const appended = next[state.length]
+    // A late turn ID may insert a segment before another steer, shifting its position.
+    const newUser = appended?.role === 'user' && users?.position(appended.id) === undefined
+    if (
+      users &&
+      (next.length === state.length || newUser) &&
+      pendingMobileUserInput(state).size === 0
+    ) {
+      retainPendingMobileUserInput(state, next)
+      if (newUser) {
+        userMessageIndices.set(next, users.appendGuidance(appended.id, state.length))
+      }
+      return next
+    }
+    return resolveMobileUserInput(next)
+  }
   if (action.type === 'stream') {
     const identity = streamIdentity(action.event.payload)
     if (!identity) return state
@@ -107,7 +135,7 @@ function reduceChat(
 ): ChatMessage[] {
   switch (action.type) {
     case 'follow-up': {
-      const index = userMessageIndices.get(state)?.positions.get(action.message.id)
+      const index = userMessageIndices.get(state)?.position(action.message.id)
       if (index === undefined) return action.correction ? state : [...state, action.message]
       if (!action.correction) return state
       const next = state.slice()

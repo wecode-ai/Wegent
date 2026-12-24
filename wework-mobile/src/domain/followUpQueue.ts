@@ -198,10 +198,17 @@ export class FollowUpQueue {
     const address = this.address
     const attachmentIds = message.attachments?.map(file => file.id) ?? []
     const correction = message.guidanceCorrection
+    let turnId: string | undefined
     if (mode === 'guide') {
+      const subtaskId = lifecycle.activeSubtaskId(address)
+      const revision = this.revision
       const result = await api.guideTask(address, message.content, message.id, attachmentIds)
       if (result.accepted === false || result.success === false)
         throw deliveryError(mode, result.error || '引导未被执行器接受', result.code)
+      if (!this.busy || revision !== this.revision || lifecycle.isOtherTurn(address, subtaskId))
+        return
+      // Live events use the request subtask ID. The receipt identifies the native Codex turn.
+      turnId = lifecycle.activeSubtaskId(address) ?? result.turnId ?? result.turn_id ?? undefined
     } else {
       if (!message.modelId) throw new Error('请选择可用模型')
       const selection = {
@@ -239,7 +246,8 @@ export class FollowUpQueue {
       message: {
         id: correction?.clientGuidanceId ?? message.id,
         role: 'user',
-        status: 'completed',
+        status: mode === 'guide' ? 'pending' : 'completed',
+        ...(turnId && { turnId, subtaskId: turnId, taskId: address.taskId }),
         content: correction?.content ?? message.content,
         attachments: message.attachments,
         runtimeGuidance: mode === 'guide' || Boolean(correction),

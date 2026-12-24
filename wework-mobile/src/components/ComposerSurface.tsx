@@ -98,9 +98,13 @@ export function ComposerSurface({
             <QueueEditor item={editing} onFinish={finish} />
           ) : (
             <>
-              {first && messages && (
+              {first && messages && queue && (
                 <FollowUpSummary
                   item={first}
+                  queue={queue}
+                  running={running}
+                  stopping={stopping}
+                  canGuide={canGuide}
                   count={messages.length}
                   open={open}
                   onPress={openQueue}

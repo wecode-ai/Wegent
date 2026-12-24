@@ -25,22 +25,35 @@ function status(item: Message) {
 
 export const FollowUpSummary = memo(function FollowUpSummary({
   item,
+  queue,
+  running,
+  stopping,
+  canGuide,
   count,
   open,
   onPress,
 }: {
   item: Message
+  queue: Queue
+  running: boolean
+  stopping: boolean
+  canGuide: boolean
   count: number
   open: boolean
   onPress: () => void
 }) {
   const { colors, dark } = useTheme()
-  const { fontScale } = useWindowDimensions()
+  const { fontScale, width } = useWindowDimensions()
+  const stack = width < 380 || fontScale > 1.1 || item.status === 'failed'
+  const actionable = item.status !== 'sending' && running && !stopping
   const accent = item.status === 'failed' ? colors.error : dark ? '#76baff' : '#005bbd'
   const snippet = preview(item.content)
-  const label = `${status(item) || '待发'} ${count}`
+
   return (
-    <View testID="follow-up-panel" style={[styles.summary, { borderColor: colors.outlineVariant }]}>
+    <View
+      testID="follow-up-panel"
+      style={[styles.summary, !stack && styles.inline, { borderColor: colors.outlineVariant }]}
+    >
       <Pressable
         testID={'follow-up-row-' + item.id}
         accessibilityLabel={`待发送 ${count} 条，${status(item)}${snippet}`}
@@ -48,22 +61,104 @@ export const FollowUpSummary = memo(function FollowUpSummary({
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         onPress={onPress}
-        style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+        style={({ pressed }) => [
+          styles.row,
+          !stack && styles.summaryText,
+          pressed && styles.pressed,
+        ]}
       >
-        <Ionicons name="layers-outline" size={17} color={accent} />
-        <Text style={[styles.label, { color: accent }]}>{label}</Text>
+        <Ionicons name="return-down-forward" size={16} color={accent} />
+        {(count > 1 || Boolean(status(item))) && (
+          <Text style={[styles.label, { color: accent }]}>{status(item) || count}</Text>
+        )}
         <Text
           style={[styles.preview, { color: colors.onSurface }]}
           numberOfLines={fontScale > 1.3 ? 2 : 1}
         >
           {snippet}
         </Text>
-        <Ionicons name="chevron-up" size={16} color={colors.secondary} />
       </Pressable>
+      <View style={styles.quickActions}>
+        {actionable && canGuide && (
+          <QuickAction
+            id="guide"
+            title="引导"
+            color={dark ? '#76baff' : '#005bbd'}
+            onPress={() => send(queue, item, 'guide')}
+          />
+        )}
+        {actionable && (
+          <QuickAction
+            id="interrupt"
+            title="立即发送"
+            color={colors.onSurface}
+            onPress={() => send(queue, item, 'interrupt')}
+          />
+        )}
+        {item.status !== 'sending' && (
+          <QuickAction
+            id="cancel"
+            icon="trash-outline"
+            title="撤回待发消息"
+            color={colors.secondary}
+            onPress={() => queue.cancel(item.id)}
+          />
+        )}
+        <QuickAction
+          id="more"
+          icon="ellipsis-horizontal"
+          title="更多待发操作"
+          color={colors.secondary}
+          onPress={onPress}
+        />
+      </View>
     </View>
   )
 })
 
+function QuickAction({
+  id,
+  title,
+  icon,
+  color,
+  onPress,
+}: {
+  id: string
+  title: string
+  icon?: keyof typeof Ionicons.glyphMap
+  color: string
+  onPress: () => void
+}) {
+  return (
+    <Pressable
+      testID={'follow-up-quick-' + id}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      onPress={onPress}
+      style={({ pressed }) => [styles.quickAction, pressed && styles.pressed]}
+    >
+      {icon ? (
+        <Ionicons name={icon} size={18} color={color} />
+      ) : (
+        <Text style={[styles.label, { color }]}>{title}</Text>
+      )}
+    </Pressable>
+  )
+}
+
+function send(queue: Queue, item: Message, mode: 'interrupt' | 'queue' | 'guide') {
+  const submit = () =>
+    queue.expedite(item.id, mode).catch(cause => {
+      showErrorAlert(cause, { title: '发送失败', copyMessage: true })
+    })
+  if (mode === 'interrupt') {
+    confirmNativeAction('打断并发送？', '将停止当前回复，立即发送这条待发消息。', {
+      confirmLabel: '打断并发送',
+      destructive: true,
+      onConfirm: submit,
+    })
+  } else void submit()
+}
 type Queue = NonNullable<MobileFollowUp['queue']>
 type Props = {
   messages: readonly Message[]
@@ -88,19 +183,6 @@ export const FollowUpPanel = memo(function FollowUpPanel({
   const sheet = useRef<BottomSheetMethods>(null)
   const [selected, setSelected] = useState<string | undefined>(messages[0]?.id)
   const [reading, setReading] = useState(false)
-  const send = (item: Message, mode: 'interrupt' | 'queue' | 'guide') => {
-    const submit = () =>
-      queue.expedite(item.id, mode).catch(cause => {
-        showErrorAlert(cause, { title: '发送失败', copyMessage: true })
-      })
-    if (mode === 'interrupt') {
-      confirmNativeAction('打断并发送？', '将停止当前回复，立即发送这条待发消息。', {
-        confirmLabel: '打断并发送',
-        destructive: true,
-        onConfirm: submit,
-      })
-    } else void submit()
-  }
   const renderItem = ({ item, index }: { item: Message; index: number }) => {
     const failed = item.status === 'failed'
     const sending = item.status === 'sending'
@@ -173,17 +255,17 @@ export const FollowUpPanel = memo(function FollowUpPanel({
               <Action
                 id="guide"
                 icon="paper-plane-outline"
-                title="立即引导"
+                title="引导"
                 color={dark ? '#84c3ff' : '#004faa'}
-                onPress={() => send(item, 'guide')}
+                onPress={() => send(queue, item, 'guide')}
               />
             )}
             {running && !stopping && (
               <Action
                 id="interrupt"
                 icon="flash-outline"
-                title="打断发送"
-                onPress={() => send(item, 'interrupt')}
+                title="立即发送"
+                onPress={() => send(queue, item, 'interrupt')}
               />
             )}
             {failed && (
@@ -191,7 +273,7 @@ export const FollowUpPanel = memo(function FollowUpPanel({
                 id="retry"
                 icon="refresh"
                 title={running ? '重新排队' : '重新发送'}
-                onPress={() => send(item, 'queue')}
+                onPress={() => send(queue, item, 'queue')}
               />
             )}
             <Action
@@ -288,6 +370,16 @@ function Action({
 }
 
 const styles = StyleSheet.create({
+  inline: { flexDirection: 'row', alignItems: 'center' },
+  summaryText: { flex: 1, minWidth: 0 },
+  quickActions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap' },
+  quickAction: {
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 5,
+  },
   summary: { marginHorizontal: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   row: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 },
   label: { fontSize: 14, fontWeight: '600', flexShrink: 1 },

@@ -452,6 +452,29 @@ describe('ChatComposer', () => {
     expect(props.onStop).not.toHaveBeenCalled()
   })
 
+  it('steers the first queued message without opening a sheet or changing the stop button', async () => {
+    const items = [
+      { id: 'first', status: 'queued' as const, content: 'first', createdAt: '2026-01-01' },
+    ]
+    const queue = {
+      subscribe: () => () => {},
+      getSnapshot: () => items,
+      startEdit: vi.fn(),
+      finishEdit: vi.fn(),
+      cancel: vi.fn(),
+      expedite: vi.fn().mockResolvedValue(undefined),
+    }
+    await render({ running: true, followUp: { canGuide: true, submit: vi.fn(), queue } })
+    expect(element('chat-stop')).toBeDefined()
+    expect(element('follow-up-quick-interrupt').props.accessibilityLabel).toBe('立即发送')
+    expect(element('follow-up-quick-cancel')).toBeDefined()
+    await act(() => element('follow-up-quick-guide').props.onPress())
+    expect(queue.expedite).toHaveBeenCalledExactlyOnceWith('first', 'guide')
+    expect(element('follow-up-list')).toBeUndefined()
+    await act(() => element('follow-up-quick-more').props.onPress())
+    expect(element('follow-up-more-first')).toBeDefined()
+  })
+
   it('copies only the selected failure details without resending or editing the message', async () => {
     const items = [
       { id: 'first', status: 'queued' as const, content: 'draft', createdAt: '2026-01-01' },

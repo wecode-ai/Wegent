@@ -74,8 +74,12 @@ export class RuntimeTaskLifecycleProjection {
     )
   }
 
+  activeSubtaskId(address: RuntimeTaskAddress) {
+    return this.activeTurns.get(runtimeTaskKey(address)) ?? undefined
+  }
+
   isOtherTurn(address: RuntimeTaskAddress, turnId?: string): boolean {
-    return isOtherRuntimeTurn(this.activeTurns.get(runtimeTaskKey(address)), turnId)
+    return isOtherRuntimeTurn(this.activeSubtaskId(address), turnId)
   }
 
   executorStarted(address: RuntimeTaskAddress, turn: { id?: string } | null = {}): boolean {
