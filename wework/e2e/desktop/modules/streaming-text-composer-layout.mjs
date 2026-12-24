@@ -155,7 +155,7 @@ async function verifySingleLineWorkBar(control, workspacePath, uiTimeoutMs) {
       text: LONG_WORK_BAR_BRANCH,
       timeoutMs: uiTimeoutMs,
     })
-    await control.command('leave', branchButton)
+    await control.command('pointerLeave', branchButton)
   } finally {
     await control.command('setMainWindowSize', 'body', {
       value: JSON.stringify({ width: 1440, height: 900 }),
