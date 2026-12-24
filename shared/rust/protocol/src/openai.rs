@@ -147,6 +147,7 @@ impl OpenAIResponsesRequest {
             message_id: get_i64_optional(&metadata, "message_id"),
             executor_name: get_string(&metadata, "executor_name"),
             executor_namespace: get_string(&metadata, "executor_namespace"),
+            platform_device_execution: false,
             agent_home_runtime_task_id: None,
             bound_claude_session_id: None,
             bound_claude_journal_project: None,

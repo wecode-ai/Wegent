@@ -80,6 +80,56 @@ export async function createGroupBotCapability(
   }
 }
 
+export async function createDeviceCoordinateTeam(
+  api: ApiClient,
+  name: string,
+  shell: string,
+  model: string,
+  auditUrl: string,
+  resources: string[],
+  skills: number[]
+) {
+  const bots = []
+  const grants = []
+  for (const role of ['leader', 'worker'] as const) {
+    const grant = await createGroupBotCapability(api, role, name, skills)
+    grant.config.mcp_servers[grant.serverId].args.push(auditUrl)
+    const botName = name + '-' + role
+    const prompt = 'Act as ' + botName
+    const bot = await api.post<{ id: number }>('/api/bots', {
+      name: botName,
+      shell_name: shell,
+      agent_config: { bind_model: model, bind_model_type: 'user' },
+      system_prompt: prompt,
+      namespace: 'default',
+      is_active: true,
+      inherit_base_capabilities: false,
+      capability_mode: 'manual',
+      ...grant.config,
+    })
+    expect([200, 201], JSON.stringify(bot.data)).toContain(bot.status)
+    resources.unshift('bots/' + botName)
+    const id = Number(bot.data?.id)
+    expect(id).toBeGreaterThan(0)
+    bots.push({ bot_id: id, role, bot_prompt: prompt })
+    grants.push({ ...grant, agent: botName + '-' + id, prompt })
+  }
+  const team = await api.createTeam({
+    name,
+    bots,
+    workflow: { mode: 'coordinate', leader_bot_id: bots[0].bot_id },
+    bind_mode: ['chat'],
+    namespace: 'default',
+    is_active: true,
+    requires_workspace: false,
+  })
+  expect([200, 201], JSON.stringify(team.data)).toContain(team.status)
+  resources.unshift('teams/' + name)
+  const teamId = Number((team.data as { id: number }).id)
+  expect(teamId).toBeGreaterThan(0)
+  return { teamId, leader: grants[0], worker: grants[1] }
+}
+
 type Grant = Awaited<ReturnType<typeof createGroupBotCapability>>
 
 export function groupBotProbe(shell: string, grant: Grant, other: Grant): ToolScenarioStep[] {

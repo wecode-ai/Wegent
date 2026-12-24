@@ -33,7 +33,10 @@ use crate::{
         read_codex_local_config, update_codex_local_config, CodexHomeInitializeRequest,
         CodexLocalConfigUpdateRequest, ExternalContentImportRequest,
     },
-    local::command::{CommandHandler, CommandRequest, CommandResult, DeviceCommandHandler},
+    local::command::{
+        is_git_workspace_inspection_command, CommandHandler, CommandRequest, CommandResult,
+        DeviceCommandHandler,
+    },
     local::environment_prepare::execute_environment_prepare,
     local::git_commands::{
         branch_diff, branch_diff_shortstat, hosting_cli_status, push_current_branch,
@@ -3916,24 +3919,6 @@ fn resolve_gitdir_file(marker: &Path, worktree_root: &Path) -> Option<std::path:
     } else {
         worktree_root.join(git_dir)
     })
-}
-
-fn is_git_workspace_inspection_command(command_key: &str) -> bool {
-    matches!(
-        command_key,
-        "git_branch"
-            | "git_branch_list"
-            | "git_diff_shortstat"
-            | "git_diff"
-            | "git_branch_diff"
-            | "git_branch_diff_shortstat"
-            | "git_diff_unstaged"
-            | "git_diff_staged"
-            | "git_diff_last_commit"
-            | "git_status_porcelain"
-            | "git_remote_url"
-            | "git_push_remote_url"
-    )
 }
 
 pub fn app_ipc_stdio_ready_log_line(device_id: &str) -> String {
