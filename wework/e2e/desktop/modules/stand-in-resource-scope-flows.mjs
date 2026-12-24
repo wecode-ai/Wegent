@@ -7,7 +7,12 @@ import { openConnectionTypePicker } from './stand-in-flows.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
 
 /** Exercise scope selection through the real renderer, RPC, provider and local settings store. */
-export async function verifyStandInResourceScopes(control, rpc, providerId) {
+export async function verifyStandInResourceScopes(
+  control,
+  rpc,
+  providerId,
+  { restore = true } = {}
+) {
   const user = 9001
   const original = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
   const prefix = `stand-in-connection-${providerId}`
@@ -67,11 +72,13 @@ export async function verifyStandInResourceScopes(control, rpc, providerId) {
       )
     )
   } finally {
-    const current = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
-    await rpc(control, 'runtime.stand_in.personal.save', {
-      userId: user,
-      settings: { ...original, version: current.version },
-    })
+    if (restore) {
+      const current = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
+      await rpc(control, 'runtime.stand_in.personal.save', {
+        userId: user,
+        settings: { ...original, version: current.version },
+      })
+    }
   }
 }
 
@@ -81,7 +88,8 @@ export async function verifyStandInListProviderRetry(
   rpc,
   providerId,
   installedPackageDir,
-  uiTimeoutMs
+  uiTimeoutMs,
+  { restore = true } = {}
 ) {
   const user = 9001
   const original = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
@@ -203,11 +211,13 @@ export async function verifyStandInListProviderRetry(
   } finally {
     await rm(failFlagPath, { force: true })
     await rm(callsLogPath, { force: true })
-    const current = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
-    await rpc(control, 'runtime.stand_in.personal.save', {
-      userId: user,
-      settings: { ...original, version: current.version },
-    })
+    if (restore) {
+      const current = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
+      await rpc(control, 'runtime.stand_in.personal.save', {
+        userId: user,
+        settings: { ...original, version: current.version },
+      })
+    }
   }
 }
 

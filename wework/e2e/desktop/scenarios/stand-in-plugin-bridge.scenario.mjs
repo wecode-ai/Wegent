@@ -231,18 +231,32 @@ export function createDesktopScenario(
           { id: 'record-2', value: 'second-record' },
         ])
       )
-      await verifyStandInResourceScopes(control, rpc, PROVIDER)
-      await verifyStandInListProviderRetry(
-        control,
-        rpc,
-        LIST_PROVIDER,
-        join(
-          electronUserDataDirectory,
-          'dsh-core/profiles/wework-core/node_modules',
-          ...PACKAGE.split('/')
-        ),
-        uiTimeoutMs
-      )
+      const originalPersonalSettings = await rpc(control, 'runtime.stand_in.personal.get', {
+        userId: 9001,
+      })
+      try {
+        await verifyStandInResourceScopes(control, rpc, PROVIDER, { restore: false })
+        await verifyStandInListProviderRetry(
+          control,
+          rpc,
+          LIST_PROVIDER,
+          join(
+            electronUserDataDirectory,
+            'dsh-core/profiles/wework-core/node_modules',
+            ...PACKAGE.split('/')
+          ),
+          uiTimeoutMs,
+          { restore: false }
+        )
+      } finally {
+        const currentPersonalSettings = await rpc(control, 'runtime.stand_in.personal.get', {
+          userId: 9001,
+        })
+        await rpc(control, 'runtime.stand_in.personal.save', {
+          userId: 9001,
+          settings: { ...originalPersonalSettings, version: currentPersonalSettings.version },
+        })
+      }
       await verifyStandInCalendarPolicy(control, rpc)
       await assert.rejects(
         codex(control, 'plugin/uninstall', { pluginId: PLUGIN }),
