@@ -205,7 +205,8 @@ export function createDirectRecoveryVerification(options) {
         const directIndexId = latestText.match(
           new RegExp(`${DIRECT_INDEX_MARKER}-(?:thanks|task)`)
         )?.[0]
-        if (directIndexId) events = [assistantMessage(`[Resolved] Handled ${directIndexId}`)]
+        if (directIndexId)
+          events = [assistantMessage(`[Resolved] [No owner action] Handled ${directIndexId}`)]
       }
       if (!events && input.includes('Review this silent intake batch')) {
         coordinatorCalls++
@@ -238,7 +239,9 @@ export function createDirectRecoveryVerification(options) {
         }
       } else if (!events && input.includes(`${MARKER}-collection-lock`)) {
         collectionLockCalls++
-        events = [assistantMessage(`[Resolved] ${MARKER}_COLLECTION_LOCK_RECOVERED`)]
+        events = [
+          assistantMessage(`[Resolved] [No owner action] ${MARKER}_COLLECTION_LOCK_RECOVERED`),
+        ]
       } else if (!events && input.includes(MARKER)) {
         if (dispatchBatch) {
           const fresh = JSON.stringify(
@@ -253,7 +256,9 @@ export function createDirectRecoveryVerification(options) {
         }
         workCalls++
         events = [
-          assistantMessage('[Resolved] ' + (dispatchBatch ? BATCH_RESULT : `${MARKER}_DONE`)),
+          assistantMessage(
+            '[Resolved] [No owner action] ' + (dispatchBatch ? BATCH_RESULT : `${MARKER}_DONE`)
+          ),
         ]
       }
       if (!events) return false

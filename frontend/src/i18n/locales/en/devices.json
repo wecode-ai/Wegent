@@ -1,4 +1,7 @@
 {
+  "overview_online": "My devices · {{count}} online",
+  "overview_failed": "Could not refresh devices",
+  "overview_retry": "Retry",
   "device_actions": "Device actions",
   "ide": {
     "invalid_link": "Invalid IDE link. Open the IDE again from WeWork.",

@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { projectWebPath } from '@wegent/collaboration/weworkLinks'
 import type {
   CollaborationPlatformLocation,
   CollaborationPlatformRootView,
@@ -36,7 +37,7 @@ export function collaborationRootViewForPath(
 export function collaborationLocationPath(location: CollaborationPlatformLocation): string {
   if (!location.workspaceId) {
     if (location.projectId && location.issueId) {
-      return `/collaboration/${encodeURIComponent(location.projectId)}/issues/${encodeURIComponent(location.issueId)}`
+      return projectWebPath(location.projectId, null, location.issueId)
     }
     if (location.rootView === 'agents' && location.agentTeamProjectId !== undefined) {
       return `${ROOT_PATHS.agents}?teamProject=${encodeURIComponent(location.agentTeamProjectId)}`
@@ -57,7 +58,6 @@ export function collaborationLocationPath(location: CollaborationPlatformLocatio
     }
     return `${workspaceBase}${suffix[location.workspaceView]}`
   }
-  const projectBase = `${workspaceBase}/projects/${encodeURIComponent(location.projectId)}`
   const params = new URLSearchParams()
   if (location.projectView !== 'board' || location.explicitBoard)
     params.set('view', location.projectView)
@@ -66,9 +66,7 @@ export function collaborationLocationPath(location: CollaborationPlatformLocatio
   }
   const search = params.toString()
   const query = search ? `?${search}` : ''
-  return location.issueId
-    ? `${projectBase}/issues/${encodeURIComponent(location.issueId)}${query}`
-    : `${projectBase}${query}`
+  return projectWebPath(location.projectId, location.workspaceId, location.issueId) + query
 }
 
 interface WorkbenchLocation {

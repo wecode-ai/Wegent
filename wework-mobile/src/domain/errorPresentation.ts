@@ -114,7 +114,8 @@ function isUserMessage(value: string): boolean {
 
 export function describeMobileError(
   cause: unknown,
-  contextTitle?: string
+  contextTitle?: string,
+  copyMessage = false
 ): MobileErrorPresentation {
   const raw = errorText(cause).trim()
   const parsed = parseChatError(raw)
@@ -125,6 +126,10 @@ export function describeMobileError(
   return {
     title: contextTitle ?? title,
     message,
-    ...(raw && raw !== message ? { details: redactErrorDetails(raw) } : {}),
+    ...(raw && raw !== message
+      ? { details: redactErrorDetails(raw) }
+      : copyMessage
+        ? { details: message }
+        : {}),
   }
 }

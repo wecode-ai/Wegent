@@ -650,7 +650,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn resume_pending_stand_in_evaluations(&self, user: i64) -> Result<(), String> {
-        for run_id in self.automation_store.pending_memory_evaluation_ids(user)? {
+        if let Some(run_id) = self.automation_store.next_pending_memory_evaluation(user)? {
             self.start_stand_in_ghost_evaluation(user, &run_id);
         }
         Ok(())

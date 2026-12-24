@@ -6,6 +6,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Settings,
   BookOpen,
   Building2,
   ChevronRight,
@@ -21,6 +22,7 @@ import {
   User,
 } from 'lucide-react'
 
+import { paths } from '@/config/paths'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { TruncatedText } from '@/components/common/long-text'
@@ -98,6 +100,7 @@ interface KnowledgeSourcePickerProps {
   onSearchValueChange: (value: string) => void
   loading: boolean
   error: string | null
+  onManage: () => void
   onRetry: () => void
   onSelect: (context: ContextItem) => void
   onDeselect: (id: number | string) => void
@@ -572,6 +575,7 @@ export function KnowledgeSourcePicker({
   onSearchValueChange,
   loading,
   error,
+  onManage,
   onRetry,
   onSelect,
   onDeselect,
@@ -1643,6 +1647,17 @@ export function KnowledgeSourcePicker({
           </React.Fragment>
         )
       })}
+      <a
+        href={paths.wiki.getHref()}
+        target="_blank"
+        rel="noreferrer"
+        onClick={onManage}
+        data-testid="knowledge-picker-manage"
+        className="flex min-h-11 shrink-0 items-center gap-2 rounded-md px-3 text-sm text-text-secondary hover:bg-surface"
+      >
+        <Settings className="size-4" aria-hidden />
+        {t('picker.manageKnowledge')}
+      </a>
     </div>
   )
 

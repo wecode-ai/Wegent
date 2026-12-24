@@ -6,6 +6,8 @@ sidebar_position: 3
 
 <a id="project-controls"></a>
 
+On the Wegent website, use **Copy web link** in a cloud project or Issue header. Wework shows both **Copy web link** and **Open in browser** when the connection provides a website address. On the web, choose **Open in Wework** to return to the desktop. Links preserve the workspace and project and require existing access. Local projects have no web actions.
+
 <!-- ui-source: ../packages/collaboration/src/project-manage/ProjectSettingsPage.tsx -->
 <!-- ui-source: ../packages/collaboration/src/platform/GroupConfigurationView.tsx -->
 <!-- ui-source: ../packages/collaboration/src/platform/GroupCreationDialog.tsx -->
@@ -211,7 +213,7 @@ To delete an imported personal template, open **Collaboration → Projects → T
 
 On the desktop, **Collaboration → My work** opens with the composer collapsed. If you have a project, select the pencil button **Record an issue or create a task** in the header. **Collapse the composer** hides it and retains your draft and attachments on this page.
 
-In a wide desktop window, drag the edge between the left Collaboration navigation and the content area to resize the navigation. Switching to Tasks uses the same width. Tab to the divider, use the Left and Right Arrow keys to resize, or use Home and End to reach the current minimum and maximum. Narrower windows reserve space for the content and restore the preferred width when space becomes available. Drag the divider toward the left edge to hide the navigation, select **Expand sidebar** in the content area to restore it, or use the configured sidebar shortcut (Command+B by default on macOS) to toggle it.
+In a wide desktop window, drag the edge between the left Collaboration navigation and the content area to resize the navigation. Switching to Tasks uses the same width. Tab to the divider, use the Left and Right Arrow keys to resize, or use Home and End to reach the current minimum and maximum. Narrower windows reserve space for the content and restore the preferred width when space becomes available. Select **Collapse sidebar** beside the Collaboration heading or drag the divider toward the left edge to hide the navigation. Select **Expand sidebar** in the content area to restore it, or use the configured sidebar shortcut (Command+B by default on macOS) to toggle it.
 
 In a narrow window, select **Collaboration navigation** above the page to reveal **My work**, **Projects**, **Agents** and your collaboration groups. Selecting a destination closes it. Select the entry again or press Escape to return to the content. The navigation temporarily occupies the content area while drafts remain intact. The top workspace strip reveals its current tab after switching or resizing. Arrow keys, Home and End move tab focus. Enter or Space activates it.
 

@@ -67,6 +67,7 @@ ensure_internal_service_token() {
 }
 
 ensure_internal_service_token
+STARTED_DOCKER=()
 
 # Function to cleanup on exit
 cleanup() {
@@ -89,10 +90,10 @@ cleanup() {
     fi
 
     # Stop docker services if we started them
-    if [ "$STARTED_DOCKER" = "true" ]; then
+    if [ "${#STARTED_DOCKER[@]}" -gt 0 ]; then
         echo "Stopping Docker services..."
         cd "$PROJECT_ROOT"
-        docker-compose stop mysql redis 2>/dev/null || true
+        "${compose[@]}" stop "${STARTED_DOCKER[@]}" 2>/dev/null || true
     fi
     
     echo -e "${GREEN}Cleanup complete.${NC}"
@@ -130,19 +131,29 @@ echo -e "${GREEN}Port check complete.${NC}"
 echo -e "\n${YELLOW}Step 1: Starting MySQL and Redis...${NC}"
 cd "$PROJECT_ROOT"
 
-# Check if services are already running
-MYSQL_RUNNING=$(docker-compose ps mysql 2>/dev/null | grep -c "Up" || echo "0")
-REDIS_RUNNING=$(docker-compose ps redis 2>/dev/null | grep -c "Up" || echo "0")
-
-if [ "$MYSQL_RUNNING" = "0" ] || [ "$REDIS_RUNNING" = "0" ]; then
-    docker-compose up -d mysql redis
-    STARTED_DOCKER=true
-    echo "Waiting for MySQL to be ready..."
-    sleep 10
-else
-    echo "MySQL and Redis are already running."
-    STARTED_DOCKER=false
+compose=(docker compose)
+if ! docker compose version >/dev/null 2>&1; then
+    compose=(docker-compose)
 fi
+for service in mysql redis; do
+    if ! "${compose[@]}" ps --services --filter status=running | grep -qx "$service"; then
+        STARTED_DOCKER+=("$service")
+    fi
+done
+if [ "${#STARTED_DOCKER[@]}" -gt 0 ]; then
+    "${compose[@]}" up -d "${STARTED_DOCKER[@]}"
+fi
+for service in mysql redis; do
+    container=$("${compose[@]}" ps -q "$service")
+    deadline=$((SECONDS + 90))
+    until [ "$(docker inspect -f '{{.State.Health.Status}}' "$container")" = healthy ]; do
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            echo "$service failed to become healthy within 90 seconds" >&2
+            exit 1
+        fi
+        sleep 1
+    done
+done
 
 # Step 2: Install shared module
 echo -e "\n${YELLOW}Step 2: Installing shared module...${NC}"
@@ -186,7 +197,7 @@ uv pip install -e ../shared
 
 # Start backend in background (output to log file)
 echo "Starting backend server (logs: $BACKEND_LOG)..."
-uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 > "$BACKEND_LOG" 2>&1 &
+WEGENT_LOCAL_LEGACY=1 WEGENT_PYTHON_RELOAD=false "$PROJECT_ROOT/backend-rs/scripts/start-hybrid-backend.sh" --host 0.0.0.0 --port 8000 > "$BACKEND_LOG" 2>&1 &
 BACKEND_PID=$!
 
 # Step 4: Start Frontend
@@ -227,16 +238,21 @@ export MOCK_MODEL_SERVER_URL="http://localhost:9999"
 echo -e "\n${YELLOW}Step 6: Waiting for services to be ready...${NC}"
 
 echo "Waiting for backend..."
-for i in {1..60}; do
-    if curl -s http://localhost:8000/api/health > /dev/null 2>&1 || curl -s http://localhost:8000/ > /dev/null 2>&1; then
+for i in {1..600}; do
+    if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
+        echo "Backend exited. See $BACKEND_LOG" >&2
+        exit 1
+    fi
+    if curl -fsS "http://127.0.0.1:${WEGENT_PYTHON_UPSTREAM_PORT:-8004}/health" >/dev/null 2>&1 &&
+        curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1; then
         echo -e "${GREEN}Backend is ready!${NC}"
         break
     fi
-    if [ $i -eq 60 ]; then
-        echo -e "${RED}Backend failed to start within 120 seconds${NC}"
+    if [ $i -eq 600 ]; then
+        echo -e "${RED}Backend failed to start within 1200 seconds${NC}"
         exit 1
     fi
-    echo "Waiting for backend... ($i/60)"
+    echo "Waiting for backend... ($i/600)"
     sleep 2
 done
 

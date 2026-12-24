@@ -182,66 +182,24 @@ def test_require_fixed_origin(url: str) -> None:
         install_legacy_backend(FastAPI(), url, "/api")
 
 
-async def test_legacy_never_starts_primary_jobs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import app.main as main
-
-    monkeypatch.setattr(main.settings, "LEGACY_API_ONLY", True)
-    monkeypatch.setattr(main.settings, "LEGACY_BACKEND_URL", ORIGIN)
-    monkeypatch.setattr(main, "require_internal_service_token_configured", MagicMock())
-    monkeypatch.setattr(main, "_load_system_initialization_state", MagicMock())
-    primary = MagicMock(side_effect=AssertionError("started primary jobs"))
-    monkeypatch.setattr(main, "_application_lifespan", primary)
-    app = main.create_app()
-    assert TestClient(app).post("/api/health").status_code == 404
-    async with main.lifespan(app):
-        primary.assert_not_called()
-
-
 def test_instrumented_backend_serves_readiness_and_legacy_routes(
     monkeypatch: pytest.MonkeyPatch, httpx_mock: HTTPXMock
 ) -> None:
     from app.api.endpoints import health
 
-    monkeypatch.setattr(health.settings, "LEGACY_API_ONLY", False)
-    monkeypatch.setattr(health, "socketio_ack_ready", lambda: True)
     app = FastAPI()
-    app.add_api_route("/api/shutdown/status", health.shutdown_status)
+    app.add_api_route("/health", health.health)
     install_legacy_backend(app, ORIGIN, "/api")
     FastAPIInstrumentor.instrument_app(app)
     client = TestClient(app)
 
-    ready = client.get("/api/shutdown/status")
+    ready = client.get("/health?socketio=true")
     assert ready.status_code == 200
-    assert ready.json() == {"is_shutting_down": False}
+    assert ready.json() == {"status": "healthy"}
 
     httpx_mock.add_response(url=ORIGIN + "/api/startup", json={"status": "healthy"})
     assert client.get("/api/startup").json() == {"status": "healthy"}
     assert len(httpx_mock.get_requests()) == 1
-
-
-def test_legacy_paas_probes_do_not_require_socketio(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import app.main as main
-    from app.api.endpoints import health
-
-    monkeypatch.setattr(main.settings, "LEGACY_API_ONLY", True)
-    ack = MagicMock(side_effect=AssertionError("Legacy has no Socket.IO listener"))
-    monkeypatch.setattr(health, "socketio_ack_ready", ack)
-    app = main.create_app()
-    app.add_api_route("/api/shutdown/status", health.shutdown_status)
-    client = TestClient(app, follow_redirects=False)
-
-    assert client.get("/api/startup").status_code == 200
-    ready = client.get("/api/shutdown/status")
-    assert ready.status_code == 200
-    assert ready.json() == {"is_shutting_down": False}
-    monkeypatch.setattr(health.shutdown_manager, "_shutting_down", True)
-    assert client.get("/api/startup").status_code == 200
-    assert client.get("/api/shutdown/status").status_code == 503
-    ack.assert_not_called()
 
 
 def test_active_backend_installs_forwarding_only_when_configured(
@@ -249,7 +207,6 @@ def test_active_backend_installs_forwarding_only_when_configured(
 ) -> None:
     import app.main as main
 
-    monkeypatch.setattr(main.settings, "LEGACY_API_ONLY", False)
     monkeypatch.setattr(main.settings, "LEGACY_BACKEND_URL", "")
     default = main.create_app()
     assert TestClient(default).get("/api/retired").status_code == 404
@@ -257,8 +214,6 @@ def test_active_backend_installs_forwarding_only_when_configured(
 
     monkeypatch.setattr(main.settings, "LEGACY_BACKEND_URL", ORIGIN)
     active = main.create_app()
-    monkeypatch.setattr(main.settings, "LEGACY_API_ONLY", True)
-    legacy = main.create_app()
 
     def operations(app: FastAPI) -> set[tuple[str, str]]:
         return {
@@ -270,8 +225,9 @@ def test_active_backend_installs_forwarding_only_when_configured(
 
     assert operations(active) == operations(default)
     assert ("GET", "/api/startup") not in operations(default)
-    assert operations(legacy) == operations(default) | {("GET", "/api/startup")}
-    assert ("GET", "/api/skill-market/available") not in operations(active)
+    path = "/api/skill-market/available"
+    assert ("GET", path) not in operations(active)
+    assert ("GET", "/api/skill-market/providers") not in operations(active)
     client = TestClient(active)
     httpx_mock.add_response(url=ORIGIN + "/api/retired", json={"legacy": True})
     assert client.get("/api/retired").json() == {"legacy": True}
@@ -304,7 +260,6 @@ async def test_response_capture_delivers_legacy_chunks_before_eof(
     )
     monkeypatch.setattr("opentelemetry.trace.get_current_span", lambda: span)
     monkeypatch.setattr(main.settings, "LEGACY_BACKEND_URL", ORIGIN)
-    monkeypatch.setattr(main.settings, "LEGACY_API_ONLY", False)
     app = main.create_app()
     delivered = asyncio.Event()
 
@@ -385,7 +340,7 @@ from fastapi.testclient import TestClient
 from app.main import _fastapi_app as app
 
 paths = {route.path for route in app.routes}
-assert {"/", "/health", "/_runtime/chat-shell", "/api/internal/model-config/resolve",
+assert {"/", "/health",
         "/api/v1/knowledge-base/qa-history", "/api/mcp/knowledge",
         "/mcp/knowledge", "/api/retrievers", "/api/admin/public-retrievers",
         "/api/share/public/knowledge", "/api/web-scraper/create-document",
@@ -404,7 +359,7 @@ with patch("httpx.AsyncHTTPTransport", return_value=httpx.MockTransport(legacy))
     assert client.get("/api/knowledge-bases/organization-namespace").text == (
         "/api/knowledge-bases/organization-namespace"
     )
-    assert "/mcp/wework-space" in paths
+    assert "/mcp/wework-space" not in paths
     assert client.post("/mcp/unknown/sse").status_code == 404
     assert client.get("/health").json() == {"status": "healthy"}
 """,

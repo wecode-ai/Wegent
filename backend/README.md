@@ -83,7 +83,7 @@ cargo run --manifest-path ../backend-rs/Cargo.toml -- --env-file .env db upgrade
 - Development startup applies pending migrations when `DB_AUTO_MIGRATE=True`.
 - Fresh databases use the complete current schema; existing databases follow the revision graph.
 - Production migrations are explicit. MySQL DDL may commit implicitly; rollback is not guaranteed after a failure.
-- Python-only debugging retains its Alembic startup path. The hybrid launcher sets `DB_INITIALIZATION_OWNER=rust` to prevent duplicate initialization.
+- Rust initializes the database before Python starts. Prepare the database separately when debugging Python alone.
 - See the [Rust MySQL migration guide](../docs/en/wegent/developer-guide/rust-database-migrations.md).
 
 **Initial Data Loading:**
@@ -100,7 +100,7 @@ cargo run -- --env-file ../backend/.env db upgrade
 cargo run -- --env-file ../backend/.env db downgrade -1
 ```
 
-New native migrations must update the revision asset, embedded registration and latest complete schema together. Keep applied migrations immutable. The legacy Alembic files remain the compatibility reference for Python-only operation.
+New native migrations must update the revision asset, embedded registration and latest complete schema together. Keep applied migrations immutable.
 
 5. Set PYTHONPATH and run development server
 ```bash

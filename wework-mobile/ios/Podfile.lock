@@ -2419,7 +2419,7 @@ DEPENDENCIES:
   - "ExpoModulesWorkletsAdapter (from `../node_modules/.pnpm/expo-modules-core@57.0.14_react-native-worklets@0.10.1_@babel+core@7.29.7_@react-native_17a2cad48a923d4842f382ddad174a3d/node_modules/expo-modules-core`)"
   - "ExpoSecureStore (from `../node_modules/.pnpm/expo-secure-store@57.0.2_expo@57.0.18/node_modules/expo-secure-store/ios`)"
   - "ExpoSharing (from `../node_modules/.pnpm/expo-sharing@57.0.26_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-native+_c3ba0f1e994976bd18fbd740b8a691c9/node_modules/expo-sharing/ios`)"
-  - "ExpoSpeechRecognition (from `../node_modules/.pnpm/expo-speech-recognition@57.1.1_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@rea_922ce08c7bcd3c66cb387818eb85b611/node_modules/expo-speech-recognition/ios`)"
+  - "ExpoSpeechRecognition (from `../node_modules/.pnpm/expo-speech-recognition@57.1.1_patch_hash=f3c319cdbfe558f699d73fe19aecb1ea75bac1b838288_0ea3d568facd47234960dbda13f7bd5e/node_modules/expo-speech-recognition/ios`)"
   - "ExpoSystemUI (from `../node_modules/.pnpm/expo-system-ui@57.0.3_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-native_c03046ec31acd4d975e9172a3e26bfa7/node_modules/expo-system-ui/ios`)"
   - "ExpoUI (from `../node_modules/.pnpm/@expo+ui@57.0.26_@babel+core@7.29.7_@types+react@19.2.18_expo@57.0.18_react-dom@19.2.3__410be5233cdaae15ece6fa18aba7c8b4/node_modules/@expo/ui/ios`)"
   - "ExpoWebBrowser (from `../node_modules/.pnpm/expo-web-browser@57.0.2_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-nati_39bbaaec15a7fee835eb03542612b65b/node_modules/expo-web-browser/ios`)"
@@ -2557,7 +2557,7 @@ EXTERNAL SOURCES:
   ExpoSharing:
     :path: "../node_modules/.pnpm/expo-sharing@57.0.26_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-native+_c3ba0f1e994976bd18fbd740b8a691c9/node_modules/expo-sharing/ios"
   ExpoSpeechRecognition:
-    :path: "../node_modules/.pnpm/expo-speech-recognition@57.1.1_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@rea_922ce08c7bcd3c66cb387818eb85b611/node_modules/expo-speech-recognition/ios"
+    :path: "../node_modules/.pnpm/expo-speech-recognition@57.1.1_patch_hash=f3c319cdbfe558f699d73fe19aecb1ea75bac1b838288_0ea3d568facd47234960dbda13f7bd5e/node_modules/expo-speech-recognition/ios"
   ExpoSystemUI:
     :path: "../node_modules/.pnpm/expo-system-ui@57.0.3_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-native_c03046ec31acd4d975e9172a3e26bfa7/node_modules/expo-system-ui/ios"
   ExpoUI:
