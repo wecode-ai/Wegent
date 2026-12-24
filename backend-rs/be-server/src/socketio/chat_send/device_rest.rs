@@ -218,6 +218,7 @@ pub(super) async fn scope(
         team,
         task_json: json!({}),
         task_owner_user_id: user_id,
+        task_route: RouteKey::None,
         is_subscription: false,
     };
     if let Some(id) = payload.task_id {

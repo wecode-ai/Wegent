@@ -302,6 +302,7 @@ pub(super) async fn create(
         continuation: None,
         pipeline: data.team.json.0["spec"]["collaborationModel"] == "pipeline",
         history_window: Some(data.history_limit()),
+        deferred_history_limit: None,
         team_id: data.team.id,
         bot_ids: &bots.bot_ids,
         create_assistant: true,

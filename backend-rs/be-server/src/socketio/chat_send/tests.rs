@@ -257,7 +257,7 @@ fn the_form_scan_uses_the_recorded_desc_statement() {
 }
 
 #[tokio::test]
-async fn only_subscription_sends_switch_to_the_bounded_form_projection() {
+async fn the_form_candidate_query_uses_the_bounded_projection() {
     use crate::sql_test_support::mysql_rows::MysqlRows;
 
     for subscription in [false, true] {
@@ -272,6 +272,7 @@ async fn only_subscription_sends_switch_to_the_bounded_form_projection() {
             validate_interactive_form_answer_on(
                 &mut &fixture.mysql,
                 "subtasks",
+                RouteKey::Task(42),
                 42,
                 None,
                 subscription,
@@ -339,6 +340,7 @@ async fn an_expired_native_form_allows_a_new_message_and_rejects_a_late_answer()
             let send = validate_interactive_form_answer_on(
                 &mut &fixture.mysql,
                 "subtasks",
+                RouteKey::Task(42),
                 42,
                 None,
                 subscription,
@@ -348,6 +350,7 @@ async fn an_expired_native_form_allows_a_new_message_and_rejects_a_late_answer()
             let submit = validate_interactive_form_answer_on(
                 &mut &fixture.mysql,
                 "subtasks",
+                RouteKey::Task(42),
                 42,
                 answer.as_object(),
                 subscription,
@@ -494,7 +497,9 @@ impl crate::request_sql::RequestSql for RecordingSql {
 #[tokio::test]
 async fn the_transaction_reads_users_before_the_team() {
     let mut sql = RecordingSql::default();
-    let outcome = resolve_scope_on(&mut sql, 6501, 110_467, None, "tasks")
+    let mysql = crate::sql_test_support::mysql_rows::MysqlRows::start(|_| Vec::new()).await;
+    let store = crate::task_store::DefaultTaskStore::new(mysql.mysql.clone());
+    let outcome = resolve_scope_on(&mut sql, 6501, 110_467, None, &store)
         .await
         .expect("no database failure");
     assert!(outcome.is_err(), "the recording has no user");
@@ -598,9 +603,9 @@ fn the_post_commit_refresh_pairs_follow_the_source_commit_points() {
     let source = include_str!("handle.rs");
     let production = source.split("#[cfg(test)]").next().expect("production");
     let post_commit = production
-        .split("Ok(Ok(turn)) => {")
-        .nth(1)
-        .expect("post-commit branch");
+        .split_once("match outcome {")
+        .expect("post-commit branch")
+        .1;
     assert_eq!(post_commit.matches("refresh_task_from_writer(").count(), 2);
     assert_eq!(
         post_commit.matches("refresh_subtask_from_writer(").count(),

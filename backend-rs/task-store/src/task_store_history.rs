@@ -62,6 +62,22 @@ impl HistoryCandidate {
 }
 
 pub fn history_ids_statement(table: &str, window: SubtaskHistoryWindow) -> String {
+    let statement = history_id_filter(table, window);
+    // Materialize only ordering keys before sorting: MySQL can otherwise carry
+    // unprojected JSON eligibility payloads into its filesort. NO_MERGE keeps
+    // those payloads out while retaining the DB-side candidate bound.
+    let candidates = statement.replacen(
+        "SELECT id FROM",
+        "SELECT id, message_id, created_at FROM",
+        1,
+    );
+    format!(
+        "SELECT /*+ NO_MERGE(history_candidates) */ id FROM ({candidates}) \
+         AS history_candidates ORDER BY message_id DESC, created_at DESC, id DESC LIMIT ?"
+    )
+}
+
+fn history_id_filter(table: &str, window: SubtaskHistoryWindow) -> String {
     let mut statement = format!("SELECT id FROM {table} WHERE task_id = ?");
     match window.selection {
         HistorySelection::Ready => {
@@ -86,18 +102,7 @@ pub fn history_ids_statement(table: &str, window: SubtaskHistoryWindow) -> Strin
     if window.summary_checkpoint_only {
         statement.push_str(&summary_checkpoint_predicate(table));
     }
-    // Materialize only ordering keys before sorting: MySQL can otherwise carry
-    // unprojected JSON eligibility payloads into its filesort. NO_MERGE keeps
-    // those payloads out while retaining the DB-side candidate bound.
-    let candidates = statement.replacen(
-        "SELECT id FROM",
-        "SELECT id, message_id, created_at FROM",
-        1,
-    );
-    format!(
-        "SELECT /*+ NO_MERGE(history_candidates) */ id FROM ({candidates}) \
-         AS history_candidates ORDER BY message_id DESC, created_at DESC, id DESC LIMIT ?"
-    )
+    statement
 }
 
 /// Keep narrow candidate reads and selected payload reads on the caller's route.
@@ -113,9 +118,20 @@ pub async fn history_candidates_on(
         return Ok(Vec::new());
     }
     use crate::task_store_statements::StatementArg;
-    // A memory lookup on an owner-checked shard has no JSON predicates.
-    // Read just the indexed ordering columns and keep the physical aliases.
-    let mut statement = if matches!(window.selection, HistorySelection::Memory)
+    // Cursor reads can seek into the task's message index without
+    // materializing all earlier candidates.
+    let mut statement = if matches!(window.selection, HistorySelection::Cache)
+        && window.before_message_id.is_some()
+        && !window.summary_checkpoint_only
+    {
+        let mut indexed = history_id_filter(tables.subtasks, window).replacen(
+            "SELECT id FROM",
+            "SELECT id, message_id, created_at FROM",
+            1,
+        );
+        indexed.push_str(" ORDER BY message_id DESC, created_at DESC, id DESC LIMIT ?");
+        indexed
+    } else if matches!(window.selection, HistorySelection::Memory)
         && owner_user_id.is_none()
         && window.before_message_id.is_none()
         && !window.summary_checkpoint_only

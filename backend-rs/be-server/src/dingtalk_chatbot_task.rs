@@ -121,6 +121,7 @@ impl<'a> LegacyDingTalkTurn<'a> {
             continuation,
             pipeline: team.json.0["spec"]["collaborationModel"] == "pipeline",
             history_window: None,
+            deferred_history_limit: None,
             team_id: team.id,
             bot_ids,
             create_assistant: true,

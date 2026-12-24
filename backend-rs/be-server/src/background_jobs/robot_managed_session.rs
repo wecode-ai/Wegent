@@ -102,6 +102,7 @@ pub(super) async fn create(app: &AppState, expected: &Execution) -> Result<()> {
             user_id:row.executor_owner_user_id, owner_user_id:row.executor_owner_user_id.try_into().map_err(dependency)?, continuation,
             pipeline: team.json.0["spec"]["collaborationModel"] == "pipeline",
             history_window:None,team_id:team.id,bot_ids:&bots.bot_ids,create_assistant:true,
+            deferred_history_limit: None,
             model_override_type:selection["model_type"].as_str(),model_options:selection["model_options"].as_object().map(|_| &selection["model_options"]),
             input_text:&prompt,user_result:None,additional_skills:&[],
             crd:TaskCrdInput {

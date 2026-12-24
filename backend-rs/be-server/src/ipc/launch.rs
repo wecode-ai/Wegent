@@ -420,6 +420,7 @@ async fn knowledge_session(
         continuation: None,
         pipeline: team.json.0["spec"]["collaborationModel"] == "pipeline",
         history_window: None,
+        deferred_history_limit: None,
         team_id: team.id,
         bot_ids: &bots.bot_ids,
         create_assistant: true,

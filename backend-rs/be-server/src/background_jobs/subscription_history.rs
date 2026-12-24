@@ -103,8 +103,42 @@ pub(crate) async fn initialize_from_subtasks<R: brz_redis::Redis>(
     Ok(())
 }
 
+pub(crate) fn group_history_limit() -> i64 {
+    match super::model::setting("CHAT_HISTORY_MAX_MESSAGES", 50) {
+        0 => i64::MAX,
+        limit => i64::try_from(limit).unwrap_or(i64::MAX),
+    }
+}
+
+/// A group send may revisit the same conversation on every human message.
+/// Only read MySQL on a cold cache, and exclude the message just committed.
+pub(crate) async fn initialize_group_turn(
+    app: &AppState,
+    task: i64,
+    owner: i64,
+    before: i64,
+    limit: i64,
+) -> Result<()> {
+    let Some(redis) = app.redis.as_ref() else {
+        return Ok(());
+    };
+    let key = format!("chat:history:{task}");
+    if let Some(cached) = redis.get::<_, RedisBytes>(&key).await?
+        && serde_json::from_slice::<Vec<Value>>(cached.as_ref())
+            .is_ok_and(|history| !history.is_empty())
+    {
+        return Ok(());
+    }
+    let entries = app
+        .mysql
+        .with_transaction(async |tx| {
+            load_entries(app.task_store.as_ref(), tx, task, owner, before, limit).await
+        })
+        .await?;
+    initialize_from_subtasks(redis, task, entries).await
+}
+
 /// Read only the completed history window needed for a cold cache.
-#[cfg(test)]
 pub(super) async fn load_entries(
     store: &dyn crate::task_store::TaskStore,
     sql: &mut dyn crate::request_sql::RequestSql,
@@ -112,7 +146,7 @@ pub(super) async fn load_entries(
     user: i64,
     before: i64,
     limit: i64,
-) -> Result<Vec<Entry>> {
+) -> brz_mysql::MysqlResult<Vec<Entry>> {
     let rows = store
         .list_subtasks_history_window_on(
             sql,

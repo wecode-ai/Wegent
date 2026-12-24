@@ -8,6 +8,7 @@ use chrono::NaiveDateTime;
 use serde_json::Value;
 
 use brz_json::OpaqueJson;
+use std::collections::HashMap;
 
 /// A `tasks_{:04}` row selected with the full unqualified projection.
 #[derive(Debug)]
@@ -78,43 +79,9 @@ pub(crate) async fn get_accessible_task_owner(
         .map(|task| task.user_id))
 }
 
-/// The `/chat` `task:join` fork-history lineage read.
-///
-/// `task_fork_history_resolver._lineage_task` calls `task_store.get_by_id`
-/// with the caller as the owner filter, whose ORM rendering is the labeled
-/// projection over the id's physical table with both predicates prefixed
-/// (`SELECT tasks_0357.id AS tasks_0357_id, ... FROM tasks_0357 WHERE
-/// tasks_0357.id = ? AND tasks_0357.user_id = ? LIMIT 1`). This is the
-/// join's second task read (recording qs99), distinct from the access
-/// check's active-task read.
+/// The labeled task projection with an explicit owner for fork lineage.
 pub(crate) fn task_owned_labeled_statement(tasks_table: &str) -> String {
     wegent_task_store::task_store_statements::task_by_id_owned_labeled_statement(tasks_table)
-}
-
-pub async fn get_task_owner_for_caller(
-    mysql: &brz_mysql::MysqlService,
-    task_store: &dyn wegent_task_store::task_store::TaskStore,
-    task_id: i64,
-    user_id: i64,
-) -> brz_mysql::MysqlResult<Option<i64>> {
-    // The physical table is resolved for the id first (`task_model_for_task_id`
-    // runs before the query in Source), so the statement carries bare
-    // identifiers and issues unrouted.
-    let tables = task_store.message_edit_tables(task_id).await?;
-    let mut handle = mysql;
-    let row = wegent_backend_persistence::request_sql::fetch_optional_as(
-        &mut handle,
-        wegent_backend_persistence::request_sql::RouteKey::None,
-        &task_owned_labeled_statement(&tables.tasks),
-        vec![
-            wegent_backend_persistence::sql_support::StatementArg::Int(task_id),
-            wegent_backend_persistence::sql_support::StatementArg::Int(user_id),
-        ],
-    )
-    .await?;
-    Ok(row
-        .as_ref()
-        .and_then(|row| wegent_task_store::projection::task_column::<i64>(row, "user_id")))
 }
 
 /// `task_store.get_by_id` with the owner filter, through the store.
@@ -230,6 +197,66 @@ pub async fn list_subtasks_by_task(
             })
             .transpose()?,
     })
+}
+
+/// Read only the suffix of a conversation on the route selected by the
+/// caller's task access check.
+pub async fn list_subtasks_after(
+    mysql: &brz_mysql::MysqlService,
+    route: wegent_backend_persistence::request_sql::RouteKey,
+    store: &dyn wegent_task_store::task_store::TaskStore,
+    task_id: i64,
+    cursor: i64,
+) -> brz_mysql::MysqlResult<Vec<SubtaskRow>> {
+    use wegent_backend_persistence::{request_sql::RequestSql, sql_support::StatementArg};
+
+    let base = wegent_task_store::task_store_statements::subtasks_by_task_statement(
+        store.table_templates().subtasks,
+    );
+    let statement = format!("{base} AND message_id > ? ORDER BY message_id, created_at, id");
+    let mut handle = mysql;
+    let rows = handle
+        .fetch_all_rows(
+            route,
+            &statement,
+            vec![StatementArg::Int(task_id), StatementArg::Int(cursor)],
+        )
+        .await?;
+    rows.iter().map(decode_subtask_row).collect()
+}
+
+pub async fn sender_names(
+    mysql: &brz_mysql::MysqlService,
+    ids: impl IntoIterator<Item = i64>,
+) -> brz_mysql::MysqlResult<HashMap<i64, String>> {
+    #[derive(FromMysqlRow)]
+    struct SenderName {
+        id: i64,
+        user_name: String,
+    }
+
+    let ids = ids
+        .into_iter()
+        .filter(|id| *id > 0)
+        .collect::<std::collections::HashSet<_>>();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let list = ids
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let rows: Vec<SenderName> = mysql
+        .fetch_all(
+            format!("SELECT id, user_name FROM users WHERE id IN ({list})"),
+            (),
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.id, row.user_name))
+        .collect())
 }
 
 /// A `subtasks_{:04}` row.
