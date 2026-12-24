@@ -1015,9 +1015,7 @@ impl RuntimeWorkRpcHandler {
         }
         self.project_persisted_task_status_now(local_task_id);
         if completion.requires_notification() {
-            if let Some(link) = self.local_task_link(local_task_id) {
-                self.notify_stand_in_completion(&link, completion);
-            }
+            self.notify_stand_in_completion(local_task_id, completion);
         }
         if status != "running" {
             self.schedule_worktree_prune();
