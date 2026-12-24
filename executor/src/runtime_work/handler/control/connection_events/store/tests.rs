@@ -274,8 +274,23 @@ fn source_refcounts_follow_activation_cancellation_and_bounded_cleanup() {
             "Old activations must not accumulate collector histories"
         );
     }
+    update(&path, Scope::Row("operations", "ci"), |state| {
+        state["operations"]["ci"] = json!({"task_id":"task","ci_binding":"attempt",
+            "observation_id":"source-99","status":"needs_attention"});
+        Ok(())
+    })
+    .unwrap();
     update(&path, Scope::Row("observers", "ui"), |state| {
         state["observers"]["ui"]["status"] = json!("stopped");
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        unreferenced(&path).unwrap().is_empty(),
+        "An uncertain delivery retains its source"
+    );
+    update(&path, Scope::Row("operations", "ci"), |state| {
+        state["operations"]["ci"]["delivery_rejected"] = json!(true);
         Ok(())
     })
     .unwrap();

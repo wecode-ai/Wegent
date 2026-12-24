@@ -54,7 +54,9 @@ fn merge_snapshot(
     if matches!(
         record["status"].as_str(),
         Some("cancelled" | "delivered" | "resuming_goal")
-    ) {
+    ) || ci::settlement_status(record) == Some("failed")
+    {
+        // A cloud cleanup acknowledgement must preserve the local rejection.
         return Ok(next);
     }
     if subscription["status"] == "cancelled" {

@@ -686,13 +686,12 @@ impl RuntimeWorkRpcHandler {
             )
         };
         turn.request.stand_in_task_permissions = saved_permissions;
-        if ci_event && issue_command_approval.is_some() {
-            turn.request.stand_in_command_approval = issue_command_approval;
-        } else if turn
-            .request
-            .extra
-            .get("origin")
-            .is_some_and(|origin| origin["type"] == "issue_dispatch")
+        if (ci_event && issue_command_approval.is_some())
+            || turn
+                .request
+                .extra
+                .get("origin")
+                .is_some_and(|origin| origin["type"] == "issue_dispatch")
         {
             turn.request.stand_in_command_approval = issue_command_approval;
         }

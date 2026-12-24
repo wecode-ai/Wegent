@@ -214,11 +214,15 @@ impl RuntimeWorkRpcHandler {
         let updated = self.store.settle_task(
             id,
             |link| {
-                let result = &link.runtime_handle["standInResult"];
+                // First delivery must not settle the earlier turn that armed the wait.
+                let first_delivery =
+                    record["status"] == "delivered" && !record["reused_operation_id"].is_string();
                 if !super::control::connection_events::ci::waiting(link)
-                    && result["status"] == "waiting_ci"
-                    && result["generation"] == completion_generation(&link.runtime_handle)
-                    && super::control::connection_events::ci::bound(record, link)
+                    && super::control::connection_events::ci::pending_result(
+                        record,
+                        link,
+                        first_delivery,
+                    )
                 {
                     // The original turn already acknowledged any child results.
                     completion = StandInCompletion::record(link, status, false, Outcome::Unknown);

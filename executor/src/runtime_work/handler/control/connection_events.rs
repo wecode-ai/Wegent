@@ -138,11 +138,12 @@ fn public_subscription(record: &Value) -> Value {
 }
 
 fn mark_cloud_cancellation(record: &mut Value) {
-    if record["status"] == "cancelled"
+    if (record["status"] == "cancelled" || ci::settlement_status(record) == Some("failed"))
         && (record["cloud_registration"].is_object() || record["cloud_subscription"].is_object())
         && record["cloud_cancel_acknowledged"] != true
     {
         record["cloud_cancel_pending"] = json!(true);
+        record["cloud_refresh_pending"] = json!(false);
     }
 }
 
@@ -355,6 +356,7 @@ impl RuntimeWorkRpcHandler {
         let mut persisted = record.clone();
         let task = record["task_id"].as_str().unwrap_or_default();
         mark_cloud_cancellation(&mut persisted);
+        let mut receipt = None;
         let scope = if superseded.is_empty() {
             event_store::Scope::Row("operations", id)
         } else {
@@ -382,6 +384,22 @@ impl RuntimeWorkRpcHandler {
                     // A shared collector may capture this consumer while its task is reading health.
                     persisted = state["operations"][id].clone();
                 }
+                if let Some(status) = ci::settlement_status(&persisted) {
+                    // Only a transition or an unfinished receipt can settle a wait.
+                    // Replaying an old cancellation must not consume a later result.
+                    let previous = &state["operations"][id];
+                    if previous["ci_settlement_pending"] == true
+                        || ci::settlement_status(previous) != Some(status)
+                    {
+                        persisted["ci_settlement_pending"] = json!(true);
+                        receipt = Some((status, persisted.clone()));
+                    } else {
+                        persisted
+                            .as_object_mut()
+                            .ok_or_else(ci::projection_error)?
+                            .remove("ci_settlement_pending");
+                    }
+                }
                 state["operations"][id] = persisted;
                 Ok(())
             },
@@ -390,21 +408,29 @@ impl RuntimeWorkRpcHandler {
         if let Some(task) = record["task_id"].as_str() {
             let persisted = self.project_task_connection_subscriptions(task, projected);
             if record["ci_binding"].is_string() {
-                if !persisted {
+                // A confirmed deletion has no local result to settle. Keep any
+                // cloud cancellation independent of this local acknowledgement.
+                if !persisted && !self.store.is_deleted_archived_task_id(task) {
                     return Err(ci::projection_error());
                 }
-                if record["status"] == "cancelled" {
-                    self.settle_delegated_ci_wait(task, record, "cancelled")?;
-                } else if record["status"] == "delivered"
-                    && record["reused_operation_id"].is_string()
-                {
-                    // The matching event was already processed by a previous turn.
-                    // No second native completion will arrive for this wait.
-                    self.settle_delegated_ci_wait(task, record, "done")?;
-                } else if record["status"] == "needs_attention"
-                    && record["delivery_rejected"] == true
-                {
-                    self.settle_delegated_ci_wait(task, record, "failed")?;
+                if let Some((status, expected)) = receipt {
+                    if persisted {
+                        self.settle_delegated_ci_wait(task, &expected, status)?;
+                    }
+                    event_store::update(
+                        &self.event_subscription_path(),
+                        event_store::Scope::Row("operations", id),
+                        |state| {
+                            let current = &mut state["operations"][id];
+                            if *current == expected {
+                                current
+                                    .as_object_mut()
+                                    .ok_or_else(ci::projection_error)?
+                                    .remove("ci_settlement_pending");
+                            }
+                            Ok(())
+                        },
+                    )?;
                 }
             }
         }
@@ -587,6 +613,28 @@ impl RuntimeWorkRpcHandler {
         let subscription = self
             .arm_event_subscription(&link, &records, &args, key, filter)
             .await?;
+        // An idempotent arm can find a journal row committed just before a
+        // failed task write. Never acknowledge it with a missing wait.
+        if context.ci_only()
+            && subscription["wait_for_event"] == true
+            && matches!(
+                subscription["status"].as_str(),
+                Some("preparing" | "armed" | "pending")
+            )
+            && self.store.read_loaded_task(task, ci::waiting) != Some(true)
+        {
+            self.check_current_ci_binding(&link)?;
+            let projected = event_store::read(
+                &self.event_subscription_path(),
+                event_store::Scope::TaskProjection(task),
+                |state| Ok(state.clone()),
+            )?;
+            if !self.project_task_connection_subscriptions(task, projected)
+                || self.store.read_loaded_task(task, ci::waiting) != Some(true)
+            {
+                return Err(ci::projection_error());
+            }
+        }
         Ok(json!({"subscription":subscription}))
     }
 
@@ -758,14 +806,17 @@ impl RuntimeWorkRpcHandler {
         id: &str,
         snapshot: Value,
     ) -> Result<(), AppIpcError> {
-        let cancelling =
-            snapshot["status"] == "cancelled" && snapshot["cloud_cancel_pending"] == true;
+        let settling = snapshot["ci_settlement_pending"] == true;
+        let cancelling = snapshot["cloud_cancel_pending"] == true
+            && (snapshot["status"] == "cancelled"
+                || ci::settlement_status(&snapshot) == Some("failed"));
         let refreshing = snapshot["cloud_refresh_pending"] == true
             && matches!(
                 snapshot["status"].as_str(),
                 Some("preparing" | "armed" | "pending")
             );
         if snapshot["cloud_subscription"].is_object()
+            && !settling
             && !cancelling
             && !refreshing
             && !matches!(
@@ -779,6 +830,7 @@ impl RuntimeWorkRpcHandler {
             snapshot["status"].as_str(),
             Some("preparing" | "armed" | "pending" | "resuming_goal")
         ) && !cancelling
+            && !settling
         {
             return Ok(());
         }
@@ -820,6 +872,16 @@ impl RuntimeWorkRpcHandler {
         if record != snapshot && !advanced {
             return Ok(());
         }
+        if settling {
+            ci::settlement_status(&record).ok_or_else(ci::projection_error)?;
+            self.save_event_subscription(id, &record)?;
+            if record["status"] == "cancelled" {
+                self.remove_queued_event_continuation(&record).await?;
+            }
+            if !cancelling {
+                return Ok(());
+            }
+        }
         if record["pending_wakeup"] == true {
             record["pending_wakeup"] = json!(false);
             self.save_event_subscription(id, &record)?;
@@ -859,6 +921,10 @@ impl RuntimeWorkRpcHandler {
                 event_store::Scope::Row("operations", id),
                 |state| Ok(state["operations"][id].clone()),
             )?;
+            if record["ci_settlement_pending"] == true {
+                // Preserve the terminal outcome and its original error for maintenance.
+                return Err(error);
+            }
             let revoked = record["ci_binding"].is_string()
                 && matches!(
                     error.code.as_str(),
@@ -1076,7 +1142,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
         let message = record["continuation"].as_str().unwrap().to_owned();
-        let result = self
+        let result = match self
             .control_continue_from_event(
                 &context,
                 link,
@@ -1084,11 +1150,32 @@ impl RuntimeWorkRpcHandler {
             "request_key":request_key,"message":message,"queue_if_busy":true,"resource_event_keys":record["resource_event_keys"],
             "user_message_presentation":event_user_message_presentation(&record)}),
             )
-            .await?;
+            .await {
+                Ok(result) => result,
+                // Payload compilation stopped before the control journal accepted a command.
+                Err(error) if context.ci_only() && error.code == "model_configuration_required" => {
+                    record["status"] = json!("needs_attention");
+                    record["delivery_rejected"] = json!(true);
+                    record["error_code"] = json!(error.code);
+                    return self.save_event_subscription(id, &record);
+                }
+                Err(error) => return Err(error),
+            };
         let operation = &result["operation"];
         record["operation_id"] = operation["operation_id"].clone();
         let command = &operation["result"]["commandId"];
-        if operation["delivery_status"] == "accepted" {
+        // The executor can finish before the control receipt is committed.
+        // Only a completed result from this exact event can close that gap.
+        let completed = context.ci_only()
+            && matches!(
+                operation["delivery_status"].as_str(),
+                Some("pending" | "needs_attention")
+            )
+            && self
+                .store
+                .read_task(&task, |current| ci::pending_result(&record, current, true))
+                == Some(true);
+        if operation["delivery_status"] == "accepted" || completed {
             let reused = command.is_string() && command != &record["operation_id"];
             mark_event_delivered(&mut record, reused.then_some(command));
         } else {

@@ -150,7 +150,10 @@ fn save(
     let record = tombstone.as_ref().unwrap_or(record);
     let value = serde_json::to_string(record).map_err(storage)?;
     let consuming = match section {
-        "operations" => !matches!(record["status"].as_str(), Some("cancelled" | "delivered")),
+        "operations" => {
+            !matches!(record["status"].as_str(), Some("cancelled" | "delivered"))
+                && ci::settlement_status(record) != Some("failed")
+        }
         "observers" => record["status"] != "stopped",
         "inquiries" => inquiries::is_collecting(record),
         _ => false,
@@ -165,7 +168,8 @@ fn save(
             matches!(
                 record["status"].as_str(),
                 Some("preparing" | "armed" | "pending" | "resuming_goal")
-            ) || record["cloud_cancel_pending"] == true
+            ) || record["ci_settlement_pending"] == true
+                || record["cloud_cancel_pending"] == true
                 || record["cloud_refresh_pending"] == true
         }
         "observers" => record["status"] != "stopped",
@@ -202,7 +206,9 @@ fn save(
                 .flatten()
         });
     // Only armed timers can be excluded from dispatch until their deadline.
-    let expires = if section == "operations"
+    let expires = if section == "operations" && record["ci_settlement_pending"] == true {
+        None
+    } else if section == "operations"
         && record["status"] == "armed"
         && record["source"]["providerId"] == timer::ID
     {

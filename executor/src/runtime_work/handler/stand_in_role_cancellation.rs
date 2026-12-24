@@ -146,7 +146,11 @@ impl RuntimeWorkRpcHandler {
         if role_attempt(&link) > attempt {
             return Err(denied());
         }
-        if role_attempt(&link) == attempt && super::control::connection_events::ci::waiting(&link) {
+        // The wait projection can already be cleared when result settlement failed.
+        if role_attempt(&link) == attempt
+            && (super::control::connection_events::ci::waiting(&link)
+                || link.runtime_handle["standInResult"]["status"] == "waiting_ci")
+        {
             self.cancel_role_ci_waits(&link).await?;
         }
         if !self.is_busy_local_task(id)

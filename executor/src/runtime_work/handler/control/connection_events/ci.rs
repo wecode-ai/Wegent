@@ -38,6 +38,20 @@ pub(in crate::runtime_work::handler) fn is_ci_input(request: &ExecutionRequest) 
         })
 }
 
+// A native turn can finish before its delivery is projected into the task.
+// Keep all terminal receipts recoverable; settlement checks the completed command.
+pub(super) fn settlement_status(record: &Value) -> Option<&'static str> {
+    if !record["ci_binding"].is_string() {
+        return None;
+    }
+    match record["status"].as_str()? {
+        "cancelled" => Some("cancelled"),
+        "delivered" => Some("done"),
+        "needs_attention" if record["delivery_rejected"] == true => Some("failed"),
+        _ => None,
+    }
+}
+
 // Keep this proof local. A cloud snapshot alone cannot attest to a delegated attempt.
 pub(super) fn binding(link: &RuntimeTaskLink) -> Option<Value> {
     let origin = &link.runtime_handle["origin"];
@@ -68,6 +82,21 @@ pub(in crate::runtime_work::handler) fn waiting(link: &RuntimeTaskLink) -> bool 
         .is_some_and(|waits| {
             binding(link).is_some_and(|scope| scope.as_str().is_some_and(|key| waits[key] == true))
         })
+}
+
+pub(in crate::runtime_work::handler) fn pending_result(
+    record: &Value,
+    link: &RuntimeTaskLink,
+    require_command: bool,
+) -> bool {
+    let result = &link.runtime_handle["standInResult"];
+    result["status"] == "waiting_ci"
+        && (!require_command
+            || (record["operation_id"].is_string()
+                && result["generation"]["commandId"] == record["operation_id"]))
+        && result["generation"]
+            == crate::runtime_work::stand_in_result::completion_generation(&link.runtime_handle)
+        && bound(record, link)
 }
 
 pub(super) fn same_scope(record: &Value, link: &RuntimeTaskLink) -> bool {
@@ -465,26 +494,26 @@ pub(super) fn check_repository(link: &RuntimeTaskLink, source: &Value) -> Result
     {
         return Err(denied());
     }
+    let matches_topic = |url: &Value| {
+        url.as_str().is_some_and(|url| {
+            if github {
+                url.eq_ignore_ascii_case(&topic)
+            } else {
+                url == topic
+            }
+        })
+    };
     let origin = &link.runtime_handle["origin"];
     if let Some(target) = origin["roleDelegation"].get(TARGET) {
         // An explicit target also narrows a role that happens to have a workspace.
-        if origin["type"] != "stand_in_task"
-            || mode != "checks"
-            || !target.as_str().is_some_and(|url| {
-                if github {
-                    url.eq_ignore_ascii_case(&topic)
-                } else {
-                    url == topic
-                }
-            })
-        {
+        if origin["type"] != "stand_in_task" || mode != "checks" || !matches_topic(target) {
             return Err(denied());
         }
         return Ok(());
     }
     if link.runtime_handle["changeRequests"]
         .as_array()
-        .is_some_and(|urls| urls.iter().any(|url| url == &topic))
+        .is_some_and(|urls| urls.iter().any(matches_topic))
     {
         return Ok(());
     }
@@ -501,7 +530,11 @@ pub(super) fn check_repository(link: &RuntimeTaskLink, source: &Value) -> Result
 pub(in crate::runtime_work::handler) const REPOSITORIES: &str = "delegatedCiRepositories";
 
 fn repository_key(instance: &str, repo: &str) -> String {
-    format!("{:x}", Sha256::digest(format!("{instance}\0{repo}")))
+    let mut identity = format!("{instance}\0{repo}");
+    if instance == "https://github.com" {
+        identity.make_ascii_lowercase();
+    }
+    format!("{:x}", Sha256::digest(identity))
 }
 
 fn remote_key(remote: &str) -> Option<String> {

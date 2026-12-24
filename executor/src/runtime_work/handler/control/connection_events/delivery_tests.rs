@@ -165,13 +165,15 @@ fn personal_issue_conversation_receives_pr_status_in_its_existing_session() {
 
 #[test]
 fn assignment_wait_survives_a_comment_but_not_reassignment() {
-    let mut link = RuntimeTaskLink::default();
-    link.runtime_handle = json!({"origin":{
-        "type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
-        "userId":0,"deviceId":"desktop","runtimeTaskId":"task","standInId":"developer",
-        "projectStore":"local","cloudProjectId":"project","loopItemId":"issue",
-        "trigger":"assignment","humanAssignmentId":"initial"
-    }});
+    let mut link = RuntimeTaskLink {
+        runtime_handle: json!({"origin":{
+            "type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
+            "userId":0,"deviceId":"desktop","runtimeTaskId":"task","standInId":"developer",
+            "projectStore":"local","cloudProjectId":"project","loopItemId":"issue",
+            "trigger":"assignment","humanAssignmentId":"initial"
+        }}),
+        ..Default::default()
+    };
     let record = json!({"ci_binding":ci::binding(&link).unwrap()});
     link.runtime_handle["origin"]["trigger"] = json!("mention");
     link.runtime_handle["origin"]["triggerCommentId"] = json!("comment");
@@ -189,8 +191,8 @@ fn delegated_ci_delivers_once_in_the_original_session_without_personal_control()
 const GITLAB_MR: &str = "https://git.example/group/sub/repo/-/merge_requests/1";
 const GITHUB_PR: &str = "https://github.com/org/repo/pull/1";
 
-#[test]
-fn delegated_ci_scope_is_explicit_and_cannot_expand_to_the_workspace() {
+#[tokio::test]
+async fn delegated_ci_scope_is_explicit_and_cannot_expand_to_the_workspace() {
     for url in [
         "http://github.com/org/repo/pull/1",
         "https://user@github.com/org/repo/pull/1",
@@ -214,13 +216,48 @@ fn delegated_ci_scope_is_explicit_and_cannot_expand_to_the_workspace() {
     let target =
         ci::canonical_target(&json!("https://github.com/Org/Repo/pull/1?tab=checks#ci")).unwrap();
     assert_eq!(target, GITHUB_PR);
-    let mut link = RuntimeTaskLink::default();
-    link.runtime_handle = json!({"origin":{"type":"stand_in_task","roleDelegation":{}},
-        "executionRequest":{"message":GITHUB_PR}});
+    let mut link = RuntimeTaskLink {
+        runtime_handle: json!({"origin":{"type":"stand_in_task","roleDelegation":{}},
+        "executionRequest":{"message":GITHUB_PR}}),
+        ..Default::default()
+    };
     let source = json!({"providerId":"@wegent/dsh-connection-git/github","kind":"repository",
         "name":"org/repo","profile":"[\"https://github.com\",\"7\"]",
         "monitoredObjects":[{"entityKind":"change_request","number":1}]});
     assert!(ci::check_repository(&link, &source).is_err());
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join(".git/config");
+    std::fs::create_dir(config.parent().unwrap()).unwrap();
+    let mut execution = ExecutionRequest::default();
+    execution.extra.insert(
+        "origin".into(),
+        json!({"initiatedBy":"stand_in","type":"stand_in_task"}),
+    );
+    execution
+        .runtime_workspace_roots
+        .push(root.path().to_string_lossy().into_owned());
+    for (host, platform, allowed) in [
+        ("github.com", "github", true),
+        ("git.example", "gitlab", false),
+    ] {
+        std::fs::write(
+            &config,
+            format!("[remote \"origin\"]\nurl = git@{host}:org/repo.git\n"),
+        )
+        .unwrap();
+        link.runtime_handle[ci::REPOSITORIES] = ci::workspace_repositories(&execution)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut discovered = source.clone();
+        discovered["providerId"] = json!(format!("@wegent/dsh-connection-git/{platform}"));
+        discovered["profile"] = json!(json!([format!("https://{host}"), "7"]).to_string());
+        assert!(ci::check_repository(&link, &discovered).is_ok());
+        discovered["name"] = json!("Org/Repo");
+        assert_eq!(ci::check_repository(&link, &discovered).is_ok(), allowed);
+        discovered["name"] = json!("other/repo");
+        assert!(ci::check_repository(&link, &discovered).is_err());
+    }
     link.runtime_handle["origin"]["roleDelegation"][ci::TARGET] = json!(target);
     assert!(ci::check_repository(&link, &source).is_ok());
     let wait = json!({"ci_binding":ci::binding(&link).unwrap()});
@@ -329,6 +366,11 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+    let database = root.path().join("runtime.sqlite");
+    if delegated && !scoped {
+        handler.store =
+            RuntimeWorkStore::open_device(root.path().join("runtime/index.json"), &database, true);
+    }
     install_native_history(&mut handler, root.path(), vec![], None);
     let mut resumed = json!({"thread":{"id":thread,"modelProvider":"~"}});
     if delegated {
@@ -513,6 +555,19 @@ url = git@git.example:other/repo.git
             true
         );
     }
+    let sql = (delegated && !scoped).then(|| rusqlite::Connection::open(&database).unwrap());
+    if let Some(sql) = &sql {
+        sql.execute_batch(
+            "CREATE TRIGGER interrupt_arm BEFORE UPDATE ON runtime_work_tasks
+             WHEN NEW.task_id='caller' AND json_type(CAST(NEW.metadata AS TEXT),'$.runtime_handle.delegatedCiWait')='object'
+             BEGIN SELECT RAISE(ABORT, 'arm interrupted'); END;"
+        ).unwrap();
+        let failed = handler
+            .control_operation(&control, "subscribe_connection_events", request.clone())
+            .await;
+        assert_eq!(failed.unwrap_err().code, "control_storage_failed");
+        sql.execute_batch("DROP TRIGGER interrupt_arm").unwrap();
+    }
     let subscribed = if delegated {
         let result =
             workbench_control::call(&control, "subscribe_connection_events", request.clone()).await;
@@ -526,6 +581,9 @@ url = git@git.example:other/repo.git
     };
     assert_eq!(subscribed["subscription"]["status"], "armed");
     assert!(subscribed.get("conflict_subscription").is_none());
+    if delegated {
+        assert!(ci::waiting(&handler.store.get_task("caller").unwrap()));
+    }
     let replay = handler
         .control_operation(&control, "subscribe_connection_events", request.clone())
         .await
@@ -580,6 +638,17 @@ url = git@git.example:other/repo.git
             .await
             .unwrap();
     }
+    if let Some(sql) = &sql {
+        sql.execute_batch(
+            "CREATE TRIGGER interrupt_projection BEFORE UPDATE ON runtime_work_tasks
+             WHEN NEW.task_id='caller' AND
+                (SELECT count(*) FROM json_each(CAST(NEW.metadata AS TEXT),'$.runtime_handle.connectionEventSubscriptions')
+                 WHERE json_extract(value,'$.status')='pending') <
+                (SELECT count(*) FROM json_each(CAST(OLD.metadata AS TEXT),'$.runtime_handle.connectionEventSubscriptions')
+                 WHERE json_extract(value,'$.status')='pending')
+             BEGIN SELECT RAISE(ABORT, 'delivery projection interrupted'); END;"
+        ).unwrap();
+    }
     let observer_source = request["source"].clone();
     let observed = handler
         .connection_observer_operation(
@@ -621,6 +690,35 @@ url = git@git.example:other/repo.git
     })
     .await
     .expect("The failure observation must start and finish a native turn");
+    if let Some(sql) = &sql {
+        let interrupted = handler.store.get_task("caller").unwrap();
+        assert_eq!(
+            interrupted.runtime_handle["standInResult"]["status"],
+            "waiting_ci"
+        );
+        let pending = event_store::read(
+            &handler.event_subscription_path(),
+            event_store::Scope::ActiveOperations,
+            |state| {
+                Ok(state["operations"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|record| {
+                        record["status"] == "delivered"
+                            && record["reused_operation_id"].is_null()
+                            && record["ci_settlement_pending"] == true
+                    }))
+            },
+        )
+        .unwrap();
+        assert!(
+            pending,
+            "The interrupted first delivery must stay in the maintenance queue"
+        );
+        sql.execute_batch("DROP TRIGGER interrupt_projection")
+            .unwrap();
+    }
     if delegated {
         handler
             .dispatch_conversation_connection_events(true, false)
@@ -682,16 +780,60 @@ url = git@git.example:other/repo.git
             assert_eq!(result["subscription"]["status"], "armed");
         }
         handler.record_stand_in_completion_outbox("caller", "done");
+        let interrupt_settlement = || {
+            if let Some(sql) = &sql {
+                sql.execute_batch(
+                    "CREATE TRIGGER interrupt_settlement BEFORE UPDATE ON runtime_work_tasks
+                     WHEN NEW.task_id = 'caller' AND json_extract(CAST(NEW.metadata AS TEXT), '$.runtime_handle.standInResult.status') = 'cancelled'
+                     BEGIN SELECT RAISE(ABORT, 'settlement interrupted'); END;"
+                ).unwrap();
+            }
+        };
+        let resume_settlement = || {
+            let interrupted = handler.store.get_task("caller").unwrap();
+            assert!(interrupted.runtime_handle.get("delegatedCiWait").is_none());
+            assert_eq!(
+                interrupted.runtime_handle["standInResult"]["status"],
+                "waiting_ci"
+            );
+            sql.as_ref()
+                .unwrap()
+                .execute_batch("DROP TRIGGER interrupt_settlement")
+                .unwrap();
+        };
+        interrupt_settlement();
+        let mut interrupted = false;
         for (key, expected) in [
             ("first", "waiting_ci"),
             ("second", "cancelled"),
             ("second", "cancelled"),
         ] {
-            Box::pin(handler.cancel_connection_subscription_from_ui(
+            let result = Box::pin(handler.cancel_connection_subscription_from_ui(
                 json!({"taskId":"caller","subscriptionKey":key}),
             ))
-            .await
-            .unwrap();
+            .await;
+            if sql.is_some() && key == "second" && !interrupted {
+                assert_eq!(result.unwrap_err().code, "control_storage_failed");
+                resume_settlement();
+                // Repeating a completed cancellation cannot settle the second wait.
+                Box::pin(handler.cancel_connection_subscription_from_ui(
+                    json!({"taskId":"caller","subscriptionKey":"first"}),
+                ))
+                .await
+                .unwrap();
+                assert_eq!(
+                    handler.store.get_task("caller").unwrap().runtime_handle["standInResult"]
+                        ["status"],
+                    "waiting_ci"
+                );
+                handler
+                    .dispatch_conversation_connection_events(true, false)
+                    .await
+                    .unwrap();
+                interrupted = true;
+            } else {
+                result.unwrap();
+            }
             let current = handler.store.get_task("caller").unwrap();
             assert_eq!(current.runtime_handle["standInResult"]["status"], expected);
             assert_eq!(
@@ -712,6 +854,7 @@ url = git@git.example:other/repo.git
             .unwrap();
         assert_eq!(active["subscription"]["status"], "armed");
         handler.record_stand_in_completion_outbox("caller", "done");
+        interrupt_settlement();
         handler
             .request_role_cancellation(
                 json!({"userId":0,"taskId":"parent","root":"caller","branchTaskId":"caller"}),
@@ -721,6 +864,28 @@ url = git@git.example:other/repo.git
         Box::pin(handler.flush_local_role_cancellations())
             .await
             .unwrap();
+        if sql.is_some() {
+            resume_settlement();
+            // Advance only the retry deadline in the isolated store. The failed
+            // cancellation must still be unconfirmed and scheduled for recovery.
+            let requests = rusqlite::Connection::open(handler.task_store_path.as_ref()).unwrap();
+            assert_eq!(
+                requests
+                    .execute(
+                        "UPDATE loop_items SET metadata=json_set(metadata,'$.retryAt',0)
+                 WHERE id='caller' AND resource_type='stand_in_role_request'
+                   AND json_extract(metadata,'$.resultStatus')='cancelling'
+                   AND json_extract(metadata,'$.resultReceipt') IS NULL
+                   AND json_extract(metadata,'$.retryAt')>0",
+                        []
+                    )
+                    .unwrap(),
+                1
+            );
+            Box::pin(handler.flush_local_role_cancellations())
+                .await
+                .unwrap();
+        }
         let stopped = handler.store.get_task("caller").unwrap();
         assert_eq!(
             stopped.runtime_handle["standInResult"]["status"],
@@ -730,6 +895,13 @@ url = git@git.example:other/repo.git
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
         let result = store.stand_in_role_request("caller", 0).unwrap().unwrap();
         assert_eq!(result["resultStatus"], "cancelled", "{result}");
+        let active = event_store::read(
+            &handler.event_subscription_path(),
+            event_store::Scope::ActiveOperations,
+            |state| Ok(state["operations"].clone()),
+        )
+        .unwrap();
+        assert_eq!(active, json!({}));
     }
     handler
         .codex_app_server
