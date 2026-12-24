@@ -265,7 +265,7 @@ async function describe(req, res, client) {
     return methodNotAllowed(res, 'GET, HEAD')
   }
   try {
-    const upstream = await client.describe()
+    const upstream = await client.describe({ waitForReconnect: true })
     sendJson(
       res,
       200,

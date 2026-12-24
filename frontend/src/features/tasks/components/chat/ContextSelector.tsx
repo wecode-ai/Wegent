@@ -255,6 +255,7 @@ export default function ContextSelector({
           onSearchValueChange={setSearchValue}
           loading={loading}
           error={knowledgeBaseError}
+          onManage={() => onOpenChange(false)}
           onRetry={handleKnowledgeBaseRetry}
           onSelect={onSelect}
           onDeselect={onDeselect}

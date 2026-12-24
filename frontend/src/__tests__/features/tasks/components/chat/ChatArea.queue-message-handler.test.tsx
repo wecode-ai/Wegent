@@ -1,5 +1,4 @@
 import '@testing-library/jest-dom'
-import { PlatformTaskConnection } from '@wegent/collaboration/platform-task-continuation'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { TaskDetail, Team } from '@/types/api'
 
@@ -80,7 +79,7 @@ jest.mock('@/features/inbox', () => ({
 }))
 
 jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en' }),
 }))
 
 jest.mock('@/features/tasks/hooks/useChatStatusIndicator', () => ({
@@ -338,6 +337,9 @@ jest.mock('@/apis/attachments', () => ({
   isVideoExtension: (extension: string) => ['.mp4', '.mov'].includes(extension),
   formatsToAcceptString: jest.fn(() => 'image/*'),
 }))
+let mockCurrentUser: { id: number } | null = null
+jest.mock('@/features/common/UserContext', () => ({ useUser: () => ({ user: mockCurrentUser }) }))
+
 jest.mock('@/apis/user', () => ({
   userApis: {
     prepareQuickLaunchPreset: jest.fn(),
@@ -383,6 +385,7 @@ jest.mock('@/features/tasks/components/selector/ModelSelector', () => ({
 
 describe('ChatArea queue message handler mounting', () => {
   beforeEach(() => {
+    mockCurrentUser = null
     window.history.replaceState({}, '', '/chat')
     streamHandlersMock = { ...defaultStreamHandlers }
     selectedTaskDetailMock = null
@@ -956,6 +959,7 @@ describe('ChatArea queue message handler mounting', () => {
   })
 
   it.each([true, false, undefined])('gates a device task link on server ownership %s', owner => {
+    mockCurrentUser = { id: 7 }
     selectedTaskDetailMock = {
       id: 42,
       team: readyTeam,
@@ -965,18 +969,10 @@ describe('ChatArea queue message handler mounting', () => {
       is_group_owner: owner,
     } as TaskDetail
     render(
-      <PlatformTaskConnection.Provider
-        value={{ apiBaseUrl: 'https://backend.example/api', userId: 7 }}
-      >
-        <ChatArea
-          teams={[readyTeam]}
-          isTeamsLoading={false}
-          taskType="chat"
-          showRepositorySelector
-        />
-      </PlatformTaskConnection.Provider>
+      <ChatArea teams={[readyTeam]} isTeamsLoading={false} taskType="chat" showRepositorySelector />
     )
-    expect(Boolean(screen.queryByTestId('continue-platform-task-in-wework'))).toBe(owner === true)
+    expect(screen.queryByTestId('continue-platform-task-in-wework')).not.toBeInTheDocument()
+    expect(Boolean(screen.queryByTestId('task-copy-web-link'))).toBe(owner === true)
   })
 
   it('keeps submit available for queueing while a pending user message is in state', () => {

@@ -50,7 +50,7 @@ import { IssueAssignmentReceipts } from './IssueAssignmentReceipts'
 import { issueAssignmentRevision } from './issueAssignmentReceiptScope'
 import type { ExistingIssueTaskSource } from './IssueExistingTaskAction'
 import { IssueExistingTaskAction } from './IssueExistingTaskAction'
-import { IssueWebLinkButton } from './IssueWebLinkButton'
+import { ProjectWebActions } from './ProjectWebActions'
 import { canEditProjectSpaceIssue } from './projectSpaceSelection'
 import { StatusHistoryPopover } from './StatusHistoryPopover'
 import type { StartHumanTaskFromReplyInput } from './TaskActivityView'
@@ -478,7 +478,7 @@ export function TodoEditor(props: TodoEditorProps) {
     headerActions: (
       <>
         {props.mode === 'edit' ? (
-          <IssueWebLinkButton key={props.item.id} project={props.project} issueId={props.item.id} />
+          <ProjectWebActions key={props.item.id} project={props.project} issueId={props.item.id} />
         ) : null}
         {props.headerActions}
       </>

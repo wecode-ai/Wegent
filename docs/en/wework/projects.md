@@ -6,6 +6,8 @@ sidebar_position: 3
 
 <a id="project-controls"></a>
 
+On the Wegent website, use **Copy web link** in a cloud project or Issue header. Wework shows both **Copy web link** and **Open in browser** when the connection provides a website address. On the web, choose **Open in Wework** to return to the desktop. Links preserve the workspace and project and require existing access. Local projects have no web actions.
+
 <!-- ui-source: ../packages/collaboration/src/project-manage/ProjectSettingsPage.tsx -->
 <!-- ui-source: ../packages/collaboration/src/platform/GroupConfigurationView.tsx -->
 <!-- ui-source: ../packages/collaboration/src/platform/GroupCreationDialog.tsx -->

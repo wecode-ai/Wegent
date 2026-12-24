@@ -51,7 +51,6 @@ export function IssueProjectChatThread({
   send,
   translate,
   executions,
-  platformTaskBindings,
   onOpenExecution,
   requireNativeHistoryGrant = false,
   onStopExecution,
@@ -76,7 +75,6 @@ export function IssueProjectChatThread({
   memberNames?: ReadonlyMap<string, string>
   agents?: CollaborationAgent[]
   translate(key: string, fallback?: string, options?: Record<string, string | number>): string
-  platformTaskBindings?: ComponentProps<typeof IssueChatMessage>['platformTaskBindings']
   executions: CollaborationExecution[]
   taskSummaryForMessage?(message: ProjectChatMessage): ExecutionTaskSummary | undefined
   singleExecutionForMessage?(message: ProjectChatMessage): boolean
@@ -132,7 +130,6 @@ export function IssueProjectChatThread({
           memberNames={memberNames}
           mentionTargets={mentionTargets}
           singleExecution={singleExecution}
-          platformTaskBindings={platformTaskBindings}
           persistedStatus={execution?.display_state}
           mine={false}
           compact
