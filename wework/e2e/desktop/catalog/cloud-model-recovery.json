@@ -50,7 +50,6 @@
     "executor/src/runtime_work/handler.rs",
     "executor/src/runtime_work/handler/diagnostics_logs.rs",
     "executor/src/runtime_work/handler/dispatch.rs",
-    "executor/src/runtime_work/remote_task_access.rs",
     "executor/crates/logging/src/lib.rs",
     "backend-rs/runtime-work/src/runtime_rpc_policy.rs"
   ],
