@@ -1,3 +1,4 @@
+import { normalizeWorkspaceSeparators } from '@/lib/workspace-file-contract'
 import type { WorkspaceTextFileResponse } from '@/types/workspace-files'
 
 export interface UnsavedWorkspaceFile {
@@ -11,7 +12,8 @@ export interface UnsavedWorkspaceFile {
 
 const unsavedFiles = new Map<string, UnsavedWorkspaceFile>()
 
-const fileKey = (deviceId: string, path: string) => `${deviceId}\0${path.replaceAll('\\', '/')}`
+const fileKey = (deviceId: string, path: string) =>
+  `${deviceId}\0${normalizeWorkspaceSeparators(path)}`
 
 /**
  * Saves the edits of an editor that is closing. If the save fails, the edits stay
@@ -47,8 +49,15 @@ export async function readUnsavedWorkspaceFile(
   path: string
 ): Promise<UnsavedWorkspaceFile | null> {
   const key = fileKey(deviceId, path)
-  await unsavedFiles.get(key)?.settled
-  return unsavedFiles.get(key) ?? null
+  let unsaved = unsavedFiles.get(key)
+  while (unsaved) {
+    await unsaved.settled
+    const latest = unsavedFiles.get(key)
+    if (latest === unsaved) return unsaved
+    // Another editor of this file closed in the meantime; wait for its save too.
+    unsaved = latest
+  }
+  return null
 }
 
 export function forgetUnsavedWorkspaceFile(deviceId: string, path: string): void {

@@ -366,6 +366,23 @@ export function createFileWorkspacePanelState(
     logFilePreviewDiagnostic(traceId, 'preview_loading_set', { requestId })
     scheduleFilePreviewMainThreadProbe(traceId, 'preview_loading_set')
     try {
+      // Look for retained edits first: the file on disk may be gone or no longer be text.
+      const unsaved = await readUnsavedWorkspaceFile(stableTarget.deviceId, entry.path)
+      if (fileRequestSequence !== requestId || !listeners.size) return
+      if (unsaved) {
+        if (deferIfEdited()) return
+        forgetUnsavedWorkspaceFile(stableTarget.deviceId, entry.path)
+        publish({
+          binaryPreview: null,
+          preview: unsaved.file,
+          editedContent: unsaved.content,
+          loadVersion: requestId,
+          previewMode: 'source',
+          editing: true,
+          ...saveFailure(unsaved.error, t),
+        })
+        return
+      }
       const previewKind = workspaceFilePreviewKind(entry.path)
       let firstChunk: WorkspaceFileChunkResponse | null = null
       let firstChunkBytes: Uint8Array | null = null
@@ -385,21 +402,6 @@ export function createFileWorkspacePanelState(
         readAsText = isLikelyTextContent(firstChunkBytes)
       }
       if (readAsText) {
-        const unsaved = await readUnsavedWorkspaceFile(stableTarget.deviceId, entry.path)
-        if (fileRequestSequence !== requestId || !listeners.size) return
-        if (unsaved) {
-          forgetUnsavedWorkspaceFile(stableTarget.deviceId, entry.path)
-          publish({
-            binaryPreview: null,
-            preview: unsaved.file,
-            editedContent: unsaved.content,
-            loadVersion: requestId,
-            previewMode: 'source',
-            editing: true,
-            ...saveFailure(unsaved.error, t),
-          })
-          return
-        }
         const file = await readWorkspaceTextFile(
           stableTarget.deviceId,
           entry.path,
@@ -826,6 +828,8 @@ export function createFileWorkspacePanelState(
           saveEditsOnClose()
           saving = false
           activeSave = null
+          // The running save no longer reports here, and autosave waits while this is set.
+          snapshot = { ...snapshot, saving: false }
           lifetime += 1
           fileRequestSequence += 1
           inputVersion += 1
