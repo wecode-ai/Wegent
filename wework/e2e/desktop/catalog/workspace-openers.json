@@ -6,7 +6,8 @@
   "paths": [
     "wework/e2e/desktop/modules/workspace-file-editing.mjs",
     "wework/src/components/layout/workspace-panels/fileWorkspacePanelState.ts",
-    "wework/src/components/layout/workspace-panels/unsavedWorkspaceFiles.ts"
+    "wework/src/components/layout/workspace-panels/unsavedWorkspaceFiles.ts",
+    "wework/src/features/workbench/useWorkbenchNavigationCallbacks.ts"
   ],
   "ci": {
     "core": {
