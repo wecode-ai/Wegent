@@ -18,6 +18,7 @@ import { createPlatformIssueCreationState } from './platformIssueCreationState'
 import { CollaborationTemplateContext } from '../templates/context'
 import { Folder, LayoutTemplate } from 'lucide-react'
 import { CollaborationSectionHeader } from './CollaborationSectionHeader'
+import { CollaborationCollapsedSidebarControl } from './CollaborationSidebarControl'
 import sectionStyles from './CollaborationSection.module.css'
 import { CollaborationTemplatePage } from '../templates/CollaborationTemplatePage'
 import { useDeviceCatalog } from './useDeviceCatalog'
@@ -501,10 +502,11 @@ function CollaborationPlatformAppContent({
     // home while the project's workspace is still on its way.
     content = (
       <div
-        className="collaboration-platform-panel flex min-h-32 items-center justify-center p-6 text-sm text-text-secondary"
+        className="collaboration-platform-panel relative flex min-h-32 items-center justify-center p-6 text-sm text-text-secondary"
         data-testid="collaboration-platform-opening-project"
         role="status"
       >
+        <CollaborationCollapsedSidebarControl className="absolute left-4 top-3 z-10" />
         {messages.loading}
       </div>
     )

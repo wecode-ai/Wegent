@@ -36,6 +36,10 @@ import { navigationMessages } from './navigationMessages'
 import { buildWorkspaceNavigation } from './workspaceNavigation'
 import './collaborationNavigation.css'
 import { Tooltip } from '../controls/Tooltip'
+import {
+  CollaborationSidebarToggleButton,
+  useCollaborationSidebarControl,
+} from './CollaborationSidebarControl'
 
 function projectPinKey(project: CollaborationProject) {
   return `${project.project_store}:${project.id}`
@@ -81,6 +85,7 @@ export function CollaborationPlatformNavigation({
   const navigationId = useId()
   const navigationRef = useRef<HTMLDivElement>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
+  const sidebarControl = useCollaborationSidebarControl()
   const closeNavigation = () => {
     setMobileNavigationOpen(false)
     if (
@@ -472,7 +477,17 @@ export function CollaborationPlatformNavigation({
           <>
             <div className="collaboration-platform-brand">
               <span>{messages.collaborationHome}</span>
-              {host.sidebarHeaderActions}
+              <div className="collaboration-platform-brand-actions">
+                {sidebarControl?.onCollapse ? (
+                  <CollaborationSidebarToggleButton
+                    collapsed={false}
+                    label={sidebarControl.collapseLabel}
+                    onClick={sidebarControl.onCollapse}
+                    testId="collaboration-collapse-sidebar"
+                  />
+                ) : null}
+                {host.sidebarHeaderActions}
+              </div>
             </div>
             <CollaborationPrimaryNavigation
               domain={domain}
