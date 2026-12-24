@@ -1,4 +1,5 @@
 import { collectWorkspaceFileBytes, MAX_WORKSPACE_FILE_BYTES } from '@/lib/workspace-file-bytes'
+import { getErrorMessage } from '@/lib/error-message'
 import { formatOperationError } from '@/lib/operation-error'
 import { flushSync } from 'react-dom'
 import type { TFunction } from 'i18next'
@@ -30,6 +31,11 @@ import {
   mimeTypeForFileName,
   workspaceFilePreviewKind,
 } from './workspaceFileTypes'
+import {
+  forgetUnsavedWorkspaceFile,
+  readUnsavedWorkspaceFile,
+  saveClosingWorkspaceFile,
+} from './unsavedWorkspaceFiles'
 
 // Keep the retained preview observable across slower Windows IPC control round trips.
 const ELECTRON_E2E_FILE_TRANSITION_MS = 1_000
@@ -103,6 +109,8 @@ interface FileWorkspaceState {
   previewMode: 'preview' | 'source'
   saving: boolean
   saveError: string | null
+  /** The save was refused because the file changed on disk. */
+  saveConflict: boolean
   directoryTreeVisible: boolean
   dirty: boolean
   directory: ReturnType<ReturnType<typeof createWorkspaceDirectoryState>['getSnapshot']>
@@ -145,6 +153,7 @@ export function createFileWorkspacePanelState(
     previewMode: 'preview',
     saving: false,
     saveError: null,
+    saveConflict: false,
     directoryTreeVisible: true,
     dirty: false,
     directory: directories.getSnapshot(),
@@ -155,6 +164,8 @@ export function createFileWorkspacePanelState(
   let editVersion = 0
   let lifetime = 0
   let saving = false
+  let activeSave: Promise<WorkspaceTextFileResponse> | null = null
+  let closedWithEdits = false
   let pendingNavigation: (() => void) | null = null
   let autosaveTimer: ReturnType<typeof setTimeout> | undefined
   let autosaveKey = ''
@@ -228,7 +239,17 @@ export function createFileWorkspacePanelState(
     publish({ previewError })
   const setEditing = (editing: FileWorkspaceState['editing']) => publish({ editing })
   const setSaving = (saving: FileWorkspaceState['saving']) => publish({ saving })
-  const setSaveError = (saveError: FileWorkspaceState['saveError']) => publish({ saveError })
+  const clearSaveError = () => publish({ saveError: null, saveConflict: false })
+  // Classify the raw executor error; the displayed message is localized.
+  const saveFailure = (error: unknown, t: FileWorkspaceCallbacks['t']) => {
+    const saveConflict = getErrorMessage(error, '').includes('changed on disk')
+    return {
+      saveConflict,
+      saveError: saveConflict
+        ? t('workbench.workspace_file_conflict')
+        : formatOperationError(error, t('workbench.workspace_file_save_failed')),
+    }
+  }
   const setDirectoryTreeVisible = (
     directoryTreeVisible: FileWorkspaceState['directoryTreeVisible']
   ) => publish({ directoryTreeVisible })
@@ -338,6 +359,7 @@ export function createFileWorkspacePanelState(
       previewLoadingProgress: null,
       previewError: null,
       saveError: null,
+      saveConflict: false,
     })
     if (!options?.preserveView)
       callbacks.onSelectionChange?.({ path: entry.path, isDirectory: false })
@@ -363,6 +385,21 @@ export function createFileWorkspacePanelState(
         readAsText = isLikelyTextContent(firstChunkBytes)
       }
       if (readAsText) {
+        const unsaved = await readUnsavedWorkspaceFile(stableTarget.deviceId, entry.path)
+        if (fileRequestSequence !== requestId || !listeners.size) return
+        if (unsaved) {
+          forgetUnsavedWorkspaceFile(stableTarget.deviceId, entry.path)
+          publish({
+            binaryPreview: null,
+            preview: unsaved.file,
+            editedContent: unsaved.content,
+            loadVersion: requestId,
+            previewMode: 'source',
+            editing: true,
+            ...saveFailure(unsaved.error, t),
+          })
+          return
+        }
         const file = await readWorkspaceTextFile(
           stableTarget.deviceId,
           entry.path,
@@ -495,7 +532,7 @@ export function createFileWorkspacePanelState(
       })
       clearDocument()
       setEditing(false)
-      setSaveError(null)
+      clearSaveError()
       setBinaryPreview(null)
       setPreviewLineTarget(null)
       setPreviewError(
@@ -546,6 +583,7 @@ export function createFileWorkspacePanelState(
         previewLoading: false,
         editing: false,
         saveError: null,
+        saveConflict: false,
       })
       callbacks?.onSelectionChange?.({ path: resolvedPath, isDirectory: true })
       openTreeDirectory(resolvedPath)
@@ -618,14 +656,15 @@ export function createFileWorkspacePanelState(
     const expectedRevision = preview.revision
     saving = true
     setSaving(true)
-    setSaveError(null)
+    clearSaveError()
     try {
-      const saved = await writeWorkspaceTextFile(
+      activeSave = writeWorkspaceTextFile(
         stableTarget.deviceId,
         filePath,
         contentToSave,
         expectedRevision
       )
+      const saved = await activeSave
       if (!listeners.size || owner !== lifetime) return false
       const unchanged = snapshot.editedContent === contentToSave
       acceptSave(filePath, loadVersion, saved, contentToSave)
@@ -639,14 +678,48 @@ export function createFileWorkspacePanelState(
     } catch (error) {
       if (!listeners.size || owner !== lifetime) return false
       track('operation_failed', { operation: 'workspace_file_action' })
-      setSaveError(formatOperationError(error, t('workbench.workspace_file_save_failed')))
+      publish(saveFailure(error, t))
       return false
     } finally {
       if (owner === lifetime) {
         saving = false
+        activeSave = null
         setSaving(false)
       }
     }
+  }
+  /** Replaces the version on disk, which the user has chosen to give up. */
+  async function overwriteConflict(): Promise<void> {
+    const { preview } = snapshot
+    if (!callbacks || !stableTarget || !preview || saving) return
+    const t = callbacks.t
+    const owner = lifetime
+    try {
+      const latest = await readWorkspaceTextFile(
+        stableTarget.deviceId,
+        preview.path,
+        stableTarget.path
+      )
+      if (!listeners.size || owner !== lifetime || snapshot.preview !== preview) return
+      if (!latest.editable) throw new Error('Workspace file is no longer editable')
+      publish({ preview: latest, saveError: null, saveConflict: false })
+      await saveFile()
+    } catch (error) {
+      if (listeners.size && owner === lifetime) publish(saveFailure(error, t))
+    }
+  }
+  function saveEditsOnClose() {
+    const { preview, editedContent } = snapshot
+    if (!stableTarget || !writeWorkspaceTextFile || !preview || !isDirty()) return
+    closedWithEdits = true
+    saveClosingWorkspaceFile(
+      stableTarget.deviceId,
+      preview,
+      editedContent,
+      activeSave,
+      (content, revision) =>
+        writeWorkspaceTextFile(stableTarget.deviceId, preview.path, content, revision)
+    )
   }
   function selectFile(entry: WorkspaceFileEntry) {
     navigate(() => {
@@ -738,6 +811,11 @@ export function createFileWorkspacePanelState(
         )
       }
       synchronize()
+      if (closedWithEdits && snapshot.selectedFilePath) {
+        // A hidden panel can come back with this state, whose revision is now out of date.
+        closedWithEdits = false
+        openFilePath(snapshot.selectedFilePath, { isDirectory: false, preserveView: true })
+      }
       processInputs()
       return () => {
         listeners.delete(listener)
@@ -745,6 +823,9 @@ export function createFileWorkspacePanelState(
           lease = dirtyLease
         queueMicrotask(() => {
           if (listeners.size) return
+          saveEditsOnClose()
+          saving = false
+          activeSave = null
           lifetime += 1
           fileRequestSequence += 1
           inputVersion += 1
@@ -794,13 +875,18 @@ export function createFileWorkspacePanelState(
       publish({ previewMode: mode })
     },
     setEditing,
-    setSaveError,
+    overwriteConflict,
     reload() {
       if (!snapshot.selectedFilePath) return
       pendingNavigation = null
-      setEditing(false)
-      setSaveError(null)
-      openFilePath(snapshot.selectedFilePath)
+      // Drop the edits first, or opening the file would try to save them again.
+      publish({
+        editing: false,
+        editedContent: snapshot.preview?.content ?? '',
+        saveError: null,
+        saveConflict: false,
+      })
+      openFilePath(snapshot.selectedFilePath, { isDirectory: false })
     },
   }
 }
