@@ -8,8 +8,14 @@ const measurements = JSON.parse(
   readFileSync(new URL('../ci/wework-windows-checkpoint-durations.json', import.meta.url))
 )
 
-// This checkpoint's native sandbox probes require a Unix workspace and shell.
-const linuxOnlyCheckpoints = new Set(['stand-in-role-delegation-cross-device'])
+const linuxOnlyCheckpoints = new Set([
+  // Native sandbox probes require a Unix workspace and shell.
+  'stand-in-role-delegation-cross-device',
+  // Smart App publishing uses the Linux Legacy image. Keep both in Linux Core
+  // until a native Windows publisher is available.
+  'harness-app-lifecycle',
+  'harness-app-models',
+])
 
 const preparationGroups = {
   'local-harness': [
@@ -118,7 +124,11 @@ export function selectWindowsCheckpoints(matrix) {
 }
 
 export function balanceWindowsMatrix(matrix, seconds = measurements.seconds, runnerScale = 1) {
-  matrix = selectWindowsCheckpoints(matrix)
+  return balanceSelectedMatrix(selectWindowsCheckpoints(matrix), seconds, runnerScale)
+}
+
+// Historical replays must retain the checkpoints present when timings were captured.
+export function balanceSelectedMatrix(matrix, seconds = measurements.seconds, runnerScale = 1) {
   // Preserve the two exclusive benchmark shards when adding runner capacity.
   const fixed = new Set(['core-9', 'core-10'])
   const unmeasured = new Set()
