@@ -23,6 +23,7 @@ use crate::{ConnectorState, config, http_compat::FastApiError};
 
 pub(crate) mod grant;
 mod page;
+pub(crate) mod personal;
 mod provider;
 pub(crate) mod registration;
 mod session;
@@ -91,26 +92,14 @@ async fn begin_session(
     ticket: Option<&str>,
     desktop: bool,
 ) -> Result<Created, FastApiError> {
-    let app = db::find_connector_app_by_slug(&services.mysql, slug)
-        .await
-        .map_err(internal)?
-        .map(|row| service::row_to_app(&row))
-        .ok_or_else(app_not_found)?;
-    let rows = db::list_connector_app_kinds(&services.mysql)
-        .await
-        .map_err(internal)?;
-    if !rows
-        .iter()
-        .any(|row| row.kinds_id == app.id && service::is_visible(&service::row_to_app(row), &user))
-    {
-        return Err(app_not_found());
-    }
-    ensure_oauth(&app)?;
     let app_row = db::find_connector_app_by_slug(&services.mysql, slug)
         .await
         .map_err(internal)?
         .ok_or_else(app_not_found)?;
     let app = service::row_to_app(&app_row);
+    if app.slug != slug || !service::is_visible(&app, &user) {
+        return Err(app_not_found());
+    }
     ensure_oauth(&app)?;
     let user_id = user.users_id;
     if let Some(ticket) = ticket {
@@ -126,7 +115,7 @@ async fn begin_session(
     let dynamic = if slug == "github" {
         None
     } else {
-        let metadata = provider::discover(&app.mcp_url).await?;
+        let metadata = provider::discover(&app.mcp_url, personal::custom(&app.slug)).await?;
         let redirect = config::env_or_dotenv("CONNECTOR_OAUTH_REDIRECT_URI")
             .unwrap_or_else(|| DEFAULT_CALLBACK.to_owned());
         let registration = dynamic_client(services, &app, &metadata, &redirect, preferred).await?;
@@ -355,7 +344,13 @@ async fn register_under_lock(
     {
         return Ok(reg);
     }
-    let client = provider::register(metadata, profile.scope.as_deref(), redirect).await?;
+    let client = provider::register(
+        metadata,
+        profile.scope.as_deref(),
+        redirect,
+        personal::custom(&app.slug),
+    )
+    .await?;
     profile.publish(&services.mysql, metadata, client).await
 }
 
@@ -530,6 +525,9 @@ async fn cache_authorized_tools(services: &Services<'_>, session: &Session) {
             .await
             .map_err(internal)?;
         if let Some((app, user)) = app.zip(user) {
+            if app.tool_loading_mode == "lazy" {
+                return Ok(());
+            }
             let (summaries, expected_access) =
                 crate::apps_installed::refresh_endpoint::discover_authorized_tools(
                     &services.mysql,

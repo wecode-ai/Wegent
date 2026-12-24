@@ -27,4 +27,7 @@ pub struct ConnectorAppResponse {
     /// A stored OAuth grant with a refresh token can be renewed without
     /// opening the consent flow (`user_response`).
     pub can_refresh: bool,
+    /// Match a public MCP address without returning provider configuration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oauth_resource_sha256: Option<String>,
 }

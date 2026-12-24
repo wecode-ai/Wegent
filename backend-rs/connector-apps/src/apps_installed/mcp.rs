@@ -34,6 +34,7 @@ pub struct UpstreamTool {
     pub title: Option<String>,
     pub description: Option<String>,
     pub input_schema: Option<brz_json::OpaqueJson>,
+    pub output_schema: Option<brz_json::OpaqueJson>,
     pub annotations: Option<brz_json::OpaqueJson>,
 }
 
@@ -74,12 +75,16 @@ pub(super) struct ToolDefinition {
     #[serde(default, rename = "inputSchema")]
     pub(super) input_schema: Option<brz_json::OpaqueJson>,
     #[serde(default)]
+    #[serde(rename = "outputSchema")]
+    pub(super) output_schema: Option<brz_json::OpaqueJson>,
+    #[serde(default)]
     pub(super) annotations: Option<brz_json::OpaqueJson>,
 }
 
 /// Errors while listing tools from one connector app.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum McpError {
+    Busy,
     /// The upstream answered `401`/`403`: the stored grant is no longer
     /// accepted, which is a different outcome from a transport failure.
     Unauthorized(String),
@@ -90,6 +95,7 @@ pub enum McpError {
 impl std::fmt::Display for McpError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Busy => formatter.write_str("MCP upstream busy, try again later"),
             Self::Unauthorized(message) => {
                 write!(formatter, "MCP server rejected the credential: {message}")
             }
@@ -116,6 +122,7 @@ impl ToolDefinition {
             title: self.title,
             description: self.description,
             input_schema: self.input_schema,
+            output_schema: self.output_schema,
             annotations: self.annotations,
         }
     }
@@ -157,15 +164,25 @@ pub async fn list_tools_for_transport(
     list_tools_with_headers(url, headers).await
 }
 
+pub(super) fn shared_client() -> Result<HttpClient, McpError> {
+    static CLIENT: std::sync::OnceLock<HttpClient> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = HttpClient::builder()
+        .pool_idle_timeout(Duration::from_secs(60))
+        .pool_max_idle_per_host(16)
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(REQUEST_TIMEOUT)
+        .build()
+        .map_err(|error| McpError::Transport(error.to_string()))?;
+    Ok(CLIENT.get_or_init(|| client).clone())
+}
+
 /// One open streamable-HTTP MCP session, from `initialize` through the last
 /// request the caller needs.
 ///
-/// A fresh Breeze client and endpoint are created per discovery pass,
-/// mirroring the source's per-discovery
-/// `async with streamablehttp_client(...)` session; the underlying reqwest
-/// pool partitions connections by origin, so no connection churn policy
-/// beyond the session scope is introduced.
-///
+/// Reuse transport connections only. Each handshake owns its headers and session id.
 /// The source `ConnectorRuntimeService._server_config` builds the session
 /// headers (decrypted provider headers plus the caller's user context) once
 /// per app and passes them to every request of the MCP client session.
@@ -191,11 +208,16 @@ impl StreamableSession {
     /// process. Sending it here would block the caller ahead of its own reads
     /// and split the recorded `initialize` / read / `initialized` order.
     pub async fn open(url: &str, headers: &[(String, String)]) -> Result<Self, McpError> {
-        let client = HttpClient::builder()
-            .connect_timeout(REQUEST_TIMEOUT)
-            .read_timeout(REQUEST_TIMEOUT)
-            .build()
-            .map_err(|error| McpError::Transport(error.to_string()))?;
+        let client = if crate::oauth::personal::PUBLIC
+            .try_with(|v| *v)
+            .unwrap_or(false)
+        {
+            crate::oauth::personal::client(url)
+                .await
+                .map_err(|_| McpError::Transport("Invalid public MCP endpoint".into()))?
+        } else {
+            shared_client()?
+        };
         let endpoint: Endpoint = client
             .endpoint(url)
             .map_err(|error| McpError::Transport(error.to_string()))?;
@@ -240,6 +262,7 @@ impl StreamableSession {
             .send()
             .await
             .map_err(|error| McpError::Transport(error.to_string()))?;
+        super::admission::observe(&notification_response);
         let notification_status = notification_response.status();
         // A 202 with an empty body completes the notification; the body is
         // consumed to EOF for the HTTP profile contract.
@@ -490,6 +513,7 @@ async fn decode_payload<T>(
 where
     T: for<'de> Deserialize<'de>,
 {
+    super::admission::observe(&response);
     let status = response.status();
     let session_id = response
         .headers()

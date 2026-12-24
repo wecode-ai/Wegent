@@ -24,7 +24,14 @@ import { PersonalHomeTaskComposer } from './PersonalHomeTaskComposer'
 import { issueRuntimePort } from './issueRuntimePort'
 
 import { useStandInProjects } from './useStandInProjects'
-import { StandInIcon } from '@wegent/collaboration'
+import { CloudConnectorAuthCard } from '@/components/chat/ConnectorAuthCard'
+import {
+  listWegentConnectorApps,
+  registerPersonalMcp,
+  disconnectWegentConnector,
+  notifyConnectorAuthorizationChanged,
+} from '@/api/cloud/connectorApps'
+import { AgentMcpConnections, StandInIcon } from '@wegent/collaboration'
 import { bindProjectStandInApi } from '@/api/standIn'
 import { WeworkPersonalHome, type PersonalHomeIssueDetailContext } from './WeworkPersonalHome'
 import { PersonalStandInWorkspace } from './PersonalStandInWorkspace'
@@ -94,6 +101,43 @@ import { useCollaborationProjectPins } from './useCollaborationProjectPins'
 const DEFAULT_LOCAL_VIEWER_IDS = [LOCAL_USER.id]
 
 export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPlatformProps) {
+  const cloudConnection = useOptionalCloudConnection()
+  const connections = useMemo(() => {
+    const { apiBaseUrl, token, isConnected } = cloudConnection
+    if (!isConnected || !apiBaseUrl || !token) return null
+    return {
+      manage: () => navigateTo('/settings/external-systems'),
+      list: (signal: AbortSignal, slug?: string) =>
+        listWegentConnectorApps(apiBaseUrl, token, signal, slug),
+      register: async (url: string, signal: AbortSignal) => {
+        const app = await registerPersonalMcp(apiBaseUrl, token, url, signal)
+        if (!signal.aborted) notifyConnectorAuthorizationChanged(app.slug)
+        return app
+      },
+      authorize: (slug: string, name: string, done: () => void) => (
+        <CloudConnectorAuthCard
+          configurationName={name}
+          slug={slug}
+          apiBaseUrl={apiBaseUrl}
+          token={token}
+          onSuccess={done}
+        />
+      ),
+      disconnect: async (slug: string) => {
+        await disconnectWegentConnector(apiBaseUrl, token, slug)
+        notifyConnectorAuthorizationChanged(slug)
+      },
+    }
+  }, [cloudConnection.isConnected, cloudConnection.apiBaseUrl, cloudConnection.token])
+
+  return (
+    <AgentMcpConnections.Provider value={connections}>
+      <PlatformContent {...props} />
+    </AgentMcpConnections.Provider>
+  )
+}
+
+function PlatformContent(props: WeworkCollaborationPlatformProps) {
   const { i18n, t } = useTranslation('common')
   const loadProjectCollaborationGroupGenerationModels = useCallback(async () => {
     const response = await props.services.modelApi.listModels()

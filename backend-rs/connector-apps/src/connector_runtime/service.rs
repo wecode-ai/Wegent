@@ -36,114 +36,119 @@ pub(crate) async fn list_connected_tools<'a, M>(
     mysql: &M,
     connected: impl Iterator<Item = &'a ConnectorApp> + Send,
     user: &UserRow,
+    grants: &apps::Grants,
 ) -> Result<Vec<ConnectorTool>, FastApiError>
 where
     M: Mysql,
 {
-    let mut tools = Vec::new();
-    for app in connected {
-        if app.transport == "http" {
-            // `_http_tools`: inline `httpTools` definitions filtered by the
-            // administrator allowlist, projected exactly like the MCP entry.
-            match crate::apps_installed::http_tools::definitions(app) {
-                Ok(definitions) => {
-                    for tool in definitions {
-                        if !app.tool_allowlist.is_empty()
-                            && !app.tool_allowlist.contains(&tool.name)
-                        {
-                            continue;
+    let batches = crate::apps_installed::directory::parallel(
+        &connected.collect::<Vec<_>>(),
+        |app| async move {
+            let mut tools = Vec::new();
+            if app.transport == "http" {
+                // `_http_tools`: inline `httpTools` definitions filtered by the
+                // administrator allowlist, projected exactly like the MCP entry.
+                match crate::apps_installed::http_tools::definitions(app) {
+                    Ok(definitions) => {
+                        for tool in definitions {
+                            if !app.tool_allowlist.is_empty()
+                                && !app.tool_allowlist.contains(&tool.name)
+                            {
+                                continue;
+                            }
+                            tools.push(ConnectorTool {
+                                name: wegent_protocol::connector::qualify_tool(
+                                    &app.slug, &tool.name,
+                                ),
+                                title: None,
+                                description: tool.description,
+                                input_schema: tool
+                                    .input_schema
+                                    .as_ref()
+                                    .filter(|schema| schema.is_nonempty_object())
+                                    .cloned()
+                                    .unwrap_or_else(default_input_schema),
+                                annotations: None,
+                                connector_id: app.slug.clone(),
+                                connector_slug: app.slug.clone(),
+                                connector_name: app.name.clone(),
+                                raw_tool_name: tool.name,
+                                model_visible: true,
+                                risk_hints: RiskHints {
+                                    destructive: Some(matches!(
+                                        tool.method.to_ascii_uppercase().as_str(),
+                                        "DELETE" | "PUT" | "PATCH"
+                                    )),
+                                    open_world: Some(true),
+                                },
+                                source_transport: "http".to_string(),
+                                app_id: app.id,
+                                app_slug: app.slug.clone(),
+                                app_name: app.name.clone(),
+                            });
                         }
-                        tools.push(ConnectorTool {
-                            name: wegent_protocol::connector::qualify_tool(&app.slug, &tool.name),
-                            title: None,
-                            description: tool.description,
-                            input_schema: tool
-                                .input_schema
-                                .as_ref()
-                                .filter(|schema| schema.is_nonempty_object())
-                                .cloned()
-                                .unwrap_or_else(default_input_schema),
-                            annotations: None,
-                            connector_id: app.slug.clone(),
-                            connector_slug: app.slug.clone(),
-                            connector_name: app.name.clone(),
-                            raw_tool_name: tool.name,
-                            model_visible: true,
-                            risk_hints: RiskHints {
-                                destructive: Some(matches!(
-                                    tool.method.to_ascii_uppercase().as_str(),
-                                    "DELETE" | "PUT" | "PATCH"
-                                )),
-                                open_world: Some(true),
-                            },
-                            source_transport: "http".to_string(),
-                            app_id: app.id,
-                            app_slug: app.slug.clone(),
-                            app_name: app.name.clone(),
-                        });
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            connector = %app.slug,
+                            %error,
+                            "skipping invalid HTTP connector during tool discovery"
+                        );
                     }
                 }
-                Err(error) => {
-                    tracing::warn!(
-                        connector = %app.slug,
-                        %error,
-                        "skipping invalid HTTP connector during tool discovery"
-                    );
-                }
+                return tools;
             }
-            continue;
-        }
-        // `_upstream_tools` wraps `_server_config` and session failures into a
-        // 502 `HTTPException`, which `list_tools` skips.
-        let row = if app.auth_type == "none" {
-            None
-        } else {
-            db::find_connector_connection(mysql, &app.slug, user.users_id)
-                .await
-                .map_err(|_| FastApiError::internal())?
-        };
-        let (headers, attempted_access) = match apps::session_headers(mysql, app, user).await {
-            Ok(headers) => headers,
-            Err(error) => {
-                refresh::record_session_error(mysql, row.as_ref(), &error).await;
-                tracing::warn!(
-                    connector = %app.slug,
-                    %error,
-                    "skipping unavailable connector during tool discovery"
-                );
-                continue;
+            // `_upstream_tools` wraps `_server_config` and session failures into a
+            // 502 `HTTPException`, which `list_tools` skips.
+            let grant = grants.get(&app.slug);
+            let row = grant.map(|grant| &grant.row);
+            if let Some(cached) = grant
+                .filter(|grant| grant.fresh_for(app))
+                .and_then(|grant| cached_runtime_tools(app, &grant.connection))
+            {
+                tools.extend(cached);
+                return tools;
             }
-        };
-        let upstream =
-            match mcp::list_tools_for_transport(&app.transport, &app.mcp_url, &headers).await {
-                Ok(upstream) => upstream,
-                // `except HTTPException`: an app whose discovery failed is
-                // skipped with a warning, not reported to the caller.
+            let (headers, attempted_access) = match apps::session_headers(mysql, app, user).await {
+                Ok(headers) => headers,
                 Err(error) => {
-                    refresh::record_directory_error(
-                        mysql,
-                        row.as_ref(),
-                        attempted_access.as_deref(),
-                        &error,
-                    )
-                    .await;
+                    refresh::record_session_error(mysql, row, &error).await;
                     tracing::warn!(
                         connector = %app.slug,
                         %error,
                         "skipping unavailable connector during tool discovery"
                     );
-                    continue;
+                    return tools;
                 }
             };
-        let allowlist = &app.tool_allowlist;
-        for tool in upstream {
-            if !allowlist.is_empty() && !allowlist.contains(&tool.name) {
-                continue;
+            let upstream = match crate::apps_installed::directory::discover(
+                mysql,
+                row,
+                attempted_access.as_deref(),
+                user.users_id,
+                app,
+                &headers,
+            )
+            .await
+            {
+                Ok(upstream) => upstream,
+                Err(error) => {
+                    tracing::warn!(connector=%app.slug,%error,"skipping unavailable connector");
+                    return tools;
+                }
+            };
+            let allowlist = &app.tool_allowlist;
+            for tool in upstream.iter() {
+                if !allowlist.is_empty() && !allowlist.contains(&tool.name) {
+                    continue;
+                }
+                tools.push(tool_from_upstream(app, tool));
             }
-            tools.push(tool_from_upstream(app, &tool));
-        }
-    }
-    Ok(tools)
+            tools
+        },
+    )
+    .await;
+    Ok(batches.into_iter().flatten().collect())
 }
 
 /// `_tool_from_upstream`: project one upstream tool into a `ConnectorTool`.
@@ -229,10 +234,11 @@ where
     }
     // `_server_config`: provider headers plus the caller's credential and user
     // context. For `auth_type == "none"` this performs no connection read.
-    let (headers, attempted_access) = match apps::session_headers(mysql, &app, user).await {
-        Ok(session) => session,
-        Err(error) => return Err(session_error(&app.slug, error)),
-    };
+    let (headers, attempted_access, connection) =
+        match apps::session_for_call(mysql, &app, user).await {
+            Ok(session) => session,
+            Err(error) => return Err(session_error(&app.slug, error)),
+        };
     if app.transport == "http" {
         call_http_tool(
             mysql,
@@ -246,6 +252,7 @@ where
         .await
     } else {
         call_mcp_tool(
+            connection.as_ref(),
             mysql,
             &app,
             user,
@@ -314,10 +321,8 @@ where
     }
 }
 
-/// `ConnectorRuntimeService.call_tool`'s MCP branch: `_cached_input_schema`,
-/// the `_mcp_session` handshake, `_known_tool_names`, `_find_tool` when the
-/// surface is not cached, argument coercion, then `tools/call`.
-async fn call_mcp_tool<M>(
+async fn call_mcp_tool<M: Mysql>(
+    connection: Option<&apps::Grant>,
     mysql: &M,
     app: &ConnectorApp,
     user: &UserRow,
@@ -325,121 +330,93 @@ async fn call_mcp_tool<M>(
     arguments: &Map<String, Value>,
     headers: &[(String, String)],
     attempted_access: Option<&str>,
-) -> Result<ConnectorToolCallResponse, FastApiError>
-where
-    M: Mysql,
-{
-    // The cached schema read happens before the session opens, matching the
-    // source's `_cached_input_schema` call site.
-    let cached_schema = cached_input_schema(mysql, app, user, upstream_name).await?;
-    let mut session = match mcp::McpSession::open(&app.transport, &app.mcp_url, headers).await {
-        Ok(session) => session,
-        Err(error) => return Err(mcp_failure(mysql, app, user, attempted_access, error).await),
-    };
-    // `_known_tool_names` runs inside the open session, after the handshake.
-    let known = known_tool_names(mysql, app, user).await?;
-    let cached = known.iter().any(|name| name.as_str() == upstream_name);
-    let (tool_name, schema) = if cached {
-        // The cached surface already proved this tool exists; skip `tools/list`.
-        (upstream_name.to_string(), cached_schema)
-    } else {
-        let found = match mcp::find_tool(&mut session, upstream_name).await {
-            Ok(tool) => tool,
-            Err(error) => {
-                return Err(mcp_failure(mysql, app, user, attempted_access, error).await);
-            }
-        };
-        let Some(tool) = found else {
-            return Err(FastApiError::not_found(TOOL_NOT_FOUND));
-        };
-        let schema = tool
-            .input_schema
-            .as_ref()
-            .map(brz_json::OpaqueJson::to_value)
-            .or(cached_schema);
-        (tool.name, schema)
-    };
-    let coerced = coerce_arguments(schema.as_ref(), arguments);
-    let result = match session
-        .request(
-            "tools/call",
-            Some(json!({"name": tool_name, "arguments": Value::Object(coerced)})),
+) -> Result<ConnectorToolCallResponse, FastApiError> {
+    let cached = connection
+        .filter(|c| c.fresh_for(app))
+        .and_then(|c| {
+            c.connection
+                .tool_summaries
+                .iter()
+                .find(|t| t.raw_tool_name.as_deref() == Some(upstream_name))
+        })
+        .and_then(|t| {
+            let metadata = t.runtime_metadata.as_ref()?.to_value();
+            Some((
+                t.input_schema.clone(),
+                metadata.get("outputSchema")?.clone(),
+            ))
+        });
+    let cached = if cached.is_none()
+        && let Some(grant) = connection
+    {
+        let tools = crate::apps_installed::directory::discover(
+            mysql,
+            Some(&grant.row),
+            attempted_access,
+            user.users_id,
+            app,
+            headers,
         )
         .await
-    {
-        Ok(result) => result,
-        Err(error) => return Err(mcp_failure(mysql, app, user, attempted_access, error).await),
-    };
-    // A cached input surface skips discovery. The Python MCP session
-    // still obtains output schemas after a successful first call.
-    if cached && result["isError"] != true {
-        let listing = match session.request("tools/list", None).await {
-            Ok(listing) => listing,
-            Err(error) => return Err(mcp_failure(mysql, app, user, attempted_access, error).await),
-        };
-        if let Err(error) = validate_output(&listing, upstream_name, &result) {
-            return Err(mcp_failure(mysql, app, user, attempted_access, error).await);
-        }
-    }
-    Ok(tool_call_response(mcp::ToolCall::from_result(&result)))
-}
-
-/// `_cached_input_schema`: the cached `inputSchema` of one upstream tool, only
-/// when the stored summary exists and its schema is a JSON object.
-async fn cached_input_schema<M>(
-    mysql: &M,
-    app: &ConnectorApp,
-    user: &UserRow,
-    upstream_name: &str,
-) -> Result<Option<Value>, FastApiError>
-where
-    M: Mysql,
-{
-    let Some(row) = db::find_connector_connection(mysql, &app.slug, user.users_id)
-        .await
-        .map_err(database_error)?
-    else {
-        return Ok(None);
-    };
-    let connection = ConnectorConnection::from_row(&row);
-    for summary in &connection.tool_summaries {
-        if summary.raw_tool_name.as_deref() == Some(upstream_name) {
-            return Ok(summary
-                .input_schema
+        .map_err(|error| match error {
+            mcp::McpError::Busy => {
+                FastApiError::detail(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
+            }
+            mcp::McpError::Unauthorized(_) => FastApiError::unauthorized(format!(
+                "Connector '{}' requires authorization",
+                app.slug
+            )),
+            _ => FastApiError::detail(StatusCode::BAD_GATEWAY, "Connector discovery failed"),
+        })?;
+        let tool = tools
+            .iter()
+            .find(|t| t.name == upstream_name)
+            .ok_or_else(|| FastApiError::not_found(TOOL_NOT_FOUND))?;
+        Some((
+            tool.input_schema.clone(),
+            tool.output_schema
                 .as_ref()
-                .map(brz_json::OpaqueJson::to_value)
-                .filter(|schema| schema.is_object()));
-        }
-    }
-    Ok(None)
-}
-
-/// `_known_tool_names`: the upstream names the cached surface already contains.
-async fn known_tool_names<M>(
-    mysql: &M,
-    app: &ConnectorApp,
-    user: &UserRow,
-) -> Result<Vec<String>, FastApiError>
-where
-    M: Mysql,
-{
-    let Some(row) = db::find_connector_connection(mysql, &app.slug, user.users_id)
-        .await
-        .map_err(database_error)?
-    else {
-        return Ok(Vec::new());
+                .map(|s| s.to_value())
+                .unwrap_or(Value::Null),
+        ))
+    } else {
+        cached
     };
-    let connection = ConnectorConnection::from_row(&row);
-    Ok(connection
-        .tool_summaries
-        .iter()
-        .filter_map(|summary| {
-            summary
-                .raw_tool_name
-                .clone()
-                .filter(|name| !name.is_empty())
-        })
-        .collect())
+    let call = async {
+        let mut session = mcp::McpSession::open(&app.transport, &app.mcp_url, headers).await?;
+        let (input, output) = match cached {
+            Some(pair) => pair,
+            None => {
+                let Some(tool) = mcp::find_tool(&mut session, upstream_name).await? else {
+                    return Ok(None);
+                };
+                (
+                    tool.input_schema,
+                    tool.output_schema
+                        .map(|s| s.to_value())
+                        .unwrap_or(Value::Null),
+                )
+            }
+        };
+        let schema = input.map(|s| s.to_value()).filter(Value::is_object);
+        let tool_name = upstream_name;
+        let coerced = coerce_arguments(schema.as_ref(), arguments);
+        let result = session
+            .request(
+                "tools/call",
+                Some(json!({"name":tool_name,"arguments":Value::Object(coerced)})),
+            )
+            .await?;
+        if result["isError"] != true && !output.is_null() {
+            validate_output(&output, &result)?;
+        }
+        Ok(Some(mcp::ToolCall::from_result(&result)))
+    };
+    match crate::apps_installed::admission::run(app, user.users_id, false, call).await {
+        Ok(Some(result)) => Ok(tool_call_response(result)),
+        Ok(None) => Err(FastApiError::not_found(TOOL_NOT_FOUND)),
+        Err(error) => Err(mcp_failure(mysql, app, user, attempted_access, error).await),
+    }
 }
 
 /// `_coerce_arguments_to_schema`: nudge scalar arguments toward the upstream
@@ -526,18 +503,10 @@ fn tool_call_response(call: mcp::ToolCall) -> ConnectorToolCallResponse {
 }
 
 /// Validate a successful call against its advertised output contract.
-fn validate_output(listing: &Value, name: &str, result: &Value) -> Result<(), mcp::McpError> {
-    let tools = listing["tools"]
-        .as_array()
-        .ok_or_else(|| mcp::McpError::Transport("Invalid tools/list result".into()))?;
-    let Some(schema) = tools
-        .iter()
-        .find(|tool| tool["name"] == name)
-        .and_then(|tool| tool.get("outputSchema"))
-        .filter(|v| !v.is_null())
-    else {
+fn validate_output(schema: &Value, result: &Value) -> Result<(), mcp::McpError> {
+    if schema.is_null() {
         return Ok(());
-    };
+    }
     let validator = jsonschema::validator_for(schema)
         .map_err(|_| mcp::McpError::Transport("Invalid tool output schema".into()))?;
     let content = &result["structuredContent"];
@@ -552,10 +521,22 @@ fn validate_output(listing: &Value, name: &str, result: &Value) -> Result<(), mc
 #[test]
 fn only_declared_output_schemas_require_structured_content() {
     let tools = json!({"tools":[{"name":"a","outputSchema":{"type":"object","required":["ok"]}},{"name":"b"}]});
-    assert!(validate_output(&tools, "a", &json!({})).is_err());
-    assert!(validate_output(&tools, "a", &json!({"structuredContent":{}})).is_err());
-    assert!(validate_output(&tools, "a", &json!({"structuredContent":{"ok":true}})).is_ok());
-    assert!(validate_output(&tools, "b", &json!({})).is_ok());
+    assert!(validate_output(&tools["tools"][0]["outputSchema"], &json!({})).is_err());
+    assert!(
+        validate_output(
+            &tools["tools"][0]["outputSchema"],
+            &json!({"structuredContent":{}})
+        )
+        .is_err()
+    );
+    assert!(
+        validate_output(
+            &tools["tools"][0]["outputSchema"],
+            &json!({"structuredContent":{"ok":true}})
+        )
+        .is_ok()
+    );
+    assert!(validate_output(&tools["tools"][1]["outputSchema"], &json!({})).is_ok());
 }
 
 async fn mcp_failure<M>(
@@ -568,6 +549,9 @@ async fn mcp_failure<M>(
 where
     M: Mysql,
 {
+    if matches!(error, mcp::McpError::Busy) {
+        return FastApiError::detail(StatusCode::SERVICE_UNAVAILABLE, error.to_string());
+    }
     tracing::error!(connector = %app.slug, %error, "connector tool call failed");
     let message = error.to_string();
     authorization_failure(mysql, app, user, attempted_access, &message)
@@ -711,6 +695,7 @@ mod tests {
 
     fn upstream(name: &str) -> UpstreamTool {
         UpstreamTool {
+            output_schema: None,
             name: name.to_string(),
             title: Some("Title".to_string()),
             description: Some("Description.".to_string()),
@@ -848,6 +833,7 @@ mod tests {
     fn tool_from_upstream_defaults_missing_schema_and_hints() {
         let app = sites_app(serde_json::json!([]));
         let bare = UpstreamTool {
+            output_schema: None,
             name: "bare".to_string(),
             title: None,
             description: None,
@@ -872,4 +858,32 @@ mod tests {
         assert!(allowlist.contains(&"list_sites".to_string()));
         assert!(!allowlist.contains(&"create_site".to_string()));
     }
+}
+
+/// Missing metadata in older summaries requires fresh discovery. Never guess risk hints.
+fn cached_runtime_tools(
+    app: &ConnectorApp,
+    grant: &ConnectorConnection,
+) -> Option<Vec<ConnectorTool>> {
+    let mut result = Vec::new();
+    for summary in &grant.tool_summaries {
+        let raw = summary.raw_tool_name.as_ref()?;
+        if !app.tool_allowlist.is_empty() && !app.tool_allowlist.contains(raw) {
+            continue;
+        }
+        let metadata = summary.runtime_metadata.as_ref()?.to_value();
+        let annotations = metadata.get("annotations")?;
+        result.push(tool_from_upstream(
+            app,
+            &UpstreamTool {
+                output_schema: None,
+                name: raw.clone(),
+                title: summary.title.clone(),
+                description: Some(summary.description.clone()),
+                input_schema: summary.input_schema.clone(),
+                annotations: (!annotations.is_null()).then(|| annotations.clone().into()),
+            },
+        ));
+    }
+    Some(result)
 }

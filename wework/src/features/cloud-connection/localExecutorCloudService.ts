@@ -1,4 +1,13 @@
-import { ConnectorSyncAbortedError, synchronizeConnectorApps } from './connectorAppSync'
+import {
+  CONNECTOR_AUTHORIZATION_CHANGED_EVENT,
+  type ConnectorAuthorizationChange,
+} from '@/api/cloud/connectorApps'
+import {
+  ConnectorSyncAbortedError,
+  synchronizeConnectorApps,
+  renewConnectorToken,
+  type ConnectorTokenDeadline,
+} from './connectorAppSync'
 import { clearLocalConnectorAuthHealthCache } from '@/api/local/localConnectorAuth'
 import { notifyLocalPluginSkillsChanged } from '@/features/plugins/pluginTrial'
 import { configurePluginNativeAuthorization } from '@/features/plugins/pluginNativeAuthorization'
@@ -17,8 +26,6 @@ import {
   refreshLocalExecutorCloudConnectionStatus,
   setLocalExecutorCloudConnectionStatus,
 } from './localExecutorCloudConnectionStatus'
-
-const CONNECTOR_AUTHORIZATION_CHANGED_EVENT = 'wegent:connector-authorization-changed'
 
 function connectorRefreshDelayMs(expiresAtMs: number, expiresInSeconds: number) {
   const leadSeconds = Math.min(60, Math.max(1, expiresInSeconds * 0.2))
@@ -281,54 +288,99 @@ function startConnectors(input: LocalExecutorCloudInput) {
   const authToken = isConnected ? token : null
   const connected = Boolean(apiBaseUrl && authToken)
   let cancelled = false
-  let attemptGeneration = 0
-  let refreshTimer: ReturnType<typeof setTimeout> | null = null
-  let refreshAtMs: number | null = null
-
-  const scheduleConnectorSync = (delayMs: number) => {
+  let revision = 0
+  let renewal: ReturnType<typeof setTimeout> | undefined
+  let renewing: Promise<void> | undefined
+  const retries = new Map<string | undefined, ReturnType<typeof setTimeout>>()
+  const current = () => !cancelled
+  function scheduleRenewal({ expiresAtMs, expiresInSeconds }: ConnectorTokenDeadline) {
+    clearTimeout(renewal)
     if (cancelled) return
-    const nextRefreshAtMs = Date.now() + delayMs
-    if (refreshAtMs !== null && refreshAtMs <= nextRefreshAtMs) return
-    if (refreshTimer) clearTimeout(refreshTimer)
-    refreshAtMs = nextRefreshAtMs
-    refreshTimer = setTimeout(() => {
-      refreshTimer = null
-      refreshAtMs = null
-      void configureConnectors()
-    }, delayMs)
+    renewal = setTimeout(renew, connectorRefreshDelayMs(expiresAtMs, expiresInSeconds))
+  }
+  // A slow tool or a busy executor must not hold up a credential renewal.
+  function renew() {
+    if (cancelled || !apiBaseUrl || !authToken || renewing) return
+    const next = nextConnectorSyncRevision()
+    renewing = renewConnectorToken(apiBaseUrl, authToken, next, Date.now(), current)
+      .then(deadline => {
+        revision = next
+        scheduleRenewal(deadline)
+      })
+      .catch(error => {
+        if (cancelled) return
+        console.error('[CloudConnection] Failed to renew connector token', error)
+        renewal = setTimeout(renew, 30_000)
+      })
+      .finally(() => {
+        renewing = undefined
+      })
   }
 
-  const configureConnectors = async () => {
-    if (!apiBaseUrl || !authToken) return
-    const generation = ++attemptGeneration
-    const isCurrentAttempt = () => !cancelled && generation === attemptGeneration
-    const syncRevision = nextConnectorSyncRevision()
-    const requestedAtMs = Date.now()
+  async function publish(slug?: string): Promise<boolean> {
+    if (cancelled || !apiBaseUrl || !authToken) return false
+    clearTimeout(retries.get(slug))
+    retries.delete(slug)
+    await renewing
+    if (cancelled) return false
+    const scope = revision ? slug : undefined
+    const requestedRevision = scope ? revision : nextConnectorSyncRevision()
     try {
       const result = await synchronizeConnectorApps({
         apiBaseUrl,
         token: authToken,
-        requestedAtMs,
-        syncRevision,
-        isCurrent: isCurrentAttempt,
-        onConfigured: ({ expiresAtMs, expiresInSeconds }) => {
-          if (isCurrentAttempt())
-            scheduleConnectorSync(connectorRefreshDelayMs(expiresAtMs, expiresInSeconds))
+        slug: scope,
+        syncRevision: requestedRevision,
+        isCurrent: current,
+        onConfigured: deadline => {
+          revision = requestedRevision
+          scheduleRenewal(deadline)
         },
       })
-      if (!cancelled && result.changed) notifyLocalPluginSkillsChanged()
+      if (cancelled) return false
+      if (result.changed) notifyLocalPluginSkillsChanged()
+      return !slug || result.callableSlugs.includes(slug)
     } catch (error) {
-      if (error instanceof ConnectorSyncAbortedError) return
-      if (isCurrentAttempt()) {
+      if (cancelled) return false
+      await renewing
+      if (cancelled) return false
+      if (revision > requestedRevision) return publish(slug)
+      if (!(error instanceof ConnectorSyncAbortedError))
         console.error('[CloudConnection] Failed to synchronize connector authorization', error)
-        scheduleConnectorSync(30_000)
-      }
+      if (retries.size < 32)
+        retries.set(
+          slug,
+          setTimeout(() => void enqueue(slug), 30_000)
+        )
+      return false
     }
+  }
+
+  // Coalesce queued changes by slug. A burst beyond the bound converges via a single full sync.
+  const pending = new Map<string | undefined, Promise<boolean>>()
+  let tail: Promise<boolean> | undefined
+  function enqueue(requested?: string) {
+    const slug = pending.size >= 32 ? undefined : requested
+    const queued = pending.get(slug)
+    if (queued) return queued
+    const next = (tail ?? Promise.resolve()).then(() => {
+      pending.delete(slug)
+      return publish(slug)
+    })
+    pending.set(slug, next)
+    tail = next
+    return next
+  }
+  function onChange(event: Event) {
+    const detail = (event as CustomEvent<ConnectorAuthorizationChange>).detail
+    const sync = enqueue(detail?.slug)
+    if (detail) detail.sync = sync
   }
 
   const synchronizeConnectors = async () => {
     if (connected) {
-      await configureConnectors()
+      window.addEventListener(CONNECTOR_AUTHORIZATION_CHANGED_EVENT, onChange)
+      await enqueue()
       return
     }
     await ensureLocalExecutorAvailable()
@@ -348,7 +400,9 @@ function startConnectors(input: LocalExecutorCloudInput) {
 
   return () => {
     cancelled = true
-    if (refreshTimer) clearTimeout(refreshTimer)
+    window.removeEventListener(CONNECTOR_AUTHORIZATION_CHANGED_EVENT, onChange)
+    clearTimeout(renewal)
+    retries.forEach(timer => clearTimeout(timer))
   }
 }
 /** Runtime startup owns native account configuration and connector renewal. */
@@ -358,16 +412,12 @@ export function createLocalExecutorCloudService() {
   let connectorKey: string | undefined
   let connectionHandle: ReturnType<typeof startConnection> | undefined
   let stopConnectors: (() => void) | undefined
-  let listening = false
   let authOwnerKey: string | undefined
   const refreshConnectors = () => {
     stopConnectors?.()
     stopConnectors = input ? startConnectors(input) : undefined
   }
   const dispose = () => {
-    if (listening)
-      window.removeEventListener(CONNECTOR_AUTHORIZATION_CHANGED_EVENT, refreshConnectors)
-    listening = false
     connectionHandle?.stop()
     connectionHandle = undefined
     stopConnectors?.()
@@ -392,10 +442,6 @@ export function createLocalExecutorCloudService() {
         authOwnerKey = nextAuthOwnerKey
         clearLocalConnectorAuthHealthCache()
       }
-      if (!listening) {
-        listening = true
-        window.addEventListener(CONNECTOR_AUTHORIZATION_CHANGED_EVENT, refreshConnectors)
-      }
       const nextConnectionKey = JSON.stringify([
         next.apiBaseUrl,
         next.backendUrl,
@@ -406,7 +452,12 @@ export function createLocalExecutorCloudService() {
         next.user?.id,
         next.preferencesLoaded,
       ])
-      const nextConnectorKey = JSON.stringify([next.apiBaseUrl, next.isConnected, next.token])
+      const nextConnectorKey = JSON.stringify([
+        next.apiBaseUrl,
+        next.isConnected,
+        next.token,
+        next.user?.id,
+      ])
       if (connectionKey !== nextConnectionKey) {
         connectionHandle?.stop()
         connectionKey = nextConnectionKey

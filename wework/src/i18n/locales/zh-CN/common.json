@@ -3304,6 +3304,7 @@
     "plugins_managed_login_pending_retry": "云端连接尚未就绪。请重试连接。",
     "plugins_local_browser_start_failed": "无法启动浏览器授权",
     "plugins_local_browser_retry": "重新授权",
+    "connector_config_description": "在浏览器中登录并授权。完成后返回这里，确认连接状态并保存服务。",
     "connector_auth_description": "登录完成后会自动继续当前任务，无需在对话里输入“继续”。",
     "wework_authorize_missing_session": "授权会话 ID 缺失",
     "wework_authorize_success": "授权成功！请返回 Wework 应用继续。",

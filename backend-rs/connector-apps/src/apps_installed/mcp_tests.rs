@@ -21,6 +21,7 @@ fn handshake_uses_source_protocol_version() {
 fn tool_definition_keeps_input_schema_and_annotations() {
     let tool: ToolDefinition = serde_json::from_value(json!({
         "name": "get_capabilities",
+        "outputSchema":{"type":"object"},
         "title": "Get Capabilities",
         "description": "Return the capabilities.",
         "inputSchema": {
@@ -37,6 +38,10 @@ fn tool_definition_keeps_input_schema_and_annotations() {
         },
     }))
     .expect("recorded tools/list entry decodes");
+    assert_eq!(
+        tool.output_schema.as_ref().unwrap().to_value(),
+        json!({"type":"object"})
+    );
     assert_eq!(tool.name, "get_capabilities");
     assert_eq!(tool.title.as_deref(), Some("Get Capabilities"));
     assert_eq!(

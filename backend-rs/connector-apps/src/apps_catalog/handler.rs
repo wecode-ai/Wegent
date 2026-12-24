@@ -21,8 +21,9 @@ use super::service;
 async fn list_connector_apps(
     #[inject(mysql)] mysql: RequestMysql<'_>,
     #[auth] user: ReadOnlyRuntimeAccount,
+    #[header("x-connector-app")] scope: Option<&str>,
 ) -> Result<Vec<ConnectorAppResponse>, FastApiError> {
-    catalog(&mysql, &user).await
+    catalog(&mysql, &user, scope).await
 }
 
 /// Handler body for `GET /api/connector-apps`.
@@ -34,11 +35,14 @@ async fn list_connector_apps(
 async fn catalog<M: Mysql>(
     mysql: &M,
     user: &UserRow,
+    scope: Option<&str>,
 ) -> Result<Vec<ConnectorAppResponse>, FastApiError> {
-    let rows = db::list_connector_app_kinds(mysql).await.map_err(|error| {
-        tracing::error!(%error, "connector app catalog read failed");
-        FastApiError::unhandled()
-    })?;
+    let rows = db::scoped_catalog(mysql, scope, i64::from(user.id))
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "connector app catalog read failed");
+            FastApiError::unhandled()
+        })?;
     let apps: Vec<_> = rows
         .iter()
         .map(apps::row_to_app)
@@ -195,7 +199,7 @@ mod tests {
         })
         .await;
 
-        let responses = catalog(&fixture.mysql, &user("user")).await.unwrap();
+        let responses = catalog(&fixture.mysql, &user("user"), None).await.unwrap();
         assert_eq!(
             serde_json::to_string(&responses).unwrap(),
             concat!(
@@ -240,7 +244,7 @@ mod tests {
         })
         .await;
 
-        let responses = catalog(&fixture.mysql, &user("user")).await.unwrap();
+        let responses = catalog(&fixture.mysql, &user("user"), None).await.unwrap();
         assert_eq!(responses.len(), 2);
         assert_eq!(responses[0].slug, "alpha");
         assert_eq!(responses[0].connection.status, "expired");

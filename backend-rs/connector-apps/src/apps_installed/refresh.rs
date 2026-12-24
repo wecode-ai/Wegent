@@ -867,6 +867,7 @@ pub(crate) async fn record_directory_error<M>(
         return;
     };
     let result = match error {
+        super::mcp::McpError::Busy => return,
         super::mcp::McpError::Unauthorized(message) => {
             let Some(attempted_access) = attempted_access else {
                 return;

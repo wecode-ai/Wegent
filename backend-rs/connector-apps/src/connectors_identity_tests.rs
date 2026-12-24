@@ -77,13 +77,24 @@ async fn listing_and_real_http_calls_route_colliding_identities_and_enforce_scop
                 )
             })
             .collect();
+        let slugs = targets.clone();
         let fixture = MysqlRows::start_results(move |sql| {
             assert!(
                 sql.contains("'ConnectorApp'")
                     && sql.contains("user_id = 0")
                     && sql.contains("namespace = 'system'")
             );
-            (rows[0].clone(), rows.clone())
+            let selected = if sql.contains("ORDER BY") {
+                rows.clone()
+            } else {
+                assert!(sql.contains("LIMIT 1"));
+                rows.iter()
+                    .zip(&slugs)
+                    .filter(|(_, (slug, _))| sql.contains(&format!("kinds.name = '{slug}'")))
+                    .map(|(row, _)| row.clone())
+                    .collect()
+            };
+            (rows[0].clone(), selected)
         })
         .await;
         let user = user();

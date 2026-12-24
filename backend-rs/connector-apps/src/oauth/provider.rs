@@ -138,10 +138,23 @@ async fn bounded_json(mut response: Response) -> Result<Value, ()> {
     serde_json::from_slice(&bytes).map_err(|_| ())
 }
 
-async fn metadata_at(client: &Client, urls: Vec<String>) -> Result<Value, FastApiError> {
+async fn metadata_at(
+    client: &Client,
+    custom: bool,
+    urls: Vec<String>,
+) -> Result<Value, FastApiError> {
     let mut error = discovery_failure();
     for url in urls {
-        if let Ok(request) = client.get(url)
+        let pinned = if custom {
+            Some(
+                super::personal::client(&url)
+                    .await
+                    .map_err(|_| discovery_failure())?,
+            )
+        } else {
+            None
+        };
+        if let Ok(request) = pinned.as_ref().unwrap_or(client).get(url)
             && let Ok(response) = send(request.header("accept", "*/*")).await
             && let Ok(payload) = bounded_json(response).await
         {
@@ -201,9 +214,15 @@ fn issuer_metadata_urls(issuer: &str) -> Result<Vec<String>, FastApiError> {
     Ok(urls)
 }
 
-pub(super) async fn discover(resource: &str) -> Result<Metadata, FastApiError> {
+pub(super) async fn discover(resource: &str, custom: bool) -> Result<Metadata, FastApiError> {
     let resource = secure_url(resource, "resource URL")?;
-    let client = client(true)?;
+    let client = if custom {
+        super::personal::client(&resource)
+            .await
+            .map_err(|_| discovery_failure())?
+    } else {
+        client(true)?
+    };
     let response = send(
         client
             .get(&resource)
@@ -218,7 +237,7 @@ pub(super) async fn discover(resource: &str) -> Result<Metadata, FastApiError> {
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
     let resource_metadata =
-        metadata_at(&client, resource_metadata_urls(&resource, header)?).await?;
+        metadata_at(&client, custom, resource_metadata_urls(&resource, header)?).await?;
     if resource_metadata["resource"].as_str() != Some(&resource) {
         return Err(detail(
             StatusCode::BAD_GATEWAY,
@@ -235,7 +254,7 @@ pub(super) async fn discover(resource: &str) -> Result<Metadata, FastApiError> {
             )
         })?;
     let issuer = secure_url(issuer.as_str().unwrap_or_default(), "authorization server")?;
-    let metadata = metadata_at(&client, issuer_metadata_urls(&issuer)?).await?;
+    let metadata = metadata_at(&client, custom, issuer_metadata_urls(&issuer)?).await?;
     if metadata["issuer"].as_str() != Some(&issuer) {
         return Err(detail(
             StatusCode::BAD_GATEWAY,
@@ -244,6 +263,17 @@ pub(super) async fn discover(resource: &str) -> Result<Metadata, FastApiError> {
     }
     let endpoint =
         |key: &str, label: &str| secure_url(metadata[key].as_str().unwrap_or_default(), label);
+    if custom {
+        for field in [
+            "authorization_endpoint",
+            "token_endpoint",
+            "registration_endpoint",
+        ] {
+            super::personal::client(&endpoint(field, field)?)
+                .await
+                .map_err(|_| discovery_failure())?;
+        }
+    }
     Ok(Metadata {
         resource,
         issuer,
@@ -275,6 +305,7 @@ pub(super) async fn register(
     metadata: &Metadata,
     scope: Option<&str>,
     redirect_uri: &str,
+    custom: bool,
 ) -> Result<DynamicClient, FastApiError> {
     let endpoint = metadata.registration_endpoint.as_deref().ok_or_else(|| {
         detail(
@@ -299,11 +330,17 @@ pub(super) async fn register(
         )
     };
     let response = send(
-        client(false)?
-            .post(endpoint)
-            .map_err(|_| registration_failure())?
-            .header("accept", "*/*")
-            .json(&body),
+        (if custom {
+            super::personal::client(endpoint)
+                .await
+                .map_err(|_| registration_failure())?
+        } else {
+            client(false)?
+        })
+        .post(endpoint)
+        .map_err(|_| registration_failure())?
+        .header("accept", "*/*")
+        .json(&body),
     )
     .await
     .map_err(|_| registration_failure())?;
@@ -363,7 +400,11 @@ pub(super) async fn exchange(
     session: &Session,
     code: &str,
 ) -> Result<(TokenGrant, Option<String>), ()> {
-    let http = client(false).map_err(|_| ())?;
+    let http = if super::personal::custom(&session.slug) {
+        super::personal::client(session.token_endpoint.as_deref().ok_or(())?).await?
+    } else {
+        client(false).map_err(|_| ())?
+    };
     let verifier = session.code_verifier.as_deref().ok_or(())?;
     let request = if session.is_dynamic() {
         let endpoint = session.token_endpoint.as_deref().ok_or(())?;

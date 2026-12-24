@@ -143,7 +143,7 @@ pub(crate) struct OAuthRegistration {
 
 const REGISTRATION_OWNER: &str = "registration.kind = 'ConnectorOAuthRegistration' \
     AND registration.namespace = 'system' AND registration.user_id = 0 AND registration.is_active = 1 \
-    AND app.kind = 'ConnectorApp' AND app.namespace = 'system' AND app.user_id = 0 AND app.is_active = 1 \
+    AND app.kind IN ('ConnectorApp','PersonalConnectorApp') AND app.namespace = 'system' AND app.user_id = 0 AND app.is_active = 1 \
     AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.enabled')), 'true') = 'true' \
     AND JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.authType')) = 'oauth2' \
     AND JSON_TYPE(JSON_EXTRACT(registration.json, '$.spec.appId')) = 'INTEGER' \
@@ -329,8 +329,22 @@ pub async fn personal_connector_user<M: Mysql>(
     UserRow::from_mysql_row(row).map(Some)
 }
 
-/// List all active `ConnectorApp` kinds rows ordered by name then id,
-/// mirroring `ConnectorAppService.list_all_apps`.
+/// Match the exact slug even with a case-insensitive database collation.
+pub(crate) async fn scoped_catalog<M: Mysql>(
+    mysql: &M,
+    slug: Option<&str>,
+    user_id: i64,
+) -> MysqlResult<Vec<KindRow>> {
+    match slug {
+        None => user_catalog(mysql, user_id).await,
+        Some(slug) => Ok(find_connector_app_by_slug(mysql, slug)
+            .await?
+            .filter(|row| row.kinds_name == slug)
+            .into_iter()
+            .collect()),
+    }
+}
+
 pub async fn list_connector_app_kinds<M>(mysql: &M) -> MysqlResult<Vec<KindRow>>
 where
     M: Mysql,
@@ -363,6 +377,9 @@ pub(crate) async fn load_connector_app<M: Mysql>(
     slug: &str,
     include_inactive: bool,
 ) -> MysqlResult<Option<KindRow>> {
+    if crate::oauth::personal::custom(slug) {
+        return personal_app(mysql, slug).await;
+    }
     let active = if include_inactive {
         ""
     } else {
@@ -395,6 +412,9 @@ pub async fn find_connector_app_by_slug<M>(mysql: &M, slug: &str) -> MysqlResult
 where
     M: Mysql,
 {
+    if crate::oauth::personal::custom(slug) {
+        return personal_app(mysql, slug).await;
+    }
     mysql
         .fetch_optional(
             &format!(
@@ -562,4 +582,41 @@ mod tests {
         assert_eq!(queries[3].args, 1);
         assert!(queries[3].sql.contains("users.user_name = ?"));
     }
+}
+
+async fn personal_app(mysql: &impl Mysql, slug: &str) -> MysqlResult<Option<KindRow>> {
+    mysql
+        .fetch_optional(
+            format!(
+                "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.name = ? \
+                 AND kinds.kind = 'PersonalConnectorApp' AND kinds.user_id = 0 \
+                 AND kinds.namespace = 'system' AND kinds.is_active = 1 LIMIT 1"
+            ),
+            (slug,),
+        )
+        .await
+}
+
+/// Only the caller's own registrations and accepted shares enter their full catalog.
+/// Deduplicate identifiers before reading the application documents.
+pub(crate) async fn user_catalog(mysql: &impl Mysql, user_id: i64) -> MysqlResult<Vec<KindRow>> {
+    let sql = format!(
+        "SELECT {KIND_COLUMNS} FROM kinds \
+         WHERE kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
+           AND kinds.user_id = 0 AND kinds.is_active = 1 \
+         UNION ALL SELECT {KIND_COLUMNS} FROM (\
+           SELECT /*+ INDEX(link ix_kinds_user_kind_ns_active) */ \
+             CAST(JSON_UNQUOTE(JSON_EXTRACT(link.json,'$.spec.appId')) AS UNSIGNED) AS app_id \
+           FROM kinds AS link WHERE link.user_id = ? AND link.kind = 'PersonalConnectorLink' \
+             AND link.namespace = 'system' AND link.is_active = 1 \
+           UNION SELECT /*+ INDEX(c ix_kinds_user_kind_ns_active) INDEX(a idx_kinds_name_kind_ns_active) */ a.id \
+           FROM kinds AS c STRAIGHT_JOIN kinds AS a ON a.name = c.name AND a.kind = 'PersonalConnectorApp' \
+             AND a.user_id = 0 AND a.namespace = 'system' AND a.is_active = 1 \
+           WHERE c.user_id = ? AND c.kind = 'ConnectorConnection' AND c.namespace = 'system' \
+             AND c.name LIKE 'umcp-%' AND c.is_active = 1 \
+         ) AS refs STRAIGHT_JOIN kinds ON kinds.id = refs.app_id \
+         WHERE kinds.user_id = 0 AND kinds.kind = 'PersonalConnectorApp' \
+           AND kinds.namespace = 'system' AND kinds.is_active = 1 ORDER BY kinds_name,kinds_id"
+    );
+    mysql.fetch_all(sql, (user_id, user_id)).await
 }

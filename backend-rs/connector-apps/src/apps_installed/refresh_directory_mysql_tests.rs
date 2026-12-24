@@ -291,6 +291,9 @@ async fn unreadable_credentials_are_configuration_faults_not_missing_authorizati
                     &mysql,
                     connected.into_iter(),
                     &user,
+                    &service::grants(&mysql, apps.iter(), user.users_id)
+                        .await
+                        .unwrap(),
                 )
                 .await
                 .unwrap();
@@ -344,6 +347,9 @@ async fn gateway_directory_errors_are_bound_to_the_requested_grant() {
                             &mysql,
                             connected.into_iter(),
                             &user,
+                            &service::grants(&mysql, apps.iter(), user.users_id)
+                                .await
+                                .unwrap(),
                         )
                         .await
                     }
@@ -509,6 +515,109 @@ async fn directory_transport_failure_keeps_the_grant_connected() {
         }
     })
     .await;
+    disconnect(admin, mysql, &name).await;
+    result.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
+async fn installed_and_runtime_reuse_one_directory_across_database_time_zones() {
+    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
+    assert!(address.starts_with("127.0.0.1:"));
+    let (admin, mysql, name) = connect(&address).await;
+    let result = tokio::spawn({
+        let mysql = mysql.clone();
+        async move {
+            seed_current_grant(&mysql).await;
+            // No upstream exists. Both views must use the same successful discovery.
+            let mut app = bind_current_app(&mysql, "http://127.0.0.1:1").await;
+            let now = chrono::Utc::now();
+            app.updated_at = now.naive_utc() + chrono::TimeDelta::hours(8);
+            let summaries = crate::apps_installed::refresh_endpoint::tool_summaries(
+                &app,
+                &[crate::apps_installed::mcp::UpstreamTool {
+                    output_schema: None,
+                    name: "lookup".into(),
+                    title: None,
+                    description: None,
+                    input_schema: Some(json!({"type":"object"}).into()),
+                    annotations: Some(json!({"readOnlyHint":true}).into()),
+                }],
+            );
+            mysql
+                .execute(
+                    "UPDATE kinds SET json = JSON_SET(json, '$.spec.toolsDiscoveredAt', ?, \
+                 '$.spec.toolSummaries', CAST(? AS JSON)) WHERE kind = 'ConnectorConnection'",
+                    (now.to_rfc3339(), json!(summaries).to_string()),
+                )
+                .await
+                .unwrap();
+            let apps = std::slice::from_ref(&app);
+            let installed = service::installed_apps(&mysql, apps, &user(), false)
+                .await
+                .unwrap();
+            assert!(installed.apps[0].callable);
+            let grants = service::grants(&mysql, apps.iter(), USER_ID).await.unwrap();
+            let tools = crate::connector_runtime::list_connected_tools(
+                &mysql,
+                apps.iter(),
+                &user(),
+                &grants,
+            )
+            .await
+            .unwrap();
+            assert_eq!(tools.len(), 1);
+            assert_eq!(
+                serde_json::to_value(&tools[0]).unwrap()["annotations"]["readOnlyHint"],
+                true
+            );
+            assert!(read_spec(&mysql).await["lastError"].is_null());
+            app.updated_at += chrono::TimeDelta::seconds(1);
+            assert!(!grants[SLUG].fresh_for(&app));
+        }
+    })
+    .await;
+    disconnect(admin, mysql, &name).await;
+    result.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
+async fn shared_personal_mcp_requires_independent_grants() {
+    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
+    assert!(address.starts_with("127.0.0.1:"));
+    let (admin, mysql, name) = connect(&address).await;
+    let result=tokio::spawn({
+        let mysql=mysql.clone();
+        async move {
+            seed_connector_user(&mysql).await;
+            let url=url::Url::parse("https://example.org/mcp").unwrap();
+            let (a,b)=tokio::join!(crate::oauth::personal::publish(&mysql,USER_ID,&url),crate::oauth::personal::publish(&mysql,USER_ID,&url));
+            let row=a.unwrap();
+            assert_eq!(row.kinds_id,b.unwrap().kinds_id);
+            let slug=&row.kinds_name;
+            assert_eq!(db::user_catalog(&mysql,USER_ID).await.unwrap().len(),1);
+            assert!(db::user_catalog(&mysql,USER_ID+1).await.unwrap().is_empty());
+            assert!(db::list_connector_app_kinds(&mysql).await.unwrap().is_empty());
+            let app=service::row_to_app(&db::find_connector_app_by_slug(&mysql,slug).await.unwrap().unwrap());
+            assert_eq!(app.tool_loading_mode,"lazy");
+            let mut recipient=user(); recipient.users_id+=1;
+            assert!(matches!(service::session_headers(&mysql,&app,&recipient).await,Err(service::SessionError::AuthorizationRequired)));
+            mysql.execute("INSERT INTO kinds (id,user_id,kind,name,namespace,json,is_active,created_at,updated_at) VALUES (9002,0,'ConnectorOAuthRegistration','fixture','system',JSON_OBJECT('spec',JSON_OBJECT('appId',?,'epoch','')),1,NOW(),NOW())",(app.id,)).await.unwrap();
+            crate::sensitive_data::use_test_key();
+            for (uid,value) in [(USER_ID,"creator-fixture"),(USER_ID+1,"recipient-fixture")] {
+                let encrypted=crate::sensitive_data::encrypt_sensitive_data(value).unwrap();
+                mysql.execute("INSERT INTO kinds (user_id,kind,name,namespace,json,is_active,created_at,updated_at) VALUES (?,'ConnectorConnection',?,'system',JSON_OBJECT('spec',JSON_OBJECT('status','connected','accessTokenEncrypted',?,'oauthRegistrationId',9002)),1,NOW(),NOW())",(uid,slug.as_str(),encrypted)).await.unwrap();
+                if uid==USER_ID {
+                    assert!(matches!(service::session_headers(&mysql,&app,&recipient).await,Err(service::SessionError::AuthorizationRequired)));
+                }
+                let mut caller=user();caller.users_id=uid;
+                let headers=service::session_headers(&mysql,&app,&caller).await.unwrap().0;
+                assert_eq!(headers,vec![("Authorization".to_string(),format!("Bearer {value}"))]);
+                assert_eq!(db::user_catalog(&mysql,uid).await.unwrap().len(),1);
+            }
+        }
+    }).await;
     disconnect(admin, mysql, &name).await;
     result.unwrap();
 }

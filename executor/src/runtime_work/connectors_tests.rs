@@ -85,7 +85,7 @@ fn isolated_runtime(home: PathBuf, api_base_url: String) -> ConnectorRuntimeFixt
             connector_token: "fixture-token".to_owned(),
             expires_at_ms: now_ms() + 900_000,
         }))),
-        synced_apps: Arc::new(RwLock::new(Vec::new())),
+        synced_apps: Arc::new(RwLock::new(BTreeMap::new())),
         mutation: Arc::new(Mutex::new(())),
         revision: Arc::new(AtomicU64::new(0)),
         sync_generation: Arc::new(AtomicU64::new(0)),
@@ -191,6 +191,11 @@ fn skill_materialization_is_scoped_and_removes_only_managed_stale_dirs() {
         skill_path.display().to_string()
     );
 
+    let other = json!({"slug":"other","name":"Other","authorizationRequired":true});
+    write_skills(&skills_root, &[other], &[], &mut false, Some("other")).unwrap();
+    assert!(skills_root
+        .join("wegent-connector-tickets/SKILL.md")
+        .is_file());
     materialize_skills(&skills_root, &[], &[], &mut false)
         .expect("stale managed connector skill should be removed");
     assert!(!skill_path.exists());

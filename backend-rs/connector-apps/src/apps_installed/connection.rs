@@ -39,6 +39,8 @@ struct CachedToolSummary {
     /// tool call.
     #[serde(default, rename = "inputSchema")]
     input_schema: Option<brz_json::OpaqueJson>,
+    #[serde(default, rename = "runtimeMetadata")]
+    runtime_metadata: Option<brz_json::OpaqueJson>,
 }
 
 /// Parsed `spec` of one `ConnectorConnection` Kind (`_row_to_connection`).
@@ -203,6 +205,7 @@ impl ConnectorConnection {
                     description: tool.description,
                     raw_tool_name: tool.raw_tool_name,
                     input_schema: tool.input_schema,
+                    runtime_metadata: tool.runtime_metadata,
                 })
                 .collect(),
             tools_discovered_at: spec
@@ -239,17 +242,27 @@ impl ConnectorConnection {
 
     /// `_cached_tools`: the cached tool surface while it is still fresh, or
     /// `None` when discovery has to run again.
+    pub(crate) fn fresh_directory(&self) -> bool {
+        self.last_error.is_none()
+            && !self.tool_summaries.is_empty()
+            && self.tools_discovered_at.is_some_and(|at| {
+                // Spread active refreshes over minutes 8–10 without background polling.
+                let age = Utc::now().naive_utc() - at;
+                age >= chrono::TimeDelta::zero()
+                    && age
+                        <= chrono::TimeDelta::seconds(
+                            TOOL_CACHE_TTL_SECONDS
+                                - at.and_utc().timestamp_subsec_micros() as i64 % 121,
+                        )
+            })
+    }
+
     pub(crate) fn cached_tool_entries(
         &self,
         slug: &str,
         allowlist: &[String],
     ) -> Option<Vec<Value>> {
-        if self.tool_summaries.is_empty() {
-            return None;
-        }
-        let discovered_at = self.tools_discovered_at?;
-        let age = Utc::now().naive_utc() - discovered_at;
-        if age > chrono::TimeDelta::seconds(TOOL_CACHE_TTL_SECONDS) {
+        if !self.fresh_directory() {
             return None;
         }
         Some(

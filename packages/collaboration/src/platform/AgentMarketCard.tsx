@@ -6,7 +6,8 @@ import { AgentAvatar } from '../agent-form/AgentAvatar'
 import { CollaborationSectionHeader } from './CollaborationSectionHeader'
 import section from './CollaborationSection.module.css'
 import { Bot, Layers, Monitor, Trash2 } from 'lucide-react'
-import { useRef, type ReactNode } from 'react'
+import { AgentMcpConnections } from '../agent-form/AgentMcpConnection'
+import { useContext, useRef, type ReactNode } from 'react'
 import { useFocusRequest } from '../dom-events'
 import { Button } from '../markdown/Button'
 import type { CollaborationOwnedAgent } from '../types'
@@ -275,6 +276,7 @@ export function AgentProfileLayout({
 }
 
 export function AgentProfile(props: AgentProps & { onBack(): void }) {
+  const connections = useContext(AgentMcpConnections)
   const { item, copy, messages, onBack } = props
   const { agent, name, workspaces, permissions } = item
   const access =
@@ -338,6 +340,23 @@ export function AgentProfile(props: AgentProps & { onBack(): void }) {
             {permissions.shared && (agent.hasFixedDevice || agent.hasFixedModel) && (
               <p>{copy.personalOnly}</p>
             )}
+          </dd>
+        </div>
+      )}
+      {permissions.shared && permissions.delegate && connections && (
+        <div>
+          <dt>{copy.personalApps}</dt>
+          <dd>
+            <p>{copy.personalAppsHint}</p>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-testid="collaboration-agent-personal-apps"
+              onClick={connections.manage}
+            >
+              {copy.manageApps}
+            </Button>
           </dd>
         </div>
       )}

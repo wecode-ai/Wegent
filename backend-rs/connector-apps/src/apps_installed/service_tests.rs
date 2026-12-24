@@ -8,6 +8,7 @@ const TEST_MCP_URL: &str = "http://mcp.example.invalid/mcp";
 use serde_json::Value;
 
 use super::*;
+use crate::apps_installed::mcp;
 
 #[test]
 fn refresh_failures_require_authorization_only_for_missing_or_rejected_grants() {
@@ -187,6 +188,7 @@ fn expired_connection_stays_visible_with_cached_tools() {
         oauth_registration_id: Some(42),
         token_type: "bearer".to_string(),
         tool_summaries: vec![ToolSummary {
+            runtime_metadata: None,
             name: "dingtalk__list_bases".to_string(),
             title: None,
             description: String::new(),
@@ -323,6 +325,7 @@ fn live_tools_win_over_the_connection_cache() {
         oauth_registration_id: Some(42),
         token_type: "bearer".to_string(),
         tool_summaries: vec![ToolSummary {
+            runtime_metadata: None,
             name: "dingtalk__cached".to_string(),
             title: None,
             description: String::new(),
@@ -333,6 +336,7 @@ fn live_tools_win_over_the_connection_cache() {
         last_error: None,
     };
     let live = vec![ToolSummary {
+        runtime_metadata: None,
         name: "dingtalk__live".to_string(),
         title: None,
         description: String::new(),
@@ -524,6 +528,25 @@ async fn spawn_sse_server() -> String {
     format!("http://{address}/sse")
 }
 
+#[tokio::test]
+async fn concurrent_discovery_shares_results_for_the_same_identity() {
+    use crate::apps_installed::directory::discover;
+    let url = spawn_sse_server().await;
+    let app = row_to_app(&app_row(
+        11,
+        "legacy_sse",
+        serde_json::json!({
+            "mcpUrl": url, "transport": "sse", "authType": "none"
+        }),
+    ));
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let (first, second) = tokio::join!(
+        discover(&mysql, None, None, 1, &app, &[]),
+        discover(&mysql, None, None, 1, &app, &[])
+    );
+    assert!(std::sync::Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
+}
+
 /// A `transport = "sse"` app must publish the same tool surface the public
 /// MCP entry lists; discovery used to assume streamable HTTP and reported
 /// no tools for a legacy SSE server.
@@ -548,7 +571,7 @@ async fn sse_transport_apps_publish_the_same_tools_as_the_mcp_entry() {
     let app = row_to_app(&row);
     let capture = crate::sql_test_support::KindQueryCapture::default();
 
-    let listed = list_tools(&capture, std::slice::from_ref(&app), &user())
+    let listed = list_tools(&capture, &[&app], &user(), &Grants::new())
         .await
         .unwrap();
 
@@ -594,7 +617,7 @@ async fn http_transport_apps_publish_their_configured_tools() {
     let app = row_to_app(&row);
     let capture = crate::sql_test_support::KindQueryCapture::default();
 
-    let listed = list_tools(&capture, std::slice::from_ref(&app), &user())
+    let listed = list_tools(&capture, &[&app], &user(), &Grants::new())
         .await
         .unwrap();
 
@@ -619,9 +642,61 @@ async fn successful_discovery_keeps_an_explicit_empty_app_entry() {
         }),
     ));
     let capture = crate::sql_test_support::KindQueryCapture::default();
-    let listed = list_tools(&capture, std::slice::from_ref(&app), &user())
+    let listed = list_tools(&capture, &[&app], &user(), &Grants::new())
         .await
         .unwrap();
     assert_eq!(listed.len(), 1);
     assert!(listed["erp"].is_empty());
+}
+
+#[tokio::test]
+async fn slow_first_directory_does_not_block_later_apps_or_reorder_results() {
+    let apps: Vec<_> = (0..5)
+        .map(|i| row_to_app(&app_row(i, &format!("app-{i}"), serde_json::json!({}))))
+        .collect();
+    let ready = tokio::sync::Notify::new();
+    let refs = apps.iter().collect::<Vec<_>>();
+    let result = super::super::directory::parallel(&refs, |app| async {
+        if app.id == 0 {
+            ready.notified().await;
+        }
+        if app.id == 4 {
+            ready.notify_one();
+        }
+        app.id
+    });
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), result)
+            .await
+            .unwrap(),
+        [0, 1, 2, 3, 4]
+    );
+}
+
+#[tokio::test]
+async fn rate_limit_is_scoped_to_user_and_origin() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let app = row_to_app(&app_row(42, "rate_test", serde_json::json!({"mcpUrl":url})));
+    let server = tokio::spawn(async move {
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 4096];
+        assert!(peer.read(&mut buf).await.unwrap() > 0);
+        peer.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+    });
+    let result =
+        super::super::admission::run(&app, 123, false, mcp::list_tools_with_headers(&url, &[]))
+            .await;
+    server.await.unwrap();
+    assert!(matches!(result, Err(mcp::McpError::Transport(_))));
+    assert!(matches!(
+        super::super::admission::run(&app, 123, false, async { Ok(()) }).await,
+        Err(mcp::McpError::Busy)
+    ));
+    assert!(
+        super::super::admission::run(&app, 124, false, async { Ok(()) })
+            .await
+            .is_ok()
+    );
 }

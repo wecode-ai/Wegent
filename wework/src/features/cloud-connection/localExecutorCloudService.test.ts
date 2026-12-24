@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { notifyConnectorAuthorizationChanged } from '@/api/cloud/connectorApps'
 import { createLocalExecutorCloudService } from './localExecutorCloudService'
 
 const mocks = vi.hoisted(() => ({
@@ -8,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   reconfigureLocalExecutor: vi.fn(),
   ensureLocalExecutorAvailable: vi.fn(),
   requestLocalExecutor: vi.fn(),
+  renewConnectorToken: vi.fn(),
   synchronizeConnectorApps: vi.fn(),
   configurePluginNativeAuthorization: vi.fn(),
 }))
@@ -29,6 +31,7 @@ vi.mock('@/desktop/localExecutor', () => ({
 
 vi.mock('./connectorAppSync', () => ({
   ConnectorSyncAbortedError: class extends Error {},
+  renewConnectorToken: mocks.renewConnectorToken,
   synchronizeConnectorApps: mocks.synchronizeConnectorApps,
 }))
 
@@ -65,6 +68,39 @@ describe('localExecutorCloudService restart recovery', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  test('renews during slow scoped discovery without repeating a catalog sync', async () => {
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const deadline = () => ({ expiresAtMs: Date.now() + 900_000, expiresInSeconds: 900 })
+    mocks.renewConnectorToken.mockImplementation(async () => deadline())
+    mocks.synchronizeConnectorApps.mockImplementation(async ({ slug, onConfigured }) => {
+      if (!slug) onConfigured(deadline())
+      else await blocked
+      return { changed: false, callableSlugs: slug ? [slug] : [] }
+    })
+    const service = createLocalExecutorCloudService()
+    try {
+      service.observe(CONNECTED_INPUT)
+      await vi.advanceTimersByTimeAsync(0)
+      const receipt = notifyConnectorAuthorizationChanged('linear')
+      expect(receipt).toBeDefined()
+      expect(notifyConnectorAuthorizationChanged('linear')).toBe(receipt)
+      await vi.advanceTimersByTimeAsync(840_000)
+      expect(mocks.renewConnectorToken).toHaveBeenCalledTimes(1)
+      expect(mocks.synchronizeConnectorApps.mock.calls.map(([input]) => input.slug)).toEqual([
+        undefined,
+        'linear',
+      ])
+      release()
+      await expect(receipt).resolves.toBe(true)
+    } finally {
+      release()
+      service.dispose()
+    }
   })
 
   test('reapplies backend auth before reconfiguring Codex runtime when a restarted executor loses configuration', async () => {
