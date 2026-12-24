@@ -242,7 +242,10 @@ test('Creator shares the existing release without publishing the workspace or re
     })
   const api = vi.spyOn(helpers, 'createDefaultPluginApi').mockReturnValue({
     listMarketplacePlugins: async () => ({ items: [source] }),
-    getMarketplacePluginAccess: async () => access,
+    getMarketplacePluginAccess: vi
+      .fn()
+      .mockResolvedValueOnce(access)
+      .mockResolvedValue({ ...access, accessRevision: 'refreshed' }),
     updateMarketplacePluginAccess: update,
   } as unknown as ReturnType<typeof helpers.createDefaultPluginApi>)
   const result = {
@@ -279,7 +282,9 @@ test('Creator shares the existing release without publishing the workspace or re
       click('plugin-share-intent-continue')
       expect((await view.findByTestId('plugin-share-dialog')).textContent).toContain('v1.0.0')
       click('plugin-share-target-remove-namespace-7')
-      click('plugin-share-save-scope')
+      await act(async () => {
+        click('plugin-share-save-scope')
+      })
     }
     await open()
     expect(await view.findByRole('alert')).toBeTruthy()
@@ -294,6 +299,10 @@ test('Creator shares the existing release without publishing the workspace or re
     await waitFor(() => expect(view.queryByTestId('plugin-share-dialog')).toBeNull())
     expect(view.getByTestId('plugin-creator-result-card').textContent).toContain('v2.0.0')
     expect(update).toHaveBeenCalledTimes(2)
+    expect(update).toHaveBeenLastCalledWith(
+      17,
+      expect.objectContaining({ expectedAccessRevision: 'refreshed' })
+    )
     expect(send).not.toHaveBeenCalled()
   } finally {
     api.mockRestore()
