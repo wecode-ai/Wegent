@@ -122,7 +122,8 @@ export function FilePreviewProvider({
           ])
           return
         }
-        const resolved = resolveMobileFileLink(href, owner, 'open')
+        // Browser input and preview callbacks already carry paths, not raw Markdown destinations.
+        const resolved = resolveMobileFileLink(href, owner, withinBrowser ? 'reference' : 'open')
         if (resolved.kind === 'external') {
           await Linking.openURL(resolved.url)
           return

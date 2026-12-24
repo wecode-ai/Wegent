@@ -23,6 +23,7 @@ import {
 import {
   canPreviewSource,
   isPreviewLinkAllowed,
+  previewFileLink,
   type PreviewEvent,
   type PreviewState,
 } from './protocol'
@@ -158,7 +159,7 @@ function TextPreview({
             content={text}
             variant="document"
             sourceLineAnchors
-            onOpenFile={openLink}
+            onOpenFile={(path, options) => openLink(previewFileLink(path, options))}
           />
         </div>
       </div>

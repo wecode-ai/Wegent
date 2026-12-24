@@ -5,6 +5,7 @@ import { Linking } from 'react-native'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { LoadedMobileFile, MobileFileRequest } from '@/types/files'
+import { previewFileLink } from '../../../preview/protocol'
 import { FilePreviewProvider } from './FilePreviewProvider'
 import { useMobileFilePreview, type MobileFilePreviewActions } from './FilePreviewContext'
 
@@ -212,6 +213,20 @@ describe('FilePreviewProvider', () => {
     expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
     await act(() => actions.openBrowser())
     expect(modal().props.location.target.deviceId).toBe('device-b')
+  })
+
+  it('keeps literal hashes in file browser paths and decoded preview links', async () => {
+    await act(() => actions.openBrowser())
+    await act(() => modal().props.onLink('src/name#L5', target))
+    expect(modal().props.location.request).toMatchObject({ target, path: '/repo/src/name#L5' })
+    const link = previewFileLink('src/name#L5', { lineStart: 2, lineEnd: 4 })
+    await act(() => modal().props.onLink(link, target))
+    expect(modal().props.location.request).toMatchObject({
+      target,
+      path: '/repo/src/name#L5',
+      lineStart: 2,
+      lineEnd: 4,
+    })
   })
 
   it('preserves explicit line targets without directory probing and detects directory links from the owning device', async () => {

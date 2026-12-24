@@ -122,6 +122,12 @@ export function isPreviewResourceAllowed(href: string): boolean {
   return Boolean(safe && (classifyMarkdownLink(safe).kind === 'file' || /^https?:/i.test(safe)))
 }
 
+// The native preview link bridge uses the existing path:line[-end] syntax.
+export function previewFileLink(path: string, lines?: Pick<PreviewState, 'lineStart' | 'lineEnd'>) {
+  if (!lines?.lineStart) return path
+  return `${path}:${lines.lineStart}${lines.lineEnd ? `-${lines.lineEnd}` : ''}`
+}
+
 export function isPreviewLinkAllowed(href: string): boolean {
   // Relative workspace references are resolved by the native owner, never by WebView navigation.
   if (!href || /^[\u0000-\u0020]/.test(href) || /[\u0000-\u001f]/.test(href)) return false
