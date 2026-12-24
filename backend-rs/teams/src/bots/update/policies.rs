@@ -71,7 +71,9 @@ fn legacy_selection<'a>(
 ) -> Result<Option<Selection<'a>>, FastApiError> {
     let config = &body["agent_config"];
     if config.is_null()
-        || config.as_object().is_some_and(|fields| fields.is_empty())
+        || config
+            .as_object()
+            .is_some_and(|fields| !fields.contains_key("bind_model"))
         || body.get("model_policy").is_some()
     {
         return Ok(None);
@@ -264,6 +266,7 @@ fn unchanged_web_and_runner_saves_preserve_both_historical_bindings() {
     for body in [
         json!({"shell_name":"Codex","agent_config":{"bind_model":"shown"}}),
         json!({"agent_config":{}}),
+        json!({"agent_config":{"protocol":"openai","env":{"model_id":"custom"}}}),
         json!({"execution_policy":{"mode":"user_select"},"model_policy":spec["model_policy"]}),
     ] {
         assert!(!merge(&mut spec, &body).unwrap());

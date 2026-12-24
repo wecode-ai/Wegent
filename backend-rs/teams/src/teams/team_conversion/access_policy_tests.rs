@@ -24,6 +24,11 @@ fn sensitive_team() -> (TeamRow, Preloaded) {
         "bot",
         "group",
         json!({"spec": {
+            "execution_policy":{"mode":"fixed","environment_id":"7"},
+            "model_policy":{"mode":"fixed","model":{"source":"cloud","runtime":"codex",
+                "provider":"openai","model_id":"chat","cloud_model":{
+                    "name":"chosen","type":"group","namespace":"team","resource_user_id":42
+                }}},
             "shellRef": {"name": "Chat", "namespace": "default"},
             "modelRef": {"name": "model", "namespace": "group"}
         }}),
@@ -100,6 +105,8 @@ fn assert_usage_summary(actual: &Value) {
     assert_eq!(bots.len(), 2);
     for member in bots {
         assert_eq!(member["bot_prompt"], "");
+        assert!(member["bot"].get("execution_policy").is_none());
+        assert!(member["bot"].get("model_policy").is_none());
         assert_eq!(member["bot"]["name"], "bot");
         assert_eq!(member["bot"]["shell_type"], "Chat");
         assert_eq!(
@@ -128,6 +135,15 @@ fn restricted_group_access_redacts_nonempty_prompts_and_custom_model_credentials
         let mut expected = before.clone();
         for member in expected["bots"].as_array_mut().unwrap() {
             member["bot_prompt"] = json!("");
+            let bot = member["bot"].as_object_mut().unwrap();
+            assert_eq!(
+                bot.remove("execution_policy").unwrap()["environment_id"],
+                "7"
+            );
+            assert_eq!(
+                bot.remove("model_policy").unwrap()["model"]["cloud_model"]["resource_user_id"],
+                42
+            );
             member["bot"]["agent_config"] = actual["bots"][0]["bot"]["agent_config"].clone();
         }
         assert_eq!(actual, expected);

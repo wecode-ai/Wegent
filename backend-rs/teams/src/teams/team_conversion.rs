@@ -599,6 +599,8 @@ pub(crate) fn team_item(
     if team.restricted_guest_access != 0 && team.team_user_id != user_id {
         for member in &mut item.bots {
             member.bot_prompt.clear();
+            member.bot.execution_policy = None;
+            member.bot.model_policy = None;
             member.bot.agent_config = filtered_agent_config(&member.bot.agent_config);
         }
     }
