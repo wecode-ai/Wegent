@@ -130,7 +130,9 @@ export async function assertCloudFeedbackDiagnosticsExport(
     join(electronUserDataDirectory, '.cloud-feedback-export-')
   )
   try {
-    // 1. Active cloud task auto-preselects the cloud device and exports real remote executor logs.
+    // 1. Active cloud task auto-preselects the cloud device and exports real remote executor logs
+    //    plus deterministic failed HTTP and frontend runtime error diagnostics.
+    await control.command('emitFeedbackDiagnosticFixture', 'body')
     await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
     await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
     await control.command('waitFor', REMOTE_SELECT, { visible: true, timeoutMs: uiTimeoutMs })
@@ -174,21 +176,44 @@ export async function assertCloudFeedbackDiagnosticsExport(
       )
     }
     const networkDiagPath = join(extractionDirectory, 'logs/webview/network-diagnostics.json')
-    const rawNetworkDiag = await readFile(networkDiagPath, 'utf8').catch(error =>
-      error?.code === 'ENOENT' ? null : Promise.reject(error)
+    const rawNetworkDiag = await readFile(networkDiagPath, 'utf8')
+    assert.equal(
+      rawNetworkDiag.includes('e2e-query-secret-999'),
+      false,
+      'Cloud network-diagnostics.json leaked query secret'
     )
-    if (rawNetworkDiag) {
-      const parsedNetworkDiag = JSON.parse(rawNetworkDiag)
-      assert.equal(parsedNetworkDiag.schemaVersion, 1)
-      assert.ok(Array.isArray(parsedNetworkDiag.events))
-      for (const event of parsedNetworkDiag.events) {
-        assert.equal(
-          String(event.path ?? '').includes('?'),
-          false,
-          `Network diagnostic path leaked query params: ${event.path}`
-        )
-      }
+    const parsedNetworkDiag = JSON.parse(rawNetworkDiag)
+    assert.equal(parsedNetworkDiag.schemaVersion, 1)
+    assert.ok(Array.isArray(parsedNetworkDiag.events))
+    assert.ok(
+      parsedNetworkDiag.events.some(event =>
+        String(event.path ?? '').includes('/e2e-feedback-diagnostics-probe')
+      ),
+      `Expected controlled failed HTTP probe in cloud network-diagnostics.json; events=${JSON.stringify(parsedNetworkDiag.events)}`
+    )
+    for (const event of parsedNetworkDiag.events) {
+      assert.equal(
+        String(event.path ?? '').includes('?'),
+        false,
+        `Network diagnostic path leaked query params: ${event.path}`
+      )
     }
+
+    const runtimeErrorsPath = join(extractionDirectory, 'logs/webview/runtime-errors.json')
+    const rawRuntimeErrors = await readFile(runtimeErrorsPath, 'utf8')
+    assert.equal(
+      rawRuntimeErrors.includes('e2e-console-secret-888'),
+      false,
+      'Cloud runtime-errors.json leaked console secret'
+    )
+    const parsedRuntimeErrors = JSON.parse(rawRuntimeErrors)
+    assert.equal(parsedRuntimeErrors.schemaVersion, 1)
+    assert.ok(
+      parsedRuntimeErrors.events.some(event =>
+        String(event.message ?? '').includes('E2E_CONTROLLED_RUNTIME_ERROR_MARKER')
+      ),
+      `Expected controlled runtime error in cloud runtime-errors.json; events=${JSON.stringify(parsedRuntimeErrors.events)}`
+    )
     await control.command('clickWhenEnabled', '[data-testid="task-feedback-cancel-button"]')
     await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
       visible: false,
@@ -230,7 +255,49 @@ export async function assertCloudFeedbackDiagnosticsExport(
       timeoutMs: uiTimeoutMs,
     })
 
-    // 3. Non-task surface (/plugins) still exposes the selector and degrades gracefully when offline.
+    // 3. New task draft surface inherits its bound cloud project device in the selector.
+    await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+    await control.command('waitFor', '[data-testid="topnav-feedback-button"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
+    await control.command('waitFor', REMOTE_SELECT, { visible: true, timeoutMs: uiTimeoutMs })
+    const draftPreselected = await control.command('getAttribute', REMOTE_SELECT, {
+      value: 'data-value',
+    })
+    assert.ok(
+      draftPreselected === deviceId || draftPreselected === '__local_only__',
+      `Unexpected new-task draft preselected device: ${draftPreselected}`
+    )
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-close-button"]')
+    await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
+      visible: false,
+      timeoutMs: uiTimeoutMs,
+    })
+
+    // 4. Collaboration surface exposes the remote selector with a valid initial preselection.
+    await control.command('navigate', 'body', { value: '/collaboration-exp?view=assistant' })
+    await control.command('waitFor', '[data-testid="topnav-feedback-button"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
+    await control.command('waitFor', REMOTE_SELECT, { visible: true, timeoutMs: uiTimeoutMs })
+    const collabPreselected = await control.command('getAttribute', REMOTE_SELECT, {
+      value: 'data-value',
+    })
+    assert.ok(
+      collabPreselected === deviceId || collabPreselected === '__local_only__',
+      `Unexpected collaboration view preselected device: ${collabPreselected}`
+    )
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-close-button"]')
+    await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
+      visible: false,
+      timeoutMs: uiTimeoutMs,
+    })
+
+    // 5. Non-task surface (/plugins) verifies initial auto-preselection and degrades gracefully when offline.
     await control.command('navigate', 'body', { value: '/plugins' })
     await control.command('waitFor', '[data-testid="topnav-feedback-button"]', {
       timeoutMs: uiTimeoutMs,
@@ -238,6 +305,11 @@ export async function assertCloudFeedbackDiagnosticsExport(
     await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
     await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
     await control.command('waitFor', REMOTE_SELECT, { visible: true, timeoutMs: uiTimeoutMs })
+    assert.equal(
+      await control.command('getAttribute', REMOTE_SELECT, { value: 'data-value' }),
+      '__local_only__',
+      '/plugins must auto-preselect local-only when its active device is local'
+    )
     const remoteOption = `[data-testid="task-feedback-remote-device-select-option-${deviceId}"]`
     await control.command('clickWhenEnabled', REMOTE_SELECT)
     await control.command('waitFor', remoteOption, { visible: true, timeoutMs: uiTimeoutMs })

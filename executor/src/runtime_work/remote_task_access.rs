@@ -51,7 +51,6 @@ pub(crate) const TASK_METHODS: &[&str] = &[
     "runtime.archived_conversations.list",
     "runtime.archived_conversations.unarchive",
     "runtime.archived_conversations.delete",
-    "runtime.diagnostics.tail_logs",
 ];
 
 // Validate scoped grants again on the receiving installation.
@@ -347,6 +346,9 @@ mod tests {
         assert!(existing_reader
             .authorize("runtime.tasks.send", None)
             .is_ok());
+        assert!(existing_reader
+            .authorize("runtime.diagnostics.tail_logs", None)
+            .is_err());
         assert!(!b.enabled());
         assert!(RemoteTaskAccess::new(a.path.clone()).enabled());
         a.update(json!({"enabled": false})).unwrap();

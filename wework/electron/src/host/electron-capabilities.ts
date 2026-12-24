@@ -2326,8 +2326,8 @@ const MAX_REMOTE_TOTAL_BYTES = 4 * 1024 * 1024
 
 function boundedNullableString(value: unknown, field: string, maxChars: number): string | null {
   if (value == null) return null
-  if (typeof value !== 'string' || value.length > maxChars) invalidParam(field)
-  return value
+  if (typeof value !== 'string') invalidParam(field)
+  return value.length > maxChars ? `${value.slice(0, Math.max(0, maxChars - 1))}…` : value
 }
 
 function parseRemoteDeviceLogs(value: unknown): RemoteDeviceLogBundle[] | null {

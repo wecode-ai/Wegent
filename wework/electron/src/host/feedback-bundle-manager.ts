@@ -6,7 +6,11 @@ import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, rename, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { ensureDirectory } from './ensure-directory.js'
-import { REDACTION_RULES, redactFeedbackText } from '../runtime/log-redaction.js'
+import {
+  REDACTION_RULES,
+  SENSITIVE_JSON_KEY_PATTERN,
+  redactFeedbackText,
+} from '../runtime/log-redaction.js'
 import {
   collectChildLogDirectories,
   collectDiagnosticsSubdirectories,
@@ -512,11 +516,7 @@ function redactJson(value: unknown): unknown {
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
-        /^(authorization|cookie|api[_-]?key|access[_-]?token|refresh[_-]?token|password)$/i.test(
-          key
-        )
-          ? '[REDACTED]'
-          : redactJson(item),
+        SENSITIVE_JSON_KEY_PATTERN.test(key) ? '[REDACTED]' : redactJson(item),
       ])
     )
   }

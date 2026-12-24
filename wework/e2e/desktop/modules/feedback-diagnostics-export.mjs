@@ -7,6 +7,7 @@ const OVERSIZED_LOG = 'oversized-e2e.log'
 const OVERSIZED_ROTATED_1 = 'oversized-e2e.log.1'
 const OVERSIZED_ROTATED_2 = 'oversized-e2e.log.2'
 const SYMLINK_LOG = 'symlink-escape.log'
+const JUNCTION_DIAG_DIR = 'junction-escape'
 const ARCHIVE_OVERSIZED = `logs/app/${OVERSIZED_LOG}`
 const ARCHIVE_DIAGNOSTIC = 'logs/diagnostics/e2e-snapshot/summary.json'
 const ARCHIVE_SUBPROCESS = 'logs/subprocesses/codex/e2e-codex.log'
@@ -26,56 +27,80 @@ export async function verifyLocalFeedbackDiagnosticsExport(
   { electronUserDataDirectory, executorHome, uiTimeoutMs }
 ) {
   const logsDir = join(electronUserDataDirectory, 'logs')
-  const diagDir = join(electronUserDataDirectory, 'diagnostics', 'e2e-snapshot')
+  const diagRootDir = join(electronUserDataDirectory, 'diagnostics')
+  const diagDir = join(diagRootDir, 'e2e-snapshot')
   const codexLogDir = join(executorHome, 'codex', 'log')
   const oversizedPath = join(logsDir, OVERSIZED_LOG)
   const rotated1Path = join(logsDir, OVERSIZED_ROTATED_1)
   const rotated2Path = join(logsDir, OVERSIZED_ROTATED_2)
   const outsideTargetPath = join(electronUserDataDirectory, '.e2e-outside-secret.log')
+  const outsideDirPath = join(electronUserDataDirectory, '.e2e-outside-diag-dir')
   const symlinkPath = join(logsDir, SYMLINK_LOG)
+  const junctionPath = join(diagRootDir, JUNCTION_DIAG_DIR)
   const diagFilePath = join(diagDir, 'summary.json')
   const codexLogPath = join(codexLogDir, 'e2e-codex.log')
+  const isWindows = process.platform === 'win32'
 
-  await mkdir(logsDir, { recursive: true })
-  await mkdir(diagDir, { recursive: true })
-  await mkdir(codexLogDir, { recursive: true })
-
-  // Exceed the 5 MiB per-family tail budget so the manager tails the newest bytes without failing.
-  const fillerLine = `${'E2E_LOG_FILLER_LINE_'.repeat(5)}\n`
-  const fillerChunk = fillerLine.repeat(56_000)
-  const tailLines = [
-    `Authorization: Bearer ${SYNTHETIC_BEARER}`,
-    `x-acs-dingtalk-access-token: ${SYNTHETIC_DING_TOKEN}`,
-    `jwt=${SYNTHETIC_JWT} key=${SYNTHETIC_OPENAI_KEY}`,
-    `url=https://api.example.com/hook?access_token=${SYNTHETIC_QUERY_SECRET}&page=1`,
-    `contact=${SYNTHETIC_EMAIL} path=/Users/tester/secret-repo`,
-    TAIL_MARKER,
-  ].join('\n')
-  await writeFile(oversizedPath, `${START_MARKER}\n${fillerChunk}${tailLines}\n`, 'utf8')
-  await writeFile(rotated1Path, 'ROTATED_ONE_SHOULD_BE_SKIPPED\n'.repeat(100), 'utf8')
-  await writeFile(rotated2Path, 'ROTATED_TWO_SHOULD_BE_SKIPPED\n', 'utf8')
-  await writeFile(outsideTargetPath, 'OUTSIDE_SYMLINK_SECRET\n', 'utf8')
-  await rm(symlinkPath, { force: true })
-  await symlink(outsideTargetPath, symlinkPath)
-  await writeFile(
-    diagFilePath,
-    JSON.stringify({ status: 'ok', contact: SYNTHETIC_EMAIL, root: '/Users/tester/diag-root' }),
-    'utf8'
-  )
-  await writeFile(
-    codexLogPath,
-    `Authorization: Bearer ${SYNTHETIC_BEARER}\nworkspace=/home/tester/codex-work\nCODEX_SUBPROCESS_MARKER\n`,
-    'utf8'
-  )
-
-  const extractionDirectory = await mkdtemp(
-    join(electronUserDataDirectory, '.feedback-diagnostics-export-')
-  )
+  let extractionDirectory = null
   try {
+    await mkdir(logsDir, { recursive: true })
+    await mkdir(diagDir, { recursive: true })
+    await mkdir(codexLogDir, { recursive: true })
+
+    // Exceed the 5 MiB per-family tail budget so the manager tails the newest bytes without failing.
+    const fillerLine = `${'E2E_LOG_FILLER_LINE_'.repeat(5)}\n`
+    const fillerChunk = fillerLine.repeat(56_000)
+    const tailLines = [
+      `Authorization: Bearer ${SYNTHETIC_BEARER}`,
+      `x-acs-dingtalk-access-token: ${SYNTHETIC_DING_TOKEN}`,
+      `jwt=${SYNTHETIC_JWT} key=${SYNTHETIC_OPENAI_KEY}`,
+      `url=https://api.example.com/hook?access_token=${SYNTHETIC_QUERY_SECRET}&page=1`,
+      `db=postgres://admin:pg-e2e-secret@db.local:5432/app`,
+      `contact=${SYNTHETIC_EMAIL} path=/Users/tester/secret-repo`,
+      TAIL_MARKER,
+    ].join('\n')
+    await writeFile(oversizedPath, `${START_MARKER}\n${fillerChunk}${tailLines}\n`, 'utf8')
+    await writeFile(rotated1Path, 'ROTATED_ONE_SHOULD_BE_SKIPPED\n'.repeat(100), 'utf8')
+    await writeFile(rotated2Path, 'ROTATED_TWO_SHOULD_BE_SKIPPED\n'.repeat(100), 'utf8')
+    await writeFile(
+      diagFilePath,
+      JSON.stringify({ status: 'ok', contact: SYNTHETIC_EMAIL, root: '/Users/tester/diag-root' }),
+      'utf8'
+    )
+    await writeFile(
+      codexLogPath,
+      `Authorization: Bearer ${SYNTHETIC_BEARER}\nworkspace=/home/tester/codex-work\nCODEX_SUBPROCESS_MARKER\n`,
+      'utf8'
+    )
+
+    if (isWindows) {
+      // Standard Windows runners reject bare file symlinks with EPERM; directory junctions work unprivileged.
+      await mkdir(outsideDirPath, { recursive: true })
+      await writeFile(
+        join(outsideDirPath, 'outside-secret.json'),
+        '{"secret":"OUTSIDE_JUNCTION_SECRET"}\n',
+        'utf8'
+      )
+      await rm(junctionPath, { recursive: true, force: true })
+      await symlink(outsideDirPath, junctionPath, 'junction')
+    } else {
+      await writeFile(outsideTargetPath, 'OUTSIDE_SYMLINK_SECRET\n', 'utf8')
+      await rm(symlinkPath, { force: true })
+      await symlink(outsideTargetPath, symlinkPath)
+    }
+
+    extractionDirectory = await mkdtemp(
+      join(electronUserDataDirectory, '.feedback-diagnostics-export-')
+    )
+
     await control.command('navigate', 'body', { value: '/' })
     await control.command('waitFor', '[data-testid="topnav-feedback-button"]', {
       timeoutMs: uiTimeoutMs,
     })
+
+    // Deterministically record a failed HTTP request and controlled frontend runtime error.
+    await control.command('emitFeedbackDiagnosticFixture', 'body')
+
     await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
     await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
     await control.command('waitFor', '[data-testid="task-feedback-note"]', {
@@ -157,6 +182,7 @@ export async function verifyLocalFeedbackDiagnosticsExport(
       SYNTHETIC_JWT,
       SYNTHETIC_OPENAI_KEY,
       SYNTHETIC_QUERY_SECRET,
+      'pg-e2e-secret',
       SYNTHETIC_EMAIL,
       '/Users/tester',
     ]) {
@@ -172,9 +198,18 @@ export async function verifyLocalFeedbackDiagnosticsExport(
     await assert.rejects(stat(join(extractionDirectory, `logs/app/${OVERSIZED_ROTATED_2}`)), {
       code: 'ENOENT',
     })
-    await assert.rejects(stat(join(extractionDirectory, `logs/app/${SYMLINK_LOG}`)), {
-      code: 'ENOENT',
-    })
+    if (isWindows) {
+      await assert.rejects(
+        stat(
+          join(extractionDirectory, `logs/diagnostics/${JUNCTION_DIAG_DIR}/outside-secret.json`)
+        ),
+        { code: 'ENOENT' }
+      )
+    } else {
+      await assert.rejects(stat(join(extractionDirectory, `logs/app/${SYMLINK_LOG}`)), {
+        code: 'ENOENT',
+      })
+    }
 
     const exportedDiag = await readFile(join(extractionDirectory, ARCHIVE_DIAGNOSTIC), 'utf8')
     assert.equal(exportedDiag.includes(SYNTHETIC_EMAIL), false)
@@ -185,6 +220,50 @@ export async function verifyLocalFeedbackDiagnosticsExport(
     assert.ok(exportedSubprocess.includes('CODEX_SUBPROCESS_MARKER'))
     assert.equal(exportedSubprocess.includes(SYNTHETIC_BEARER), false)
     assert.ok(exportedSubprocess.includes('~/codex-work'))
+
+    // Both webview diagnostics JSON files must be deterministically exported and redacted.
+    const rawNetworkDiag = await readFile(
+      join(extractionDirectory, 'logs/webview/network-diagnostics.json'),
+      'utf8'
+    )
+    assert.equal(
+      rawNetworkDiag.includes('e2e-query-secret-999'),
+      false,
+      'network-diagnostics.json leaked query secret'
+    )
+    const parsedNetworkDiag = JSON.parse(rawNetworkDiag)
+    assert.equal(parsedNetworkDiag.schemaVersion, 1)
+    assert.ok(
+      parsedNetworkDiag.events.some(event =>
+        String(event.path ?? '').includes('/e2e-feedback-diagnostics-probe')
+      ),
+      `Expected controlled failed HTTP probe in network-diagnostics.json; events=${JSON.stringify(parsedNetworkDiag.events)}`
+    )
+    for (const event of parsedNetworkDiag.events) {
+      assert.equal(
+        String(event.path ?? '').includes('?'),
+        false,
+        `Network diagnostic path leaked query params: ${event.path}`
+      )
+    }
+
+    const rawRuntimeErrors = await readFile(
+      join(extractionDirectory, 'logs/webview/runtime-errors.json'),
+      'utf8'
+    )
+    assert.equal(
+      rawRuntimeErrors.includes('e2e-console-secret-888'),
+      false,
+      'runtime-errors.json leaked console secret'
+    )
+    const parsedRuntimeErrors = JSON.parse(rawRuntimeErrors)
+    assert.equal(parsedRuntimeErrors.schemaVersion, 1)
+    assert.ok(
+      parsedRuntimeErrors.events.some(event =>
+        String(event.message ?? '').includes('E2E_CONTROLLED_RUNTIME_ERROR_MARKER')
+      ),
+      `Expected controlled runtime error in runtime-errors.json; events=${JSON.stringify(parsedRuntimeErrors.events)}`
+    )
 
     const redactionReport = JSON.parse(
       await readFile(join(extractionDirectory, 'redaction-report.json'), 'utf8')
@@ -199,15 +278,19 @@ export async function verifyLocalFeedbackDiagnosticsExport(
       timeoutMs: uiTimeoutMs,
     })
     console.log(
-      '[desktop-e2e] PASS local feedback diagnostics: oversized tail, rotated budget, diagnostics, subprocesses and redaction'
+      '[desktop-e2e] PASS local feedback diagnostics: oversized tail, rotated budget, diagnostics, subprocesses, webview JSONs and redaction'
     )
   } finally {
-    await rm(extractionDirectory, { recursive: true, force: true })
+    if (extractionDirectory) {
+      await rm(extractionDirectory, { recursive: true, force: true })
+    }
     await rm(oversizedPath, { force: true })
     await rm(rotated1Path, { force: true })
     await rm(rotated2Path, { force: true })
     await rm(symlinkPath, { force: true })
     await rm(outsideTargetPath, { force: true })
+    await rm(junctionPath, { recursive: true, force: true })
+    await rm(outsideDirPath, { recursive: true, force: true })
     await rm(diagDir, { recursive: true, force: true })
     await rm(codexLogPath, { force: true })
   }

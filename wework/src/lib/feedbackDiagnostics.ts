@@ -193,10 +193,10 @@ export function recordRuntimeErrorDiagnostic(
 const MAX_SERIALIZE_DEPTH = 3
 const MAX_SERIALIZE_KEYS = 32
 
-function safeSerializeDiagnosticValue(value: unknown): string {
+function safeSerializeDiagnosticValue(value: unknown, maxChars = MAX_MESSAGE_CHARS): string {
   const seen = new WeakSet<object>()
   const parts: string[] = []
-  let charBudget = MAX_MESSAGE_CHARS
+  let charBudget = Math.max(0, maxChars)
 
   const append = (chunk: string): boolean => {
     if (charBudget <= 0) return false
@@ -256,16 +256,30 @@ function safeSerializeDiagnosticValue(value: unknown): string {
 
 function formatConsoleArgs(args: unknown[]): string {
   const parts: string[] = []
-  let total = 0
+  let remaining = MAX_MESSAGE_CHARS
   for (const arg of args) {
-    if (total >= MAX_MESSAGE_CHARS) break
+    if (remaining <= 0) break
+    const separator = parts.length > 0 ? 1 : 0
+    const sliceBudget = remaining - separator
+    if (sliceBudget <= 0) break
     let chunk: string
-    if (typeof arg === 'string') chunk = arg
-    else if (arg instanceof Error) chunk = `${arg.name}: ${arg.message}`
-    else if (arg && typeof arg === 'object') chunk = safeSerializeDiagnosticValue(arg)
-    else chunk = String(arg)
+    if (typeof arg === 'string') {
+      chunk = arg.length > sliceBudget ? truncateDiagnosticText(arg, sliceBudget) : arg
+    } else if (arg instanceof Error) {
+      const prefix = `${arg.name}: `
+      const message =
+        arg.message.length > Math.max(0, sliceBudget - prefix.length)
+          ? truncateDiagnosticText(arg.message, Math.max(0, sliceBudget - prefix.length))
+          : arg.message
+      chunk = `${prefix}${message}`
+    } else if (arg && typeof arg === 'object') {
+      chunk = safeSerializeDiagnosticValue(arg, sliceBudget)
+    } else {
+      const text = String(arg)
+      chunk = text.length > sliceBudget ? truncateDiagnosticText(text, sliceBudget) : text
+    }
     parts.push(chunk)
-    total += chunk.length + 1
+    remaining -= separator + chunk.length
   }
   return truncateDiagnosticText(parts.join(' '), MAX_MESSAGE_CHARS)
 }

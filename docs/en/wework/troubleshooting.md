@@ -199,7 +199,7 @@ Select **Report a problem** in the upper-right corner of any Wework desktop page
 
 Optional information behaves as follows:
 
-- **Diagnostics** (on by default): Tail-bounded Wework, local executor, and subprocess logs, local diagnostic files, recent failed/slow request and frontend runtime error diagnostics, plus Wework version and system information. When cloud or remote devices are connected, you can also include tail logs from a selected remote device inside the Diagnostics section (auto-preselected from the active task or view when applicable; unreachable devices record a warning without blocking export). No conversation content and low privacy risk; turn it off when it is not needed.
+- **Diagnostics** (on by default): Tail-bounded Wework, local executor, and subprocess logs, local diagnostic files, recent failed/slow request and frontend runtime error diagnostics, plus Wework version and system information. When cloud or remote devices are connected, you can also include tail logs from a selected remote device inside the Diagnostics section (auto-preselected from the active task or view when applicable; unreachable devices record a warning without blocking export). Does not include verbatim conversation history and automatically redacts common credentials, tokens, emails, and user home paths, though subprocess or remote logs may still contain command or environment details; review the preview before sharing or turn it off when not needed.
 - **Task context** (off by default): Verbatim conversation history and a full window screenshot. May include business discussions, code, or anything visible on screen; review before including.
 - **User attachments**: Only files you pasted or selected yourself; they may contain private information.
 

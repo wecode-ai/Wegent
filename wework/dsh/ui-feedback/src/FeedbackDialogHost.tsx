@@ -9,7 +9,6 @@ import {
 } from '@/components/layout/activePaneDiagnostics'
 import { useDshClientContext } from '@/features/dsh-runtime/DshClientContext'
 import { registerDshCommand } from '@/features/dsh-runtime/dshExtensions'
-import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import { reportApplicationMenuCapabilities } from '@/desktop/applicationMenu'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -41,12 +40,9 @@ export default function FeedbackDialogHost() {
         if (active.current) return
         const pane = captureActivePaneDiagnostics()
         const remoteProvider = captureFeedbackRemoteRuntimeProvider()
-        const localDeviceId = getKnownLocalExecutorDeviceId()
         const remoteDevices = (remoteProvider?.getDevices() ?? []).filter(
           device =>
-            device.deviceType === 'cloud' ||
-            device.deviceType === 'remote' ||
-            (device.deviceType === 'app' && device.deviceId !== localDeviceId)
+            !device.isLocal && (device.deviceType === 'cloud' || device.deviceType === 'remote')
         )
         active.current = {
           pane,

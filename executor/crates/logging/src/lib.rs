@@ -11,6 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Mutex, OnceLock,
     },
+    time::{Duration, Instant},
 };
 
 use chrono::Local;
@@ -22,6 +23,8 @@ pub mod project_index_diagnostics;
 const DEFAULT_LOG_FILE_NAME: &str = "executor.log";
 const BYTES_PER_MIB: u64 = 1024 * 1024;
 const RING_BUFFER_MAX_BYTES: usize = 512 * 1024;
+const RECOVERY_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+const DEFAULT_MAX_ROTATED_BACKUPS_TO_SCAN: u32 = 5;
 
 static ROLLING_LOGGER: OnceLock<Mutex<Option<RollingLogFile>>> = OnceLock::new();
 static RECENT_LOG_BUFFER: OnceLock<Mutex<RecentLogRingBuffer>> = OnceLock::new();
@@ -33,6 +36,7 @@ struct RecentLogRingBuffer {
     bytes: VecDeque<u8>,
     ever_dropped: bool,
     dropped_bytes: u64,
+    last_recovery_attempt: Option<Instant>,
 }
 
 impl Default for RecentLogRingBuffer {
@@ -41,6 +45,7 @@ impl Default for RecentLogRingBuffer {
             bytes: VecDeque::with_capacity(RING_BUFFER_MAX_BYTES),
             ever_dropped: false,
             dropped_bytes: 0,
+            last_recovery_attempt: None,
         }
     }
 }
@@ -76,25 +81,64 @@ impl RecentLogRingBuffer {
         self.bytes.push_back(b'\n');
     }
 
-    fn snapshot_lines(&self) -> Vec<String> {
+    fn should_attempt_recovery(&self, now: Instant) -> bool {
+        self.last_recovery_attempt.is_none_or(|previous| {
+            now.saturating_duration_since(previous) >= RECOVERY_RETRY_INTERVAL
+        })
+    }
+
+    fn note_recovery_failure(&mut self, now: Instant) {
+        self.last_recovery_attempt = Some(now);
+    }
+
+    fn peek_front_line(&self) -> Option<(String, usize)> {
         if self.bytes.is_empty() {
-            return Vec::new();
+            return None;
         }
-        let (first, second) = self.bytes.as_slices();
-        let mut raw = Vec::with_capacity(self.bytes.len());
-        raw.extend_from_slice(first);
-        raw.extend_from_slice(second);
+        let mut line_len = 0usize;
+        let mut raw = Vec::new();
+        for &byte in &self.bytes {
+            line_len += 1;
+            if byte == b'\n' {
+                break;
+            }
+            raw.push(byte);
+        }
         let text = match String::from_utf8(raw) {
             Ok(valid) => valid,
             Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
         };
-        text.lines().map(ToOwned::to_owned).collect()
+        Some((text, line_len))
     }
 
-    fn clear(&mut self) {
-        self.bytes.clear();
+    fn pop_front_bytes(&mut self, count: usize) {
+        let remove = count.min(self.bytes.len());
+        self.bytes.drain(..remove);
+        if self.bytes.is_empty() {
+            self.ever_dropped = false;
+            self.dropped_bytes = 0;
+            self.last_recovery_attempt = None;
+        }
+    }
+
+    fn flush_into<F>(&mut self, now: Instant, mut write_line: F) -> bool
+    where
+        F: FnMut(&str) -> io::Result<()>,
+    {
+        if !self.should_attempt_recovery(now) {
+            return false;
+        }
+        while let Some((line, byte_len)) = self.peek_front_line() {
+            if write_line(&line).is_err() {
+                self.note_recovery_failure(now);
+                return false;
+            }
+            self.pop_front_bytes(byte_len);
+        }
         self.ever_dropped = false;
         self.dropped_bytes = 0;
+        self.last_recovery_attempt = None;
+        true
     }
 
     fn tail(&self, max_bytes: usize) -> Option<ExecutorLogTail> {
@@ -144,7 +188,7 @@ impl RecentLogRingBuffer {
         Some(ExecutorLogTail {
             content: text,
             truncated,
-            source_bytes: total as u64,
+            source_bytes: (total as u64).saturating_add(self.dropped_bytes),
         })
     }
 }
@@ -332,22 +376,14 @@ fn format_field_value(value: &str) -> String {
 
 fn write_rolling_log_line(line: &str) {
     let mut logger = rolling_logger().lock().expect("rolling logger lock");
+    let now = Instant::now();
     if let Some(file) = logger.as_mut() {
         if HAS_FALLBACK_ENTRIES.load(Ordering::Acquire) {
             let mut ring = recent_log_buffer().lock().expect("recent log buffer lock");
-            let pending = ring.snapshot_lines();
-            let mut flushed = true;
-            for buffered in &pending {
-                if file.write_line(buffered).is_err() {
-                    flushed = false;
-                    break;
-                }
-            }
-            if !flushed {
+            if !ring.flush_into(now, |buffered| file.write_line(buffered)) {
                 ring.push(line);
                 return;
             }
-            ring.clear();
             HAS_FALLBACK_ENTRIES.store(false, Ordering::Release);
         }
         if file.write_line(line).is_ok() {
@@ -357,6 +393,7 @@ fn write_rolling_log_line(line: &str) {
     drop(logger);
     // Keep a bounded in-memory tail only when file logging is disabled or unavailable.
     let mut ring = recent_log_buffer().lock().expect("recent log buffer lock");
+    ring.note_recovery_failure(now);
     ring.push(line);
     HAS_FALLBACK_ENTRIES.store(true, Ordering::Release);
 }
@@ -373,16 +410,18 @@ pub fn read_recent_executor_log_tail(max_bytes: usize) -> Option<ExecutorLogTail
     if max_bytes == 0 {
         return None;
     }
-    let configured_path = {
+    let configured = {
         let logger = rolling_logger().lock().expect("rolling logger lock");
-        logger.as_ref().map(|file| file.config.path.clone())
+        logger
+            .as_ref()
+            .map(|file| (file.config.path.clone(), file.config.backup_count))
     };
     let ring_tail = {
         let ring = recent_log_buffer().lock().expect("recent log buffer lock");
         ring.tail(max_bytes)
     };
-    if let Some(path) = configured_path {
-        if let Some(file_tail) = read_rolling_family_tail(&path, max_bytes) {
+    if let Some((path, backup_count)) = configured {
+        if let Some(file_tail) = read_rolling_family_tail(&path, backup_count, max_bytes) {
             let Some(fallback) = ring_tail else {
                 return Some(file_tail);
             };
@@ -501,30 +540,77 @@ pub fn read_file_tail(path: &Path, max_bytes: usize) -> io::Result<Option<Execut
     }))
 }
 
-fn read_rolling_family_tail(primary: &Path, max_bytes: usize) -> Option<ExecutorLogTail> {
+fn read_rolling_family_tail(
+    primary: &Path,
+    backup_count: u32,
+    max_bytes: usize,
+) -> Option<ExecutorLogTail> {
     let current = read_file_tail(primary, max_bytes).ok().flatten()?;
     if current.truncated || current.content.len() >= max_bytes {
         return Some(current);
     }
-    let remaining = max_bytes.saturating_sub(current.content.len());
-    let backup = backup_path(primary, 1);
-    if remaining > 0 {
-        if let Ok(Some(previous)) = read_file_tail(&backup, remaining) {
-            if !previous.content.is_empty() {
-                let mut combined = previous.content;
-                if !combined.ends_with('\n') && !current.content.is_empty() {
-                    combined.push('\n');
-                }
-                combined.push_str(&current.content);
-                return Some(ExecutorLogTail {
-                    content: combined,
-                    truncated: previous.truncated,
-                    source_bytes: current.source_bytes.saturating_add(previous.source_bytes),
-                });
+    let max_backups = if backup_count > 0 {
+        backup_count
+    } else {
+        DEFAULT_MAX_ROTATED_BACKUPS_TO_SCAN
+    };
+    let mut remaining = max_bytes.saturating_sub(current.content.len());
+    let mut segments: Vec<String> = Vec::new();
+    let mut truncated = current.truncated;
+    let mut source_bytes = current.source_bytes;
+
+    for index in 1..=max_backups {
+        if remaining == 0 {
+            if backup_path(primary, index).exists() {
+                truncated = true;
             }
+            break;
+        }
+        let backup = backup_path(primary, index);
+        match read_file_tail(&backup, remaining) {
+            Ok(Some(previous)) => {
+                source_bytes = source_bytes.saturating_add(previous.source_bytes);
+                if previous.truncated {
+                    truncated = true;
+                }
+                if !previous.content.is_empty() {
+                    remaining = remaining.saturating_sub(previous.content.len());
+                    segments.push(previous.content);
+                }
+                if previous.truncated {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(_) => break,
         }
     }
-    Some(current)
+
+    if segments.is_empty() {
+        return Some(ExecutorLogTail {
+            content: current.content,
+            truncated,
+            source_bytes,
+        });
+    }
+
+    segments.reverse();
+    let mut combined = String::with_capacity(max_bytes.min(source_bytes as usize));
+    for segment in segments {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&segment);
+    }
+    if !combined.is_empty() && !combined.ends_with('\n') && !current.content.is_empty() {
+        combined.push('\n');
+    }
+    combined.push_str(&current.content);
+    Some(ExecutorLogTail {
+        content: combined,
+        truncated,
+        source_bytes,
+    })
 }
 
 fn rolling_log_config_from_device(config: &DeviceConfig) -> RollingLogConfig {
@@ -618,13 +704,20 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let primary = dir.join("executor.log");
         let rotated = backup_path(&primary, 1);
+        let rotated2 = backup_path(&primary, 2);
+        fs::write(&rotated2, "older-0\n").unwrap();
         fs::write(&rotated, "old-1\nold-2\nold-3\n").unwrap();
         fs::write(&primary, "new-1\nnew-2\n").unwrap();
 
-        let combined = read_rolling_family_tail(&primary, 24).unwrap();
+        let combined = read_rolling_family_tail(&primary, 3, 24).unwrap();
         assert!(combined.content.ends_with("new-1\nnew-2\n"));
         assert!(combined.content.contains("old-3"));
         assert!(combined.truncated);
+
+        let full_family = read_rolling_family_tail(&primary, 3, 128).unwrap();
+        assert!(full_family.content.starts_with("older-0\nold-1\n"));
+        assert!(full_family.content.ends_with("new-1\nnew-2\n"));
+        assert!(!full_family.truncated);
 
         let tight = read_file_tail(&rotated, 10).unwrap().unwrap();
         assert_eq!(tight.content, "old-3\n");
@@ -659,6 +752,54 @@ mod tests {
         assert!(empty_truncated.truncated);
         assert_eq!(empty_truncated.content, "");
         assert!(empty_truncated.source_bytes >= (RING_BUFFER_MAX_BYTES + 16) as u64);
+
+        // source_bytes includes evicted bytes after ring wraparound.
+        let mut evicted = RecentLogRingBuffer::default();
+        let line = "a".repeat(2048);
+        for _ in 0..300 {
+            evicted.push(&line);
+        }
+        let evicted_tail = evicted.tail(4096).unwrap();
+        assert!(evicted_tail.truncated);
+        assert_eq!(evicted_tail.source_bytes, 300 * 2049);
+    }
+
+    #[test]
+    fn fallback_flush_throttles_retries_and_avoids_duplicates_on_partial_failure() {
+        let mut ring = RecentLogRingBuffer::default();
+        ring.push("line-1");
+        ring.push("line-2");
+        ring.push("line-3");
+
+        let start = Instant::now();
+        let mut written = Vec::new();
+        let flushed = ring.flush_into(start, |line| {
+            if line == "line-2" {
+                return Err(io::Error::other("disk full"));
+            }
+            written.push(line.to_owned());
+            Ok(())
+        });
+        assert!(!flushed);
+        assert_eq!(written, vec!["line-1"]);
+
+        // Immediate retry within the cooldown interval is skipped.
+        let mut attempts = 0usize;
+        let throttled = ring.flush_into(start + Duration::from_secs(1), |_| {
+            attempts += 1;
+            Ok(())
+        });
+        assert!(!throttled);
+        assert_eq!(attempts, 0);
+
+        // After the cooldown, remaining lines flush cleanly without duplicating line-1.
+        let recovered = ring.flush_into(start + RECOVERY_RETRY_INTERVAL, |line| {
+            written.push(line.to_owned());
+            Ok(())
+        });
+        assert!(recovered);
+        assert_eq!(written, vec!["line-1", "line-2", "line-3"]);
+        assert!(ring.tail(1024).is_none());
     }
 
     fn temp_executor_home_path(label: &str) -> PathBuf {

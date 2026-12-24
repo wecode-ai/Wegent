@@ -36,7 +36,6 @@ APP_REMOTE_TASK_METHODS = frozenset(
         "runtime.archived_conversations.list",
         "runtime.archived_conversations.unarchive",
         "runtime.archived_conversations.delete",
-        "runtime.diagnostics.tail_logs",
     }
 )
 

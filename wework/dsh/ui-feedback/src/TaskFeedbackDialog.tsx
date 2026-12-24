@@ -143,6 +143,23 @@ export function TaskFeedbackDialog({
 const LOCAL_ONLY_REMOTE_DEVICE = '__local_only__'
 const REMOTE_LOG_TAIL_MAX_BYTES = 512 * 1024
 const REMOTE_LOG_TAIL_TIMEOUT_MS = 6000
+const MAX_REMOTE_METADATA_CHARS = 256
+const MAX_REMOTE_WARNING_CHARS = 1024
+
+function truncateFeedbackMeta(value: string | null | undefined, maxChars: number): string | null {
+  if (value == null) return null
+  return value.length > maxChars ? `${value.slice(0, Math.max(0, maxChars - 1))}…` : value
+}
+
+function matchRemoteDevice(
+  remoteDevices: FeedbackRemoteDevice[],
+  candidateId: string | null | undefined
+): FeedbackRemoteDevice | undefined {
+  if (!candidateId) return undefined
+  return remoteDevices.find(
+    device => device.deviceId === candidateId || device.aliases?.includes(candidateId)
+  )
+}
 
 function TaskFeedbackDialogContent({
   hasActiveTask,
@@ -155,10 +172,8 @@ function TaskFeedbackDialogContent({
 }: Omit<TaskFeedbackDialogProps, 'open'>) {
   const { t, i18n } = useTranslation('common')
   const [selection, setSelection] = useState<FeedbackSelection>(defaultSelection)
-  const [selectedRemoteDeviceId, setSelectedRemoteDeviceId] = useState<string>(() =>
-    activeDeviceId && remoteDevices.some(device => device.deviceId === activeDeviceId)
-      ? activeDeviceId
-      : LOCAL_ONLY_REMOTE_DEVICE
+  const [selectedRemoteDeviceId, setSelectedRemoteDeviceId] = useState<string>(
+    () => matchRemoteDevice(remoteDevices, activeDeviceId)?.deviceId ?? LOCAL_ONLY_REMOTE_DEVICE
   )
   const [note, setNote] = useState('')
   const [attachments, setAttachments] = useState<File[]>([])
@@ -280,48 +295,60 @@ function TaskFeedbackDialogContent({
         ) {
           return []
         }
-        const selectedDevice = remoteDevices.find(
-          device => device.deviceId === selectedRemoteDeviceId
-        )
+        const selectedDevice = matchRemoteDevice(remoteDevices, selectedRemoteDeviceId)
+        const targetDeviceId = selectedDevice?.deviceId ?? selectedRemoteDeviceId
+        const deadlineAt = Date.now() + REMOTE_LOG_TAIL_TIMEOUT_MS
         let timeoutHandle: ReturnType<typeof setTimeout> | null = null
         try {
+          const remainingTimeoutMs = Math.max(1000, deadlineAt - Date.now())
           const remoteResult = await Promise.race([
-            tailRemoteDeviceLogs(selectedRemoteDeviceId, {
+            tailRemoteDeviceLogs(targetDeviceId, {
               maxBytes: REMOTE_LOG_TAIL_MAX_BYTES,
-              timeoutMs: REMOTE_LOG_TAIL_TIMEOUT_MS,
+              timeoutMs: remainingTimeoutMs,
             }),
             new Promise<never>((_resolve, reject) => {
               timeoutHandle = setTimeout(
                 () => reject(new Error('Timed out waiting for remote device logs')),
-                REMOTE_LOG_TAIL_TIMEOUT_MS
+                remainingTimeoutMs
               )
             }),
           ])
           return [
             {
-              deviceId: remoteResult.deviceId || selectedRemoteDeviceId,
-              deviceName: selectedDevice?.name ?? null,
-              executorVersion:
-                remoteResult.executorVersion ?? selectedDevice?.executorVersion ?? null,
-              os: remoteResult.os ?? null,
-              arch: remoteResult.arch ?? null,
+              deviceId:
+                truncateFeedbackMeta(
+                  remoteResult.deviceId || targetDeviceId,
+                  MAX_REMOTE_METADATA_CHARS
+                ) ?? targetDeviceId,
+              deviceName: truncateFeedbackMeta(selectedDevice?.name, MAX_REMOTE_METADATA_CHARS),
+              executorVersion: truncateFeedbackMeta(
+                remoteResult.executorVersion ?? selectedDevice?.executorVersion,
+                MAX_REMOTE_METADATA_CHARS
+              ),
+              os: truncateFeedbackMeta(remoteResult.os, MAX_REMOTE_METADATA_CHARS),
+              arch: truncateFeedbackMeta(remoteResult.arch, MAX_REMOTE_METADATA_CHARS),
               logs: remoteResult.logs,
               warning: null,
             },
           ]
         } catch (remoteError) {
+          const rawWarning =
+            remoteError instanceof Error
+              ? remoteError.message
+              : String(remoteError || 'Remote device logs unavailable')
           return [
             {
-              deviceId: selectedRemoteDeviceId,
-              deviceName: selectedDevice?.name ?? null,
-              executorVersion: selectedDevice?.executorVersion ?? null,
+              deviceId:
+                truncateFeedbackMeta(targetDeviceId, MAX_REMOTE_METADATA_CHARS) ?? targetDeviceId,
+              deviceName: truncateFeedbackMeta(selectedDevice?.name, MAX_REMOTE_METADATA_CHARS),
+              executorVersion: truncateFeedbackMeta(
+                selectedDevice?.executorVersion,
+                MAX_REMOTE_METADATA_CHARS
+              ),
               os: null,
               arch: null,
               logs: [],
-              warning:
-                remoteError instanceof Error
-                  ? remoteError.message
-                  : String(remoteError || 'Remote device logs unavailable'),
+              warning: truncateFeedbackMeta(rawWarning, MAX_REMOTE_WARNING_CHARS),
             },
           ]
         } finally {

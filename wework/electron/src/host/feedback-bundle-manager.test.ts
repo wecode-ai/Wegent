@@ -274,6 +274,14 @@ describe('FeedbackBundleManager', () => {
       'proxy=https://alice:first@second@internal/path',
       "proxy2=https://o'brien:pa'ss@internal/path",
       "proxy3=https://alice:a'b@c@internal/path",
+      'db=postgres://dbadmin:pg-secret@db.internal:5432/app',
+      'cache=redis://:redis-secret@127.0.0.1:6379/0',
+      'sql=mysql://root:my-secret@127.0.0.1:3306/wegent',
+      'safe=http://example.com:8080/public@tag',
+      'error="{\\"Authorization\\":\\"Basic ZGV2OnBhc3M=\\"}"',
+      'error="{\\"Authorization\\":\\"Digest username=\\\\\\"bob\\\\\\", response=\\\\\\"dig-secret\\\\\\"\\"}"',
+      'error="{\\"x-api-key\\":\\"escaped-x-api-key-999\\"}"',
+      '{"access_token":"unclosed-trailing-secret',
       'contact=dev@example.org',
       'mac=/Users/alex/repo linux=/home/alex/repo win=C:\\Users\\alex\\repo',
     ].join('\n')
@@ -294,8 +302,19 @@ describe('FeedbackBundleManager', () => {
     expect(sanitized).not.toContain('first@second')
     expect(sanitized).not.toContain("pa'ss")
     expect(sanitized).not.toContain("a'b@c")
+    expect(sanitized).not.toContain('pg-secret')
+    expect(sanitized).not.toContain('redis-secret')
+    expect(sanitized).not.toContain('my-secret')
+    expect(sanitized).not.toContain('ZGV2OnBhc3M=')
+    expect(sanitized).not.toContain('dig-secret')
+    expect(sanitized).not.toContain('escaped-x-api-key-999')
+    expect(sanitized).not.toContain('unclosed-trailing-secret')
     expect(sanitized).toContain('https://alice:[REDACTED]@internal/path')
     expect(sanitized).toContain("https://o'brien:[REDACTED]@internal/path")
+    expect(sanitized).toContain('postgres://dbadmin:[REDACTED]@db.internal:5432/app')
+    expect(sanitized).toContain('redis://:[REDACTED]@127.0.0.1:6379/0')
+    expect(sanitized).toContain('mysql://root:[REDACTED]@127.0.0.1:3306/wegent')
+    expect(sanitized).toContain('http://example.com:8080/public@tag')
     expect(sanitized).toContain('page=2')
     expect(sanitized).not.toContain('dev@example.org')
     expect(sanitized).toContain('~/repo')
@@ -310,21 +329,28 @@ describe('FeedbackBundleManager', () => {
     await writeFile(join(logDirectory, 'executor.log.1'), 'password=opaque-split-secret-value\n')
 
     const manager = new FeedbackBundleManager({
+      appVersion: () => '1.0.0',
+      downloadsDirectory: () => join(root, 'downloads'),
       channel: new FeedbackChannel(),
       captureScreenshot: async () => null,
       logDirectories: [logDirectory],
       cacheDirectory: join(root, 'cache'),
       maxLogFamilyBytes: 32,
-      collectSystemMetadata: () => ({ appVersion: '1.0.0' }),
     })
 
     const preview = await manager.preview({
       includeRuntimeLogs: true,
-      includeTaskInfo: false,
+      includeTaskInfo: true,
       includeScreenshot: false,
       includeSystemInfo: false,
       note: 'Split credential line check',
-      taskContext: null,
+      taskContext: {
+        token: 'bare-token-secret',
+        secret: 'bare-secret-value',
+        'x-api-key': 'header-key-secret',
+        'x-auth-token': 'header-auth-secret',
+        'x-acs-dingtalk-access-token': 'header-dt-secret',
+      },
       composerDiagnostics: null,
       attachments: [],
     })
@@ -338,6 +364,16 @@ describe('FeedbackBundleManager', () => {
     expect(rotatedEntry?.content).not.toContain('ue-split-secret-value')
     const [, bodyAfterMarker = ''] = (rotatedEntry?.content ?? '').split('\n', 2)
     expect(bodyAfterMarker).toBe('')
+    const taskEntry = preview.entries.find(entry => entry.archivePath === 'context/task.json')
+    for (const leaked of [
+      'bare-token-secret',
+      'bare-secret-value',
+      'header-key-secret',
+      'header-auth-secret',
+      'header-dt-secret',
+    ]) {
+      expect(taskEntry?.content).not.toContain(leaked)
+    }
     await manager.discard(preview.stagingId)
   })
 })

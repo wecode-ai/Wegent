@@ -4,10 +4,12 @@
 
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
 
+use flate2::{write::GzEncoder, Compression};
 use regex::Regex;
 use serde_json::{json, Value};
 use wegent_runtime_logging::{read_file_tail, read_recent_executor_log_tail};
@@ -16,8 +18,11 @@ use super::*;
 
 const DEFAULT_TAIL_MAX_BYTES: usize = 512 * 1024;
 const MIN_TAIL_MAX_BYTES: usize = 4 * 1024;
-const MAX_TAIL_MAX_BYTES: usize = 1024 * 1024;
-const MAX_CHILD_LOG_BYTES: usize = 256 * 1024;
+const MAX_TOTAL_RAW_BYTES: usize = 512 * 1024;
+const MAX_CHILD_LOG_BYTES: usize = 128 * 1024;
+// Match runtime_rpc_encoding.rs:20 (980_000 bytes) with safe headroom for outer RPC envelope fields.
+const RUNTIME_RPC_COMPRESSION_THRESHOLD_BYTES: usize = 512 * 1024;
+const SAFE_TRANSPORT_ENCODED_BYTES: usize = 900_000;
 const ALLOWLISTED_CHILD_LOGS: [&str; 2] = ["space-mcp.log", "wework-browser-mcp.log"];
 
 struct RedactionPatterns {
@@ -40,12 +45,12 @@ fn redaction_patterns() -> &'static RedactionPatterns {
     static PATTERNS: OnceLock<RedactionPatterns> = OnceLock::new();
     PATTERNS.get_or_init(|| RedactionPatterns {
         authorization: Regex::new(
-            r#"(?i)\b(authorization["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:basic|bearer)\s+[A-Za-z0-9._~+/-]+=*|\[REDACTED\]|[^\r\n]+)"#,
+            r#"(?i)((?:\\?["'])?\bauthorization(?:\\?["'])?\s*[:=]\s*)(?:\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\")?|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|(?:basic|bearer)\s+[A-Za-z0-9._~+/-]+=*|\[REDACTED\]|[^\r\n]+)"#,
         )
         .expect("authorization regex"),
         bearer: Regex::new(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+").expect("bearer regex"),
         quoted_credential_pair: Regex::new(
-            r#"(?i)((?:\\?["'])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|secret|token|set-cookie|cookie)(?:\\?["'])?\s*[:=]\s*)(?:\\"(?:\\\\.|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"#,
+            r#"(?i)((?:\\?["'])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|secret|token|set-cookie|cookie)(?:\\?["'])?\s*[:=]\s*)(?:\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\")?|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?)"#,
         )
         .expect("quoted_credential_pair regex"),
         cookie_header: Regex::new(r"(?i)\b((?:set-)?cookie\s*:\s*)[^\r\n]+")
@@ -54,7 +59,7 @@ fn redaction_patterns() -> &'static RedactionPatterns {
             r#"(?i)(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|secret|token|cookie)["']?\s*[:=]\s*)[^\s,"'&;}\r\n]+"#,
         )
         .expect("credential_pair regex"),
-        url_userinfo: Regex::new(r#"(?i)(https?://[^\s/:@"<>]+:)[^\s/?#"<>]+@"#)
+        url_userinfo: Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]{1,15}://[^\s/@"<>]*:)[^\s/?#"<>]+@"#)
             .expect("url_userinfo regex"),
         query_secret: Regex::new(
             r#"(?i)([?&](?:token|access_token|refresh_token|auth|auth_token|code|ticket|key|api_key|secret|sig|signature|password)=)[^&\s#"']+"#,
@@ -67,7 +72,7 @@ fn redaction_patterns() -> &'static RedactionPatterns {
         )
         .expect("prefixed_key regex"),
         sensitive_header: Regex::new(
-            r#"(?i)\b((?:x-acs-dingtalk-access-token|x-api-key|x-auth-token)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,"';}\r\n]+)"#,
+            r#"(?i)((?:\\?["'])?\b(?:x-acs-dingtalk-access-token|x-api-key|x-auth-token)(?:\\?["'])?\s*[:=]\s*)(?:\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\")?|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\s,"';}\r\n]+)"#,
         )
         .expect("sensitive_header regex"),
         email: Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
@@ -128,40 +133,43 @@ fn resolve_executor_logs_dir(executor_home: &Path, configured_log_dir: Option<&P
         .unwrap_or_else(|| executor_home.join("logs"))
 }
 
-fn collect_diagnostics_logs(
-    executor_home: &Path,
-    configured_log_dir: Option<&Path>,
-    max_bytes: usize,
-) -> Vec<Value> {
-    let mut logs = Vec::new();
-    let mut remaining_total = (max_bytes.saturating_mul(2)).min(1_536 * 1024);
-    if let Some(tail) = read_recent_executor_log_tail(max_bytes.min(remaining_total)) {
-        let cap = max_bytes.min(remaining_total);
-        let (redacted, post_truncated) =
-            bound_redacted_tail(redact_diagnostic_text(&tail.content), cap);
-        remaining_total = remaining_total.saturating_sub(redacted.len());
-        logs.push(json!({
-            "name": "executor.log",
-            "content": redacted,
-            "truncated": tail.truncated || post_truncated,
-            "sourceBytes": tail.source_bytes,
-        }));
-    }
+fn resolve_claude_home(executor_home: &Path) -> PathBuf {
+    std::env::var_os("WEGENT_CLAUDE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| executor_home.join("claude"))
+}
 
-    let child_cap = (max_bytes / 2).min(MAX_CHILD_LOG_BYTES);
-    let logs_dir = resolve_executor_logs_dir(executor_home, configured_log_dir);
+struct DiagnosticLogSources<'a> {
+    executor_home: &'a Path,
+    configured_log_dir: Option<&'a Path>,
+    codex_home: &'a Path,
+    claude_home: &'a Path,
+}
+
+fn collect_diagnostics_logs(sources: &DiagnosticLogSources<'_>, max_bytes: usize) -> Vec<Value> {
+    let total_budget = max_bytes.clamp(MIN_TAIL_MAX_BYTES, MAX_TOTAL_RAW_BYTES);
+    let mut mcp_budget = (total_budget * 15 / 100).min(MAX_CHILD_LOG_BYTES);
+    let mut codex_budget = (total_budget * 20 / 100).min(MAX_CHILD_LOG_BYTES);
+    let mut claude_budget = (total_budget * 15 / 100).min(MAX_CHILD_LOG_BYTES);
+
+    let mut child_logs = Vec::new();
+    let mut child_bytes_used = 0usize;
+
+    let logs_dir = resolve_executor_logs_dir(sources.executor_home, sources.configured_log_dir);
     for file_name in ALLOWLISTED_CHILD_LOGS {
-        if remaining_total == 0 {
+        if mcp_budget == 0 {
             break;
         }
         let candidate = logs_dir.join(file_name);
-        let cap = child_cap.min(remaining_total);
-        if let Ok(Some(tail)) = read_file_tail(&candidate, cap) {
+        if let Ok(Some(tail)) = read_file_tail(&candidate, mcp_budget) {
             if !tail.content.is_empty() || tail.truncated {
                 let (redacted, post_truncated) =
-                    bound_redacted_tail(redact_diagnostic_text(&tail.content), cap);
-                remaining_total = remaining_total.saturating_sub(redacted.len());
-                logs.push(json!({
+                    bound_redacted_tail(redact_diagnostic_text(&tail.content), mcp_budget);
+                let used = redacted.len();
+                mcp_budget = mcp_budget.saturating_sub(used);
+                child_bytes_used = child_bytes_used.saturating_add(used);
+                child_logs.push(json!({
                     "name": file_name,
                     "content": redacted,
                     "truncated": tail.truncated || post_truncated,
@@ -171,24 +179,123 @@ fn collect_diagnostics_logs(
         }
     }
 
-    let child_subdirs: [(&str, PathBuf); 2] = [
-        (
-            "subprocesses/codex",
-            executor_home.join("codex").join("log"),
-        ),
-        (
-            "subprocesses/claude",
-            executor_home.join("claude").join("logs"),
-        ),
-    ];
-    for (prefix, dir) in child_subdirs {
-        if remaining_total == 0 {
-            break;
-        }
-        collect_recent_dir_logs(&dir, prefix, child_cap, 2, &mut remaining_total, &mut logs);
-    }
+    let codex_before = codex_budget;
+    collect_recent_dir_logs(
+        &sources.codex_home.join("log"),
+        "subprocesses/codex",
+        codex_budget,
+        2,
+        &mut codex_budget,
+        &mut child_logs,
+    );
+    child_bytes_used = child_bytes_used.saturating_add(codex_before.saturating_sub(codex_budget));
 
+    let claude_before = claude_budget;
+    collect_recent_dir_logs(
+        &sources.claude_home.join("logs"),
+        "subprocesses/claude",
+        claude_budget,
+        2,
+        &mut claude_budget,
+        &mut child_logs,
+    );
+    child_bytes_used = child_bytes_used.saturating_add(claude_before.saturating_sub(claude_budget));
+
+    // Give executor.log at least 50% of the total budget, plus any unused child quota.
+    let executor_budget = total_budget.saturating_sub(child_bytes_used);
+    let mut logs = Vec::with_capacity(child_logs.len() + 1);
+    if executor_budget > 0 {
+        if let Some(tail) = read_recent_executor_log_tail(executor_budget) {
+            let (redacted, post_truncated) =
+                bound_redacted_tail(redact_diagnostic_text(&tail.content), executor_budget);
+            logs.push(json!({
+                "name": "executor.log",
+                "content": redacted,
+                "truncated": tail.truncated || post_truncated,
+                "sourceBytes": tail.source_bytes,
+            }));
+        }
+    }
+    logs.extend(child_logs);
     logs
+}
+
+fn build_response_payload(device_id: &str, logs: &[Value]) -> Value {
+    json!({
+        "deviceId": device_id,
+        "executorVersion": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "logs": logs,
+    })
+}
+
+fn estimated_runtime_rpc_encoded_bytes(response: &Value) -> usize {
+    let Ok(raw) = serde_json::to_vec(response) else {
+        return usize::MAX;
+    };
+    if raw.len() <= RUNTIME_RPC_COMPRESSION_THRESHOLD_BYTES {
+        return raw.len();
+    }
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    if encoder.write_all(&raw).is_err() {
+        return usize::MAX;
+    }
+    let Ok(compressed) = encoder.finish() else {
+        return usize::MAX;
+    };
+    let envelope = json!({
+        "__runtimeRpcEncoding": "gzip+base64+json",
+        "payload": "",
+        "rawBytes": raw.len(),
+        "compressedBytes": compressed.len(),
+    });
+    serde_json::to_vec(&envelope)
+        .ok()
+        .and_then(|bytes| {
+            bytes
+                .len()
+                .checked_add(base64::encoded_len(compressed.len(), true)?)
+        })
+        .unwrap_or(usize::MAX)
+}
+
+fn enforce_transport_encoded_budget(device_id: &str, logs: &mut [Value], max_encoded_bytes: usize) {
+    // Bound worst-case high-entropy or escape-heavy logs so runtime_rpc_encoding never rejects the response.
+    for _ in 0..16 {
+        let encoded_bytes =
+            estimated_runtime_rpc_encoded_bytes(&build_response_payload(device_id, logs));
+        if encoded_bytes <= max_encoded_bytes {
+            return;
+        }
+        let Some((largest_index, largest_len)) = logs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                let len = entry["content"].as_str().map(str::len).unwrap_or(0);
+                (len > 0).then_some((index, len))
+            })
+            .max_by_key(|(_, len)| *len)
+        else {
+            return;
+        };
+        let target_len = if encoded_bytes == usize::MAX || largest_len <= 1024 {
+            largest_len / 2
+        } else {
+            let scaled = largest_len
+                .saturating_mul(max_encoded_bytes)
+                .checked_div(encoded_bytes)
+                .unwrap_or(largest_len / 2);
+            scaled.min(largest_len.saturating_sub(largest_len / 4))
+        };
+        let current = logs[largest_index]["content"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        let (trimmed, _) = bound_redacted_tail(current, target_len);
+        logs[largest_index]["content"] = Value::String(trimmed);
+        logs[largest_index]["truncated"] = Value::Bool(true);
+    }
 }
 
 fn collect_recent_dir_logs(
@@ -256,27 +363,36 @@ impl RuntimeWorkRpcHandler {
             .as_u64()
             .map(|value| value as usize)
             .unwrap_or(DEFAULT_TAIL_MAX_BYTES);
-        let max_bytes = requested.clamp(MIN_TAIL_MAX_BYTES, MAX_TAIL_MAX_BYTES);
+        let max_bytes = requested.clamp(MIN_TAIL_MAX_BYTES, MAX_TOTAL_RAW_BYTES);
         let executor_home = crate::config::paths::executor_home();
+        let codex_home = crate::config::paths::wework_codex_home();
+        let claude_home = resolve_claude_home(&executor_home);
         let configured_log_dir = std::env::var("WEGENT_EXECUTOR_LOG_DIR")
             .ok()
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
         let device_id = self.device_id.clone();
+        let response_device_id = device_id.clone();
         let logs = tokio::task::spawn_blocking(move || {
-            collect_diagnostics_logs(&executor_home, configured_log_dir.as_deref(), max_bytes)
+            let sources = DiagnosticLogSources {
+                executor_home: &executor_home,
+                configured_log_dir: configured_log_dir.as_deref(),
+                codex_home: &codex_home,
+                claude_home: &claude_home,
+            };
+            let mut logs = collect_diagnostics_logs(&sources, max_bytes);
+            enforce_transport_encoded_budget(
+                &response_device_id,
+                &mut logs,
+                SAFE_TRANSPORT_ENCODED_BYTES,
+            );
+            logs
         })
         .await
         .map_err(|error| AppIpcError::new("diagnostics_failed", error.to_string()))?;
 
-        Ok(json!({
-            "deviceId": device_id,
-            "executorVersion": env!("CARGO_PKG_VERSION"),
-            "os": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "logs": logs,
-        }))
+        Ok(build_response_payload(&device_id, &logs))
     }
 }
 
@@ -288,6 +404,12 @@ mod tests {
     fn redacts_tokens_jwt_emails_query_secrets_and_home_paths() {
         let raw = concat!(
             "Authorization: Bearer secret-bearer-123\n",
+            "Authorization: Basic dXNlcjpzZWNyZXQ=\n",
+            "Authorization: Digest username=\"alice\", response=\"digest-secret-999\"\n",
+            "{\"headers\":{\"authorization\":\"Basic ZGV2OnBhc3M=\"}}\n",
+            "error=\"{\\\"Authorization\\\":\\\"Basic ZGV2OnBhc3My\\\"}\"\n",
+            "error=\"{\\\"Authorization\\\":\\\"Digest username=\\\\\\\"bob\\\\\\\", response=\\\\\\\"dig-2\\\"\\\"}\"\n",
+            "error=\"{\\\"x-api-key\\\":\\\"escaped-api-key-999\\\"}\"\n",
             "x-acs-dingtalk-access-token: dt-token-999\n",
             "token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.signature123456\n",
             "key=sk-1234567890abcdefghij\n",
@@ -295,29 +417,55 @@ mod tests {
             "https://alice:first@second@internal/path\n",
             "https://o'brien:pa'ss@internal/path\n",
             "https://alice:a'b@c@internal/path\n",
+            "postgres://dbadmin:pg-s3cr3t@db.internal:5432/app\n",
+            "redis://:redis-s3cr3t@127.0.0.1:6379/0\n",
+            "mysql://root:my-s3cr3t@127.0.0.1:3306/wegent\n",
+            "http://example.com:8080/public@tag\n",
             "error=\"token=\\\"escaped secret value\\\"\"\n",
             "error=\"{\\\"token\\\":\\\"escaped json secret\\\"}\"\n",
-            "contact alice.smith@example.com at /home/alice/project and /Users/bob/work\n",
+            "{\"access_token\":\"unclosed-partial-secret",
+            "\ncontact alice.smith@example.com at /home/alice/project and /Users/bob/work\n",
             "win C:\\Users\\carol\\repo\n",
         );
         let redacted = redact_diagnostic_text(raw);
-        assert!(!redacted.contains("secret-bearer-123"));
-        assert!(!redacted.contains("dt-token-999"));
-        assert!(!redacted.contains("eyJhbGciOiJIUzI1NiJ9"));
-        assert!(!redacted.contains("sk-1234567890abcdefghij"));
-        assert!(!redacted.contains("user:pass@"));
-        assert!(!redacted.contains("first@second"));
-        assert!(!redacted.contains("pa'ss"));
-        assert!(!redacted.contains("a'b@c"));
-        assert!(!redacted.contains("escaped secret value"));
-        assert!(!redacted.contains("escaped json secret"));
+        for secret in [
+            "secret-bearer-123",
+            "dXNlcjpzZWNyZXQ=",
+            "digest-secret-999",
+            "ZGV2OnBhc3M=",
+            "ZGV2OnBhc3My",
+            "dig-2",
+            "escaped-api-key-999",
+            "dt-token-999",
+            "eyJhbGciOiJIUzI1NiJ9",
+            "sk-1234567890abcdefghij",
+            "user:pass@",
+            "first@second",
+            "pa'ss",
+            "a'b@c",
+            "pg-s3cr3t",
+            "redis-s3cr3t",
+            "my-s3cr3t",
+            "escaped secret value",
+            "escaped json secret",
+            "unclosed-partial-secret",
+            "secretcode",
+            "alice.smith@example.com",
+            "/home/alice",
+            "/Users/bob",
+            "C:\\Users\\carol",
+        ] {
+            assert!(
+                !redacted.contains(secret),
+                "Expected secret {secret:?} to be redacted in:\n{redacted}"
+            );
+        }
         assert!(redacted.contains("https://alice:[REDACTED]@internal/path"));
         assert!(redacted.contains("https://o'brien:[REDACTED]@internal/path"));
-        assert!(!redacted.contains("secretcode"));
-        assert!(!redacted.contains("alice.smith@example.com"));
-        assert!(!redacted.contains("/home/alice"));
-        assert!(!redacted.contains("/Users/bob"));
-        assert!(!redacted.contains("C:\\Users\\carol"));
+        assert!(redacted.contains("postgres://dbadmin:[REDACTED]@db.internal:5432/app"));
+        assert!(redacted.contains("redis://:[REDACTED]@127.0.0.1:6379/0"));
+        assert!(redacted.contains("mysql://root:[REDACTED]@127.0.0.1:3306/wegent"));
+        assert!(redacted.contains("http://example.com:8080/public@tag"));
         assert!(redacted.contains("[REDACTED]"));
         assert!(redacted.contains("[REDACTED_EMAIL]"));
         assert!(redacted.contains("~/project"));
@@ -325,12 +473,16 @@ mod tests {
     }
 
     #[test]
-    fn collects_child_logs_with_tail_bounds_and_redaction() {
+    fn collects_child_logs_from_configured_codex_and_claude_homes_with_quotas() {
         let root = tempfile::tempdir().unwrap();
+        let custom_codex = tempfile::tempdir().unwrap();
+        let custom_claude = tempfile::tempdir().unwrap();
         let logs_dir = root.path().join("logs");
-        let codex_logs = root.path().join("codex/log");
+        let codex_logs = custom_codex.path().join("log");
+        let claude_logs = custom_claude.path().join("logs");
         fs::create_dir_all(&logs_dir).unwrap();
         fs::create_dir_all(&codex_logs).unwrap();
+        fs::create_dir_all(&claude_logs).unwrap();
         fs::write(
             logs_dir.join("space-mcp.log"),
             "hello Bearer topsecret-xyz alice@example.com\n",
@@ -346,8 +498,15 @@ mod tests {
             format!("token={}secret-sub\n", "z".repeat(8192)),
         )
         .unwrap();
+        fs::write(claude_logs.join("claude.log"), "claude-tail-marker\n").unwrap();
 
-        let logs = collect_diagnostics_logs(root.path(), None, 4096);
+        let sources = DiagnosticLogSources {
+            executor_home: root.path(),
+            configured_log_dir: None,
+            codex_home: custom_codex.path(),
+            claude_home: custom_claude.path(),
+        };
+        let logs = collect_diagnostics_logs(&sources, 16 * 1024);
         let space = logs
             .iter()
             .find(|item| item["name"] == "space-mcp.log")
@@ -361,9 +520,18 @@ mod tests {
         let codex = logs
             .iter()
             .find(|item| item["name"] == "subprocesses/codex/codex.log")
-            .expect("codex.log");
+            .expect("codex.log from WEGENT_CODEX_HOME");
         assert_eq!(codex["truncated"], json!(true));
         assert!(codex["content"].as_str().unwrap().contains("tail-marker"));
+
+        let claude = logs
+            .iter()
+            .find(|item| item["name"] == "subprocesses/claude/claude.log")
+            .expect("claude.log from WEGENT_CLAUDE_HOME");
+        assert!(claude["content"]
+            .as_str()
+            .unwrap()
+            .contains("claude-tail-marker"));
 
         let oversized_sub = logs
             .iter()
@@ -371,20 +539,44 @@ mod tests {
             .expect("oversized subprocess log should retain truncation metadata");
         assert_eq!(oversized_sub["truncated"], json!(true));
         assert_eq!(oversized_sub["content"], json!(""));
+    }
 
-        let custom_logs = tempfile::tempdir().unwrap();
-        fs::write(
-            custom_logs.path().join("wework-browser-mcp.log"),
-            format!("token={}secret-tail\n", "x".repeat(4096)),
-        )
-        .unwrap();
-        let custom_collected =
-            collect_diagnostics_logs(root.path(), Some(custom_logs.path()), 4096);
-        let browser = custom_collected
-            .iter()
-            .find(|item| item["name"] == "wework-browser-mcp.log")
-            .expect("configured log dir should be honored");
-        assert_eq!(browser["truncated"], json!(true));
-        assert!(!browser["content"].as_str().unwrap().contains("secret-tail"));
+    #[test]
+    fn enforces_safe_transport_encoded_budget_for_high_entropy_logs() {
+        // Generate incompressible pseudo-random ASCII with heavy JSON escaping.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut high_entropy = String::with_capacity(900_000);
+        for line in 0..9000 {
+            for _ in 0..96 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let byte = ((seed >> 33) % 94) as u8 + 33;
+                high_entropy.push(byte as char);
+            }
+            high_entropy.push_str(&format!("-{line}\n"));
+        }
+
+        let mut logs = vec![
+            json!({
+                "name": "executor.log",
+                "content": high_entropy,
+                "truncated": false,
+                "sourceBytes": 900_000,
+            }),
+            json!({
+                "name": "subprocesses/codex/codex.log",
+                "content": "codex-preserved\n",
+                "truncated": false,
+                "sourceBytes": 16,
+            }),
+        ];
+        enforce_transport_encoded_budget("cloud-dev-1", &mut logs, SAFE_TRANSPORT_ENCODED_BYTES);
+        let encoded =
+            estimated_runtime_rpc_encoded_bytes(&build_response_payload("cloud-dev-1", &logs));
+        assert!(
+            encoded <= SAFE_TRANSPORT_ENCODED_BYTES,
+            "encoded size {encoded} exceeded safe limit {SAFE_TRANSPORT_ENCODED_BYTES}"
+        );
+        assert_eq!(logs[0]["truncated"], json!(true));
+        assert_eq!(logs[1]["content"], json!("codex-preserved\n"));
     }
 }

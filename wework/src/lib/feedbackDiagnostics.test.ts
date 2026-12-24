@@ -2,6 +2,12 @@
 
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
+  captureFeedbackRemoteRuntimeProvider,
+  registerFeedbackRemoteRuntimeProvider,
+  unregisterFeedbackRemoteRuntimeProvider,
+  type FeedbackRemoteRuntimeProvider,
+} from '@/components/layout/activePaneDiagnostics'
+import {
   getNetworkDiagnosticsSnapshot,
   getRuntimeErrorDiagnosticsSnapshot,
   installRuntimeErrorDiagnosticsCapture,
@@ -60,5 +66,35 @@ describe('feedbackDiagnostics', () => {
     expect(snapshot?.events[0]?.name).toBe('TypeError')
     expect(snapshot?.events[1]?.message).toBe('uncaught boom')
     expect(snapshot?.events[2]?.message).toBe('repeated warning detail')
+  })
+
+  it('bounds oversized console.error arguments and selects active remote runtime provider', () => {
+    installRuntimeErrorDiagnosticsCapture()
+    console.error('huge-prefix', 'x'.repeat(20_000), { nested: 'y'.repeat(20_000) })
+    const snapshot = getRuntimeErrorDiagnosticsSnapshot()
+    const event = snapshot?.events.find(item => item.message.startsWith('huge-prefix'))
+    expect(event).toBeDefined()
+    expect(event!.message.length).toBeLessThanOrEqual(1025)
+
+    const tabA: FeedbackRemoteRuntimeProvider = {
+      isActive: () => true,
+      getDevices: () => [
+        { deviceId: 'cloud-a', name: 'Cloud A', deviceType: 'cloud', status: 'online' },
+      ],
+    }
+    const tabB: FeedbackRemoteRuntimeProvider = {
+      isActive: () => false,
+      getDevices: () => [
+        { deviceId: 'cloud-b', name: 'Cloud B', deviceType: 'cloud', status: 'online' },
+      ],
+    }
+    registerFeedbackRemoteRuntimeProvider(tabA)
+    registerFeedbackRemoteRuntimeProvider(tabB)
+    try {
+      expect(captureFeedbackRemoteRuntimeProvider()).toBe(tabA)
+    } finally {
+      unregisterFeedbackRemoteRuntimeProvider(tabA)
+      unregisterFeedbackRemoteRuntimeProvider(tabB)
+    }
   })
 })

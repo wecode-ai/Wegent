@@ -11,6 +11,8 @@ export interface ActivePaneDiagnostics {
 
 export interface FeedbackRemoteDevice {
   deviceId: string
+  aliases?: string[]
+  isLocal?: boolean
   name: string
   deviceType: 'cloud' | 'remote' | 'app' | 'local'
   status: string
@@ -31,6 +33,7 @@ export interface FeedbackRemoteDeviceLogResult {
 }
 
 export interface FeedbackRemoteRuntimeProvider {
+  isActive?: () => boolean
   getDevices: () => FeedbackRemoteDevice[]
   tailDeviceLogs?: (
     deviceId: string,
@@ -56,6 +59,10 @@ export function unregisterFeedbackRemoteRuntimeProvider(
 }
 
 export function captureFeedbackRemoteRuntimeProvider(): FeedbackRemoteRuntimeProvider | null {
+  for (let index = registeredRemoteRuntimeProviders.length - 1; index >= 0; index -= 1) {
+    const provider = registeredRemoteRuntimeProviders[index]
+    if (!provider.isActive || provider.isActive()) return provider
+  }
   return registeredRemoteRuntimeProviders[registeredRemoteRuntimeProviders.length - 1] ?? null
 }
 

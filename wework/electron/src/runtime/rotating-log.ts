@@ -75,12 +75,21 @@ function formatLogLine(
   maxEntryBytes: number
 ): string {
   const prefix = `${new Date().toISOString()} [${source}] `
-  // Pre-truncate oversized bursts before redacting so multi-MB chunks cannot stall the main thread.
-  const preTruncateLimit = maxEntryBytes + 1024
-  const boundedInput = value.length > preTruncateLimit ? value.slice(0, preTruncateLimit) : value
+  // Redact full entries first when reasonably sized; for multi-MB bursts, slice on a
+  // newline boundary when possible and rely on redactSecrets' unclosed-quote matching so
+  // partial credentials can never leak through pre-truncation.
+  const preTruncateLimit = Math.max(maxEntryBytes * 4, 1024 * 1024)
+  let preTruncated = false
+  let boundedInput = value
+  if (value.length > preTruncateLimit) {
+    preTruncated = true
+    const windowSlice = value.slice(0, preTruncateLimit)
+    const lastNewline = windowSlice.lastIndexOf('\n')
+    boundedInput = lastNewline >= maxEntryBytes ? windowSlice.slice(0, lastNewline) : windowSlice
+  }
   const content = redactSecrets(boundedInput).trimEnd()
   const line = `${prefix}${content}\n`
-  if (Buffer.byteLength(line) <= maxEntryBytes && value.length <= preTruncateLimit) return line
+  if (!preTruncated && Buffer.byteLength(line) <= maxEntryBytes) return line
 
   const suffix = `${TRUNCATION_MARKER}\n`
   const contentBudget = maxEntryBytes - Buffer.byteLength(prefix) - Buffer.byteLength(suffix)

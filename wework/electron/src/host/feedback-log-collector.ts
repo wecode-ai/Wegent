@@ -163,6 +163,8 @@ export async function collectDiagnosticsSubdirectories(
         continue
       }
       if (!entry.isDirectory()) continue
+      const dirMeta = await lstat(entryPath).catch(() => null)
+      if (!dirMeta || !dirMeta.isDirectory() || dirMeta.isSymbolicLink()) continue
       const subEntries = await readdir(entryPath, { withFileTypes: true }).catch(() => [])
       for (const subEntry of subEntries) {
         if (!subEntry.isFile() || !isDiagnosticArtifactFile(subEntry.name)) continue
