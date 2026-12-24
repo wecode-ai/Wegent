@@ -327,9 +327,10 @@ function firstSwatch(root: HTMLElement) {
 function focusRelativeSwatch(root: HTMLElement, delta: number) {
   const swatches = swatchesOf(root)
   const index = swatches.findIndex(swatch => swatch === document.activeElement)
-  // From the panel container, ArrowUp/Left enters from the end so the
-  // selection starts on the tile nearest the keyboard user's flow.
-  const start = index === -1 ? (delta < 0 ? swatches.length - 1 : 0) : index
-  const next = (start + delta + swatches.length) % swatches.length
-  swatches[next]?.focus()
+  if (index === -1) {
+    // The first arrow key enters at the boundary tile in its direction.
+    swatches[delta < 0 ? swatches.length - 1 : 0]?.focus()
+    return
+  }
+  swatches[(index + delta + swatches.length) % swatches.length]?.focus()
 }

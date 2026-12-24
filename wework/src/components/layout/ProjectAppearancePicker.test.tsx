@@ -52,13 +52,19 @@ function Harness() {
   )
 }
 
-it('opens the project color picker from the menu with focus inside the picker', async () => {
+it('opens the project color picker and enters the fan at the boundary tile', async () => {
   const user = userEvent.setup()
   render(<Harness />)
   await user.click(screen.getByTestId('project-menu'))
   await user.click(await screen.findByTestId('change-color'))
-  await waitFor(() =>
-    expect(document.activeElement).toBe(screen.getByTestId('project-appearance-picker'))
-  )
-  expect(screen.getByTestId('project-appearance-picker')).toBeVisible()
+  const picker = screen.getByTestId('project-appearance-picker')
+  await waitFor(() => expect(document.activeElement).toBe(picker))
+  expect(picker).toBeVisible()
+
+  await user.keyboard('{ArrowRight}')
+  expect(document.activeElement).toBe(screen.getByTestId('project-appearance-swatch-blue'))
+
+  picker.focus()
+  await user.keyboard('{ArrowUp}')
+  expect(document.activeElement).toBe(screen.getByTestId('project-appearance-swatch-none'))
 })
