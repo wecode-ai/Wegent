@@ -116,6 +116,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 查看自主学习报告、迭代历史与撤回职责修改 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 底部的助理自主学习 → 自主学习报告 | 与学习开关一起受实验性功能控制。见[助理自主学习](./personal-stand-in.md#assistant-learning)。 |
 | 重试助理设置读取                | 我的助理 → 助理详情 → 管理助理 → 错误提示旁的重新加载                                      | 模型目录可在模型字段下方重试，环境错误只重试环境目录；重新读取保存配置前保护未保存修改。见[设置失败与重试](./personal-stand-in.md#assistant-settings-recovery)                                                                                                  |
 | 处理助理提醒 | 我的助理 → 选择助理 → 提醒下方的操作，或工作报告 → 展开待处理工作 | 核对指示并继续原任务，或稍后处理。见[助理聊天与桌面通知](./personal-stand-in.md#助理聊天与桌面通知)。 |
+| 查看委派进度 | 我的助理 → 选择助理 → 工作报告 → 展开 AI 处理中的工作 → 查看委派进度 | 有单个可打开的专员任务时显示。见[助理聊天与桌面通知](./personal-stand-in.md#助理聊天与桌面通知)。 |
 | 查看工作报告 | 左侧栏 → 我的助理 → 选择助理 → 会话右上角的工作报告 | 进入已配置的个人助理会话后可用。查看简报和耗时。今天的「持续跟进」列出之前未办妥的工作。在工作明细中点击搜索框旁的「全部来源」，单独查看钉钉或协作项目等来源。点击返回对话继续聊天。见[助理聊天与桌面通知](./personal-stand-in.md#助理聊天与桌面通知)。 |
 | 使用助理模板 | 左侧栏 → 我的助理 → 输入框工具栏的模板图标 | 空会话直接显示模板。选择卡片会填入可编辑的草稿，关闭模板会返回会话。齿轮打开当前助理的设置。见[首次使用助理](./personal-stand-in.md#assistant-first-use)。 |
 | 创建助理 | 我的助理 → 顶部添加助理 → 选择创建模板，或点击模板区右上角的手动创建 | 模板填入默认助理的输入框，发送后确认配置。手动创建会打开右侧抽屉，可直接填写名称和职责。见[个人助理](./personal-stand-in.md)。 |
@@ -300,7 +301,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 集成 → 浏览器       | 下载目录、浏览器数据与缓存                                                            | `/settings/browser`                     |
 | 编码 → 执行环境     | Node.js 等执行环境配置，见[设置与数据](./settings.md)                                 | `/settings/execution-environments`      |
 | 编码 → 打开方式     | 管理本机已检测应用的显示、隐藏、顺序和刷新；仅桌面，见[工作台操作](./workbench.md#文件树路径菜单与-ide) | `/settings/coding/openers`              |
-| 编码 → 编码工具     | 选择[会话执行工具与终端编码工具](./settings.md#local-coding-harnesses)                                          | `/settings/harnesses`                   |
+| 编码 → 编码工具     | 配置[会话执行工具与终端编码工具](./settings.md#local-coding-harnesses)，可在 macOS 上切换 Antigravity 计费方式 | `/settings/harnesses`                   |
 | 编码 → Hooks        | 配置工具与异步生命周期钩子；见[设置说明](./settings.md#hooks-controls)                | `/settings/hooks`                       |
 | 编码 → 代码托管     | GitHub / GitLab 等连接；开发者模式的 Git 插件入口，见[Git 连接](./git-connections.md) | `/settings/git-hosting`                 |
 | 编码 → 工作树       | Worktree 位置、保留与清理；开发者模式的 Git 插件入口                                  | `/settings/worktrees`                   |

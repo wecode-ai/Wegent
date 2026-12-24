@@ -3,6 +3,7 @@ import { describeMobileError, redactErrorDetails } from '@/domain/errorPresentat
 
 interface ErrorAlertOptions {
   title?: string
+  copyMessage?: boolean
   retryLabel?: string
   onRetry?: () => void | Promise<unknown>
   onDismiss?: () => void
@@ -32,12 +33,15 @@ function nextAlert(): void {
   })
 }
 
-export async function copyErrorDetails(details: string): Promise<void> {
+export async function copyErrorDetails(details: string): Promise<boolean> {
   try {
     const clipboard = await import('expo-clipboard')
-    await clipboard.setStringAsync(redactErrorDetails(details))
+    const copied = await clipboard.setStringAsync(redactErrorDetails(details))
+    if (!copied) throw new Error('请检查剪贴板权限后重试。')
+    return true
   } catch (cause) {
     showErrorAlert(cause, { title: '无法复制错误详情' })
+    return false
   }
 }
 
@@ -83,7 +87,7 @@ export function confirmNativeAction(
 
 /** UIKit / Android own dialog appearance, button layout, scaling and accessibility. */
 export function showErrorAlert(cause: unknown, options: ErrorAlertOptions = {}): () => void {
-  const error = describeMobileError(cause, options.title)
+  const error = describeMobileError(cause, options.title, options.copyMessage)
   const key = JSON.stringify(error)
   // Only stateless duplicates can share an acknowledgement. Recovery callbacks
   // may belong to different tasks/accounts and must retain their own ownership.

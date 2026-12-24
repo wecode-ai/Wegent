@@ -931,6 +931,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const composerProps = {
+    hasConversationContext: controls.hasConversationContext,
     runtimeTokenMetricsAddress,
     presentation,
     value: activeQueuedEdit?.value ?? value,

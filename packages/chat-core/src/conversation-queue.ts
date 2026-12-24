@@ -2,13 +2,48 @@ import type { Attachment } from './runtime'
 import type { ModelOptions } from './models'
 import type {
   RuntimeAdditionalContext,
+  RuntimeExecutionState,
   RuntimeGoalCreateInput,
   RuntimeSendRequest,
+  RuntimeTaskSummary,
 } from './runtime-task-api-types'
 import type { CodeCommentContext } from './code-comment'
 import type { ProjectChatMention } from './project-chat'
 export type QueuedMessageStatus = 'queued' | 'sending' | 'failed'
 export type GuidanceMessageStatus = 'sending' | 'queued' | 'applied' | 'expired' | 'failed'
+
+export function runtimeSnapshotTurnPhase(execution: RuntimeExecutionState) {
+  if (execution.turnId) return 'streaming'
+  return execution.phase === 'starting' ? 'awaiting' : 'idle'
+}
+
+export function isOtherRuntimeTurn(
+  activeTurnId: string | null | undefined,
+  eventTurnId: string | null | undefined
+): boolean {
+  return Boolean(activeTurnId && eventTurnId && activeTurnId !== eventTurnId)
+}
+
+/** A goal can keep the task busy between model turns. */
+export function hasRuntimeGuidanceTarget(
+  lifecycle:
+    | {
+        turn: { active: boolean }
+        execution: { running: boolean }
+        task?: Pick<RuntimeTaskSummary, 'executionState' | 'running'> | null
+        goalStatus?: RuntimeTaskSummary['goalStatus']
+      }
+    | null
+    | undefined
+): boolean {
+  return Boolean(
+    lifecycle?.turn.active ||
+    (!lifecycle?.task?.executionState &&
+      lifecycle?.execution.running &&
+      lifecycle.task?.running &&
+      lifecycle.goalStatus !== 'active')
+  )
+}
 
 export interface QueuedWorkbenchMessage {
   id: string

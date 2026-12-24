@@ -118,9 +118,23 @@ async fn replacing_an_acp_binding_terminates_a_turn_waiting_for_approval() {
     let lease = handler.live_acp_sessions.acquire(&binding.0, &binding.1);
     let turn = with_current_acp_binding(
         &lease,
+        None,
         handler.run_acp_turn(
-            "task", generation, &request, launch, None, "", cancel_rx, &builder, &sink, &lease,
-            &binding, false, None,
+            "task",
+            generation,
+            &request,
+            launch,
+            SessionStart::New,
+            "",
+            cancel_rx,
+            &builder,
+            &sink,
+            &lease,
+            &binding,
+            false,
+            None,
+            None,
+            None,
         ),
     );
     tokio::pin!(turn);
