@@ -146,6 +146,17 @@ pub(super) enum TaskScope {
 }
 
 impl TaskScope {
+    // Raw client RPCs must not acquire permission to replace a running turn.
+    pub(super) fn consent_method<'a>(&self, method: &'a str, compiled: bool) -> &'a str {
+        if matches!(self, Self::Personal)
+            && compiled
+            && method == "runtime.tasks.interrupt_and_send"
+        {
+            "runtime.tasks.send"
+        } else {
+            method
+        }
+    }
     pub(super) fn for_read(project_read: bool) -> Self {
         if project_read {
             Self::ProjectRead
@@ -272,6 +283,23 @@ mod tests {
         target.online["runtime_features"]["remoteTaskAccess"]["enabled"] = json!(false);
         assert!(authorize(&target, "runtime.tasks.send", false).is_none());
         assert!(authorize(&target, "runtime.tasks.guidance", false).is_none());
+    }
+
+    #[test]
+    fn only_compiled_personal_interrupts_share_send_consent() {
+        let method = "runtime.tasks.interrupt_and_send";
+        let target = route(json!({"version":1,"enabled":true}));
+        let granted = |scope: TaskScope, compiled| {
+            let consent = scope.consent_method(method, compiled);
+            scope.authorize(&target, consent, &Value::Null)
+        };
+        assert_eq!(
+            granted(TaskScope::Personal, true),
+            Some(TaskGrant::Unscoped)
+        );
+        assert!(granted(TaskScope::Personal, false).is_none());
+        assert!(granted(TaskScope::ProjectRead, true).is_none());
+        assert!(granted(TaskScope::ImQuestionAnswer, true).is_none());
     }
 
     #[test]

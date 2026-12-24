@@ -193,6 +193,16 @@ impl RemoteTaskAccess {
         // Scoped grants are issued by the Backend after validating the caller.
         let scope = envelope.get("appTaskAccessScope").and_then(Value::as_str);
         let consent_method = match method {
+            // Only the Backend-compiled continuation can replace a personal turn.
+            // The dispatcher validates its task and live account before execution.
+            "runtime.tasks.interrupt_and_send"
+                if envelope["compiledContinuation"]["taskId"].is_string()
+                    && envelope["compiledContinuation"]["taskId"]
+                        == envelope["payload"]["taskId"]
+                    && scope.is_none() =>
+            {
+                "runtime.tasks.send"
+            }
             "runtime.stand_in.role_task.start"
                 if envelope["payload"]["intent"]["roleId"] == "@primary" =>
             {
@@ -352,6 +362,24 @@ mod tests {
         assert!(existing_reader
             .authorize("runtime.tasks.send", None)
             .is_err());
+    }
+
+    #[test]
+    fn interrupt_requires_current_consent_and_a_matching_compiled_continuation() {
+        let root = tempfile::tempdir().unwrap();
+        let access = RemoteTaskAccess::new(root.path().join("settings.json"));
+        let method = "runtime.tasks.interrupt_and_send";
+        let mut request =
+            json!({"payload":{"taskId":"t"},"compiledContinuation":{"taskId":"t","actorUserId":7}});
+        assert!(access.authorize_request(method, &mut request).is_err());
+        access.update(json!({"enabled":true})).unwrap();
+        assert!(access.authorize_request(method, &mut request).is_ok());
+        request["compiledContinuation"]["taskId"] = json!("other");
+        assert!(access.authorize_request(method, &mut request).is_err());
+        assert!(access
+            .authorize_request(method, &mut json!({"payload":{"taskId":"t"}}))
+            .is_err());
+        assert!(access.authorize(method, Some("project-session")).is_err());
     }
 
     #[test]
