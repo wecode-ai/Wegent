@@ -314,6 +314,10 @@ function DesktopWorkbenchConversationSurface({
     (pendingRequestUserInput?.interactionKind === 'approval' ||
       pendingRequestUserInput?.questions?.[0]?.id === '__mcp_approval')
 
+  // The composer owns async questions even after a plain follow-up dismisses
+  // the form without attaching an answer to the original tool block.
+  const hideRequestUserInputBlocks =
+    Boolean(pendingRequestUserInput) || (!issueExecutionReadOnly && 'async')
   const { messages: paneMessages, transcript } = paneSession
   const hasTask = currentRuntimeTask !== null
   const newChatToolSelector = !hasTask && (
@@ -782,7 +786,7 @@ function DesktopWorkbenchConversationSurface({
                   issueExecutionReadOnly ? undefined : paneSession.editLastUserMessage
                 }
                 canEditLastUserMessage={issueExecutionReadOnly ? false : canEditLastUserMessage}
-                hideRequestUserInputBlocks={Boolean(pendingRequestUserInput)}
+                hideRequestUserInputBlocks={hideRequestUserInputBlocks}
                 hiddenRequestUserInputIds={paneSession.answeredRequestUserInputIds}
                 onAddSelectionToConversation={addSelectionToConversation}
                 onAskSelectionInSidebar={askSelectionInSidebar}

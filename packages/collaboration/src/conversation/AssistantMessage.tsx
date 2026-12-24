@@ -45,7 +45,7 @@ import {
   splitProcessingBlocks,
   type RuntimeDisplaySegment,
 } from './assistantMessagePresentation'
-import { ToolBlocksDisplay } from './blocks/ToolBlocksDisplay'
+import { type HiddenRequestUserInputBlocks, ToolBlocksDisplay } from './blocks/ToolBlocksDisplay'
 import { WebSearchSourcesChip } from './blocks/WebSearchSources'
 import { getFileEditDurationsBySourceBlock } from './blocks/fileEditDurations'
 import {
@@ -97,7 +97,7 @@ interface AssistantMessageProps {
   onRequestUserInputIgnore?: (payload: RequestUserInputPayload) => void
   onOpenAssistantPlan?: (request: AssistantPlanOpenRequest) => void
   onOpenSubagent?: (block: SubagentBlock) => void
-  hideRequestUserInputBlocks?: boolean
+  hideRequestUserInputBlocks?: HiddenRequestUserInputBlocks
   hiddenRequestUserInputIds?: ReadonlySet<string>
   onFork?: () => Promise<void> | void
 }
@@ -465,7 +465,10 @@ function AssistantMessageContent({
               data-testid="assistant-message-content"
               data-search-region-id={segment.id}
             >
-              {renderMessageContent(segment.content, segmentIndex === orderedRuntimeSegments.length - 1)}
+              {renderMessageContent(
+                segment.content,
+                segmentIndex === orderedRuntimeSegments.length - 1
+              )}
             </div>
           )
         }

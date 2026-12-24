@@ -9,6 +9,7 @@ import {
 import type { RequestUserInputResponse } from '@wegent/chat-core/runtime'
 import type { ProcessingBlock, SubagentBlock } from './types'
 import {
+  isAsyncRequestUserInputPayload,
   isHiddenRequestUserInputBlock,
   isRequestUserInputBlock,
   isSettledRequestUserInputBlock,
@@ -62,6 +63,8 @@ const renderDefaultUserInput = (props: RequestUserInputCardProps) => (
   <RequestUserInputCard {...props} />
 )
 
+export type HiddenRequestUserInputBlocks = boolean | 'async'
+
 interface ToolBlocksDisplayProps {
   blocks: ProcessingBlock[]
   fileEditDurationsBySourceBlock?: FileEditDurationsByBlock
@@ -84,7 +87,7 @@ interface ToolBlocksDisplayProps {
   onRequestUserInputSubmit?: (response: RequestUserInputResponse) => void
   onRequestUserInputIgnore?: (payload: RequestUserInputPayload) => void
   onOpenAssistantPlan?: (request: AssistantPlanOpenRequest) => void
-  hideRequestUserInputBlocks?: boolean
+  hideRequestUserInputBlocks?: HiddenRequestUserInputBlocks
   hiddenRequestUserInputIds?: ReadonlySet<string>
   onOpenSubagent?: (block: SubagentBlock) => void
 }
@@ -216,7 +219,10 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
       const isUnansweredRequest = block.status !== 'error' && !isSettledRequestUserInputBlock(block)
       const shouldHidePendingRequest =
         isUnansweredRequest &&
-        (hideRequestUserInputBlocks || isHiddenRequestUserInputBlock(block, hiddenIds))
+        (hideRequestUserInputBlocks === true ||
+          (hideRequestUserInputBlocks === 'async' &&
+            isAsyncRequestUserInputPayload(block.renderPayload)) ||
+          isHiddenRequestUserInputBlock(block, hiddenIds))
       if (shouldHidePendingRequest) return
 
       flushRegularBlocks()

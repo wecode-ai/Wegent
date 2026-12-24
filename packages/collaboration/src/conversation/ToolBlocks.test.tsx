@@ -234,6 +234,29 @@ describe('shared tool output without a desktop host', () => {
     expect(ignore).not.toBeNull()
     expect(ignore?.disabled).toBe(true)
   })
+  it('can suppress unanswered async questions without hiding a blocking request', () => {
+    const request = (id: string, delivery?: 'async'): ToolBlock => ({
+      ...block(id),
+      toolName: 'request_user_input',
+      status: 'pending',
+      renderPayload: {
+        kind: 'request_user_input',
+        requestId: id,
+        delivery,
+        questions: [{ id, question: id, options: [{ label: 'Yes' }] }],
+      },
+    })
+    render(
+      <ToolBlocksDisplay
+        blocks={[request('Old question', 'async'), request('Confirm action')]}
+        isStreaming={false}
+        forceExpanded
+        hideRequestUserInputBlocks="async"
+      />
+    )
+    expect(container.textContent).not.toContain('Old question')
+    expect(container.textContent).toContain('Confirm action')
+  })
   it.each([
     ['pending', undefined, 'Waiting for approval'],
     ['answered', 'Decline', 'Operation denied'],
@@ -277,9 +300,9 @@ describe('shared tool output without a desktop host', () => {
           forceExpanded={status !== 'pending'}
         />
       )
-      expect(
-        container.querySelector('[data-processing-block-id="linked"]')?.textContent
-      ).toContain(label)
+      expect(container.querySelector('[data-processing-block-id="linked"]')?.textContent).toContain(
+        label
+      )
       expect(
         container.querySelector('[data-processing-block-id="unlinked"]')?.textContent
       ).toContain('Could not create report.md')

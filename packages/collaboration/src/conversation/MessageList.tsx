@@ -1,6 +1,7 @@
 import type { UserMessageServices } from './UserMessage'
 import { recordComponentRenderDiagnostic } from './conversationDiagnostics'
 import type { RenderMessageVisualization } from './AssistantMessage'
+import type { HiddenRequestUserInputBlocks } from './blocks/ToolBlocksDisplay'
 import { MessageListMessage } from './MessageListMessage'
 import { MainComposerActionContext } from './mainComposerAction'
 import { hideAnsweredQuestionSummaries } from './answeredQuestionPresentation'
@@ -123,7 +124,7 @@ export interface MessageListProps {
   ) => Promise<boolean | void> | boolean | void
   canEditLastUserMessage?: boolean | ((message: WorkbenchMessage) => boolean)
   onForkMessage?: (message: WorkbenchMessage) => Promise<void> | void
-  hideRequestUserInputBlocks?: boolean
+  hideRequestUserInputBlocks?: HiddenRequestUserInputBlocks
   hiddenRequestUserInputIds?: ReadonlySet<string>
   onShareSelectionAsIssue?: (text: string, context: ConversationShareSelectionContext) => void
   onAddSelectionToConversation?: (text: string) => void

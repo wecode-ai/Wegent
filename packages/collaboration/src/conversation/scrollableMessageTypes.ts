@@ -113,7 +113,7 @@ export interface ScrollableMessageAreaProps extends Pick<
   ) => Promise<boolean | void> | boolean | void
   canEditLastUserMessage?: boolean | ((message: WorkbenchMessage) => boolean)
   onForkMessage?: (message: WorkbenchMessage) => Promise<void> | void
-  hideRequestUserInputBlocks?: boolean
+  hideRequestUserInputBlocks?: MessageListProps['hideRequestUserInputBlocks']
   hiddenRequestUserInputIds?: ReadonlySet<string>
   onShareSelectionAsIssue?: MessageListProps['onShareSelectionAsIssue']
   onAddSelectionToConversation?: (text: string) => void
