@@ -104,12 +104,17 @@ describe('feedbackDiagnostics', () => {
       unregisterFeedbackRemoteRuntimeProvider(tabB)
     }
 
-    const oversized = new Error(`   ${'m'.repeat(20_000)}`)
+    const oversized = new Error(`${' '.repeat(2500)}real-error-${'m'.repeat(20_000)}`)
     oversized.name = 'N'.repeat(500)
     recordRuntimeErrorDiagnostic('error-boundary', oversized)
+    console.error(oversized)
     const afterOversized = getRuntimeErrorDiagnosticsSnapshot()
-    const bounded = afterOversized?.events[afterOversized.events.length - 1]
-    expect(bounded?.name?.length).toBeLessThanOrEqual(129)
-    expect(bounded?.message.length).toBeLessThanOrEqual(1025)
+    const boundaryBounded = afterOversized?.events[afterOversized.events.length - 2]
+    const consoleBounded = afterOversized?.events[afterOversized.events.length - 1]
+    expect(boundaryBounded?.name?.length).toBeLessThanOrEqual(129)
+    expect(boundaryBounded?.message.startsWith('real-error-')).toBe(true)
+    expect(boundaryBounded?.message.length).toBeLessThanOrEqual(1025)
+    expect(consoleBounded?.message.length).toBeLessThanOrEqual(1025)
+    expect(consoleBounded?.message).toContain('real-error-')
   })
 })

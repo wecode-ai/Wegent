@@ -32,6 +32,7 @@ struct RedactionPatterns {
     cookie_header: Regex,
     credential_pair: Regex,
     url_userinfo: Regex,
+    url_userinfo_token: Regex,
     query_secret: Regex,
     jwt: Regex,
     prefixed_key: Regex,
@@ -61,6 +62,8 @@ fn redaction_patterns() -> &'static RedactionPatterns {
         .expect("credential_pair regex"),
         url_userinfo: Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]{1,15}://[^\s/:?#"<>]*:)[^\s/?#"<>]+@"#)
             .expect("url_userinfo regex"),
+        url_userinfo_token: Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]{1,15}://)[^\s/:?#"<>@]+@"#)
+            .expect("url_userinfo_token regex"),
         query_secret: Regex::new(
             r#"(?i)([?&](?:token|access_token|refresh_token|auth|auth_token|code|ticket|key|api_key|secret|sig|signature|password)=)[^&\s#"']+"#,
         )
@@ -78,7 +81,8 @@ fn redaction_patterns() -> &'static RedactionPatterns {
         email: Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
             .expect("email regex"),
         unix_home: Regex::new(r#"/(?:Users|home)/[^/\s"']+"#).expect("unix_home regex"),
-        windows_home: Regex::new(r#"(?i)[A-Z]:\\Users\\[^\\\s"']+"#).expect("windows_home regex"),
+        windows_home: Regex::new(r#"(?i)[A-Z]:\\{1,4}Users\\{1,4}[^\\\s"'<>]+"#)
+            .expect("windows_home regex"),
     })
 }
 
@@ -114,6 +118,9 @@ pub(crate) fn redact_diagnostic_text(content: &str) -> String {
         .credential_pair
         .replace_all(&value, "${1}[REDACTED]");
     let value = patterns.url_userinfo.replace_all(&value, "${1}[REDACTED]@");
+    let value = patterns
+        .url_userinfo_token
+        .replace_all(&value, "${1}[REDACTED]@");
     let value = patterns.query_secret.replace_all(&value, "${1}[REDACTED]");
     let value = patterns.jwt.replace_all(&value, "[REDACTED_JWT]");
     let value = patterns.prefixed_key.replace_all(&value, "[REDACTED_KEY]");
@@ -310,6 +317,16 @@ fn enforce_transport_encoded_budget(device_id: &str, logs: &mut [Value], max_enc
     }
 }
 
+fn is_rotated_log_filename(name: &str) -> bool {
+    if name.ends_with(".log") || name.ends_with(".log.bak") {
+        return true;
+    }
+    if let Some((_, suffix)) = name.rsplit_once(".log.") {
+        return !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit());
+    }
+    false
+}
+
 fn collect_recent_dir_logs(
     directory: &Path,
     archive_prefix: &str,
@@ -327,7 +344,7 @@ fn collect_recent_dir_logs(
         let Some(name) = file_name.to_str() else {
             continue;
         };
-        if !name.ends_with(".log") {
+        if !is_rotated_log_filename(name) {
             continue;
         }
         let path = entry.path();
@@ -431,15 +448,18 @@ mod tests {
             "https://o'brien:pa'ss@internal/path\n",
             "https://alice:a'b@c@internal/path\n",
             "https://alice@corp.example:email-pass@internal/path\n",
+            "https://opaque-token-123@git.internal/org/repo.git\n",
             "postgres://dbadmin:pg:s3cr3t@db.internal:5432/app\n",
             "redis://:redis-s3cr3t@127.0.0.1:6379/0\n",
             "mysql://root:my-s3cr3t@127.0.0.1:3306/wegent\n",
             "http://example.com:8080/public@tag\n",
+            "http://example.com/public@tag\n",
             "error=\"token=\\\"escaped secret value\\\"\"\n",
             "error=\"{\\\"token\\\":\\\"escaped json secret\\\"}\"\n",
             "{\"access_token\":\"unclosed-partial-secret",
             "\ncontact alice.smith@example.com at /home/alice/project and /Users/bob/work\n",
             "win C:\\Users\\carol\\repo\n",
+            "{\"cwd\":\"C:\\\\Users\\\\carol\\\\repo\",\"nested\":\"C:\\\\\\\\Users\\\\\\\\dave\\\\\\\\repo\"}\n",
         );
         let redacted = redact_diagnostic_text(raw);
         for secret in [
@@ -460,6 +480,8 @@ mod tests {
             "pa'ss",
             "a'b@c",
             "email-pass",
+            "alice@corp.example",
+            "opaque-token-123",
             "pg:s3cr3t",
             "dbadmin:pg:",
             "redis-s3cr3t",
@@ -472,6 +494,8 @@ mod tests {
             "/home/alice",
             "/Users/bob",
             "C:\\Users\\carol",
+            "carol",
+            "dave",
         ] {
             assert!(
                 !redacted.contains(secret),
@@ -484,15 +508,19 @@ mod tests {
         assert!(redacted.contains("error=\"{\\\"token\\\":\\\"[REDACTED]\\\"}\""));
         assert!(redacted.contains("https://alice:[REDACTED]@internal/path"));
         assert!(redacted.contains("https://o'brien:[REDACTED]@internal/path"));
-        assert!(redacted.contains("https://[REDACTED_EMAIL]:[REDACTED]@internal/path"));
+        assert!(redacted.contains("https://[REDACTED]@corp.example:[REDACTED]@internal/path"));
+        assert!(redacted.contains("https://[REDACTED]@git.internal/org/repo.git"));
         assert!(redacted.contains("postgres://dbadmin:[REDACTED]@db.internal:5432/app"));
         assert!(redacted.contains("redis://:[REDACTED]@127.0.0.1:6379/0"));
         assert!(redacted.contains("mysql://root:[REDACTED]@127.0.0.1:3306/wegent"));
         assert!(redacted.contains("http://example.com:8080/public@tag"));
+        assert!(redacted.contains("http://example.com/public@tag"));
         assert!(redacted.contains("[REDACTED]"));
         assert!(redacted.contains("[REDACTED_EMAIL]"));
         assert!(redacted.contains("~/project"));
         assert!(redacted.contains("~/work"));
+        assert!(redacted.contains("win ~\\repo"));
+        assert!(redacted.contains("{\"cwd\":\"~\\\\repo\",\"nested\":\"~\\\\\\\\repo\"}"));
     }
 
     #[test]
@@ -547,6 +575,8 @@ mod tests {
         )
         .unwrap();
         fs::write(claude_logs.join("claude.log"), "claude-tail-marker\n").unwrap();
+        fs::write(claude_logs.join("claude.log.1"), "claude-rotated-marker\n").unwrap();
+        fs::write(claude_logs.join("ignored.txt"), "not-a-log\n").unwrap();
 
         let sources = DiagnosticLogSources {
             executor_home: root.path(),
@@ -599,6 +629,21 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("claude-tail-marker"));
+
+        let claude_rotated = logs
+            .iter()
+            .find(|item| item["name"] == "subprocesses/claude/claude.log.1")
+            .expect("rotated claude.log.1 from WEGENT_CLAUDE_HOME");
+        assert!(claude_rotated["content"]
+            .as_str()
+            .unwrap()
+            .contains("claude-rotated-marker"));
+        assert!(
+            !logs
+                .iter()
+                .any(|item| item["name"] == "subprocesses/claude/ignored.txt"),
+            "non-log files must not be collected from subprocess log directories"
+        );
 
         let oversized_sub = logs
             .iter()

@@ -80,6 +80,7 @@ export async function collectRuntimeLogs(
 
   for (const group of orderedFamilies) {
     group.sort((left, right) => left.order - right.order)
+    const familyLimitedByTotal = totalRemaining < familyBudget
     let remaining = Math.min(familyBudget, totalRemaining)
     let omittedOlderCount = 0
     for (const item of group) {
@@ -111,8 +112,9 @@ export async function collectRuntimeLogs(
         finalContent = `${marker}${boundedBody}`
       }
       if (truncated) {
+        const budgetLabel = familyLimitedByTotal ? 'the total log budget' : 'the per-log budget'
         target.warnings.add(
-          `${archivePath} exceeded the per-log budget and was truncated to the latest ${formatByteLimit(remaining)}`
+          `${archivePath} exceeded ${budgetLabel} and was truncated to the latest ${formatByteLimit(remaining)}`
         )
       }
       const data = Buffer.from(finalContent, 'utf8')

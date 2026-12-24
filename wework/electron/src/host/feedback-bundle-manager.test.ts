@@ -274,18 +274,21 @@ describe('FeedbackBundleManager', () => {
       'proxy=https://alice:first@second@internal/path',
       'proxy_colon=https://alice:first:second@internal/path',
       'proxy_email=https://alice@corp.example:email-pass@internal/path',
+      'remote=https://opaque-token-123@git.internal/org/repo.git',
       "proxy2=https://o'brien:pa'ss@internal/path",
       "proxy3=https://alice:a'b@c@internal/path",
       'db=postgres://dbadmin:pg:s3cr3t@db.internal:5432/app',
       'cache=redis://:redis-secret@127.0.0.1:6379/0',
       'sql=mysql://root:my-secret@127.0.0.1:3306/wegent',
       'safe=http://example.com:8080/public@tag',
+      'safe2=http://example.com/public@tag',
       'error="{\\"Authorization\\":\\"Basic ZGV2OnBhc3M=\\"}"',
       'error="{\\"Authorization\\":\\"Digest username=\\\\\\"bob\\\\\\", response=\\\\\\"dig-secret\\\\\\"\\"}"',
       'error="{\\"x-api-key\\":\\"escaped-x-api-key-999\\"}"',
       '{"access_token":"unclosed-trailing-secret',
       'contact=dev@example.org',
       'mac=/Users/alex/repo linux=/home/alex/repo win=C:\\Users\\alex\\repo',
+      '{"cwd":"C:\\\\Users\\\\carol\\\\repo","nested":"C:\\\\\\\\Users\\\\\\\\dave\\\\\\\\repo"}',
     ].join('\n')
 
     const sanitized = redact(sample)
@@ -305,6 +308,8 @@ describe('FeedbackBundleManager', () => {
     expect(sanitized).not.toContain('first:second')
     expect(sanitized).not.toContain('alice:first:')
     expect(sanitized).not.toContain('email-pass')
+    expect(sanitized).not.toContain('alice@corp.example')
+    expect(sanitized).not.toContain('opaque-token-123')
     expect(sanitized).not.toContain("pa'ss")
     expect(sanitized).not.toContain("a'b@c")
     expect(sanitized).not.toContain('pg:s3cr3t')
@@ -317,16 +322,23 @@ describe('FeedbackBundleManager', () => {
     expect(sanitized).not.toContain('unclosed-trailing-secret')
     expect(sanitized).toContain('proxy=https://alice:[REDACTED]@internal/path')
     expect(sanitized).toContain('proxy_colon=https://alice:[REDACTED]@internal/path')
-    expect(sanitized).toContain('proxy_email=https://[REDACTED_EMAIL]:[REDACTED]@internal/path')
+    expect(sanitized).toContain(
+      'proxy_email=https://[REDACTED]@corp.example:[REDACTED]@internal/path'
+    )
+    expect(sanitized).toContain('remote=https://[REDACTED]@git.internal/org/repo.git')
     expect(sanitized).toContain("https://o'brien:[REDACTED]@internal/path")
     expect(sanitized).toContain('postgres://dbadmin:[REDACTED]@db.internal:5432/app')
     expect(sanitized).toContain('redis://:[REDACTED]@127.0.0.1:6379/0')
     expect(sanitized).toContain('mysql://root:[REDACTED]@127.0.0.1:3306/wegent')
     expect(sanitized).toContain('http://example.com:8080/public@tag')
+    expect(sanitized).toContain('http://example.com/public@tag')
     expect(sanitized).toContain('page=2')
     expect(sanitized).not.toContain('dev@example.org')
+    expect(sanitized).not.toContain('carol')
+    expect(sanitized).not.toContain('dave')
     expect(sanitized).toContain('~/repo')
     expect(sanitized).toContain('~\\repo')
+    expect(sanitized).toContain('{"cwd":"~\\\\repo","nested":"~\\\\\\\\repo"}')
   })
 
   it('discards incomplete leading credential lines when tail truncation splits a line', async () => {

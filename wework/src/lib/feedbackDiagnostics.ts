@@ -113,9 +113,21 @@ export function sanitizeDiagnosticPath(rawPath: string): string {
   }
 }
 
+const MAX_LEADING_WHITESPACE_SCAN = 4096
+
 function truncateDiagnosticText(value: string, maxChars: number): string {
   if (value.length <= maxChars) return value
   return `${value.slice(0, maxChars)}…`
+}
+
+function boundedTrim(value: string, maxChars: number): string {
+  let start = 0
+  const scanLimit = Math.min(value.length, MAX_LEADING_WHITESPACE_SCAN)
+  while (start < scanLimit && /\s/.test(value[start] ?? '')) {
+    start += 1
+  }
+  const slice = value.slice(start, start + maxChars + 1).trimEnd()
+  return truncateDiagnosticText(slice, maxChars)
 }
 
 function formatDiagnosticStack(stack: unknown): string | null {
@@ -175,13 +187,8 @@ export function recordRuntimeErrorDiagnostic(
   } else {
     message = String(errorOrMessage)
   }
-  const normalizedName = name
-    ? truncateDiagnosticText(name.slice(0, 256).trim(), 128) || null
-    : null
-  const normalized = truncateDiagnosticText(
-    message.slice(0, MAX_MESSAGE_CHARS * 2).trim() || 'Unknown runtime error',
-    MAX_MESSAGE_CHARS
-  )
+  const normalizedName = name ? boundedTrim(name, 128) || null : null
+  const normalized = boundedTrim(message, MAX_MESSAGE_CHARS) || 'Unknown runtime error'
   runtimeErrorRing.push(sequence => ({
     sequence,
     timestampUnixMs: Date.now(),
@@ -269,12 +276,11 @@ function formatConsoleArgs(args: unknown[]): string {
     if (typeof arg === 'string') {
       chunk = arg.length > sliceBudget ? truncateDiagnosticText(arg, sliceBudget) : arg
     } else if (arg instanceof Error) {
-      const prefix = `${arg.name}: `
-      const message =
-        arg.message.length > Math.max(0, sliceBudget - prefix.length)
-          ? truncateDiagnosticText(arg.message, Math.max(0, sliceBudget - prefix.length))
-          : arg.message
-      chunk = `${prefix}${message}`
+      const boundedName = boundedTrim(arg.name || 'Error', Math.min(128, sliceBudget))
+      const prefix = `${boundedName}: `
+      const messageBudget = Math.max(0, sliceBudget - prefix.length)
+      const message = messageBudget > 0 ? boundedTrim(arg.message, messageBudget) : ''
+      chunk = message ? `${prefix}${message}` : boundedName
     } else if (arg && typeof arg === 'object') {
       chunk = safeSerializeDiagnosticValue(arg, sliceBudget)
     } else {
