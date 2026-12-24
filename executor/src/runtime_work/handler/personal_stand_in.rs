@@ -130,6 +130,17 @@ impl RuntimeWorkRpcHandler {
         }
         if !response.status().is_success() {
             let status = response.status();
+            if !legacy_account_response
+                && matches!(
+                    status,
+                    reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+                )
+            {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "The connected account was denied access to assistant permissions",
+                ));
+            }
             return Err(AppIpcError::new(
                 if !legacy_account_response
                     && (status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT)

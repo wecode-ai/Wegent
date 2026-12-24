@@ -2675,7 +2675,13 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         restore_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> bool {
-        let connection = self.connection_grant(&turn).await;
+        let connection = match self.connection_grant(&turn).await {
+            Ok(connection) => connection,
+            Err(error) => {
+                self.fail_session_shell_preparation(turn, error);
+                return false;
+            }
+        };
         match self.begin_authorized_turn(turn, restore_permit, connection) {
             AuthorizedLaunchAction::Finished(started) => started,
             AuthorizedLaunchAction::Async {

@@ -131,22 +131,22 @@ impl RuntimeWorkRpcHandler {
         turn: &SpawnTurnRequest,
         gate: &'a tokio::sync::Mutex<()>,
         grant: Option<ConnectionGrant>,
-    ) -> (tokio::sync::MutexGuard<'a, ()>, Option<ConnectionGrant>) {
+    ) -> Result<(tokio::sync::MutexGuard<'a, ()>, Option<ConnectionGrant>), AppIpcError> {
         if !matches!(grant, Some(ConnectionGrant::Account { .. })) {
-            return (gate.lock().await, grant);
+            return Ok((gate.lock().await, grant));
         }
         if let Ok(guard) = gate.try_lock() {
-            return (guard, grant);
+            return Ok((guard, grant));
         }
         drop(grant);
         drop(gate.lock().await);
         // The lookup must run outside the per-user processing gate.
-        let fresh = self.connection_grant(turn).await;
+        let fresh = self.connection_grant(turn).await?;
         if let Ok(guard) = gate.try_lock() {
-            return (guard, fresh);
+            return Ok((guard, fresh));
         }
         drop(fresh);
-        (gate.lock().await, None)
+        Ok((gate.lock().await, None))
     }
 
     // Verify the owner before fetching a role. A device-owner request can
@@ -163,8 +163,8 @@ impl RuntimeWorkRpcHandler {
         }
         let before = self.backend_connection_snapshot()?;
         let user = self.validate_automatic_owner(turn).await?;
-        let grant = self.connection_grant(turn).await;
-        let (guard, grant) = self.lock_automatic_source(turn, gate, grant).await;
+        let grant = self.connection_grant(turn).await?;
+        let (guard, grant) = self.lock_automatic_source(turn, gate, grant).await?;
         // Owner verification can populate account metadata, but the credential
         // and the selected account must still match at handoff.
         match (before, self.backend_connection_snapshot()?) {

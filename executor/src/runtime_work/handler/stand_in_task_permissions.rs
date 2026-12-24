@@ -28,34 +28,36 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn connection_grant(
         &self,
         turn: &SpawnTurnRequest,
-    ) -> Option<ConnectionGrant> {
-        let (user, role) = self.custom_connection_role(turn)?;
+    ) -> Result<Option<ConnectionGrant>, AppIpcError> {
+        let Some((user, role)) = self.custom_connection_role(turn) else {
+            return Ok(None);
+        };
         if user == 0 {
-            return Some(ConnectionGrant::Local);
+            return Ok(Some(ConnectionGrant::Local));
         }
-        let connection = self.require_runtime_connection().ok()?;
-        let (connection, permissions) =
-            tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                // Owner verification can populate the connection's account metadata.
-                // Keep that exact snapshot for the launch-time identity check.
-                let verified = self
-                    .verify_role_grant_connection(&connection, user)
-                    .await
-                    .ok()?;
-                let permissions = self
-                    .verified_account_role_permissions_on(&verified, &role)
-                    .await
-                    .ok()??;
-                Some((verified, permissions))
-            })
-            .await
-            .ok()??;
-        Some(ConnectionGrant::Account {
-            user,
-            role,
-            connection: Box::new(connection),
-            permissions,
+        let Ok(connection) = self.require_runtime_connection() else {
+            return Ok(None);
+        };
+        let lookup = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            // Owner verification can populate account metadata in the connection.
+            let verified = self.verify_role_grant_connection(&connection, user).await?;
+            let permissions = self
+                .verified_account_role_permissions_on(&verified, &role)
+                .await?;
+            Ok::<_, AppIpcError>(permissions.map(|permissions| ConnectionGrant::Account {
+                user,
+                role,
+                connection: Box::new(verified),
+                permissions,
+            }))
         })
+        .await;
+        match lookup {
+            Ok(Ok(grant)) => Ok(grant),
+            // A denied credential cannot start a task, even with read-only access.
+            Ok(Err(error)) if error.code == "permission_denied" => Err(error),
+            Ok(Err(_)) | Err(_) => Ok(None),
+        }
     }
 
     pub(super) fn apply_connection_grant(

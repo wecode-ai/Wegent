@@ -309,13 +309,15 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
         Some((7, "default".into()))
     );
     assert!(
-        handler.connection_grant(&turn).await.is_none(),
+        handler.connection_grant(&turn).await.unwrap().is_none(),
         "offline device cannot grant cloud access"
     );
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_url = format!("http://{}", listener.local_addr().unwrap());
     let mode = Arc::new(std::sync::Mutex::new("workspace-write"));
+    let response_status = Arc::new(std::sync::atomic::AtomicU16::new(200));
+    let lookup_status = response_status.clone();
     let saved_mode = mode.clone();
     let app = axum::Router::new().route(
         "/api/users/me", axum::routing::get(|| async { axum::Json(json!({"id":7,"user_name":"verified-owner"})) }),
@@ -323,9 +325,13 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
         "/api/v1/personal-assistant",
         axum::routing::get(move || {
             let permission = *saved_mode.lock().unwrap();
-            async move { axum::Json(json!({
+            let status = axum::http::StatusCode::from_u16(
+                lookup_status.load(std::sync::atomic::Ordering::SeqCst)
+            ).unwrap();
+            async move { (status, axum::Json(json!({
                 "roleId":"default", "taskPermissions":{"permissionMode":permission,"commandApproval":"ai"}
-            })) }
+            }))) }
+
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -336,7 +342,7 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
         ..Default::default()
     };
     *handler.backend_connection.lock().unwrap() = Some(connection.clone());
-    let grant = handler.connection_grant(&turn).await.unwrap();
+    let grant = handler.connection_grant(&turn).await.unwrap().unwrap();
     let connection = handler.backend_connection_snapshot().unwrap().unwrap();
     assert_eq!(connection.authenticated_user_id, Some(7));
     assert_eq!(
@@ -368,7 +374,7 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
         ("read-only", StandInPermissionMode::ReadOnly),
     ] {
         *mode.lock().unwrap() = mode_name;
-        let current = handler.connection_grant(&turn).await.unwrap();
+        let current = handler.connection_grant(&turn).await.unwrap().unwrap();
         handler.apply_connection_grant(&mut turn, Some(&current));
         assert_eq!(
             turn.request
@@ -379,7 +385,7 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
         );
     }
     *mode.lock().unwrap() = "full-access";
-    let before_wait = handler.connection_grant(&turn).await.unwrap();
+    let before_wait = handler.connection_grant(&turn).await.unwrap().unwrap();
     handler.apply_connection_grant(&mut turn, Some(&before_wait));
     assert_eq!(
         turn.request
@@ -400,7 +406,7 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
         }
         *mode.lock().unwrap() = "read-only";
         drop(held);
-        let (_guard, refreshed) = pending.await;
+        let (_guard, refreshed) = pending.await.unwrap();
         refreshed.unwrap()
     };
     handler.apply_connection_grant(&mut turn, Some(&after_wait));
@@ -411,6 +417,28 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
             .permission_mode,
         StandInPermissionMode::ReadOnly
     );
+    // Permission service downtime keeps the read-only fallback. An explicit
+    // credential denial after queueing must stop admission instead.
+    for status in [401, 403, 503] {
+        response_status.store(200, std::sync::atomic::Ordering::SeqCst);
+        let initial = handler.connection_grant(&turn).await.unwrap().unwrap();
+        let held = gate.lock().await;
+        let pending = handler.lock_automatic_source(&turn, &gate, Some(initial));
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("launch must wait for the gate"),
+            _ = tokio::task::yield_now() => {}
+        }
+        response_status.store(status, std::sync::atomic::Ordering::SeqCst);
+        drop(held);
+        if status == 503 {
+            let (_guard, grant) = pending.await.unwrap();
+            assert!(grant.is_none());
+        } else {
+            assert_eq!(pending.await.err().unwrap().code, "permission_denied");
+        }
+    }
     settings["roles"][0]["connections"] = json!([]);
     store.save_personal_stand_in(7, "mac", settings).unwrap();
     assert!(handler
