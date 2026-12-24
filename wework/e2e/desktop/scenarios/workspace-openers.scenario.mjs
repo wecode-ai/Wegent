@@ -3,7 +3,7 @@ import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { invokeLocalHost } from '../modules/runtime-request.mjs'
-import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
+import { ACTIVE_COMPOSER_SELECTOR, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 import { verifyWorkspaceFileEditing } from '../modules/workspace-file-editing.mjs'
 
 const SETTINGS_PATH = '/settings/coding/openers'
@@ -11,6 +11,8 @@ const RECOVERY_FILE_NAME = 'workspace-openers-recovery.txt'
 const RECOVERY_FILE_CONTENT = 'Workspace opener recovery target'
 const EDITING_FILE_NAME = 'workspace-file-editing.txt'
 const EDITING_FILE_CONTENT = 'Workspace file editing target'
+const DRAFT_TEXT = 'Draft written before adding a project'
+const DRAFT_FILE_NAME = 'draft-before-project.txt'
 const MISSING_TARGET_FRAGMENTS = [
   'The file or folder no longer exists. Refresh the workspace and try again.',
   '文件或文件夹已不存在。请刷新工作区后重试。',
@@ -56,6 +58,40 @@ async function createLocalProject(control, workspacePath, timeoutMs) {
   })
   await control.command('waitFor', '[data-testid="project-work-button"]', {
     text: 'workspace-openers-e2e',
+    timeoutMs,
+  })
+}
+
+async function writeUnsentDraft(control, timeoutMs) {
+  await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { visible: true, timeoutMs })
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: DRAFT_TEXT })
+  await control.command('pasteFile', ACTIVE_COMPOSER_SELECTOR, {
+    filename: DRAFT_FILE_NAME,
+    mimeType: 'text/plain',
+    value: Buffer.from('Attachment added before a project').toString('base64'),
+  })
+  await waitForUnsentDraft(control, timeoutMs)
+}
+
+async function waitForUnsentDraft(control, timeoutMs) {
+  await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
+    text: DRAFT_TEXT,
+    visible: true,
+    timeoutMs,
+  })
+  await control.command('waitFor', '[data-testid="attachment-badge"]', {
+    text: DRAFT_FILE_NAME,
+    visible: true,
+    timeoutMs,
+  })
+}
+
+async function clearUnsentDraft(control, timeoutMs) {
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '' })
+  assert.equal(await control.command('getValue', ACTIVE_COMPOSER_SELECTOR), '')
+  await control.command('click', '[data-testid="remove-attachment-button"]')
+  await control.command('waitFor', '[data-testid="attachment-badge"]', {
+    visible: false,
     timeoutMs,
   })
 }
@@ -204,7 +240,11 @@ export function createDesktopScenario(options) {
 
       const workspacePath = options.workspacePath
       assert.ok(workspacePath, 'The workspace-openers checkpoint requires a workspace path')
+      await writeUnsentDraft(control, options.uiTimeoutMs)
       await createLocalProject(control, workspacePath, options.uiTimeoutMs)
+      // Adding a project must keep the text and attachment that have not been sent.
+      await waitForUnsentDraft(control, options.uiTimeoutMs)
+      await clearUnsentDraft(control, options.uiTimeoutMs)
       await control.command('waitFor', '[data-testid="local-workspace-titlebar-control"]', {
         timeoutMs: options.uiTimeoutMs,
       })

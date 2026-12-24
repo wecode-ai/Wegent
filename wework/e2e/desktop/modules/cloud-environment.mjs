@@ -428,7 +428,7 @@ class RealCloudEnvironment {
     }
   }
 
-  async startBackend() {
+  async startBackend({ seedCloudModels = true } = {}) {
     const backendDirectory = join(repoDir, 'backend')
     this.backendLogPath = join(resultDir, 'cloud-backend.log')
     this.redisLogPath = join(resultDir, 'cloud-redis.log')
@@ -536,10 +536,12 @@ class RealCloudEnvironment {
     )
     this.authToken = setup.access_token
     assert.ok(this.authToken, 'Real cloud backend did not return an authentication token')
-    await this.observePreparation('model-seeding', async () => {
-      await this.seedCloudProtocolModels()
-      await this.seedCloudVisionSidecarModels()
-    })
+    if (seedCloudModels) {
+      await this.observePreparation('model-seeding', async () => {
+        await this.seedCloudProtocolModels()
+        await this.seedCloudVisionSidecarModels()
+      })
+    }
   }
 
   async launchBackend({ retryPortConflicts = false } = {}) {

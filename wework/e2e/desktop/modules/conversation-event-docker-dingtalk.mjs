@@ -106,7 +106,7 @@ export function createRemoteDockerDingTalkCheck(options) {
           readMcpToolOutput(body, 'docker-dt-reply').includes('welcome-handbook-reply'),
           'Docker DingTalk reply tool must return the protocol reply receipt'
         )
-        events = [assistantMessage(`【已处理】${REPLY_RESULT}`)]
+        events = [assistantMessage(`【已处理】【无需接手】${REPLY_RESULT}`)]
       }
 
       responseCount += 1

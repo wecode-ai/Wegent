@@ -15,6 +15,9 @@ const guide = 'MOBILE_GUIDE_ACTIVE_TURN'
 const queued = 'MOBILE_QUEUE_NEXT_TURN'
 const guidedReply = 'MOBILE_GUIDANCE_RECEIVED'
 const queuedReply = 'MOBILE_QUEUE_DRAINED'
+const interruptStart = 'MOBILE_HOLD_FOR_INTERRUPT'
+const replace = 'MOBILE_REPLACE_TURN'
+const replacedReply = 'MOBILE_REPLACEMENT_COMPLETE'
 
 async function verifyPreferences(request, deviceId, mobile) {
   const { createDevicePinSessions, RuntimeSessionCache, selectedOnlineDeviceId } = mobile
@@ -67,6 +70,9 @@ export function mobileContinuation() {
   let active = false
   let held
   let sawQueue = false
+  let interruptHeld = false
+  let replaced = false
+  const finishInterrupt = Promise.withResolvers()
   const release = Promise.withResolvers()
   return {
     async handleModel(body, response, reply) {
@@ -77,7 +83,14 @@ export function mobileContinuation() {
       )
         return false
       const text = modelRequestTexts(body, 'user')
-      if (text.includes(queued)) {
+      if (text.includes(replace)) {
+        replaced = true
+        reply(response, [assistantMessage(replacedReply)])
+      } else if (text.includes(interruptStart)) {
+        interruptHeld = true
+        await finishInterrupt.promise
+        if (!response.destroyed) reply(response, [assistantMessage('Original turn')])
+      } else if (text.includes(queued)) {
         sawQueue = true
         reply(response, [assistantMessage(queuedReply)])
       } else if (text.includes(guide)) {
@@ -95,20 +108,23 @@ export function mobileContinuation() {
       const mobile = await loadMobileLocalPayloadBuilders()
       await verifyPreferences(request, deviceId, mobile)
       const {
-        mobileFollowUp,
+        FollowUpQueue,
+        FollowUpRegistry,
+        pendingMessage,
+        RuntimeTaskLifecycleProjection,
         remoteMessages,
         projectMobileRuntimeTranscript,
         hydrateRuntimeTranscript,
       } = mobile
       const api = remoteMessages((path, init) => request(path, JSON.parse(init.body)))
-      const actions = mobileFollowUp(
-        api,
-        address,
-        { current: address },
-        'codex',
-        modelSelection,
-        () => crypto.randomUUID()
+      const lifecycle = new RuntimeTaskLifecycleProjection()
+      const queue = new FollowUpQueue(
+        { api, lifecycle, publish() {}, dispatch() {} },
+        new FollowUpRegistry(),
+        address
       )
+      const submit = (mode, text) =>
+        queue.submit(mode, pendingMessage(crypto.randomUUID(), text, [], modelSelection))
       const idle = () =>
         until(
           () => rpc('runtime.tasks.get', { taskId }),
@@ -139,10 +155,13 @@ export function mobileContinuation() {
           prior >= 0 && running.findIndex(message => message.content.includes(start)) > prior,
           'Running mobile history must keep the previous answer before the new prompt'
         )
-        assert.equal(await actions.submit('guide', guide, []), '已发送引导')
-        assert.match(await actions.submit('queue', queued, []), /^已加入队列/)
+        queue.observe(true)
+        assert.equal(await submit('guide', guide), '已发送引导')
+        assert.match(await submit('queue', queued), /^已加入队列/)
         assert.equal(sawQueue, false, 'Queued message interrupted the active turn')
         release.resolve()
+        await idle()
+        queue.observe(false)
         await until(() => sawQueue, Boolean, 10_000, 'Queued message did not drain')
         await idle()
         const page = await read()
@@ -162,7 +181,24 @@ export function mobileContinuation() {
         }
         ordered(live)
         ordered(restored)
+        const heldTurn = await api.sendMessage(
+          address,
+          interruptStart,
+          crypto.randomUUID(),
+          modelSelection
+        )
+        assert.equal(heldTurn.accepted, true)
+        await until(() => interruptHeld, Boolean, 10_000, 'The turn to interrupt did not start')
+        queue.observe(true)
+        assert.equal(await submit('interrupt', replace), '已打断并发送')
+        await until(() => replaced, Boolean, 10_000, 'The replacement did not reach the model')
+        await idle()
+        const final = hydrateRuntimeTranscript([], await read(), [], false).messages
+        for (const marker of [replace, replacedReply]) {
+          assert.equal(final.filter(item => item.content.includes(marker)).length, 1, marker)
+        }
       } finally {
+        finishInterrupt.resolve()
         release.resolve()
         active = false
       }
