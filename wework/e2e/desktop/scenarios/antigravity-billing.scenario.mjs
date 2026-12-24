@@ -5,7 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { writeCompletion } from '../modules/antigravity-model-fixture.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { testId, until } from '../modules/plugin-regression-fixture.mjs'
+import { testId } from '../modules/plugin-regression-fixture.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
 import { readRequestBody } from '../modules/response-protocol.mjs'
@@ -23,17 +23,27 @@ const fixtureKey = 'desktop-fixture'
 const toggle = mode => testId('antigravity-billing-' + mode)
 
 function billingModel() {
-  const turns = []
+  let requestCount = 0
+  let current
   return {
-    turns,
+    get requestCount() {
+      return requestCount
+    },
+    beginTurn() {
+      current = { prompt: 'billing-' + randomUUID(), marker: randomUUID(), requests: [] }
+      return current
+    },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST') return false
       const app = url.pathname === '/v1beta/models/' + upstreamModel + ':streamGenerateContent'
       if (!app && url.pathname !== '/billing/v1/chat/completions') return false
       const body = await readRequestBody(request)
       const history = JSON.stringify(app ? body.contents : body.messages)
-      const reply = 'reply-' + randomUUID()
-      turns.push({ mode: app ? 'app' : 'subscription', history, reply })
+      // One prompt can trigger several requests. Only the rendered reply continues the chat.
+      const turn = current && history.includes(current.prompt) ? current : undefined
+      requestCount += 1
+      const reply = 'reply-' + requestCount + '-' + (turn?.marker ?? randomUUID())
+      turn?.requests.push({ mode: app ? 'app' : 'subscription', history, reply })
       if (!app) {
         // The CLI sends the base model to the OpenAI gateway, not the ACP effort variant.
         assert.equal(body.model, upstreamModel)
@@ -158,24 +168,22 @@ export function createDesktopScenario({
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
         await control.command('clickWhenEnabled', testId('send-message-button'))
       }
+      let previousReply
       const send = async mode => {
-        const prompt = 'billing-' + randomUUID()
-        const previous = model.turns.at(-1)
-        await submit(prompt)
-        const turn = await until(
-          () => model.turns.at(-1),
-          entry => entry?.history.includes(prompt),
-          'Missing ' + mode + ' model request',
-          modelResponseTimeoutMs
-        )
-        assert.equal(turn.mode, mode)
-        if (previous)
-          assert.ok(turn.history.includes(previous.reply), 'Missing previous assistant reply')
-        await control.command('waitFor', testId('message-assistant'), {
-          text: turn.reply,
+        const turn = model.beginTurn()
+        await submit(turn.prompt)
+        const text = await control.command('waitFor', testId('message-assistant'), {
+          text: turn.marker,
           timeoutMs: modelResponseTimeoutMs,
         })
+        const matches = turn.requests.filter(request => text.includes(request.reply))
+        assert.equal(matches.length, 1, 'Expected one rendered billing reply for this prompt')
+        const [request] = matches
+        assert.equal(request.mode, mode)
+        if (previousReply)
+          assert.ok(request.history.includes(previousReply), 'Missing previous assistant reply')
         await control.command('waitFor', testId('pause-response-button'), { visible: false })
+        previousReply = request.reply
       }
       await send('subscription')
       const { taskId } = currentRuntimeTaskFromDebugSnapshot(
@@ -235,14 +243,14 @@ export function createDesktopScenario({
       }
       await switchTo('app', false)
       security('delete-generic-password', ...item)
-      const before = model.turns.length
+      const before = model.requestCount
       await submit('Unavailable key must not use the subscription')
       await control.command('waitFor', 'body', {
         text: 'Antigravity App Key is unavailable',
         timeoutMs: modelResponseTimeoutMs,
       })
       assert.equal(readTask().status, 'failed', 'Missing Keychain item must fail the turn')
-      assert.equal(model.turns.length, before)
+      assert.equal(model.requestCount, before)
 
       await settings('app')
       await control.command(
