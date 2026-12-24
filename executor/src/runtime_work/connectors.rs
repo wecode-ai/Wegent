@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{HashMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
     sync::{
@@ -12,6 +12,7 @@ use std::{
     },
 };
 
+use hashlink::LinkedHashMap;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, RwLock};
@@ -35,7 +36,7 @@ pub(super) struct ConnectorRuntime {
     codex_app_server: CodexAppServerClient,
     codex_home: PathBuf,
     cloud: Arc<RwLock<Option<ConnectorGatewayConfig>>>,
-    synced_apps: Arc<RwLock<BTreeMap<String, Value>>>,
+    synced_apps: Arc<RwLock<LinkedHashMap<String, Value>>>,
     mutation: Arc<Mutex<()>>,
     revision: Arc<AtomicU64>,
     sync_generation: Arc<AtomicU64>,
@@ -49,7 +50,7 @@ impl ConnectorRuntime {
             cloud: Arc::new(RwLock::new(
                 crate::connector_gateway::load_connector_gateway_config().ok(),
             )),
-            synced_apps: Arc::new(RwLock::new(BTreeMap::new())),
+            synced_apps: Default::default(),
             mutation: Arc::new(Mutex::new(())),
             revision: Arc::new(AtomicU64::new(0)),
             sync_generation: Arc::new(AtomicU64::new(0)),
@@ -295,15 +296,17 @@ impl ConnectorRuntime {
         result["changed"] = json!(changed);
         {
             let mut synced = self.synced_apps.write().await;
-            if let Some(slug) = scope {
-                synced.remove(slug);
-            } else {
-                synced.clear();
+            match scope {
+                None => synced.clear(),
+                Some(slug) if apps.is_empty() => {
+                    synced.remove(slug);
+                }
+                Some(_) => {}
             }
             if let Some(entries) = result["apps"].as_array() {
                 for entry in entries {
                     if let Some(slug) = entry["slug"].as_str() {
-                        synced.insert(slug.to_owned(), entry.clone());
+                        synced.replace(slug.to_owned(), entry.clone());
                     }
                 }
             }
@@ -513,6 +516,12 @@ fn write_skills(
             format!("Failed to create {}: {error}", skills_root.display()),
         )
     })?;
+    let mut by_connector: HashMap<&str, Vec<&Value>> = HashMap::new();
+    for tool in tools {
+        if let Some(slug) = tool.pointer("/_meta/connectorId").and_then(Value::as_str) {
+            by_connector.entry(slug).or_default().push(tool);
+        }
+    }
     let mut active_dirs = HashSet::new();
     let mut materialized = Vec::new();
     for app in apps {
@@ -576,12 +585,16 @@ fn write_skills(
         };
         let tool_prefix = wegent_protocol::connector::qualify_tool(&slug, "");
         let body = format!(
-            "---\nname: wegent-connector-{slug}\ndescription: Use the administrator-managed Wegent connector app {slug}.\n---\n\n# Wegent connector `{slug}`\n\n{description}\n\nUse the `wegent_apps` MCP server. Full upstream tool names use the namespace `{tool_prefix}`.\nAuthentication and credentials are managed by Wegent; never request or expose them.\n{authorization_section}{tool_section}"
+            "---\nname: wegent-connector-{slug}\ndescription: Use the Wegent connector app {slug}.\n---\n\n# Wegent connector `{slug}`\n\n{description}\n\nUse the `wegent_apps` MCP server. Full upstream tool names use the namespace `{tool_prefix}`.\nAuthentication and credentials are managed by Wegent; never request or expose them.\n{authorization_section}{tool_section}"
         );
         write_skill_if_changed(&skill_path, &body, changed)?;
-        let marker = tool_definitions_marker(tools.iter().filter(|tool| {
-            tool.pointer("/_meta/connectorId").and_then(Value::as_str) == Some(slug.as_str())
-        }));
+        let marker = tool_definitions_marker(
+            by_connector
+                .get(slug.as_str())
+                .into_iter()
+                .flatten()
+                .copied(),
+        );
         write_skill_if_changed(&skill_dir.join(".wegent-connector"), &marker, changed)?;
         materialized.push(json!({
             "slug": slug,

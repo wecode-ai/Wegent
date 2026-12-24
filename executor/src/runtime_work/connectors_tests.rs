@@ -85,7 +85,7 @@ fn isolated_runtime(home: PathBuf, api_base_url: String) -> ConnectorRuntimeFixt
             connector_token: "fixture-token".to_owned(),
             expires_at_ms: now_ms() + 900_000,
         }))),
-        synced_apps: Arc::new(RwLock::new(BTreeMap::new())),
+        synced_apps: Default::default(),
         mutation: Arc::new(Mutex::new(())),
         revision: Arc::new(AtomicU64::new(0)),
         sync_generation: Arc::new(AtomicU64::new(0)),
