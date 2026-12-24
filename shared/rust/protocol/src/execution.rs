@@ -126,6 +126,9 @@ pub struct ExecutionRequest {
     pub auth_token: Option<String>,
     pub runtime_auth_token: Option<String>,
     pub skill_identity_token: Option<String>,
+    /// Set only by the authenticated platform task adapter on a device.
+    #[serde(skip)]
+    pub platform_device_execution: bool,
     /// Set by the device from its RuntimeWork task, never from a dispatch payload.
     #[serde(skip)]
     pub agent_home_runtime_task_id: Option<String>,
@@ -222,6 +225,7 @@ impl Default for ExecutionRequest {
             auth_token: None,
             runtime_auth_token: None,
             skill_identity_token: None,
+            platform_device_execution: false,
             agent_home_runtime_task_id: None,
             bound_claude_session_id: None,
             bound_claude_journal_project: None,
