@@ -100,6 +100,7 @@ interface KnowledgeSourcePickerProps {
   onSearchValueChange: (value: string) => void
   loading: boolean
   error: string | null
+  onManage: () => void
   onRetry: () => void
   onSelect: (context: ContextItem) => void
   onDeselect: (id: number | string) => void
@@ -574,6 +575,7 @@ export function KnowledgeSourcePicker({
   onSearchValueChange,
   loading,
   error,
+  onManage,
   onRetry,
   onSelect,
   onDeselect,
@@ -1649,6 +1651,7 @@ export function KnowledgeSourcePicker({
         href={paths.wiki.getHref()}
         target="_blank"
         rel="noreferrer"
+        onClick={onManage}
         data-testid="knowledge-picker-manage"
         className="flex min-h-11 shrink-0 items-center gap-2 rounded-md px-3 text-sm text-text-secondary hover:bg-surface"
       >

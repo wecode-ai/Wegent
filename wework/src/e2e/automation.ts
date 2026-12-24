@@ -2854,6 +2854,10 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'activateSystemNotification':
       await invokeDesktopHost('e2e.activateNotification', { url: command.value ?? '' })
       return ''
+    case 'isWeworkSchemePending': {
+      const pending = await invokeDesktopHost<Array<{ url: string }>>('navigation.pendingSchemes')
+      return String(pending.some(request => request.url === command.value))
+    }
     case 'openWeworkScheme':
       await invokeDesktopHost('shell.openExternal', { url: command.value ?? '' })
       return ''

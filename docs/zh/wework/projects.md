@@ -6,7 +6,7 @@ sidebar_position: 3
 
 <a id="project-controls"></a>
 
-云端项目和 Issue 顶部的链接图标可**复制网页链接**。在 Wework 中，连接提供网页地址时，点旁边的**在浏览器中打开**可进入对应的 Wegent 页面。在网页中点**在 Wework 中打开**可返回桌面端。链接保留工作空间和项目位置，访问仍需相应权限。本地项目不显示网页操作。
+在 Wegent 网页中，点云端项目或 Issue 顶部的链接图标可**复制网页链接**。在 Wework 中，连接提供网页地址时，顶部会显示**复制网页链接**和**在浏览器中打开**两个操作。在网页中点**在 Wework 中打开**可返回桌面端。链接保留工作空间和项目位置，访问仍需相应权限。本地项目不显示网页操作。
 
 <!-- ui-source: ../packages/collaboration/src/project-manage/ProjectSettingsPage.tsx -->
 <!-- ui-source: ../packages/collaboration/src/platform/GroupConfigurationView.tsx -->

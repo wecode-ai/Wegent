@@ -189,9 +189,14 @@ export function createDesktopScenario({
         observerJoined.resolve()
         await waitResult(0)
         const owner = await requestJson(cloud.backendUrl, cloud.authToken, '/api/users/me')
-        await control.command('openWeworkScheme', 'body', {
-          value: `wework://platform-tasks/${encodeURIComponent(`${cloud.backendUrl}/api`)}/${owner.id}/${first.taskId}`,
-        })
+        const legacyUrl = `wework://platform-tasks/${encodeURIComponent(`${cloud.backendUrl}/api`)}/${owner.id}/${first.taskId}`
+        await control.command('openWeworkScheme', 'body', { value: legacyUrl })
+        await waitForValue(
+          () => control.command('isWeworkSchemePending', 'body', { value: legacyUrl }),
+          pending => pending === 'false',
+          'Desktop did not acknowledge the legacy task link',
+          uiTimeoutMs
+        )
         const second = await send(1, first.taskId)
         assert.equal(second.taskId, first.taskId)
         assert.equal(second.deviceId, first.deviceId)

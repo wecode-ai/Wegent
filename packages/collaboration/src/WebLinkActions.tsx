@@ -35,7 +35,7 @@ function WebLinkAction({
       aria-label={feedback || label}
       title={feedback || label}
       disabled={state === 'pending'}
-      className="flex size-11 shrink-0 items-center justify-center rounded-md text-text-muted transition hover:bg-muted hover:text-text-primary disabled:opacity-50 md:size-7"
+      className="electron-titlebar-interactive-region flex size-11 shrink-0 items-center justify-center rounded-md text-text-muted transition hover:bg-muted hover:text-text-primary disabled:opacity-50 md:size-7"
       onMouseLeave={reset}
       onBlur={reset}
       onClick={async () => {
