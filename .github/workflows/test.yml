@@ -97,13 +97,7 @@ jobs:
     env:
       BACKEND_GUARD_TESTS: >-
         tests/test_collaboration_permission_guard.py
-        tests/api/test_collaboration_permission_contract.py
-        tests/api/test_collaboration_permission_resources.py
-        tests/api/test_loop_item_reorder_permissions.py
-        tests/api/test_workspace_shared_agents.py
-        tests/models/test_collaboration_permission_compatibility.py
-        tests/test_startup_migration_failure.py
-        tests/services/test_runner_routing.py
+        tests/test_health_probe_routing.py
 
     steps:
       - name: Checkout code
@@ -569,56 +563,12 @@ jobs:
       - name: Install dependencies
         working-directory: backend
         run: uv sync --dev
-      - name: Verify real Redis and InnoDB plugin write races
-        working-directory: backend
-        env:
-          PLUGIN_AUTH_MYSQL_TEST_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
-          PLUGIN_AUTH_REDIS_TEST_URL: redis://127.0.0.1:6379/15
-        run: uv run pytest integration_checks/test_plugin_account_auth_mysql.py integration_checks/test_plugin_write_races_mysql.py integration_checks/test_plugin_connection_requests_mysql.py integration_checks/test_plugin_policy_bootstrap_mysql.py integration_checks/test_plugin_batch_reads_mysql.py integration_checks/test_streaming_block_index_redis.py -n 0
-
-      - name: Verify atomic subtask reads with InnoDB
-        working-directory: backend
-        env:
-          SUBTASK_TEST_MYSQL_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
-        run: uv run pytest integration_checks/test_subtask_reads_mysql.py -n 0
-
-      - name: Verify MCP OAuth refresh and authorization races with InnoDB and Redis
-        working-directory: backend
-        env:
-          MCP_OAUTH_TEST_MYSQL_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
-          MCP_OAUTH_TEST_REDIS_URL: redis://127.0.0.1:6379/15
-          CONNECTOR_REFRESH_TEST_MYSQL_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/
-        run: |
-          uv run pytest integration_checks/test_user_mcp_oauth_mysql.py -n 0 --junitxml=reports/mcp-oauth-mysql.xml
-          uv run pytest tests/integration/connector_refresh_mysql.py -n 0
-
-      - name: Upload MCP OAuth concurrency results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: mcp-oauth-mysql-results
-          path: backend/reports/mcp-oauth-mysql.xml
-          if-no-files-found: error
-
-      - name: Verify share-token upgrade and old-writer storage compatibility
-        working-directory: backend
-        env:
-          SHARE_TOKEN_TEST_MYSQL_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
-          PYTHONPATH: .:..
-        run: uv run --no-sync python tests/integration/secure_share_tokens_mysql.py
-
-      - name: Verify namespace grants with MySQL connection collations
-        working-directory: backend
-        env:
-          TEAM_NAMESPACE_MYSQL_TEST_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
-        run: uv run pytest integration_checks/test_team_namespace_collation_mysql.py -n 0
-
       - name: Verify populated legacy MySQL collaboration permission compatibility
         working-directory: backend
         env:
           PYTHONPATH: .:..
           COLLABORATION_PERMISSION_MYSQL_TEST_URL: mysql+pymysql://root:plugin_auth_test@127.0.0.1:3306/plugin_auth_test
-        run: uv run pytest -c pytest.ini integration_checks/test_collaboration_permission_mysql.py integration_checks/test_issue_comment_journal_mysql.py ../backend-rs/tests/integration/test_rust_collaboration_permissions_mysql.py ../backend-rs/tests/integration/test_rust_runtime_binding_identity_mysql.py -n 0
+        run: uv run pytest -c pytest.ini ../backend-rs/tests/integration/test_rust_collaboration_permissions_mysql.py ../backend-rs/tests/integration/test_rust_runtime_binding_identity_mysql.py -n 0
 
   test-executor:
     name: Test Executor

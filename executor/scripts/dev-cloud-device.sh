@@ -137,15 +137,16 @@ mint_jwt_token() {
     echo "Error: SECRET_KEY not found in $BACKEND_ENV_FILE" >&2
     exit 1
   fi
-  python3 - "$secret" "$DEVICE_USER" "$DEVICE_USER_ID" <<'PY'
+  SECRET_KEY="$secret" uv run --no-project python - "$DEVICE_USER" "$DEVICE_USER_ID" <<'PY'
 import base64
 import hashlib
 import hmac
 import json
+import os
 import sys
 import time
 
-secret, user_name, user_id = sys.argv[1], sys.argv[2], int(sys.argv[3])
+secret, user_name, user_id = os.environ["SECRET_KEY"], sys.argv[1], int(sys.argv[2])
 
 def b64(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
@@ -181,28 +182,35 @@ mint_device_api_key() {
     return 0
   fi
 
-  local backend_python="$PROJECT_DIR/backend/.venv/bin/python"
-  if [ ! -x "$backend_python" ]; then
-    echo "Error: Backend Python environment is missing at $backend_python" >&2
-    exit 1
-  fi
-
-  local token
-  token="$(
-    cd "$PROJECT_DIR/backend"
-    "$backend_python" - "$DEVICE_USER_ID" "$DEVICE_USER" <<'PY'
+  # Use the gateway's personal-key endpoint so authentication, ownership and
+  # key generation follow the same path as the web client.
+  local jwt token
+  jwt="$(mint_jwt_token)" || return 1
+  token="$(DEVICE_JWT="$jwt" uv run --no-project python - "$normalized_backend_url" "$DEVICE_USER" <<'PY'
+import json
+import os
 import sys
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from app.db.session import SessionLocal
-from app.services.api_key_service import create_api_key_for_remote_device
 
-user_id, user_name = int(sys.argv[1]), sys.argv[2]
-db = SessionLocal()
-try:
-    _, full_key = create_api_key_for_remote_device(db, user_id, user_name)
-    print(full_key)
-finally:
-    db.close()
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args: object, **kwargs: object) -> None:
+        return None
+
+
+request = Request(
+    f"{sys.argv[1]}/api/api-keys",
+    data=json.dumps({"name": f"{sys.argv[2]}-remote-device"}).encode(),
+    headers={
+        "Authorization": f"Bearer {os.environ['DEVICE_JWT']}",
+        "Content-Type": "application/json",
+    },
+)
+with build_opener(NoRedirect).open(request, timeout=15) as response:
+    key = json.load(response)["key"]
+    if not isinstance(key, str) or not key.startswith("wg-"):
+        raise SystemExit("Invalid device API key response")
+    print(key)
 PY
   )"
   if [ -z "$token" ]; then

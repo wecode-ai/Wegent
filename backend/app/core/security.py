@@ -26,7 +26,6 @@ from app.ipc import auth as session_auth
 from app.models.api_key import KEY_TYPE_PERSONAL, KEY_TYPE_SERVICE, APIKey
 from app.models.user import User
 from app.schemas.user import TokenData
-from app.services.k_batch import apply_default_resources_sync
 from app.services.readers.users import userReader
 
 # Lazy imports for telemetry - only import SpanAttributes which is a pure Python class
@@ -486,84 +485,6 @@ def get_current_user_from_token(token: str, db: Session) -> Optional[User]:
     return user
 
 
-def _legacy_get_current_user_from_token(token: str, db: Session) -> Optional[User]:
-    """
-    Get current user from a JWT token, returning ``None`` only when it is invalid.
-
-    This function is useful for optional authentication scenarios. Database and
-    other unexpected failures propagate so callers do not mistake a server failure
-    for an invalid credential.
-
-    Args:
-        token: JWT token string
-        db: Database session
-
-    Returns:
-        User object if token is valid and user exists, None otherwise
-    """
-    with _get_tracer().start_as_current_span(
-        "auth.get_current_user_from_token"
-    ) as span:
-        if is_telemetry_enabled():
-            span.set_attribute(SpanAttributes.AUTH_METHOD, "jwt")
-            span.set_attribute(SpanAttributes.AUTH_TOKEN_TYPE, "bearer")
-
-        try:
-            payload = jwt.decode(
-                token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM]
-            )
-            if not is_user_session_payload(payload):
-                if is_telemetry_enabled():
-                    span.set_attribute(SpanAttributes.AUTH_RESULT, "failure")
-                    span.set_attribute(
-                        SpanAttributes.AUTH_FAILURE_REASON,
-                        "non_session_token_rejected",
-                    )
-                return None
-            username: str = payload.get("sub")
-            if username is None:
-                if is_telemetry_enabled():
-                    span.set_attribute(SpanAttributes.AUTH_RESULT, "failure")
-                    span.set_attribute(
-                        SpanAttributes.AUTH_FAILURE_REASON, "missing_username_in_token"
-                    )
-                return None
-
-            if is_telemetry_enabled():
-                span.set_attribute(SpanAttributes.USER_NAME, username)
-
-            # Optional authentication has the same boundary as required
-            # authentication: loading a session user must not decrypt optional
-            # Git credentials.
-            user = db.query(User).filter(User.user_name == username).first()
-            if user:
-                if is_telemetry_enabled():
-                    span.set_attribute(SpanAttributes.AUTH_RESULT, "success")
-                    span.set_attribute(SpanAttributes.USER_ID, str(user.id))
-                    _set_user_context(user_id=str(user.id), user_name=user.user_name)
-            else:
-                if is_telemetry_enabled():
-                    span.set_attribute(SpanAttributes.AUTH_RESULT, "failure")
-                    span.set_attribute(
-                        SpanAttributes.AUTH_FAILURE_REASON, "user_not_found"
-                    )
-            return user
-        except JWTError as e:
-            if is_telemetry_enabled():
-                span.set_attribute(SpanAttributes.AUTH_RESULT, "failure")
-                span.set_attribute(
-                    SpanAttributes.AUTH_FAILURE_REASON, f"jwt_error:{str(e)[:100]}"
-                )
-            return None
-        except Exception as e:
-            if is_telemetry_enabled():
-                span.set_attribute(SpanAttributes.AUTH_RESULT, "failure")
-                span.set_attribute(
-                    SpanAttributes.AUTH_FAILURE_REASON, f"error:{str(e)[:100]}"
-                )
-            raise
-
-
 def get_api_key_from_header(
     authorization: str = Header(default=""),
     x_api_key: str = Header(default="", alias="X-API-Key"),
@@ -884,17 +805,6 @@ def get_auth_context(
             db.add(new_user)
             db.commit()
             db.refresh(new_user)
-
-            # Apply default resources synchronously for new API-created users
-            try:
-                apply_default_resources_sync(new_user.id)
-                # Commit transaction after applying default resources to ensure
-                # initialized resources are visible to subsequent queries
-                db.commit()
-            except Exception as e:
-                logger.warning(
-                    f"Failed to apply default resources for user {new_user.id}: {e}"
-                )
 
             if is_telemetry_enabled():
                 span.set_attribute(SpanAttributes.AUTH_RESULT, "success")
@@ -1263,68 +1173,3 @@ def get_current_user_optional(
     if is_telemetry_enabled():
         _set_user_context(user_id=str(user.id), user_name=user.user_name)
     return user
-
-
-def _legacy_get_current_user_optional(
-    token: Optional[str] = Depends(oauth2_scheme_optional),
-    db: Session = Depends(get_db),
-) -> Optional[User]:
-    """
-    Get current authenticated user if a valid token is provided, otherwise return None.
-
-    This is useful for endpoints that support both authenticated and unauthenticated access.
-
-    Args:
-        token: JWT token from Authorization header (optional)
-        db: Database session
-
-    Returns:
-        User object if authenticated, None otherwise
-    """
-    if not token:
-        return None
-
-    with _get_tracer().start_as_current_span("auth.get_current_user_optional") as span:
-        if is_telemetry_enabled():
-            span.set_attribute(SpanAttributes.AUTH_METHOD, "jwt_optional")
-            span.set_attribute(SpanAttributes.AUTH_TOKEN_TYPE, "bearer")
-            span.set_attribute(SpanAttributes.AUTH_SOURCE, "authorization_header")
-
-        try:
-            # Verify token
-            token_data = verify_token(token)
-            username = token_data.get("username")
-
-            if is_telemetry_enabled():
-                span.set_attribute(SpanAttributes.USER_NAME, username)
-
-            # Query user
-            # Loading the session user must not decrypt optional Git credentials.
-            user = db.query(User).filter(User.user_name == username).first()
-            if user is None or not user.is_active:
-                if is_telemetry_enabled():
-                    span.set_attribute(SpanAttributes.AUTH_RESULT, "failure")
-                    span.set_attribute(
-                        SpanAttributes.AUTH_FAILURE_REASON,
-                        "user_not_found" if user is None else "user_inactive",
-                    )
-                return None
-
-            # Set user context for tracing
-            if is_telemetry_enabled():
-                span.set_attribute(SpanAttributes.AUTH_RESULT, "success")
-                span.set_attribute(SpanAttributes.USER_ID, str(user.id))
-                _set_user_context(user_id=str(user.id), user_name=user.user_name)
-
-            return user
-        except HTTPException:
-            # Token verification failed, return None instead of raising
-            if is_telemetry_enabled():
-                span.set_attribute(SpanAttributes.AUTH_RESULT, "failure")
-                span.set_attribute(SpanAttributes.AUTH_FAILURE_REASON, "invalid_token")
-            return None
-        except Exception as e:
-            if is_telemetry_enabled():
-                span.set_attribute(SpanAttributes.AUTH_RESULT, "failure")
-                span.set_attribute(SpanAttributes.AUTH_FAILURE_REASON, str(e)[:200])
-            return None

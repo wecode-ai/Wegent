@@ -28,7 +28,7 @@ def _install_schema(db):
             db.exec_driver_sql(statement)
 
 
-def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
+def test_cp01_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp17_cp18_cp19_rust_catalog_mysql_policy(
     mysql_url,
 ):
     engine = sa.create_engine(mysql_url)
@@ -173,6 +173,15 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                 "UPDATE kinds SET json=%s WHERE id=%s",
                 (json.dumps({"metadata": {"publicId": expected_public_id}}), space),
             )
+            # CP17: revoked workspace and direct grants confer no residual access.
+            inherited = grant("Workspace", space, "user", member, "Developer")
+            direct = grant("CloudProject", 1001, "user", member, "Maintainer")
+            assert priorities(member) == {"1001": 1}
+            execute(
+                "UPDATE resource_members SET status='revoked' WHERE id IN (%s,%s)",
+                (inherited, direct),
+            )
+            assert priorities(member) == {}
             for mode, space_role, direct_role in product(
                 ("inherit", "restricted"),
                 (None, "Owner", "Maintainer", "Developer", "Reporter", "Viewer"),
