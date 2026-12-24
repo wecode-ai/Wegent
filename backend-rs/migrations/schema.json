@@ -1,5 +1,5 @@
 {
-  "revision": "a48dce2fe173",
+  "revision": "ddac92b7a1f0",
   "tables": [
     {
       "table": "background_executions",
@@ -30,6 +30,8 @@
       "statements": [
         "CREATE TABLE kinds (\n\tid INTEGER NOT NULL AUTO_INCREMENT, \n\tuser_id INTEGER NOT NULL, \n\tkind VARCHAR(50) NOT NULL, \n\tname VARCHAR(100) NOT NULL, \n\tnamespace VARCHAR(100) NOT NULL, \n\tjson JSON NOT NULL, \n\tis_active BOOL, \n\tcreated_at DATETIME, \n\tupdated_at DATETIME, \n\tPRIMARY KEY (id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci",
         "CREATE INDEX idx_kinds_name_kind_ns_active ON kinds (name, kind, namespace, is_active)",
+        "ALTER TABLE kinds ADD COLUMN marketplace_execution_name VARBINARY(810) GENERATED ALWAYS AS (CASE WHEN kind = 'Team' AND is_active = true AND user_id <> 0 AND CAST(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.capability.visibility')) AS BINARY) = 'public' AND CAST(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.capability.publishStatus')) AS BINARY) = 'published' AND CASE COALESCE(JSON_TYPE(JSON_EXTRACT(json, '$.spec.capability.allowPersonalInstall')), 'MISSING') WHEN 'MISSING' THEN true WHEN 'BOOLEAN' THEN JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.capability.allowPersonalInstall')) = 'true' WHEN 'STRING' THEN LENGTH(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.capability.allowPersonalInstall'))) <> 0 WHEN 'INTEGER' THEN (JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.capability.allowPersonalInstall')) + 0) <> 0 WHEN 'DOUBLE' THEN (JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.capability.allowPersonalInstall')) + 0) <> 0 ELSE false END THEN CONCAT(OCTET_LENGTH(namespace), ':', namespace, name) ELSE NULL END) VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE",
+        "ALTER TABLE kinds ADD INDEX idx_kinds_marketplace_execution (marketplace_execution_name, user_id), ALGORITHM=INPLACE, LOCK=NONE",
         "CREATE INDEX ix_kinds_id ON kinds (id)",
         "CREATE INDEX ix_kinds_kind ON kinds (kind)",
         "CREATE INDEX ix_kinds_kind_ns_active ON kinds (kind, namespace, is_active)",

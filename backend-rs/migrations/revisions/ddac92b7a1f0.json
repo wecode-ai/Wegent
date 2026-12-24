@@ -1,0 +1,47 @@
+{
+  "revision": "ddac92b7a1f0",
+  "parents": [
+    "a48dce2fe173"
+  ],
+  "source": "Index marketplace agents eligible for personal execution",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN marketplace_execution_name VARBINARY(810) GENERATED ALWAYS AS (CASE WHEN kind = 'Team' AND is_active = true AND user_id <> 0 AND CAST(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.capability.visibility')) AS BINARY) = 'public' AND CAST(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.capability.publishStatus')) AS BINARY) = 'published' AND CASE COALESCE(JSON_TYPE(JSON_EXTRACT(json, '$.spec.capability.allowPersonalInstall')), 'MISSING') WHEN 'MISSING' THEN true WHEN 'BOOLEAN' THEN JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.capability.allowPersonalInstall')) = 'true' WHEN 'STRING' THEN LENGTH(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.capability.allowPersonalInstall'))) <> 0 WHEN 'INTEGER' THEN (JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.capability.allowPersonalInstall')) + 0) <> 0 WHEN 'DOUBLE' THEN (JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.capability.allowPersonalInstall')) + 0) <> 0 ELSE false END THEN CONCAT(OCTET_LENGTH(namespace), ':', namespace, name) ELSE NULL END) VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME='marketplace_execution_name'",
+        "nonzero": false
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE kinds ADD INDEX idx_kinds_marketplace_execution (marketplace_execution_name, user_id), ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME='idx_kinds_marketplace_execution'",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE kinds DROP INDEX idx_kinds_marketplace_execution, ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME='idx_kinds_marketplace_execution'",
+        "nonzero": true
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN marketplace_execution_name, ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME='marketplace_execution_name'",
+        "nonzero": true
+      }
+    }
+  ]
+}

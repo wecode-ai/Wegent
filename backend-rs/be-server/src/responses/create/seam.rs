@@ -77,6 +77,7 @@ pub fn web_search_enabled() -> bool {
 
 /// The create flow's post-resolution dispatch inputs.
 pub struct DispatchInput<'a> {
+    pub marketplace_execution: bool,
     /// `openapi_responses.py:755` / `:1122-1123`'s `created_at`, captured
     /// after the session setup and reused by every response branch.
     pub created_at: i64,
@@ -219,6 +220,7 @@ pub async fn dispatch_create(
         },
         input.preload_skills,
         input.generation,
+        input.marketplace_execution,
     )
     .await
     {
@@ -519,7 +521,7 @@ async fn current_assistant_output(
 /// (`openapi_responses.py:788-853`): `str(e)` for its `ValueError` and generic
 /// branches, and `_exception_message(e)` for `HTTPException`, which is the
 /// error's `detail` (`:257-261`). The same value is what the client receives.
-fn build_failure_message(error: &FastApiError) -> &str {
+pub(super) fn build_failure_message(error: &FastApiError) -> &str {
     error.detail_message().unwrap_or("Internal Server Error")
 }
 
@@ -527,7 +529,7 @@ fn build_failure_message(error: &FastApiError) -> &str {
 /// terminal result, then persist the FAILED subtask/task state and clean the
 /// streaming state up. The callback pipeline runs the same collect + persist
 /// work (`internal_callback/pipeline.rs`), so reuse those helpers.
-async fn persist_build_failure(
+pub(super) async fn persist_build_failure(
     state: &AppState,
     task_id: i64,
     subtask_id: i64,

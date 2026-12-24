@@ -184,12 +184,21 @@ pub async fn setup_chat_session(
     transaction: &mut brz_mysql::MysqlTransactionService,
     input: &SetupChatSessionInput<'_>,
 ) -> Result<ChatSessionSetup, FastApiError> {
+    setup_chat_session_with_labels(store, transaction, input, &[]).await
+}
+
+pub(super) async fn setup_chat_session_with_labels(
+    store: &dyn TaskStore,
+    transaction: &mut brz_mysql::MysqlTransactionService,
+    input: &SetupChatSessionInput<'_>,
+    labels: &[(&str, &str)],
+) -> Result<ChatSessionSetup, FastApiError> {
     let pending_name = task_creation::pending_task_name();
     let writes = SessionWrites {
         reserved: None,
         pending_name: &pending_name,
         task_name: None,
-        labels: &[],
+        labels,
         workspace_created: input.created_at,
         workspace_updated: input.updated_at,
         renamed: input.updated_at,
@@ -255,6 +264,9 @@ pub(crate) async fn setup_with_writes(
             input.crd.force_override_bot_model,
             input.crd.auto_delete_executor,
         );
+        for &(key, value) in writes.labels {
+            task_json["metadata"]["labels"][key] = serde_json::json!(value);
+        }
         apply_model_option_labels(&mut task_json, input);
         if let Some(device_id) = input.crd.device_id {
             task_json["spec"]["device_id"] = serde_json::json!(device_id);
