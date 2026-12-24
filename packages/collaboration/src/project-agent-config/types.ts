@@ -12,6 +12,7 @@ export interface ProjectAgentOwnerOption {
 }
 
 export interface ProjectAgentConfigurationHost {
+  reviewWorkingMethods?(agent?: { id: string; name: string }): void
   renderPersonalTeamAdoption?(props: {
     location: "cloud" | "local"
     projectId: string

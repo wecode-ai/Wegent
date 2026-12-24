@@ -446,6 +446,16 @@ Local projects can adopt a team stored on this device while offline. Grant a wor
 
 In **Project settings → Project members**, open **More** next to the agent. For a shared agent, **Remove from project** removes the project link and keeps the source agent. For a project-owned agent, **Delete** removes the project configuration after confirmation. Both actions keep existing tasks and run history. Reassign or remove the agent’s roles as project leader, assistant or stage executor first. You cannot delete the system-managed current device agent.
 
+<a id="working-methods"></a>
+
+#### Review working methods with AI
+
+Project managers can select **Project settings → Project members → Working methods → Review with AI** in a project with agents. To focus on one active, editable agent, choose **More → Adjust working methods with AI** beside it. **Edit** still opens the configuration editor.
+
+Both actions open a new **Ask AI** conversation in the project. Review or rewrite the draft and send it. AI inspects the current assignments, even in a new project with no Issues. Check the source, responsible agent and scope, or suggest another approach. Check access permissions if a source cannot be read.
+
+Compare the proposed change with the original practice before confirming. Check the tool's save and readback results. Changes apply to the project and leave the source template and past Issues intact. Use **Conversation history** to resume a previous discussion.
+
 <a id="agent-capabilities"></a>
 
 ### Agent capabilities and disabled state

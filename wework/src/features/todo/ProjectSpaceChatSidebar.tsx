@@ -29,6 +29,7 @@ import type {
 } from '@/types/api'
 import { projectSpaceChatRuntimeContext } from './projectProviderConfig'
 import { useProjectRuntimeTaskComposer } from './useProjectRuntimeTaskComposer'
+import { workingMethodsContext, type WorkingMethodsReview } from './workingMethodsReview'
 
 interface ProjectSpaceConversation {
   key: string
@@ -43,6 +44,7 @@ interface ProjectSpaceChatSidebarProps {
   onClose: () => void
   localExecution?: boolean
   startNew?: boolean
+  review?: WorkingMethodsReview
 }
 
 const PROJECT_CHAT_DEFAULT_WIDTH = 420
@@ -102,7 +104,10 @@ function lastConversationStorageKey(project: CloudProject): string {
   return `wework-project-space-chat:${project.project_store}:${project.id}`
 }
 
-function ProjectSpaceConversationFrame(props: ComponentProps<typeof TemporaryChatPanel>) {
+function ProjectSpaceConversationFrame({
+  initialDraft,
+  ...props
+}: ComponentProps<typeof TemporaryChatPanel> & { initialDraft?: string }) {
   const { projectChat } = useWorkbenchPaneContext()
   const { onAddressChange: rememberAddress } = props
   const active = useRef(true)
@@ -122,7 +127,9 @@ function ProjectSpaceConversationFrame(props: ComponentProps<typeof TemporaryCha
   const [instanceId] = useState(props.instanceId)
   const draftKey = `pane:${props.instanceId}`
   const draftKeyRef = useRef(draftKey)
-  const [value, setValue] = useState(() => projectChat.draftStore.read(draftKey).value)
+  const [value, setValue] = useState(
+    () => projectChat.draftStore.read(draftKey).value || initialDraft || ''
+  )
   const writeDraft = projectChat.setInputForScope
   useLayoutEffect(() => {
     const previousKey = draftKeyRef.current
@@ -154,26 +161,30 @@ export function ProjectSpaceChatSidebar({
   onClose,
   localExecution = false,
   startNew = false,
+  review,
 }: ProjectSpaceChatSidebarProps) {
   const { t } = useTranslation('common')
   const { state, services } = useWorkbenchPaneContext()
+  const [conversationMenuOpen, setConversationMenuOpen] = useState(false)
+  const [creatingNew, setCreatingNew] = useState(startNew)
+  const history = creatingNew && !conversationMenuOpen ? undefined : state.runtimeWork
   const conversations = useMemo(
     () =>
       projectSpaceConversations(
-        state.runtimeWork
+        history
           ? [
-              ...state.runtimeWork.projects.flatMap(item =>
+              ...history.projects.flatMap(item =>
                 item.deviceWorkspaces.map(workspace => ({
                   ...workspace,
                   projectId: workspace.projectId ?? item.project.id,
                 }))
               ),
-              ...state.runtimeWork.chats,
+              ...history.chats,
             ]
           : [],
         project
       ),
-    [project, state.runtimeWork]
+    [project, history]
   )
   const [localProjectId, setLocalProjectId] = useState<number | null>(
     localExecution ? null : (localProjects[0]?.id ?? null)
@@ -181,12 +192,10 @@ export function ProjectSpaceChatSidebar({
   const [selectedConversationKey, setSelectedConversationKey] = useState<string | null>(() =>
     window.localStorage.getItem(lastConversationStorageKey(project))
   )
-  const [creatingNew, setCreatingNew] = useState(startNew)
   const [createdAddress, setCreatedAddress] = useState<RuntimeTaskAddress | null>(null)
   const [chatInstance, setChatInstance] = useState(0)
   const [width, setWidth] = useState(storedProjectChatWidth)
   const { startResize, stopResize } = usePanelResizeDrag()
-  const [conversationMenuOpen, setConversationMenuOpen] = useState(false)
   const [conversationAnchor, setConversationAnchor] = useState<HTMLButtonElement | null>(null)
 
   const selectedConversation = creatingNew
@@ -230,6 +239,13 @@ export function ProjectSpaceChatSidebar({
     [project]
   )
 
+  const activeReview = creatingNew && !createdAddress && chatInstance === 0 ? review : undefined
+  const reviewDraft = activeReview?.agent
+    ? t('workbench.project_space_chat.review_agent', { name: activeReview.agent.name })
+    : activeReview
+      ? t('workbench.project_space_chat.review_methods')
+      : undefined
+  const draftScope = activeReview ? 'methods:' + (activeReview.agent?.id ?? 'all') : 'new'
   const runtimeContext = useMemo<
     Pick<RuntimeSendRequest, 'cloudProjectId' | 'origin' | 'additionalContext'>
   >(
@@ -240,9 +256,12 @@ export function ProjectSpaceChatSidebar({
         cloudProjectId: String(project.id),
         projectStore: project.project_store === 'local' ? 'local' : 'backend',
       },
-      additionalContext: projectSpaceChatRuntimeContext(project),
+      additionalContext: {
+        ...projectSpaceChatRuntimeContext(project),
+        ...(activeReview && workingMethodsContext(activeReview)),
+      },
     }),
-    [project]
+    [project, activeReview]
   )
   const resolveLocalDeviceId = useCallback(async () => {
     const identity = await services.getLocalRuntimeSidebarIdentity?.()
@@ -449,14 +468,17 @@ export function ProjectSpaceChatSidebar({
         data-testid="project-space-chat-capabilities"
         className="shrink-0 px-4 py-2 text-sm text-text-secondary"
       >
-        {t('workbench.project_space_chat.capabilities', { name: project.name })}
+        {activeReview
+          ? t('workbench.project_space_chat.review_hint')
+          : t('workbench.project_space_chat.capabilities', { name: project.name })}
       </p>
 
       <ProjectSpaceConversationFrame
         key={`${project.project_store}:${project.id}:${chatInstance}:${creatingNew || createdAddress ? 'new' : (selectedConversation?.key ?? 'new')}`}
+        initialDraft={reviewDraft}
         currentProject={selectedLocalProject}
         source={null}
-        instanceId={`project-space:${project.project_store}:${project.id}:${createdAddress ? `${createdAddress.deviceId}:${createdAddress.taskId}` : (selectedConversation?.key ?? 'new')}`}
+        instanceId={`project-space:${project.project_store}:${project.id}:${createdAddress ? `${createdAddress.deviceId}:${createdAddress.taskId}` : (selectedConversation?.key ?? draftScope)}`}
         testId="project-space-chat-panel"
         initialAddress={selectedConversation?.address ?? createdAddress}
         createTask={createConversation}

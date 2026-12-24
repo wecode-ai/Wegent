@@ -89,7 +89,7 @@ export function WeworkSharedProject({
   onOpenRuntimeTask,
   onCancelRuntimeTask,
   project,
-  conversationRequestKey,
+  conversationRequest,
   onOpenProjectConversation,
   runtimeTaskLifecycle,
   runtimeWork,
@@ -135,6 +135,7 @@ export function WeworkSharedProject({
     }))
   }, [])
   const [closedConversationRequestKey, setClosedConversationRequestKey] = useState<string>()
+  const conversationRequestKey = conversationRequest?.key
   const projectChatOpen = Boolean(
     conversationRequestKey && conversationRequestKey !== closedConversationRequestKey
   )
@@ -378,7 +379,12 @@ export function WeworkSharedProject({
             },
           }
         : {}),
-      projectAgentConfiguration,
+      projectAgentConfiguration: {
+        ...projectAgentConfiguration,
+        reviewWorkingMethods: onOpenProjectConversation
+          ? agent => onOpenProjectConversation({ agent })
+          : undefined,
+      },
     }),
     [
       session,
@@ -915,6 +921,7 @@ export function WeworkSharedProject({
           localProjects={localProjects}
           localExecution
           startNew
+          review={conversationRequest?.review}
           onClose={() => setClosedConversationRequestKey(conversationRequestKey)}
         />
       )}

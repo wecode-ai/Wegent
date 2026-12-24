@@ -1,0 +1,358 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from 'node:assert/strict'
+import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
+import { createLocalCollaborationProject } from '../modules/workspace-flows.mjs'
+import {
+  projectAgentAction,
+  selectCollaborationProjectView,
+} from '../modules/collaboration-project-navigation.mjs'
+import { setNativeCatalogOverride } from '../modules/model-catalog-recovery.mjs'
+import { selectedToolCall } from '../modules/model-tool-calls.mjs'
+import { DEFAULT_MODEL_ID, selectE2EModel } from '../modules/shared.mjs'
+import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
+import {
+  assistantMessage,
+  createSse,
+  handleEmptyReplyPrediction,
+  mcpToolRequestEvents,
+  readRequestBody,
+  requestContainsToolOutput,
+  responseCompleted,
+  responseCreated,
+  selectTool,
+  codexRequestKind,
+} from '../modules/response-protocol.mjs'
+
+const content = '[data-workspace-tab-content][aria-hidden="false"]'
+const find = id => content + ' [data-testid="' + id + '"]'
+const panel = find('project-space-chat-panel')
+const composer = panel + ' [data-testid="chat-message-input"]'
+const stories = [
+  {
+    key: 'research',
+    title: '竞品调研',
+    lead: '调研主编',
+    worker: '事实核查员',
+    initial: '每条关键结论要用两个独立来源佐证',
+    change: '每条关键结论要用三个独立来源佐证',
+  },
+  {
+    key: 'podcast',
+    title: '播客制作',
+    lead: '节目统筹',
+    worker: '访谈编导',
+    custom: true,
+    initial: '开场先讲听众的真实经历',
+    change: '开场先播放嘉宾已授权的访谈片段',
+  },
+]
+const draft = '请根据项目当前分工，帮我看看有哪些工作方式值得调整。'
+
+// Only the model is scripted. Discover the project and role identities via native tools.
+function reviewModel(story, projectId) {
+  let space,
+    leader,
+    assignment,
+    role,
+    step = 0
+  const inspect = () => ({ space, agent_id: leader })
+  const read = v => v.items.find(a => a.id === leader).assignments[0]
+  const actions = [
+    [
+      'get_current_context',
+      () => ({}),
+      v => {
+        assert.equal(v.space_id, projectId)
+        assert.equal(v.item_id, null)
+      },
+    ],
+    [
+      'list_spaces',
+      () => ({}),
+      v => {
+        space = v.items.find(p => p.id === projectId)?.space
+        assert.ok(space)
+      },
+    ],
+    [
+      'list_project_agents',
+      () => ({ space }),
+      v => {
+        leader = v.items.find(a => a.name === story.lead)?.id
+        assert.ok(leader)
+      },
+    ],
+    [
+      'list_project_agents',
+      inspect,
+      v => {
+        assignment = read(v)
+        assert.ok(assignment.can_configure_roles)
+        role = assignment.roles.find(r => r.responsibility === story.initial)
+        assert.ok(role, 'The imported duty must be available without any Issue history')
+      },
+    ],
+    ['list_project_agents', inspect, v => assert.deepEqual(read(v), assignment)],
+    [
+      'configure_project_agent_roles',
+      () => ({
+        ...inspect(),
+        assignment_id: assignment.assignment_id,
+        expected_version: assignment.version,
+        roles: [
+          {
+            agent_id: role.agent_id,
+            role_id: role.role_id,
+            name: role.name,
+            responsibility: story.change,
+          },
+        ],
+      }),
+      v => assert.equal(v.assignment_id, assignment.assignment_id),
+    ],
+    [
+      'list_project_agents',
+      inspect,
+      v => {
+        const saved = read(v)
+        assert.equal(
+          saved.roles.find(r => r.agent_id === role.agent_id).responsibility,
+          story.change
+        )
+        assert.ok(saved.version > assignment.version)
+      },
+    ],
+  ]
+  return body => {
+    const call = () => story.key + '-role-' + step
+    if (step === 0) {
+      const data = JSON.stringify(body)
+      assert.ok(data.includes('Review working methods in this project'))
+      assert.ok(data.includes(draft))
+      assert.ok(data.includes('Preserve required approvals'))
+      assert.ok(!data.includes(story.initial), 'Do not attach source text to the first turn')
+    }
+    if (requestContainsToolOutput(body, call())) {
+      const value = readMcpToolOutput(body, call())
+      actions[step][2](JSON.parse(value))
+      step++
+    }
+    if (step === 4) {
+      const replied = text =>
+        (body.input ?? body.messages ?? []).some(
+          entry => entry.role === 'user' && JSON.stringify(entry).includes(text)
+        )
+      const ask = (id, title, options) => {
+        if (requestContainsToolOutput(body, id))
+          return [assistantMessage('等待确认，仅调整当前项目。')]
+        return selectedToolCall(
+          id,
+          selectTool(body, 'request_user_input_async', {
+            questions: [{ title, options }],
+          })
+        )
+      }
+      const current = role.name + '当前的做法是「' + role.responsibility + '」。'
+      if (story.custom && !replied(story.change)) {
+        return ask(story.key + '-choice', current + '你希望怎样开场？', [
+          '保留原做法',
+          '由主持人介绍主题',
+        ])
+      }
+      if (!replied('确认采用新做法')) {
+        return ask(
+          story.key + '-confirm',
+          current + '是否只在本项目改为「' + story.change + '」？',
+          ['确认采用新做法', '保留原做法']
+        )
+      }
+    }
+    if (step === actions.length) return [assistantMessage('已核对保存结果 · ' + story.change)]
+    const [toolName, args] = actions[step]
+    return mcpToolRequestEvents(body, {
+      toolName,
+      argumentsValue: args(),
+      directToolName: 'mcp__wework_space__' + toolName,
+      searchCallId: call() + '-search',
+      toolCallId: call(),
+    }).events
+  }
+}
+
+export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
+  const modelResponseTimeoutMs = 30_000
+  let review
+  return {
+    async handleHttp(request, response, url) {
+      if (
+        !review ||
+        request.method !== 'POST' ||
+        !['/responses', '/v1/responses'].includes(url.pathname)
+      )
+        return false
+      const body = await readRequestBody(request)
+      if (handleEmptyReplyPrediction(body, response)) return true
+      const events = ['prewarm', 'compaction'].includes(codexRequestKind(body))
+        ? [assistantMessage('Ready')]
+        : review(body)
+      const id = 'methods-' + Date.now()
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
+      return true
+    },
+    async verify(control) {
+      const rpc = (method, args) => requestExecutor(control, method, args, uiTimeoutMs)
+      const click = id => control.command('clickWhenEnabled', find(id), { visible: true })
+      const wait = (id, text) => control.command('waitFor', find(id), { visible: true, text })
+      const get = project_id => rpc('projects.get', { project_id })
+      const view = () => selectCollaborationProjectView(control, content, 'manage')
+      await setNativeCatalogOverride(
+        control,
+        DEFAULT_MODEL_ID,
+        { experimental_supported_tools: ['request_user_input_async'] },
+        uiTimeoutMs
+      )
+      await ensureExperimentalFeaturesEnabled(control)
+      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-board"]')
+      for (const story of stories) {
+        const capture = step =>
+          captureScreenshot(control, 'methods-' + story.key + '-' + step + '.png', 'body', {
+            surface: 'primary-view',
+          })
+        const source = await createLocalCollaborationProject(control, content, story.title + '原版')
+        const create = name =>
+          rpc('chat_agents.create', {
+            project_id: source.id,
+            agent: {
+              name,
+              display_name: name,
+              runtime: 'codex',
+              system_prompt: '请按项目内的分工执行。',
+              created_by_user_id: 0,
+              execution_mode: 'manual_approval',
+              execution_policy: { mode: 'user_select' },
+              model_policy: { mode: 'user_select' },
+            },
+          })
+        const lead = await create(story.lead),
+          member = await create(story.worker)
+        const leader = {
+          kind: 'agent',
+          id: lead.id,
+          name: story.lead,
+          responsibility: '按需安排工作',
+        }
+        const worker = {
+          kind: 'agent',
+          id: member.id,
+          name: story.worker,
+          responsibility: story.initial,
+        }
+        await rpc('projects.update', {
+          project_id: source.id,
+          project: {
+            version: (await get(source.id)).version,
+            collaboration_groups: [
+              {
+                id: story.key,
+                name: story.title,
+                description: story.title + '协作分工',
+                version: 1,
+                owner_type: 'project',
+                owner_id: source.id,
+                leader,
+                members: [leader, worker],
+                stages: [],
+                instructions: '由负责人按事项决定参与人。',
+              },
+            ],
+          },
+        })
+        await view()
+        await click('collaboration-project-settings-sharing')
+        await click('project-template-save')
+        await wait('template-save-name')
+        await control.command('fill', find('template-save-name'), { value: story.title })
+        await capture('01-save')
+        await click('template-save-confirm')
+        await wait('collaboration-template-dialog', '已保存到我的模板')
+        await click('template-save-close')
+        const target = await createLocalCollaborationProject(control, content, story.title + '试点')
+        await view()
+        await click('collaboration-project-settings-sharing')
+        await click('project-template-import')
+        await click('template-tab-mine')
+        await wait('template-search')
+        await control.command('fill', find('template-search'), { value: story.title })
+        const card = content + ' [data-testid^="template-card-"]'
+        await control.command('waitFor', card, { visible: true, text: story.title })
+        await capture('02-choose')
+        await control.command('clickWhenEnabled', card + ' [data-testid^="template-details-"]')
+        await wait('collaboration-template-preview', story.worker)
+        await capture('03-preview')
+        await click('template-use')
+        await wait('template-bindings-apply')
+        await capture('04-adopt')
+        await click('template-bindings-apply')
+        await control.command('waitFor', find('template-bindings-apply'), { visible: false })
+        const team = async id => (await get(id)).metadata.collaboration_groups[0]
+        const group = await team(target.id)
+        assert.ok(group.members.some(member => member.responsibility === story.initial))
+        const original = await team(source.id)
+        assert.ok(original.members.some(member => member.responsibility === story.initial))
+        await click('collaboration-project-settings-members')
+        await wait('project-working-methods')
+        await capture('05-project')
+        await click('project-working-methods')
+        await control.command('waitFor', composer, { text: draft, visible: true })
+        await selectE2EModel(control, undefined, undefined, panel)
+        await capture('06-draft')
+        review = reviewModel(story, target.id)
+        await control.command('press', composer, { key: 'Enter' })
+        const question = panel + ' [data-testid="request-user-input-card"]'
+        if (story.custom) {
+          await control.command('waitFor', question, {
+            text: '你希望怎样开场',
+            timeoutMs: modelResponseTimeoutMs,
+          })
+          await control.command(
+            'fill',
+            question + ' [data-testid="request-user-input-custom-question_1"]',
+            { value: story.change }
+          )
+          await capture('06b-custom')
+          await control.command(
+            'clickWhenEnabled',
+            question + ' [data-testid="request-user-input-submit-button"]'
+          )
+        }
+        await control.command('waitFor', question, {
+          text: '是否只在本项目改为「' + story.change,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        assert.deepEqual(await team(target.id), group)
+        await capture('07-review')
+        await control.command(
+          'clickWhenEnabled',
+          question + ' [data-testid^="request-user-input-option-"][data-testid$="-0"]'
+        )
+        await control.command('waitFor', panel, {
+          text: '已核对保存结果',
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        await capture('08-saved')
+        assert.deepEqual(await team(source.id), original)
+        assert.ok(JSON.stringify(await team(target.id)).includes(story.change))
+        await click('project-space-chat-close')
+        await projectAgentAction(control, content, group.leader.id, 'working-methods')
+        await control.command('waitFor', composer, { text: story.lead, visible: true })
+        await capture('09-agent')
+        await click('project-space-chat-close')
+        review = undefined
+      }
+    },
+  }
+}

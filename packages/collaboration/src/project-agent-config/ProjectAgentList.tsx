@@ -110,6 +110,12 @@ function managementActions(
         label: translate('todo.edit_project_agent', '编辑'),
         onSelect: edit,
       })
+    if (scope === 'project' && edit && !archived && host?.reviewWorkingMethods)
+      actions.push({
+        testId: 'project-agent-working-methods-' + agent.id,
+        label: translate('todo.project_adjust_methods', '用 AI 调整工作方式'),
+        onSelect: () => host.reviewWorkingMethods?.({ id: agent.id, name: agent.displayName }),
+      })
     if (
       scope === 'project' &&
       (archived || (needsAuthorization(agent) && agent.canEdit && resource.canCreate()))
@@ -589,6 +595,25 @@ export function ProjectAgentList(props: Props) {
   }
   return (
     <div className={styles.list} data-testid="project-agent-list">
+      {scope === 'project' && props.canManage && props.host?.reviewWorkingMethods && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-3">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-medium">{translate('todo.project_methods', '工作方式')}</h3>
+            <p className="text-sm text-text-secondary">
+              {translate('todo.project_methods_hint', '根据当前职责找出可以调整的做法，确认后再修改。')}
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="project-working-methods"
+            onClick={() => props.host?.reviewWorkingMethods?.()}
+          >
+            {translate('todo.project_review_methods', '问 AI 怎么调整')}
+          </Button>
+        </div>
+      )}
       {pending && pending.resource === props.resource && props.canManage && (
         <ConfirmationDialog
           title={

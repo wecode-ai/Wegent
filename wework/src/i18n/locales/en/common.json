@@ -940,6 +940,9 @@
     "use_existing_folder": "Use existing folder",
     "new_project_chat": "Message AI",
     "project_space_chat": {
+      "review_methods": "Review the current project roles and suggest which working methods to adapt.",
+      "review_agent": "I want to change how {{name}} works. Review its responsibilities first.",
+      "review_hint": "Send to review project roles and see what you can change. You can add your own requirements.",
       "open": "Ask AI",
       "resize": "Resize AI messages",
       "conversation": "Conversations",
