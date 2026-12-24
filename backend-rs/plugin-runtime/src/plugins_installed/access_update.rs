@@ -83,10 +83,10 @@ async fn update<'a>(
     plugin: i64,
     req: &Update,
 ) -> Result<Completion<Vec<(i64, i64)>>, FastApiError> {
-    let row:Option<(String,String,bool)>=tx.fetch_optional(
-        "SELECT status,visibility,allow_copy FROM plugins WHERE id=? AND owner_user_id=? FOR UPDATE",
+    let row:Option<(String,String,bool,String,String)>=tx.fetch_optional(
+        "SELECT status,visibility,allow_copy,catalog_namespace,slug FROM plugins WHERE id=? AND owner_user_id=? FOR UPDATE",
         (plugin,owner)).await.map_err(db_error)?;
-    let (status, visibility, copy) =
+    let (status, visibility, copy, namespace, slug) =
         row.ok_or_else(|| FastApiError::not_found("Owned plugin not found"))?;
     if status != "published" || visibility != "personal" {
         return Err(FastApiError::detail(
@@ -106,7 +106,8 @@ async fn update<'a>(
             "Restricted sharing requires at least one member or department",
         ));
     }
-    let revoked = revocation::stage(tx, state, held, owner, plugin, &access)
+    let name = crate::plugins_installed::auto_update::kind_name(&namespace, &slug);
+    let revoked = revocation::stage(tx, state, held, owner, plugin, &name, &access)
         .await
         .map_err(http_error)?;
     let allow = access.allow_copy;

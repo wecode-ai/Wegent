@@ -14,23 +14,63 @@ use std::collections::HashSet;
 
 type Recipient = (i64, i64, String, Value);
 
+async fn recipients(
+    tx: &mut MysqlTransactionService,
+    owner: i64,
+    plugin: i64,
+    name: &str,
+) -> MysqlResult<Vec<Recipient>> {
+    const SELECT: &str = "SELECT user_id,id,name,JSON_OBJECT('spec',JSON_OBJECT( \
+        'revision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.revision'),'0') AS JSON), \
+        'writeRevision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.writeRevision'),'0') AS JSON)))";
+    const FILTER: &str = "WHERE kind='InstalledPlugin' AND namespace='default' AND is_active=true \
+        AND user_id<>? AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.pluginId'))=?";
+    const GRANTS: &str =
+        "FROM resource_members WHERE resource_type IN ('Plugin','PLUGIN') AND resource_id=?";
+    // Read the old audience under the catalog lock, before replacing grants.
+    // Today's group membership cannot identify former members with legacy aliases.
+    // Only narrow by canonical decimal IDs for kinds.user_id (INT). MySQL
+    // casts malformed strings to a numeric prefix instead of rejecting them.
+    let needs_full_lookup: Option<(i64,)> = tx
+        .fetch_optional(
+            format!(
+                "SELECT id {GRANTS} AND (entity_type<>'user' OR entity_id NOT REGEXP '^[1-9][0-9]*$' \
+                 OR CAST(entity_id AS UNSIGNED)>?) LIMIT 1"
+            ),
+            (plugin, i64::from(i32::MAX)),
+        )
+        .await?;
+    let id = plugin.to_string();
+    if needs_full_lookup.is_some() {
+        return tx
+            .fetch_all(
+                format!("{SELECT} FROM kinds {FILTER} ORDER BY user_id,name,id"),
+                (owner, id),
+            )
+            .await;
+    }
+    // Only direct grants remain. Drive the alias lookup from those accounts
+    // even with large audiences, excluding canonical names already selected.
+    tx.fetch_all(
+        format!("{SELECT} FROM kinds {FILTER} AND name=? UNION ALL \
+                 {SELECT} FROM (SELECT DISTINCT CAST(entity_id AS SIGNED) AS account_id {GRANTS}) AS prior \
+                 STRAIGHT_JOIN kinds ON kinds.user_id=prior.account_id \
+                 {FILTER} AND name<>? ORDER BY user_id,name,id"),
+        (owner, id.as_str(), name, plugin, owner, id.as_str(), name),
+    ).await
+}
+
 pub(super) async fn stage<'a>(
     tx: &mut MysqlTransactionService,
     app: &'a PluginState,
     held: &mut Vec<Lease<'a>>,
     owner: i64,
     plugin: i64,
+    name: &str,
     access: &grants::Access,
 ) -> MysqlResult<Vec<(i64, i64)>> {
     let deadline = tokio::time::Instant::now() + OPERATION_BUDGET;
-    // The generated index covers both canonical installation names and legacy aliases.
-    let mut rows: Vec<Recipient> = tx.fetch_all(
-        "SELECT user_id,id,name,JSON_OBJECT('spec',JSON_OBJECT( \
-         'revision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.revision'),'0') AS JSON), \
-         'writeRevision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.writeRevision'),'0') AS JSON))) \
-         FROM kinds WHERE installed_plugin_id=? AND kind='InstalledPlugin' AND namespace='default' AND is_active=true \
-         AND user_id<>? AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.pluginId'))=? ORDER BY user_id,name,id",
-        (plugin, owner, plugin.to_string())).await?;
+    let mut rows = recipients(tx, owner, plugin, name).await?;
     tokio::time::timeout_at(deadline, retain_revoked(tx, app, access, &mut rows))
         .await
         .map_err(|_| coordination_error("plugin_write_busy"))??;

@@ -140,10 +140,8 @@ def _initialize_fresh_database(connection) -> None:
     Base.metadata.create_all(bind=connection, checkfirst=True)
     logger.info("All tables created successfully")
 
-    # Fresh databases skip revision history. Install MySQL-only schema objects
-    # outside the portable ORM model and seed the ACP public shell.
+    # Fresh databases skip revision history. Apply the ACP public shell seed.
     script = ScriptDirectory.from_config(config)
-    script.get_revision("b76c5148a2df").module.bootstrap(connection)
     script.get_revision("7ef1392c6bd0").module.seed(connection)
 
     # Step 2: Create alembic_version table and stamp to head

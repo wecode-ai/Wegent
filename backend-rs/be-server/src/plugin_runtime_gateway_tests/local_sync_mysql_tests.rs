@@ -115,7 +115,7 @@ async fn http_without_device_reuses_account_state_without_ledgers() -> anyhow::R
 async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
     eprintln!("[plugin-local-sync] Creating the HTTP fixture and validating the account snapshot");
     crate::migrations::upgrade(mysql).await?;
-    for id in [81001, 81002] {
+    for id in [81001, 81002, 81003] {
         mysql.execute("INSERT INTO users (id,user_name,password_hash,email,is_active,role,auth_source,preferences,git_info,created_at,updated_at) VALUES (?,?,'unused','',1,'user','password','{}','{}',NOW(),NOW())",(id,format!("local-sync-{id}"))).await?;
     }
     let mut state = crate::build_app_state().await?;
@@ -370,6 +370,38 @@ async fn verify_plugin_sharing(
     mysql
         .execute("UPDATE plugins SET status='published' WHERE id=991002", ())
         .await?;
+    // A canonical install can also match the old direct grant. Retire it once,
+    // alongside the string-ID alias, without touching the owner's or another plugin's install.
+    save(
+        json!({"scope":"restricted","targets":[{"entityType":"user","entityId":"81003"}]}),
+        200,
+    )
+    .await?;
+    mysql.execute(
+        "INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES \
+         (81003,'PluginSyncState','plugin-sync','account',JSON_OBJECT('spec',JSON_OBJECT('revision',1)),1),\
+         (81003,'InstalledPlugin','default','one-skill-f58497ad28',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1),\
+         (81003,'InstalledPlugin','default','old-name',JSON_OBJECT('spec',JSON_OBJECT('pluginId','991002')),1),\
+         (81003,'InstalledPlugin','default','another',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991003)),1),\
+         (81002,'InstalledPlugin','default','one-skill-f58497ad28',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",
+        (),
+    ).await?;
+    let removed = save(json!({"scope":"private"}), 200).await?;
+    assert_eq!(removed["revocationPendingCount"], 2);
+    let survivors: Vec<(i64, String)> = mysql
+        .fetch_all(
+            "SELECT user_id,name FROM kinds WHERE kind='InstalledPlugin' AND namespace='default' \
+             AND is_active=true AND user_id IN (81002,81003) ORDER BY user_id,name",
+            (),
+        )
+        .await?;
+    assert_eq!(
+        survivors,
+        [
+            (81002, "one-skill-f58497ad28".into()),
+            (81003, "another".into())
+        ]
+    );
     let direct = save(
         json!({"scope":"restricted","targets":[{"entityType":"user","entityId":"81001"}]}),
         200,
@@ -406,6 +438,16 @@ async fn verify_plugin_sharing(
     assert_eq!(read(&access).await?, shared);
     let department =
         json!({"entityType":"org_department","entityId":"eng","displayName":"Engineering"});
+    // The old group can include an alias whose user has since left. An
+    // overlapping department grant must retain the other user's installation.
+    mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,requested_at,created_at,updated_at) VALUES ('Namespace',22,'user','81003','approved',NOW(),NOW(),NOW())",()).await?;
+    mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES (81003,'InstalledPlugin','default','former-member',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",()).await?;
+    let mixed = json!({"scope":"restricted","targets":[group,department]});
+    assert_eq!(save(mixed.clone(), 200).await?["revocationPendingCount"], 0);
+    mysql.execute("DELETE FROM resource_members WHERE resource_type='Namespace' AND resource_id=22 AND entity_type='user' AND entity_id='81003'",()).await?;
+    assert_eq!(save(mixed, 200).await?["revocationPendingCount"], 1);
+    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='former-member'",()).await?;
+    assert!(!active);
     let retained = save(json!({"scope":"restricted","targets":[department]}), 200).await?;
     assert_eq!(retained["targets"], json!([department]));
     assert_eq!(retained["revocationPendingCount"], 0);

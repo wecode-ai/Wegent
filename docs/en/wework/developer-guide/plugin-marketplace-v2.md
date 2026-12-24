@@ -375,7 +375,7 @@ If another recovery transaction temporarily holds the cache lease, the operation
 
 When opening the sharing dialog, send `slug` and include `plugin_id` if the local plugin has a cloud link. The endpoint only looks up personal plugins owned by the current user. Reuse the cloud `listingType` for drafts and published plugins. Only infer the type from full local details for a new listing. When the response includes a non-null `access` object, change the audience with `PUT /plugins/marketplace/{id}/access` to preserve the shared version.
 
-Both initial sharing and access updates support users and groups. Department grants require a registered `org_department` resolver. Apply migration `b76c5148a2df` before updating the backend, then update Wework. The migration indexes installed plugins by plugin ID for revocation.
+Both initial sharing and access updates support users and groups. Department grants require a registered `org_department` resolver. Recipients who retain access directly or through a group, subgroup, or department keep their installations. Revocation also covers plugins installed under legacy names.
 
 ### 7.2 Enterprise publication requests
 
