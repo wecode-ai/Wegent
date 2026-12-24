@@ -10,6 +10,8 @@ import { astra } from './fixtures/models'
 import { PersistentModeSetting } from './fixtures/persistentMode'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
+import { ModelSelector as ComposerModelSelector } from '@/components/chat/composer/ModelSelector'
+import type { ConversationExecutionTool } from '@/features/workbench/runtimeModelSelection'
 
 const meta = {
   title: 'Business/ModelSelector',
@@ -145,3 +147,99 @@ export const Default: Story = { render: () => <Example /> }
 export const PersistentMode: Story = { render: () => <Example initial={astra} /> }
 export const Empty: Story = { render: () => <Example empty /> }
 export const Mobile: Story = { render: () => <Example mobile initial={astra} /> }
+
+function agentModel(
+  provider: 'example_acp' | 'claude_code',
+  label: string,
+  name: string
+): UnifiedModel {
+  const runtime = provider === 'claude_code' ? 'claude_code' : 'acp'
+  return {
+    name: `${provider}-${name.toLowerCase().replaceAll(' ', '-')}`,
+    modelId: name,
+    displayName: name,
+    type: 'runtime',
+    provider: 'local',
+    runtime: { family: runtime },
+    config: {
+      providerInstanceId: provider,
+      harnessProviderLabel: label,
+      providerModelByReasoning: { low: name, medium: name, high: name },
+      ui: {
+        family: `harness-provider:${provider}`,
+        familyLabel: label,
+        reasoningEfforts: ['low', 'medium', 'high'],
+        defaultReasoningEffort: 'medium',
+      },
+    },
+  }
+}
+
+function agentTool(
+  id: string,
+  label: string,
+  runtime: ConversationExecutionTool['runtime'],
+  toolModels: UnifiedModel[]
+): ConversationExecutionTool {
+  return { id, label, runtime, models: toolModels, preferredModel: toolModels[0] ?? null }
+}
+
+const handoffTools = [
+  agentTool('codex', 'Codex', 'codex', catalog),
+  agentTool(
+    'acp:example_acp',
+    'Example Agent',
+    'acp',
+    [
+      'Example Pro',
+      'Example Flash',
+      'Example Reasoner',
+      'Example Lite',
+      'Example Mini',
+      'Example Nano',
+    ].map(name => agentModel('example_acp', 'Example Agent', name))
+  ),
+  agentTool(
+    'claude_code',
+    'Claude Code',
+    'claude_code',
+    ['Example Large', 'Example Medium'].map(name => agentModel('claude_code', 'Claude Code', name))
+  ),
+]
+
+function HandoffExample() {
+  const [tool, setTool] = useState(handoffTools[1])
+  const [model, setModel] = useState<UnifiedModel | null>(tool.preferredModel)
+  const [options, setOptions] = useState<ModelOptions>({})
+  return (
+    <div className="flex min-h-96 items-end">
+      <ComposerModelSelector
+        hasConversationContext
+        models={tool.models}
+        selectedModel={model}
+        selectedModelOptions={options}
+        disabled={false}
+        onSelectModel={setModel}
+        onSelectModelAndOptions={(next, selection) => {
+          setModel(next)
+          setOptions(selection)
+        }}
+        onSelectModelOption={(key, value) => setOptions(current => ({ ...current, [key]: value }))}
+        workbenchPicker={{
+          toolMenu: {
+            conversationToolLabel: tool.label,
+            conversationTools: handoffTools,
+            selectedToolId: tool.id,
+            onConversationToolChange: next => {
+              setTool(next)
+              setModel(next.preferredModel)
+              setOptions({})
+            },
+          },
+        }}
+      />
+    </div>
+  )
+}
+/** Switching agents in one task hands the conversation to the selected agent. / 同一任务内切换智能体接力。 */
+export const AgentHandoff: Story = { render: () => <HandoffExample /> }

@@ -10,6 +10,7 @@ import {
   useToolTriggerRef,
   type WorkbenchHarnessSelectorProps,
 } from './useToolMenuItems'
+import styles from './WorkbenchHarnessSelector.module.css'
 export type { WorkbenchHarnessSelectorProps } from './useToolMenuItems'
 
 export interface WorkbenchModelPicker {
@@ -50,9 +51,10 @@ export function WorkbenchHarnessSelector(
         className={
           props.mobile
             ? 'flex min-h-0 flex-1 flex-col'
-            : showTabs
-              ? 'flex h-[280px] min-h-0 flex-col md:h-[232px]'
-              : 'flex max-h-[280px] min-h-0 flex-col md:max-h-[232px]'
+            : // A fixed height keeps the switcher under the pointer while lists change length.
+              showTabs
+              ? 'flex h-[280px] min-h-0 flex-col md:h-[256px]'
+              : 'flex max-h-[280px] min-h-0 flex-col md:max-h-[256px]'
         }
       >
         {showTabs && (
@@ -68,7 +70,7 @@ export function WorkbenchHarnessSelector(
         )}
         <div
           data-testid="workbench-agent-models"
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
+          className={`${styles.models} flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain`}
         >
           {items.map(item => (
             <div key={item.testId} className="px-2">
