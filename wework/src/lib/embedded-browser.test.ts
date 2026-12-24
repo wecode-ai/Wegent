@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest'
+import type { BrowserSessionOptions } from '@/components/layout/workspace-panels/workspaceBrowserSessionTypes'
 
 type HostEvent = { type: string; sequence: number; payload: Record<string, unknown> }
 const host = vi.hoisted(() => {
@@ -35,9 +36,25 @@ vi.mock('@/lib/runtime-environment', () => ({
 }))
 
 import {
+  listenEmbeddedBrowserAgentState,
   listenEmbeddedBrowserFindRequests,
   listenEmbeddedBrowserTabEvents,
 } from './embedded-browser'
+
+test('delivers each closed tab from a single host event to approval listeners', async () => {
+  host.reset()
+  const closed: string[] = []
+  const stop = await listenEmbeddedBrowserAgentState(event => {
+    if (event.status === 'closed') closed.push(event.label)
+  })
+  try {
+    const labels = Array.from({ length: 1025 }, (_, index) => 'tab-' + index)
+    host.emit('browser.event', { type: 'agent-state', payload: { labels, status: 'closed' } })
+    expect(closed).toEqual(labels)
+  } finally {
+    stop?.()
+  }
+})
 
 test('routes tab events by label without scanning other tabs', () => {
   host.reset()
@@ -114,4 +131,62 @@ test('rekeys routed events after a label migration and removes handlers on stop'
     payload: { label: 'task-browser', nativeLabel: 'native-1' },
   })
   expect(received).toEqual(['close:native-1', 'annotation:batch'])
+})
+
+test('a delayed history clear preserves the newer completion, notice and unread count', async () => {
+  const { createWorkspaceBrowserSession } =
+    await import('@/components/layout/workspace-panels/workspaceBrowserSession')
+  const options = {
+    label: 'tab',
+    browserTabId: 'tab',
+    active: true,
+    transferFromLabel: 'previous',
+    transferredNativeLabel: 'guest',
+    transferredUrl: 'https://example.test/',
+    t: (key: string) => key,
+    geometry: null,
+    codeCommentCount: 0,
+    codeCommentContexts: [],
+  } as BrowserSessionOptions
+  const session = createWorkspaceBrowserSession(options, {
+    panel: null,
+    host: null,
+    addressInput: null,
+  })
+  const stop = session.observe(options).subscribe(() => {})
+  const publish = (payload: Record<string, unknown>) =>
+    host.emit('browser.event', { type: 'download', payload })
+  try {
+    for (const revision of [1, 2]) {
+      publish({
+        revision,
+        id: 'file-' + revision,
+        nativeLabel: 'guest',
+        label: 'tab',
+        fileName: 'report.txt',
+        status: 'finished',
+        startedAtMs: revision,
+        updatedAtMs: revision,
+        path: null,
+        receivedBytes: 1,
+        totalBytes: 1,
+      })
+    }
+    expect(session.getSnapshot().unreadDownloadCount).toBe(2)
+    publish({ revision: 3, cleared: true, retained: { 'file-2': true } })
+    expect(session.getSnapshot()).toMatchObject({
+      downloads: [{ id: 'file-2' }],
+      downloadPeek: { id: 'file-2' },
+      unreadDownloadCount: 1,
+    })
+    publish({ revision: 4, cleared: true, retained: {} })
+    expect(session.getSnapshot()).toMatchObject({
+      downloads: [],
+      downloadPeek: null,
+      unreadDownloadCount: 0,
+    })
+  } finally {
+    stop()
+    await Promise.resolve()
+  }
 })

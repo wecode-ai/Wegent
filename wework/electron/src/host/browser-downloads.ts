@@ -73,7 +73,7 @@ interface PendingDownload {
 export class BrowserDownloads {
   private db: DatabaseSync | undefined
   private revision = 0
-  private pendingClears = 0
+  private readonly saving = new Set<BrowserDownloadRecord>()
   private historyReadFailed = false
   private historyUnavailable = false
   private readonly exportFragment = '#wework-export-' + randomUUID() + '-'
@@ -265,27 +265,28 @@ export class BrowserDownloads {
   }
 
   private saveFinished(record: BrowserDownloadRecord) {
-    // Only an earlier clear can remove the completion from the renderer's history.
-    // Index creation can delay persistence but must not keep a finished download active.
-    const afterClear = this.pendingClears > 0
-    const notify = () => this.publish({ ...record, revision: ++this.revision })
+    // A list waiting on an earlier write can resume before this insert runs.
+    if (pendingBrowserWrites(this.db)) this.saving.add(record)
     void writeBrowserStore(this.db, () => {
+      this.saving.delete(record)
+      let db: DatabaseSync
       try {
-        const db = this.database()
+        db = this.database()
         db.exec('BEGIN')
         const rowid = insertDownload(db.prepare(insertSql), record)
         syncLibraryShortTerms(db, 'downloads', rowid, record.startedAtMs, [record.fileName])
         db.exec('COMMIT')
-        this.restoreUnsaved(db)
       } catch (error) {
         if (this.db?.isTransaction) this.db.exec('ROLLBACK')
         this.unsaved.set(record.id, record)
         console.warn('[downloads] Failed to save completed download to history', error)
+        this.publishHistoryStatus()
+        return
       }
+      this.restoreUnsaved(db)
       this.publishHistoryStatus()
-      if (afterClear) notify()
     })
-    if (!afterClear) notify()
+    this.publish({ ...record, revision: ++this.revision })
   }
 
   private restoreUnsaved(db: DatabaseSync): void {
@@ -374,16 +375,16 @@ export class BrowserDownloads {
     })
   }
 
-  clearHistory(since = 0) {
-    const clearing = this.clearStoredHistory(since)
-    if (!clearing) return
-    this.pendingClears++
-    return clearing.finally(() => {
-      this.pendingClears--
-    })
+  private publishClear() {
+    // The serial write queue has already flushed all completions before this clear.
+    // Later completions are visible to the renderer but not yet in SQLite.
+    const retained: Record<string, true> = {}
+    for (const record of this.saving) retained[record.id] = true
+    this.publishHistoryStatus()
+    this.publish({ cleared: true, revision: ++this.revision, retained })
   }
 
-  private clearStoredHistory(since: number) {
+  clearHistory(since = 0) {
     if (since > 0) {
       const db = this.database()
       return writeBrowserStore(db, async () => {
@@ -399,8 +400,7 @@ export class BrowserDownloads {
         for (const [id, record] of this.unsaved)
           if (record.startedAtMs >= since) this.unsaved.delete(id)
         if (!changes && this.unsaved.size === pendingCount) return
-        this.publishHistoryStatus()
-        this.publish({ cleared: true, revision: ++this.revision })
+        this.publishClear()
       })
     }
     return writeBrowserStore(this.db, () => {
@@ -426,8 +426,7 @@ export class BrowserDownloads {
       }
       this.unsaved.clear()
       this.historyReadFailed = false
-      this.publishHistoryStatus()
-      this.publish({ cleared: true, revision: ++this.revision })
+      this.publishClear()
     })
   }
 
@@ -468,8 +467,11 @@ export class BrowserDownloads {
   async list(): Promise<BrowserDownloadList> {
     const writing = pendingBrowserWrites(this.db)
     if (writing) await writing
+    // Later events must still be applied while restoring unsaved rows or checking files.
+    const revision = this.revision
     const records = [
       ...Array.from(this.active.values(), ({ record }) => ({ ...record })),
+      ...this.saving,
       ...Array.from(this.unsaved.values(), record => ({ ...record })),
     ]
     try {
@@ -491,8 +493,7 @@ export class BrowserDownloads {
     } finally {
       this.publishHistoryStatus()
     }
-    // Newer events can arrive while the filesystem checks this snapshot.
-    const { revision, historyUnavailable, historyReadFailed } = this
+    const { historyUnavailable, historyReadFailed } = this
     const downloads = browserDownloadSnapshot(records)
     for (let offset = 0; offset < downloads.length; offset += FILE_CHECK_BATCH_SIZE) {
       const batch = downloads.slice(offset, offset + FILE_CHECK_BATCH_SIZE)

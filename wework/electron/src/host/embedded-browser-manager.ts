@@ -2264,6 +2264,7 @@ export class EmbeddedBrowserManager {
     this.tabs.move(entry, ownerLabel ?? target)
     this.entries.set(target, entry)
     this.onLabelChanged?.(fromLabel, target)
+    this.expiredAgentOperations.delete(fromLabel)
     this.emitAgentApprovalClosed(fromLabel)
     const cursorState = this.agentCursorStates.get(fromLabel)
     if (cursorState) {
@@ -2505,10 +2506,9 @@ export class EmbeddedBrowserManager {
     })
   }
 
-  private emitAgentApprovalClosed(label: string): void {
-    this.expiredAgentOperations.delete(label)
+  private emitAgentApprovalClosed(labels: string | string[]): void {
     this.emit('agent-state', {
-      label,
+      ...(typeof labels === 'string' ? { label: labels } : { labels }),
       status: 'closed',
       action: null,
       target: null,
@@ -2678,6 +2678,10 @@ export class EmbeddedBrowserManager {
   }
 
   close(label: string, expectedNativeLabel?: string | null): void {
+    this.closeTab(label, expectedNativeLabel)
+  }
+
+  private closeTab(label: string, expectedNativeLabel?: string | null, closed?: string[]): void {
     const entry = this.entries.get(label)
     if (!entry) return
     if (expectedNativeLabel && entry.nativeLabel !== expectedNativeLabel) return
@@ -2688,11 +2692,11 @@ export class EmbeddedBrowserManager {
     this.tabs.remove(entry)
     this.entries.delete(label)
     this.tabs.moveSelection(label)
-    this.clearLabelScopedState(label)
+    this.clearLabelScopedState(label, closed)
     if (!entry.contents.isDestroyed()) entry.contents.close()
   }
 
-  private clearLabelScopedState(label: string): void {
+  private clearLabelScopedState(label: string, closed?: string[]): void {
     this.onLabelChanged?.(label)
     this.viewportResizes.get(label)?.finish(new Error('Browser tab closed during resize'))
     this.agentControlPaused.delete(label)
@@ -2702,7 +2706,9 @@ export class EmbeddedBrowserManager {
     this.agentCursorArrivals.delete(label)
     this.cancelAgentCursorArrivalWaiters(label)
     this.agentApprovals.cancelLabel(label)
-    this.emitAgentApprovalClosed(label)
+    this.expiredAgentOperations.delete(label)
+    if (closed) closed.push(label)
+    else this.emitAgentApprovalClosed(label)
     this.attachedContents.delete(label)
     this.rejectAttachmentWaiters(
       label,
@@ -2712,13 +2718,16 @@ export class EmbeddedBrowserManager {
 
   closeMany(targets: Iterable<{ label: string; nativeLabel: string }>): void {
     const errors: unknown[] = []
+    const closed: string[] = []
     for (const { label, nativeLabel } of targets) {
       try {
-        this.close(label, nativeLabel)
+        this.closeTab(label, nativeLabel, closed)
       } catch (error) {
         errors.push(error)
       }
     }
+    // Publish one event so a large close cannot overflow the desktop event history.
+    if (closed.length) this.emitAgentApprovalClosed(closed)
     if (errors.length) throw new AggregateError(errors, 'Failed to close some browser tabs')
   }
 

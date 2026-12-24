@@ -63,7 +63,7 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel): BrowserN
         return
       }
       if ('cleared' in download) {
-        model.actions.clearDownloadHistory(download.revision)
+        model.actions.clearDownloadHistory(download.revision, download.retained)
         return
       }
       if (model.options.active || download.historyRemoval)

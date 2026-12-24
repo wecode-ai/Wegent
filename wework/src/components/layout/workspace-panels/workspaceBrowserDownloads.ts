@@ -98,13 +98,17 @@ export function createBrowserDownloads(model: BrowserSessionModel) {
       })
     }
   }
-  const clearDownloadHistory = (revision: number) => {
+  const clearDownloadHistory = (revision: number, retained: Record<string, true>) => {
     if (revision <= snapshotRevision) return
     snapshotRevision = revision
     pendingEvents = undefined
-    model.set('downloads', current => current.filter(isLiveDownload))
-    model.set('downloadPeek', null)
-    markDownloadsRead()
+    model.set('downloads', current =>
+      current.filter(item => isLiveDownload(item) || retained[item.id])
+    )
+    const peek = model.state.downloadPeek
+    if (peek && !retained[peek.id]) model.set('downloadPeek', null)
+    for (const id of unreadDownloads) if (!retained[id]) unreadDownloads.delete(id)
+    model.set('unreadDownloadCount', unreadDownloads.size)
     if (model.options.active && model.state.downloadsOpen) void refreshDownloads()
     else model.set('downloadsLoading', false)
   }

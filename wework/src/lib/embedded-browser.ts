@@ -642,7 +642,14 @@ export function listenEmbeddedBrowserAgentState(
   handler: (event: EmbeddedBrowserAgentStateEvent) => void
 ): Promise<UnlistenFn> | null {
   if (!canUseEmbeddedBrowser()) return null
-  return listenElectronBrowserEvents('agent-state', handler)
+  return listenElectronBrowserEvents<
+    | EmbeddedBrowserAgentStateEvent
+    | (Omit<EmbeddedBrowserAgentStateEvent, 'label'> & { labels: string[]; status: 'closed' })
+  >('agent-state', event => {
+    if (!('labels' in event)) return handler(event)
+    const { labels, ...state } = event
+    for (const label of labels) handler({ ...state, label })
+  })
 }
 
 export function canUseEmbeddedBrowser(): boolean {

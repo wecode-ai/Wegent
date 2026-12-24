@@ -1969,7 +1969,8 @@ describe('EmbeddedBrowserManager lifecycle', () => {
 
   test('replaces an attached browser and ignores a stale identity-scoped close', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
-    const manager = new EmbeddedBrowserManager(directory)
+    const events: BrowserHostEvent[] = []
+    const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
     const previousContents = new FakeWebContents()
     previousContents.loadURL.mockImplementation(async url => {
       previousContents.commitUrl(url)
@@ -1998,22 +1999,27 @@ describe('EmbeddedBrowserManager lifecycle', () => {
 
     expect(previousContents.close).toHaveBeenCalledOnce()
     expect(currentState.nativeLabel).not.toBe(previousState.nativeLabel)
-    const sibling = new FakeWebContents()
-    manager.attach('sibling', sibling as unknown as WebContents)
-    const siblingState = await manager.open({
-      label: 'sibling',
-      url: 'https://sibling.example/',
-      bounds: { x: 0, y: 0, width: 800, height: 600 },
-      visible: false,
-      navigateExisting: true,
-    })
-    const targets = [
-      { label: 'smart-app:test', nativeLabel: previousState.nativeLabel },
-      { label: 'sibling', nativeLabel: siblingState.nativeLabel },
-    ]
+    const targets = [{ label: 'smart-app:test', nativeLabel: previousState.nativeLabel }]
+    const siblings = [new FakeWebContents(), new FakeWebContents()]
+    for (const [index, sibling] of siblings.entries()) {
+      const label = 'sibling-' + index
+      manager.attach(label, sibling as unknown as WebContents)
+      const state = await manager.open({
+        label,
+        url: 'https://sibling.example/',
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        visible: false,
+        navigateExisting: true,
+      })
+      targets.push({ label, nativeLabel: state.nativeLabel })
+    }
+    const beforeClose = events.length
     manager.closeMany(targets)
     manager.closeMany(targets)
-    expect(sibling.close).toHaveBeenCalledOnce()
+    for (const sibling of siblings) expect(sibling.close).toHaveBeenCalledOnce()
+    expect(events.slice(beforeClose)).toMatchObject([
+      { type: 'agent-state', payload: { status: 'closed', labels: ['sibling-0', 'sibling-1'] } },
+    ])
     expect(currentContents.close).not.toHaveBeenCalled()
     manager.close('smart-app:test', previousState.nativeLabel)
     expect(manager.state('smart-app:test')).toMatchObject({
@@ -2510,6 +2516,8 @@ describe('EmbeddedBrowserManager lifecycle', () => {
         .spyOn(storageTasks, 'runBrowserStorageTask')
         .mockReturnValueOnce(index.promise)
       const search = manager.downloads.search('video')
+      const queuedList = manager.downloads.list()
+      const clearing = manager.clearData(['downloads'])
       try {
         expect(worker).toHaveBeenCalledWith(
           expect.objectContaining({ kind: 'index', table: 'downloads' })
@@ -2522,7 +2530,13 @@ describe('EmbeddedBrowserManager lifecycle', () => {
         index.reject(new Error('Index unavailable'))
         worker.mockRestore()
         await expect(search).rejects.toThrow('Index unavailable')
+        await clearing
       }
+      const { downloads: duringIndex } = await queuedList
+      expect(duringIndex).toMatchObject([{ fileName: 'video_123.mp4', status: 'finished' }])
+      expect(
+        events.find(event => event.type === 'download' && event.payload.cleared)?.payload
+      ).toMatchObject({ retained: { [duringIndex[0]!.id]: true } })
 
       const preventedEventsStart = events.length
       const preventedItem = {
