@@ -466,7 +466,7 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         user: i64,
         run: &AutomationRun,
-        local_work: bool,
+        local_work: impl Fn() -> Result<bool, AppIpcError>,
     ) -> Result<bool, AppIpcError> {
         // Provider I/O must never hold the per-account routing and settings gate.
         let gate = self.task_send_gate(&format!("training-preflight:{}", run.id));
@@ -482,7 +482,7 @@ impl RuntimeWorkRpcHandler {
         let Some(scan) = scan else {
             match self.training_connection_sources(store, user) {
                 Ok(sources) if sources.is_empty() => {
-                    if local_work {
+                    if local_work()? {
                         return Ok(true);
                     }
                     self.settle_arrangement(run, AutomationRunStatus::Succeeded, None, None)?
@@ -504,7 +504,7 @@ impl RuntimeWorkRpcHandler {
                             .await;
                     });
                 }
-                Err(_) if local_work => return Ok(true),
+                Err(_) if local_work()? => return Ok(true),
                 Err(error) => self.settle_arrangement(
                     run,
                     AutomationRunStatus::NeedsAttention,
@@ -519,7 +519,7 @@ impl RuntimeWorkRpcHandler {
             .into_iter()
             .map(|binding| source_id(&binding))
             .collect::<HashSet<_>>();
-        if local_work || scan.pages.keys().any(|id| grants.contains(id)) {
+        if scan.pages.keys().any(|id| grants.contains(id)) || local_work()? {
             return Ok(true);
         }
         let mut codes = scan
@@ -977,7 +977,9 @@ mod tests {
             },
         );
         assert!(handler
-            .connection_training_due(&store, 7, &run, false)
+            .connection_training_due(&store, 7, &run, || panic!(
+                "Ready connection must not scan local history"
+            ))
             .unwrap());
         let listed = handler
             .memory_progress_operation(&identity, "list_memory_sources", &json!({}))
@@ -1049,7 +1051,7 @@ mod tests {
             0
         );
         assert!(!handler
-            .connection_training_due(&store, 7, &run, false)
+            .connection_training_due(&store, 7, &run, || Ok(false))
             .unwrap());
         assert_eq!(
             handler.automation_store.get_run(&run.id).unwrap().status,
