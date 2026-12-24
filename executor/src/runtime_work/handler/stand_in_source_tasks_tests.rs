@@ -354,7 +354,8 @@ fn manually_authorized_source_task_and_result_pass_native_queue_admission_with_a
                 child.status = "done".into();
                 child.completed_at = Some(123);
                 let delivery = handler.stand_in_result_delivery(&child).unwrap();
-                assert_eq!(delivery["manualStandInConfirmation"], true);
+                assert_eq!(delivery["manualStandInDispatch"], true);
+                assert!(delivery.get("manualStandInConfirmation").is_none());
                 let mut request: ExecutionRequest =
                     serde_json::from_value(delivery["executionRequest"].clone()).unwrap();
                 apply_runtime_payload_metadata(&mut request, &delivery);

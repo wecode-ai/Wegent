@@ -636,7 +636,7 @@ impl RuntimeWorkRpcHandler {
         }
         payload["roleId"] = json!(recipient_role);
         payload["automaticStandIn"] = json!(source_parent || role_task);
-        payload["manualStandInConfirmation"] = json!(manual);
+        payload["manualStandInDispatch"] = json!(manual);
         Some(payload)
     }
 

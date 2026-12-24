@@ -124,29 +124,49 @@ impl RuntimeWorkRpcHandler {
         self.park_automatic_turn(turn, Some(execution)).await
     }
 
-    // Never carry a cloud grant through a queue wait. A second collision
-    // falls back to read-only instead of retrying indefinitely.
+    // Never carry a cloud grant through a queue wait. Recheck the owner if the
+    // final admission has no fresh account grant to verify the credential.
     pub(super) async fn lock_automatic_source<'a>(
         &self,
         turn: &SpawnTurnRequest,
+        user: i64,
         gate: &'a tokio::sync::Mutex<()>,
         grant: Option<ConnectionGrant>,
     ) -> Result<(tokio::sync::MutexGuard<'a, ()>, Option<ConnectionGrant>), AppIpcError> {
-        if !matches!(grant, Some(ConnectionGrant::Account { .. })) {
-            return Ok((gate.lock().await, grant));
-        }
         if let Ok(guard) = gate.try_lock() {
             return Ok((guard, grant));
         }
-        drop(grant);
-        drop(gate.lock().await);
-        // The lookup must run outside the per-user processing gate.
-        let fresh = self.connection_grant(turn).await?;
-        if let Ok(guard) = gate.try_lock() {
-            return Ok((guard, fresh));
+        let guard = gate.lock().await;
+        let (guard, grant) = if matches!(grant, Some(ConnectionGrant::Account { .. })) {
+            drop(grant);
+            drop(guard);
+            // Role lookups stay outside the per-user processing gate. A second
+            // collision drops the refreshed grant instead of retrying indefinitely.
+            let fresh = self.connection_grant(turn).await?;
+            match gate.try_lock() {
+                Ok(guard) => (guard, fresh),
+                Err(_) => {
+                    drop(fresh);
+                    (gate.lock().await, None)
+                }
+            }
+        } else {
+            (guard, grant)
+        };
+        if !matches!(grant, Some(ConnectionGrant::Account { .. })) {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                self.revalidate_queued_source_owner(user),
+            )
+            .await
+            .map_err(|_| {
+                AppIpcError::new(
+                    "owner_check_timeout",
+                    "Could not verify the queued work owner",
+                )
+            })??;
         }
-        drop(fresh);
-        Ok((gate.lock().await, None))
+        Ok((guard, grant))
     }
 
     // Verify the owner before fetching a role. A device-owner request can
@@ -164,7 +184,7 @@ impl RuntimeWorkRpcHandler {
         let before = self.backend_connection_snapshot()?;
         let user = self.validate_automatic_owner(turn).await?;
         let grant = self.connection_grant(turn).await?;
-        let (guard, grant) = self.lock_automatic_source(turn, gate, grant).await?;
+        let (guard, grant) = self.lock_automatic_source(turn, user, gate, grant).await?;
         // Owner verification can populate account metadata, but the credential
         // and the selected account must still match at handoff.
         match (before, self.backend_connection_snapshot()?) {

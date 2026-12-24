@@ -49,13 +49,13 @@ export async function apply(ctx) {
         return { cursor: '0' }
       },
       async collect(context, { source, checkpoint }) {
-        if (source.id === 'archive-record') {
+        if (['archive-record', 'permission-record'].includes(source.id)) {
           const result = await context.mcp.callTool('source', {
             server: source.server,
             tool: 'read_record',
             arguments: { query: source.id },
           })
-          if (result.isError) throw new Error('Archive source record read failed')
+          if (result.isError) throw new Error('Source event record read failed')
           const events = JSON.parse(result.structuredContent.value)
           return {
             events: events.slice(Number(checkpoint.cursor)),

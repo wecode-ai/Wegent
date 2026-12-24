@@ -98,6 +98,36 @@ fn one_time_confirmation_keeps_the_original_task_and_does_not_replay_sent_messag
 }
 
 #[test]
+fn manual_custom_dispatch_uses_live_confirmation_even_when_automation_is_off() {
+    let (_root, handler, store, mut settings, mut request) =
+        source_fixture_for_provider("default", "example/mr");
+    let role = &mut settings["roles"][0];
+    role["connections"][0]["policy"] = json!({"automatic":false,"askBeforeAct":false});
+    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    request.extra.get_mut("origin").unwrap()["sourceProvider"] = json!("example/mr");
+    let id = request.task_id.clone();
+
+    assert!(handler.refresh_source_policy(&id, &mut request).is_err());
+
+    crate::runtime_work::util::apply_runtime_payload_metadata(
+        &mut request,
+        &json!({"manualStandInDispatch":true}),
+    );
+    assert!(handler.refresh_source_policy(&id, &mut request).unwrap());
+    assert_eq!(request.extra["origin"]["manual"], true);
+    assert_eq!(request.extra["origin"]["askBeforeAct"], false);
+
+    crate::runtime_work::util::apply_runtime_payload_metadata(
+        &mut request,
+        &json!({"manualStandInConfirmation":true}),
+    );
+    assert!(request.extra.get("standInManualDispatch").is_none());
+    assert!(handler.refresh_source_policy(&id, &mut request).unwrap());
+    assert_eq!(request.extra["origin"]["manual"], true);
+    assert_eq!(request.extra["origin"]["askBeforeAct"], true);
+}
+
+#[test]
 fn one_time_confirmation_allows_paused_automatic_handling_but_not_a_removed_source() {
     let (_root, handler, store, mut settings, mut request) = source_confirmation_fixture();
     let work = store.stand_in_work(7, &request.task_id).unwrap();
@@ -349,6 +379,16 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
         connection.authenticated_user_name.as_deref(),
         Some("verified-owner")
     );
+    for runtime in ["claude_code", "acp"] {
+        let mut other = SpawnTurnRequest::new(
+            turn.local_task_id.clone(),
+            runtime.into(),
+            turn.request.clone(),
+        );
+        assert!(handler.connection_grant(&other).await.unwrap().is_none());
+        handler.apply_connection_grant(&mut other, Some(&grant));
+        assert!(other.request.stand_in_task_permissions.is_none());
+    }
     for ask in [true, false] {
         settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(ask);
         settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
@@ -397,7 +437,7 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
     let gate = tokio::sync::Mutex::new(());
     let held = gate.lock().await;
     let after_wait = {
-        let pending = handler.lock_automatic_source(&turn, &gate, Some(before_wait));
+        let pending = handler.lock_automatic_source(&turn, 7, &gate, Some(before_wait));
         tokio::pin!(pending);
         tokio::select! {
             biased;
@@ -423,7 +463,7 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
         response_status.store(200, std::sync::atomic::Ordering::SeqCst);
         let initial = handler.connection_grant(&turn).await.unwrap().unwrap();
         let held = gate.lock().await;
-        let pending = handler.lock_automatic_source(&turn, &gate, Some(initial));
+        let pending = handler.lock_automatic_source(&turn, 7, &gate, Some(initial));
         tokio::pin!(pending);
         tokio::select! {
             biased;
@@ -444,6 +484,62 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
     assert!(handler
         .refresh_source_policy(&turn.local_task_id, &mut turn.request)
         .is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn queued_read_only_work_rechecks_device_owner_after_waiting() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (_root, handler, _store, _, mut request) =
+        source_fixture_for_provider("default", "example/mr");
+    request.extra.insert("user_id".into(), json!(7));
+    let turn = SpawnTurnRequest::new(request.task_id.clone(), "codex".into(), request);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let valid = Arc::new(AtomicBool::new(true));
+    let owner_is_valid = valid.clone();
+    let app = axum::Router::new().route(
+        "/api/devices/runtime-owner",
+        axum::routing::get(move || {
+            let valid = owner_is_valid.load(Ordering::SeqCst);
+            async move {
+                if valid {
+                    (axum::http::StatusCode::OK, axum::Json(json!({"id":7})))
+                } else {
+                    (axum::http::StatusCode::FORBIDDEN, axum::Json(json!({})))
+                }
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url,
+        auth_token: "wg-fixture-device-credential".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    });
+    handler
+        .verify_runtime_user(&json!({"userId":7}))
+        .await
+        .unwrap();
+
+    let gate = tokio::sync::Mutex::new(());
+    let held = gate.lock().await;
+    let pending = handler.lock_automatic_source(&turn, 7, &gate, None);
+    tokio::pin!(pending);
+    tokio::select! {
+        biased;
+        _ = &mut pending => panic!("launch must wait for the gate"),
+        _ = tokio::task::yield_now() => {}
+    }
+    valid.store(false, Ordering::SeqCst);
+    drop(held);
+
+    assert!(
+        pending.await.is_err(),
+        "a revoked device credential cannot start read-only work"
+    );
     server.abort();
 }
 

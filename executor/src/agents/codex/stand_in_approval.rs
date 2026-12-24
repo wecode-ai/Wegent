@@ -37,7 +37,9 @@ pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str
     if uses_source_reviewer(request) {
         let origin = request.extra.get("origin").unwrap_or(&Value::Null);
         let manual = (crate::runtime_work::custom_connection_work(origin)
-            && request.stand_in_task_permissions.is_none())
+            && request.stand_in_task_permissions.is_none_or(|permissions| {
+                permissions.permission_mode == crate::protocol::StandInPermissionMode::ReadOnly
+            }))
             || super::external_work::git_work(request)
             || crate::runtime_work::calendar_confirmation(request) == Some(true)
             // Codex selects a reviewer per turn. One-time source sends must reach the owner.
@@ -363,7 +365,7 @@ mod tests {
     fn custom_connection_needs_independent_tool_authorization() {
         use crate::protocol::{
             StandInCommandApproval::{Ai, Manual},
-            StandInPermissionMode::WorkspaceWrite,
+            StandInPermissionMode::{ReadOnly, WorkspaceWrite},
             StandInTaskPermissions,
         };
         for ask in [false, true] {
@@ -385,6 +387,11 @@ mod tests {
                 };
                 assert_eq!(native_reviewer(&request), Some(reviewer));
             }
+            request.stand_in_task_permissions = Some(StandInTaskPermissions {
+                permission_mode: ReadOnly,
+                command_approval: Some(Ai),
+            });
+            assert_eq!(native_reviewer(&request), Some("user"));
         }
     }
 

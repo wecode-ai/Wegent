@@ -84,7 +84,7 @@ impl RuntimeWorkRpcHandler {
             link.runtime_handle["origin"]["type"].as_str(),
             Some("connection_work" | "dingtalk_work")
         ) && saved["origin"]["manual"] == true
-            && request.extra.get("standInManualConfirmation") == Some(&json!(true))
+            && super::stand_in_work::manual_source_processing(request)
         {
             if request.extra.get("standInSourceBindings") != saved.get("standInSourceBindings") {
                 return Err(denied());

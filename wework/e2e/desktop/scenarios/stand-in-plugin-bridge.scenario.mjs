@@ -9,6 +9,7 @@ import { waitForBundledMarketplaceRegistration } from '../modules/plugin-flows.m
 import { verifyStandInEventVersions } from '../modules/stand-in-event-versions.mjs'
 import { createProjectVersionStory } from '../modules/stand-in-project-version-story.mjs'
 import { createSourceArchiveRegression } from '../modules/stand-in-source-archive.mjs'
+import { createConnectionPermissionsStory } from '../modules/stand-in-connection-permissions.mjs'
 import {
   verifyStandInResourceScopes,
   verifyStandInCalendarPolicy,
@@ -35,6 +36,7 @@ export function createDesktopScenario(options, { versionedEventTypes = [] } = {}
   } = options
   const story = createProjectVersionStory(options, PROVIDER)
   const archiveRegression = createSourceArchiveRegression(options, PROVIDER)
+  const permissions = createConnectionPermissionsStory(options, PROVIDER)
   const root = join(resultDir, 'connection-marketplace')
   const source = join(root, 'source')
   const records = join(resultDir, 'records.json')
@@ -63,7 +65,9 @@ export function createDesktopScenario(options, { versionedEventTypes = [] } = {}
   }
   return {
     reviewApproval: story.model.reviewApproval,
+    setCloudEnvironment: permissions.setCloudEnvironment,
     async handleHttp(req, _response, url) {
+      if (permissions.active) return permissions.handleHttp(req, _response, url)
       if (archiveRegression.active) return archiveRegression.handleHttp(req, _response, url)
       if (story.model.active) return story.model.handleHttp(req, _response, url)
       if (req.method === 'POST' && ['/responses', '/v1/responses'].includes(url.pathname))
@@ -263,6 +267,7 @@ export function createDesktopScenario(options, { versionedEventTypes = [] } = {}
           (method, params) => rpc(control, method, params),
           records
         )
+        await permissions.verify(control, (method, params) => rpc(control, method, params), records)
       } catch (error) {
         storyFailure = error
         throw error

@@ -54,6 +54,13 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
             Value::String("private_discussion".to_owned()),
         );
     }
+    if payload["manualStandInDispatch"] == true {
+        request
+            .extra
+            .insert("standInManualDispatch".into(), json!(true));
+    } else {
+        request.extra.remove("standInManualDispatch");
+    }
     if payload["manualStandInConfirmation"] == true {
         request
             .extra
