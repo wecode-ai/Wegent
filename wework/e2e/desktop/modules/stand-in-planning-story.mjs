@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
 import { openStandInDetails, openStandInSettings } from './stand-in-profile-navigation.mjs'
 import { openStoryPrimary, STORY_USER } from './stand-in-source-story-evidence.mjs'
-import { storyToolOutput, standInToolCall } from './stand-in-source-story-model.mjs'
+import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import { standInToolCall } from './stand-in-source-story-model.mjs'
 import { testId, until } from './plugin-regression-fixture.mjs'
 import {
   assistantMessage,
@@ -25,17 +26,24 @@ export function createPlanningAssessment(onCreate) {
   return function assess(body) {
     const read = `planning-read-${round}`
     const action = `planning-action-${round}`
-    if (requestContainsToolOutput(body, action)) {
-      const intent = storyToolOutput(body, action)
+    const acted = requestContainsToolOutput(body, action)
+    if (!acted && !requestContainsToolOutput(body, read))
+      return standInToolCall(body, read, 'read_intake', {})
+    const output = readMcpToolOutput(body, acted ? action : read)
+    // Saving a profile revokes the previous batch, including outstanding tool calls.
+    if (!onCreate && output === 'Coordinator batch or tool is no longer available') {
+      round++
+      return [assistantMessage('批次已失效，停止处理。')]
+    }
+    if (acted) {
+      const intent = JSON.parse(output)
       assert.equal(intent.status, 'pending')
       if (intent.kind === 'create_work') onCreate(intent.id)
       else assert.equal(intent.kind, 'ignore_events')
       round++
       return [assistantMessage('本轮检查完成。')]
     }
-    if (!requestContainsToolOutput(body, read))
-      return standInToolCall(body, read, 'read_intake', {})
-    const { snapshot } = storyToolOutput(body, read)
+    const { snapshot } = JSON.parse(output)
     const plan = snapshot.events.find(event => event.kind === 'assistant_planning')
     if (!onCreate) assert.ok(plan, 'A planning request must carry an authorized planning event')
     if (!plan || !onCreate) {
