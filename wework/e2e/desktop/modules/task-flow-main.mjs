@@ -1548,7 +1548,9 @@ async function main() {
       })
       const servicesReady = Promise.all([
         executorBinary ?? control.guard(buildExecutor()),
-        control.guard(cloudEnvironment.startBackend()),
+        control.guard(
+          cloudEnvironment.startBackend({ seedCloudModels: desktopScenario?.requiresCloudModels })
+        ),
       ])
       if (
         desktopScenario?.preparesBundledRuntime &&

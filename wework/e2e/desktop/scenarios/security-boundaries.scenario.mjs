@@ -49,6 +49,8 @@ export function createDesktopScenario({
     requiresCloudEnvironment: true,
     backendEnv: { WEGENT_MANAGED_PLUGIN_DIR: join(resultDir, 'managed-releases') },
     requiresRemoteExecutor: false,
+    // Login and plugin grants use the real backend. Model probes use the local provider.
+    requiresCloudModels: false,
     appEnvironment,
     setCloudEnvironment(environment) {
       cloud = environment
