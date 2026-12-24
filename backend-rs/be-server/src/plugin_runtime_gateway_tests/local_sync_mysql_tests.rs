@@ -444,14 +444,27 @@ async fn verify_plugin_sharing(
             "PRIVATE_FIRST_INSTALL_CONFLICT"
         );
     }
-    assert_eq!(read(&access).await?["scope"], "private");
+    // A legacy release may have replaced the grants before retiring its aliases.
+    // The first edit must find them even if no prior grant survives.
+    let private = read(&access).await?;
+    assert_eq!(private["scope"], "private");
+    // This account has never synchronized. Its stale installation predates PluginSyncState.
+    mysql.execute("INSERT INTO users (id,user_name,password_hash,email,is_active,role,auth_source,preferences,git_info,created_at,updated_at) VALUES (81004,'stale-account','unused','',1,'user','password','{}','{}',NOW(),NOW())",()).await?;
+    mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES \
+        (81004,'InstalledPlugin','default','orphan',JSON_OBJECT('spec',JSON_OBJECT('source',JSON_OBJECT('catalogItemId','991002'))),1),\
+        (81004,'InstalledPlugin','default','zero',JSON_OBJECT('spec',JSON_OBJECT('pluginId',0,'source',JSON_OBJECT('catalogItemId','991002'))),1)",()).await?;
+    let first = json!({"scope":"restricted","targets":[{"entityType":"user","entityId":"81003"}],
+        "expectedAccessRevision":private["accessRevision"]});
+    let initial = save(first.clone(), 200).await?;
+    assert_eq!(initial["revocationPendingCount"], 2);
+    let (orphans,):(i64,)=mysql.fetch_one("SELECT COUNT(*) FROM kinds WHERE user_id=81004 AND kind='InstalledPlugin' AND namespace='default' AND name IN ('orphan','zero') AND is_active=true",()).await?;
+    assert_eq!(orphans, 0);
+    let states:Vec<(Value,)> =mysql.fetch_all("SELECT json FROM kinds WHERE user_id=81004 AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=true",()).await?;
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0].0["spec"]["revision"], 1);
+    let initial = read(&access).await?;
     // A canonical install can also match the old direct grant. Retire it once,
     // alongside the string-ID alias, without touching the owner's or another plugin's install.
-    let initial = save(
-        json!({"scope":"restricted","targets":[{"entityType":"user","entityId":"81003"}]}),
-        200,
-    )
-    .await?;
     mysql.execute(
         "INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES \
          (81003,'PluginSyncState','plugin-sync','account',JSON_OBJECT('spec',JSON_OBJECT('revision',1)),1),\
@@ -481,6 +494,11 @@ async fn verify_plugin_sharing(
         "catalogItemId-only installation survived a private ACL change"
     );
     assert_eq!(removed["revocationPendingCount"], 3);
+    assert_ne!(removed["accessRevision"], private["accessRevision"]);
+    assert_eq!(
+        save(first, 409).await?["detail"]["code"],
+        "PLUGIN_ACCESS_CHANGED"
+    );
     let (sync,): (Value,) = mysql.fetch_one(
         "SELECT json FROM kinds WHERE user_id=81003 AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account'", (),
     ).await?;
@@ -520,6 +538,16 @@ async fn verify_plugin_sharing(
     )
     .await?;
     assert_eq!(read(&access).await?, direct);
+    // A -> A+B -> A cannot make the original add request valid again.
+    let add = json!({"scope":"restricted","expectedAccessRevision":direct["accessRevision"],
+        "targets":[direct["targets"][0],{"entityType":"user","entityId":"81003"}]});
+    let both = save(add.clone(), 200).await?;
+    let restore = json!({"scope":"restricted","targets":direct["targets"],"expectedAccessRevision":both["accessRevision"]});
+    let direct = save(restore, 200).await?;
+    save(add, 409).await?;
+    assert_eq!(read(&access).await?, direct);
+    let same = json!({"scope":"restricted","targets":direct["targets"],"expectedAccessRevision":direct["accessRevision"]});
+    assert_eq!(save(same, 200).await?, direct);
     let copied = save(
         json!({"scope":"restricted","targets":direct["targets"],"allowCopy":true,
         "expectedAccessRevision":direct["accessRevision"]}),
@@ -533,6 +561,25 @@ async fn verify_plugin_sharing(
     )
     .await?;
     assert_eq!(read(&access).await?, copied);
+    let copy_off = save(
+        json!({"scope":"restricted","targets":copied["targets"],
+        "expectedAccessRevision":copied["accessRevision"]}),
+        200,
+    )
+    .await?;
+    save(
+        json!({"scope":"restricted","targets":direct["targets"],"allowCopy":true,
+        "expectedAccessRevision":direct["accessRevision"]}),
+        409,
+    )
+    .await?;
+    assert_eq!(read(&access).await?, copy_off);
+    // The previous writer left an alias behind while changing its direct user.
+    mysql.execute("UPDATE resource_members SET entity_id='81003', user_id=81003 WHERE resource_type='Plugin' AND resource_id=991002",()).await?;
+    mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES (81001,'InstalledPlugin','default','former',JSON_OBJECT('spec',JSON_OBJECT('pluginId','991002')),1)",()).await?;
+    let other = read(&access).await?;
+    let cleaned=save(json!({"scope":"restricted","targets":other["targets"],"expectedAccessRevision":other["accessRevision"]}),200).await?;
+    assert_eq!(cleaned["revocationPendingCount"], 1);
     mysql.execute("INSERT INTO namespace (id,name,display_name,owner_user_id,visibility,description,is_active) VALUES (21,'team','Team',81002,'private','',1),(22,'team/sub','Child',81001,'private','',1)",()).await?;
     mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,requested_at,created_at,updated_at) VALUES ('Namespace',22,'user','81001','approved',NOW(),NOW(),NOW())",()).await?;
     mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES (81001,'InstalledPlugin','default','legacy-alias',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",()).await?;

@@ -1,6 +1,9 @@
+import * as helpers from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
+import { PluginWorkspaceConversationResult } from '@/components/plugins/PluginWorkspaceConversationResult'
+import type { WorkbenchMessage } from '@/types/workbench'
 import { ApiError } from '@/api/http'
 import { createElement } from 'react'
-import { act, fireEvent, render, renderHook } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react'
 import { PluginPublishDialog } from '@/components/plugins/PluginPublishDialog'
 import { expect, test, vi } from 'vitest'
 import { installedItem, item } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
@@ -208,3 +211,91 @@ test.each(['restricted', 'enterprise'])(
     expect(dialog.getByTestId('plugin-publication-step-version')).toBeTruthy()
   }
 )
+
+// A stale editor can outlive the workspace. The ACL operation must never dispatch
+// a publish command, even when the owner has a different local version.
+test('Creator shares the existing release without publishing the workspace or replaying a conflict', async () => {
+  const source = item({
+    id: 17,
+    name: 'one-skill',
+    version: '1.0.0',
+    visibility: 'personal',
+    accessRole: 'owner',
+  })
+  const access = {
+    pluginId: 17,
+    scope: 'restricted',
+    targets: share.targets,
+    allowCopy: true,
+    accessRevision: 'opened',
+    revocationPendingCount: 0,
+  }
+  const update = vi
+    .fn()
+    .mockRejectedValueOnce(new ApiError('Conflict', 409, 'PLUGIN_ACCESS_CHANGED'))
+    .mockResolvedValue({
+      ...access,
+      scope: 'private',
+      targets: [],
+      allowCopy: false,
+      accessRevision: 'saved',
+    })
+  const api = vi.spyOn(helpers, 'createDefaultPluginApi').mockReturnValue({
+    listMarketplacePlugins: async () => ({ items: [source] }),
+    getMarketplacePluginAccess: async () => access,
+    updateMarketplacePluginAccess: update,
+  } as unknown as ReturnType<typeof helpers.createDefaultPluginApi>)
+  const result = {
+    schemaVersion: 1,
+    taskId: '7',
+    relativePath: 'plugins/one-skill',
+    name: 'one-skill',
+    displayName: 'One',
+    version: '2.0.0',
+    description: '',
+    logo: '',
+    sha256: 'a'.repeat(64),
+    status: 'ready',
+    listingType: 'skill',
+  }
+  const send = vi.fn()
+  try {
+    const view = render(
+      createElement(PluginWorkspaceConversationResult, {
+        messages: [
+          {
+            role: 'assistant',
+            content: '[WEGENT_PLUGIN_RESULT]' + JSON.stringify(result),
+          } as WorkbenchMessage,
+        ],
+        taskId: '7',
+        waiting: false,
+        onSendAction: send,
+      })
+    )
+    const click = (id: string) => fireEvent.click(view.getByTestId(id))
+    const open = async () => {
+      click('plugin-creator-publish-plugin')
+      click('plugin-share-intent-continue')
+      expect((await view.findByTestId('plugin-share-dialog')).textContent).toContain('v1.0.0')
+      click('plugin-share-target-remove-namespace-7')
+      click('plugin-share-save-scope')
+    }
+    await open()
+    expect(await view.findByRole('alert')).toBeTruthy()
+    expect(update).toHaveBeenCalledWith(17, {
+      expectedAccessRevision: 'opened',
+      scope: 'private',
+      targets: [],
+      allowCopy: false,
+    })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await open()
+    await waitFor(() => expect(view.queryByTestId('plugin-share-dialog')).toBeNull())
+    expect(view.getByTestId('plugin-creator-result-card').textContent).toContain('v2.0.0')
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    api.mockRestore()
+  }
+})

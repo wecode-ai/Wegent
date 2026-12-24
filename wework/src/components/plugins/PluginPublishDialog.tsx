@@ -55,13 +55,15 @@ export interface ActivePluginPublicationSummary {
   canCreateRevision: boolean
 }
 
+type ShareAccess = PluginAccessResponse & { sharedVersion?: string | null }
+
 interface PluginPublishDialogProps {
   pluginName: string
   pluginVersion?: string
   publishing: boolean
   error?: string | null
-  initialAccess?: PluginAccessResponse | null
-  loadAccess?: () => Promise<PluginAccessResponse | null>
+  initialAccess?: ShareAccess | null
+  loadAccess?: () => Promise<ShareAccess | null>
   activePublication?: ActivePluginPublicationSummary | null
   shareRecoveryLabel?: string | null
   onShareRecovery?: () => void
@@ -212,6 +214,10 @@ export function PluginPublishDialog({
     setScreen(intent)
   }
 
+  const displayedVersion =
+    screen === 'restricted' && loadAccess && initialAccess
+      ? initialAccess.sharedVersion
+      : pluginVersion
   const normalizedPluginVersion = pluginVersion.trim().replace(/^v/i, '')
   const normalizedPublicationVersion = activePublication?.version.trim().replace(/^v/i, '')
   const publicationRequiresProgress = Boolean(
@@ -588,7 +594,8 @@ export function PluginPublishDialog({
                 : t('workbench.plugins_share_members_title', '指定成员或部门')}
             </h2>
             <p className="mt-1 text-sm text-text-secondary">
-              {pluginName} · v{pluginVersion}
+              {pluginName}
+              {displayedVersion && ` · v${displayedVersion}`}
             </p>
           </div>
           <Button
@@ -879,7 +886,9 @@ export function PluginPublishDialog({
               }
             >
               {publishing
-                ? t('workbench.plugins_share_scanning', '正在扫描…')
+                ? initialAccess
+                  ? t('workbench.saving', '保存中…')
+                  : t('workbench.plugins_share_scanning', '正在扫描…')
                 : t('workbench.plugins_share_save_scope', '保存分享范围')}
             </Button>
           )}

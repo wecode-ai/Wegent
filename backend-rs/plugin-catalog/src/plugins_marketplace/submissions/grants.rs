@@ -19,7 +19,7 @@ pub struct Target {
     pub entity_type: String,
     pub entity_id: String,
     #[serde(default)]
-    display_name: String,
+    pub(crate) display_name: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -31,13 +31,103 @@ pub struct Access {
     namespace_names: HashSet<String>,
 }
 
-/// Order, display names and regenerated row IDs do not change the effective audience.
-pub fn revision<'a>(
+/// The plugin lock serializes edits. A per-owner Kind keeps the generation even
+/// when the last grant is removed. Publishing a release does not edit this state.
+pub struct Snapshot {
+    pub namespace: String,
+    pub slug: String,
+    pub copy: bool,
+    pub targets: Vec<Target>,
+    pub revision: String,
+    pub broad: bool,
+    needs_sweep: bool,
+    fingerprint: String,
+    state_id: Option<i64>,
+    generation: i64,
+}
+
+#[derive(brz_mysql::FromMysqlRow)]
+struct AccessRow {
+    status: String,
+    visibility: String,
+    catalog_namespace: String,
+    slug: String,
+    allow_copy: bool,
+    state_id: Option<i64>,
+    generation: i64,
+    recorded: String,
+    entity_type: Option<String>,
+    entity_id: Option<String>,
+    entity_display_name: Option<String>,
+}
+
+/// Fetch the generation, copy flag and audience in one consistent read.
+pub async fn snapshot<Q: brz_mysql::MysqlExecutor>(
+    query: &mut Q,
+    owner: i64,
     plugin: i64,
-    copy: bool,
-    targets: impl Iterator<Item = (&'a str, &'a str)>,
-) -> String {
-    let mut ids: Vec<_> = targets.collect();
+) -> Result<Snapshot, FastApiError> {
+    let rows: Vec<AccessRow> = query.fetch_all(
+        "SELECT p.status,p.visibility,p.catalog_namespace,p.slug,p.allow_copy,k.id AS state_id, \
+         CAST(COALESCE(k.json->>'$.spec.generation','0') AS SIGNED) AS generation, \
+         CAST(COALESCE(k.json->>'$.spec.revision','') AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci AS recorded, \
+         m.entity_type,m.entity_id,m.entity_display_name FROM plugins p \
+         LEFT JOIN kinds k ON k.user_id=p.owner_user_id AND k.kind='PluginAccessState' \
+         AND k.namespace='plugin-access' AND k.name=? AND k.is_active=true \
+         LEFT JOIN resource_members m ON m.resource_id=p.id AND m.resource_type IN ('Plugin','PLUGIN') \
+         AND m.status IN ('approved','APPROVED') WHERE p.id=? AND p.owner_user_id=? \
+         ORDER BY m.entity_type,m.entity_display_name",
+        (plugin.to_string(),plugin,owner)).await.map_err(db_error)?;
+    let row = rows
+        .first()
+        .ok_or_else(|| FastApiError::not_found("Owned plugin not found"))?;
+    if row.status != "published" || row.visibility != "personal" {
+        return Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "Plugin is not shareable",
+        ));
+    }
+    let mut targets = Vec::with_capacity(rows.len());
+    let mut broad = false;
+    for grant in &rows {
+        if grant.state_id != row.state_id {
+            return Err(FastApiError::unhandled());
+        }
+        if let (Some(kind), Some(id)) = (&grant.entity_type, &grant.entity_id) {
+            broad |= kind != "user"
+                || !id
+                    .parse::<i32>()
+                    .is_ok_and(|n| n > 0 && n.to_string() == *id);
+            targets.push(Target {
+                entity_type: kind.clone(),
+                entity_id: id.clone(),
+                display_name: grant.entity_display_name.clone().unwrap_or_default(),
+            });
+        }
+    }
+    let fingerprint = fingerprint(plugin, row.allow_copy, &targets);
+    // Until a successful sweep, and after out-of-band grant replacements,
+    // prior direct grants cannot account for all historical installation aliases.
+    let needs_sweep = row.recorded != fingerprint;
+    Ok(Snapshot {
+        namespace: row.catalog_namespace.clone(),
+        slug: row.slug.clone(),
+        copy: row.allow_copy,
+        targets,
+        revision: format!("{}:{fingerprint}", row.generation),
+        fingerprint,
+        broad: broad || needs_sweep,
+        needs_sweep,
+        state_id: row.state_id,
+        generation: row.generation,
+    })
+}
+
+pub(crate) fn fingerprint(plugin: i64, copy: bool, targets: &[Target]) -> String {
+    let mut ids: Vec<_> = targets
+        .iter()
+        .map(|t| (t.entity_type.as_str(), t.entity_id.as_str()))
+        .collect();
     ids.sort_unstable();
     let mut digest = Sha256::new();
     digest.update(plugin.to_be_bytes());
@@ -49,6 +139,32 @@ pub fn revision<'a>(
         }
     }
     format!("{:x}", digest.finalize())
+}
+
+async fn insert_state<T: MysqlTransaction>(
+    tx: &mut T,
+    plugin: i64,
+    owner: i64,
+    generation: i64,
+    token: String,
+) -> Result<(), FastApiError> {
+    tx.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at) VALUES \
+        (?,'PluginAccessState','plugin-access',?,JSON_OBJECT('spec',JSON_OBJECT('generation',?,'revision',?)),1,NOW(),NOW())",
+        (owner,plugin.to_string(),generation,token)).await.map_err(db_error)?;
+    Ok(())
+}
+
+pub(super) async fn initialize<T: MysqlTransaction>(
+    tx: &mut T,
+    plugin: i64,
+    owner: i64,
+    access: Option<&Access>,
+) -> Result<(), FastApiError> {
+    let token = match access {
+        Some(a) => fingerprint(plugin, a.allow_copy, &a.targets),
+        None => fingerprint(plugin, false, &[]),
+    };
+    insert_state(tx, plugin, owner, 0, token).await
 }
 
 impl Access {
@@ -74,7 +190,45 @@ impl Access {
         !self.namespace_names.is_empty()
     }
 
-    pub async fn replace<T: MysqlTransaction>(
+    pub async fn save<T: MysqlTransaction>(
+        &self,
+        tx: &mut T,
+        plugin: i64,
+        owner: i64,
+        before: &Snapshot,
+    ) -> Result<(), FastApiError> {
+        let token = fingerprint(plugin, self.allow_copy, &self.targets);
+        let changed = before.fingerprint != token;
+        if changed {
+            self.replace(tx, plugin, owner).await?;
+        }
+        if before.copy != self.allow_copy {
+            tx.execute(
+                "UPDATE plugins SET allow_copy=?,updated_at=NOW(6) WHERE id=?",
+                (self.allow_copy, plugin),
+            )
+            .await
+            .map_err(db_error)?;
+        }
+        if !changed && !before.needs_sweep {
+            return Ok(());
+        }
+        let generation = before.generation + i64::from(changed);
+
+        if let Some(id) = before.state_id {
+            let result=tx.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.generation',?,'$.spec.revision',?),updated_at=NOW() \
+                WHERE id=? AND user_id=? AND kind='PluginAccessState' AND namespace='plugin-access' AND name=? AND is_active=true",
+                (generation,token,id,owner,plugin.to_string())).await.map_err(db_error)?;
+            if result.rows_affected != 1 {
+                return Err(FastApiError::unhandled());
+            }
+        } else {
+            insert_state(tx, plugin, owner, generation, token).await?;
+        }
+        Ok(())
+    }
+
+    async fn replace<T: MysqlTransaction>(
         &self,
         tx: &mut T,
         plugin: i64,
@@ -264,14 +418,14 @@ pub(super) async fn apply<T: MysqlTransaction>(
     plugin: i64,
     owner: i64,
     pending: &serde_json::Value,
-) -> Result<(), FastApiError> {
+) -> Result<Access, FastApiError> {
     let access: Access = serde_json::from_value(pending.clone())
         .map_err(|_| invalid("Invalid pending plugin access"))?;
     if access.targets.is_empty() {
         tx.execute("UPDATE plugins SET allow_copy=false WHERE id=?", (plugin,))
             .await
             .map_err(db_error)?;
-        return Ok(());
+        return Ok(access);
     }
     let access = validate(tx, resolvers, owner, &access.targets, access.allow_copy).await?;
     access.replace(tx, plugin, owner).await?;
@@ -281,7 +435,7 @@ pub(super) async fn apply<T: MysqlTransaction>(
     )
     .await
     .map_err(db_error)?;
-    Ok(())
+    Ok(access)
 }
 
 #[cfg(test)]
@@ -324,14 +478,17 @@ mod tests {
             "INSERT INTO plugin_submissions VALUES(20,9,1,'restricted_share','uploading',NOW())",
             "CREATE TEMPORARY TABLE users(id BIGINT,user_name TEXT,is_active BOOL)",
             "CREATE TEMPORARY TABLE namespace(id BIGINT,name TEXT,display_name TEXT,owner_user_id BIGINT,is_active BOOL)",
-            "CREATE TEMPORARY TABLE plugins(id BIGINT,allow_copy BOOL,visibility TEXT,updated_at DATETIME)",
+            "CREATE TEMPORARY TABLE plugins(id BIGINT,allow_copy BOOL,visibility TEXT,updated_at DATETIME,status TEXT,slug TEXT,catalog_namespace TEXT,owner_user_id INT)",
+            "CREATE TEMPORARY TABLE kinds(id INT AUTO_INCREMENT PRIMARY KEY,user_id INT,kind TEXT,name TEXT,namespace TEXT,json JSON,is_active BOOL,created_at DATETIME,updated_at DATETIME)",
             "CREATE TEMPORARY TABLE resource_members(id BIGINT AUTO_INCREMENT PRIMARY KEY,resource_type TEXT,resource_id BIGINT,entity_type TEXT,entity_id TEXT,entity_display_name TEXT,user_id BIGINT,`role` TEXT,status TEXT,invited_by_user_id BIGINT,share_link_id BIGINT,reviewed_by_user_id BIGINT,reviewed_at DATETIME,copied_resource_id BIGINT,requested_at DATETIME,created_at DATETIME,updated_at DATETIME)",
             "INSERT INTO users VALUES(2,'recipient',true)",
             "INSERT INTO namespace VALUES(10,'group','',1,true),(11,'private','',3,true)",
-            "INSERT INTO plugins VALUES(9,false,'personal',NOW())",
+            "INSERT INTO plugins VALUES(9,false,'personal',NOW(),'published','one','personal/1',1)",
         ] {
             tx.execute(sql, ()).await.unwrap();
         }
+        let legacy = snapshot(&mut &mut *tx, 1, 9).await?;
+        assert!(legacy.needs_sweep && legacy.targets.is_empty());
         check_access(tx, 9, 1).await?;
         tx.execute("INSERT INTO plugin_releases VALUES (20,9,1,'processing',JSON_OBJECT('pendingAccess',JSON_OBJECT('allowCopy',true)),'plugins/staging/20/fixture.zip')",()).await.unwrap();
         assert!(check_access(tx, 9, 1).await.is_err());
@@ -358,7 +515,11 @@ mod tests {
         ]))
         .unwrap();
         let single = json!(validate(tx, resolvers, 1, &raw[1..2], false).await?);
-        apply(tx, resolvers, 9, 1, &single).await?;
+        let shared = apply(tx, resolvers, 9, 1, &single).await?;
+        initialize(tx, 9, 1, Some(&shared)).await?;
+        let fresh = snapshot(&mut &mut *tx, 1, 9).await?;
+        assert!(!fresh.broad);
+        assert_eq!(fresh.targets.len(), 1);
         assert!(check_access(tx, 9, 1).await.is_err());
         let result: (String, bool) = tx.fetch_one("SELECT m.entity_display_name,p.allow_copy FROM plugins p JOIN resource_members m ON m.resource_id=p.id WHERE p.id=9",()).await.unwrap();
         assert_eq!(result, ("recipient".into(), false));

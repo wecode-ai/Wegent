@@ -15,70 +15,6 @@ pub(super) type Recipient = (i64, i64, String, Value);
 
 const GRANTS: &str =
     "FROM resource_members WHERE resource_type IN ('Plugin','PLUGIN') AND resource_id=?";
-// Today's group membership cannot identify former members with legacy aliases.
-// Only canonical decimal account IDs can safely narrow the installation query.
-const BROAD: &str = "(entity_type<>'user' OR entity_id NOT REGEXP '^[1-9][0-9]*$' \
-                      OR CAST(entity_id AS UNSIGNED)>2147483647)";
-
-type Grant = (i64, String, String, String, bool);
-#[derive(PartialEq)]
-pub(super) struct Audience {
-    copy: bool,
-    grants: Vec<Grant>,
-}
-
-pub(super) async fn lookup_scope(
-    tx: &mut MysqlTransactionService,
-    plugin: i64,
-    copy: bool,
-    snapshot: &mut Option<Audience>,
-    expected: Option<&str>,
-    preflight: bool,
-) -> Result<bool, FastApiError> {
-    if !preflight && snapshot.is_none() && expected.is_none() {
-        let broad: Option<(i64,)> = tx
-            .fetch_optional(format!("SELECT id {GRANTS} AND {BROAD} LIMIT 1"), (plugin,))
-            .await
-            .map_err(http_error)?;
-        return Ok(broad.is_some());
-    }
-    // Comparing grant rows also detects a replacement when allow_copy is unchanged.
-    let grants: Vec<Grant> = tx
-        .fetch_all(
-            format!("SELECT id,entity_type,entity_id,status,{BROAD} {GRANTS} ORDER BY id"),
-            (plugin,),
-        )
-        .await
-        .map_err(http_error)?;
-    let broad = grants.iter().any(|grant| grant.4);
-    let current = Audience { copy, grants };
-    // The identical preflight snapshot already passed the client's precondition.
-    if snapshot.as_ref() == Some(&current) {
-        return Ok(broad);
-    }
-    if let Some(expected) = expected {
-        let approved = current
-            .grants
-            .iter()
-            .filter(|g| g.3.eq_ignore_ascii_case("approved"))
-            .map(|g| (g.1.as_str(), g.2.as_str()));
-        if grants::revision(plugin, copy, approved) != expected {
-            return Err(FastApiError::json_body(
-                StatusCode::CONFLICT,
-                serde_json::json!({
-                    "detail":{"code":"PLUGIN_ACCESS_CHANGED","message":"Sharing settings changed. Reopen the dialog to review them."}
-                }),
-            ));
-        }
-    }
-    if snapshot.is_some() {
-        return Err(http_error(coordination_error("plugin_write_conflict")));
-    }
-    if preflight {
-        *snapshot = Some(current);
-    }
-    Ok(broad)
-}
 
 async fn recipients<T: brz_mysql::FromMysqlRow + Send>(
     tx: &mut MysqlTransactionService,
@@ -122,9 +58,32 @@ pub(super) async fn stage<'a>(
     if rows.is_empty() {
         return Ok(Vec::new());
     }
+    // Old aliases can predate account sync. Take the normal initialization
+    // lease only for those accounts, alongside their installation leases.
+    let mut users = rows.iter().map(|r| r.0).collect::<Vec<_>>();
+    users.dedup();
+    let (filter, args) = id_in_clause("user_id", &users);
+    let existing: Vec<(i64,)> = tx
+        .fetch_all(
+            format!(
+                "SELECT user_id FROM kinds WHERE {filter} AND kind='PluginSyncState' \
+         AND namespace='plugin-sync' AND name='account' AND is_active=true"
+            ),
+            args,
+        )
+        .await?;
+    let mut missing: HashSet<_> = users.iter().copied().collect();
+    for (user,) in existing {
+        if !missing.remove(&user) {
+            return Err(coordination_error("plugin_write_conflict"));
+        }
+    }
     let deadline = Instant::now() + OPERATION_BUDGET;
     for group in rows.chunk_by(|a, b| a.0 == b.0) {
-        let names = group.iter().map(|row| row.2.clone()).collect();
+        let mut names: Vec<_> = group.iter().map(|row| row.2.clone()).collect();
+        if missing.contains(&group[0].0) {
+            names.push("@sync-init".to_owned());
+        }
         held.push(
             PluginWriteLease::acquire_names_until(
                 app.redis.as_ref(),
@@ -137,9 +96,34 @@ pub(super) async fn stage<'a>(
         );
     }
     verify(held).await?;
+    if !missing.is_empty() {
+        initialize_missing_accounts(tx, rows, &missing).await?;
+    }
     deactivate(tx, rows, plugin).await?;
-    stage_removals(tx, rows).await?;
+    stage_removals(tx, rows, &users).await?;
     Ok(rows.iter().map(|(user, id, ..)| (*user, *id)).collect())
+}
+
+async fn initialize_missing_accounts(
+    tx: &mut MysqlTransactionService,
+    rows: &[Recipient],
+    missing: &HashSet<i64>,
+) -> MysqlResult<()> {
+    // Recheck under the leases. The regular revision update below must
+    // still affect exactly one state row per revoked account.
+    let ids = rows
+        .iter()
+        .filter(|r| missing.contains(&r.0))
+        .map(|r| r.1)
+        .collect::<Vec<_>>();
+    let (filter, mut args) = id_in_clause("k.id", &ids);
+    let doc = crate::plugins_installed::plugin_sync_protocol::PluginSyncState::default_document();
+    args.insert(0, Str(doc.to_string()));
+    tx.execute(format!("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at) \
+            SELECT DISTINCT k.user_id,'PluginSyncState','plugin-sync','account',?,1,NOW(),NOW() FROM kinds k \
+            WHERE {filter} AND NOT EXISTS (SELECT 1 FROM kinds s WHERE s.user_id=k.user_id AND s.kind='PluginSyncState' \
+            AND s.namespace='plugin-sync' AND s.name='account' AND s.is_active=true)"),args).await?;
+    Ok(())
 }
 
 pub(super) async fn verify(leases: &[Lease<'_>]) -> MysqlResult<()> {
@@ -253,17 +237,19 @@ async fn deactivate(
     Ok(())
 }
 
-async fn stage_removals(tx: &mut MysqlTransactionService, rows: &[Recipient]) -> MysqlResult<()> {
+async fn stage_removals(
+    tx: &mut MysqlTransactionService,
+    rows: &[Recipient],
+    users: &[i64],
+) -> MysqlResult<()> {
     let ids = rows.iter().map(|r| r.1).collect::<Vec<_>>();
     let (filter, args) = id_in_clause("d.installed_kind_id", &ids);
     tx.execute(format!(
         "UPDATE plugin_device_installations d JOIN kinds k ON k.id=d.installed_kind_id AND k.user_id=d.user_id \
          SET d.state='uninstalling',d.error_code='',d.error_message='',d.updated_at=NOW() \
          WHERE k.kind='InstalledPlugin' AND k.namespace='default' AND k.is_active=false AND {filter}"),args).await?;
-    let mut users = rows.iter().map(|r| r.0).collect::<Vec<_>>();
-    users.dedup();
-    missing_devices(tx, rows, &users, &ids).await?;
-    let (filter, args) = id_in_clause("user_id", &users);
+    missing_devices(tx, rows, users, &ids).await?;
+    let (filter, args) = id_in_clause("user_id", users);
     let changed = tx.execute(format!(
         "UPDATE kinds SET json=JSON_SET(json,'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1),updated_at=NOW() \
          WHERE kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=true AND {filter}"),args).await?;

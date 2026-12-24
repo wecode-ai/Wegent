@@ -92,7 +92,6 @@ async fn publish(args: &[String]) -> Result<(), String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(name);
-    let digest = format!("{:x}", Sha256::digest(&package.bytes));
     let filename = format!("{}.zip", plugin_directory_name(&plugin_root));
     let slug = regex::Regex::new("[^a-z0-9._-]+")
         .expect("plugin slug pattern")
@@ -118,7 +117,9 @@ async fn publish(args: &[String]) -> Result<(), String> {
         display_name,
         version,
         filename: &filename,
-        digest: &digest,
+        digest: result["sha256"]
+            .as_str()
+            .ok_or("missing plugin package digest")?,
         package: &package.bytes,
     };
     let outcome = match route {
@@ -221,8 +222,9 @@ async fn share_existing(
         "update personal plugin access",
     )
     .await?;
+    // The result describes the workspace bytes. Only an upload can publish them.
     Ok(Some(PublishOutcome {
-        status: "published",
+        status: "ready",
         plugin_id: Some(plugin_id),
         submission_id: None,
     }))

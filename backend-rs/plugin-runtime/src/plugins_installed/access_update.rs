@@ -88,7 +88,7 @@ struct Edit<'a> {
     owner: i64,
     plugin: i64,
     req: &'a Update,
-    prior: Option<revocation::Audience>,
+    prior: Option<String>,
     membership: BTreeMap<i64, bool>,
     directory_deadline: Instant,
 }
@@ -99,26 +99,37 @@ impl Edit<'_> {
         tx: &mut MysqlTransactionService,
         state: &PluginState,
         preflight: bool,
-    ) -> Result<(bool, String, grants::Access), FastApiError> {
+    ) -> Result<(grants::Snapshot, grants::Access), FastApiError> {
         let (owner, plugin, req) = (self.owner, self.plugin, self.req);
-        let lock = if preflight { "" } else { " FOR UPDATE" };
-        let row: Option<(String, String, bool, String, String)> = tx
-            .fetch_optional(
-                format!(
-                    "SELECT status,visibility,allow_copy,catalog_namespace,slug \
-                     FROM plugins WHERE id=? AND owner_user_id=?{lock}"
-                ),
-                (plugin, owner),
-            )
-            .await
-            .map_err(db_error)?;
-        let (status, visibility, copy, namespace, slug) =
-            row.ok_or_else(|| FastApiError::not_found("Owned plugin not found"))?;
-        if status != "published" || visibility != "personal" {
-            return Err(FastApiError::detail(
+        if !preflight {
+            let locked: Option<(i64,)> = tx
+                .fetch_optional(
+                    "SELECT id FROM plugins WHERE id=? AND owner_user_id=? FOR UPDATE",
+                    (plugin, owner),
+                )
+                .await
+                .map_err(db_error)?;
+            locked.ok_or_else(|| FastApiError::not_found("Owned plugin not found"))?;
+        }
+        let current = grants::snapshot(&mut &mut *tx, owner, plugin).await?;
+        if req
+            .expected_revision
+            .as_ref()
+            .is_some_and(|expected| expected != &current.revision)
+        {
+            return Err(FastApiError::json_body(
                 StatusCode::CONFLICT,
-                "Plugin is not shareable",
+                serde_json::json!({
+                    "detail":{"code":"PLUGIN_ACCESS_CHANGED","message":"Sharing settings changed. Reopen the dialog to review them."}
+                }),
             ));
+        }
+        if self
+            .prior
+            .as_ref()
+            .is_some_and(|prior| prior != &current.revision)
+        {
+            return Err(http_error(coordination_error("plugin_write_conflict")));
         }
         let targets = match req.scope {
             Scope::Private => &[][..],
@@ -132,8 +143,7 @@ impl Edit<'_> {
                 "Restricted sharing requires at least one member or department",
             ));
         }
-        let name = crate::plugins_installed::auto_update::kind_name(&namespace, &slug);
-        Ok((copy, name, access))
+        Ok((current, access))
     }
 
     async fn apply<'a>(
@@ -149,24 +159,18 @@ impl Edit<'_> {
                 .targets
                 .iter()
                 .any(|t| t.entity_type == "org_department");
-        let (copy, name, access) = self.validate_access(tx, state, preflight).await?;
+        let (current, access) = self.validate_access(tx, state, preflight).await?;
+        let name =
+            crate::plugins_installed::auto_update::kind_name(&current.namespace, &current.slug);
         let departments: Vec<_> = access.ids("org_department").map(str::to_owned).collect();
-        let broad = revocation::lookup_scope(
-            tx,
-            plugin,
-            copy,
-            &mut self.prior,
-            req.expected_revision.as_deref(),
-            preflight,
-        )
-        .await?;
         let (mut rows, mut missing) =
-            revocation::candidates(tx, owner, plugin, &name, &access, broad, preflight)
+            revocation::candidates(tx, owner, plugin, &name, &access, current.broad, preflight)
                 .await
                 .map_err(http_error)?;
         // End the read transaction before any directory I/O. A concurrent install
         // or lost group grant can introduce a new account on the locked pass.
         if preflight {
+            self.prior = Some(current.revision);
             return Ok(Completion::Rollback(Phase::Check(missing, departments)));
         }
         if !departments.is_empty() {
@@ -179,16 +183,7 @@ impl Edit<'_> {
         let revoked = revocation::stage(tx, state, held, plugin, &rows)
             .await
             .map_err(http_error)?;
-        let allow = access.allow_copy;
-        if copy != allow {
-            tx.execute(
-                "UPDATE plugins SET allow_copy=?, updated_at=? WHERE id=?",
-                (allow, chrono::Local::now().naive_local(), plugin),
-            )
-            .await
-            .map_err(db_error)?;
-        }
-        access.replace(tx, plugin, owner).await?;
+        access.save(tx, plugin, owner, &current).await?;
         revocation::verify(held).await.map_err(http_error)?;
         Ok(Completion::Commit(Phase::Done(revoked)))
     }

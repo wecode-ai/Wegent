@@ -209,14 +209,17 @@ async fn personal_sharing_only_uploads_for_the_first_release_or_an_explicit_vers
     let first =
         publish(json!({"intent":"restricted","targets":targets,"sourcePluginId":null})).await;
     assert_eq!(first.submission_id, Some(41));
+    assert_eq!(first.status, "published");
     let shared = publish(json!({"intent":"restricted","targets":targets})).await;
     assert_eq!((shared.plugin_id, shared.submission_id), (Some(12), None));
+    assert_eq!(shared.status, "ready");
     let private = publish(
         json!({"intent":"restricted","sourcePluginId":12,"targets":[],
         "expectedAccessRevision":"opened","allowCopy":true}),
     )
     .await;
     assert_eq!(private.submission_id, None);
+    assert_eq!(private.status, "ready");
     let version = publish(json!({"visibility":"personal"})).await;
     assert_eq!(version.submission_id, Some(41));
     let calls = state.calls.lock().await;

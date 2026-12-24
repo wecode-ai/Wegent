@@ -1,4 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
+import { ApiError } from '@/api/http'
+import { TransientNotice } from '@/components/common/TransientNotice'
 import { createdPluginSlugFromKey } from '@/features/plugins/pluginMarketplaceIdentity'
 import {
   createDefaultPluginApi,
@@ -54,6 +56,7 @@ function ConversationResultActions({
 }) {
   const { t } = useTranslation('common')
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
   const [publishing, setPublishing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const cloudConnection = useOptionalCloudConnection()
@@ -82,6 +85,27 @@ function ConversationResultActions({
     if (publishing) return
     setPublishing(true)
     setError(null)
+    if (request.intent === 'restricted' && request.sourcePluginId) {
+      try {
+        await pluginApi.updateMarketplacePluginAccess(request.sourcePluginId, {
+          scope: request.targets.length ? 'restricted' : 'private',
+          targets: request.targets,
+          allowCopy: request.allowCopy,
+          expectedAccessRevision: request.expectedAccessRevision,
+        })
+        setNotice(t('workbench.plugins_share_saved_notice', '分享范围已更新。'))
+        setDialogOpen(false)
+      } catch (error) {
+        setError(
+          error instanceof ApiError && error.errorCode === 'PLUGIN_ACCESS_CHANGED'
+            ? t('workbench.plugins_share_changed', '分享范围已变更，请重新打开分享窗口确认。')
+            : t('workbench.save_failed', '保存失败')
+        )
+      } finally {
+        setPublishing(false)
+      }
+      return
+    }
     const encodedRequest = encodeBase64(request)
     const command = [
       '"$WEGENT_EXECUTOR_BINARY"',
@@ -101,9 +125,7 @@ function ConversationResultActions({
         value: [
           'The user approved publishing the Plugin Creator result from this Task workspace.',
           `Run this exact command: ${command}`,
-          request.intent === 'restricted' && request.sourcePluginId
-            ? 'Only update sharing of the existing release. Do not upload or publish a new version.'
-            : 'Do not rebuild the plugin elsewhere. The command revalidates, packages, uploads, scans, and submits the current workspace source.',
+          'Do not rebuild the plugin elsewhere. The command revalidates, packages, uploads, scans, and submits the current workspace source.',
           'After it succeeds, include its complete [WEGENT_PLUGIN_RESULT] line verbatim on its own line in your final response.',
         ].join('\n'),
       },
@@ -143,9 +165,15 @@ function ConversationResultActions({
           )
         }}
         onPublish={
-          result.status !== 'pending_review' && !waiting ? () => setDialogOpen(true) : undefined
+          result.status !== 'pending_review' && !waiting
+            ? () => {
+                setError(null)
+                setDialogOpen(true)
+              }
+            : undefined
         }
       />
+      <TransientNotice tone="success" message={notice} onClear={() => setNotice(null)} />
       {dialogOpen ? (
         <PluginPublishDialog
           key={JSON.stringify([
@@ -162,7 +190,9 @@ function ConversationResultActions({
               pluginApi,
               createdPluginSlugFromKey(result.name)
             )
-            return owned ? pluginApi.getMarketplacePluginAccess(owned.id) : null
+            if (!owned) return null
+            const access = await pluginApi.getMarketplacePluginAccess(owned.id)
+            return { ...access, sharedVersion: owned.sharedVersion ?? owned.version }
           }}
           publishing={publishing}
           error={error}

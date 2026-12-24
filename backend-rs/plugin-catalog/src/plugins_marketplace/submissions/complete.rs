@@ -129,10 +129,17 @@ async fn complete_plugin_submission(
                 created = Some(key.clone());
             }
             let report = report(&package, &row, &staging, &security);
-            if let Some(pending) = report.get("pendingAccess") {
-                super::grants::apply(tx, &state.entity_resolvers, plugin.id, uid, pending).await?;
-            } else if private && plugin.allow_copy {
-                tx.execute("UPDATE plugins SET allow_copy=false WHERE id=?", (plugin.id,)).await.map_err(db_error)?;
+            let access = if let Some(pending) = report.get("pendingAccess") {
+                Some(super::grants::apply(tx, &state.entity_resolvers, plugin.id, uid, pending).await?)
+            } else {
+                if private && plugin.allow_copy {
+                    tx.execute("UPDATE plugins SET allow_copy=false WHERE id=?", (plugin.id,)).await.map_err(db_error)?;
+                }
+                None
+            };
+            // A draft with no prior release cannot have historical installations.
+            if plugin.status == "draft" && plugin.latest_release_id == 0 {
+                super::grants::initialize(tx, plugin.id, uid, access.as_ref()).await?;
             }
             publish(tx, &plugin, &current, &row, &package, &key, report).await?;
             let approved = owned(tx, submission_id, uid).await?;

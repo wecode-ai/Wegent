@@ -348,8 +348,8 @@ pub const RELEASE_COLUMNS: &str = "plugin_releases.id AS plugin_releases_id, \
      plugin_releases_created_at, plugin_releases.published_at AS plugin_releases_published_at";
 /// Canonical decimal ID for InstalledPlugin rows, including legacy aliases.
 /// Never match a stale source reference when the installation has a primary ID.
-pub const INSTALLED_PLUGIN_ID: &str = "TRIM(LEADING '0' FROM COALESCE(NULLIF(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(json, \
-     '$.spec.pluginId')),'null'),''), JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.source.catalogItemId'))))";
+pub const INSTALLED_PLUGIN_ID: &str = "TRIM(LEADING '0' FROM COALESCE(NULLIF(NULLIF(JSON_UNQUOTE(NULLIF(JSON_EXTRACT(json, \
+     '$.spec.pluginId'),CAST('0' AS JSON))),'null'),''), JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.source.catalogItemId'))))";
 
 pub const KIND_COLUMNS: &str = "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
      kinds.kind AS kinds_kind, kinds.name AS kinds_name, kinds.namespace AS kinds_namespace, \

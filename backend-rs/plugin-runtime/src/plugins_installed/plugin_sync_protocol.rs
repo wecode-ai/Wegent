@@ -165,7 +165,7 @@ impl PluginSyncState {
     }
 
     /// `_sync_state`'s default document, used when the row is created.
-    fn default_document() -> Value {
+    pub(super) fn default_document() -> Value {
         let mut metadata = Map::new();
         metadata.insert(
             "name".to_string(),
