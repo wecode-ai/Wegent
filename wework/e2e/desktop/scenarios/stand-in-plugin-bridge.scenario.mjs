@@ -27,7 +27,10 @@ const ASSISTANCE = {
   confirmBefore: ['Changing a record requires native authorization'],
 }
 
-export function createDesktopScenario(options, { versionedEventTypes = [] } = {}) {
+export function createDesktopScenario(
+  options,
+  { versionedEventTypes = [], includeListProvider = true } = {}
+) {
   const {
     resultDir,
     electronUserDataDirectory,
@@ -141,17 +144,21 @@ export function createDesktopScenario(options, { versionedEventTypes = [] } = {}
                   versionedEventTypes: ['record.received', ...versionedEventTypes],
                   assistance: ASSISTANCE,
                 },
-                {
-                  id: 'feeds',
-                  displayName: 'Connection list source',
-                  resourceSelection: 'list',
-                  uses: [],
-                  collectionModes: ['poll'],
-                  resourceKinds: ['feed', 'archive'],
-                  resourceLabels: { feed: 'Feeds', archive: 'Archives' },
-                  eventTypes: ['record.received'],
-                  versionedEventTypes: [],
-                },
+                ...(includeListProvider
+                  ? [
+                      {
+                        id: 'feeds',
+                        displayName: 'Connection list source',
+                        resourceSelection: 'list',
+                        uses: [],
+                        collectionModes: ['poll'],
+                        resourceKinds: ['feed', 'archive'],
+                        resourceLabels: { feed: 'Feeds', archive: 'Archives' },
+                        eventTypes: ['record.received'],
+                        versionedEventTypes: [],
+                      },
+                    ]
+                  : []),
               ],
             },
           },

@@ -8,7 +8,6 @@ import { waitForBoardValue } from './collaboration-board-flows.mjs'
 
 import { randomBytes } from 'node:crypto'
 import { LocalPluginObjectStorage } from './local-plugin-object-storage.mjs'
-import { stageManagedConnectionPackages } from '../../../../scripts/stage-managed-connection-packages.mjs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -469,6 +468,8 @@ class RealCloudEnvironment {
       !this.scenarioBackendEnv?.WEGENT_MANAGED_CONNECTION_PACKAGES_DIR
     ) {
       this.managedConnectionPackagesDir = join(resultDir, 'managed-connection-packages')
+      const { stageManagedConnectionPackages } =
+        await import('../../../../scripts/stage-managed-connection-packages.mjs')
       const staged = await this.observePreparation('managed-connection-packages', () =>
         stageManagedConnectionPackages({
           sources: [join(repoDir, 'wework', 'dsh')],

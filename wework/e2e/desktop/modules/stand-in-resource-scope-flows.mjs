@@ -126,11 +126,19 @@ export async function verifyStandInListProviderRetry(
       visible: true,
       timeoutMs: uiTimeoutMs,
     })
-    await control.command('waitFor', `[data-testid="${prefix}-connections"] [role="alert"]`, {
+    const alertSelector = `[data-testid="${prefix}-connections"] [role="alert"]`
+    await control.command('waitFor', alertSelector, {
       visible: true,
-      text: failureMessage,
       timeoutMs: uiTimeoutMs,
     })
+    const alertText = (await control.command('getText', alertSelector)).trim()
+    assert.ok(
+      [
+        '暂时无法完成此操作。请保留当前修改，重新加载后再试。',
+        'This operation could not be completed. Keep your changes and reload before trying again.',
+      ].includes(alertText),
+      `Expected localized failure alert after list auto-load error, got: ${JSON.stringify(alertText)}`
+    )
     const retryButton = `[data-testid="${prefix}-retry"]`
     await control.command('waitFor', retryButton, {
       visible: true,

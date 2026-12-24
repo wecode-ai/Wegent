@@ -502,29 +502,38 @@ async function prepareProfile(options: {
   })
 }
 
+const CONNECTION_WORKER_RUNTIME_PACKAGES = [
+  '@wegent/dsh-plugin-runtime',
+  '@wegent/dsh-connection-host',
+] as const
+
 async function linkConnectionRuntimeDependencies(runtime: CoreDshRuntime, profileRoot: string) {
-  const name = '@wegent/dsh-plugin-runtime'
-  const manifest = objectRecord(await readJsonFile(join(runtime.pluginRoots[name], 'package.json')))
-  const dependencies = stringRecord(manifest.dependencies)
   const require = createRequire(await realpath(runtime.entry))
-  const modules = join(profileRoot, 'node_modules', name, 'node_modules')
-  for (const [dependency, range] of Object.entries(dependencies)) {
-    try {
-      const path = require.resolve(`${dependency}/package.json`)
-      const { version } = objectRecord(await readJsonFile(path))
-      if (typeof version !== 'string' || !semver.satisfies(version, range))
-        throw new Error('Incompatible packaged connection dependency')
-      const source = await realpath(dirname(path))
-      const target = join(modules, dependency)
-      if ((await realpath(target).catch(() => null)) === source) continue
-      await mkdir(dirname(target), { recursive: true, mode: 0o700 })
-      await rm(target, { recursive: true, force: true })
-      await symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir')
-    } catch (error) {
-      console.warn('[wework-connections] could not link packaged worker dependency', {
-        dependency,
-        code: (error as NodeJS.ErrnoException).code,
-      })
+  for (const name of CONNECTION_WORKER_RUNTIME_PACKAGES) {
+    const packageRoot = runtime.pluginRoots[name]
+    if (!packageRoot) continue
+    const manifest = objectRecord(await readJsonFile(join(packageRoot, 'package.json')))
+    const dependencies = stringRecord(manifest.dependencies)
+    const modules = join(profileRoot, 'node_modules', ...name.split('/'), 'node_modules')
+    for (const [dependency, range] of Object.entries(dependencies)) {
+      try {
+        const path = require.resolve(`${dependency}/package.json`)
+        const { version } = objectRecord(await readJsonFile(path))
+        if (typeof version !== 'string' || !semver.satisfies(version, range))
+          throw new Error('Incompatible packaged connection dependency')
+        const source = await realpath(dirname(path))
+        const target = join(modules, ...dependency.split('/'))
+        if ((await realpath(target).catch(() => null)) === source) continue
+        await mkdir(dirname(target), { recursive: true, mode: 0o700 })
+        await rm(target, { recursive: true, force: true })
+        await symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir')
+      } catch (error) {
+        console.warn('[wework-connections] could not link packaged worker dependency', {
+          package: name,
+          dependency,
+          code: (error as NodeJS.ErrnoException).code,
+        })
+      }
     }
   }
 }

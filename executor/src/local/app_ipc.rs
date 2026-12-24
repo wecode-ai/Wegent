@@ -659,12 +659,14 @@ impl AppIpcServer {
         if self.connection_read_only && method == "runtime.connections.cliAction" {
             let declarations = Arc::clone(&self.connection_provider_declarations);
             let account = crate::plugin_account_auth::broker::account_scope();
-            return crate::runtime_work::connection_action_lease::handle_cli_action(
-                params,
-                account,
-                |provider, source, alias, action_id| {
-                    declarations.action_tool(provider, source, alias, action_id)
-                },
+            return Box::pin(
+                crate::runtime_work::connection_action_lease::handle_cli_action(
+                    params,
+                    account,
+                    move |provider, source, alias, action_id| {
+                        declarations.action_tool(provider, source, alias, action_id)
+                    },
+                ),
             )
             .await;
         }
