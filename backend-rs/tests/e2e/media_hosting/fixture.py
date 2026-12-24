@@ -279,7 +279,7 @@ class HostingFixture(unittest.TestCase):
                 "uvicorn",
                 "media_hosting.application:app",
                 "--app-dir",
-                "tests/e2e",
+                "../backend-rs/tests/e2e",
                 "--host",
                 "127.0.0.1",
                 "--port",

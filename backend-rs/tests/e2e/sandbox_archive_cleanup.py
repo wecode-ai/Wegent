@@ -8,7 +8,6 @@ import asyncio
 import io
 import json
 import os
-import subprocess
 import tarfile
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -18,6 +17,7 @@ from typing import Any
 from uuid import uuid4
 
 import httpx
+from e2e._runtime_tools import IMAGE, MANAGER, docker, json_response
 from redis import Redis
 
 from app.core.config import settings
@@ -26,9 +26,7 @@ from app.db.session import SessionLocal
 from app.models.task import TaskResource
 from app.services.workspace_archive.storage import ArchiveStorageService
 
-MANAGER = f"{os.environ.get('E2E_EXECUTOR_MANAGER_URL', 'http://localhost:8001')}/executor-manager"
 API = os.environ.get("E2E_API_URL", "http://localhost:8000")
-IMAGE = "wegent/e2e-workspace-executor:latest"
 PAYLOAD = b"workspace archive end-to-end marker\n"
 
 
@@ -82,17 +80,6 @@ async def assert_archive_requires_token(
         f"PASS {method} {operation} rejects missing and invalid tokens with 401",
         flush=True,
     )
-
-
-def docker(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["docker", *args], check=True, capture_output=True, text=True, timeout=10
-    )
-
-
-def json_response(response: httpx.Response, status: int = 200) -> dict[str, Any]:
-    assert response.status_code == status, (response.request.url.path, response.text)
-    return response.json()
 
 
 @contextmanager

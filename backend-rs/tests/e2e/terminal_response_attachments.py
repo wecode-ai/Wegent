@@ -18,7 +18,7 @@ from app.models.subtask_context import SubtaskContext
 from app.models.task import TaskResource
 
 if TYPE_CHECKING:
-    from tests.e2e.terminal_handoff_gateway import TerminalHandoffGateway
+    from e2e.terminal_handoff_gateway import TerminalHandoffGateway
 
 
 def assert_response_attachments(case: TerminalHandoffGateway) -> None:

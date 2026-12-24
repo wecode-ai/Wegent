@@ -24,19 +24,19 @@ from typing import Any
 
 import httpx
 from redis import Redis
+from sqlalchemy import text as sql
 
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.kind import Kind
 from app.models.subscription import BackgroundExecution
-from app.models.subscription_follow import SubscriptionFollow
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.subtask_context import SubtaskContext
 from app.models.task import TaskResource
 from app.models.user import User
 from shared.utils.crypto import encrypt_sensitive_data
 
-COMMAND = "uv run --no-sync python tests/e2e/subscription_execution_notification_directives.py"
+COMMAND = "uv run --no-sync python ../backend-rs/tests/e2e/subscription_execution_notification_directives.py"
 
 
 class _DingTalkStub(BaseHTTPRequestHandler):
@@ -397,9 +397,12 @@ class SubscriptionExecutionFixture(unittest.TestCase):
             try:
                 if kind == "subscription":
                     with SessionLocal() as db:
-                        db.query(SubscriptionFollow).filter(
-                            SubscriptionFollow.subscription_id == identifier
-                        ).delete(synchronize_session=False)
+                        db.execute(
+                            sql(
+                                "DELETE FROM subscription_follows WHERE subscription_id = :id"
+                            ),
+                            {"id": identifier},
+                        )
                         db.query(BackgroundExecution).filter(
                             BackgroundExecution.subscription_id == identifier
                         ).delete(synchronize_session=False)

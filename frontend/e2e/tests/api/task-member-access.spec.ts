@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process'
-import { resolve } from 'path'
+import { delimiter, resolve } from 'path'
 
 import { ADMIN_USER, REGULAR_USER } from '../../config/test-users'
 import { expect, test } from '../../fixtures/test-fixtures'
@@ -44,7 +44,8 @@ function setTaskMemberState(fixture: MemberFixture, state: MemberState): void {
   }
 
   const result = JSON.parse(
-    execFileSync('uv', ['run', 'python', '-m', 'tests.e2e_set_task_member_state'], {
+    execFileSync('uv', ['run', 'python', '-m', 'e2e.e2e_set_task_member_state'], {
+      env: { ...process.env, PYTHONPATH: ['.', '..', '../backend-rs/tests'].join(delimiter) },
       cwd: resolve(process.cwd(), '../backend'),
       encoding: 'utf8',
       timeout: 30_000,

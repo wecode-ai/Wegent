@@ -8,10 +8,10 @@ const ACTION_TIMEOUT_MS = 30_000
 export function startAdminDeviceFixture(
   child: ChildProcessWithoutNullStreams = spawn(
     'uv',
-    ['run', '--no-sync', 'python', '-m', 'tests.e2e_admin_device_fixture', '--serve'],
+    ['run', '--no-sync', 'python', '-m', 'e2e.e2e_admin_device_fixture', '--serve'],
     {
       cwd: resolve(__dirname, '../../../backend'),
-      env: { ...process.env, PYTHONPATH: '..:.' },
+      env: { ...process.env, PYTHONPATH: '..:.:../backend-rs/tests' },
       stdio: 'pipe',
     }
   )

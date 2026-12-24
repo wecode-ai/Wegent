@@ -65,7 +65,7 @@ export async function removeExecutorSessionProof(input: {
   user_id: number
 }): Promise<{ removed: number; sessions: Array<Record<string, unknown>> }> {
   const output = await runIsolatedDatabasePython(
-    'tests/e2e_remove_executor_session.py',
+    '../backend-rs/tests/e2e/e2e_remove_executor_session.py',
     input,
     30_000
   )
@@ -77,7 +77,7 @@ export async function inspectExecutorSessionProof(input: {
   user_id: number
 }): Promise<{ sessions: Array<Record<string, unknown>> }> {
   const output = await runIsolatedDatabasePython(
-    'tests/e2e_remove_executor_session.py',
+    '../backend-rs/tests/e2e/e2e_remove_executor_session.py',
     { ...input, operation: 'inspect' },
     30_000
   )

@@ -303,7 +303,7 @@ with SessionLocal() as db:
   }) => {
     const title = `${TEST_PREFIX}-history`
     const seedHistory = (taskId: number, segment: string, count: number) =>
-      runIsolatedDatabasePython('tests/e2e/seed_task_history.py', {
+      runIsolatedDatabasePython('../backend-rs/tests/e2e/seed_task_history.py', {
         task_id: taskId,
         team_id: chatShellTeam.id,
         title,

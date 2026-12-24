@@ -73,7 +73,7 @@ if name == "redis-cli":
     sys.exit(0)
 if name == "mysqladmin":
     sys.exit(0)
-if name == "alembic":
+if name == "wegent-backend-rs" and args == ["db", "upgrade"]:
     record({"event": "migration"})
     sys.exit(0)
 if name in ("mysql", "chown") or (name == "nginx" and args == ["-t"]):
@@ -159,7 +159,6 @@ def check_startup(mode: str) -> None:
             "sleep",
             "redis-cli",
             "mysqladmin",
-            "alembic",
             "mysql",
             "chown",
             "uvicorn",

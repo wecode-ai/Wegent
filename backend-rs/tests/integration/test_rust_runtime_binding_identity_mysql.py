@@ -7,7 +7,7 @@ import pytest
 import sqlalchemy as sa
 
 SQL = (
-    Path(__file__).parents[2]
+    Path(__file__).parents[3]
     / "backend-rs/project-coordination/src/loop_tasks/cloud_context_binding.sql"
 ).read_text()
 

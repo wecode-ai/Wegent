@@ -8,23 +8,22 @@ import argparse
 import asyncio
 import json
 import os
-from contextlib import AsyncExitStack, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
+from e2e._runtime_tools import IMAGE, MANAGER, docker, json_response
 from redis import Redis
 from sqlalchemy import select, text
 
 from app.core.security import create_access_token
 from app.db.session import SessionLocal
 from app.models.kind import Kind
-from app.models.project import Project
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.subtask_context import SubtaskContext
 from app.models.task import TaskResource
 from app.models.user import User
-from tests.e2e.sandbox_archive_cleanup import IMAGE, MANAGER, docker, json_response
 
 MODEL = "http://localhost:9999"
 MANAGER_LOG = Path("../executor_manager/workspace-manager.log")
@@ -64,25 +63,43 @@ def owner(*, admin=False):
     finally:
         if not admin:
             with SessionLocal() as db:
-                for model in (SubtaskContext, Subtask, TaskResource, Kind, Project):
+                for model in (SubtaskContext, Subtask, TaskResource, Kind):
                     db.query(model).filter_by(user_id=user_id).delete(
                         synchronize_session=False
                     )
+                db.execute(
+                    text("DELETE FROM projects WHERE user_id = :owner"),
+                    {"owner": user_id},
+                )
                 db.query(User).filter_by(id=user_id).delete()
                 db.commit()
 
 
+@asynccontextmanager
+async def runtime_fixture(api, user_id, name):
+    project = json_response(await api.post("/api/projects", json={"name": name}), 201)
+    project_id = project["id"]
+    try:
+        with completed_task(user_id, name, project_id) as task_id:
+            yield project_id, task_id
+    finally:
+        # The public delete is asserted separately and leaves a tombstone.
+        with SessionLocal() as db:
+            db.execute(
+                text("DELETE FROM projects WHERE id = :id AND user_id = :owner"),
+                {"id": project_id, "owner": user_id},
+            )
+            db.commit()
+
+
 @contextmanager
-def runtime_fixture(user_id, name):
+def completed_task(user_id, name, project_id):
     with SessionLocal() as db:
-        project = Project(user_id=user_id, name=name)
-        db.add(project)
-        db.flush()
         task = TaskResource(
             kind="Task",
             user_id=user_id,
             name=name,
-            project_id=project.id,
+            project_id=project_id,
             json={
                 "metadata": {"name": name},
                 "spec": {"title": name, "prompt": name},
@@ -91,7 +108,7 @@ def runtime_fixture(user_id, name):
         )
         db.add(task)
         db.flush()
-        project_id, task_id = project.id, task.id
+        task_id = task.id
         add_turn(
             db,
             user_id,
@@ -103,7 +120,7 @@ def runtime_fixture(user_id, name):
         )
         db.commit()
     try:
-        yield project_id, task_id
+        yield task_id
     finally:
         containers = docker(
             "ps",
@@ -124,7 +141,6 @@ def runtime_fixture(user_id, name):
                 synchronize_session=False
             )
             db.query(TaskResource).filter_by(id=task_id).delete()
-            db.query(Project).filter_by(id=project_id).delete()
             db.commit()
 
 
@@ -206,7 +222,7 @@ async def run_manager_cases(api_url):
             ), f"Expected the shard's real local executor: {devices}"
             (device,) = devices
             for case in ("completed", "cleanup-busy", "mixed"):
-                with runtime_fixture(user_id, f"{name}-{case}") as (
+                async with runtime_fixture(api, user_id, f"{name}-{case}") as (
                     project_id,
                     task_id,
                 ):
