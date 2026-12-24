@@ -150,3 +150,11 @@ The authorization list depends on the current message, so it is appended to that
 **Legacy API-key configurations keep working**: when a user previously saved a personal Streamable HTTP URL for one of these services (for example `https://mcp-gw.dingtalk.com/server/<token>?key=<key>`), the runtime keeps the Skill's `mcpServers` placeholder and reuses that URL when building the request, so no re-authorization is required and the conversation does not prompt for OAuth. Only users without a personal URL get tools from the Connector App; once that app is authorized it takes over the tool surface so the same tools are not exposed twice.
 
 This design does not use Codex's native `codex_apps` server. Its ChatGPT authentication and remote app catalog belong to Codex itself. Wegent normalizes both MCP and HTTP upstreams into standard MCP at the Executor boundary, so Codex neither needs to be modified nor logged in.
+
+## Personal MCP and scoped synchronization
+
+Authenticated users can submit a JSON object containing only `url` to `POST /api/connector-apps/personal`. Backend performs OAuth discovery for public HTTPS services and requires dynamic client registration. URLs must omit user information, queries and fragments. Administrators still configure services that require pre-registration.
+
+Backend stores a `PersonalConnectorApp` and a per-user `PersonalConnectorLink` in the existing `kinds` table. Repeated submissions of the same URL by one user reuse the definition. Shared agents reference the service through `X-Connector-App`. Recipients can see service information and establish their own grants. Keep credentials out of the URL. Runtime calls use the current user's grant and disconnection affects only that user.
+
+Personal services load on demand. Wework renews runtime tokens independently of catalog synchronization. After authorization changes, Wework requests the affected app and Executor updates that entry using `appScope`. An empty scoped list removes only that entry. Backend coalesces concurrent discovery for the same grant. Redis coordinates discovery and per-origin concurrency across instances when available. Process limits remain active during Redis outages.
