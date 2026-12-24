@@ -210,6 +210,9 @@ impl RuntimeWorkRpcHandler {
         participant: &mut Option<bool>,
     ) -> Result<Option<Value>, AppIpcError> {
         let IssueFeedbackContext { user, role, issue } = context;
+        if !current_outcome(feedback, issue) {
+            return Ok(None);
+        }
         let source = event_source(&feedback["event"]);
         let canonical = canonical_source(origin, &source);
         if canonical && source["store"] == "cloud" && issue["permissions"]["execute"] != true {

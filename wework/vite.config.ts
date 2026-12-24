@@ -170,10 +170,6 @@ export default defineConfig({
           'dsh/plugin-developer/src/debug-panel.js'
         ),
         'wework-ui-applications': path.resolve(__dirname, 'dsh/ui-applications/src/route.tsx'),
-        'wework-ui-collaboration-exp': path.resolve(
-          __dirname,
-          'dsh/ui-collaboration-exp/src/route.ts'
-        ),
         'wework-ui-automations': path.resolve(__dirname, 'dsh/ui-automations/src/route.tsx'),
         'wework-ui-reply-predictions': path.resolve(
           __dirname,

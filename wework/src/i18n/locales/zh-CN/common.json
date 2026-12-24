@@ -1174,11 +1174,6 @@
     "manage_project_workbenches": "管理工作台",
     "workbench_choose_member": "选择项目成员",
     "workspace_tab_workbenches": "工作台",
-    "workspace_tab_collaboration_exp": "协作 exp",
-    "collaboration_exp_error_title": "协作实验页面无法打开",
-    "collaboration_exp_error_description": "请重试当前标签页，其他工作区仍可正常使用。",
-    "collaboration_exp_retry": "重试",
-    "collaboration_exp_loading": "正在加载协作体验…",
     "workspace_tab_plugins": "插件",
     "workspace_tab_sites": "应用",
     "workspace_tab_cloud": "云端工作",
@@ -3645,8 +3640,6 @@
     "general_settings_startup_workspace_tab": "设为启动标签页",
     "general_settings_add_fixed_workspace_tab": "+ 添加固定标签页",
     "general_settings_experimental_features": "实验性功能",
-    "general_settings_collaboration_experience": "协作体验预览",
-    "general_settings_collaboration_experience_description": "在独立标签页中启用协作实验体验，现有协作标签页继续保留。",
     "experimental_badge": "实验性",
     "general_settings_experimental_features_description": "显示仍在实验阶段、可能变化或不稳定的功能。关闭后，本机会暂停项目采集，其他设备继续运行。",
     "general_settings_background_title": "后台执行",
@@ -6301,6 +6294,21 @@
     "connect": "连接云端后查看通知"
   },
   "standIn": {
+    "entry": {
+      "back": "返回我的助理",
+      "linkTitle": "无法打开这个助理链接",
+      "loadTitle": "助理加载失败",
+      "errors": {
+        "missing_identity": "这个链接没有指定助理。",
+        "conflict": "链接中的助理和设备没有指向同一个助理。",
+        "not_found": "链接中的助理当前不可用。",
+        "forbidden": "你无权访问链接中的助理或设备。",
+        "ambiguous": "这个链接匹配到多个助理。",
+        "lookup_failed": "暂时无法验证链接中的助理。请重试。",
+        "unsupported": "当前助理页面无法打开这个讨论或页面。"
+      }
+    },
+    "retry": "重试",
     "handoff": {
       "details": "查看详情",
       "kept": "保留在工作报告中，不会自动催促。",
@@ -6414,7 +6422,6 @@
       "create_form": "手动创建",
       "create_blank_prompt": "我想创建一个新助理。先和我确认它的名称、职责和接收范围，再给我看拟创建的配置。",
       "title": "今天想让助理帮你做什么？",
-      "dashboard": "工作概览",
       "create_hint": "也可以在默认助理的对话里说明新助理要负责什么。",
       "open_chat": "前往对话",
       "manage_example_prompt": "请调整你的职责：工作日下班前帮我整理项目里的未完成事项，并标出需要我确认的事。请先和我确认要关注的项目，再给我看拟调整的配置。",
@@ -6493,9 +6500,6 @@
         }
       }
     },
-    "preference_loading": "正在读取助理偏好…",
-    "preference_error": "无法读取助理偏好",
-    "preference_retry": "重试",
     "sharing": {
       "title": "分享",
       "new": "分享助理或团队",

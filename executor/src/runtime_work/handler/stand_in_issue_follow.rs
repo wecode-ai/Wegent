@@ -172,7 +172,10 @@ impl RuntimeWorkRpcHandler {
         subscription: &Value,
         status: &Value,
     ) -> Result<bool, AppIpcError> {
-        if subscription["scope"] != "explicit" || !issue_is_terminal(status) {
+        if subscription["managed"] == true
+            || subscription["scope"] != "explicit"
+            || !issue_is_terminal(status)
+        {
             return Ok(false);
         }
         let _guard = self
@@ -312,8 +315,36 @@ mod admission;
 mod batch;
 mod operations;
 pub(super) mod passive;
+mod receipts;
 #[cfg(test)]
 mod tests;
+
+// Managed requests need a final receipt even if the recipient closes the
+// Issue without commenting. Use the durable feedback queue and its normal
+// authorization checks. The activation isolates reopened work.
+fn terminal_delivery(subscription: &Value, status: &Value) -> Option<Value> {
+    if subscription["managed"] != true || !issue_is_terminal(status) {
+        return None;
+    }
+    let source = &subscription["source"];
+    let id = format!(
+        "outcome:{}:{}:{}",
+        subscription["id"].as_str()?,
+        subscription["activation"].as_str()?,
+        status.as_str()?
+    );
+    Some(json!({
+        "taskId":subscription["taskId"],"roleId":subscription["roleId"],
+        "reason":"outcome","priority":4,"aggregate":false,"notBefore":0,
+        "event":{"commentId":id,"issueId":source["id"],"projectId":source["projectId"],
+            "projectStore":source["store"],"outcome":status,
+            "body":format!("Issue status changed to {}. Verify delivery and any outstanding follow-up before reporting completion.",status.as_str()?)}
+    }))
+}
+
+fn current_outcome(feedback: &Value, issue: &Value) -> bool {
+    feedback["reason"] != "outcome" || feedback["event"]["outcome"] == issue["status"]
+}
 
 fn explicit_delivery(subscription: &Value, role: &Value, event: &Value) -> Option<Value> {
     let user = subscription["userId"].as_i64()?;
@@ -460,7 +491,7 @@ impl RuntimeWorkRpcHandler {
         let mut inbox = None;
         for (user, roles) in &users {
             let stored = store
-                .issue_comment_subscriptions(*user, &self.device_id)
+                .active_issue_comment_subscriptions(*user, &self.device_id)
                 .map_err(settings_error)?;
             if let Err(error) = self
                 .collect_stand_in_issue_feedback(&store, *user, roles, &stored, &mut inbox, None)
@@ -511,7 +542,7 @@ impl RuntimeWorkRpcHandler {
             Vec::new()
         } else {
             store
-                .issue_comment_subscriptions(user, &self.device_id)
+                .active_issue_comment_subscriptions(user, &self.device_id)
                 .map_err(settings_error)?
         };
         let roles = users
@@ -643,6 +674,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let local = suspended.is_none();
         let mut subscriptions = Vec::new();
+        let mut runs = Vec::new();
         for mut item in stored
             .iter()
             .filter(|item| {
@@ -670,8 +702,17 @@ impl RuntimeWorkRpcHandler {
                 .iter()
                 .any(|role| role["id"] == item["roleId"] && role["enabled"] == true)
             {
-                subscriptions.push(item);
+                if item["source"]["run"].is_object() {
+                    if item["queuedReceipt"] != true {
+                        runs.push(item);
+                    }
+                } else {
+                    subscriptions.push(item);
+                }
             }
+        }
+        if !runs.is_empty() {
+            self.schedule_agent_receipts(user, runs);
         }
         match self
             .passive_issue_comment_subscriptions(store, user, roles, stored, suspended)
@@ -752,6 +793,13 @@ impl RuntimeWorkRpcHandler {
                                 page,
                             )? {
                                 continue;
+                            }
+                            if let Some(delivery) =
+                                terminal_delivery(subscription, &page["issueStatus"])
+                            {
+                                store
+                                    .queue_issue_feedback(subscription, &delivery)
+                                    .map_err(settings_error)?;
                             }
                             if self.close_terminal_issue_follow(
                                 store,
@@ -840,8 +888,11 @@ impl RuntimeWorkRpcHandler {
         let pending = store
             .pending_issue_feedback(user, &self.device_id)
             .map_err(settings_error)?;
+        if pending.is_empty() {
+            return Ok(());
+        }
         let subscriptions: HashMap<_, _> = store
-            .issue_comment_subscriptions(user, &self.device_id)
+            .active_issue_comment_subscriptions(user, &self.device_id)
             .map_err(settings_error)?
             .into_iter()
             .filter_map(|item| Some((item["id"].as_str()?.to_owned(), item)))
@@ -1038,6 +1089,9 @@ impl RuntimeWorkRpcHandler {
         }
         // An open follow never supplies permission to read after revocation.
         let issue = self.read_feedback_issue(store, user, &source).await?;
+        if !current_outcome(feedback, &issue) {
+            return Ok(FeedbackDelivery::Terminal("cancelled"));
+        }
         if self.close_terminal_issue_follow(store, subscription, &issue["status"])? {
             return Err(denied("The followed Issue is completed or cancelled"));
         }

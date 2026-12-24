@@ -14,8 +14,10 @@ fn only_supported_methods_are_selected_and_registered() {
         (":team_id/resource-options", false),
         (":team_id/project-options", false),
         (":team_id/profile", true),
+        (":team_id/instance", true),
         (":team_id/routing", false),
         ("access-groups", false),
+        ("instances", false),
     ] {
         let pattern = format!("/api/v1/collaboration-agents/{operation}");
         let mut methods = 0;

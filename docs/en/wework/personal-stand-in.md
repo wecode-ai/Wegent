@@ -6,7 +6,16 @@ sidebar_position: 12
 
 In the Chinese interface, the **My assistants** entry is labeled **我的助理**.
 
-Select **My assistants** in the Wework sidebar. In the desktop app, you can also open it from the sidebar while on **Plugins** or **Applications**. With the [Collaboration experience preview](./collaboration-experience.md) on, it opens the new assistant center. Turn the preview off to use the original assistant page. Existing assistant configuration, sources, and work history carry across.
+Select **My assistants** in the Wework sidebar. In the desktop app, you can also open it from the sidebar while on **Plugins** or **Applications**.
+
+## Start collaboration from an assistant conversation
+
+Describe the recipient, expected outcome, and material you may share. For example, ask your assistant to check Friday’s release plan with a colleague and bring back their reply. Work goes to the colleague’s account. They can handle it personally or use their own assistant settings. Senders cannot select someone else’s private assistant.
+
+- Independent Issues need no project. Assistants can look up an exact account or find an enabled agent by resource name and scope. Resolve ambiguity before sharing. An agent needs a current instance address and authorized device and model resources.
+- Reference the original Issue to continue the same work. A follow-up to a person is visible to readers of the Issue discussion. Share only appropriate material. A private agent result comes back to the initiating conversation. Publishing it requires a separate decision.
+- The initiating conversation tracks feedback. Assignment confirms receipt only. If delivery is uncertain, check the original Issue before sending again. When the source requires human review, confirm the action through the Issue interface. Assistants processing connected messages also need independent Issues enabled in their reception scope.
+- Project work keeps its own team, agents and permissions. Assign work from the original Issue or contact a configured external agent in the discussion. Routine questions can be answered directly in chat.
 
 ## Ongoing Issue collaboration
 

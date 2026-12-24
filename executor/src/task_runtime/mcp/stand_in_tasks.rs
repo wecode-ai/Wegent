@@ -41,6 +41,22 @@ pub(super) async fn call_with_command(
     dispatcher(identity, name, arguments, caller_command).await
 }
 
+pub(super) fn collaboration_tools() -> Vec<Value> {
+    let person = json!({"type":"integer","minimum":1});
+    let text = json!({"type":"string","minLength":1});
+    vec![
+        json!({"name":"find_collaborators","description":"Find people by exact account name (query), or enabled agents by Team resource name (agentName), optionally qualified with namespace and ownerId. Use the returned teamId to check the current instance and offered resources before delegating. Use only for a concrete collaboration. Resolve ambiguous identities before sharing. A Team definition alone is not a recipient.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"query":text,"agentName":text,"teamId":person,"namespace":text,"ownerId":person},"oneOf":[{"required":["query"]},{"required":["teamId"]},{"required":["agentName"]}]},"annotations":{"readOnlyHint":true}}),
+        json!({"name":"collaborate","description":"Send authorized work or a question to a person or an enabled agent outside a project. Use the original issueId for evidence or follow-ups. To start new work supply title and a stable intentKey (same key for retries of the same business action, a new one for a new round). Never use a name as an ID. Send only shareable content. The host maintains feedback in this conversation. The recipient alone chooses personal assistance. For project work use wework_space.","inputSchema":{"type":"object","additionalProperties":false,"required":["intentKey","message"],"properties":{
+            "intentKey":{"type":"string","minLength":1,"maxLength":128},
+            "title":{"type":"string","minLength":1,"maxLength":255},"issueId":text,"message":text,
+            "userId":person,"agent":{"type":"object","additionalProperties":false,"required":["teamId","instanceId"],"properties":{
+                "teamId":person,"instanceId":text,"device_grant_id":text,"model_grant_id":text,"device_id":text,
+                "model":{"type":"object","required":["name","type","namespace"],"properties":{"name":text,"type":text,"namespace":text,"resource_user_id":person},"additionalProperties":false}
+            }}
+        },"allOf":[{"oneOf":[{"required":["userId"]},{"required":["agent"]}]},{"oneOf":[{"required":["title"]},{"required":["issueId"]}]}]},"annotations":{"readOnlyHint":false,"openWorldHint":true}}),
+    ]
+}
+
 pub(super) fn issue_follow_tools() -> Vec<Value> {
     vec![
         json!({"name":"follow_issue","description":"Follow an exact Issue that this assistant is coordinating or was asked to track. New relevant comments return to THIS logical conversation until the follow is ended. Use confirmed Issue IDs and storage from wework_space. Establish a follow after creating or delegating an Issue whenever the user's task needs feedback. This does not grant Issue permissions.","inputSchema":{"type":"object","properties":{"projectStore":{"type":"string","enum":["local","cloud","backend","independent"]},"projectId":{"type":"string"},"issueId":{"type":"string"}},"required":["projectStore","issueId"]},"annotations":{"readOnlyHint":false,"openWorldHint":false}}),

@@ -237,9 +237,6 @@ export function createStandInCloudPeerClient({
           language: 'zh-CN',
         })
         await ensureExperimentalFeaturesEnabled(peerControl)
-        await peerControl.command('setAppPreferences', 'body', {
-          value: JSON.stringify({ collaborationExperienceEnabled: false }),
-        })
         const peerIdentity = JSON.parse(await peerControl.command('getLocalExecutorStatus', 'body'))
         const peerDevice = peerIdentity.deviceId
         assert.notEqual(

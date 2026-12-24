@@ -1,3 +1,5 @@
+import { IssueAgentConversation } from './IssueAgentConversation'
+import type { IssueRunHost } from './IssueBindingFields'
 import type { InitialIssueAssignee } from './types'
 import { Button as ControlButton } from '../markdown/Button'
 import type { SharedWorkspaceApi, SharedWorkspaceAttachmentsApi } from '../ports/SharedWorkspaceApi'
@@ -54,6 +56,7 @@ const action =
   'min-h-11 rounded-md border border-border px-3 text-sm hover:bg-muted disabled:opacity-50 md:min-h-8'
 
 export type IndependentIssueDialogProps = {
+  runHost?: IssueRunHost
   bindings?: IssueCreationInput['bindings']
   clearBindings?(): void
   collaborationApi?: SharedWorkspaceApi
@@ -115,6 +118,7 @@ export function IndependentIssueDialog(props: IndependentIssueDialogProps) {
 
 function IndependentIssueDialogContent({
   state,
+  runHost,
   bindings,
   clearBindings,
   api,
@@ -647,6 +651,16 @@ function IndependentIssueDialogContent({
                 ]}
                 detailActions={
                   <>
+                    {runHost && (
+                      <IssueAgentConversation
+                        key={issue.id}
+                        issue={issue}
+                        api={api}
+                        locale={locale}
+                        host={runHost}
+                        initial={initialAssignee}
+                      />
+                    )}
                     {associating && onOpenProjectIssue ? (
                       <IndependentIssueProjectPicker
                         api={api}

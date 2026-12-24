@@ -41,25 +41,31 @@ pub(crate) async fn enqueue_assignment_on(
     issue: &str,
     assignment: &str,
 ) -> MysqlResult<()> {
-    let payload = if project.is_empty() {
+    enqueue_on(tx, user, assignment_payload(project, issue, assignment)).await
+}
+
+pub(crate) fn assignment_payload(project: &str, issue: &str, assignment: &str) -> Value {
+    if project.is_empty() {
         json!({"assignmentId":assignment,"personalIssueId":issue})
     } else {
         json!({"assignmentId":assignment,"itemId":issue,"projectId":project})
-    };
-    enqueue_on(tx, user, payload).await
+    }
+}
+
+pub(crate) fn event_id(user: i64, payload: &Value) -> String {
+    crate::hex_sha256(
+        format!(
+            "stand-in:{user}:{}",
+            wegent_python_compat::py_json::python_dumps(payload)
+        )
+        .as_bytes(),
+    )
 }
 
 async fn enqueue_on(tx: &mut impl MysqlTransaction, user: i64, payload: Value) -> MysqlResult<()> {
     use crate::background_jobs::project::store;
 
-    // Keep sorted keys and Python's default JSON spacing for cross-writer dedupe.
-    let id = crate::hex_sha256(
-        format!(
-            "stand-in:{user}:{}",
-            wegent_python_compat::py_json::python_dumps(&payload)
-        )
-        .as_bytes(),
-    );
+    let id = event_id(user, &payload);
     let _: (i64,) = tx
         .fetch_optional("SELECT id FROM users WHERE id=? FOR UPDATE", (user,))
         .await?

@@ -4,7 +4,15 @@ sidebar_position: 20
 
 # External agent protocol
 
-Cloud projects can deliver Issue invocations to external agents through an HTTP hook or WebSocket Worker. See [project settings](./projects.md#external-agents) for the configuration entry.
+Cloud projects can deliver Issue invocations to external agents through A2A, an HTTP hook or a WebSocket Worker. See [project settings](./projects.md#external-agents) for the configuration entry.
+
+## A2A 1.0 (JSON-RPC)
+
+Allow the service's HTTPS origin in `WEWORK_EXTERNAL_HOOK_ORIGINS` and enable `external_agent_delivery` on the scheduler and worker. On registration, the server reads the Agent Card and pins the same-origin A2A 1.0 JSON-RPC interface and tenant. URLs cannot include query strings. Use anonymous access or an HTTP bearer token. The encrypted connection belongs to the registered agent. Disable the original agent and register a new one to change the service.
+
+Mention the agent in an Issue to send text. Attachments stay local. A service can return a direct message or a task. The server uses GetTask to read progress and text or JSON artifacts. When the task needs input, the original sender replies in the thread and mentions the agent again. For authentication, authorize at the service first and tell the agent to continue. Never paste credentials into the Issue. Ordinary discussion stays in the Issue. After completion, another explicit mention in that thread starts a new request in the existing context.
+
+Wait for the service's actual response to a cancellation. Known tasks can be queried after a connection loss. If delivery is uncertain and no task ID is available, check with the service before sending again. This integration uses polling and does not require subscriptions or push notifications.
 
 ## HTTP hook
 

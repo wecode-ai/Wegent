@@ -485,7 +485,11 @@ fn stand_in(row: &MessageRow, viewer: i32) -> Value {
         && identity["user_id"].as_i64().is_some_and(|id| id > 0)
         && identity["role_id"].is_string()
     {
-        json!({"userId":identity["user_id"].to_string(), "roleId":identity["role_id"]})
+        let mut author = json!({"userId":identity["user_id"].to_string()});
+        if identity["user_id"] == i64::from(viewer) {
+            author["roleId"] = identity["role_id"].clone();
+        }
+        author
     } else if row.sender_type == "user"
         && row.sender_id == viewer.to_string()
         && (publication["verified"] == true || publication["source_verified"] == true)
@@ -514,7 +518,7 @@ fn render_event(
     viewer: i32,
 ) -> Value {
     let view = message_view(row);
-    let metadata = row.metadata();
+    let metadata = &view["metadata"];
     let mentions = metadata["mentions"].as_array().cloned().unwrap_or_default();
     let reply = parents
         .get(&row.reply_to_message_id)

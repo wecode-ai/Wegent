@@ -1,13 +1,29 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import type { ProjectChatClient } from '@wegent/chat-core'
-import { experienceMessageFixture } from '../../../dsh/ui-collaboration-exp/src/model/fixtures'
+import type { ProjectChatClient, ProjectChatMessage } from '@wegent/chat-core'
 import { createProjectChatComments } from './projectChatComments'
+
+function messageFixture(overrides: Partial<ProjectChatMessage> = {}): ProjectChatMessage {
+  return {
+    messageId: 'message-1',
+    sequenceNumber: 1,
+    projectId: 'project-1',
+    taskId: 'EXP-1',
+    sender: { type: 'user', id: '7', name: 'Member' },
+    type: 'text',
+    content: 'Confirmed conclusion',
+    metadata: {},
+    status: 'completed',
+    createdAt: '2026-11-02T00:00:00Z',
+    updatedAt: '2026-11-02T00:00:00Z',
+    ...overrides,
+  }
+}
 
 describe('canonical project chat comments adapter', () => {
   it('uses the local verified publication capability and preserves its provenance', async () => {
     const publishAssistantMessage = vi.fn().mockResolvedValue(
-      experienceMessageFixture({
+      messageFixture({
         generationSource: 'ai',
         publicationSource: 'human',
         confirmationState: 'authorized',
@@ -41,7 +57,7 @@ describe('canonical project chat comments adapter', () => {
     expect(send).not.toHaveBeenCalled()
   })
   it('preserves explicit request ids while ordinary equal-body comments remain distinct intents', async () => {
-    const send = vi.fn().mockResolvedValue(experienceMessageFixture())
+    const send = vi.fn().mockResolvedValue(messageFixture())
     const comments = createProjectChatComments(
       { send } as unknown as ProjectChatClient,
       async () => 'project-1'
@@ -56,7 +72,7 @@ describe('canonical project chat comments adapter', () => {
   })
 
   it('keeps comment creation a plain Issue-scoped send with the edited text only', async () => {
-    const message = experienceMessageFixture({ content: 'Confirmed conclusion' })
+    const message = messageFixture({ content: 'Confirmed conclusion' })
     const send = vi.fn().mockResolvedValue(message)
     const resolveProject = vi.fn().mockResolvedValue('project-1')
     const comments = createProjectChatComments(
@@ -86,7 +102,7 @@ describe('canonical project chat comments adapter', () => {
 
   it('reads the exact canonical Issue snapshot and immediately releases the subscription', async () => {
     const unsubscribe = vi.fn()
-    const message = experienceMessageFixture()
+    const message = messageFixture()
     const subscribe = vi.fn().mockResolvedValue({ snapshot: { messages: [message] }, unsubscribe })
     const comments = createProjectChatComments(
       { subscribe } as unknown as ProjectChatClient,
@@ -119,7 +135,7 @@ describe('canonical project chat comments adapter', () => {
   })
 
   it('forwards assistant provenance to a local activity transport', async () => {
-    const message = experienceMessageFixture({ content: 'Public conclusion' })
+    const message = messageFixture({ content: 'Public conclusion' })
     const send = vi.fn().mockResolvedValue(message)
     const comments = createProjectChatComments(
       { send } as unknown as ProjectChatClient,

@@ -1,3 +1,4 @@
+import { createAgentInstances, createIssueAgentRuns, type AgentInstance } from './agentInstance'
 import type { IssueAgentBinding, IssueAgentOffers } from './issueResources'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import type { ProjectChatMessage } from '@wegent/chat-core'
@@ -10,7 +11,7 @@ import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import { mapWorkspaceTaskBindingDto } from '../dto-mappers/workspaceDtoMappers'
 
 export interface PersonalIssueTransport {
-  get<T>(endpoint: string, options?: { signal?: AbortSignal }): Promise<T>
+  get<T>(endpoint: string, options?: { signal?: AbortSignal; cache?: RequestCache }): Promise<T>
   post<T>(endpoint: string, input: unknown): Promise<T>
   patch<T>(endpoint: string, input: unknown): Promise<T>
   delete<T>(endpoint: string, input: unknown): Promise<T>
@@ -206,10 +207,12 @@ export function createPersonalIssuesApi<Project>(client: PersonalIssueTransport)
   const issueDetail = (id: string): Promise<IssueDetailResponse> =>
     client.get(`/v1/loop-items/${encodeURIComponent(id)}`)
   return {
+    agentInstances: createAgentInstances(client),
+    agentRuns: createIssueAgentRuns(client),
     getAgentBinding(id: string, team: number) {
-      return client.get<IssueAgentOffers & { binding: IssueAgentBinding | null }>(
-        bindingPath(id, team)
-      )
+      return client.get<
+        IssueAgentOffers & { binding: IssueAgentBinding | null; instance?: AgentInstance }
+      >(bindingPath(id, team), { cache: 'no-store' })
     },
     saveAgentBindings(id: string, settings: Record<number, IssueAgentBinding>) {
       return client.patch(

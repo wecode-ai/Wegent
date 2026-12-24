@@ -2,11 +2,9 @@ import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { modelApplicationContextText } from '../modules/application-context-model.mjs'
-import { openAssistantDashboard } from '../modules/collaboration-exp-assistant-entry.mjs'
 import { sendPrompt } from '../modules/conversation-navigation.mjs'
 import { conversationReferenceReadEvents } from '../modules/conversation-reference-model.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   assistantMessage,
   createSse,
@@ -38,7 +36,8 @@ const referenceSource = 'ASSISTANT_AT_REFERENCE_SOURCE'
 const referenceEvidence = 'ASSISTANT_AT_HISTORY_EVIDENCE'
 const referenceReadCall = 'read-assistant-reference'
 const primaryTask = 'stand-in-chat-1-primary'
-const composer = '[data-testid="collaboration-exp-assistant-input"]'
+const assistantConversation = '[data-testid="stand-in-conversation"]'
+const composer = assistantConversation + ' [data-testid="chat-message-input"]'
 
 export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTimeoutMs }) {
   let cloud
@@ -120,10 +119,6 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         language: 'zh-CN',
       })
 
-      await ensureExperimentalFeaturesEnabled(control)
-      await control.command('setAppPreferences', 'body', {
-        value: JSON.stringify({ collaborationExperienceEnabled: true }),
-      })
       await control.command('navigate', 'body', { value: '/stand-in' })
       const confirmMigration = '[data-testid="personal-assistant-account-migrate-confirm"]'
       await control.command('waitFor', confirmMigration, { timeoutMs: uiTimeoutMs })
@@ -153,7 +148,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         { timeoutMs: uiTimeoutMs }
       )
       await control.command('clickWhenEnabled', confirmMigration, { timeoutMs: uiTimeoutMs })
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-dashboard-open"]', {
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]', {
         timeoutMs: uiTimeoutMs,
       })
       await control.command('waitFor', composer, { timeoutMs: uiTimeoutMs })
@@ -197,8 +192,10 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         timeoutMs: modelResponseTimeoutMs,
       })
       await control.command('navigate', 'body', { value: '/stand-in' })
-      await openAssistantDashboard(control)
-      await selectE2EModel(control, undefined, undefined, '[data-testid="stand-in-experience"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]', {
+        timeoutMs: uiTimeoutMs,
+      })
+      await selectE2EModel(control, undefined, undefined, assistantConversation)
       await control.command('fill', composer, {
         value: `${conversationPrompt} @${referenceSource}`,
       })
@@ -207,7 +204,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       await control.command('clickWhenEnabled', referenceOption, { timeoutMs: 3000 })
       await control.command(
         'waitFor',
-        '[data-testid="collaboration-exp-assistant-composer"] [data-testid^="conversation-chip-"]',
+        assistantConversation + ' [data-testid^="conversation-chip-"]',
         { text: referenceSource, timeoutMs: 3000 }
       )
       await control.command('pasteText', composer, { value: ' @' })
@@ -225,12 +222,12 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       })
       await control.command(
         'clickWhenEnabled',
-        '[data-testid="collaboration-exp-assistant-send"]',
+        assistantConversation + ' [data-testid="send-message-button"]',
         {
           timeoutMs: uiTimeoutMs,
         }
       )
-      await control.command('waitFor', '[data-testid="collaboration-exp-assistant-conversation"]', {
+      await control.command('waitFor', assistantConversation, {
         text: modelReply,
         timeoutMs: modelResponseTimeoutMs,
       })
@@ -261,9 +258,6 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
           },
         }),
         signal: AbortSignal.timeout(uiTimeoutMs),
-      })
-      await control.command('setAppPreferences', 'body', {
-        value: JSON.stringify({ collaborationExperienceEnabled: false }),
       })
       await reloadMainWindow(control)
       await control.command('navigate', 'body', { value: '/stand-in' })
@@ -302,7 +296,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         visible: false,
         timeoutMs: uiTimeoutMs,
       })
-      const peerConversation = '[data-testid="stand-in-conversation"]'
+      const peerConversation = assistantConversation
       await control.command('waitFor', peerConversation, { timeoutMs: uiTimeoutMs })
       await control.command('fill', peerConversation + ' [data-testid="chat-message-input"]', {
         value: peerPrompt,

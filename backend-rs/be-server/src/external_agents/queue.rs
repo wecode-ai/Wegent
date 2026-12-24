@@ -30,16 +30,32 @@ pub(crate) async fn enqueue(
     trigger: &MessageRow,
     actor: i64,
 ) -> MysqlResult<i64> {
+    enqueue_with_context(tx, agent, trigger, actor, None).await
+}
+pub(super) async fn enqueue_with_context(
+    tx: &mut impl MysqlTransaction,
+    agent: &store::Node,
+    trigger: &MessageRow,
+    actor: i64,
+    context: Option<Value>,
+) -> MysqlResult<i64> {
     let id = messages::uuid4();
-    let hook = agent.metadata.0["external_transport"] == "hook";
+    let status = match agent.metadata.0["external_transport"].as_str() {
+        Some("hook") => "external_hook_pending",
+        Some("a2a") => "external_a2a",
+        _ => "external_worker_pending",
+    };
+    let mut metadata = json!({"input":trigger.content});
+    if let Some(link) = context {
+        metadata["a2a"] = link;
+    }
     store::insert(
         tx,
         INVOCATION_KIND,
         json!({
             "id": id, "cloud_project_id": trigger.project_id, "loop_item_id": agent.id,
             "task_id": trigger.task_id, "created_by_user_id":actor,
-            "status":if hook {"external_hook_pending"} else {"external_worker_pending"},
-            "metadata":{"input":trigger.content},
+            "status":status,"metadata":metadata,
         }),
     )
     .await?;
@@ -73,7 +89,11 @@ pub(crate) async fn enqueue(
     .await
 }
 
-async fn scope_active(state: &AppState, invocation: &store::Node, config: &store::Node) -> bool {
+pub(super) async fn scope_active(
+    state: &AppState,
+    invocation: &store::Node,
+    config: &store::Node,
+) -> bool {
     if config.cloud_project_id != invocation.cloud_project_id
         || config.loop_item_id != invocation.loop_item_id
         || active_agent(state, config, invocation.created_by_user_id)
@@ -271,7 +291,10 @@ fn stale() -> FastApiError {
     )
 }
 
-async fn lock_message(tx: &mut impl MysqlTransaction, id: &str) -> MysqlResult<Option<MessageRow>> {
+pub(super) async fn lock_message(
+    tx: &mut impl MysqlTransaction,
+    id: &str,
+) -> MysqlResult<Option<MessageRow>> {
     tx.fetch_optional(
         format!(
             "SELECT {} FROM project_chat_messages WHERE message_id=? AND {} FOR UPDATE",
@@ -283,7 +306,7 @@ async fn lock_message(tx: &mut impl MysqlTransaction, id: &str) -> MysqlResult<O
     .await
 }
 
-async fn publish(state: &AppState, row_id: i64) {
+pub(crate) async fn publish(state: &AppState, row_id: i64) {
     if let Ok(Some(row)) = messages::load_message_by_id(state, row_id).await {
         let view = messages::shared_message_payload(&messages::message_view(&row));
         let room = project_chat_room(&row.project_id, Some(&row.task_id));
@@ -306,7 +329,12 @@ async fn publish(state: &AppState, row_id: i64) {
     }
 }
 
-async fn fail(state: &AppState, id: &str, delivery: &str, reason: &str) -> MysqlResult<()> {
+pub(super) async fn fail(
+    state: &AppState,
+    id: &str,
+    delivery: &str,
+    reason: &str,
+) -> MysqlResult<()> {
     let row_id = state.mysql.with_transaction(async |tx| {
         let Some(invocation) = store::locked(tx, INVOCATION_KIND, id).await? else { return Ok(None) };
         if invocation.status == "external_finished"
@@ -368,10 +396,9 @@ async fn send_hook(
     data["callbackUrl"] = json!(callback.as_str());
     data["callbackToken"] = json!(hex(&token.finalize().into_bytes()));
     let body = hook.render(&data).map_err(|error| anyhow!(error))?;
-    let client = brz_http::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .configure(|builder| builder.redirect(brz_http::reqwest::redirect::Policy::none()))
-        .build()?;
+    let client = super::CLIENT
+        .as_ref()
+        .map_err(|_| anyhow!("External HTTP client unavailable"))?;
     let method = brz_http::Method::from_bytes(hook.method.as_bytes())?;
     let mut request = client
         .request(method, url)?
@@ -399,10 +426,17 @@ pub(crate) fn register_jobs(
     registry: &mut BackgroundJobRegistry,
     state: Arc<AppState>,
 ) -> anyhow::Result<()> {
+    let cursor = Arc::new(std::sync::Mutex::new(String::new()));
     registry.register(DELIVERY_JOB, move |_, _| {
+        let cursor = cursor.clone();
         let state = state.clone();
         async move {
-            dispatch_hooks(&state).await?;
+            let (hooks, a2a) = tokio::join!(
+                dispatch_hooks(&state),
+                super::a2a::dispatch(&state, &cursor)
+            );
+            hooks?;
+            a2a?;
             expire(&state).await?;
             Ok(json!({}))
         }

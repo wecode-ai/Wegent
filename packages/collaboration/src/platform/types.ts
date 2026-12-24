@@ -21,7 +21,7 @@ import type {
 } from "../project-create/types";
 
 export type InitialIssueAssignee =
-  | import("./personalIssuesApi").IssueResourceInvitation
+  | (import("./personalIssuesApi").IssueResourceInvitation & { instanceId?: string })
   | { kind: "human"; id: number; name: string };
 export type CollaborationPlatformView = "spaces" | "resources";
 export type CollaborationDomain = "local" | "cloud";
@@ -103,6 +103,7 @@ export interface CollaborationPlatformHostAdapter {
     ): void;
   }): ReactNode;
   createIndependentIssue?(): void;
+  agentInstances?: import("./agentInstance").AgentInstances;
   delegateIssue?(assignee: InitialIssueAssignee, projectId?: string): void;
   renderIssueList?(props: {
     scope: "assigned" | "created" | "participating";

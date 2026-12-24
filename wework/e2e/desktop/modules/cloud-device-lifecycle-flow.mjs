@@ -273,9 +273,6 @@ async function verifyAssistantReminder(control, cloud) {
     'The fixture assistant must run on the cloud device that requires an upgrade'
   )
   await ensureExperimentalFeaturesEnabled(control)
-  await control.command('setAppPreferences', 'body', {
-    value: JSON.stringify({ collaborationExperienceEnabled: false }),
-  })
   await control.command('navigate', 'body', { value: '/stand-in' })
   await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,

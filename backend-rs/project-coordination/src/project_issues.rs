@@ -177,6 +177,26 @@ pub async fn insert_issue_on(
 ) -> brz_mysql::MysqlResult<Issue> {
     let title: String = title.chars().take(255).collect();
     let id = format!("{}-{sequence}", project.project_key);
+    let status = initial_issue_status(project, owner, context, &mut metadata);
+    store::insert(
+        tx,
+        "task",
+        json!({
+            "id":id,"cloud_project_id":project.id,"sequence_number":sequence,
+        "created_by_user_id":owner,"title":title,"description":description,
+            "priority":"medium","status":status,"metadata":metadata
+        }),
+    )
+    .await?;
+    Ok(Issue { id, title })
+}
+
+pub fn initial_issue_status<'a>(
+    project: &'a Node,
+    owner: i64,
+    context: &Value,
+    metadata: &mut Value,
+) -> &'a str {
     let status = project.metadata.0["board_config"]["statuses"]
         .as_array()
         .map(|statuses| {
@@ -195,18 +215,8 @@ pub async fn insert_issue_on(
             &iso(Utc::now().naive_utc())
         )]);
     }
-    attribute_history(&mut metadata, "status_history", &automation_actor(context));
-    store::insert(
-        tx,
-        "task",
-        json!({
-            "id":id,"cloud_project_id":project.id,"sequence_number":sequence,
-        "created_by_user_id":owner,"title":title,"description":description,
-            "priority":"medium","status":status,"metadata":metadata
-        }),
-    )
-    .await?;
-    Ok(Issue { id, title })
+    attribute_history(metadata, "status_history", &automation_actor(context));
+    status
 }
 
 pub fn issue_metadata(

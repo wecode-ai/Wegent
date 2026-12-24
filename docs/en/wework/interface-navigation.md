@@ -74,11 +74,13 @@ For clone authentication failures, execution-environment device errors or Git au
 | Collaboration board / project spaces / Issues           | Top tab bar → + → Collaboration → Projects → select project                                                                       | Switch directly if a Collaboration tab is already open. A code project is not a project space. Issue properties such as status and priority appear below the title; expand **All properties** to view supplemental fields such as Creator, Parent issue, and Board position. The description card header offers edit, attachment, and **+ Sub-issue** actions, and Discussion supports **Mark as read** plus a floating unread jump pill. In narrow windows, close details to restore project navigation. See [Edit Issue properties](./projects.md#issue-properties) |
 | Return to all projects | Collaboration → Open a project → Projects next to the project name | Return to the list of local and cloud projects. See [Project entry points](./projects.md#workspace-resource-controls). |
 | Pin or unpin a collaboration project | Collaboration → … on the project row → Pin project / Unpin project | Pinned projects appear near the top of the sidebar. See [Project entry points](./projects.md#workspace-resource-controls). |
+| Assign to members | Collaboration → Projects → cloud project → Board header → Assign to members | Developers and above using the built-in issue service. See [Assign to members](./projects.md#member-dispatch). |
 | Switch the base board and custom views | Collaboration → select project → view menu on the right of the board | The base board follows status order; the default custom view has a Default badge. See [Save and switch board views](./projects.md#board-views) |
 | Track issues and assistant tasks | Top tab bar → + → Collaboration → My work | Switch between Needs my action, Following and Completed. Find assistant tasks on the right. See [Personal collaboration home](./projects.md#personal-collaboration-home). |
 | Record an issue or create a task | Collaboration → My work → pencil button in the header | The composer starts collapsed. Collapsing it again retains your draft. See [Personal collaboration home](./projects.md#personal-collaboration-home). |
 | Open navigation in a narrow window | Collaboration → Collaboration navigation at the top | Choose My work, Projects, Agents or a group. Choosing a destination closes the navigation and keeps your draft. See [Personal collaboration home](./projects.md#personal-collaboration-home). |
 | Browse my issues | Collaboration → My work → Needs my action / Created by me / Participating | Selecting My work expands the three lists of independent and project issues. See [Independent issues](./projects.md#independent-issues). |
+| Enable collaboration and contact agents | Collaboration → Agents → I maintain → Basic profile, or agent details → Contact agent | Authorized maintainers can enable or disable collaboration. See [Following up in an independent issue](./projects.md#agent-collaboration). |
 | Find and delegate to agents | Collaboration → Agents → Discover / Shared with me → Select a card (use View all beside a category heading for more agents) | Depending on your access, select Delegate once, Invite to project or Manage. See [Delegating to agents](./projects.md#workspace-resource-controls). |
 | Delegate to a lead agent | Collaboration → New issue → Assignee → Agents | Select an agent and review its collaborators and their roles. See [New issues](./projects.md#independent-issues). |
 | Create or edit an agent | Collaboration → Agents → New agent, or I maintain → Select a card | Sign in to create a cloud agent. See [Manage an agent](./projects.md#agent-management). |
@@ -202,7 +204,7 @@ Choose the project Agent’s execution tool under **Project settings → Project
 
 In **Project settings → Project members**, select **More → Edit** beside the agent. Project managers can edit non-private project definitions. Shared source definitions retain their original permissions. Imported and manually created agents use the same entry. See [Agent configuration](./projects.md#agent-capabilities) for device conflicts.
 
-In cloud projects, use **Project settings → Project members → Invite agent → Connect external agent** to configure a hook or Worker. See [Connect an external agent](./projects.md#external-agents).
+In cloud projects, use **Project settings → Project members → Invite agent → Connect external agent** to configure A2A, a hook or a Worker. See [Connect an external agent](./projects.md#external-agents).
 
 ## Sidebar feature entries
 
@@ -256,8 +258,6 @@ Internal routes below support version maintenance and automated checks; they are
 | My assistants → Send a message → Cloud device needs an upgrade | The reminder may appear while the message is sent. Sending proceeds without waiting for a choice. **Not now** dismisses the dialog. **Restart to upgrade** starts the upgrade. See [when the reminder appears](./devices.md#cloud-device-upgrade-reminder). | Desktop |
 
 ### Space and auxiliary feature links
-
-With the preview on, use **top tab strip → + → Collaboration exp** for tasks and projects. Open **Wework sidebar → My assistants → Manage assistants** to view or configure assistants in the new assistant center. See the [Collaboration experience preview](./collaboration-experience.md) for setup and rollback.
 
 Model selection during template import: [Collaboration templates and configuration sharing](./projects.md#collaboration-template-models).
 

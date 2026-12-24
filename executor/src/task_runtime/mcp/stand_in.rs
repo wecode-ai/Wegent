@@ -672,6 +672,14 @@ fn scoped_tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
         }
     }
     tools.extend(inquiry_tools());
+    if context.stand_in_caller_command.is_some()
+        && context
+            .stand_in
+            .as_ref()
+            .is_some_and(|id| !id.readonly_worker)
+    {
+        tools.extend(super::stand_in_tasks::collaboration_tools());
+    }
     tools.extend(super::stand_in_tasks::issue_follow_tools());
     if context.stand_in_role_delegation {
         tools.extend(super::stand_in_tasks::role_delegation_tools());
@@ -725,6 +733,7 @@ pub(super) async fn call(
             .chain(super::stand_in_tasks::memory_review_tools())
             .chain(super::stand_in_tasks::role_delegation_tools())
             .chain(super::stand_in_tasks::issue_follow_tools())
+            .chain(super::stand_in_tasks::collaboration_tools())
             .any(|tool| tool["name"] == name))
     {
         return match super::stand_in_tasks::call_with_command(

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { canRequestAgreement } from '../project-agent-config/agentInvitation'
+import { AgentInstancePanel } from './AgentInstancePanel'
 import { AgentAvatar } from '../agent-form/AgentAvatar'
 import { CollaborationSectionHeader } from './CollaborationSectionHeader'
 import section from './CollaborationSection.module.css'
@@ -17,7 +18,8 @@ import styles from './AgentMarket.module.css'
 import { Tooltip } from '../controls/Tooltip'
 
 export interface MarketActions {
-  onDelegateAgent?(agent: CollaborationOwnedAgent): void
+  agentInstances?: import('./agentInstance').AgentInstances
+  onDelegateAgent?(agent: CollaborationOwnedAgent, instanceId?: string): void
   onInviteAgent?(agent: CollaborationOwnedAgent): void
   onManage(agent: CollaborationOwnedAgent): void
   onDelete(id: string): void
@@ -303,7 +305,24 @@ export function AgentProfile(props: AgentProps & { onBack(): void }) {
       parentTitle={messages.agents}
       backLabel={copy.backToAgents}
       onBack={onBack}
-      footer={<ManagementActions {...props} />}
+      footer={
+        <>
+          {permissions.delegate && agent.team_id && props.actions.agentInstances && (
+            <AgentInstancePanel
+              key={agent.team_id}
+              team={agent.team_id}
+              api={props.actions.agentInstances}
+              copy={copy.instance}
+              onContact={
+                props.actions.onDelegateAgent
+                  ? id => props.actions.onDelegateAgent?.(agent, id)
+                  : undefined
+              }
+            />
+          )}
+          <ManagementActions {...props} />
+        </>
+      }
     >
       <div>
         <dt>{copy.category}</dt>

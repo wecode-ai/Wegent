@@ -1176,11 +1176,6 @@
     "manage_project_workbenches": "Manage workbenches",
     "workbench_choose_member": "Choose a project member",
     "workspace_tab_workbenches": "Workbenches",
-    "workspace_tab_collaboration_exp": "Collaboration exp",
-    "collaboration_exp_error_title": "Could not open the collaboration experiment",
-    "collaboration_exp_error_description": "Retry this tab. Your other workspaces remain available.",
-    "collaboration_exp_retry": "Retry",
-    "collaboration_exp_loading": "Loading collaboration…",
     "workspace_tab_plugins": "Plugins",
     "workspace_tab_sites": "Applications",
     "workspace_tab_cloud": "Cloud work",
@@ -3654,8 +3649,6 @@
     "general_settings_startup_workspace_tab": "Use as startup tab",
     "general_settings_add_fixed_workspace_tab": "+ Add fixed tab",
     "general_settings_experimental_features": "Experimental features",
-    "general_settings_collaboration_experience": "Collaboration experience preview",
-    "general_settings_collaboration_experience_description": "Enable the collaboration experiment in a separate tab. The existing Collaboration tab stays available.",
     "experimental_badge": "Experimental",
     "general_settings_experimental_features_description": "Show experimental features that may change or be unstable. Turning this off pauses project collection on this computer. Other devices keep running.",
     "general_settings_background_title": "Background execution",
@@ -6311,6 +6304,21 @@
     "connect": "Connect to the cloud to view notifications"
   },
   "standIn": {
+    "entry": {
+      "back": "Return to my assistant",
+      "linkTitle": "This assistant link cannot open",
+      "loadTitle": "The assistant could not load",
+      "errors": {
+        "missing_identity": "This link does not identify an assistant.",
+        "conflict": "The assistant and device in this link do not identify the same assistant.",
+        "not_found": "The assistant in this link is unavailable.",
+        "forbidden": "This link points to an assistant or device you cannot access.",
+        "ambiguous": "This link matches more than one assistant.",
+        "lookup_failed": "The assistant in this link could not be verified. Retry to check again.",
+        "unsupported": "This discussion or page is unavailable from the current assistant view."
+      }
+    },
+    "retry": "Retry",
     "handoff": {
       "details": "View details",
       "kept": "Kept in the work report without automatic reminders.",
@@ -6424,7 +6432,6 @@
       "create_form": "Create manually",
       "create_blank_prompt": "I’d like to create a new assistant. Ask me to confirm its name, responsibilities and intake scope, then show me the proposed configuration.",
       "title": "What can your assistant help with today?",
-      "dashboard": "Work overview",
       "create_hint": "You can also tell the default assistant what the new assistant should handle.",
       "open_chat": "Go to conversation",
       "manage_example_prompt": "Please update your responsibilities: summarize unfinished project work before the end of each workday and highlight anything I need to confirm. Ask me which projects to follow, then show me the proposed changes.",
@@ -6503,9 +6510,6 @@
         }
       }
     },
-    "preference_loading": "Loading assistant preferences…",
-    "preference_error": "Couldn't load assistant preferences",
-    "preference_retry": "Try again",
     "sharing": {
       "title": "Sharing",
       "new": "Share an assistant or team",

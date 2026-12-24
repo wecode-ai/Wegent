@@ -35,11 +35,74 @@ export async function createDesktopScenario({ captureScreenshot, workbenchReadyT
   let proxy
   let hookRequests = 0
   const receivedHook = Promise.withResolvers()
+  const calls = []
+  const tasks = new Map()
+  function serveAgent(request, response, body) {
+    response.setHeader('Content-Type', 'application/json')
+    assert.equal(request.headers['a2a-version'], '1.0')
+    if (request.url === '/.well-known/agent-card.json') {
+      assert.equal(request.method, 'GET')
+      return response.end(
+        JSON.stringify({
+          name: 'Release tracker',
+          description: 'Check the current release',
+          version: '1.0.0',
+          supportedInterfaces: [
+            {
+              url: origin + '/rpc',
+              protocolBinding: 'JSONRPC',
+              protocolVersion: '1.0',
+              tenant: 'release',
+            },
+          ],
+          capabilities: {},
+          defaultInputModes: ['text/plain'],
+          defaultOutputModes: ['text/plain'],
+          skills: [
+            {
+              id: 'check',
+              name: 'Release status',
+              description: 'Read the release identifier',
+              tags: ['release'],
+            },
+          ],
+        })
+      )
+    }
+    const { id, jsonrpc, method, params } = JSON.parse(body)
+    assert.equal(jsonrpc, '2.0')
+    assert.equal(params.tenant, 'release')
+    calls.push(method)
+    const respond = result => response.end(JSON.stringify({ id, jsonrpc, result }))
+    if (method === 'SendMessage') {
+      const { message } = params
+      assert.equal(message.role, 'ROLE_USER')
+      assert.equal(message.parts.length, 1)
+      assert.equal(params.configuration.returnImmediately, true)
+      assert.match(message.parts[0].text, /查询发布版本/)
+      const task = {
+        id: 'release-' + message.messageId,
+        contextId: 'history',
+        status: { state: 'TASK_STATE_SUBMITTED' },
+      }
+      tasks.set(task.id, task)
+      return respond({ task })
+    }
+    assert.equal(method, 'GetTask')
+    const task = tasks.get(params.id)
+    assert.ok(task)
+    return respond({
+      ...task,
+      status: { state: 'TASK_STATE_COMPLETED' },
+      artifacts: [{ artifactId: 'release', parts: [{ text: '已核对发布版本 25.12' }] }],
+    })
+  }
   const externalService = createServer(async (request, response) => {
-    hookRequests++
     try {
       let body = ''
       for await (const chunk of request) body += chunk
+      if (request.url !== '/tasks') return serveAgent(request, response, body)
+      hookRequests++
       assert.equal(request.method, 'POST')
       assert.match(request.headers['content-type'], /^application\/xml/)
       assert.ok(body.includes('检查 &amp; &lt;部署&gt;'))
@@ -180,9 +243,17 @@ export async function createDesktopScenario({ captureScreenshot, workbenchReadyT
       }
       await click('external-agent-save')
       await wait('external-agent-form', { visible: false })
+      await openConfiguration('版本查询')
+      await click('external-agent-transport')
+      await click('external-agent-transport-option-a2a')
+      await fill('external-agent-card-url', origin + '/.well-known/agent-card.json')
+      await click('external-agent-save')
+      await wait('external-agent-form', { visible: false })
       const agents = await request(`/api/v1/cloud-projects/${project.id}/chat-agents`)
       const hookAgent = agents.find(agent => agent.name === '部署 Hook')
       const workerAgent = agents.find(agent => agent.name === '部署 Worker')
+      const analysis = agents.find(agent => agent.name === '版本查询')
+      assert.ok(analysis?.canUse)
       assert.ok(hookAgent && workerAgent)
       assert.equal(hookAgent.runtime, 'external')
       assert.equal(workerAgent.runtime, 'external')
@@ -198,6 +269,9 @@ export async function createDesktopScenario({ captureScreenshot, workbenchReadyT
       )
 
       await openIssue()
+      await mention(analysis, '查询发布版本')
+      await control.command('waitFor', CONTENT, { text: '已核对发布版本 25.12', timeoutMs: 15_000 })
+      assert.deepEqual(calls, ['SendMessage', 'GetTask'])
       await mention(hookAgent, '检查 & <部署>')
       const hook = await deadline(
         receivedHook.promise,
@@ -288,6 +362,11 @@ export async function createDesktopScenario({ captureScreenshot, workbenchReadyT
 
       await click('cloud-todo-detail-close')
       await openIssue()
+      await control.command('waitFor', CONTENT, {
+        text: '已核对发布版本 25.12',
+        timeoutMs: UI_STEP_MS,
+      })
+      assert.deepEqual(calls, ['SendMessage', 'GetTask'])
       await verifyReply(hook.invocationId, 'Hook 找到三条记录。')
       await verifyReply(workerId, '重连后继续。')
       const cards = await control.command(

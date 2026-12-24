@@ -241,9 +241,6 @@ export function createCloudTemporaryConnectionStory({
         }
 
         await ensureExperimentalFeaturesEnabled(control)
-        await control.command('setAppPreferences', 'body', {
-          value: JSON.stringify({ collaborationExperienceEnabled: false }),
-        })
         await control.command('clickWhenEnabled', testId('personal-stand-in-button'))
         const ownedDevice = () => assertStandInAccountDevice(1, CLOUD_DEVICE_ID, uiTimeoutMs, cloud)
         const definition = await fetch(`${cloud.backendUrl}/api/v1/personal-assistant`, {

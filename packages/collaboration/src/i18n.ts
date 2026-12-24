@@ -1,3 +1,4 @@
+import { externalAgentMessages } from "./project-agent-config/externalAgentMessages";
 import { pluginTrialMessages } from "./composer/pluginTrialMessages";
 import { pluginPickerMessages } from "./composer/pluginPickerMessages";
 import { quickPhraseMessages } from "./composer/quickPhraseMessages";
@@ -1733,6 +1734,7 @@ export function createCollaborationTranslator(
       queueMessages[locale][key] ??
       projectWorkMessages[locale][key] ??
       composerShellMessages[locale][key] ??
+      externalAgentMessages[locale][key] ??
       activityMessages[locale][key] ??
       conversationMessages[locale][conversationKey] ??
       conversationMessages[locale][key] ??

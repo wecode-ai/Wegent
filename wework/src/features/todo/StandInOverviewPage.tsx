@@ -86,7 +86,6 @@ export function StandInOverviewPage({
   starterHome = false,
   pendingStarter,
   onStarterRequestChange,
-  onOpenDashboard,
   reportOpen,
   onReportChange,
   initialWorkView = 'work',
@@ -118,7 +117,6 @@ export function StandInOverviewPage({
   starterHome?: boolean
   pendingStarter?: StandInStarterRequest
   onStarterRequestChange?(request?: StandInStarterRequest): void
-  onOpenDashboard?(): void
   reportOpen?: boolean
   onReportChange?(open: boolean): void
   initialWorkView?: 'work' | 'scheduled' | 'create'
@@ -996,17 +994,6 @@ export function StandInOverviewPage({
     >
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex flex-wrap items-start gap-2 border-b border-border px-5 py-2">
-          {onOpenDashboard && (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="stand-in-dashboard-open"
-              className="min-h-11 rounded-md px-2 hover:bg-muted md:min-h-8"
-              onClick={() => leavePanel(onOpenDashboard)}
-            >
-              {t('standIn.welcome.dashboard')}
-            </ControlButton>
-          )}
           <StandInNavigation
             conversationName={shared ? `${shared.name} · ${shared.owner_name}` : team?.name}
             roles={roles}

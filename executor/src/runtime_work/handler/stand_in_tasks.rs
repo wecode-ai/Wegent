@@ -410,6 +410,21 @@ impl RuntimeWorkRpcHandler {
         if name == "list_devices" {
             return self.list_stand_in_devices(&identity).await;
         }
+        if matches!(name, "find_collaborators" | "collaborate") {
+            if !command_matches
+                || scoped_execution
+                || issue_origin
+                || actor.as_ref().is_none_or(|actor| {
+                    actor.runtime_handle["executionRequest"]["standInDelegation"]
+                        ["followupSourcePolicy"]
+                        == true
+                })
+            {
+                return Err(denied());
+            }
+            return Box::pin(self.collaboration_operation(&identity, name, &args, caller_command))
+                .await;
+        }
         if name == "propose_profile" {
             return self.propose_stand_in_profile(&identity, &args);
         }

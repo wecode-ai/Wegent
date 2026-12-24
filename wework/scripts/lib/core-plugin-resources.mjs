@@ -29,7 +29,6 @@ const CORE_PLUGIN_TARGETS = {
   'ui-core-settings': 'wework-ui-core-settings',
   'ui-plugin-center': 'wework-ui-plugin-center',
   'ui-applications': 'wework-ui-applications',
-  'ui-collaboration-exp': 'wework-ui-collaboration-exp',
   'ui-automations': 'wework-ui-automations',
   'ui-reply-predictions': 'wework-ui-reply-predictions',
   'ui-process-explorer': 'wework-ui-process-explorer',

@@ -747,10 +747,18 @@ export function useTaskActivityController({
         ? indexIssueDiscussion(
             structuralTimeline,
             new Set([chatCurrentUserId, currentUserId].filter(id => id != null).map(String)),
-            discussionMemberNames
+            discussionMemberNames,
+            activityTranslate('activity.delegated_by_assistant')
           )
         : null,
-    [structuralTimeline, chatCurrentUserId, currentUserId, discussionMemberNames, separateHistory]
+    [
+      structuralTimeline,
+      chatCurrentUserId,
+      currentUserId,
+      discussionMemberNames,
+      separateHistory,
+      activityTranslate,
+    ]
   )
   const discussionOrder = useMemo(
     () => discussionIndex?.projectOrder(discussionTimeline),
@@ -1272,6 +1280,8 @@ export function useTaskActivityController({
     requestDialogs,
     acceptTask,
     activeUserId,
+    cancelExternalTask:
+      projectLocation === 'cloud' ? services.agentResourceApi?.cancelExternalTask : undefined,
     activity,
     discussion,
     revealFirstUnread,

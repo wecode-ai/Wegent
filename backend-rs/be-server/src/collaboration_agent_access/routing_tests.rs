@@ -167,7 +167,7 @@ async fn verify_resource_priority(state: &AppState) -> anyhow::Result<()> {
     let resolve = async || {
         state
             .mysql
-            .with_transaction(async |tx| personal_offer(tx, 3001, 8).await)
+            .with_transaction(async |tx| personal_offer(tx, 3001, 8, None).await)
             .await
     };
     let offer = resolve().await?.unwrap();

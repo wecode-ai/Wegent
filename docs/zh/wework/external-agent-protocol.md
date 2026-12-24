@@ -4,7 +4,15 @@ sidebar_position: 20
 
 # 外部智能体接入协议
 
-云端项目的外部智能体可通过 HTTP Hook 或 WebSocket Worker 接收事项调用。接入入口见[项目设置](./projects.md#external-agents)。
+云端项目的外部智能体可通过 A2A、HTTP Hook 或 WebSocket Worker 接收事项调用。接入入口见[项目设置](./projects.md#external-agents)。
+
+## A2A 1.0（JSON-RPC）
+
+在 `WEWORK_EXTERNAL_HOOK_ORIGINS` 中允许外部服务的 HTTPS 来源，确保调度器和 Worker 启用了 `external_agent_delivery`。添加时，后端读取 Agent Card，选择同源的 A2A 1.0 JSON-RPC 接口，并固定接入地址与租户。地址不能有查询参数。服务支持无认证或 HTTP Bearer，令牌在服务端加密存储。地址及令牌随绑定隔离。更换服务时请停用原绑定后重新接入。
+
+事项内的明确提及会发送文本。附件不会自动外发。服务可以直接返回消息，也可以返回任务。后台通过 GetTask 获取状态和文本或 JSON 成果。等待输入时，由原发起人在同一讨论中回复并 @ 该智能体。若需认证，先到服务端授权，再通知智能体继续，切勿在事项中粘贴凭据。普通讨论不会触发外发。任务结束后再次明确联系会使用原上下文开始新一轮工作。
+
+取消请求发出后以服务返回的实际状态为准。网络中断时，已取得任务编号的请求可继续查询。若无法确认首次投递是否成功，先联系服务方核对，再决定是否再次委托。此接入使用查询方式，不依赖事件订阅或推送。
 
 ## HTTP Hook
 

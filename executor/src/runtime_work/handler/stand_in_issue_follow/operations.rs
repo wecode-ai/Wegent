@@ -1,6 +1,8 @@
 //! Explicit follow lifecycle operations are bound to the calling assistant.
 use super::*;
 
+mod collaboration;
+
 impl RuntimeWorkRpcHandler {
     async fn issue_follow_context(
         &self,

@@ -178,6 +178,14 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     setIndependentSelection({
       scope: templateScope,
       selection,
+      assignee:
+        selection &&
+        independentSelection.scope === templateScope &&
+        independentSelection.assignee?.kind === 'agent' &&
+        independentSelection.assignee.instanceId &&
+        (independentSelection.selection === null || independentSelection.selection === selection)
+          ? independentSelection.assignee
+          : undefined,
       delegated:
         selection != null &&
         independentSelection.scope === templateScope &&
@@ -618,6 +626,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             issueHomeDraft,
             templateStore,
             templateNavigation: true,
+            agentInstances: personalIssuesApi?.agentInstances,
             delegateIssue: (assignee, projectId) =>
               personalIssuesApi
                 ? setIndependentSelection({

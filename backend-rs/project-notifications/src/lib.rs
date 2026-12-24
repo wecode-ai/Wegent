@@ -298,6 +298,14 @@ pub async fn target(
             .fetch_optional("SELECT user_name FROM users WHERE id=?", (assignee,))
             .await?
     };
+    Ok(target_with_name(
+        project,
+        issue,
+        name.as_ref().map(|user| user.user_name.as_str()),
+    ))
+}
+
+fn target_with_name(project: &Node, issue: &Node, name: Option<&str>) -> Value {
     let key = if !issue.name.trim().is_empty() {
         Some(issue.name.trim())
     } else if regex::Regex::new(r"^[A-Za-z0-9]+-\d+$")
@@ -309,12 +317,12 @@ pub async fn target(
         None
     };
     let status = status_name(project, &issue.status);
-    let mut payload = json!({"projectId":project.id,"projectName":project.name,"itemId":issue.id,"itemKey":key,"itemTitle":issue.title,"itemStatus":if status.is_empty(){issue.status.as_str()}else{status.as_str()},"itemPriority":issue.priority,"itemDueAt":issue.due_at.filter(|value|value.and_utc().timestamp()>86400).map(|value|value.format("%Y-%m-%dT%H:%M:%S%.f").to_string()),"assigneeName":name.map(|user|user.user_name)});
+    let mut payload = json!({"projectId":project.id,"projectName":project.name,"itemId":issue.id,"itemKey":key,"itemTitle":issue.title,"itemStatus":if status.is_empty(){issue.status.as_str()}else{status.as_str()},"itemPriority":issue.priority,"itemDueAt":issue.due_at.filter(|value|value.and_utc().timestamp()>86400).map(|value|value.format("%Y-%m-%dT%H:%M:%S%.f").to_string()),"assigneeName":name});
     payload
         .as_object_mut()
         .unwrap()
         .retain(|_, value| !value.is_null() && value.as_str() != Some(""));
-    Ok(payload)
+    payload
 }
 
 fn detail_preview(text: &str) -> String {
@@ -382,6 +390,57 @@ pub async fn direct_human_on(
     if let Some(actor) = actor_name {
         payload["actorName"] = json!(actor.user_name);
     }
+    enrich_assignment(&mut payload, issue, assignee, assignment, &human_id);
+    Ok(Some(
+        create_on(
+            tx,
+            user,
+            actor,
+            "issue_dispatch_assignment",
+            &format!("新任务：{}", issue.title.trim()),
+            &detail_preview(issue.description.trim()),
+            payload,
+        )
+        .await?,
+    ))
+}
+
+/// The Issue and first assignment were created under the same intent lock.
+/// Use the resolved members instead of querying notification history and
+/// both accounts again for every child.
+pub fn initial_assignment(
+    project: &Node,
+    issue: &Node,
+    actor: &wegent_project_coordination::cloud_projects::members::DispatchMember,
+    assignee: &wegent_project_coordination::cloud_projects::members::DispatchMember,
+    assignment: &str,
+) -> Pending {
+    let mut payload = target_with_name(project, issue, Some(&assignee.user_name));
+    payload["actorName"] = json!(actor.user_name);
+    enrich_assignment(
+        &mut payload,
+        issue,
+        &assignee.user_name,
+        assignment,
+        &direct_human_id(&issue.id, assignment),
+    );
+    prepare(
+        i64::from(assignee.id),
+        "issue_dispatch_assignment",
+        &format!("新任务：{}", issue.title.trim()),
+        &detail_preview(issue.description.trim()),
+        payload,
+        assignee.preferences.as_deref(),
+    )
+}
+
+fn enrich_assignment(
+    payload: &mut Value,
+    issue: &Node,
+    assignee: &str,
+    assignment: &str,
+    human_id: &str,
+) {
     let title = issue.title.trim();
     let instructions = if issue.description.trim().is_empty() {
         title
@@ -407,18 +466,6 @@ pub async fn direct_human_on(
     ] {
         payload[key] = value;
     }
-    Ok(Some(
-        create_on(
-            tx,
-            user,
-            actor,
-            "issue_dispatch_assignment",
-            &format!("新任务：{title}"),
-            &detail_preview(issue.description.trim()),
-            payload,
-        )
-        .await?,
-    ))
 }
 
 #[allow(clippy::too_many_arguments)]
