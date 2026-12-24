@@ -9,7 +9,7 @@ use crate::plugins_installed::write_coordination::{
 use crate::plugins_marketplace::db::INSTALLED_PLUGIN_ID;
 use brz_mysql::MysqlResult;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(super) type Recipient = (i64, i64, String, Value);
 
@@ -99,8 +99,9 @@ pub(super) async fn stage<'a>(
     if !missing.is_empty() {
         initialize_missing_accounts(tx, rows, &missing).await?;
     }
-    deactivate(tx, rows, plugin).await?;
-    stage_removals(tx, rows, &users).await?;
+    let ids = rows.iter().map(|r| r.1).collect::<Vec<_>>();
+    deactivate(tx, rows, plugin, &ids).await?;
+    stage_removals(tx, rows, &users, &ids).await?;
     Ok(rows.iter().map(|(user, id, ..)| (*user, *id)).collect())
 }
 
@@ -145,8 +146,7 @@ pub(super) async fn candidates(
     preflight: bool,
 ) -> MysqlResult<(Vec<Recipient>, Vec<i64>)> {
     const SELECT: &str = "SELECT user_id,id,name,JSON_OBJECT('spec',JSON_OBJECT( \
-        'revision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.revision'),'0') AS JSON), \
-        'writeRevision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.writeRevision'),'0') AS JSON)))";
+        'revision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.revision'),'0') AS JSON)))";
     let direct: HashSet<_> = access.ids("user").collect();
     let mut rows = Vec::new();
     let mut users: Vec<i64> = if preflight {
@@ -206,7 +206,20 @@ async fn deactivate(
     tx: &mut MysqlTransactionService,
     rows: &[Recipient],
     plugin: i64,
+    ids: &[i64],
 ) -> MysqlResult<()> {
+    // A device receipt can advance writeRevision while we wait for leases.
+    // Keep the original business revision so a concurrent edit still aborts.
+    let (filter, args) = id_in_clause("id", ids);
+    let current: Vec<Recipient> = tx.fetch_all(format!(
+        "SELECT user_id,id,name,JSON_OBJECT('spec',JSON_OBJECT( \
+         'writeRevision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.writeRevision'),'0') AS JSON))) \
+         FROM kinds WHERE kind='InstalledPlugin' AND namespace='default' AND is_active=true AND {filter}"
+    ),args).await?;
+    let writes: HashMap<_, _> = current
+        .iter()
+        .map(|(user, id, name, doc)| ((user, id, name), doc))
+        .collect();
     let changes = vec![
         "SELECT ? AS id, ? AS owner_id, ? AS name, ? AS revision, ? AS write_revision";
         rows.len()
@@ -214,12 +227,15 @@ async fn deactivate(
     .join(" UNION ALL ");
     let mut args = Vec::with_capacity(rows.len() * 5 + 1);
     for (user, id, name, doc) in rows {
+        let latest = writes
+            .get(&(user, id, name))
+            .ok_or_else(|| coordination_error("plugin_write_conflict"))?;
         args.extend([
             Int(*id),
             Int(*user),
             Str(name.clone()),
             Int(business_revision(doc)?),
-            Int(installation_write_revision(doc)?),
+            Int(installation_write_revision(latest)?),
         ]);
     }
     args.push(Str(plugin.to_string()));
@@ -241,14 +257,14 @@ async fn stage_removals(
     tx: &mut MysqlTransactionService,
     rows: &[Recipient],
     users: &[i64],
+    ids: &[i64],
 ) -> MysqlResult<()> {
-    let ids = rows.iter().map(|r| r.1).collect::<Vec<_>>();
-    let (filter, args) = id_in_clause("d.installed_kind_id", &ids);
+    let (filter, args) = id_in_clause("d.installed_kind_id", ids);
     tx.execute(format!(
         "UPDATE plugin_device_installations d JOIN kinds k ON k.id=d.installed_kind_id AND k.user_id=d.user_id \
          SET d.state='uninstalling',d.error_code='',d.error_message='',d.updated_at=NOW() \
          WHERE k.kind='InstalledPlugin' AND k.namespace='default' AND k.is_active=false AND {filter}"),args).await?;
-    missing_devices(tx, rows, users, &ids).await?;
+    missing_devices(tx, rows, users, ids).await?;
     let (filter, args) = id_in_clause("user_id", users);
     let changed = tx.execute(format!(
         "UPDATE kinds SET json=JSON_SET(json,'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1),updated_at=NOW() \
@@ -267,7 +283,6 @@ async fn missing_devices(
     ids: &[i64],
 ) -> MysqlResult<()> {
     use crate::device_identity::{DeviceIdentitySnapshot, DeviceKindRow};
-    use std::collections::{HashMap, HashSet};
     let (filter, args) = id_in_clause("user_id", users);
     let devices:Vec<(i64,i64,String,Value)>=tx.fetch_all(format!(
         "SELECT user_id,id,name,json FROM kinds WHERE {filter} AND kind='Device' AND namespace='default' AND is_active=true"

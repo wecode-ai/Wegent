@@ -2,6 +2,7 @@
 use crate::permissions::{EntityResolver, EntityResolvers, ResolutionPurpose};
 use crate::{Application, auth::AppAuthenticator, config::AuthConfig};
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
+use brz_redis::Redis;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
@@ -24,6 +25,9 @@ impl EntityResolver<brz_redis::RedisService> for TestDepartment {
     ) -> brz_mysql::MysqlResult<std::collections::BTreeMap<i64, bool>> {
         if ids == ["unavailable"] {
             return Ok(Default::default());
+        }
+        if ids == ["timeout"] {
+            return Err(brz_mysql::MysqlError::QueryTimedOut);
         }
         if ids == ["concurrent-edit"] {
             self.0
@@ -622,8 +626,11 @@ async fn verify_plugin_sharing(
         ]})
     };
     let original = read(&access).await?;
-    save(change_department("unavailable"), 503).await?;
-    assert_eq!(read(&access).await?, original);
+    for id in ["unavailable", "timeout"] {
+        let failed = save(change_department(id), 503).await?;
+        assert_eq!(failed["detail"], "plugin_write_unavailable");
+        assert_eq!(read(&access).await?, original);
+    }
     let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81001 AND kind='InstalledPlugin' AND namespace='default' AND name='legacy-alias'",()).await?;
     assert!(active);
 
@@ -649,5 +656,65 @@ async fn verify_plugin_sharing(
     assert_eq!(private["revocationPendingCount"], 1);
     let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81001 AND kind='InstalledPlugin' AND namespace='default' AND name='legacy-alias'",()).await?;
     assert!(!active);
+
+    // The first lease proves the editor has selected both installations. Hold the
+    // second until a competing write commits, just as a device receipt can do.
+    let granted = save(json!({"scope":"restricted","targets":both["targets"]}), 200).await?;
+    mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES \
+        (81001,'InstalledPlugin','default','first',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1),\
+        (81003,'InstalledPlugin','default','second',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002,'revision',1,'writeRevision',1)),1)",()).await?;
+    let redis = runtime.redis.as_ref().expect("real Redis fixture");
+    // The HTTP transaction occupies the fixture's only connection.
+    let (schema,): (String,) = mysql.fetch_one("SELECT DATABASE()", ()).await?;
+    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")?;
+    let peer = crate::migrations::connect(&format!(
+        "mysql://root@{address}/{schema}?ssl-mode=disabled"
+    ))?;
+    let revoke = json!({"scope":"private","expectedAccessRevision":granted["accessRevision"]});
+    for (write_revision, status) in [(2, 503), (3, 200)] {
+        let lease =
+            PluginWriteLease::acquire_names(Some(redis), 81003, vec!["second".into()]).await?;
+        let writer = async {
+            let update = tokio::time::timeout(Duration::from_secs(2), async {
+                let mut exists = brz_redis::cmd("EXISTS");
+                exists.arg("wegent:plugin-write:81001:first");
+                while redis.command::<i64>(exists.clone()).await? == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                // First change both revisions, then only the device write revision.
+                let changed = peer.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.revision',2,'$.spec.writeRevision',?) \
+                    WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='second' AND is_active=true",
+                    (write_revision,)).await?;
+                Ok::<_, anyhow::Error>(changed.rows_affected)
+            }).await;
+            lease.release().await;
+            assert_eq!(
+                update
+                    .context("writing under the second lease while the editor holds the first")??,
+                1
+            );
+            Ok::<_, anyhow::Error>(())
+        };
+        let (result, written) = tokio::join!(save(revoke.clone(), status), writer);
+        written?;
+        let result = result?;
+        if status == 503 {
+            assert_eq!(result["detail"], "plugin_write_conflict");
+            assert_eq!(read(&access).await?, granted);
+        } else {
+            assert_eq!(result["revocationPendingCount"], 2);
+        }
+    }
+    peer.close().await;
+    let (active, doc): (bool, Value) = mysql
+        .fetch_one(
+            "SELECT is_active,json FROM kinds \
+        WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='second'",
+            (),
+        )
+        .await?;
+    assert!(!active);
+    assert_eq!(doc["spec"]["revision"], 3);
+    assert_eq!(doc["spec"]["writeRevision"], 4);
     Ok(())
 }
