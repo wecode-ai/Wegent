@@ -58,6 +58,8 @@ interface ChatComposerProps {
   onSetPlanMode: () => void
   onUploadAttachment: (asset: RuntimeUploadAsset) => Promise<RuntimeAttachment>
   planModeActive: boolean
+  conversationKey?: string
+  followUp?: import('@/hooks/mobileRuntimeTypes').MobileRuntimeState['followUp']
   running: boolean
   secondaryLeadingAction?: ReactNode
   sendDisabled?: boolean
@@ -98,7 +100,9 @@ export function ChatComposer({
   replyPrediction,
   focusRequest = 0,
   onFocusRequestHandled,
-  disabled,
+  disabled: sending,
+  conversationKey,
+  followUp,
   emptyContextPlaceholder = '跟进',
   modelLabel,
   reasoningEffort,
@@ -117,6 +121,17 @@ export function ChatComposer({
   testIDs,
   stopping,
 }: ChatComposerProps) {
+  const [pending, setPending] = useState(false)
+  const submitting = useRef<symbol | null>(null)
+  const [receipt, setReceipt] = useState('')
+  const disabled = sending || pending
+  useEffect(() => {
+    submitting.current = null
+    setPending(false)
+  }, [conversationKey])
+  useEffect(() => {
+    setReceipt('')
+  }, [conversationKey, running])
   const [message, setMessage] = useState('')
   const [focused, setFocused] = useState(false)
   const [goalDraftActive, setGoalDraftActive] = useState(false)
@@ -155,7 +170,10 @@ export function ChatComposer({
   const hasStructuredSelection =
     planModeActive || goalDraftActive || attachments.length > 0 || selectedApps.length > 0
   const hasExpandedContext = hasStructuredSelection || uploading
-  const expanded = chatComposerPresentation(active && focused, hasExpandedContext) === 'expanded'
+  const showFollowUp = running && followUp && outgoingMessage && !goalDraftActive
+  const expanded =
+    Boolean(showFollowUp || receipt) ||
+    chatComposerPresentation(active && focused, hasExpandedContext) === 'expanded'
   const glassColorScheme: GlassColorScheme = theme.dark ? 'dark' : 'light'
   const resolvedTestIDs = { ...defaultTestIDs, ...testIDs }
   const selectedMode = planModeActive
@@ -181,16 +199,38 @@ export function ChatComposer({
       ? ''
       : emptyContextPlaceholder
 
-  const submit = async (override?: string) => {
+  const submit = async (override?: string, mode?: 'queue' | 'guide') => {
     const value = composerMessage(override ?? message, selectedApps)
-    const canSubmit = Boolean(value) && !disabled && !running && !sendDisabled && !uploading
-    if (!value || !canSubmit) return
-    const sent = await onSend(value, {
-      attachmentIds: attachments.map(attachment => attachment.id),
-      attachments: attachments.map(({ previewUri: _previewUri, ...attachment }) => attachment),
-      pursueGoal: goalDraftActive,
-    })
-    if (!sent) return
+    if (!value || disabled || sendDisabled || uploading || submitting.current) return
+    const attachmentIds = attachments.map(attachment => attachment.id)
+    if (mode && followUp && running && !stopping) {
+      const request = Symbol()
+      submitting.current = request
+      setPending(true)
+      try {
+        const status = await followUp.submit(mode, value, attachmentIds)
+        if (submitting.current !== request) return
+        setReceipt(status + ' · ' + value)
+      } catch (cause) {
+        if (submitting.current !== request) return
+        showErrorAlert(cause, { title: mode === 'guide' ? '引导失败' : '加入队列失败' })
+        return
+      } finally {
+        if (submitting.current === request) {
+          submitting.current = null
+          setPending(false)
+        }
+      }
+    } else if (
+      mode ||
+      running ||
+      !(await onSend(value, {
+        attachmentIds,
+        attachments: attachments.map(({ previewUri: _previewUri, ...attachment }) => attachment),
+        pursueGoal: goalDraftActive,
+      }))
+    )
+      return
     setMessage('')
     setAttachments([])
     setSelectedApps([])
@@ -217,6 +257,7 @@ export function ChatComposer({
     inputRef.current?.focus()
   }
   const changeMessage = (value: string) => {
+    setReceipt('')
     const next = predictionEdit(message, value, suggestion ?? undefined)
     if (next !== value) prediction?.accept?.()
     setMessage(next)
@@ -339,8 +380,8 @@ export function ChatComposer({
     <Pressable
       accessibilityLabel="停止当前回复"
       accessibilityRole="button"
-      accessibilityState={{ disabled: disabled || stopping }}
-      disabled={disabled || stopping}
+      accessibilityState={{ disabled: sending || stopping }}
+      disabled={sending || stopping}
       onPress={() => void onStop()}
       style={({ pressed }) => [styles.actionButton, pressed && styles.pressed]}
       testID={resolvedTestIDs.stop}
@@ -442,6 +483,49 @@ export function ChatComposer({
             pointerEvents={voiceActive ? 'none' : 'auto'}
             style={voiceActive ? styles.voiceHiddenContent : styles.composerBody}
           >
+            {showFollowUp ? (
+              <View style={styles.followUpRow}>
+                {(['queue', 'guide'] as const).map(mode => {
+                  if (mode === 'guide' && !followUp.canGuide) return null
+                  const label = mode === 'queue' ? '加入队列' : '引导'
+                  const blocked = disabled || uploading || stopping || sendDisabled
+                  return (
+                    <Pressable
+                      key={mode}
+                      testID={`chat-${mode}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={label}
+                      accessibilityHint={
+                        mode === 'queue' ? '当前任务结束后发送' : '立即补充当前轮次的指令'
+                      }
+                      accessibilityState={{ disabled: blocked }}
+                      disabled={blocked}
+                      style={({ pressed }) => [
+                        styles.followUpButton,
+                        (pressed || blocked) && styles.pressed,
+                      ]}
+                      onPress={() => submit(undefined, mode)}
+                    >
+                      <Ionicons
+                        name={mode === 'queue' ? 'list-outline' : 'navigate-outline'}
+                        color={theme.colors.primary}
+                        size={17}
+                      />
+                      <Text style={{ color: theme.colors.primary }}>{label}</Text>
+                    </Pressable>
+                  )
+                })}
+              </View>
+            ) : running && receipt ? (
+              <Text
+                accessibilityLiveRegion="polite"
+                testID="chat-follow-up-receipt"
+                numberOfLines={1}
+                style={{ color: theme.colors.onSurfaceVariant }}
+              >
+                {receipt}
+              </Text>
+            ) : null}
             {selectedMode ? (
               <View style={styles.modeRow}>
                 <View style={styles.selectionChip} testID={`${selectedMode.testID}-selection`}>
@@ -798,6 +882,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   actionButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  followUpRow: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap' },
+  followUpButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    minHeight: 48,
+  },
   actions: { height: 44, flexDirection: 'row', alignItems: 'center' },
   actionSpacer: { flex: 1 },
   modelButton: {

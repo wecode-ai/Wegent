@@ -21,12 +21,12 @@ export function createStandInImConnectionsStory({ uiTimeoutMs, captureScreenshot
   const fixture = async payload => {
     const output = await commandOutputAsync(
       'uv',
-      ['run', '--no-sync', 'python', 'tests/e2e/im_stand_in_fixture.py'],
+      ['run', '--no-sync', 'python', '../backend-rs/tests/e2e/im_stand_in_fixture.py'],
       {
         cwd: join(repoDir, 'backend'),
         env: {
           ...backendEnv,
-          PYTHONPATH: [repoDir, join(repoDir, 'backend')].join(delimiter),
+          PYTHONPATH: [repoDir, join(repoDir, 'backend'), join(repoDir, 'backend-rs/tests')].join(delimiter),
           WEWORK_IM_STORY_REQUEST: JSON.stringify({ userId, ...payload }),
         },
       }

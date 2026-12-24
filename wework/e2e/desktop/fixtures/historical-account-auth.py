@@ -1,80 +1,102 @@
 """Seed historical auth snapshots in the isolated desktop E2E database."""
 
+import base64
 import json
+import os
 import sys
-from copy import deepcopy
-from pathlib import Path
 
-from sqlalchemy import update
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "backend"))
-
-from app.db.session import SessionLocal  # noqa: E402
-from app.models.kind import Kind  # noqa: E402
-from app.models.plugin_marketplace import PluginRelease  # noqa: E402
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from fixture_db import fixture_engine
+from sqlalchemy import text
 
 
-def expire_native(row_id: int) -> None:
-    from app.services.plugin_account_connections import PluginAccountConnectionService
-    from app.services.plugin_credential_cipher import PluginCredentialCipher
-
-    with SessionLocal() as db:
-        row = db.get(Kind, row_id)
-        assert row is not None and row.user_id == 1
-        assert row.kind == "ConnectorConnection" and row.namespace == "plugin-auth"
-        payload = deepcopy(row.json)
-        spec = payload["spec"]
-        assert spec["pluginKey"] == "desktop-account-auth"
-        assert spec["connectorSlug"] == "native"
-        assert spec["status"] == "connected" and spec["credentialType"] == "oauth2"
-        assert any(spec.get("localGrants", {}).values())
-        context = PluginAccountConnectionService._context(row.user_id, spec)
-        cipher = PluginCredentialCipher.from_environment()
-        credential = json.loads(cipher.decrypt(spec["credential"], context=context))
-        credential["expires_at"] = 1
-        spec["credential"] = cipher.encrypt(json.dumps(credential), context=context)
-        spec.pop("credentialExpiresAt", None)
-        db.execute(
-            update(Kind.__table__)
-            .where(Kind.id == row_id, Kind.user_id == 1)
-            .values(json=payload)
+def expire_native(spec: dict) -> None:
+    assert spec["pluginKey"] == "desktop-account-auth"
+    assert spec["connectorSlug"] == "native"
+    assert spec["status"] == "connected" and spec["credentialType"] == "oauth2"
+    assert any(spec.get("localGrants", {}).values())
+    # Reproduce a legacy encrypted snapshot with no separate expiry hint.
+    envelope = spec["credential"]
+    assert envelope["version"] == 1
+    kid = envelope["keyId"]
+    key = json.loads(os.environ["WEWORK_PLUGIN_CREDENTIAL_KEYS"])[kid]
+    cipher = AESGCM(base64.b64decode(key, validate=True))
+    context = json.dumps(
+        [
+            1,
+            spec["sourceIdentity"],
+            spec["connectorSlug"],
+            spec["accountId"],
+            spec["credentialType"],
+            spec["authDefinition"],
+        ],
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    aad = json.dumps(
+        ["wegent-plugin-credential", 1, kid, context], separators=(",", ":")
+    ).encode()
+    credential = json.loads(
+        cipher.decrypt(
+            base64.b64decode(envelope["nonce"]),
+            base64.b64decode(envelope["ciphertext"]),
+            aad,
         )
-        db.commit()
-        print(json.dumps({"expired": True}))
+    )
+    credential["expires_at"] = 1
+    nonce = os.urandom(12)
+    envelope["nonce"] = base64.b64encode(nonce).decode()
+    envelope["ciphertext"] = base64.b64encode(
+        cipher.encrypt(nonce, json.dumps(credential).encode(), aad)
+    ).decode()
+    spec.pop("credentialExpiresAt", None)
 
 
 def seed(mode: str, row_id: int) -> None:
-    with SessionLocal() as db:
-        model = PluginRelease if mode == "scan" else Kind
-        row = db.get(model, row_id)
-        assert row is not None
+    with fixture_engine().begin() as db:
         if mode == "scan":
-            assert row.manifest_json["name"] == "desktop-account-auth"
-            payload = deepcopy(row.scan_report_json)
+            row = db.execute(
+                text(
+                    "SELECT manifest_json, scan_report_json FROM plugin_releases WHERE id=:id FOR UPDATE"
+                ),
+                {"id": row_id},
+            ).one()
+            assert json.loads(row.manifest_json)["name"] == "desktop-account-auth"
+            payload = json.loads(row.scan_report_json)
             components = payload["components"]
+            query = "UPDATE plugin_releases SET scan_report_json=:payload WHERE id=:id"
         else:
-            assert row.kind == "InstalledPlugin"
-            assert row.json["spec"]["source"]["pluginKey"] == "desktop-account-auth"
-            payload = deepcopy(row.json)
-            components = payload["spec"]["components"]
-        removed = 0
-        for connector in components["connectors"]:
-            if connector.pop("accountAuth", None) is not None:
-                removed += 1
-        assert removed > 0
-        column = "scan_report_json" if mode == "scan" else "json"
-        # Deliberately recreate an old writer's snapshot. The production ORM
-        # correctly forbids changing ready releases; no package is modified.
-        db.execute(
-            update(model.__table__).where(model.id == row_id).values({column: payload})
-        )
-        db.commit()
-        print(json.dumps({"removed": removed}))
+            row = db.execute(
+                text(
+                    "SELECT user_id, kind, namespace, json FROM kinds WHERE id=:id FOR UPDATE"
+                ),
+                {"id": row_id},
+            ).one()
+            payload = json.loads(row.json)
+            spec = payload["spec"]
+            query = "UPDATE kinds SET json=:payload, updated_at=NOW() WHERE id=:id"
+            if mode == "native-expired":
+                assert (
+                    row.user_id == 1
+                    and row.kind == "ConnectorConnection"
+                    and row.namespace == "plugin-auth"
+                )
+                expire_native(spec)
+            else:
+                assert mode == "installed" and row.kind == "InstalledPlugin"
+                assert spec["source"]["pluginKey"] == "desktop-account-auth"
+                components = spec["components"]
+        if mode == "native-expired":
+            result = {"expired": True}
+        else:
+            removed = sum(
+                c.pop("accountAuth", None) is not None for c in components["connectors"]
+            )
+            assert removed > 0
+            result = {"removed": removed}
+        db.execute(text(query), dict(id=row_id, payload=json.dumps(payload)))
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "native-expired":
-        expire_native(int(sys.argv[2]))
-    else:
-        assert sys.argv[1] in {"scan", "installed"}
-        seed(sys.argv[1], int(sys.argv[2]))
+    seed(sys.argv[1], int(sys.argv[2]))

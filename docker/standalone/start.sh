@@ -28,6 +28,7 @@ mkdir -p /workspace/worktrees
 # intentionally left untouched and is not migrated.
 export MYSQL_PORT MYSQL_DATA_DIR
 export DATABASE_URL="mysql+pymysql://root@127.0.0.1:${MYSQL_PORT}/task_manager"
+export DB_INITIALIZATION_OWNER=rust
 export DB_AUTO_MIGRATE=false
 export INIT_DATA_ENABLED=true
 export INIT_DATA_DIR=/app/init_data
@@ -334,7 +335,7 @@ mysql --protocol=tcp --host=127.0.0.1 --port="$MYSQL_PORT" --user=root \
     --execute="CREATE DATABASE IF NOT EXISTS task_manager CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
 
 echo "      Applying MySQL schema migrations..."
-alembic upgrade head
+/app/wegent-backend-rs db upgrade
 echo "      MySQL schema is ready"
 
 # ========================================

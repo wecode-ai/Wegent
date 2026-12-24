@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { resolve } from 'node:path'
+import { delimiter, resolve } from 'node:path'
 
 import { buildStorageState, getJwtExpiryMs } from '../../utils/auth-state'
 import { createApiClient } from '../../utils/api-client'
@@ -297,7 +297,8 @@ test('keeps app identity unique across concurrent registration and reconnect wit
       if (!process.env.DATABASE_URL)
         throw new Error('Legacy E2E fixture requires an explicit isolated DATABASE_URL')
       const seeded = JSON.parse(
-        execFileSync('uv', ['run', 'python', '-m', 'tests.e2e_seed_legacy_app_devices'], {
+        execFileSync('uv', ['run', 'python', '-m', 'e2e.e2e_seed_legacy_app_devices'], {
+          env: { ...process.env, PYTHONPATH: ['.', '..', '../backend-rs/tests'].join(delimiter) },
           cwd: resolve(process.cwd(), '../backend'),
           encoding: 'utf8',
           timeout: 30_000,

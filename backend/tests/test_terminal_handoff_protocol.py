@@ -9,9 +9,8 @@ from collections import deque
 from typing import Any
 
 import pytest
-
-from tests.e2e import terminal_handoff_gateway
-from tests.e2e.terminal_handoff_frames import assert_intermediate_frames
+from e2e import terminal_handoff_gateway
+from e2e.terminal_handoff_frames import assert_intermediate_frames
 
 
 class FrameSubscription:

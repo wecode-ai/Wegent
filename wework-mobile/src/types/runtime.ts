@@ -139,10 +139,15 @@ export interface RuntimeWorkListResponse {
 
 type RuntimeAssistantMetadata = Pick<
   WorkbenchMessage,
-  'runtimeStatus' | 'stoppedNotice' | 'runtimeGuidanceSplitBefore' | 'runtimeGuidanceContinuation'
+  | 'questionReplies'
+  | 'runtimeStatus'
+  | 'stoppedNotice'
+  | 'runtimeGuidanceSplitBefore'
+  | 'runtimeGuidanceContinuation'
 >
 
 export interface RuntimeTranscriptMessage extends RuntimeAssistantMetadata {
+  runtimeGuidance?: boolean | null
   id: string
   runtimeItemId?: string
   role: 'user' | 'assistant' | 'system' | 'tool' | string
@@ -199,6 +204,12 @@ export interface RuntimeCreateRequest {
   execution?: {
     workspace: { source: 'git_worktree'; branch?: string }
   }
+}
+
+export interface RuntimeSendOptions {
+  attachmentIds?: number[]
+  queueIfBusy?: boolean
+  initialGoal?: RuntimeGoalCreateInput
 }
 
 export interface RuntimeGoalCreateInput {
@@ -277,11 +288,8 @@ export interface RuntimeCreateResponse {
   error?: string | null
 }
 
-export interface RuntimeSendResponse {
-  accepted: boolean
-  taskId: string
-  error?: string | null
-}
+export type RuntimeSendResponse =
+  import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeSendResponse
 
 export interface RuntimeTaskCancelResponse {
   accepted: boolean
@@ -316,6 +324,7 @@ export interface ConversationItem {
 }
 
 export interface ChatMessage extends RuntimeAssistantMetadata {
+  runtimeGuidance?: boolean | null
   pendingDelivery?: boolean
   id: string
   runtimeItemId?: string

@@ -54,3 +54,55 @@ export function splitStaticMarkdownChunks(content: string): string[] {
   if (current) chunks.push(current);
   return chunks.length > 1 ? chunks : [content];
 }
+
+/** Keep examples nested in other fences intact and leave partial diagrams to the text renderer. */
+export function splitMermaidBlocks(content: string): { markdown: string; diagram?: string }[] {
+  if (!/^ {0,3}(?:`{3,}|~{3,})[ \t]*(?:mermaid|mmd)(?:\s|$)/im.test(content))
+    return [{ markdown: content }]
+  const sections: { markdown: string; diagram?: string }[] = []
+  const root = parser.parse(content)
+  const definitions = new Map<string, RootContent>()
+  for (const node of root.children) {
+    if (node.type === 'definition' && !definitions.has(node.identifier))
+      definitions.set(node.identifier, node)
+  }
+  const references = new Set<string>()
+  const collect = (node: RootContent) => {
+    if (node.type === 'linkReference' || node.type === 'imageReference')
+      references.add(node.identifier)
+    if ('children' in node) node.children.forEach(collect)
+  }
+  let cursor = 0
+  const appendText = (end: number) => {
+    let markdown = content.slice(cursor, end)
+    for (const id of references) {
+      const position = definitions.get(id)?.position
+      const start = position?.start.offset
+      if (start !== undefined && (start < cursor || start >= end))
+        markdown += '\n\n' + content.slice(start, position?.end.offset)
+    }
+    references.clear()
+    if (markdown.trim()) sections.push({ markdown })
+  }
+  for (const node of root.children) {
+    if (definitions.size) collect(node)
+    if (node.type !== 'code' || !/^(mermaid|mmd)$/i.test(node.lang ?? '') || !node.value.trim())
+      continue
+    const start = node.position?.start.offset
+    const end = node.position?.end.offset
+    if (start === undefined || end === undefined) continue
+    const markdown = content.slice(start, end)
+    const fence = /^(`{3,}|~{3,})/.exec(markdown)?.[1]
+    if (
+      !fence ||
+      !new RegExp('[\\r\\n] {0,3}' + fence[0] + '{' + fence.length + ',}[ \\t]*$').test(markdown)
+    )
+      continue
+    appendText(start)
+    sections.push({ markdown, diagram: node.value })
+    cursor = end
+  }
+  if (!sections.length) return [{ markdown: content }]
+  appendText(content.length)
+  return sections
+}
