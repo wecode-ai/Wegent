@@ -597,7 +597,8 @@ class RealCloudEnvironment {
   }
 
   async launchBackendAttempt(rustLogDirectory) {
-    await this.startLegacyBackend()
+    // The pinned image and host networking require a Linux runner.
+    if (process.platform === 'linux') await this.startLegacyBackend()
     this.pythonBackend = spawn(
       'uv',
       [
@@ -845,7 +846,7 @@ class RealCloudEnvironment {
   }
 
   async legacyFixtureRoot() {
-    assert.ok(this.legacyContainer, 'Legacy backend is required for publisher fixtures')
+    assert.ok(this.legacyContainer, 'Legacy fixtures require a running Linux Legacy container')
     // Keep white-box helpers and their ORM from the same pinned image. Run it on
     // the test host so package paths and local object storage remain usable.
     if (!this.fixtureRoot) {

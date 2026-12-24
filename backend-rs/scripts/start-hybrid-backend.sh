@@ -206,6 +206,8 @@ write_state() {
         echo "python=$PYTHON_PID"
         echo "rust=$RUST_PID"
         echo "python_port=$PYTHON_UPSTREAM_PORT"
+        echo "legacy_container=$LEGACY_CONTAINER"
+        echo "legacy_port=$LEGACY_PORT"
     } > "$temporary_state"
     mv "$temporary_state" "$STATE_FILE"
 }
@@ -359,7 +361,14 @@ wait_for_backend "$RUST_PID" "$PUBLIC_PORT" "Rust gateway"
 
 if [ -n "${LEGACY_PORT:-}" ]; then
     LEGACY_CONTAINER="wegent-local-legacy-$$-$RANDOM"
-    local_legacy "$REPOSITORY_ROOT/.github/scripts/start-e2e-legacy.sh" "$LEGACY_CONTAINER" "$LEGACY_PORT"
+    # Publish ownership before docker run, including during the image pull.
+    write_state
+    (
+        # A forced stop can kill the supervisor before Docker creates the
+        # container. The startup helper then owns the late cleanup.
+        trap 'if ! kill -0 "$$" 2>/dev/null; then docker rm -f "$LEGACY_CONTAINER" >/dev/null 2>&1 || true; fi' EXIT
+        local_legacy "$REPOSITORY_ROOT/.github/scripts/start-e2e-legacy.sh" "$LEGACY_CONTAINER" "$LEGACY_PORT"
+    )
 fi
 
 echo "Starting Python Backend upstream on http://127.0.0.1:$PYTHON_UPSTREAM_PORT"

@@ -1617,6 +1617,27 @@ is_port_listening() {
     [ -n "$(get_port_listener_pids "$port")" ]
 }
 
+stop_local_legacy() {
+    local expected_parent=$1
+    [ "$(read_hybrid_backend_state_field parent)" = "$expected_parent" ] || return 0
+    local legacy_container legacy_port
+    legacy_container=$(read_hybrid_backend_state_field legacy_container)
+    legacy_port=$(read_hybrid_backend_state_field legacy_port)
+    # Only remove a container named by this supervisor. A configured external
+    # Legacy service has no recorded container and must never be stopped.
+    if [[ "$expected_parent" =~ ^[0-9]+$ &&
+          "$legacy_container" =~ ^wegent-local-legacy-${expected_parent}-[0-9]+$ &&
+          "$legacy_port" =~ ^[0-9]+$ ]]; then
+        echo "  Stopping local Legacy container $legacy_container (port $legacy_port)"
+        local -a remove=(docker rm -f "$legacy_container")
+        if command -v timeout >/dev/null 2>&1; then
+            remove=(timeout 15 "${remove[@]}")
+        fi
+        "${remove[@]}" >/dev/null 2>&1 ||
+            echo "  Could not remove $legacy_container. Check whether it still exists." >&2
+    fi
+}
+
 force_stop_hybrid_backend() {
     local expected_parent=$1
     local state_file="$PID_DIR/backend-hybrid.state"
@@ -1629,6 +1650,8 @@ force_stop_hybrid_backend() {
     if [ "$recorded_parent" != "$expected_parent" ]; then
         return
     fi
+
+    stop_local_legacy "$expected_parent"
 
     local key value
     for key in build python rust; do
@@ -1894,12 +1917,16 @@ stop_services() {
                     kill -TERM "$pid" 2>/dev/null || true
                 else
                     # Force kill: SIGKILL immediately
+                    kill -9 -- -"$pid" 2>/dev/null || true
+                    kill -9 "$pid" 2>/dev/null || true
                     if [ "$service" = "backend" ]; then
                         force_stop_hybrid_backend "$pid"
                     fi
-                    kill -9 -- -"$pid" 2>/dev/null || true
-                    kill -9 "$pid" 2>/dev/null || true
                 fi
+            elif [ "$service" = "backend" ] && [ "$graceful" != "true" ]; then
+                # An interrupted launcher may have left its container behind.
+                # Never signal child PIDs from a stale state file.
+                stop_local_legacy "$pid"
             fi
         fi
     done
@@ -1969,13 +1996,13 @@ stop_services() {
             # Kill main process if still running
             if [ -f "$pid_file" ]; then
                 local pid=$(cat "$pid_file")
-                if [ "$service" = "backend" ]; then
-                    force_stop_hybrid_backend "$pid"
-                fi
                 if kill -0 "$pid" 2>/dev/null; then
                     echo -e "  ${YELLOW}Force killing $service process after graceful timeout${NC}"
                     kill -9 -- -"$pid" 2>/dev/null || true
                     kill -9 "$pid" 2>/dev/null || true
+                fi
+                if [ "$service" = "backend" ]; then
+                    force_stop_hybrid_backend "$pid"
                 fi
             fi
 
