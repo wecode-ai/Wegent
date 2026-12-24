@@ -1,4 +1,5 @@
 import { unqualifiedExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
+import { composerContextAction } from '@wegent/collaboration/controls/recipes'
 import { Bot, ChevronDown, ExternalLink, RefreshCw, Settings2 } from 'lucide-react'
 import { openExternalUrl } from '@/lib/external-links'
 import { navigateTo } from '@/lib/navigation'
@@ -97,14 +98,15 @@ export function WorkbenchHarnessSelector({
       icon={Bot}
       triggerLabel={
         <>
-          <span className="max-w-40 truncate">{conversationToolLabel ?? selectionLabel}</span>
-          <ChevronDown className="size-4 shrink-0 text-text-secondary" aria-hidden="true" />
+          <span className="max-w-36 truncate">{conversationToolLabel ?? selectionLabel}</span>
+          <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
         </>
       }
       placement="bottom-end"
       onOpenChange={onOpenChange}
-      density="compact"
-      triggerClassName="flex items-center gap-1.5 rounded-lg px-2 text-sm text-text-primary hover:bg-background/70 focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/30"
+      density="dense"
+      unstyledTrigger
+      triggerClassName={`${composerContextAction} shrink-0`}
       items={items}
     />
   )

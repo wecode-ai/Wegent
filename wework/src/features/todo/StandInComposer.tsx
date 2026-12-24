@@ -178,7 +178,7 @@ export function StandInComposerFields({
         <div className="min-w-0" inert={disabled || !draft.executionDeviceId}>
           <ProjectWorkBar
             {...projectWork}
-            className="min-h-11 px-0 md:min-h-8"
+            className="min-h-11 overflow-visible px-0 md:min-h-8"
             menuClassName="z-critical"
             menuLabels={{
               search: t('workbench.search_projects'),

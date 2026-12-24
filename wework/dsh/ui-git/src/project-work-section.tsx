@@ -55,12 +55,12 @@ export default function GitProjectWorkSection({ context }: GitProjectWorkSection
 
   return (
     <>
-      <div className="relative min-w-0 max-w-[10rem] shrink">
+      <div className="relative min-w-0 max-w-[12rem] shrink-0">
         {context.executionModeLocked ? (
           <div
             data-testid="execution-mode-button"
             role="status"
-            className="flex min-h-11 items-center gap-1.5 px-2.5 text-sm text-text-primary md:min-h-7"
+            className="flex min-h-11 items-center gap-1.5 px-2 text-sm text-text-primary md:min-h-7"
           >
             {worktreeSelected ? <Workflow className="h-4 w-4" /> : <Folder className="h-4 w-4" />}
             <span>{modeLabel}</span>
@@ -152,7 +152,7 @@ export default function GitProjectWorkSection({ context }: GitProjectWorkSection
         <Tooltip label={context.branchName ?? ''} onlyWhenTruncated="not-full">
           <div
             data-testid="project-work-branch-readonly"
-            className="flex h-9 min-w-0 max-w-[18rem] items-center gap-2 rounded-full px-2 text-sm font-normal leading-[18px] text-text-secondary"
+            className="flex h-11 min-w-[5rem] max-w-72 shrink items-center gap-1.5 rounded-full px-2 text-sm font-normal leading-[18px] text-text-secondary md:h-7"
           >
             <GitBranch className="h-4 w-4 shrink-0" />
             <span className="truncate">{context.branchName}</span>
