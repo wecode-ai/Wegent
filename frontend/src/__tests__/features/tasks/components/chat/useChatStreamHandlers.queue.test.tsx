@@ -184,10 +184,18 @@ describe('useChatStreamHandlers queue integration', () => {
     mockSendChatGuidance.mockResolvedValue({ success: true })
   })
 
-  it('passes running subtasks when stopping before the first stream starts', async () => {
+  it('passes only the running subtask owned by the task being stopped', async () => {
     activeStreamSubtaskIdMock = undefined
     const runningSubtask = {
       id: 46,
+      task_id: 42,
+      role: 'assistant',
+      status: 'RUNNING',
+      bots: [{ shell_type: 'Chat' }],
+    } as unknown as TaskDetailSubtask
+    const foreignSubtask = {
+      id: 47,
+      task_id: 99,
       role: 'assistant',
       status: 'RUNNING',
       bots: [{ shell_type: 'Chat' }],
@@ -197,7 +205,7 @@ describe('useChatStreamHandlers queue integration', () => {
       status: 'RUNNING',
       is_group_chat: false,
       team: { id: 5, name: 'Team' },
-      subtasks: [runningSubtask],
+      subtasks: [runningSubtask, foreignSubtask],
     } as unknown as TaskDetail
 
     const { result } = renderQueueableHook()
