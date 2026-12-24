@@ -7,9 +7,14 @@
 from __future__ import annotations
 
 from fastapi import APIRouter
-from knowledge_runtime.services.query_executor import QueryExecutor
 
-from shared.models import RemoteQueryRequest, RemoteQueryResponse
+from knowledge_runtime.services.query_executor import QueryExecutor
+from shared.models import (
+    RemoteCandidateQuery,
+    RemoteCandidateResponse,
+    RemoteQueryRequest,
+    RemoteQueryResponse,
+)
 
 router = APIRouter()
 
@@ -28,3 +33,11 @@ async def query_documents(
     """
     executor = QueryExecutor()
     return await executor.execute(request)
+
+
+@router.post("/candidates")
+async def query_candidates(
+    request: RemoteCandidateQuery,
+) -> RemoteCandidateResponse:
+    """Return versioned per-library candidates in local order."""
+    return await QueryExecutor().execute_candidates(request)

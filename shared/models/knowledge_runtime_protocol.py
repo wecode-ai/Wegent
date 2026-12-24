@@ -244,6 +244,29 @@ class RemoteQueryRequest(KnowledgeRuntimeProtocolModel):
         return self
 
 
+CANDIDATE_PROTOCOL_VERSION = "candidate-v1"
+MAX_CANDIDATE_GROUPS = 100
+MAX_CANDIDATE_RECORDS = 200
+
+
+class RemoteCandidateQuery(RemoteQueryRequest):
+    """Versioned candidate request; old runtimes reject it with extra fields."""
+
+    protocol: Literal["candidate-v1"] = "candidate-v1"
+    windows: dict[str, Annotated[int, Field(strict=True, ge=1, le=200)]]
+
+    @model_validator(mode="after")
+    def validate_windows(self) -> "RemoteCandidateQuery":
+        expected = {str(kb_id) for kb_id in self.knowledge_base_ids}
+        if (
+            len(expected) != len(self.knowledge_base_ids)
+            or set(self.windows) != expected
+            or sum(self.windows.values()) > MAX_CANDIDATE_RECORDS
+        ):
+            raise ValueError("Candidate windows must cover requested libraries")
+        return self
+
+
 class RemoteQueryRecord(KnowledgeRuntimeProtocolModel):
     """Single retrieval record returned by knowledge_runtime."""
 
@@ -261,6 +284,30 @@ class RemoteQueryResponse(KnowledgeRuntimeProtocolModel):
 
     records: list[RemoteQueryRecord]
     total: int
+    total_estimated_tokens: int = 0
+
+
+class RemoteCandidateGroup(KnowledgeRuntimeProtocolModel):
+    """Per-library receipt, including zero-return libraries."""
+
+    knowledge_base_id: int = Field(strict=True, gt=0)
+    count: int = Field(strict=True, ge=0, le=MAX_CANDIDATE_RECORDS)
+    total: int = Field(strict=True, ge=0)
+
+
+class RemoteCandidateRecord(RemoteQueryRecord):
+    """Candidate record with a verifiable library and document origin."""
+
+    knowledge_base_id: int = Field(strict=True, gt=0)
+    document_id: int = Field(strict=True, gt=0)
+
+
+class RemoteCandidateResponse(KnowledgeRuntimeProtocolModel):
+    """Versioned candidate response preserving each library's local order."""
+
+    protocol: Literal["candidate-v1"]
+    groups: list[RemoteCandidateGroup] = Field(max_length=MAX_CANDIDATE_GROUPS)
+    records: list[RemoteCandidateRecord] = Field(max_length=MAX_CANDIDATE_RECORDS)
     total_estimated_tokens: int = 0
 
 

@@ -664,6 +664,11 @@ async def _application_lifespan(app: FastAPI):
 
         external_loop_item_provider.close()
 
+        from app.services.rag.rerank import close_rerank_clients
+
+        await close_rerank_clients()
+        logger.info("✓ Knowledge rerank clients closed")
+
         # Step 8: Shutdown OpenTelemetry
         from shared.telemetry.config import get_otel_config
         from shared.telemetry.core import is_telemetry_enabled, shutdown_telemetry

@@ -247,6 +247,27 @@
       "zh_placeholder": "Chinese placeholder",
       "en_placeholder": "English placeholder"
     },
+    "knowledge_rerank": {
+      "title": "Knowledge rerank",
+      "description": "Choose whether this agent inherits the system policy, disables it, or uses another approved trusted model.",
+      "mode": "Knowledge rerank mode",
+      "model": "Trusted rerank model",
+      "model_placeholder": "Choose an approved model",
+      "loading": "Loading trusted rerank models...",
+      "load_failed": "Could not load trusted rerank models.",
+      "system_disabled": "The system knowledge rerank switch is off; inherited mode does not send content.",
+      "inherits_model": "Inherits the system default model: {{model}}",
+      "system_model_unavailable": "The system default rerank model is currently unavailable.",
+      "disabled_hint": "Knowledge retrieval uses the original recall order for this agent.",
+      "model_required": "Choose a trusted rerank model or switch to inherit.",
+      "stored_unavailable": "The saved model is not currently approved; it is kept but not called.",
+      "unavailable_model": "{{model}} (unavailable)",
+      "modes": {
+        "inherit": "Inherit system setting",
+        "disabled": "Disabled for this agent",
+        "override": "Use another trusted model"
+      }
+    },
     "simple": {
       "description": "Set a name, use case, and capabilities to create a ready-to-use agent.",
       "display_name_placeholder": "For example: Product analysis assistant",

@@ -14,11 +14,26 @@ from pydantic_settings import (
     PydanticBaseSettingsSource,
     SettingsConfigDict,
 )
-from pydantic_settings.sources import DotEnvSettingsSource
+from pydantic_settings.sources import DotEnvSettingsSource, EnvSettingsSource
 from pydantic_settings.sources.utils import parse_env_vars
 
 
-class NoInterpolationDotEnvSettingsSource(DotEnvSettingsSource):
+class _RerankAllowedTargetsSourceMixin:
+    """Keep the trusted rerank origin allowlist raw for its field validator."""
+
+    def prepare_field_value(self, field_name, field, value, value_is_complex):
+        if field_name == "KNOWLEDGE_RERANK_ALLOWED_TARGETS" and isinstance(value, str):
+            return value
+        return super().prepare_field_value(field_name, field, value, value_is_complex)
+
+
+class RerankEnvSettingsSource(_RerankAllowedTargetsSourceMixin, EnvSettingsSource):
+    pass
+
+
+class NoInterpolationDotEnvSettingsSource(
+    _RerankAllowedTargetsSourceMixin, DotEnvSettingsSource
+):
     """
     Custom DotEnvSettingsSource that disables variable interpolation.
 
@@ -470,6 +485,52 @@ class Settings(BaseSettings):
             return [item.strip() for item in raw.split(",") if item.strip()]
         return v
 
+    @field_validator("KNOWLEDGE_RERANK_ALLOWED_TARGETS", mode="before")
+    @classmethod
+    def parse_rerank_allowed_targets(cls, v: Any) -> list[str]:
+        """Parse trusted rerank origins from comma or JSON list settings."""
+        if v is None:
+            return []
+        if isinstance(v, list):
+            entries = v
+        elif isinstance(v, str):
+            raw = v.strip()
+            if not raw:
+                return []
+            if raw.startswith("{") or raw in {"null", "true", "false"}:
+                raise ValueError(
+                    "KNOWLEDGE_RERANK_ALLOWED_TARGETS must be a JSON list "
+                    "or comma-separated origins"
+                )
+            if raw.startswith("["):
+                try:
+                    parsed = json.loads(raw)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        "KNOWLEDGE_RERANK_ALLOWED_TARGETS must be a valid "
+                        "JSON list of origins"
+                    ) from exc
+                if not isinstance(parsed, list):
+                    raise ValueError(
+                        "KNOWLEDGE_RERANK_ALLOWED_TARGETS must be a JSON list"
+                    )
+                entries = parsed
+            else:
+                return [item.strip() for item in raw.split(",") if item.strip()]
+        else:
+            raise ValueError(
+                "KNOWLEDGE_RERANK_ALLOWED_TARGETS must be a list or string"
+            )
+        result: list[str] = []
+        for item in entries:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError(
+                    "KNOWLEDGE_RERANK_ALLOWED_TARGETS entries must be "
+                    "non-empty strings"
+                )
+            result.append(item.strip())
+        return result
+
     @field_validator("WEWORK_PLUGIN_PUBLICATION_MAX_ACTIVE_REQUESTS")
     @classmethod
     def validate_plugin_publication_max_active_requests(cls, v: int) -> int:
@@ -793,6 +854,18 @@ class Settings(BaseSettings):
     # When enabled, route_mode="auto" will always choose rag_retrieval.
     # Explicit route_mode="direct_injection" remains supported for manual testing.
     RAG_AUTO_DISABLE_DIRECT_INJECTION: bool = False
+    # Knowledge rerank policy is off by default and requires explicit admin
+    # approval of each trusted self-hosted public rerank model.
+    # Exact self-hosted rerank origins (scheme://host[:port]) that this
+    # deployment permits; empty means every rerank target is untrusted.
+    KNOWLEDGE_RERANK_ALLOWED_TARGETS: list[str] = []
+    KNOWLEDGE_RERANK_TOTAL_TIMEOUT_SECONDS: float = 1.0
+    KNOWLEDGE_RERANK_MODEL_TIMEOUT_SECONDS: float = 1.0
+    KNOWLEDGE_RERANK_MAX_CONCURRENCY: int = 8
+    KNOWLEDGE_RERANK_MAX_REQUEST_BYTES: int = 256 * 1024
+    KNOWLEDGE_RERANK_MAX_RESPONSE_BYTES: int = 1024 * 1024
+    KNOWLEDGE_RERANK_MAX_RUNTIME_RESPONSE_BYTES: int = 8 * 1024 * 1024
+    KNOWLEDGE_RERANK_MAX_DOCUMENT_CHARS: int = 4096
 
     # Streaming architecture mode configuration
     # "legacy" - WebSocketStreamingHandler directly emits to WebSocket (current behavior)
@@ -935,9 +1008,19 @@ class Settings(BaseSettings):
         This ensures that template variables like ${{user.name}} in .env files
         are preserved and not incorrectly parsed by dotenv's interpolation.
         """
+        rerank_env_settings = RerankEnvSettingsSource(
+            settings_cls,
+            case_sensitive=getattr(env_settings, "case_sensitive", None),
+            env_prefix=getattr(env_settings, "env_prefix", None),
+            env_nested_delimiter=getattr(env_settings, "env_nested_delimiter", None),
+            env_nested_max_split=getattr(env_settings, "env_nested_max_split", None),
+            env_ignore_empty=getattr(env_settings, "env_ignore_empty", None),
+            env_parse_none_str=getattr(env_settings, "env_parse_none_str", None),
+            env_parse_enums=getattr(env_settings, "env_parse_enums", None),
+        )
         return (
             init_settings,
-            env_settings,
+            rerank_env_settings,
             NoInterpolationDotEnvSettingsSource(
                 settings_cls,
                 env_file=getattr(dotenv_settings, "env_file", None),

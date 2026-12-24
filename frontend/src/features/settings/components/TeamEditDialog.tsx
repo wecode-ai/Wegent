@@ -36,6 +36,7 @@ import {
   TaskType,
   type PipelineContextPassing,
   type TeamInputPlaceholder,
+  type TeamKnowledgeRerankPolicy,
 } from '@/types/api'
 import {
   TeamMode,
@@ -91,6 +92,7 @@ import { ExampleConversationsEditor } from '@/features/resource-library/componen
 import type { MarketplaceExampleConversation } from '@/features/resource-library/types'
 import type { TeamIdentityConfirmation } from '@/apis/team'
 import { TeamIdentityConfirmDialog } from './TeamIdentityConfirmDialog'
+import { KnowledgeRerankSection } from './KnowledgeRerankSection'
 
 function updateTeamWithIdentityConfirmation(
   teamId: number,
@@ -98,6 +100,24 @@ function updateTeamWithIdentityConfirmation(
   confirmation?: TeamIdentityConfirmation
 ) {
   return confirmation ? updateTeam(teamId, teamData, confirmation) : updateTeam(teamId, teamData)
+}
+
+function normalizeTeamKnowledgeRerank(
+  policy?: TeamKnowledgeRerankPolicy | null
+): TeamKnowledgeRerankPolicy {
+  if (policy?.mode === 'override' && policy.modelRef?.name) {
+    return {
+      mode: 'override',
+      modelRef: {
+        name: policy.modelRef.name,
+        namespace: policy.modelRef.namespace || 'default',
+      },
+    }
+  }
+  if (policy?.mode === 'disabled') {
+    return { mode: 'disabled', modelRef: null }
+  }
+  return { mode: 'inherit', modelRef: null }
 }
 
 interface TeamEditDialogProps {
@@ -203,6 +223,7 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
     editingTeamId === 0 ? null : teams.find(t => t.id === editingTeamId) || null
 
   const formTeam = editingTeam ?? (editingTeamId === 0 ? initialTeam : null) ?? null
+  const knowledgeRerankWasExplicit = Boolean(formTeam?.knowledge_rerank)
 
   // Form state
   const [name, setName] = useState('')
@@ -216,6 +237,10 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
   const [mode, setMode] = useState<TeamMode>('solo')
   const [icon, setIcon] = useState<string | null>(null)
   const [requiresWorkspace, setRequiresWorkspace] = useState<boolean | null>(null)
+  const [knowledgeRerank, setKnowledgeRerank] = useState<TeamKnowledgeRerankPolicy>({
+    mode: 'inherit',
+    modelRef: null,
+  })
 
   // Bot selection state
   const [selectedBotKeys, setSelectedBotKeys] = useState<React.Key[]>([])
@@ -688,6 +713,7 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
       // Initialize requiresWorkspace from existing team data
       // Default to true for legacy data that doesn't have this field
       setRequiresWorkspace(formTeam.requires_workspace ?? true)
+      setKnowledgeRerank(normalizeTeamKnowledgeRerank(formTeam.knowledge_rerank))
     } else {
       setTechnicalNameUnlocked(true)
       setIdentityConfirmVisible(false)
@@ -720,6 +746,7 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
       initializeNewDraft(DEFAULT_NEW_AGENT_BIND_MODE)
       // Default to true for new teams (requires workspace by default)
       setRequiresWorkspace(true)
+      setKnowledgeRerank({ mode: 'inherit', modelRef: null })
     }
     setUnsavedPrompts({})
   }, [
@@ -1088,6 +1115,10 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
           icon,
           requiresWorkspace,
           namespace: teamNamespace,
+          knowledgeRerank:
+            knowledgeRerank.mode === 'inherit' && !knowledgeRerankWasExplicit
+              ? undefined
+              : knowledgeRerank,
         },
         savedBot.id
       )
@@ -1165,6 +1196,13 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
       toast({
         variant: 'destructive',
         title: t('resource-library:messages.groups_load_failed'),
+      })
+      return
+    }
+    if (knowledgeRerank.mode === 'override' && !knowledgeRerank.modelRef) {
+      toast({
+        variant: 'destructive',
+        title: t('settings:team.knowledge_rerank.model_required'),
       })
       return
     }
@@ -1316,6 +1354,9 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
                       : undefined,
                 icon: icon || undefined,
                 requires_workspace: requiresWorkspace ?? undefined,
+                ...(knowledgeRerank.mode === 'inherit' && !knowledgeRerankWasExplicit
+                  ? {}
+                  : { knowledge_rerank: knowledgeRerank }),
               },
               confirmedIdentity
             )
@@ -1331,6 +1372,9 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
               namespace: scope === 'group' && groupName ? groupName : undefined,
               icon: icon || undefined,
               requires_workspace: requiresWorkspace ?? undefined,
+              ...(knowledgeRerank.mode === 'inherit' && !knowledgeRerankWasExplicit
+                ? {}
+                : { knowledge_rerank: knowledgeRerank }),
             })
       setTeams(prev => {
         const exists = prev.some(team => team.id === savedTeam.id)
@@ -1619,6 +1663,12 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
                 />
               </>
             )}
+
+            <KnowledgeRerankSection
+              policy={knowledgeRerank}
+              onChange={setKnowledgeRerank}
+              disabled={saving}
+            />
 
             <div data-testid="team-save-publish-section">
               {usesFixedCreateTarget ? (

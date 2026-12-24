@@ -19,9 +19,13 @@ from knowledge_runtime.services.config_resolver import QueryConfig
 from knowledge_runtime.services.query_planner import QueryPlan, QueryPlanner
 from shared.event_reporting.catalogs.knowledge._common import loaded_scalar
 from shared.event_reporting.catalogs.knowledge.quality import RetrievalResultObserver
-from shared.knowledge_module import QueryTarget, query_documents
+from shared.knowledge_module import QueryTarget, query_candidates, query_documents
 from shared.models import (
+    CANDIDATE_PROTOCOL_VERSION,
     RemoteAuthorizedRetrievalResources,
+    RemoteCandidateQuery,
+    RemoteCandidateRecord,
+    RemoteCandidateResponse,
     RemoteKnowledgeBaseRetrievalOverride,
     RemoteQueryRecord,
     RemoteQueryRequest,
@@ -130,6 +134,78 @@ class QueryExecutor:
         return RemoteQueryResponse(
             records=records,
             total=result["total"],
+            total_estimated_tokens=result["total_estimated_tokens"],
+        )
+
+    async def execute_candidates(
+        self, request: RemoteCandidateQuery
+    ) -> RemoteCandidateResponse:
+        """Execute one versioned candidate query across authorized libraries."""
+        plan = self._planner.plan(request.query, request.search_hints)
+        retrieval_override_by_kb_id = self._build_retrieval_override_map(
+            request.knowledge_base_ids,
+            request.knowledge_base_retrieval_overrides,
+        )
+        authorized_by_kb_id = self._build_authorized_resources_map(
+            request.knowledge_base_ids,
+            request.authorized_resources,
+        )
+        resolved_scope = request.scope
+        if resolved_scope is None and request.document_ids is not None:
+            resolved_scope = RetrievalScope(document_ids=request.document_ids)
+        configs_by_kb_id = self._config_loader.resolve_query_configs(
+            knowledge_base_ids=request.knowledge_base_ids,
+            user_id=request.user_id,
+            authorized=authorized_by_kb_id,
+            scope=resolved_scope,
+            retrieval_overrides={
+                knowledge_base_id: override.retrieval_config.model_dump(
+                    exclude_unset=True
+                )
+                for knowledge_base_id, override in retrieval_override_by_kb_id.items()
+            },
+        )
+        targets = [
+            self._build_query_target(
+                knowledge_base_id,
+                configs_by_kb_id[knowledge_base_id],
+                self._planner.plan(
+                    request.query,
+                    request.search_hints,
+                    qa_pair_count=configs_by_kb_id[knowledge_base_id].qa_pair_count,
+                ),
+            )
+            for knowledge_base_id in request.knowledge_base_ids
+        ]
+        result = await query_candidates(
+            targets,
+            query=plan.normalized_query,
+            windows={str(kb): window for kb, window in request.windows.items()},
+            metadata_condition=request.metadata_condition,
+            max_results=request.max_results,
+            deduplicate_by_document=request.deduplicate_by_document,
+        )
+        records = []
+        for record in result["records"]:
+            records.append(
+                RemoteCandidateRecord(
+                    content=record.get("content", ""),
+                    title=record.get("title", ""),
+                    score=record.get("score"),
+                    metadata=record.get("metadata"),
+                    knowledge_base_id=int(record["knowledge_id"]),
+                    document_id=int(record["document_id"]),
+                )
+            )
+        logger.info(
+            "Candidate query result: libraries=%d, returned_records=%d",
+            len(result["groups"]),
+            len(records),
+        )
+        return RemoteCandidateResponse(
+            protocol=CANDIDATE_PROTOCOL_VERSION,
+            groups=result["groups"],
+            records=records,
             total_estimated_tokens=result["total_estimated_tokens"],
         )
 

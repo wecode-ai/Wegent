@@ -8,7 +8,12 @@ from typing import Any, List, Optional
 from pydantic import BaseModel, Field
 
 from app.schemas.bot import BotInDB
-from app.schemas.kind import ModeSpec, TeamDisplayConfig, TeamInputPlaceholder
+from app.schemas.kind import (
+    ModeSpec,
+    TeamDisplayConfig,
+    TeamInputPlaceholder,
+    TeamKnowledgeRerankPolicy,
+)
 from app.schemas.quick_launch import QuickPhraseMixin
 from app.schemas.user import UserInDB
 
@@ -60,6 +65,9 @@ class TeamBase(QuickPhraseMixin):
     requires_workspace: Optional[bool] = (
         None  # Whether this team requires a workspace/repository (None = auto-infer)
     )
+    knowledge_rerank: Optional[TeamKnowledgeRerankPolicy] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class TeamCreate(TeamBase):
@@ -90,6 +98,7 @@ class TeamUpdate(QuickPhraseMixin):
         None  # Whether this team requires a workspace/repository (None = auto-infer)
     )
     quick_phrases: Optional[List[str]] = None
+    knowledge_rerank: Optional[TeamKnowledgeRerankPolicy] = None
 
 
 class TeamInDB(TeamBase):

@@ -31,6 +31,7 @@ from app.services.knowledge.retrieval_persistence import retrieval_persistence_s
 from app.services.rag import direct_injection
 from app.services.rag.remote_gateway import RemoteRagGateway, RemoteRagGatewayError
 from app.services.rag.reporting import report_retrieval_request
+from app.services.rag.rerank import RerankAccessDenied
 from app.services.rag.runtime_resolver import RagRuntimeResolver
 from app.services.rag.runtime_specs import QueryRuntimeSpec
 from app.services.rag.sources import (
@@ -221,6 +222,7 @@ class RetrieveRecord(BaseModel):
     """Single retrieval result record."""
 
     content: str
+    rerank_rank: Optional[int] = Field(default=None, exclude_if=_is_none)
     score: Optional[float] = None
     title: str
     metadata: Optional[dict] = None
@@ -279,6 +281,7 @@ def _to_retrieve_record(record: dict) -> RetrieveRecord:
     """Normalize raw retrieval records into the internal response schema."""
     return RetrieveRecord(
         content=record.get("content", ""),
+        rerank_rank=record.get("rerank_rank"),
         score=record.get("score"),
         title=record.get("title", "Unknown"),
         metadata=record.get("metadata"),
@@ -472,7 +475,42 @@ def _validate_document_ids_against_scopes(
     return grouped
 
 
-async def _execute_scoped_retrieve(
+async def _try_rank_specs(
+    request: InternalRetrieveRequest,
+    db: Session,
+    specs: list,
+    *,
+    task_id: int | None,
+) -> dict | None:
+    """Attempt one unified rerank only for plain, authorized RAG requests."""
+    from app.services.rag.ranking import try_rank
+    from app.services.rag.remote_gateway import RemoteRagGateway
+    from app.services.rag.rerank_policy import system_rerank_enabled
+
+    if (
+        request.external_knowledge_refs
+        or request.restricted_mode
+        or request.route_mode == "direct_injection"
+        or not specs
+        or any(getattr(spec, "route_mode", None) != "rag_retrieval" for spec in specs)
+        or not system_rerank_enabled(db)
+    ):
+        return None
+    subtask_id = (
+        request.persistence_context.user_subtask_id
+        if request.persistence_context is not None and task_id is not None
+        else None
+    )
+    return await try_rank(
+        RemoteRagGateway(),
+        specs,
+        actor=request.user_id,
+        task_id=task_id,
+        subtask_id=subtask_id,
+    )
+
+
+def _build_scoped_retrieval_specs(
     *,
     request: InternalRetrieveRequest,
     db: Session,
@@ -480,10 +518,9 @@ async def _execute_scoped_retrieve(
     resolved_document_ids: list[int],
     runtime_context: DirectInjectionRuntimeContext | None,
     restricted_mode: bool,
-    read_user_id: int,
     task_id: int | None,
-) -> dict:
-    """Execute retrieve grouped by per-KB scopes."""
+) -> list:
+    """Build per-scope retrieval runtime specs without executing them."""
     if resolved_document_ids:
         grouped_doc_ids = _validate_document_ids_against_scopes(
             db,
@@ -506,18 +543,7 @@ async def _execute_scoped_retrieve(
                     ([scope.knowledge_base_id], list(scope.document_ids))
                 )
 
-    if not retrieve_groups:
-        return {
-            "mode": "rag_retrieval",
-            "records": [],
-            "total": 0,
-            "total_estimated_tokens": 0,
-            "message": "No documents are available in the current knowledge scope.",
-        }
-
-    all_records: list[dict] = []
-    modes: set[str] = set()
-    total_estimated_tokens = 0
+    specs = []
     for kb_ids, group_document_ids in retrieve_groups:
         retrieval_scope = (
             RetrievalScope(document_ids=group_document_ids)
@@ -549,12 +575,26 @@ async def _execute_scoped_retrieve(
             ),
             restricted_mode=restricted_mode,
         )
-        runtime_spec = _finalize_query_runtime_spec(runtime_spec, db, runtime_context)
+        specs.append(_finalize_query_runtime_spec(runtime_spec, db, runtime_context))
+    return specs
+
+
+async def _execute_ordinary_specs(
+    specs: list,
+    *,
+    request: InternalRetrieveRequest,
+    db: Session,
+    task_id: int | None,
+) -> dict:
+    """Execute the ordinary query path once for one or more specs."""
+    all_records: list[dict] = []
+    modes: set[str] = set()
+    total_estimated_tokens = 0
+    for runtime_spec in specs:
         result = await _execute_query(runtime_spec, db, task_id=task_id)
         modes.add(result.get("mode", "rag_retrieval"))
         total_estimated_tokens += result.get("total_estimated_tokens", 0)
         all_records.extend(result.get("records", []))
-
     all_records.sort(key=lambda record: record.get("score") or 0, reverse=True)
     all_records = all_records[: request.max_results]
     mode = "direct_injection" if modes == {"direct_injection"} else "rag_retrieval"
@@ -564,6 +604,43 @@ async def _execute_scoped_retrieve(
         "total": len(all_records),
         "total_estimated_tokens": total_estimated_tokens,
     }
+
+
+async def _execute_scoped_retrieve(
+    *,
+    request: InternalRetrieveRequest,
+    db: Session,
+    scopes: list[KnowledgeBaseScopePayload],
+    resolved_document_ids: list[int],
+    runtime_context: DirectInjectionRuntimeContext | None,
+    restricted_mode: bool,
+    read_user_id: int,
+    task_id: int | None,
+) -> dict:
+    """Execute retrieve grouped by per-KB scopes."""
+    del read_user_id
+    specs = _build_scoped_retrieval_specs(
+        request=request,
+        db=db,
+        scopes=scopes,
+        resolved_document_ids=resolved_document_ids,
+        runtime_context=runtime_context,
+        restricted_mode=restricted_mode,
+        task_id=task_id,
+    )
+    if not specs:
+        return {
+            "mode": "rag_retrieval",
+            "records": [],
+            "total": 0,
+            "total_estimated_tokens": 0,
+            "message": "No documents are available in the current knowledge scope.",
+        }
+
+    ranked = await _try_rank_specs(request, db, specs, task_id=task_id)
+    if ranked is not None:
+        return ranked
+    return await _execute_ordinary_specs(specs, request=request, db=db, task_id=task_id)
 
 
 async def _retrieve_remotely(
@@ -791,6 +868,8 @@ async def _execute_internal_retrieve(
         persistence_context = request.persistence_context
         restricted_mode = request.restricted_mode
 
+        retrieval_specs: list = []
+        ranked_result = False
         if not knowledge_base_ids:
             result = {
                 "mode": "rag_retrieval",
@@ -799,16 +878,37 @@ async def _execute_internal_retrieve(
                 "total_estimated_tokens": 0,
             }
         elif scopes:
-            result = await _execute_scoped_retrieve(
+            retrieval_specs = _build_scoped_retrieval_specs(
                 request=request,
                 db=db,
                 scopes=scopes,
                 resolved_document_ids=resolved_document_ids,
                 runtime_context=runtime_context,
                 restricted_mode=restricted_mode,
-                read_user_id=read_user_id,
                 task_id=task_id,
             )
+            if not retrieval_specs:
+                result = {
+                    "mode": "rag_retrieval",
+                    "records": [],
+                    "total": 0,
+                    "total_estimated_tokens": 0,
+                    "message": "No documents are available in the current knowledge scope.",
+                }
+            else:
+                ranked = await _try_rank_specs(
+                    request, db, retrieval_specs, task_id=task_id
+                )
+                if ranked is not None:
+                    result = ranked
+                    ranked_result = True
+                else:
+                    result = await _execute_ordinary_specs(
+                        retrieval_specs,
+                        request=request,
+                        db=db,
+                        task_id=task_id,
+                    )
         else:
             runtime_spec = runtime_resolver.build_query_runtime_spec(
                 knowledge_base_ids=knowledge_base_ids,
@@ -846,9 +946,15 @@ async def _execute_internal_retrieve(
                 db,
                 runtime_context,
             )
-            result = await _execute_query(runtime_spec, db, task_id=task_id)
+            retrieval_specs = [runtime_spec]
+            ranked = await _try_rank_specs(request, db, [runtime_spec], task_id=task_id)
+            if ranked is not None:
+                result = ranked
+                ranked_result = True
+            else:
+                result = await _execute_query(runtime_spec, db, task_id=task_id)
 
-        records = result.get("records", [])
+        records = list(result.get("records", []))
         response_records = list(records)
         external_records: list[RetrieveRecord] = []
         source_summaries: list[RetrievalSourceSummary] = []
@@ -893,7 +999,7 @@ async def _execute_internal_retrieve(
             "for KBs %s, "
             "total_size=%.2fKB, estimated_tokens=%d, context_window=%s, "
             "used_context_tokens=%s, available_for_kb=%s, "
-            "available_injection_tokens=%s, query: %s%s",
+            "available_injection_tokens=%s, query_chars=%d%s",
             response_record_count,
             internal_mode,
             response_mode,
@@ -904,7 +1010,7 @@ async def _execute_internal_retrieve(
             runtime_context.used_context_tokens if runtime_context else None,
             available_for_kb,
             available_injection_tokens,
-            request.query[:50],
+            len(request.query),
             (
                 f", filtered by {len(resolved_document_ids)} docs"
                 if resolved_document_ids
@@ -915,15 +1021,73 @@ async def _execute_internal_retrieve(
         total_estimated_tokens = result.get("total_estimated_tokens", 0)
 
         if persistence_context is not None:
-            retrieval_persistence_service.persist_retrieval_result(
-                db=db,
-                user_subtask_id=persistence_context.user_subtask_id,
-                user_id=request.user_id,
-                query=request.query,
-                mode=internal_mode,
-                records=records,
-                restricted_mode=restricted_mode,
+            from app.services.rag.ranking import make_storage_guard
+            from app.services.rag.rerank import RerankModelUnavailable
+
+            document_scopes = (
+                {
+                    scope.knowledge_base_id: (
+                        set(scope.document_ids) if scope.scope_restricted else None
+                    )
+                    for scope in scopes
+                }
+                if scopes
+                else (
+                    {kb_id: set(resolved_document_ids) for kb_id in knowledge_base_ids}
+                    if resolved_document_ids
+                    else {kb_id: None for kb_id in knowledge_base_ids}
+                )
             )
+            authorization_check = None
+            if ranked_result and records:
+                authorization_check = make_storage_guard(
+                    records,
+                    actor=request.user_id,
+                    knowledge_base_ids=knowledge_base_ids,
+                    document_scopes=document_scopes,
+                    task_id=task_id,
+                    subtask_id=(
+                        persistence_context.user_subtask_id
+                        if task_id is not None
+                        else None
+                    ),
+                    expected_target=result.get("rerank_target"),
+                )
+            try:
+                retrieval_persistence_service.persist_retrieval_result(
+                    db=db,
+                    user_subtask_id=persistence_context.user_subtask_id,
+                    user_id=request.user_id,
+                    query=request.query,
+                    mode=internal_mode,
+                    records=records,
+                    restricted_mode=restricted_mode,
+                    authorization_check=authorization_check,
+                )
+            except RerankModelUnavailable:
+                if not ranked_result or not retrieval_specs:
+                    raise
+                fallback = await _execute_ordinary_specs(
+                    retrieval_specs,
+                    request=request,
+                    db=db,
+                    task_id=task_id,
+                )
+                result = fallback
+                internal_mode = fallback.get("mode", "rag_retrieval")
+                records = list(fallback.get("records", []))
+                response_records = list(records)
+                total_estimated_tokens = fallback.get("total_estimated_tokens", 0)
+                ranked_result = False
+                retrieval_persistence_service.persist_retrieval_result(
+                    db=db,
+                    user_subtask_id=persistence_context.user_subtask_id,
+                    user_id=request.user_id,
+                    query=request.query,
+                    mode=internal_mode,
+                    records=records,
+                    restricted_mode=restricted_mode,
+                )
 
         if restricted_mode and records:
             mediated_response = await protected_knowledge_mediator.transform(
@@ -975,6 +1139,9 @@ async def _execute_internal_retrieve(
         )
         return response
 
+    except RerankAccessDenied as e:
+        logger.warning("[internal_rag] Rerank read access denied: %s", e)
+        raise HTTPException(status_code=e.status_code, detail=e.detail) from e
     except ValueError as e:
         logger.warning("[internal_rag] Retrieval error: %s", e)
         raise HTTPException(status_code=400, detail=str(e))

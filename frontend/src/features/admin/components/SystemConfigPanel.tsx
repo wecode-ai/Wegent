@@ -54,6 +54,7 @@ import {
 import { formatFileSize, uploadAttachment } from '@/apis/attachments'
 import { MarketplaceTagsConfigSection } from './MarketplaceTagsConfigSection'
 import { KnowledgeBaseRetrievalProfileSection } from './KnowledgeBaseRetrievalProfileSection'
+import { KnowledgeRerankSection } from './KnowledgeRerankSection'
 import { CodeWikiGenerationPolicySection } from './CodeWikiGenerationPolicySection'
 
 // Common form data type for both slogans and tips
@@ -1315,6 +1316,8 @@ const SystemConfigPanel: React.FC = () => {
           </DialogContent>
         </Dialog>
       )}
+
+      <KnowledgeRerankSection />
 
       <KnowledgeBaseRetrievalProfileSection />
 

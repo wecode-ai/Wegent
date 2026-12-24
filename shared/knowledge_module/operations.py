@@ -6,10 +6,18 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Literal, Mapping, Protocol, Sequence
 
 from shared.knowledge_contracts import RetrievalScope, RuntimeRetrievalConfig
+
+from .ranking import (
+    dedupe_blocks,
+    document_coverage_order,
+    has_visible_content,
+    validate_candidate_provenance,
+)
 
 
 class QueryAdapter(Protocol):
@@ -108,6 +116,155 @@ async def query_documents(
             len(record.get("content", "")) // 4 for record in limited
         ),
     }
+
+
+async def query_candidates(
+    targets: Sequence[QueryTarget],
+    *,
+    query: str,
+    windows: Mapping[str, int],
+    metadata_condition: dict[str, Any] | None = None,
+    max_results: int | None = None,
+    deduplicate_by_document: bool = False,
+) -> dict[str, Any]:
+    """Query every authorized space with an explicit per-library candidate window.
+
+    Everything except the widened ``top_k`` stays exactly as configured for the
+    library. Each library returns its local order, including an explicit zero
+    receipt for empty scopes or empty results, so the caller can place all
+    libraries under one shared budget without rebuilding its own ranking rules.
+    """
+    if max_results is not None and max_results < 1:
+        raise ValueError("max_results must be positive")
+    if not isinstance(deduplicate_by_document, bool):
+        raise TypeError("deduplicate_by_document must be a boolean")
+    if len(windows) != len(targets) or set(map(str, windows)) != {
+        target.knowledge_id for target in targets
+    }:
+        raise ValueError("Candidate windows must match query targets")
+
+    local_records: dict[str, list[dict[str, Any]]] = {}
+    totals: dict[str, int] = {}
+    overflow: dict[str, deque[dict[str, Any]]] = {}
+    for target in targets:
+        window = windows[target.knowledge_id]
+        if not 1 <= window <= 200:
+            raise ValueError("Candidate window is out of range")
+        if target.document_ids == []:
+            local_records[target.knowledge_id] = []
+            totals[target.knowledge_id] = 0
+            continue
+        scope = (
+            RetrievalScope(document_ids=target.document_ids)
+            if target.document_ids is not None
+            else None
+        )
+        result = await target.adapter.execute(
+            knowledge_id=target.knowledge_id,
+            query=query,
+            retrieval_config=_candidate_retrieval_config(
+                target.retrieval_config,
+                window,
+                max_results=max_results,
+                deduplicate_by_document=deduplicate_by_document,
+            ),
+            scope=scope,
+            query_plan=target.query_plan,
+            metadata_condition=metadata_condition,
+            user_id=target.user_id,
+        )
+        raw_records = result.get("records")
+        if not isinstance(raw_records, list):
+            raise ValueError("Invalid candidate engine response")
+        local = _validated_candidate_records(
+            raw_records,
+            target.knowledge_id,
+            target.document_ids,
+        )
+        local = [record for record in local if has_visible_content(record)]
+        if deduplicate_by_document:
+            local = list(document_coverage_order(local))
+        else:
+            local = list(dedupe_blocks(local))
+        engine_total = result.get("total", len(raw_records))
+        if type(engine_total) is not int or engine_total < min(len(local), window):
+            engine_total = max(len(local), 0)
+        totals[target.knowledge_id] = engine_total
+        local_records[target.knowledge_id] = local[:window]
+        if deduplicate_by_document and len(local) > window:
+            overflow[target.knowledge_id] = deque(local[window:])
+    capacity_left = sum(windows.values()) - sum(
+        len(items) for items in local_records.values()
+    )
+    active = deque(key for key in local_records if overflow.get(key))
+    while capacity_left > 0 and active:
+        key = active.popleft()
+        queue = overflow[key]
+        local_records[key].append(queue.popleft())
+        capacity_left -= 1
+        if queue:
+            active.append(key)
+    records: list[dict[str, Any]] = []
+    groups: list[dict[str, Any]] = []
+    for target in targets:
+        items = local_records[target.knowledge_id]
+        records.extend(items)
+        groups.append(
+            {
+                "knowledge_base_id": int(target.knowledge_id),
+                "count": len(items),
+                "total": totals[target.knowledge_id],
+            }
+        )
+    return {
+        "records": records,
+        "groups": groups,
+        "total": len(records),
+        "total_estimated_tokens": sum(
+            len(record.get("content", "")) // 4 for record in records
+        ),
+    }
+
+
+def _candidate_retrieval_config(
+    config: RuntimeRetrievalConfig | Mapping[str, Any],
+    window: int,
+    *,
+    max_results: int | None,
+    deduplicate_by_document: bool,
+) -> RuntimeRetrievalConfig | Mapping[str, Any]:
+    """Widen only top_k while keeping every configured retrieval parameter."""
+    current_top_k = (
+        config.top_k
+        if isinstance(config, RuntimeRetrievalConfig)
+        else config.get("top_k") or RuntimeRetrievalConfig().top_k
+    )
+    top_k = max(current_top_k, window)
+    if deduplicate_by_document and max_results is not None:
+        top_k = max(top_k, min(max_results * 4, 200))
+    if isinstance(config, RuntimeRetrievalConfig):
+        return config.model_copy(update={"top_k": top_k})
+    return {**config, "top_k": top_k}
+
+
+def _validated_candidate_records(
+    raw_records: Sequence[Mapping[str, Any]],
+    knowledge_id: str,
+    document_ids: list[int] | None,
+) -> list[dict[str, Any]]:
+    """Project records and reject any source outside the requested space."""
+    allowed = set(document_ids) if document_ids is not None else None
+    projected: list[dict[str, Any]] = []
+    for raw in raw_records:
+        if not isinstance(raw, Mapping):
+            raise ValueError("Invalid candidate record")
+        document_id = _normalized_document_id(raw)
+        if not validate_candidate_provenance(raw, knowledge_id, document_id, allowed):
+            raise ValueError("Invalid candidate provenance")
+        projected.append(
+            {**raw, "knowledge_id": knowledge_id, "document_id": document_id}
+        )
+    return projected
 
 
 def _document_candidate_config(

@@ -42,6 +42,7 @@ from app.schemas.kind import (
     Shell,
     Team,
     TeamInputPlaceholder,
+    TeamKnowledgeRerankPolicy,
 )
 from app.schemas.namespace import GroupRole
 from app.schemas.quick_launch import normalize_quick_phrases
@@ -288,6 +289,12 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
         input_placeholder = getattr(obj_in, "inputPlaceholder", None)
         if input_placeholder is not None:
             spec["inputPlaceholder"] = input_placeholder.model_dump(exclude_none=True)
+
+        knowledge_rerank = getattr(obj_in, "knowledge_rerank", None)
+        if knowledge_rerank is not None:
+            spec["knowledgeRerank"] = knowledge_rerank.model_dump(
+                mode="json", exclude_none=True
+            )
 
         metadata: dict[str, Any] = {"name": obj_in.name, "namespace": namespace}
         category = getattr(obj_in, "collaboration_category", None)
@@ -1513,6 +1520,14 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
                 else None
             )
 
+        if "knowledge_rerank" in update_data:
+            knowledge_rerank = update_data["knowledge_rerank"]
+            team_crd.spec.knowledgeRerank = (
+                TeamKnowledgeRerankPolicy.model_validate(knowledge_rerank)
+                if knowledge_rerank is not None
+                else None
+            )
+
         # Save the updated team CRD
         team.json = team_crd.model_dump(mode="json")
         flag_modified(team, "json")
@@ -1891,6 +1906,11 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
             "quick_phrases": quick_phrases,
             "inputPlaceholder": input_placeholder,
             "requires_workspace": requires_workspace,  # Add requires_workspace field
+            "knowledge_rerank": (
+                team_crd.spec.knowledgeRerank.model_dump(mode="json", exclude_none=True)
+                if team_crd.spec.knowledgeRerank
+                else None
+            ),
             "publication_status": publication_status,
         }
 
@@ -2032,6 +2052,11 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
             "quick_phrases": quick_phrases,
             "inputPlaceholder": input_placeholder,
             "requires_workspace": requires_workspace,  # Add requires_workspace field
+            "knowledge_rerank": (
+                team_crd.spec.knowledgeRerank.model_dump(mode="json", exclude_none=True)
+                if team_crd.spec.knowledgeRerank
+                else None
+            ),
             "publication_status": publication_status,
         }
 
@@ -2384,6 +2409,11 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
         description = spec.get("description", "")
         icon = spec.get("icon")
         requires_workspace = spec.get("requiresWorkspace", True)
+        knowledge_rerank = (
+            TeamKnowledgeRerankPolicy.model_validate(spec.get("knowledgeRerank"))
+            if spec.get("knowledgeRerank")
+            else None
+        )
         display_name = (original.json.get("metadata") or {}).get("displayName")
         quick_phrases = normalize_quick_phrases(spec.get("quick_phrases"))
         workflow = {"mode": collaboration_model}
@@ -2565,6 +2595,7 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
             icon=icon,
             requires_workspace=requires_workspace,
             quick_phrases=quick_phrases,
+            knowledge_rerank=knowledge_rerank,
         )
 
         return self.create_with_user(

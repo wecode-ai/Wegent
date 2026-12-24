@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 from typing import Any
 
 import httpx
@@ -38,7 +40,12 @@ from shared.models import (
     RemoteTestConnectionRequest,
     RemoteTestConnectionResponse,
 )
-from shared.models.knowledge_runtime_protocol import RemoteIndexAttempt
+from shared.models.knowledge_runtime_protocol import (
+    CANDIDATE_PROTOCOL_VERSION,
+    RemoteCandidateQuery,
+    RemoteCandidateResponse,
+    RemoteIndexAttempt,
+)
 
 
 class IndexSubmissionUnknown(RuntimeError):
@@ -69,6 +76,14 @@ class RemoteRagGatewayError(RuntimeError):
             (429, "index_overloaded"),
             (503, "index_draining"),
         }
+
+
+class CandidateUnsupported(RemoteRagGatewayError):
+    """Only protocol incompatibility permits restarting the ordinary query."""
+
+
+class CandidateOverflow(RemoteRagGatewayError):
+    """A candidate response batch exceeded the shared byte budget."""
 
 
 class RemoteRagGateway:
@@ -190,6 +205,145 @@ class RemoteRagGateway:
                 await asyncio.sleep(2**attempt)
         raise AssertionError("Unreachable index submission state")
 
+    @staticmethod
+    def _candidate_wire_payload(
+        spec: QueryRuntimeSpec, windows: dict[str, int]
+    ) -> dict[str, Any]:
+        payload = RemoteCandidateQuery(
+            protocol=CANDIDATE_PROTOCOL_VERSION,
+            windows=windows,
+            knowledge_base_ids=spec.knowledge_base_ids,
+            user_id=spec.user_id,
+            query=spec.query,
+            search_hints=spec.search_hints,
+            max_results=spec.max_results,
+            deduplicate_by_document=spec.deduplicate_by_document,
+            authorized_resources=spec.authorized_resources or None,
+            knowledge_base_retrieval_overrides=(
+                spec.knowledge_base_retrieval_overrides or None
+            ),
+            scope=spec.scope,
+            metadata_condition=spec.metadata_condition,
+        )
+        return payload.model_dump(mode="json", exclude_none=True)
+
+    def _classify_candidate_error(
+        self, response: httpx.Response, content: bytes
+    ) -> None:
+        if response.status_code in {404, 405}:
+            raise CandidateUnsupported(
+                "Candidate protocol unsupported", status_code=response.status_code
+            )
+        try:
+            payload = json.loads(content)
+        except ValueError:
+            payload = None
+        if response.status_code == 422:
+            details = payload.get("detail") if isinstance(payload, dict) else None
+            if (
+                isinstance(details, list)
+                and details
+                and all(
+                    isinstance(item, dict)
+                    and item.get("type") == "extra_forbidden"
+                    and isinstance(item.get("loc"), list)
+                    and len(item["loc"]) >= 2
+                    and item["loc"][0] == "body"
+                    and item["loc"][1] in {"protocol", "windows"}
+                    for item in details
+                )
+            ):
+                raise CandidateUnsupported(
+                    "Candidate protocol unsupported", status_code=422
+                )
+        error = httpx.Response(response.status_code, content=content)
+        self._raise_remote_error(error)
+
+    async def _read_candidate_stream(
+        self,
+        body: dict[str, Any],
+        headers: dict[str, str],
+        timeout: httpx.Timeout,
+        byte_budget: Any,
+    ) -> tuple[int, bytes, bool]:
+        from app.services.rag.rerank import rerank_runtime_client
+
+        async with rerank_runtime_client().stream(
+            "POST",
+            f"{self._base_url}/internal/rag/candidates",
+            json=body,
+            headers=headers,
+            timeout=timeout,
+        ) as response:
+            data = bytearray()
+            async for chunk in response.aiter_bytes(chunk_size=32768):
+                if not response.is_success:
+                    if len(data) + len(chunk) > 65536:
+                        break
+                elif not byte_budget.consume(len(chunk)):
+                    raise CandidateOverflow("Candidate batch exceeds budget")
+                data.extend(chunk)
+            return response.status_code, bytes(data), response.is_success
+
+    async def query_candidates(
+        self,
+        spec: QueryRuntimeSpec,
+        *,
+        windows: dict[str, int],
+        deadline: float,
+        byte_budget: Any,
+    ) -> RemoteCandidateResponse:
+        """Query the versioned candidate endpoint on a dedicated runtime pool."""
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RemoteRagGatewayError(
+                "Candidate retrieval deadline exceeded", status_code=504
+            )
+        headers = {}
+        if self._auth_token:
+            headers["Authorization"] = f"Bearer {self._auth_token}"
+        body = self._candidate_wire_payload(spec, windows)
+        timeout = httpx.Timeout(remaining, connect=min(0.5, remaining))
+        try:
+            status, content, success = await asyncio.wait_for(
+                self._read_candidate_stream(body, headers, timeout, byte_budget),
+                remaining,
+            )
+        except (CandidateOverflow, RemoteRagGatewayError):
+            raise
+        except asyncio.TimeoutError:
+            raise RemoteRagGatewayError(
+                "Candidate retrieval deadline exceeded", status_code=504
+            ) from None
+        except httpx.RequestError as exc:
+            raise RemoteRagGatewayError(
+                "knowledge_runtime transport error",
+                code="remote_transport_error",
+                retryable=True,
+                details={"path": "/internal/rag/candidates"},
+            ) from exc
+        if not success:
+            response = httpx.Response(status, content=content)
+            self._classify_candidate_error(response, content)
+        try:
+            payload = json.loads(content)
+        except ValueError:
+            raise RemoteRagGatewayError(
+                "Invalid candidate response", status_code=502
+            ) from None
+        if not isinstance(payload, dict):
+            raise RemoteRagGatewayError("Invalid candidate response", status_code=502)
+        if payload.get("protocol") != CANDIDATE_PROTOCOL_VERSION:
+            raise CandidateUnsupported("Candidate protocol version mismatch")
+        if "groups" not in payload or "records" not in payload:
+            raise CandidateUnsupported("Incomplete candidate receipt")
+        try:
+            return RemoteCandidateResponse.model_validate(payload)
+        except ValidationError:
+            raise RemoteRagGatewayError(
+                "Invalid candidate response", status_code=502
+            ) from None
+
     async def query(
         self,
         spec: QueryRuntimeSpec,
@@ -220,11 +374,26 @@ class RemoteRagGateway:
                 **response.model_dump(),
             }
 
-        return await report_query_execution(
+        remaining: float | None = None
+        if spec.query_deadline is not None:
+            remaining = spec.query_deadline - time.monotonic()
+            if remaining <= 0:
+                raise RemoteRagGatewayError(
+                    "Retrieval deadline exceeded", status_code=504
+                )
+        operation = report_query_execution(
             execution_mode="remote",
             spec=spec,
             execute=execute,
         )
+        if remaining is None:
+            return await operation
+        try:
+            return await asyncio.wait_for(operation, remaining)
+        except asyncio.TimeoutError:
+            raise RemoteRagGatewayError(
+                "Retrieval deadline exceeded", status_code=504
+            ) from None
 
     async def delete_document_index(
         self,

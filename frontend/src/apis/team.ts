@@ -5,7 +5,14 @@
 import { apiClient } from './client'
 import { getToken } from './user'
 import { fetchAllPages } from '@wegent/chat-core'
-import type { TeamBot, Team, PaginationParams, TaskType, TeamInputPlaceholder } from '@/types/api'
+import type {
+  TeamBot,
+  Team,
+  PaginationParams,
+  TaskType,
+  TeamInputPlaceholder,
+  TeamKnowledgeRerankPolicy,
+} from '@/types/api'
 import type { CheckRunningTasksResponse } from './common'
 
 // Team Request/Response Types
@@ -24,6 +31,7 @@ export interface CreateTeamRequest {
   inputPlaceholder?: TeamInputPlaceholder | null
   quick_phrases?: string[]
   requires_workspace?: boolean // Whether this team requires a workspace/repository (null = auto-infer from shell)
+  knowledge_rerank?: TeamKnowledgeRerankPolicy | null
 }
 
 export interface TeamIdentityConfirmation {

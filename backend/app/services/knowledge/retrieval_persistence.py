@@ -6,11 +6,12 @@
 
 import json
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy.orm import Session
 
 from app.services.knowledge import subtask_contexts
+from app.services.rag.rerank import RerankAccessDenied, RerankModelUnavailable
 from shared.event_reporting.catalogs.knowledge._common import loaded_scalar
 from shared.event_reporting.catalogs.knowledge.quality import (
     new_quality_execution_id,
@@ -230,11 +231,14 @@ class RetrievalPersistenceService:
         mode: str,
         records: list[dict[str, Any]],
         restricted_mode: bool = False,
+        authorization_check: Callable[[], None] | None = None,
     ) -> None:
         """Persist retrieval results, without failing the main retrieval flow."""
         if not user_subtask_id or not records or user_id is None or user_id < 0:
             return
         try:
+            if authorization_check is not None:
+                authorization_check()
             execution_id = new_quality_execution_id(
                 "knowledge.retrieval.context.recorded"
             )
@@ -263,6 +267,8 @@ class RetrievalPersistenceService:
                     restricted_mode=restricted_mode,
                     execution_id=execution_id,
                 )
+        except (RerankAccessDenied, RerankModelUnavailable):
+            raise
         except Exception as exc:
             logger.warning(
                 "[RAG] Failed to persist retrieval result: subtask_id=%s, user_id=%s, mode=%s, error=%s",

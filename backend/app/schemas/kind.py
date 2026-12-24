@@ -692,6 +692,39 @@ class ModeSpec(BaseModel):
     )
 
 
+class KnowledgeRerankModelRef(BaseModel):
+    """Safe reference to an approved public rerank model."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=256)
+    namespace: str = Field(default="default", min_length=1, max_length=256)
+
+    @field_validator("name", "namespace")
+    @classmethod
+    def normalize_reference_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Rerank model reference must not be blank")
+        return stripped
+
+
+class TeamKnowledgeRerankPolicy(BaseModel):
+    """Agent-level knowledge rerank inheritance, disable or override choice."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["inherit", "disabled", "override"] = "inherit"
+    modelRef: Optional[KnowledgeRerankModelRef] = None
+
+    @model_validator(mode="after")
+    def normalize_policy(self) -> "TeamKnowledgeRerankPolicy":
+        if self.mode == "override":
+            if self.modelRef is None:
+                raise ValueError("Override mode requires modelRef")
+        else:
+            self.modelRef = None
+        return self
+
+
 class TeamSpec(QuickPhraseMixin):
     """Team specification"""
 
@@ -715,6 +748,7 @@ class TeamSpec(QuickPhraseMixin):
         description="Capability Center publication metadata.",
     )
     inputPlaceholder: Optional[TeamInputPlaceholder] = None
+    knowledgeRerank: Optional[TeamKnowledgeRerankPolicy] = None
 
 
 class TeamStatus(Status):

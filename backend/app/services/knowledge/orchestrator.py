@@ -3373,6 +3373,7 @@ class KnowledgeOrchestrator:
         knowledge_base_id: int,
         query: str,
         task_id: int | None = None,
+        execution_subtask_id: int | None = None,
         max_results: int = 10,
         document_ids: Optional[List[int]] = None,
         folder_ids: Optional[List[int]] = None,
@@ -3454,6 +3455,7 @@ class KnowledgeOrchestrator:
                 context_buffer_ratio=context_buffer_ratio,
                 max_direct_chunks=max_direct_chunks,
                 search_hints=search_hints,
+                execution_subtask_id=execution_subtask_id,
             ),
         )
 

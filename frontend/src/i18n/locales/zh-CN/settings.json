@@ -247,6 +247,27 @@
       "zh_placeholder": "中文提示语",
       "en_placeholder": "英文提示语"
     },
+    "knowledge_rerank": {
+      "title": "知识库精排",
+      "description": "选择此智能体继承系统策略、关闭精排，或改用另一个已批准的受信模型。",
+      "mode": "知识库精排模式",
+      "model": "受信精排模型",
+      "model_placeholder": "选择已批准的模型",
+      "loading": "正在加载受信精排模型...",
+      "load_failed": "无法加载受信精排模型。",
+      "system_disabled": "系统知识库精排总开关已关闭，继承模式下不会外发内容。",
+      "inherits_model": "继承系统默认模型：{{model}}",
+      "system_model_unavailable": "系统默认精排模型当前不可用。",
+      "disabled_hint": "此智能体的知识检索将保持原始召回顺序。",
+      "model_required": "请选择受信精排模型，或切换为继承。",
+      "stored_unavailable": "已保存的模型当前未获批准，引用会保留但不会被调用。",
+      "unavailable_model": "{{model}}（不可用）",
+      "modes": {
+        "inherit": "继承系统设置",
+        "disabled": "对此智能体关闭",
+        "override": "使用其他受信模型"
+      }
+    },
     "simple": {
       "description": "设置名称、用途和能力，快速创建一个可直接使用的智能体。",
       "display_name_placeholder": "例如：产品分析助手",

@@ -325,6 +325,7 @@ export function Transfer({
           variant="outline"
           onClick={moveToRight}
           disabled={disabled || leftChecked.length === 0}
+          data-testid="transfer-move-right"
           className="h-8 w-8 p-0"
         >
           {operations[0] === '>' ? <ChevronRight className="h-4 w-4" /> : operations[0]}

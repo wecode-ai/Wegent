@@ -16,6 +16,7 @@ from langchain_core.callbacks import CallbackManagerForToolRun
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field, PrivateAttr
 
+from shared.knowledge_module.ranking import RERANK_ORDER_KEY, has_valid_rerank_order
 from shared.models import SearchHints
 from shared.models.knowledge import KnowledgeBaseScope, KnowledgeBaseToolAccessMode
 
@@ -910,19 +911,20 @@ class KnowledgeBaseTool(BaseTool):
                     )
                     continue
 
-            kb_chunks.setdefault(kb_id, []).append(
-                {
-                    "content": record.get("content", ""),
-                    "source": record.get("title", "Unknown"),
-                    "score": record.get("score"),
-                    "document_id": record.get("document_id"),
-                    "knowledge_base_id": record.get("knowledge_base_id"),
-                    "source_type": record.get("source_type"),
-                    "source_id": source_id,
-                    "source_uri": record.get("source_uri"),
-                    "source_name": record.get("source_name"),
-                }
-            )
+            chunk = {
+                "content": record.get("content", ""),
+                "source": record.get("title", "Unknown"),
+                "score": record.get("score"),
+                "document_id": record.get("document_id"),
+                "knowledge_base_id": record.get("knowledge_base_id"),
+                "source_type": record.get("source_type"),
+                "source_id": source_id,
+                "source_uri": record.get("source_uri"),
+                "source_name": record.get("source_name"),
+            }
+            if record.get(RERANK_ORDER_KEY) is not None:
+                chunk[RERANK_ORDER_KEY] = record[RERANK_ORDER_KEY]
+            kb_chunks.setdefault(kb_id, []).append(chunk)
         return kb_chunks
 
     @staticmethod
@@ -1541,62 +1543,68 @@ class KnowledgeBaseTool(BaseTool):
         Returns:
             JSON string with RAG result
         """
-        # Flatten all chunks and sort by score
+        # Flatten chunks; preserve backend rerank order when provided.
         all_chunks = []
         source_references = []
         source_index = 1
         seen_sources: dict[tuple[Any, str], int] = {}
+        ordered_items = [
+            (kb_id, chunk) for kb_id, chunks in kb_chunks.items() for chunk in chunks
+        ]
+        ranked = has_valid_rerank_order([chunk for _, chunk in ordered_items])
+        if ranked:
+            ordered_items.sort(key=lambda item: item[1][RERANK_ORDER_KEY])
 
-        for kb_id, chunks in kb_chunks.items():
-            for chunk in chunks:
-                source_file = chunk.get("source", "Unknown")
-                source_id = chunk.get("source_id")
-                internal_kb_id = chunk.get("knowledge_base_id")
-                source_key = (source_id or internal_kb_id or kb_id, source_file)
-                source_title = (
-                    self._display_source_title(source_file, source_index)
-                    if redact_source_titles
-                    else source_file
-                )
+        for kb_id, chunk in ordered_items:
+            source_file = chunk.get("source", "Unknown")
+            source_id = chunk.get("source_id")
+            internal_kb_id = chunk.get("knowledge_base_id")
+            source_key = (source_id or internal_kb_id or kb_id, source_file)
+            source_title = (
+                self._display_source_title(source_file, source_index)
+                if redact_source_titles
+                else source_file
+            )
 
-                if source_key not in seen_sources:
-                    seen_sources[source_key] = source_index
-                    source_references.append(
-                        {
-                            "index": source_index,
-                            "title": source_title,
-                            "kb_id": internal_kb_id,
-                            "source_id": source_id,
-                            "source_type": chunk.get("source_type"),
-                            "source_uri": chunk.get("source_uri"),
-                            "source_name": chunk.get("source_name"),
-                        }
-                    )
-                    source_index += 1
-
-                all_chunks.append(
+            if source_key not in seen_sources:
+                seen_sources[source_key] = source_index
+                source_references.append(
                     {
-                        "content": chunk["content"],
-                        "source": (
-                            self._display_source_title(
-                                source_file, seen_sources[source_key]
-                            )
-                            if redact_source_titles
-                            else source_file
-                        ),
-                        "source_index": seen_sources[source_key],
-                        "score": chunk["score"],
-                        "document_id": chunk.get("document_id"),
-                        "knowledge_base_id": internal_kb_id,
+                        "index": source_index,
+                        "title": source_title,
+                        "kb_id": internal_kb_id,
                         "source_id": source_id,
                         "source_type": chunk.get("source_type"),
                         "source_uri": chunk.get("source_uri"),
                         "source_name": chunk.get("source_name"),
                     }
                 )
+                source_index += 1
 
-        # Sort by score (descending)
-        all_chunks.sort(key=lambda x: x.get("score", 0.0) or 0.0, reverse=True)
+            all_chunks.append(
+                {
+                    "content": chunk["content"],
+                    "source": (
+                        self._display_source_title(
+                            source_file, seen_sources[source_key]
+                        )
+                        if redact_source_titles
+                        else source_file
+                    ),
+                    "source_index": seen_sources[source_key],
+                    "score": chunk["score"],
+                    "document_id": chunk.get("document_id"),
+                    "knowledge_base_id": internal_kb_id,
+                    "source_id": source_id,
+                    "source_type": chunk.get("source_type"),
+                    "source_uri": chunk.get("source_uri"),
+                    "source_name": chunk.get("source_name"),
+                }
+            )
+
+        if not ranked:
+            # Sort by score (descending)
+            all_chunks.sort(key=lambda x: x.get("score", 0.0) or 0.0, reverse=True)
 
         # Limit total results
         all_chunks = all_chunks[:max_results]

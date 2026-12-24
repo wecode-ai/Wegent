@@ -16,6 +16,26 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     Option::<T>::deserialize(d).map(Some)
 }
 
+#[derive(Deserialize, Serialize, Clone)]
+pub(super) struct KnowledgeRerankModelRef {
+    pub(super) name: String,
+    #[serde(default = "default_scope")]
+    pub(super) namespace: String,
+}
+
+fn default_knowledge_rerank_mode() -> String {
+    "inherit".into()
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct KnowledgeRerank {
+    #[serde(default = "default_knowledge_rerank_mode")]
+    pub(super) mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) model_ref: Option<KnowledgeRerankModelRef>,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(super) struct Update {
@@ -46,6 +66,8 @@ pub(super) struct Update {
     requires_workspace: Option<Option<bool>>,
     #[serde(deserialize_with = "present")]
     quick_phrases: Option<Option<Vec<String>>>,
+    #[serde(deserialize_with = "present")]
+    pub(super) knowledge_rerank: Option<Option<KnowledgeRerank>>,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +139,8 @@ pub(crate) struct Spec {
     requires_workspace: Option<bool>,
     capability: Option<Map<String, Value>>,
     input_placeholder: Option<Placeholder>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    knowledge_rerank: Option<KnowledgeRerank>,
 }
 #[derive(Deserialize, Serialize, Default)]
 struct Display {
@@ -220,6 +244,14 @@ impl Document {
         if let Some(phrases) = update.quick_phrases {
             spec.quick_phrases = phrases.unwrap_or_default();
         }
+        if let Some(policy) = update.knowledge_rerank {
+            spec.knowledge_rerank = policy.map(|mut value| {
+                if value.mode != "override" {
+                    value.model_ref = None;
+                }
+                value
+            });
+        }
         spec.quick_phrases = spec
             .quick_phrases
             .iter()
@@ -263,6 +295,7 @@ impl Document {
                 requires_workspace: None,
                 capability: None,
                 input_placeholder: None,
+                knowledge_rerank: None,
             },
             status: None,
         };
@@ -292,6 +325,9 @@ impl Document {
             if !field.is_null() && !(key == "displayConfig" && field == serde_json::json!({})) {
                 spec[key] = field;
             }
+        }
+        if let Some(policy) = &self.spec.knowledge_rerank {
+            spec["knowledgeRerank"] = serde_json::to_value(policy).map_err(super::internal)?;
         }
         let mut metadata =
             serde_json::json!({"name":self.metadata.name,"namespace":self.metadata.namespace});

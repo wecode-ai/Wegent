@@ -198,4 +198,22 @@ describe('simple team edit save helpers', () => {
       inputPlaceholder: null,
     })
   })
+
+  it('sends the knowledge rerank policy only when explicitly configured', () => {
+    expect(buildSimpleTeamRequest(teamForm, 42)).not.toHaveProperty('knowledge_rerank')
+    const request = buildSimpleTeamRequest(
+      {
+        ...teamForm,
+        knowledgeRerank: {
+          mode: 'override',
+          modelRef: { name: 'rerank-a', namespace: 'default' },
+        },
+      },
+      42
+    )
+    expect(request.knowledge_rerank).toEqual({
+      mode: 'override',
+      modelRef: { name: 'rerank-a', namespace: 'default' },
+    })
+  })
 })
