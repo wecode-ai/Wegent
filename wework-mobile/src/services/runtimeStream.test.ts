@@ -498,6 +498,44 @@ describe('RuntimeStream', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('notifies personal desktop revocations for file and child reads without crossing project scopes', async () => {
+    const stream = await createStream(config)
+    const revoked = vi.fn()
+    const unsubscribe = stream.subscribeAccessRevoked(revoked)
+    emit.mockImplementation((_name, _payload, ack) =>
+      ack({ ok: false, error: { code: 'remote_control_disabled' } })
+    )
+    await expect(stream.listWork('desktop')).rejects.toMatchObject({
+      code: 'remote_control_disabled',
+    })
+    for (const method of [
+      'runtime.workspace.read',
+      'runtime.projects.browse_directories',
+      'runtime.tasks.transcript',
+    ]) {
+      await expect(stream.request(method, {}, 'desktop')).rejects.toMatchObject({
+        code: 'remote_control_disabled',
+      })
+    }
+    await expect(
+      stream.request(
+        'runtime.tasks.transcript',
+        { projectSession: { projectId: 'project' } },
+        'other'
+      )
+    ).rejects.toThrow()
+    await expect(
+      stream.request(
+        'runtime.tasks.send',
+        { address: { projectSession: { projectId: 'project' } } },
+        'other'
+      )
+    ).rejects.toThrow()
+    unsubscribe()
+    await expect(stream.request('runtime.workspace.read', {}, 'other')).rejects.toThrow()
+    expect(revoked.mock.calls).toEqual([['desktop'], ['desktop'], ['desktop'], ['desktop']])
+  })
+
   it('decodes compressed command output and refuses a corrupted gzip trailer', async () => {
     const bytes = gzipSync(
       strToU8(JSON.stringify({ success: true, exit_code: 0, stdout: '中文 diff', stderr: '' }))
@@ -571,6 +609,58 @@ describe('RuntimeStream', () => {
     expect(await request).toMatchObject({ message: 'device.execute_command 连接已断开' })
     expect(raw.off).toHaveBeenCalledWith('disconnect', expect.any(Function))
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('reads only the selected personal child through the device and rejects mismatched history', async () => {
+    const address = { deviceId: 'desktop', taskId: 'task', threadId: 'parent' }
+    const parent = { ...address, runtime: 'codex', workspacePath: '/repo', turns: [] }
+    const fetch = vi.fn(async () => new Response(JSON.stringify(parent)))
+    vi.stubGlobal('fetch', fetch)
+    const stream = await createStream(config)
+    const api = new RuntimeApi(config, undefined, undefined, stream)
+    emit.mockImplementationOnce((_name, payload, acknowledge) => {
+      expect(payload).toMatchObject({
+        method: 'runtime.tasks.transcript',
+        device_id: address.deviceId,
+        params: {
+          ...address,
+          threadId: 'child',
+          includeFullContent: true,
+          transcriptProtocolVersion: 2,
+        },
+      })
+      acknowledge({
+        ok: true,
+        result: {
+          ...parent,
+          threadId: 'child',
+          turns: [
+            {
+              id: 'turn',
+              status: 'completed',
+              items: [{ id: 'reply', type: 'assistant_text', content: 'Child result' }],
+            },
+          ],
+        },
+      })
+    })
+    const history = await api.getSubagentTranscript(address, 'child')
+    expect(history.messages[0]?.content).toBe('Child result')
+    emit.mockImplementationOnce((_name, _payload, ack) => ack({ ok: true, result: parent }))
+    await expect(api.getSubagentTranscript(address, 'child')).rejects.toThrow('different thread')
+    emit.mockImplementationOnce((_name, _payload, ack) =>
+      ack({ ok: false, error: { code: 'denied', message: 'Access revoked' } })
+    )
+    await expect(api.getSubagentTranscript(address, 'child')).rejects.toMatchObject({
+      code: 'denied',
+    })
+    expect(fetch).not.toHaveBeenCalled()
+    const projectSession = { projectId: 'project', issueId: 'issue' }
+    await expect(
+      api.getSubagentTranscript({ ...address, projectSession }, 'child')
+    ).rejects.toThrow('different thread')
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(address.threadId).toBe('parent')
   })
 
   it('loads transcripts through the Wework runtime request protocol', async () => {

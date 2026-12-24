@@ -23,9 +23,6 @@ import {
   type ViewStyle,
 } from 'react-native'
 
-export const liquidGlassAccentTint = 'rgba(38, 137, 235, 0.68)'
-export const liquidGlassAccentBorder = 'rgba(92, 169, 238, 0.78)'
-
 function nativeLiquidGlassAvailable(): boolean {
   return Platform.OS === 'ios' && isLiquidGlassAvailable() && isGlassEffectAPIAvailable()
 }

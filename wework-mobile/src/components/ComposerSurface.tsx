@@ -206,7 +206,7 @@ function QueueEditor({
 
 const styles = StyleSheet.create({
   group: { position: 'relative' },
-  compact: { marginHorizontal: 36, height: 48, borderRadius: 24, paddingHorizontal: 2 },
+  compact: { marginHorizontal: 14, height: 48, borderRadius: 24, paddingHorizontal: 2 },
   queued: { marginHorizontal: 16, borderRadius: 28, paddingHorizontal: 6, paddingBottom: 2 },
   expanded: {
     marginHorizontal: 12,

@@ -10,7 +10,11 @@ vi.mock('@/services/errorAlerts', () => ({
   showErrorAlert: native.error,
 }))
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
-vi.mock('react-native', () => ({ View: 'View' }))
+vi.mock('react-native', () => ({
+  StyleSheet: { create: (styles: unknown) => styles },
+  TextInput: 'TextInput',
+  View: 'View',
+}))
 vi.mock('react-native-paper', () => ({
   Button: 'Button',
   Dialog: Object.assign('Dialog', { Title: 'Title', Content: 'Content', Actions: 'Actions' }),

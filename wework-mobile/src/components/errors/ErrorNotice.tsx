@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 import { describeMobileError } from '@/domain/errorPresentation'
+import { mobileTokens } from '@/mobileTokens'
 import { copyErrorDetails, showErrorAlert } from '@/services/errorAlerts'
 
 export function ErrorNotice({
@@ -23,24 +24,38 @@ export function ErrorNotice({
   onRetry?: () => void | Promise<unknown>
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const presentation = describeMobileError(error, title, copyMessage)
   const [copied, setCopied] = useState<string>()
   const details = presentation.details
   return (
-    <View testID={testID} style={[styles.notice, { backgroundColor: theme.colors.surfaceVariant }]}>
-      <Ionicons
-        accessible={false}
-        importantForAccessibility="no"
-        name="alert-circle-outline"
-        size={20}
-        color={theme.colors.error}
-      />
+    <View
+      testID={testID}
+      style={[
+        styles.notice,
+        { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
+      ]}
+    >
+      <View style={[styles.iconBadge, { backgroundColor: tokens.compactTagBg }]}>
+        <Ionicons
+          accessible={false}
+          importantForAccessibility="no"
+          name="alert-circle-outline"
+          size={18}
+          color={tokens.danger}
+        />
+      </View>
       <View style={styles.content}>
-        <View accessible accessibilityRole="alert" accessibilityLiveRegion="polite">
-          <Text variant="labelLarge" style={{ color: theme.colors.onSurface }}>
+        <View
+          accessible
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+          style={styles.textGroup}
+        >
+          <Text variant="labelLarge" style={{ color: theme.colors.onSurface, fontWeight: '600' }}>
             {presentation.title}
           </Text>
-          <Text variant="bodyMedium" style={{ color: theme.colors.onSurface }}>
+          <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>
             {presentation.message}
           </Text>
         </View>
@@ -50,7 +65,7 @@ export function ErrorNotice({
               <Pressable
                 accessibilityRole="button"
                 testID={retryTestID}
-                style={styles.action}
+                style={{ ...styles.primaryAction, backgroundColor: tokens.primaryFill }}
                 onPress={() =>
                   Promise.resolve()
                     .then(onRetry)
@@ -59,7 +74,7 @@ export function ErrorNotice({
                     })
                 }
               >
-                <Text variant="labelLarge" style={{ color: theme.colors.primary }}>
+                <Text variant="labelLarge" style={{ color: tokens.primaryInk, fontWeight: '600' }}>
                   重试
                 </Text>
               </Pressable>
@@ -72,12 +87,12 @@ export function ErrorNotice({
                 }
                 accessibilityLiveRegion="polite"
                 testID={detailsTestID}
-                style={styles.action}
+                style={{ ...styles.secondaryAction, backgroundColor: tokens.compactTagBg }}
                 onPress={async () =>
                   setCopied((await copyErrorDetails(details)) ? details : undefined)
                 }
               >
-                <Text variant="labelLarge" style={{ color: theme.colors.primary }}>
+                <Text variant="labelLarge" style={{ color: theme.colors.onSurfaceVariant }}>
                   {copied === details ? '已复制' : '复制详情'}
                 </Text>
               </Pressable>
@@ -94,11 +109,35 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: 10,
+    gap: 12,
     padding: 14,
-    borderRadius: 12,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  content: { flex: 1, minWidth: 0, gap: 4 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 16 },
-  action: { minWidth: 48, minHeight: 48, justifyContent: 'center' },
+  iconBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  content: { flex: 1, minWidth: 0, gap: 10 },
+  textGroup: { gap: 3 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  primaryAction: {
+    minWidth: 48,
+    minHeight: 48,
+    paddingHorizontal: 16,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryAction: {
+    minWidth: 48,
+    minHeight: 48,
+    paddingHorizontal: 16,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 })

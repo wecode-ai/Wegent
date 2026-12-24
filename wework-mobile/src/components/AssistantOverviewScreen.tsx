@@ -2,6 +2,7 @@ import Ionicons from '@expo/vector-icons/Ionicons'
 import { useEffect, useState } from 'react'
 import { ScrollView, StyleSheet, View } from 'react-native'
 import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
+import { mobileTokens } from '@/mobileTokens'
 import { findAssistantDevice, type MobileAssistant } from '@/domain/mobileAssistant'
 import { allWorkspaces } from '@/domain/work'
 import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
@@ -76,7 +77,8 @@ export function AssistantOverviewScreen({
   onBack(): void
   onSettings(): void
 }) {
-  const { colors } = useTheme()
+  const { colors, dark } = useTheme()
+  const tokens = mobileTokens(dark)
   const device = findAssistantDevice(runtime.devices, assistant.deviceId)
   const [activities, setActivities] = useState<Activity[] | null>(null)
   const [failure, setFailure] = useState<unknown>(null)
@@ -106,7 +108,10 @@ export function AssistantOverviewScreen({
   )
 
   return (
-    <View style={[styles.page, { paddingTop: top }]} testID="assistant-overview">
+    <View
+      style={[styles.page, { paddingTop: top, backgroundColor: tokens.canvasMist }]}
+      testID="assistant-overview"
+    >
       <View style={styles.header}>
         <WorkbenchGlassButton label="返回会话" onPress={onBack} testID="assistant-overview-back">
           <Ionicons name="chevron-back" size={25} color={colors.onBackground} />
@@ -126,7 +131,12 @@ export function AssistantOverviewScreen({
               : '未读取到接收状态'}
           </Text>
         </View>
-        <View style={[styles.group, { backgroundColor: colors.surfaceVariant }]}>
+        <View
+          style={[
+            styles.group,
+            { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
+          ]}
+        >
           <Text variant="titleMedium">设备</Text>
           <Text>{device?.name ?? '未绑定或不可用'}</Text>
           {device && (
@@ -173,7 +183,10 @@ export function AssistantOverviewScreen({
         {rows?.map(activity => (
           <View
             key={activity.id}
-            style={[styles.group, { backgroundColor: colors.surfaceVariant }]}
+            style={[
+              styles.group,
+              { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
+            ]}
           >
             <Text>{activity.title}</Text>
             <Text style={{ color: colors.onSurfaceVariant }}>{activity.status}</Text>
@@ -195,6 +208,6 @@ const styles = StyleSheet.create({
   spacer: { width: 44 },
   content: { padding: 22, gap: 14 },
   hero: { alignItems: 'center', gap: 10, paddingVertical: 12 },
-  group: { borderRadius: 20, padding: 16, gap: 5 },
+  group: { borderRadius: 20, borderWidth: StyleSheet.hairlineWidth, padding: 16, gap: 5 },
   filters: { flexDirection: 'row', gap: 10 },
 })

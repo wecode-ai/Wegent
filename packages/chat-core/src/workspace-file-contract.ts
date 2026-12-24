@@ -233,6 +233,54 @@ export function normalizeWorkspaceTextFile(
   }
 }
 
+function parseChunk(output: unknown, requestedOffset: number): WorkspaceFileChunkResponse {
+  const record = requireRecord(output, 'Invalid workspace file chunk response')
+  if (
+    typeof record.path !== 'string' ||
+    typeof record.name !== 'string' ||
+    typeof record.content_base64 !== 'string' ||
+    typeof record.offset !== 'number' ||
+    !Number.isSafeInteger(record.offset) ||
+    record.offset < 0 ||
+    record.offset !== requestedOffset ||
+    typeof record.eof !== 'boolean' ||
+    typeof record.size !== 'number'
+  ) {
+    throw new Error('Invalid workspace file chunk response')
+  }
+
+  return {
+    path: record.path,
+    name: record.name,
+    contentBase64: record.content_base64,
+    offset: requestedOffset,
+    eof: record.eof,
+    size: record.size,
+    modifiedAt: normalizeModifiedAt(record.modified_at, 'Invalid workspace file chunk response'),
+  }
+}
+
+// Unlike workspace reads, task attachment replies must never reveal the host directory.
+export function normalizeTaskAttachmentChunk(
+  output: unknown,
+  requestedPath: string | undefined,
+  offset: number
+): WorkspaceFileChunkResponse {
+  const chunk = parseChunk(output, offset)
+  const name = chunk.name
+  if (
+    !name ||
+    name === '.' ||
+    name === '..' ||
+    /[\\/\0]/.test(name) ||
+    chunk.path !== name ||
+    (requestedPath !== undefined && splitAbsoluteWorkspaceFilePath(requestedPath).fileName !== name)
+  ) {
+    throw new Error('Invalid task attachment chunk response')
+  }
+  return chunk
+}
+
 export function normalizeWorkspaceFileChunk(
   output: unknown,
   requestedFilePath: string,
@@ -242,37 +290,18 @@ export function normalizeWorkspaceFileChunk(
     requestedFilePath,
     'Workspace file path must be absolute'
   )
-  const record = requireRecord(output, 'Invalid workspace file chunk response')
-  if (
-    typeof record.path !== 'string' ||
-    typeof record.name !== 'string' ||
-    typeof record.content_base64 !== 'string' ||
-    typeof record.offset !== 'number' ||
-    typeof record.eof !== 'boolean' ||
-    typeof record.size !== 'number'
-  ) {
-    throw new Error('Invalid workspace file chunk response')
-  }
+  const record = parseChunk(output, requestedOffset)
   const responsePath = normalizeAbsoluteWorkspacePath(
     record.path,
     'Invalid workspace file chunk response'
   )
   const requestedName = normalizedRequestedFilePath.split('/').pop()
-  if (
-    record.name !== requestedName ||
-    responsePath.split('/').pop() !== requestedName ||
-    record.offset !== requestedOffset
-  ) {
+  if (record.name !== requestedName || responsePath.split('/').pop() !== requestedName) {
     throw new Error('Invalid workspace file chunk response')
   }
   return {
+    ...record,
     path: formatRequestedWorkspacePath(normalizedRequestedFilePath, requestedFilePath),
-    name: record.name,
-    contentBase64: record.content_base64,
-    offset: record.offset,
-    eof: record.eof,
-    size: record.size,
-    modifiedAt: normalizeModifiedAt(record.modified_at, 'Invalid workspace file chunk response'),
   }
 }
 

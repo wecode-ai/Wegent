@@ -4,6 +4,7 @@ import { useKeyboardState } from 'react-native-keyboard-controller'
 import { Portal, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
+import { mobileTokens } from '@/mobileTokens'
 import { LiquidGlassSurface } from './LiquidGlass'
 
 export interface MessageMenuAnchor {
@@ -30,6 +31,7 @@ export function MessageContextMenu({
   correction,
 }: MessageContextMenuProps) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const { height, width } = useWindowDimensions()
   const insets = useSafeAreaInsets()
   const keyboardHeight = useKeyboardState(state => (state.isVisible ? state.height : 0))
@@ -59,18 +61,27 @@ export function MessageContextMenu({
         <Pressable
           accessibilityViewIsModal
           onPress={event => event.stopPropagation()}
-          style={[styles.positioner, { left, top, width: widthNeeded }]}
+          style={[
+            styles.positioner,
+            styles.shadow,
+            { left, top, width: widthNeeded, shadowOpacity: theme.dark ? 0.45 : 0.14 },
+          ]}
           testID="message-context-menu"
         >
           <LiquidGlassSurface
             colorScheme={theme.dark ? 'dark' : 'light'}
             fallbackStyle={{
-              backgroundColor: theme.colors.elevation.level3,
-              borderColor: theme.colors.outlineVariant,
+              backgroundColor: theme.dark ? 'rgba(28, 29, 34, 0.96)' : 'rgba(255, 255, 255, 0.96)',
+              borderColor: tokens.cardBorder,
             }}
             glassEffectStyle="regular"
             isInteractive
-            style={styles.glass}
+            style={[
+              styles.glass,
+              {
+                borderColor: theme.dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.08)',
+              },
+            ]}
           >
             <Pressable
               accessibilityLabel="复制消息"
@@ -110,8 +121,19 @@ export function MessageContextMenu({
 
 const styles = StyleSheet.create({
   backdrop: { position: 'absolute', inset: 0 },
-  positioner: { position: 'absolute', width: MENU_WIDTH },
-  glass: { padding: 4, borderRadius: 18, overflow: 'hidden' },
+  positioner: { position: 'absolute', width: MENU_WIDTH, borderRadius: 18 },
+  shadow: {
+    shadowColor: '#000000',
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 8,
+  },
+  glass: {
+    padding: 4,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
   action: {
     height: 44,
     paddingHorizontal: 7,

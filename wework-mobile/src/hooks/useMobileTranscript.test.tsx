@@ -1,12 +1,49 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import React, { createRef } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { MobileTransportError } from '@/services/mobileAbort'
+import { MobileRuntimeCache } from '@/services/runtimeCache'
+import { RuntimeSessionCache } from '@/services/runtimeSessionCache'
 import type { RuntimeStream } from '@/services/runtimeStream'
-import type { RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/runtime'
+import type { ChatMessage, RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/runtime'
 import { useMobileTranscript } from './useMobileTranscript'
 import { setDiagnosticRecording } from '@/services/mobileDiagnostics'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const disk = vi.hoisted(() => ({ directory: '', failCleanup: false, keyWrites: 0, deletes: 0 }))
+vi.mock('expo-crypto', async () => ({ randomUUID: (await import('node:crypto')).randomUUID }))
+vi.mock('expo-secure-store', () => {
+  const data = new Map<string, string>()
+  return {
+    WHEN_UNLOCKED_THIS_DEVICE_ONLY: 1,
+    getItemAsync: async (key: string) => data.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => {
+      disk.keyWrites++
+      data.set(key, value)
+    },
+  }
+})
+vi.mock('expo-file-system/legacy', async () => {
+  const fs = await import('node:fs')
+  return {
+    get cacheDirectory() {
+      return disk.directory
+    },
+    makeDirectoryAsync: (dir: string) => fs.promises.mkdir(dir, { recursive: true }),
+    getInfoAsync: async (path: string) => ({ exists: fs.existsSync(path) }),
+    readAsStringAsync: (path: string) => fs.promises.readFile(path, 'utf8'),
+    writeAsStringAsync: (path: string, body: string) => fs.promises.writeFile(path, body),
+    deleteAsync: async (path: string) => {
+      disk.deletes++
+      if (disk.failCleanup && path.endsWith('/')) throw new Error('cleanup unavailable')
+      await fs.promises.rm(path, { force: true, recursive: true })
+    },
+  }
+})
 
 const first = { deviceId: 'device-1', taskId: 'task-1' }
 const second = { deviceId: 'device-2', taskId: 'task-1' }
@@ -36,8 +73,8 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
   const onError = vi.fn()
   const stream = { getTranscript } as unknown as RuntimeStream
 
-  function Harness() {
-    state = useMobileTranscript(stream, address, onError)
+  function Harness({ cache }: { cache?: Pick<RuntimeSessionCache, 'preview' | 'revokeDevices'> }) {
+    state = useMobileTranscript(stream, address, onError, undefined, cache)
     return null
   }
 
@@ -55,7 +92,18 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     vi.restoreAllMocks()
   })
 
-  async function open(next = first) {
+  function streamText(delta: string) {
+    return act(() =>
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: { subtaskId: 'turn', data: { itemId: 'text', delta, offset: 0 } },
+        },
+      })
+    )
+  }
+  async function open(next: RuntimeTaskAddress = first) {
     await act(() => {
       address.current = next
       state.activate(next)
@@ -215,6 +263,195 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     })
   })
 
+  it('does not populate secure storage or delete absent previews on cold revocation', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'unused-previews-'))
+    disk.directory = folder + '/'
+    try {
+      const { revokeTranscriptPreviews } = await import('@/services/transcriptPreview')
+      const { keyWrites, deletes } = disk
+      await Promise.all(
+        Array.from({ length: 32 }, (_, index) =>
+          revokeTranscriptPreviews('account', 'unused-' + index)
+        )
+      )
+      expect([disk.keyWrites, disk.deletes]).toEqual([keyWrites, deletes])
+    } finally {
+      disk.directory = ''
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+
+  it('restores scoped text on cold open without reviving execution state or hiding live events', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'conversation-cache-'))
+    disk.directory = folder + '/'
+    const session = (id = 1, url = 'https://example.test/api') =>
+      new RuntimeSessionCache(null, new MobileRuntimeCache(url, id))
+    const restart = async () => {
+      await act(() => renderer.unmount())
+      await act(() => {
+        renderer = create(<Harness cache={session()} />)
+      })
+    }
+    try {
+      await restart()
+      getTranscript.mockResolvedValueOnce({
+        ...page('question'),
+        threadId: 'confirmed',
+        messages: [
+          ...page('question').messages,
+          {
+            id: 'reply',
+            subtaskId: 'done',
+            role: 'assistant',
+            content: 'answer',
+            status: 'completed',
+            blocks: [{ id: 'tool', type: 'tool', tool_name: 'exec_command', status: 'done' }],
+          },
+          { id: 'active', role: 'assistant', content: 'unfinished', status: 'streaming' },
+        ],
+      })
+      await load()
+      const listed = { ...first, threadId: 'confirmed' }
+      await open(second)
+      await open(listed)
+      expect(state.messages.at(-1)?.content).toBe('unfinished')
+      const saved = await session().preview(listed)!.read()
+      expect(saved.map(m => m.content)).toEqual(['question', 'answer'])
+      expect(saved[1]).not.toHaveProperty('blocks')
+      expect(await session(2).preview(listed)!.read()).toEqual([])
+      expect(await session(1, 'https://other.test').preview(listed)!.read()).toEqual([])
+      const other = { ...listed, threadId: 'different' }
+      const otherDevice = { ...second, threadId: listed.threadId }
+      expect(await session().preview(otherDevice)!.read()).toEqual([])
+      expect(await session().preview(other)!.read()).toEqual([])
+      await restart()
+      const remote = deferred<RuntimeTranscriptResponse>()
+      await open(listed)
+      await vi.waitFor(() => expect(state.messages).toEqual(saved))
+      getTranscript.mockRejectedValueOnce(new MobileTransportError('timeout'))
+      await act(async () => {
+        await state.reloadTranscript(listed).catch(error => state.fail(listed, error))
+      })
+      expect(state.messages).toEqual(saved)
+      getTranscript.mockReturnValueOnce(remote.promise)
+      let refresh!: Promise<unknown>
+      await act(() => {
+        refresh = state.reloadTranscript(listed)
+      })
+      expect(state.historyLoaded).toBe(false)
+      expect(state.readMessages(listed)).toEqual([])
+      await streamText('Live')
+      expect(state.messages.map(m => m.content)).toEqual(['question', 'answer', 'Live'])
+      await act(async () => {
+        remote.resolve(page('newer'))
+        await refresh
+      })
+      expect(state.messages.map(m => m.content)).toEqual(['newer', 'Live'])
+      expect((await session().preview(listed)!.read()).map(m => m.content)).toEqual(['newer'])
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 60 * 60 * 1000)
+      expect(await session().preview(listed)!.read()).toEqual([])
+      now.mockRestore()
+      const sibling = { ...listed, taskId: 'sibling' }
+      const diskOnly = { ...first, taskId: 'disk-only' }
+      for (const denied of [
+        Object.assign(new Error('revoked'), { code: 'remote_control_disabled' }),
+        Object.assign(new Error('forbidden'), { status: 403 }),
+      ]) {
+        const staleStore = session().preview(diskOnly)!
+        await staleStore.write(saved)
+        await load(otherDevice)
+        await load(sibling)
+        await open(listed)
+        const delayed = deferred<RuntimeTranscriptResponse>()
+        getTranscript.mockReturnValueOnce(delayed.promise)
+        const late = state.reloadTranscript(sibling)
+        getTranscript.mockRejectedValueOnce(denied)
+        await act(async () => {
+          await expect(state.reloadTranscript(listed)).rejects.toBe(denied)
+        })
+        expect(state.messages).toEqual([])
+        delayed.resolve(page('stale'))
+        expect(await late).toBeNull()
+        await staleStore.write(saved)
+        await open(sibling)
+        expect(state.messages).toEqual([])
+        expect(await session().preview(sibling)!.read()).toEqual([])
+        expect(await session().preview(diskOnly)!.read()).toEqual([])
+        expect((await session().preview(otherDevice)!.read()).map(m => m.content)).toEqual([
+          'history',
+        ])
+        await restart()
+        await open(listed)
+        expect(await session().preview(listed)!.read()).toEqual([])
+        getTranscript.mockRejectedValueOnce(new MobileTransportError('timeout'))
+        await act(async () => {
+          await expect(state.reloadTranscript(listed)).rejects.toThrow('timeout')
+        })
+        expect(state.messages).toEqual([])
+        await load(listed)
+        expect((await session().preview(listed)!.read()).map(m => m.content)).toEqual(['history'])
+      }
+      await restart()
+      await act(() => state.retainDevices([first.deviceId, second.deviceId]))
+      disk.failCleanup = true
+      await act(() => state.retainDevices([second.deviceId]))
+      await act(() => state.retainDevices([first.deviceId, second.deviceId]))
+      expect(await session().preview(listed)!.read()).toEqual([])
+      vi.resetModules()
+      const { transcriptPreview } = await import('@/services/transcriptPreview')
+      expect(
+        await transcriptPreview(
+          JSON.stringify(['https://example.test/api', 1, null]),
+          listed
+        )!.read()
+      ).toEqual([])
+      disk.failCleanup = false
+      await load(listed)
+      expect((await session().preview(listed)!.read()).map(m => m.content)).toEqual(['history'])
+      expect((await session().preview(otherDevice)!.read()).map(m => m.content)).toEqual([
+        'history',
+      ])
+      await load(listed)
+      await open(other)
+      expect(state.messages).toEqual([])
+      await open(listed)
+      await act(() => state.forget(listed))
+      expect(await session().preview(listed)!.read()).toEqual([])
+    } finally {
+      disk.failCleanup = false
+      disk.directory = ''
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+
+  it('ignores a delayed disk preview after a fresh response, a live update or revocation', async () => {
+    for (const outcome of ['fresh', 'live', 'revoked']) {
+      const read = deferred<ChatMessage[]>()
+      const identity = { key: 'preview', taskKey: 'task', address: first }
+      const store = {
+        ...identity,
+        read: () => read.promise,
+        write: async () => {},
+      }
+      const cache = { preview: () => store, revokeDevices: vi.fn() }
+      await act(() => renderer.unmount())
+      await act(() => void (renderer = create(<Harness cache={cache} />)))
+      await open()
+      if (outcome === 'fresh') await load()
+      if (outcome === 'live') await streamText('Live')
+      if (outcome === 'revoked') await act(() => state.retainDevices([]))
+      await act(async () => {
+        read.resolve([
+          { id: 'old', role: 'assistant', content: 'old', status: 'completed', createdAt: 1 },
+        ])
+        await read.promise
+      })
+      expect(state.messages.map(m => m.content)).toEqual(
+        outcome === 'fresh' ? ['history'] : outcome === 'live' ? ['Live'] : []
+      )
+    }
+  })
+
   it('shows a cached conversation immediately while a single fresh snapshot loads', async () => {
     await load()
     await open(second)
@@ -360,6 +597,42 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     })
     expect(state.messages.map(message => message.content)).toEqual(['old', 'Live'])
     expect(state.messages.find(message => message.role === 'assistant')?.status).toBe('streaming')
+  })
+
+  it('keeps a live reply last across overlapping history, incomplete refreshes and completion', async () => {
+    const question = { id: 'question', role: 'user', content: 'Question', subtaskId: 'turn' }
+    const running = { ...page('', 'older'), running: true, messages: [question] }
+    await open()
+    await streamText('Live reply')
+    getTranscript.mockResolvedValueOnce(running)
+    await load()
+    expect(state.messages.map(m => m.content)).toEqual(['Question', 'Live reply'])
+    const active = state.messages.at(-1)!
+    const partial = {
+      id: active.id,
+      role: 'assistant',
+      subtaskId: 'turn',
+      status: 'streaming',
+      content: 'Live',
+    }
+    getTranscript.mockResolvedValueOnce({
+      ...page('earlier'),
+      messages: [...page('earlier').messages, partial],
+    })
+    await act(() => state.loadMoreMessagesBefore())
+    expect(state.messages.map(m => m.content)).toEqual(['earlier', 'Question', 'Live reply'])
+    for (const messages of [[question], [question, partial]]) {
+      getTranscript.mockResolvedValueOnce({ ...running, messages })
+      await load()
+      expect(state.messages.at(-1)).toMatchObject({ content: 'Live reply', status: 'streaming' })
+    }
+    getTranscript.mockResolvedValueOnce({
+      ...running,
+      running: false,
+      messages: [question, { ...partial, status: 'completed', content: 'Final' }],
+    })
+    await load()
+    expect(state.messages.map(m => m.content)).toEqual(['earlier', 'Question', 'Final'])
   })
 
   it('keeps a terminal snapshot authoritative over buffered events for that same turn', async () => {

@@ -7,11 +7,19 @@ import { FilePreviewContext, type MobileFilePreviewActions } from './files/FileP
 import { ConversationFollowingContext } from './useConversationReading'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const clipboard = vi.hoisted(() => vi.fn(async (_text: string) => true))
+const copyError = vi.hoisted(() => vi.fn())
+vi.mock('expo-clipboard', () => ({ setStringAsync: clipboard }))
+vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn(async () => undefined) }))
+vi.mock('@/services/errorAlerts', () => ({ showErrorAlert: copyError }))
+const dismissKeyboard = vi.hoisted(() => vi.fn())
 const markdownRenders = vi.hoisted(() => vi.fn())
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
   ActivityIndicator: 'ActivityIndicator',
   Image: 'Image',
+  Keyboard: { dismiss: dismissKeyboard },
   Platform: { OS: 'ios' },
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
@@ -227,7 +235,7 @@ describe('ProcessingTimeline streaming ownership', () => {
     if (renderer) await act(() => renderer!.unmount())
     renderer = undefined
   })
-  const tool = (id: string, status: 'streaming' | 'done'): ChatProcessingBlock => ({
+  const tool = (id: string, status: 'streaming' | 'done' | 'error'): ChatProcessingBlock => ({
     id,
     type: 'tool',
     subtaskId: 'turn',
@@ -371,14 +379,83 @@ describe('ProcessingTimeline streaming ownership', () => {
     expect(groupDetails()).toHaveLength(0)
   })
 
+  it('shows and copies the entire command, keeping line breaks and whitespace after refresh', async () => {
+    const long = '  rg -n "quoted input" ' + 'path/'.repeat(40) + '\n  echo "完成"  '
+    const show = (input: Record<string, string>) =>
+      update(
+        message([
+          { ...tool('shell', 'done'), type: 'tool', toolName: 'exec_command', toolInput: input },
+        ])
+      )
+    await show({ cmd: long })
+    const toggle = renderer!.root.find(node => node.props.testID?.startsWith('tool-group-toggle-'))
+    const copy = () => nodes('tool-command-copy-shell')[0]!
+    expect(nodes('tool-command-scroll-shell')).toHaveLength(0)
+    await act(() => toggle.props.onPress())
+    const scroller = nodes('tool-command-scroll-shell')[0]!
+    expect(scroller.props.horizontal).toBe(true)
+    expect(scroller.findAllByProps({ children: long })).toHaveLength(1)
+    const failure = new Error('Clipboard unavailable')
+    clipboard.mockRejectedValueOnce(failure)
+    await act(async () => {
+      await copy().props.onLongPress()
+    })
+    expect(copyError).toHaveBeenCalledWith(failure, { title: '无法复制命令' })
+    await act(async () => {
+      await copy().props.onLongPress()
+    })
+    expect(clipboard).toHaveBeenLastCalledWith(long)
+    const changed = long + '\necho updated'
+    await show({ command: changed, cwd: '/project' })
+    await act(async () => {
+      await copy().props.onLongPress()
+    })
+    expect(clipboard).toHaveBeenLastCalledWith(changed)
+  })
+
+  it('exposes the latest command during execution and on reopening its completed group', async () => {
+    const command = 'git diff --stat ' + 'nested/'.repeat(25)
+    const shell = (status: 'streaming' | 'done') =>
+      message([
+        {
+          ...tool('live', status),
+          type: 'tool',
+          toolName: 'bash',
+          toolInput: { commandLine: command },
+        },
+      ])
+    await update(shell('streaming'))
+    const toggle = nodes('tool-running-toggle-live')[0]!
+    await act(() => toggle.props.onPress())
+    expect(
+      nodes('tool-command-scroll-live')[0]!.findAllByProps({ children: command })
+    ).toHaveLength(1)
+    await update(shell('done'))
+    expect(nodes('tool-running-toggle-live')).toHaveLength(0)
+    const group = renderer!.root.find(node => node.props.testID?.startsWith('tool-group-toggle-'))
+    await act(() => group.props.onPress())
+    await act(async () => {
+      await nodes('tool-command-copy-live')[0]!.props.onLongPress()
+    })
+    expect(clipboard).toHaveBeenLastCalledWith(command)
+  })
+
   it('keeps consecutive tool calls in one bounded scroll region through live and finished states', async () => {
     const calls = Array.from({ length: 14 }, (_, index) => tool(`tool-${index}`, 'done'))
     await update(message(calls))
     const summary = nodes('processing-segment-toggle')[0]!
     const viewport = nodes('processing-segment-scroll')[0]!
     expect(summary.props.accessibilityState.expanded).toBe(true)
-    expect(viewport.props.style.maxHeight).toBe(112)
+    expect(viewport.props.style.maxHeight).toBe(160)
     expect(viewport.props.nestedScrollEnabled).toBe(true)
+
+    // An ancestor press responder blocks the nested iOS scroller on plain command text.
+    const details = viewport.findByProps({ testID: 'processing-segment-details' })
+    const group = details.find(node => node.props.testID?.startsWith('tool-group-toggle-'))
+    await act(() => group.props.onPress())
+    expect(details.findAllByProps({ children: 'pwd' })).toHaveLength(calls.length)
+    await act(() => details.props.onPress())
+    expect(dismissKeyboard).toHaveBeenCalledOnce()
 
     await act(() => summary.props.onPress())
     expect(nodes('processing-segment-scroll')).toHaveLength(0)
@@ -445,5 +522,17 @@ describe('ProcessingTimeline streaming ownership', () => {
     const changed = [{ ...blocks[0]!, content: 'Corrected introduction' }, blocks[1]!]
     await update(message(changed, 'Tail with additional text'))
     expect(markdownRenders).toHaveBeenCalledWith('Corrected introduction')
+  })
+
+  it('shows an error icon instead of a success checkmark on collapsed failed turns', async () => {
+    const failed = {
+      ...message([tool('first', 'error')], '执行失败。'),
+      status: 'failed' as const,
+    }
+    await update(failed)
+    const toggle = nodes('completed-processing-toggle-message')[0]!
+    const icons = toggle.findAllByType('Icon' as never)
+    expect(icons.some(icon => icon.props.name === 'alert-circle-outline')).toBe(true)
+    expect(icons.some(icon => icon.props.name === 'checkmark-circle-outline')).toBe(false)
   })
 })

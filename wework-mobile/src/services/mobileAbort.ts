@@ -1,3 +1,6 @@
+/** Only local transport failures can keep an already scoped preview visible. */
+export class MobileTransportError extends Error {}
+
 /** React Native's AbortSignal supports aborted and events, not throwIfAborted or reason. */
 export function mobileAbortError(): Error {
   const error = new Error('操作已取消')

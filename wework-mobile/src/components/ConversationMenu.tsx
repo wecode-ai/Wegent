@@ -1,8 +1,9 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import * as Clipboard from 'expo-clipboard'
 import { useEffect, useRef, useState, type ReactElement } from 'react'
-import { BackHandler, Keyboard, View } from 'react-native'
-import { Button, Dialog, Portal, Text, TextInput, useTheme } from 'react-native-paper'
+import { BackHandler, Keyboard, StyleSheet, TextInput, View } from 'react-native'
+import { Button, Dialog, Portal, useTheme } from 'react-native-paper'
+import { mobileTokens } from '@/mobileTokens'
 import type { RuntimeTaskAddress } from '@/types/runtime'
 import { ConversationMenuNative } from './ConversationMenuNative'
 import type { ConversationMenuAction } from './ConversationMenuNative.types'
@@ -36,6 +37,7 @@ interface Props extends ConversationMenuActions {
 
 export function ConversationMenu(props: Props) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const files = useMobileFilePreview()
   const pending = useRef(false)
   const [renaming, setRenaming] = useState(false)
@@ -195,18 +197,35 @@ export function ConversationMenu(props: Props) {
             visible
             onDismiss={dismiss}
             dismissable={!busy}
+            style={{
+              borderRadius: 28,
+              backgroundColor: tokens.cardSurface,
+              borderWidth: 0.5,
+              borderColor: tokens.cardBorder,
+            }}
             testID="conversation-rename-dialog"
           >
-            <Dialog.Title>重命名</Dialog.Title>
-            <Dialog.Content>
-              <TextInput
-                autoFocus
-                accessibilityLabel="会话名称"
-                value={title}
-                onChangeText={setTitle}
-                disabled={busy}
-                testID="conversation-rename-input"
-              />
+            <Dialog.Title style={{ fontWeight: '700' }}>重命名</Dialog.Title>
+            <Dialog.Content style={{ gap: 12 }}>
+              <View
+                style={[
+                  renameInputStyles.field,
+                  { backgroundColor: tokens.compactTagBg, borderColor: tokens.cardBorder },
+                ]}
+              >
+                <TextInput
+                  autoFocus
+                  accessibilityLabel="会话名称"
+                  editable={!busy}
+                  placeholder="输入会话名称"
+                  placeholderTextColor={theme.colors.onSurfaceVariant}
+                  returnKeyType="done"
+                  style={[renameInputStyles.input, { color: theme.colors.onSurface }]}
+                  value={title}
+                  onChangeText={setTitle}
+                  testID="conversation-rename-input"
+                />
+              </View>
               {error ? (
                 <ErrorNotice
                   error={error}
@@ -215,11 +234,23 @@ export function ConversationMenu(props: Props) {
                 />
               ) : null}
             </Dialog.Content>
-            <Dialog.Actions>
-              <Button disabled={busy} onPress={dismiss} testID="conversation-rename-cancel">
+            <Dialog.Actions style={{ gap: 8, paddingBottom: 16, paddingHorizontal: 20 }}>
+              <Button
+                mode="contained-tonal"
+                buttonColor={tokens.compactTagBg}
+                textColor={theme.colors.onSurface}
+                style={{ borderRadius: 22 }}
+                disabled={busy}
+                onPress={dismiss}
+                testID="conversation-rename-cancel"
+              >
                 取消
               </Button>
               <Button
+                mode="contained"
+                buttonColor={tokens.primaryFill}
+                textColor={tokens.primaryInk}
+                style={{ borderRadius: 22 }}
                 disabled={busy || !title.trim()}
                 loading={busy}
                 onPress={() => {
@@ -242,3 +273,18 @@ export function ConversationMenu(props: Props) {
     </>
   )
 }
+
+const renameInputStyles = StyleSheet.create({
+  field: {
+    minHeight: 48,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    justifyContent: 'center',
+  },
+  input: {
+    minHeight: 48,
+    fontSize: 16,
+    paddingVertical: 0,
+  },
+})

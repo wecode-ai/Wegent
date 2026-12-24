@@ -13,6 +13,8 @@ pub(super) struct IndexedTasks {
     #[serde(skip)]
     encoded: HashMap<String, Vec<u8>>,
     #[serde(skip)]
+    pub(super) attachments: HashMap<String, Arc<super::attachment_index::AttachmentIndex>>,
+    #[serde(skip)]
     native_child_results: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -25,6 +27,20 @@ impl std::ops::Deref for IndexedTasks {
 }
 
 impl IndexedTasks {
+    pub(super) fn task_attachment_index(
+        &mut self,
+        id: &str,
+    ) -> Option<(&str, &super::attachment_index::AttachmentIndex, usize)> {
+        let task = self.links.get(id)?;
+        if task.status == "archived" {
+            return None;
+        }
+        let index = self.attachments.entry(id.to_owned()).or_default();
+        let remaining =
+            super::attachment_index::AttachmentIndex::advance(index, &task.runtime_handle);
+        Some((&task.workspace_path, &**index, remaining))
+    }
+
     pub(super) fn insert(&mut self, id: String, task: RuntimeTaskLink) -> Option<RuntimeTaskLink> {
         self.update_native_child_results(&id, native_child_result_keys(&task));
         self.replace_preserving_child_results(id, task)
@@ -37,16 +53,39 @@ impl IndexedTasks {
     ) -> Option<RuntimeTaskLink> {
         task.task_list_connection_events = Default::default();
         self.encoded.remove(&id);
+        self.attachments.remove(&id);
         self.links.insert(id, task)
     }
 
     pub(super) fn remove(&mut self, id: &str) -> Option<RuntimeTaskLink> {
         self.encoded.remove(id);
+        self.attachments.remove(id);
         self.native_child_results.remove(id);
         self.links.remove(id)
     }
 
     pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut RuntimeTaskLink> {
+        self.attachments.remove(id);
+        self.get_mut_preserving_attachments(id)
+    }
+
+    pub(super) fn update_completed_command(
+        &mut self,
+        commands: &mut BackgroundCommands,
+        id: &str,
+        command: &str,
+        update: impl FnMut(&mut serde_json::Map<String, Value>),
+    ) {
+        // Commands only mutate completedTranscriptMessages, never either attachment source.
+        if let Some(link) = self.get_mut_preserving_attachments(id) {
+            commands.update(link, command, update);
+        }
+    }
+
+    pub(super) fn get_mut_preserving_attachments(
+        &mut self,
+        id: &str,
+    ) -> Option<&mut RuntimeTaskLink> {
         self.encoded.remove(id);
         let task = self.links.get_mut(id)?;
         task.task_list_connection_events = Default::default();
@@ -67,6 +106,7 @@ impl IndexedTasks {
 
     pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut RuntimeTaskLink)> {
         self.encoded.clear();
+        self.attachments.clear();
         self.links.iter_mut().map(|(id, task)| {
             task.task_list_connection_events = Default::default();
             (id, task)
@@ -75,6 +115,7 @@ impl IndexedTasks {
 
     pub(super) fn merge(&mut self, tasks: HashMap<String, PersistedRuntimeTask>) {
         self.encoded.clear();
+        self.attachments.clear();
         self.links.retain(|id, _| tasks.contains_key(id));
         for (id, persisted) in tasks {
             if let Some(link) = self.links.get_mut(&id) {

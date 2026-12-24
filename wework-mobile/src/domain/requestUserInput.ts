@@ -1,3 +1,4 @@
+import { activeMessage, recordMessageActivity } from './messageActivity'
 import { UserMessageIndex, userMessageIndices } from './editableGuidance'
 import {
   applyRequestUserInputResponseToBlock,
@@ -37,8 +38,10 @@ export function resolveMobileUserInput(messages: ChatMessage[]): ChatMessage[] {
   }))
   const resolved = resolveAsyncRequestUserInputAnswers(projected)
   const users = new UserMessageIndex()
+  let activeCount = 0
   const next = messages.map((message, index) => {
     users.add(message, index)
+    activeCount += activeMessage(message)
     const toolBlocks = resolved[index]?.blocks
     if (toolBlocks === projected[index]?.blocks) return message
     return {
@@ -49,6 +52,7 @@ export function resolveMobileUserInput(messages: ChatMessage[]): ChatMessage[] {
       }),
     }
   })
+  recordMessageActivity(next, activeCount)
   userMessageIndices.set(next, users)
   return next
 }

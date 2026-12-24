@@ -2,8 +2,12 @@ import { ErrorNotice } from './errors/ErrorNotice'
 import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { TurnFileChangesSummary } from '../../../packages/chat-core/src/runtime'
+import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { chatReducer } from '@/domain/chatReducer'
 import type { ChatMessage, RuntimeTaskAddress } from '@/types/runtime'
+import type { RuntimeApi } from '@/services/runtimeApi'
+import { FilePreviewProvider } from './files/FilePreviewProvider'
 import { ConversationAgentsPill } from './ConversationAgentsPill'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -11,6 +15,7 @@ vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
   Modal: 'Modal',
+  Keyboard: { dismiss: vi.fn() },
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
   View: 'View',
@@ -28,6 +33,13 @@ vi.mock('react-native-safe-area-context', () => ({
 vi.mock('./LiquidGlass', () => ({ LiquidGlassButton: 'GlassButton' }))
 vi.mock('./AssistantMarkdown', () => ({ AssistantMarkdown: 'Markdown' }))
 vi.mock('./ProcessingTimeline', () => ({ ProcessingTimeline: 'Timeline' }))
+
+vi.mock('./files/FileBrowserModal', () => ({ FileBrowserModal: 'FileBrowserModal' }))
+vi.mock('@/services/mobileFileStore', () => ({
+  MobileFileStore: class {
+    dispose = vi.fn()
+  },
+}))
 
 const agent = (id: string, status = 'streaming') => ({
   id: `block-${id}`,
@@ -116,6 +128,8 @@ describe('conversation subagent entry and isolated child view', () => {
     await press('conversation-agents')
     expect(renderer.root.findByType('Modal' as never).props.visible).toBe(true)
     expect(renderer.root.findByType('SafeAreaView' as never).props.edges).toContain('top')
+    expect(find('subagent-main-group')).toBeTruthy()
+    expect(find('subagent-children-group')).toBeTruthy()
     expect(find('subagent-open-active')).toBeTruthy()
     expect(find('subagent-open-done')).toBeTruthy()
     expect(api.getSubagentTranscript).not.toHaveBeenCalled()
@@ -140,6 +154,91 @@ describe('conversation subagent entry and isolated child view', () => {
       'Complete child history'
     )
     expect(address?.threadId).toBe('parent-thread')
+  })
+
+  it('presents child changes in the agent sheet with or without a final reply', async () => {
+    currentMessages = messages(agent('child', 'done'))
+    const source: TurnFileChangesSummary = {
+      version: 1,
+      status: 'active',
+      artifact_id: 'artifact',
+      device_id: 'storage',
+      workspace_path: '/original',
+      file_count: 1,
+      additions: 1,
+      deletions: 0,
+      files: [{ path: 'a.ts', change_type: 'created', additions: 1, deletions: 0, binary: false }],
+      diff: 'diff --git a/a.ts b/a.ts\n+hello',
+    }
+    await act(() => {
+      renderer = create(
+        <FilePreviewProvider
+          api={api as unknown as RuntimeApi}
+          apiBaseUrl="https://example.com/api"
+          target={{ deviceId: 'cloud', taskId: 'parent', path: '/repo' }}
+        >
+          {tree()}
+        </FilePreviewProvider>
+      )
+    })
+    await press('conversation-agents')
+    for (const [status, withReply] of [
+      ['completed', false],
+      ['completed', true],
+      ['failed', false],
+    ] as const) {
+      api.getSubagentTranscript.mockResolvedValueOnce(
+        projectMobileRuntimeTranscript({
+          ...response,
+          messages: [],
+          runtimeTurns: [],
+          turns: [
+            {
+              id: 'turn',
+              status,
+              fileChanges: source,
+              items: withReply
+                ? [
+                    {
+                      id: 'change',
+                      type: 'block',
+                      block: {
+                        id: 'change',
+                        type: 'file_changes',
+                        file_changes: source,
+                        status: 'done',
+                      },
+                    },
+                    { id: 'reply', type: 'assistant_text', content: 'Done' },
+                  ]
+                : [],
+            },
+          ],
+        })
+      )
+      await press('subagent-open-child')
+      const text = renderer.root.findAllByType('Markdown' as never).map(node => node.props.children)
+      expect(text.filter(value => value === 'Live child output')).toHaveLength(withReply ? 0 : 1)
+      if (withReply)
+        expect(renderer.root.findByType('Timeline' as never).props.message.content).toBe('Done')
+      await press('file-changes-toggle')
+      await press('message-file-preview-a.ts')
+      const preview = renderer.root
+        .findByType('Modal' as never)
+        .findByType('FileBrowserModal' as never)
+      expect(preview.props.location.request).toMatchObject({
+        kind: 'diff',
+        summary: source,
+        path: 'a.ts',
+        taskId: 'parent',
+      })
+      if (!withReply) {
+        await act(() => preview.props.onClose())
+        expect(find('subagent-conversation')).toBeTruthy()
+      }
+      await press('subagent-panel-back')
+      expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
+    }
   })
 
   it('keeps failed history visible and supports an explicit retry without modifying parent routing', async () => {
@@ -191,5 +290,41 @@ describe('conversation subagent entry and isolated child view', () => {
     )
     await press('subagent-panel-back')
     expect(find('subagent-overview')).toBeTruthy()
+  })
+
+  it('derives main-agent status from the owning conversation turn instead of subagent activity', async () => {
+    currentMessages = messages(agent('done', 'done'))
+    await act(() => {
+      renderer = create(
+        <ConversationAgentsPill messages={currentMessages} address={address} api={api} running />
+      )
+    })
+    await press('conversation-agents')
+    expect(find('subagent-main-status').props.children).toBe('进行中')
+
+    const failedMessages = chatReducer([], {
+      type: 'replace',
+      messages: [
+        {
+          id: 'parent-message',
+          subtaskId: 'parent-turn',
+          role: 'assistant',
+          content: '',
+          status: 'failed',
+          blocks: [agent('done', 'done')],
+        },
+      ],
+    })
+    await act(() =>
+      renderer.update(
+        <ConversationAgentsPill
+          messages={failedMessages}
+          address={address}
+          api={api}
+          running={false}
+        />
+      )
+    )
+    expect(find('subagent-main-status').props.children).toBe('失败')
   })
 })

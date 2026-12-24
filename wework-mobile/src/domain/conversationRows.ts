@@ -19,7 +19,7 @@ function counted(node: Omit<ProjectNode, 'count'>): ProjectNode {
 
 function buildTree(
   groups: ConversationProjectGroup[],
-  collapsed: ReadonlySet<string>,
+  isExpanded: (key: string) => boolean,
   positions: Map<string, number>,
   start = 0,
   end = groups.length
@@ -31,9 +31,9 @@ function buildTree(
   return counted({
     group,
     index,
-    expanded: !collapsed.has(group.key),
-    left: buildTree(groups, collapsed, positions, start, index),
-    right: buildTree(groups, collapsed, positions, index + 1, end),
+    expanded: isExpanded(group.key),
+    left: buildTree(groups, isExpanded, positions, start, index),
+    right: buildTree(groups, isExpanded, positions, index + 1, end),
   })
 }
 
@@ -43,37 +43,63 @@ function toggle(node: ProjectNode, index: number): ProjectNode {
   return counted({ ...node, [side]: toggle(node[side]!, index) })
 }
 
-function collectCollapsed(node: ProjectNode | undefined, keys: Set<string>) {
-  if (!node) return
-  if (node.expanded) keys.delete(node.group.key)
-  else keys.add(node.group.key)
-  collectCollapsed(node.left, keys)
-  collectCollapsed(node.right, keys)
-}
-
 export interface ProjectRows {
   groups: ConversationListPresentation
-  collapsed: ReadonlySet<string>
+  scope: string
+  expandedKeys: ReadonlySet<string>
+  search?: { query: string; collapsedKeys: ReadonlySet<string> }
   positions: ReadonlyMap<string, number>
   pinned?: ProjectNode
   projects?: ProjectNode
 }
 
+// Snapshot only when rebuilding the tree, never on a project or section tap.
+// Retain choices for projects temporarily hidden by a device or search filter.
+function snapshotChoices(rows: ProjectRows): ReadonlySet<string> {
+  const keys = new Set(rows.search?.collapsedKeys ?? rows.expandedKeys)
+  const defaultExpanded = Boolean(rows.search)
+  function visit(node: ProjectNode | undefined) {
+    if (!node) return
+    if (node.expanded === defaultExpanded) keys.delete(node.group.key)
+    else keys.add(node.group.key)
+    visit(node.left)
+    visit(node.right)
+  }
+  visit(rows.pinned)
+  visit(rows.projects)
+  return keys
+}
+
 export function buildProjectRows(
   groups: ConversationListPresentation,
-  previous?: ProjectRows
+  previous?: ProjectRows,
+  query = '',
+  scope = ''
 ): ProjectRows {
-  // Preserve the choices for projects temporarily hidden by a device or search filter.
-  const collapsed = new Set(previous?.collapsed)
-  collectCollapsed(previous?.pinned, collapsed)
-  collectCollapsed(previous?.projects, collapsed)
+  const prior = previous?.scope === scope ? previous : undefined
+  const expandedKeys = !prior
+    ? new Set<string>()
+    : prior.search
+      ? prior.expandedKeys
+      : snapshotChoices(prior)
+  // Search reveals matches without overwriting the normal project expansion state.
+  const search = query
+    ? {
+        query,
+        collapsedKeys: prior?.search?.query === query ? snapshotChoices(prior) : new Set<string>(),
+      }
+    : undefined
+  const isExpanded = (key: string) =>
+    search ? !search.collapsedKeys.has(key) : expandedKeys.has(key)
   const positions = new Map<string, number>()
   return {
     groups,
-    collapsed,
+    scope,
+    expandedKeys,
+    search,
     positions,
-    pinned: buildTree(groups.pinnedProjects, collapsed, positions),
-    projects: buildTree(groups.projects, collapsed, positions),
+    pinned: buildTree(groups.pinnedProjects, isExpanded, positions),
+    projects: buildTree(groups.projects, isExpanded, positions),
   }
 }
 
@@ -86,7 +112,12 @@ export function toggleProjectRow(rows: ProjectRows, key: string): ProjectRows {
 
 export type ConversationRow =
   | { type: 'project'; group: ConversationProjectGroup; expanded: boolean }
-  | { type: 'conversation'; conversation: ConversationItem }
+  | {
+      type: 'conversation'
+      conversation: ConversationItem
+      projectKey?: string
+      childIndex?: number
+    }
 
 export function projectRowAt(node: ProjectNode, offset: number): ConversationRow {
   const local = offset - (node.left?.count ?? 0)
@@ -94,6 +125,11 @@ export function projectRowAt(node: ProjectNode, offset: number): ConversationRow
   if (local === 0) return { type: 'project', group: node.group, expanded: node.expanded }
   const children = node.expanded ? node.group.conversations.length : 0
   if (local <= children)
-    return { type: 'conversation', conversation: node.group.conversations[local - 1]! }
+    return {
+      type: 'conversation',
+      conversation: node.group.conversations[local - 1]!,
+      projectKey: node.group.key,
+      childIndex: local - 1,
+    }
   return projectRowAt(node.right!, local - children - 1)
 }

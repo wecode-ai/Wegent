@@ -1,7 +1,17 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useState, type ReactNode } from 'react'
-import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native'
-import { Menu, Text, useTheme } from 'react-native-paper'
+import { useState, type ReactElement, type ReactNode } from 'react'
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from 'react-native'
+import { Menu, Portal, Text, useTheme } from 'react-native-paper'
+import Animated, { ZoomIn } from 'react-native-reanimated'
+import { SafeAreaView } from 'react-native-safe-area-context'
+import { mobileTokens } from '@/mobileTokens'
 import { LiquidGlassButton, LiquidGlassSurface } from '../LiquidGlass'
 import { ErrorNotice } from '../errors/ErrorNotice'
 
@@ -34,116 +44,241 @@ export function FileBrowserHeader({
   share?: FileMenuAction
 }) {
   const theme = useTheme()
-  const { width, height } = useWindowDimensions()
+  const tokens = mobileTokens(theme.dark)
+  const { height } = useWindowDimensions()
+  const centeredMenu = !onBack && Platform.OS === 'ios'
+  const [trailingWidth, setTrailingWidth] = useState(60)
+  const [headerHeight, setHeaderHeight] = useState(0)
   const [visible, setVisible] = useState(false)
   return (
-    <View style={styles.header} testID="file-browser-header">
-      {onBack ? (
-        <FileGlassAction
-          label="返回"
-          icon="chevron-back"
-          testID="file-preview-back"
-          onPress={onBack}
-        />
-      ) : (
-        <View style={styles.headerSpacer} />
-      )}
-      <View style={[styles.title, !onBack && styles.centeredTitle]}>
-        <Menu
-          visible={visible}
-          onDismiss={() => setVisible(false)}
-          anchorPosition="bottom"
-          statusBarHeight={0}
-          contentStyle={[
-            styles.menu,
-            { width: Math.min(320, width - 32), backgroundColor: theme.colors.elevation.level2 },
-          ]}
-          anchor={
-            <Pressable
-              onPress={() => setVisible(value => !value)}
-              accessibilityRole="button"
-              accessibilityLabel={`${title}，更多文件操作`}
-              testID="file-preview-more"
-              style={[styles.titleButton, !onBack && styles.centeredTitle]}
-            >
-              <View style={styles.titleRow}>
+    <View
+      style={styles.headerWrapper}
+      testID="file-browser-header"
+      onLayout={
+        centeredMenu ? event => setHeaderHeight(event.nativeEvent.layout.height) : undefined
+      }
+    >
+      <View style={styles.grabberRow}>
+        <View style={[styles.grabber, { backgroundColor: tokens.sheetHandle }]} />
+      </View>
+      <View style={styles.header}>
+        {onBack ? (
+          <FileGlassAction
+            label="返回"
+            icon="chevron-back"
+            testID="file-preview-back"
+            onPress={onBack}
+          />
+        ) : (
+          <View style={{ width: trailingWidth }} />
+        )}
+        <View style={[styles.title, !onBack && styles.centeredTitle]}>
+          <FileTitleMenu
+            visible={visible}
+            onDismiss={() => setVisible(false)}
+            centered={centeredMenu}
+            top={headerHeight}
+            anchor={
+              <Pressable
+                onPress={() => setVisible(value => !value)}
+                accessibilityRole="button"
+                accessibilityLabel={`${title}，更多文件操作`}
+                testID="file-preview-more"
+                style={[styles.titleButton, !onBack && styles.centeredTitle]}
+              >
+                <View style={styles.titleRow}>
+                  <Text
+                    variant="titleMedium"
+                    style={styles.titleText}
+                    numberOfLines={1}
+                    ellipsizeMode="middle"
+                    testID="file-preview-title"
+                  >
+                    {title}
+                  </Text>
+                  {!onBack && subtitle ? (
+                    <Ionicons name="chevron-down" size={16} color={theme.colors.onSurface} />
+                  ) : null}
+                </View>
+                {subtitle}
+              </Pressable>
+            }
+          >
+            <ScrollView style={{ maxHeight: height * 0.65 }} keyboardShouldPersistTaps="handled">
+              <View style={styles.metadata}>
                 <Text
-                  variant="titleMedium"
-                  style={styles.titleText}
-                  numberOfLines={1}
-                  ellipsizeMode="middle"
-                  testID="file-preview-title"
+                  selectable
+                  variant="bodySmall"
+                  style={{ color: theme.colors.onSurfaceVariant }}
+                  testID="file-preview-full-path"
                 >
-                  {title}
+                  {path}
                 </Text>
-                {!onBack && subtitle ? (
-                  <Ionicons name="chevron-down" size={16} color={theme.colors.onSurface} />
+                {detail ? (
+                  <Text variant="labelSmall" style={{ color: theme.colors.onSurfaceVariant }}>
+                    {detail}
+                  </Text>
                 ) : null}
               </View>
-              {subtitle}
-            </Pressable>
+              {actions.map(action => (
+                <Menu.Item
+                  key={action.testID}
+                  testID={action.testID}
+                  title={action.label}
+                  titleStyle={theme.fonts.bodyMedium}
+                  disabled={action.disabled}
+                  accessibilityState={{
+                    disabled: Boolean(action.disabled),
+                    checked: action.selected,
+                  }}
+                  style={styles.menuItem}
+                  contentStyle={styles.menuLabel}
+                  leadingIcon={({ size, color }) => (
+                    <Ionicons name={action.icon} size={size} color={color} />
+                  )}
+                  trailingIcon={action.selected ? 'check' : undefined}
+                  onPress={() => {
+                    setVisible(false)
+                    action.onPress()
+                  }}
+                />
+              ))}
+            </ScrollView>
+          </FileTitleMenu>
+        </View>
+        <View
+          style={styles.trailingActions}
+          onLayout={
+            centeredMenu ? event => setTrailingWidth(event.nativeEvent.layout.width) : undefined
           }
         >
-          <ScrollView style={{ maxHeight: height * 0.65 }} keyboardShouldPersistTaps="handled">
-            <View style={styles.metadata}>
-              <Text
-                selectable
-                variant="bodySmall"
-                style={{ color: theme.colors.onSurfaceVariant }}
-                testID="file-preview-full-path"
+          {share ? (
+            <LiquidGlassSurface
+              colorScheme={theme.dark ? 'dark' : 'light'}
+              fallbackStyle={{
+                backgroundColor: tokens.cardSurface,
+                borderColor: tokens.cardBorder,
+              }}
+              style={styles.headerCapsule}
+              testID="file-preview-share-close"
+            >
+              <FileAction {...share} />
+              <Pressable
+                accessibilityLabel="关闭文件"
+                accessibilityRole="button"
+                onPress={onClose}
+                style={({ pressed }) => [styles.capsuleDoneButton, pressed && { opacity: 0.65 }]}
+                testID="file-preview-close"
               >
-                {path}
-              </Text>
-              {detail ? (
-                <Text variant="labelSmall" style={{ color: theme.colors.onSurfaceVariant }}>
-                  {detail}
-                </Text>
-              ) : null}
-            </View>
-            {actions.map(action => (
-              <Menu.Item
-                key={action.testID}
-                testID={action.testID}
-                title={action.label}
-                titleStyle={theme.fonts.bodyMedium}
-                disabled={action.disabled}
-                accessibilityState={{
-                  disabled: Boolean(action.disabled),
-                  checked: action.selected,
-                }}
-                style={styles.menuItem}
-                leadingIcon={({ size, color }) => (
-                  <Ionicons name={action.icon} size={size} color={color} />
-                )}
-                trailingIcon={action.selected ? 'check' : undefined}
-                onPress={() => {
-                  setVisible(false)
-                  action.onPress()
-                }}
-              />
-            ))}
-          </ScrollView>
-        </Menu>
+                <Text style={[styles.doneLabel, { color: theme.colors.onSurface }]}>完成</Text>
+              </Pressable>
+            </LiquidGlassSurface>
+          ) : (
+            <LiquidGlassButton
+              accessibilityLabel="关闭文件"
+              colorScheme={theme.dark ? 'dark' : 'light'}
+              contentStyle={styles.doneButtonContent}
+              fallbackStyle={{
+                backgroundColor: tokens.cardSurface,
+                borderColor: tokens.cardBorder,
+              }}
+              onPress={onClose}
+              style={styles.doneButton}
+              testID="file-preview-close"
+            >
+              <Text style={[styles.doneLabel, { color: theme.colors.onSurface }]}>完成</Text>
+            </LiquidGlassButton>
+          )}
+        </View>
       </View>
-      {share ? (
-        <LiquidGlassSurface
-          colorScheme={theme.dark ? 'dark' : 'light'}
-          fallbackStyle={{ backgroundColor: theme.colors.elevation.level2 }}
-          style={styles.headerCapsule}
-          testID="file-preview-share-close"
-        >
-          <FileAction {...share} />
-          <FileAction label="关闭文件" icon="close" testID="file-preview-close" onPress={onClose} />
-        </LiquidGlassSurface>
-      ) : (
-        <FileGlassAction
-          label="关闭文件"
-          icon="close"
-          testID="file-preview-close"
-          onPress={onClose}
-        />
-      )}
     </View>
+  )
+}
+
+// Mount the native effect with a nonzero scale from the first frame.
+const fileMenuEntry = ZoomIn.duration(180).withInitialValues({ scale: 0.94 })
+
+function FileTitleMenu({
+  anchor,
+  visible,
+  onDismiss,
+  centered,
+  top,
+  children,
+}: {
+  anchor: ReactElement
+  visible: boolean
+  onDismiss: () => void
+  centered: boolean
+  top: number
+  children: ReactNode
+}) {
+  const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
+  const { width } = useWindowDimensions()
+  const fallback = { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder }
+
+  if (!centered) {
+    return (
+      <Menu
+        anchor={anchor}
+        visible={visible}
+        onDismiss={onDismiss}
+        anchorPosition="bottom"
+        style={styles.menuPosition}
+        statusBarHeight={0}
+        contentStyle={[styles.menu, fallback, { width: Math.min(320, width - 32) }]}
+      >
+        {children}
+      </Menu>
+    )
+  }
+
+  // The header starts at the top of the iOS sheet. Keep the title and menu
+  // on the same safe-area centerline, including during the opening animation.
+  return (
+    <>
+      {anchor}
+      {visible ? (
+        <Portal>
+          <View
+            style={StyleSheet.absoluteFill}
+            accessibilityViewIsModal
+            onAccessibilityEscape={onDismiss}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="关闭文件操作菜单"
+              testID="file-menu-dismiss"
+              style={StyleSheet.absoluteFill}
+              onPress={onDismiss}
+            />
+            <SafeAreaView
+              edges={['left', 'right', 'bottom']}
+              pointerEvents="box-none"
+              style={styles.menuArea}
+            >
+              <View pointerEvents="box-none" style={[styles.menuBounds, { marginTop: top }]}>
+                <Animated.View
+                  entering={fileMenuEntry}
+                  style={[styles.menuAnchor, theme.dark ? styles.darkMenu : styles.lightMenu]}
+                >
+                  <LiquidGlassSurface
+                    colorScheme={theme.dark ? 'dark' : 'light'}
+                    fallbackStyle={fallback}
+                    isInteractive={false}
+                    style={styles.glassMenu}
+                    testID="file-title-menu"
+                  >
+                    {children}
+                  </LiquidGlassSurface>
+                </Animated.View>
+              </View>
+            </SafeAreaView>
+          </View>
+        </Portal>
+      ) : null}
+    </>
   )
 }
 
@@ -208,12 +343,13 @@ export function FileSegments<T extends string>({
   onChange: (value: T) => void
 }) {
   const theme = useTheme()
+  const trackBg = theme.dark ? 'rgba(118, 118, 128, 0.28)' : 'rgba(118, 118, 128, 0.14)'
+  const selectedBg = theme.dark ? '#2c2c2e' : '#ffffff'
+  const selectedBorder = theme.dark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.06)'
+  const inactiveText = theme.dark ? 'rgba(255, 255, 255, 0.68)' : 'rgba(0, 0, 0, 0.62)'
   return (
     <View style={styles.segments}>
-      <View
-        pointerEvents="none"
-        style={[styles.segmentTrack, { backgroundColor: theme.colors.surfaceVariant }]}
-      />
+      <View pointerEvents="none" style={[styles.segmentTrack, { backgroundColor: trackBg }]} />
       {items.map(item => (
         <Pressable
           key={item.value}
@@ -226,14 +362,17 @@ export function FileSegments<T extends string>({
           <View
             style={[
               styles.segmentLabel,
-              value === item.value && { backgroundColor: theme.colors.background },
+              value === item.value && [
+                styles.segmentSelected,
+                { backgroundColor: selectedBg, borderColor: selectedBorder },
+              ],
             ]}
           >
             <Text
               variant="bodyMedium"
               style={{
-                color:
-                  value === item.value ? theme.colors.onSurface : theme.colors.onSurfaceVariant,
+                fontWeight: value === item.value ? '600' : '500',
+                color: value === item.value ? theme.colors.onSurface : inactiveText,
               }}
             >
               {item.label}
@@ -313,6 +452,7 @@ export function FileTextAction({
   primary?: boolean
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   return (
     <Pressable
       testID={testID}
@@ -320,13 +460,18 @@ export function FileTextAction({
       onPress={onPress}
       style={({ pressed }) => [
         styles.textAction,
-        primary && { backgroundColor: theme.colors.primary },
+        primary
+          ? { backgroundColor: tokens.primaryFill }
+          : { backgroundColor: tokens.compactTagBg },
         pressed && { opacity: 0.7 },
       ]}
     >
       <Text
         variant="labelMedium"
-        style={{ color: primary ? theme.colors.onPrimary : theme.colors.onSurfaceVariant }}
+        style={{
+          fontWeight: '600',
+          color: primary ? tokens.primaryInk : theme.colors.onSurface,
+        }}
       >
         {label}
       </Text>
@@ -335,29 +480,54 @@ export function FileTextAction({
 }
 
 const styles = StyleSheet.create({
+  headerWrapper: {
+    paddingTop: 10,
+  },
+  grabberRow: {
+    alignItems: 'center',
+    paddingBottom: 2,
+  },
+  grabber: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+  },
   header: {
-    height: 68,
+    height: 54,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 8,
-    gap: 12,
+    paddingHorizontal: 14,
+    paddingBottom: 6,
+    gap: 10,
   },
-  headerSpacer: { width: 44 },
+  trailingActions: { minWidth: 60, alignItems: 'flex-end', justifyContent: 'center' },
   title: { flex: 1, minWidth: 0 },
   centeredTitle: { alignItems: 'center' },
   titleButton: { minHeight: 44, justifyContent: 'center' },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   titleText: { fontWeight: '600', flexShrink: 1 },
   headerCapsule: {
-    width: 100,
-    height: 44,
-    borderRadius: 22,
+    height: 36,
+    paddingHorizontal: 4,
+    borderRadius: 18,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-around',
+    gap: 2,
   },
+  capsuleDoneButton: {
+    minHeight: 32,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  doneButton: { height: 34, borderRadius: 17, overflow: 'hidden' },
+  doneButtonContent: {
+    height: 34,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  doneLabel: { fontSize: 15, fontWeight: '600', letterSpacing: -0.2 },
   glassAction: { width: 44, height: 44, borderRadius: 22 },
   largeGlassAction: { width: 48, height: 48, borderRadius: 24 },
   action: {
@@ -367,19 +537,45 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  menu: { borderRadius: 12, paddingVertical: 4 },
-  menuItem: { minHeight: 44, borderRadius: 8, marginHorizontal: 4 },
+  menuArea: { flex: 1 },
+  menuBounds: { flex: 1, alignItems: 'center', marginHorizontal: 16, marginBottom: 16 },
+  menuAnchor: {
+    width: '100%',
+    maxWidth: 320,
+    flexShrink: 1,
+    transformOrigin: 'center top',
+    borderRadius: 18,
+    shadowColor: '#000000',
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  // Keep labels legible even when UIKit has not drawn the glass backdrop.
+  lightMenu: { backgroundColor: 'rgba(255, 255, 255, 0.92)', shadowOpacity: 0.14 },
+  darkMenu: { backgroundColor: 'rgba(23, 24, 28, 0.92)', shadowOpacity: 0.45 },
+  glassMenu: { borderRadius: 18, overflow: 'hidden', paddingVertical: 4, flexShrink: 1 },
+  menuPosition: { left: 16, right: 16, alignItems: 'center' },
+  menu: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, paddingVertical: 4 },
+  menuItem: { minHeight: 44, borderRadius: 10, marginHorizontal: 4, maxWidth: '100%' },
+  menuLabel: { flex: 1, minWidth: 0, maxWidth: '100%' },
   metadata: { paddingHorizontal: 16, paddingVertical: 12, gap: 4 },
   previewModes: { alignSelf: 'center', width: 200, maxWidth: '100%', paddingBottom: 8 },
   segments: { flexDirection: 'row', position: 'relative' },
   segmentTrack: { position: 'absolute', top: 6, bottom: 6, left: 0, right: 0, borderRadius: 22 },
-  segment: { flex: 1, minWidth: 64, minHeight: 44, paddingHorizontal: 2, paddingVertical: 8 },
+  segment: { flex: 1, minWidth: 64, minHeight: 44, paddingHorizontal: 3, paddingVertical: 8 },
   segmentLabel: {
     flex: 1,
     borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 12,
+  },
+  segmentSelected: {
+    borderWidth: StyleSheet.hairlineWidth,
+    shadowColor: '#000000',
+    shadowOpacity: 0.12,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 1.5 },
+    elevation: 2,
   },
   error: { width: '100%', alignItems: 'center', padding: 24, gap: 12 },
   compactError: { paddingHorizontal: 16, paddingVertical: 12, gap: 4 },

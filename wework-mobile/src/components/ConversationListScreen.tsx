@@ -1,22 +1,28 @@
 import type { ConversationMenuActions } from './ConversationMenu'
-import { ConversationListRow } from './ConversationListRow'
-import { ConversationDeviceStrip } from './ConversationDeviceStrip'
+import { ConversationDrawerAction } from './ConversationDrawerAction'
+import { ConversationListRow, type GroupedCardPosition } from './ConversationListRow'
+import { AnimatedFolderIcon, AnimatedSectionChevron } from './FolderToggleIcons'
 import { ProjectMenu, type ProjectMenuActions } from './ProjectMenu'
 import type { RuntimeFailureAction } from '@/hooks/useRuntimeFailures'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useIsFocused } from '@react-navigation/native'
 import type { GlassColorScheme } from 'expo-glass-effect'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { LinearGradient } from 'expo-linear-gradient'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
+  AccessibilityInfo,
+  Animated,
   BackHandler,
-  VirtualizedList,
   Keyboard,
+  PanResponder,
   Platform,
   Pressable,
   RefreshControl,
   StyleSheet,
   TextInput,
+  useWindowDimensions,
   View,
+  VirtualizedList,
 } from 'react-native'
 import { KeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-controller'
 import { ActivityIndicator, Portal, Text, useTheme, type MD3Theme } from 'react-native-paper'
@@ -39,12 +45,14 @@ import {
   DRAWER_HEADER_HORIZONTAL_INSET,
   drawerBottomOffset,
   drawerTopPadding,
+  sidebarDrawerWidth,
 } from '@/domain/drawerLayout'
 import {
   mobileCreatableDevices,
   mobileProjectCreatableDevices,
   onlineDevicesFirst,
 } from '@/domain/deviceOrdering'
+import { mobileTokens, type MobileTokens } from '@/mobileTokens'
 import type {
   ConversationItem,
   DeviceInfo,
@@ -110,10 +118,24 @@ const sections = [
   { section: 'tasks', title: '任务' },
 ] as const
 type DrawerSection = (typeof sections)[number]['section']
+type GroupedRowMeta = {
+  cardPosition: GroupedCardPosition
+  showSeparator: boolean
+  pinnedSection?: boolean
+  sectionKey?: DrawerSection
+  sectionIndex?: number
+}
 type DrawerItem =
-  | ConversationRow
+  | (ConversationRow & GroupedRowMeta)
   | { type: 'section'; section: DrawerSection; title: string; expanded: boolean }
   | { type: 'empty' }
+
+function cardPositionFor(index: number, total: number): GroupedCardPosition {
+  if (total <= 1) return 'single'
+  if (index === 0) return 'first'
+  if (index === total - 1) return 'last'
+  return 'middle'
+}
 
 function drawerData(rows: ProjectRows, collapsed: ReadonlySet<DrawerSection>) {
   const { groups } = rows
@@ -145,13 +167,43 @@ function drawerItemAt(
       continue
     }
     if (section === 'tasks')
-      return { type: 'conversation', conversation: groups.standalone[index]! }
+      return {
+        type: 'conversation',
+        conversation: groups.standalone[index]!,
+        cardPosition: cardPositionFor(index, counts.tasks),
+        showSeparator: index > 0,
+        sectionKey: 'tasks',
+        sectionIndex: index,
+      }
     if (section === 'pinned') {
+      const cardPosition = cardPositionFor(index, counts.pinned)
       if (index < groups.pinned.length)
-        return { type: 'conversation', conversation: groups.pinned[index]! }
-      index -= groups.pinned.length
+        return {
+          type: 'conversation',
+          conversation: groups.pinned[index]!,
+          cardPosition,
+          showSeparator: index > 0,
+          pinnedSection: true,
+          sectionKey: 'pinned',
+          sectionIndex: index,
+        }
+      const row = projectRowAt(rows.pinned!, index - groups.pinned.length)
+      return {
+        ...row,
+        cardPosition,
+        showSeparator: index > 0 && row.type === 'project',
+        sectionKey: 'pinned',
+        sectionIndex: index,
+      }
     }
-    return projectRowAt(rows[section]!, index)
+    const row = projectRowAt(rows.projects!, index)
+    return {
+      ...row,
+      cardPosition: cardPositionFor(index, counts.projects),
+      showSeparator: index > 0 && row.type === 'project',
+      sectionKey: 'projects',
+      sectionIndex: index,
+    }
   }
   return { type: 'empty' }
 }
@@ -174,12 +226,13 @@ const searchVerticalInset = (44 - SEARCH_LINE_HEIGHT) / 2
 
 export function ConversationListScreen(props: ConversationListScreenProps) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const insets = useSafeAreaInsets()
   const navigationFocused = useIsFocused()
   const focused = navigationFocused && (props.active ?? true)
   const recording = useSyncExternalStore(subscribeDiagnostics, diagnosticsEnabled)
   const keyboardVisible = useKeyboardState(state => state.isVisible)
-  const styles = useMemo(() => createStyles(theme.colors), [theme.colors])
+  const styles = useMemo(() => createStyles(theme.colors, tokens), [theme.colors, tokens])
   const glassColorScheme: GlassColorScheme = theme.dark ? 'dark' : 'light'
   const [actionsVisible, setActionsVisible] = useState(false)
   const [openSwipeKey, setOpenSwipeKey] = useState<string | null>(null)
@@ -202,6 +255,12 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     }
   }
   const [sidebarVisible, setSidebarVisible] = useState(false)
+  const [sidebarDragging, setSidebarDragging] = useState(false)
+  const sidebarProgress = useRef(new Animated.Value(0)).current
+  const sidebarDragOrigin = useRef(0)
+  const sidebarReleaseVelocity = useRef(0)
+  const { width: windowWidth } = useWindowDimensions()
+  const drawerWidth = sidebarDrawerWidth(windowWidth)
   const [searchVisible, setSearchVisible] = useState(Boolean(props.search))
   const [showAllDevices, setShowAllDevices] = useState(false)
   const [collapsedSections, setCollapsedSections] = useState<Set<DrawerSection>>(
@@ -238,6 +297,21 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     : props.selectedDeviceId && onlineDeviceIds.has(props.selectedDeviceId)
       ? props.selectedDeviceId
       : (onlineDevices[0]?.device_id ?? null)
+  const activeDeviceLabel = useMemo(() => {
+    if (props.showDeviceFilters === false) return null
+    if (props.allDevicesSelected) return '全部设备'
+    return (
+      displayedDevices.find(device => device.device_id === selectedDeviceId)?.name ??
+      onlineDevices[0]?.name ??
+      null
+    )
+  }, [
+    displayedDevices,
+    onlineDevices,
+    props.allDevicesSelected,
+    props.showDeviceFilters,
+    selectedDeviceId,
+  ])
   const query = props.search.trim().toLocaleLowerCase()
   const { groups, conversationCount } = useMemo(() => {
     const matches = new Set<string>()
@@ -309,11 +383,61 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     props.failures.length,
     onlineDevices.length,
   ])
-  const [rows, setRows] = useState(() => buildProjectRows(groups))
-  if (rows.groups !== groups) setRows(buildProjectRows(groups, rows))
+  const [reduceMotion, setReduceMotion] = useState(false)
+  const [rows, setRows] = useState(() =>
+    buildProjectRows(groups, undefined, query, props.devicePinScope)
+  )
+  if (rows.groups !== groups || rows.scope !== props.devicePinScope)
+    setRows(buildProjectRows(groups, rows, query, props.devicePinScope))
   const drawerItems = useMemo(() => drawerData(rows, collapsedSections), [rows, collapsedSections])
+  const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const revealScopeRef = useRef<{ kind: 'project' | 'section'; key: string } | null>(null)
+
+  const clearToggleAnimation = useCallback(() => {
+    if (revealTimerRef.current) {
+      clearTimeout(revealTimerRef.current)
+      revealTimerRef.current = null
+    }
+    revealScopeRef.current = null
+  }, [])
+
+  useEffect(
+    () => clearToggleAnimation,
+    [clearToggleAnimation, props.selectedDeviceId, props.allDevicesSelected, props.search, focused]
+  )
+
+  useEffect(() => {
+    if (typeof AccessibilityInfo?.isReduceMotionEnabled !== 'function') return
+    let active = true
+    void AccessibilityInfo.isReduceMotionEnabled().then(enabled => {
+      if (active) setReduceMotion(enabled)
+    })
+    const subscription = AccessibilityInfo.addEventListener?.(
+      'reduceMotionChanged',
+      setReduceMotion
+    )
+    return () => {
+      active = false
+      subscription?.remove()
+    }
+  }, [])
+
+  const triggerToggleAnimation = useCallback(
+    (revealScope: { kind: 'project' | 'section'; key: string } | null) => {
+      if (reduceMotion) return
+      if (revealTimerRef.current) clearTimeout(revealTimerRef.current)
+      revealScopeRef.current = revealScope
+      revealTimerRef.current = setTimeout(() => {
+        revealTimerRef.current = null
+        revealScopeRef.current = null
+      }, 440)
+    },
+    [reduceMotion]
+  )
 
   const toggleSection = (section: DrawerSection) => {
+    const opening = collapsedSections.has(section)
+    triggerToggleAnimation(opening ? { kind: 'section', key: section } : null)
     setCollapsedSections(current => {
       const next = new Set(current)
       if (next.has(section)) next.delete(section)
@@ -322,12 +446,16 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     })
   }
 
-  const toggleProject = (key: string) => setRows(current => toggleProjectRow(current, key))
+  const toggleProject = (key: string, expanded: boolean) => {
+    triggerToggleAnimation(!expanded ? { kind: 'project', key } : null)
+    setRows(current => toggleProjectRow(current, key))
+  }
 
   useEffect(() => {
     if (!focused) {
       setActionsVisible(false)
       setSidebarVisible(false)
+      setSidebarDragging(false)
     }
   }, [focused])
 
@@ -351,6 +479,54 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     Keyboard.dismiss()
   }
 
+  const sidebarSwipeResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponderCapture: (_, gesture) =>
+          focused &&
+          !sidebarVisible &&
+          !searchVisible &&
+          !actionsVisible &&
+          openSwipeKey === null &&
+          gesture.dx > 12 &&
+          gesture.dx > Math.abs(gesture.dy) * 1.4,
+        onPanResponderGrant: (_, gesture) => {
+          Keyboard.dismiss()
+          sidebarProgress.stopAnimation()
+          sidebarDragOrigin.current = gesture.dx
+          sidebarProgress.setValue(0)
+          setSidebarDragging(true)
+        },
+        onPanResponderMove: (_, gesture) => {
+          const delta = Math.max(0, gesture.dx - sidebarDragOrigin.current)
+          sidebarProgress.setValue(Math.min(1, delta / drawerWidth))
+        },
+        onPanResponderRelease: (_, gesture) => {
+          const delta = Math.max(0, gesture.dx - sidebarDragOrigin.current)
+          const current = Math.min(1, delta / drawerWidth)
+          if (current > 0.28 || (delta > 16 && gesture.vx > 0.3)) {
+            sidebarReleaseVelocity.current = Math.max(0, gesture.vx) * 2.5
+            setSidebarVisible(true)
+            setSidebarDragging(false)
+            return
+          }
+          sidebarReleaseVelocity.current = Math.min(0, gesture.vx) * 2
+          setSidebarDragging(false)
+        },
+        onPanResponderTerminate: () => {
+          sidebarReleaseVelocity.current = 0
+          setSidebarDragging(false)
+        },
+        onPanResponderTerminationRequest: () => true,
+      }),
+    [actionsVisible, drawerWidth, focused, openSwipeKey, searchVisible, sidebarProgress, sidebarVisible]
+  )
+
+  const listParallaxX = sidebarProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, Math.round(drawerWidth * 0.28)],
+  })
+
   return (
     <KeyboardAvoidingView
       automaticOffset
@@ -358,7 +534,9 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
       enabled={focused}
       style={[styles.panel, { paddingTop: drawerTopPadding(insets.top) }]}
       testID="conversation-list-keyboard"
+      {...sidebarSwipeResponder.panHandlers}
     >
+      <Animated.View style={[styles.panelInner, { transform: [{ translateX: listParallaxX }] }]}>
       <View style={styles.header}>
         {searchVisible ? (
           <LiquidGlassSurface
@@ -398,8 +576,26 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
               style={styles.titleButton}
               testID="drawer-actions"
             >
-              <Text style={styles.headerTitle}>Wework</Text>
-              <Ionicons color={theme.colors.onSurfaceVariant} name="chevron-down" size={14} />
+              <View style={styles.titleRow}>
+                <Text style={styles.headerTitle}>Wework</Text>
+                <Ionicons color={theme.colors.onSurfaceVariant} name="chevron-down" size={14} />
+              </View>
+              {activeDeviceLabel ? (
+                <View style={styles.headerDeviceRow}>
+                  <View
+                    style={[
+                      styles.headerDeviceDot,
+                      {
+                        backgroundColor:
+                          onlineDevices.length > 0 ? tokens.onlineDot : tokens.offlineDot,
+                      },
+                    ]}
+                  />
+                  <Text numberOfLines={1} style={styles.headerDeviceLabel}>
+                    {activeDeviceLabel}
+                  </Text>
+                </View>
+              ) : null}
             </Pressable>
           </>
         )}
@@ -417,10 +613,21 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
       </View>
 
       <WorkbenchSidebar
+        devicePinScope={props.devicePinScope}
+        allDevicesSelected={props.allDevicesSelected}
+        devices={props.showDeviceFilters === false ? undefined : displayedDevices}
+        dragging={focused && sidebarDragging}
         failures={props.failures}
-        onRetryFailure={props.onRetryFailure}
         onDismiss={() => setSidebarVisible(false)}
+        onRefreshDevices={props.onRefreshDevices ? refreshDevices : undefined}
+        onRetryFailure={props.onRetryFailure}
+        onSelectAllDevices={props.onSelectAllDevices}
+        onSelectDevice={props.onSelectDevice}
         onSettings={props.onSettings}
+        progress={sidebarProgress}
+        refreshingDevices={refreshingDevices}
+        releaseVelocityRef={sidebarReleaseVelocity}
+        selectedDeviceId={selectedDeviceId}
         userLabel={props.userLabel ?? ''}
         visible={focused && sidebarVisible}
       />
@@ -450,7 +657,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                 isInteractive
                 style={styles.actionsGlass}
               >
-                <DrawerAction
+                <ConversationDrawerAction
                   icon="folder-outline"
                   disabled={!canCreateProject}
                   label="新建项目"
@@ -462,7 +669,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                   testID="drawer-new-project"
                 />
                 {props.onArchives ? (
-                  <DrawerAction
+                  <ConversationDrawerAction
                     icon="archive-outline"
                     label="已归档会话"
                     onPress={() => {
@@ -472,7 +679,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                     testID="drawer-archives"
                   />
                 ) : null}
-                <DrawerAction
+                <ConversationDrawerAction
                   icon="settings-outline"
                   label="设置"
                   onPress={() => {
@@ -482,7 +689,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                   testID="drawer-settings"
                 />
                 {props.showDeviceFilters !== false && props.onRefreshDevices && (
-                  <DrawerAction
+                  <ConversationDrawerAction
                     icon="refresh-outline"
                     label={refreshingDevices ? '正在刷新设备列表' : '刷新设备列表'}
                     disabled={refreshingDevices}
@@ -493,7 +700,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                   />
                 )}
                 {props.showDeviceFilters !== false && (
-                  <DrawerAction
+                  <ConversationDrawerAction
                     icon={showAllDevices ? 'eye-off-outline' : 'eye-outline'}
                     label={showAllDevices ? '仅显示在线设备' : '显示全部设备'}
                     onPress={() => {
@@ -532,20 +739,6 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
           getItemCount={data => (props.loading ? 0 : data.count)}
           getItem={drawerItemAt}
           windowSize={5}
-          ListHeaderComponent={
-            props.showDeviceFilters === false ? null : (
-              <ConversationDeviceStrip
-                key={props.devicePinScope}
-                pinScope={props.devicePinScope}
-                active={focused}
-                allDevicesSelected={props.allDevicesSelected}
-                devices={displayedDevices}
-                onSelectAllDevices={props.onSelectAllDevices}
-                onSelectDevice={props.onSelectDevice}
-                selectedDeviceId={selectedDeviceId}
-              />
-            )
-          }
           ListEmptyComponent={props.loading ? <ActivityIndicator style={styles.loader} /> : null}
           keyExtractor={drawerKey}
           keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
@@ -561,26 +754,48 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
           renderItem={({ item }) => {
             if (item.type === 'section') {
               return (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ expanded: item.expanded }}
-                  onPress={() => toggleSection(item.section)}
-                  style={({ pressed }) => [
-                    styles.sectionHeader,
-                    item.section === 'tasks' && styles.tasksSectionHeader,
-                    pressed && styles.rowPressed,
-                  ]}
-                  testID={`section-${item.section}-toggle`}
+                <View
+                  style={[styles.sectionRow, item.section !== 'pinned' && styles.sectionRowSpaced]}
                 >
-                  <Text style={styles.sectionTitle} variant="titleMedium">
-                    {item.title}
-                  </Text>
-                  <Ionicons
-                    color={theme.colors.onSurfaceVariant}
-                    name={item.expanded ? 'chevron-down' : 'chevron-forward'}
-                    size={18}
-                  />
-                </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: item.expanded }}
+                    hitSlop={6}
+                    onPress={() => toggleSection(item.section)}
+                    style={({ pressed }) => [styles.sectionHeader, pressed && styles.rowPressed]}
+                    testID={`section-${item.section}-toggle`}
+                  >
+                    <Text style={styles.sectionTitle} variant="titleMedium">
+                      {item.title}
+                    </Text>
+                    <AnimatedSectionChevron
+                      color={theme.colors.onSurfaceVariant}
+                      expanded={item.expanded}
+                      reduceMotion={reduceMotion}
+                    />
+                  </Pressable>
+                  {item.section === 'projects' ? (
+                    <Pressable
+                      accessibilityLabel="新建项目"
+                      accessibilityRole="button"
+                      accessibilityState={{ disabled: !canCreateProject }}
+                      disabled={!canCreateProject}
+                      hitSlop={6}
+                      onPress={props.onNewProject}
+                      style={({ pressed }) => [
+                        styles.sectionAction,
+                        pressed && styles.rowPressed,
+                        !canCreateProject && { opacity: 0.38 },
+                      ]}
+                      testID="section-projects-new-project"
+                    >
+                      <Ionicons color={theme.colors.onSurfaceVariant} name="add" size={16} />
+                      <Text style={styles.sectionActionLabel} variant="labelMedium">
+                        新建
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               )
             }
             if (item.type === 'project') {
@@ -589,68 +804,94 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                 group.workspace && creatableDeviceIds.has(group.workspace.deviceId)
               )
               return (
-                <View style={styles.projectRow}>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => toggleProject(group.key)}
-                    style={({ pressed }) => [styles.projectMain, pressed && styles.rowPressed]}
-                    testID={`project-${group.name}`}
-                  >
-                    <Ionicons
-                      color={theme.colors.onBackground}
-                      name={item.expanded ? 'folder-open-outline' : 'folder-outline'}
-                      size={23}
-                    />
-                    <View style={styles.projectLabel}>
-                      <Text numberOfLines={1} style={styles.projectName} variant="titleMedium">
-                        {group.name}
-                      </Text>
-                      {group.projectWork?.project.pinned ? (
-                        <Ionicons
-                          name="pin-outline"
-                          size={16}
+                <View style={styles.projectCardRow}>
+                  {item.showSeparator ? <View style={styles.cardSeparator} /> : null}
+                  <View style={styles.projectRow}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded: item.expanded }}
+                      onPress={() => toggleProject(group.key, item.expanded)}
+                      style={({ pressed }) => [styles.projectMain, pressed && styles.rowPressed]}
+                      testID={`project-${group.name}`}
+                    >
+                      <View style={styles.projectIconSlot}>
+                        <AnimatedFolderIcon
                           color={theme.colors.onSurfaceVariant}
+                          expanded={item.expanded}
+                          reduceMotion={reduceMotion}
                         />
-                      ) : null}
-                      {group.detail ? (
-                        <Text numberOfLines={1} style={styles.projectDetail}>
-                          {group.detail}
+                      </View>
+                      <View style={styles.projectLabel}>
+                        <Text numberOfLines={1} style={styles.projectName} variant="titleMedium">
+                          {group.name}
                         </Text>
-                      ) : null}
-                    </View>
-                  </Pressable>
-                  {group.projectWork && props.projectActions ? (
-                    <ProjectMenu
-                      hasTasks={group.hasTasks}
-                      project={group.projectWork}
-                      actions={props.projectActions}
-                    />
-                  ) : null}
-                  <Pressable
-                    accessibilityLabel={`在 ${group.name} 中新建聊天`}
-                    accessibilityRole="button"
-                    accessibilityState={{ disabled: !canCreateWorkspace }}
-                    disabled={!canCreateWorkspace}
-                    onPress={() => props.onNewConversation(group.workspace)}
-                    style={styles.projectComposeGlass}
-                    testID={`workspace-new-${group.workspace?.deviceId ?? 'none'}-${group.workspace?.workspacePath ?? group.name}`}
-                  >
-                    <Ionicons
-                      color={
-                        canCreateWorkspace ? theme.colors.onSurfaceVariant : theme.colors.outline
-                      }
-                      name="create-outline"
-                      size={22}
-                    />
-                  </Pressable>
+                        {group.projectWork?.project.pinned ? (
+                          <Ionicons
+                            name="pin-outline"
+                            size={15}
+                            color={theme.colors.onSurfaceVariant}
+                          />
+                        ) : null}
+                        {group.detail ? (
+                          <Text numberOfLines={1} style={styles.projectDetail}>
+                            {group.detail}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </Pressable>
+                    {group.projectWork && props.projectActions ? (
+                      <ProjectMenu
+                        hasTasks={group.hasTasks}
+                        project={group.projectWork}
+                        actions={props.projectActions}
+                      />
+                    ) : null}
+                    <Pressable
+                      accessibilityLabel={`在 ${group.name} 中新建聊天`}
+                      accessibilityRole="button"
+                      accessibilityState={{ disabled: !canCreateWorkspace }}
+                      disabled={!canCreateWorkspace}
+                      hitSlop={4}
+                      onPress={() => props.onNewConversation(group.workspace)}
+                      style={styles.projectComposeGlass}
+                      testID={`workspace-new-${group.workspace?.deviceId ?? 'none'}-${group.workspace?.workspacePath ?? group.name}`}
+                    >
+                      <Ionicons
+                        color={
+                          canCreateWorkspace ? theme.colors.onSurfaceVariant : theme.colors.outline
+                        }
+                        name="create-outline"
+                        size={20}
+                      />
+                    </Pressable>
+                  </View>
                 </View>
               )
             }
             if (item.type === 'conversation') {
               const conversation = item.conversation
               const key = runtimeTaskKey(conversation.address)
+              const reveal = revealScopeRef.current
+              const revealIndex =
+                !reduceMotion && reveal
+                  ? reveal.kind === 'project' &&
+                    item.projectKey === reveal.key &&
+                    item.childIndex !== undefined &&
+                    item.childIndex < 16
+                    ? item.childIndex
+                    : reveal.kind === 'section' &&
+                        item.sectionKey === reveal.key &&
+                        item.sectionIndex !== undefined &&
+                        item.sectionIndex < 16
+                      ? item.sectionIndex
+                      : undefined
+                  : undefined
               return (
                 <ConversationListRow
+                  cardPosition={item.cardPosition}
+                  showSeparator={item.showSeparator}
+                  pinned={item.pinnedSection}
+                  revealIndex={revealIndex}
                   conversation={conversation}
                   selected={
                     props.currentAddress?.deviceId === conversation.address.deviceId &&
@@ -677,89 +918,73 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
               </View>
             )
           }}
-          onScrollBeginDrag={() => setOpenSwipeKey(null)}
+          onScrollBeginDrag={() => {
+            setOpenSwipeKey(null)
+            clearToggleAnimation()
+          }}
           showsVerticalScrollIndicator={false}
           testID="conversation-list"
         />
       </WorkbenchTabContent>
 
       {!searchVisible ? (
-        <View
-          style={[
-            styles.bottomDock,
-            {
-              bottom: props.bottomDockOffset ?? drawerBottomOffset(insets.bottom, keyboardVisible),
-            },
-          ]}
-        >
-          <WorkbenchGlassDock
-            label="新聊天"
-            disabled={!canCreate}
-            onPress={() => props.onNewConversation()}
-            testID="drawer-new-conversation"
-            placeholder="向 Wework 提问"
-            leading={
-              <Ionicons
-                color={canCreate ? theme.colors.onBackground : theme.colors.onSurfaceVariant}
-                name="add"
-                size={26}
-              />
+        <>
+          <LinearGradient
+            colors={
+              theme.dark
+                ? ['rgba(11,12,14,0)', 'rgba(11,12,14,0.88)', 'rgba(11,12,14,1)']
+                : ['rgba(244,245,247,0)', 'rgba(244,245,247,0.9)', 'rgba(244,245,247,1)']
             }
+            locations={[0, 0.45, 1]}
+            pointerEvents="none"
+            style={[
+              styles.bottomFade,
+              {
+                height:
+                  (props.bottomDockOffset ?? drawerBottomOffset(insets.bottom, keyboardVisible)) +
+                  96,
+              },
+            ]}
           />
-        </View>
+          <View
+            style={[
+              styles.bottomDock,
+              {
+                bottom:
+                  props.bottomDockOffset ?? drawerBottomOffset(insets.bottom, keyboardVisible),
+              },
+            ]}
+          >
+            <WorkbenchGlassDock
+              label="新聊天"
+              disabled={!canCreate}
+              onPress={() => props.onNewConversation()}
+              testID="drawer-new-conversation"
+              placeholder="向 Wework 提问"
+              centered
+              leading={
+                <Ionicons
+                  color={canCreate ? theme.colors.onBackground : theme.colors.onSurfaceVariant}
+                  name="add"
+                  size={24}
+                />
+              }
+              trailing={
+                <Ionicons color={theme.colors.onSurfaceVariant} name="mic-outline" size={20} />
+              }
+            />
+          </View>
+        </>
       ) : null}
+      </Animated.View>
     </KeyboardAvoidingView>
   )
 }
 
-function DrawerAction({
-  disabled = false,
-  icon,
-  label,
-  onPress,
-  showAddBadge = false,
-  testID,
-}: {
-  disabled?: boolean
-  icon: keyof typeof Ionicons.glyphMap
-  label: string
-  onPress: () => void
-  showAddBadge?: boolean
-  testID: string
-}) {
-  const theme = useTheme()
-  return (
-    <Pressable
-      disabled={disabled}
-      accessibilityState={{ disabled }}
-      accessibilityLabel={label}
-      accessibilityRole="button"
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.actionRow,
-        pressed && styles.actionRowPressed,
-        disabled && { opacity: 0.4 },
-      ]}
-      testID={testID}
-    >
-      <View style={styles.actionIconCircle}>
-        <Ionicons color={theme.colors.onSurface} name={icon} size={22} />
-        {showAddBadge ? (
-          <View style={[styles.actionAddBadge, { backgroundColor: theme.colors.primary }]}>
-            <Ionicons color={theme.colors.onPrimary} name="add" size={13} />
-          </View>
-        ) : null}
-      </View>
-      <Text numberOfLines={1} style={styles.actionLabel} variant="titleMedium">
-        {label}
-      </Text>
-    </Pressable>
-  )
-}
-
-function createStyles(colors: MD3Theme['colors']) {
+function createStyles(colors: MD3Theme['colors'], tokens: MobileTokens) {
   return StyleSheet.create({
-    panel: { flex: 1, backgroundColor: colors.background },
+    panel: { flex: 1, backgroundColor: tokens.canvasMist },
+    panelInner: { flex: 1 },
     header: {
       height: DRAWER_HEADER_HEIGHT,
       paddingHorizontal: DRAWER_HEADER_HORIZONTAL_INSET,
@@ -769,58 +994,142 @@ function createStyles(colors: MD3Theme['colors']) {
       gap: 12,
     },
     titleButton: {
+      flex: 1,
       minHeight: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 1,
+    },
+    titleRow: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
-      gap: 8,
+      gap: 5,
     },
-    headerTitle: { fontSize: 17, fontWeight: '600', color: colors.onBackground },
-    glassFallback: { backgroundColor: colors.surface, borderColor: colors.outlineVariant },
+    headerTitle: {
+      fontSize: 18,
+      fontWeight: '600',
+      letterSpacing: -0.35,
+      color: colors.onBackground,
+      includeFontPadding: false,
+    },
+    headerDeviceRow: {
+      maxWidth: 190,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 5,
+    },
+    headerDeviceDot: { width: 5.5, height: 5.5, borderRadius: 3 },
+    headerDeviceLabel: {
+      fontSize: 11.5,
+      lineHeight: 15,
+      color: colors.onSurfaceVariant,
+      letterSpacing: -0.1,
+      includeFontPadding: false,
+    },
+    glassFallback: { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
     actionsBackdrop: { position: 'absolute', inset: 0 },
     actionsPositioner: { position: 'absolute', alignSelf: 'center', width: 240 },
     actionsGlass: { padding: 8, borderRadius: 28, overflow: 'hidden' },
     loader: { flex: 1 },
-    list: { paddingTop: 4, paddingBottom: 104, flexGrow: 1 },
-    sectionHeader: {
-      minHeight: 50,
-      marginHorizontal: 16,
-      paddingHorizontal: 4,
-      borderRadius: 12,
+    list: { paddingTop: 6, paddingBottom: 104, flexGrow: 1 },
+    sectionRow: {
+      minHeight: 34,
+      marginHorizontal: 12,
+      marginBottom: 2,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
+      justifyContent: 'space-between',
     },
-    tasksSectionHeader: { marginTop: 20 },
-    sectionTitle: { color: colors.onBackground, fontSize: 16, fontWeight: '600' },
+    sectionRowSpaced: { marginTop: 14 },
+    sectionHeader: {
+      minHeight: 32,
+      paddingHorizontal: 8,
+      borderRadius: 10,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+    },
+    sectionTitle: {
+      color: colors.onSurfaceVariant,
+      fontSize: 13.5,
+      lineHeight: 18,
+      letterSpacing: -0.05,
+      fontWeight: '400',
+    },
+    sectionAction: {
+      minHeight: 32,
+      paddingHorizontal: 8,
+      borderRadius: 10,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+    },
+    sectionActionLabel: {
+      color: colors.onSurfaceVariant,
+      fontSize: 13,
+      fontWeight: '500',
+    },
+    projectCardRow: {
+      marginHorizontal: 10,
+      backgroundColor: 'transparent',
+    },
+    cardSeparator: {
+      height: StyleSheet.hairlineWidth ?? 1,
+      marginLeft: 42,
+      marginRight: 10,
+      backgroundColor: tokens.separator,
+    },
     projectRow: {
       minHeight: 48,
-      paddingLeft: 20,
-      paddingRight: 12,
+      paddingLeft: 0,
+      paddingRight: 2,
       flexDirection: 'row',
       alignItems: 'center',
     },
     projectMain: {
-      minHeight: 48,
+      minHeight: 44,
+      marginVertical: 2,
+      paddingHorizontal: 10,
       flex: 1,
       minWidth: 0,
       borderRadius: 12,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 12,
+      gap: 10,
     },
-    projectLabel: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
-    projectName: { flexShrink: 1, color: colors.onBackground, fontSize: 17, fontWeight: '500' },
-    projectDetail: { flexShrink: 2, color: colors.onSurfaceVariant, fontSize: 17 },
-    projectComposeGlass: {
-      width: 44,
-      height: 44,
-      marginLeft: 8,
+    projectIconSlot: {
+      width: 22,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    rowSelected: { backgroundColor: colors.surfaceVariant },
-    rowPressed: { backgroundColor: colors.surfaceVariant },
+    projectLabel: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
+    projectName: {
+      flexShrink: 1,
+      color: colors.onBackground,
+      fontSize: 17.5,
+      lineHeight: 23,
+      letterSpacing: -0.4,
+      fontWeight: '600',
+      includeFontPadding: false,
+    },
+    projectDetail: {
+      flexShrink: 2,
+      color: colors.onSurfaceVariant,
+      fontSize: 13,
+      letterSpacing: -0.1,
+      opacity: 0.78,
+    },
+    projectComposeGlass: {
+      width: 36,
+      height: 36,
+      marginLeft: 2,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    rowSelected: { backgroundColor: tokens.rowHighlight },
+    rowPressed: { backgroundColor: tokens.rowHighlight },
     rowTitle: { flex: 1, color: colors.onBackground, fontSize: 17, fontWeight: '400' },
     empty: {
       flex: 1,
@@ -831,6 +1140,12 @@ function createStyles(colors: MD3Theme['colors']) {
       padding: 32,
     },
     muted: { color: colors.onSurfaceVariant, textAlign: 'center' },
+    bottomFade: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+    },
     bottomDock: {
       position: 'absolute',
       left: DRAWER_DOCK_HORIZONTAL_INSET,
@@ -855,34 +1170,3 @@ function createStyles(colors: MD3Theme['colors']) {
     },
   })
 }
-
-const styles = StyleSheet.create({
-  actionRow: {
-    height: 58,
-    paddingHorizontal: 8,
-    borderRadius: 20,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  actionRowPressed: { backgroundColor: 'rgba(128,128,128,0.16)' },
-  actionIconCircle: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(128,128,128,0.18)',
-  },
-  actionAddBadge: {
-    position: 'absolute',
-    right: 0,
-    bottom: 0,
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  actionLabel: { flex: 1, fontSize: 17, fontWeight: '500' },
-})

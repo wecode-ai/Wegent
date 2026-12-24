@@ -3,6 +3,7 @@ import * as WebBrowser from 'expo-web-browser'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AppState, StyleSheet, View } from 'react-native'
 import { Button, Text, useTheme } from 'react-native-paper'
+import { mobileTokens } from '@/mobileTokens'
 import type { LocalRuntime, LocalRuntimeStatus } from '@/services/localRuntime'
 import { localCodexLogin } from '@/services/localCodexLogin'
 import { ErrorNotice } from './errors/ErrorNotice'
@@ -37,6 +38,7 @@ export function LocalRuntimeSettings({
   onChanged: () => Promise<void>
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [account, setAccount] = useState<CodexAccount | null>(null)
@@ -109,7 +111,12 @@ export function LocalRuntimeSettings({
   }
 
   return (
-    <View style={styles.container}>
+    <View
+      style={[
+        styles.container,
+        { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
+      ]}
+    >
       <Text variant="titleMedium">{section === 'accounts' ? 'OpenAI 账号' : '这台手机'}</Text>
       <Text variant="bodyMedium">
         {status.supported ? STATE_LABELS[status.state] : '此安装包不含手机本地执行环境'}
@@ -143,7 +150,9 @@ export function LocalRuntimeSettings({
               <View style={styles.actions}>
                 <Button
                   testID="local-runtime-start"
-                  mode="contained-tonal"
+                  mode="contained"
+                  buttonColor={tokens.primaryFill}
+                  textColor={tokens.primaryInk}
                   disabled={
                     busy || running || status.state === 'starting' || status.state === 'stopping'
                   }
@@ -159,6 +168,9 @@ export function LocalRuntimeSettings({
                 </Button>
                 <Button
                   testID="local-runtime-stop"
+                  mode="contained-tonal"
+                  buttonColor={tokens.compactTagBg}
+                  textColor={theme.colors.onSurface}
                   disabled={busy || !running}
                   onPress={() =>
                     void act(async () => {
@@ -250,6 +262,9 @@ export function LocalRuntimeSettings({
                 <>
                   <Button
                     testID="codex-account-login"
+                    mode="contained"
+                    buttonColor={tokens.primaryFill}
+                    textColor={tokens.primaryInk}
                     disabled={busy}
                     loading={busy}
                     onPress={() => confirmModelDataSharing(() => act(() => startLogin('chatgpt')))}
@@ -258,6 +273,9 @@ export function LocalRuntimeSettings({
                   </Button>
                   <Button
                     testID="codex-device-login"
+                    mode="contained-tonal"
+                    buttonColor={tokens.compactTagBg}
+                    textColor={theme.colors.onSurface}
                     disabled={busy}
                     onPress={() =>
                       confirmModelDataSharing(() => act(() => startLogin('chatgptDeviceCode')))
@@ -282,6 +300,11 @@ export function LocalRuntimeSettings({
 }
 
 const styles = StyleSheet.create({
-  container: { gap: 10, paddingTop: 16 },
+  container: {
+    gap: 10,
+    padding: 16,
+    borderRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
 })

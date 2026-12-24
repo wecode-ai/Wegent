@@ -198,7 +198,9 @@ it('keeps two projects sharing a directory and name distinct by project identity
 
 it('indexes project boundaries across collapse, search and moving a project to pinned', () => {
   const groups = presentation(['a', 'b', 'c', 'd', 'e'].map(id => workspace('mac', '/' + id, id)))
-  const initial = buildProjectRows(groups)
+  const closed = buildProjectRows(groups)
+  expect(closed.projects!.count).toBe(5)
+  const initial = groups.projects.reduce((rows, group) => toggleProjectRow(rows, group.key), closed)
   const [a, b, c, d, e] = groups.projects
   const changed = toggleProjectRow(toggleProjectRow(initial, a!.key), d!.key)
   expect(initial.projects!.count).toBe(10)
@@ -216,5 +218,7 @@ it('indexes project boundaries across collapse, search and moving a project to p
   expect(projectRowAt(expanded.pinned!, 1)).toEqual({
     type: 'conversation',
     conversation: d!.conversations[0],
+    projectKey: d!.key,
+    childIndex: 0,
   })
 })

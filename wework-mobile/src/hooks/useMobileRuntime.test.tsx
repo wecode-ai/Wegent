@@ -843,6 +843,44 @@ describe('creating a conversation on the only computer', () => {
     expect(state.connectionError).toBe('Socket unavailable')
   })
 
+  it('retries from the latest page when access is revoked during an older-page retry', async () => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    await mount()
+    const item = state.conversations[0]!
+    mocks.transcript.mockResolvedValue({
+      taskId: item.address.taskId,
+      beforeCursor: 'previous',
+      messages: [{ id: 'latest', role: 'user', content: 'latest' }],
+    })
+    await act(() => state.openConversation(item))
+    mocks.transcript.mockRejectedValueOnce(new Error('offline'))
+    await act(() => state.loadMoreMessagesBefore())
+    const [, oldListener] = mocks.conversationSubscribe.mock.calls.at(-1)!
+    const late = () =>
+      oldListener({
+        name: 'response.output_text.delta',
+        payload: {
+          taskId: item.address.taskId,
+          subtaskId: 'turn',
+          data: { delta: 'late', offset: 0 },
+        },
+      })
+    const older = state.failures.find(failure => failure.id.startsWith('transcript-older:'))!
+    mocks.transcript.mockRejectedValueOnce(Object.assign(new Error('revoked'), { status: 403 }))
+    await act(() => state.retryFailure(older))
+    await act(late)
+    expect(state.messages).toEqual([])
+    expect(state.failures.some(failure => failure.id === older.id)).toBe(false)
+    await act(() =>
+      state.retryFailure(state.failures.find(failure => failure.id.startsWith('transcript:'))!)
+    )
+    expect(mocks.transcript).toHaveBeenLastCalledWith(item.address)
+    await act(late)
+    expect(mocks.conversationSubscribe.mock.calls.at(-1)![1]).not.toBe(oldListener)
+    expect(state.messages.map(message => message.content)).toEqual(['latest'])
+    expect(state.failures.some(failure => failure.id.startsWith('transcript'))).toBe(false)
+  })
+
   it('catches up after an App history request that started before the socket connected', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()

@@ -10,15 +10,15 @@ interface ConversationEdgeMaskProps {
 export function ConversationEdgeMask({ edge, height }: ConversationEdgeMaskProps) {
   const theme = useTheme()
   const topColors = theme.dark
-    ? (['rgba(0,0,0,0.98)', 'rgba(0,0,0,0.9)', 'rgba(0,0,0,0.64)', 'rgba(0,0,0,0)'] as const)
+    ? (['rgba(0,0,0,1)', 'rgba(0,0,0,1)', 'rgba(0,0,0,0.88)', 'rgba(0,0,0,0)'] as const)
     : ([
-        'rgba(255,255,255,0.98)',
-        'rgba(255,255,255,0.92)',
-        'rgba(255,255,255,0.68)',
+        'rgba(255,255,255,1)',
+        'rgba(255,255,255,1)',
+        'rgba(255,255,255,0.9)',
         'rgba(255,255,255,0)',
       ] as const)
   const colors = edge === 'top' ? topColors : reverseColors(topColors)
-  const locations = edge === 'top' ? ([0, 0.58, 0.8, 1] as const) : ([0, 0.2, 0.42, 1] as const)
+  const locations = edge === 'top' ? ([0, 0.66, 0.82, 1] as const) : ([0, 0.18, 0.34, 1] as const)
 
   return (
     <LinearGradient

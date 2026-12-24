@@ -2,7 +2,8 @@ import { gzipSync, strToU8 } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installReactNativeAbortGlobals } from '../../test/reactNativeAbortController'
 import { decodeMobileTranscriptGzip, TRANSCRIPT_TIMEOUT_MS } from './mobileTranscriptTransfer'
-import { RuntimeApi } from './runtimeApi'
+import { RuntimeApi, RuntimeApiError } from './runtimeApi'
+import { MobileTransportError } from './mobileAbort'
 
 const config = {
   apiBaseUrl: 'https://example.com/api',
@@ -64,6 +65,10 @@ describe('Mobile transcript routing', () => {
       const recovered = await api.getTranscript(address)
       expect(recovered.messages[0]?.content).toBe('子代理完成 🙂')
       expect(fetch.mock.calls[1][1].signal?.aborted).toBe(false)
+      fetch.mockRejectedValueOnce(new TypeError('Network request failed'))
+      await expect(api.getTranscript(address)).rejects.toBeInstanceOf(MobileTransportError)
+      fetch.mockResolvedValueOnce(new Response('{}', { status: 403 }))
+      await expect(api.getTranscript(address)).rejects.toBeInstanceOf(RuntimeApiError)
     } finally {
       vi.useRealTimers()
     }
@@ -131,6 +136,7 @@ describe('isolated Mobile subagent transcript', () => {
           threadId: 'child-thread',
           includeFullContent: true,
           transcriptProtocolVersion: 2,
+          threadViewId: 'child-thread',
         }),
       })
     )
@@ -172,6 +178,7 @@ describe('isolated Mobile subagent transcript', () => {
       includeFullContent: true,
       transcriptProtocolVersion: 2,
       transcriptTransfer: { snapshotId, offset: split },
+      threadViewId: 'child-thread',
     })
   })
 

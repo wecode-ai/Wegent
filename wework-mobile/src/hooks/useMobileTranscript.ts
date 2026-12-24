@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 import { chatReducer, type ChatAction } from '@/domain/chatReducer'
+import { uniqueMessages } from '@/domain/mobileMessageOrdering'
 import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 import {
   excludeSupersededMessages,
@@ -8,15 +9,34 @@ import {
   transcriptEventIdentity,
 } from '@/domain/runtimeTranscriptHydration'
 import { requestUserInputResponseKey } from '../../../packages/chat-core/src/runtime-user-input'
+import { MobileTransportError } from '@/services/mobileAbort'
 import type { RuntimeApi } from '@/services/runtimeApi'
-import { recordMobileDiagnostic } from '@/services/mobileDiagnostics'
+import type { RuntimeSessionCache } from '@/services/runtimeSessionCache'
+import type { TranscriptPreview } from '@/services/transcriptPreview'
+import { recordMobileDiagnostic, recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
 import type { ChatMessage, RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/runtime'
 
-// Match the PC conversation cache bounds; snapshots remain in memory only.
+// The PC bounds apply to live snapshots. Disk previews are presentation-only.
 const MAX_CONVERSATIONS = 50
 const IDLE_TTL_MS = 5 * 60 * 1000
 
+function accessDenied(cause: unknown) {
+  if (!cause || typeof cause !== 'object') return false
+  const { status, code } = cause as { status?: number; code?: string }
+  return (
+    status === 401 ||
+    status === 403 ||
+    code === 'remote_control_disabled' ||
+    code === 'permission_denied' ||
+    code === 'project_session_access_denied'
+  )
+}
+
 interface ConversationSnapshot {
+  deviceId: string
+  store?: TranscriptPreview
+  previewRead?: Promise<ChatMessage[]>
+  preview?: ChatMessage[]
   messages: ChatMessage[]
   beforeCursor: string | null
   title?: string | null
@@ -38,13 +58,14 @@ export function useMobileTranscript(
   onError: (
     error: string,
     address: RuntimeTaskAddress,
-    page?: 'older',
+    page?: 'older' | 'revoked',
     retry?: () => Promise<unknown>
   ) => void,
   observeRead?: (
     address: RuntimeTaskAddress,
     page?: 'older'
-  ) => (response: RuntimeTranscriptResponse) => void
+  ) => (response: RuntimeTranscriptResponse) => void,
+  cache?: Pick<RuntimeSessionCache, 'preview' | 'revokeDevices'>
 ) {
   const entries = useRef(new Map<string, ConversationSnapshot>())
   const messagesRef = useRef<ChatMessage[]>([])
@@ -68,6 +89,7 @@ export function useMobileTranscript(
     let entry = entries.current.get(key)
     if (!entry) {
       entry = {
+        deviceId: address.deviceId,
         messages: [],
         beforeCursor: null,
         loaded: false,
@@ -93,7 +115,12 @@ export function useMobileTranscript(
       if (entries.current.get(key) !== entry) return
       if (!currentAddress.current || runtimeTaskKey(currentAddress.current) !== key) return
       messagesRef.current = entry.messages
-      setMessages(entry.messages)
+      // Keep the preview outside the reducer, cursor, pending inputs and send state.
+      setMessages(
+        entry.preview && entry.messages.length
+          ? uniqueMessages(entry.preview, entry.messages)
+          : (entry.preview ?? entry.messages)
+      )
       setHistoryLoaded(entry.loaded)
       setBeforeCursor(entry.beforeCursor)
       setLoadingMoreMessagesBefore(Boolean(entry.older))
@@ -101,23 +128,123 @@ export function useMobileTranscript(
     [currentAddress]
   )
 
+  const reset = useCallback(() => {
+    messagesRef.current = []
+    setMessages([])
+    setLoading(false)
+    setHistoryLoaded(false)
+    setBeforeCursor(null)
+    setLoadingMoreMessagesBefore(false)
+  }, [])
+
+  const inventory = useRef(new Set<string>())
+  const disabled = useRef(new Set<string>())
+  const revokeDevices = useCallback(
+    (removed: Set<string>, accountChanged = false) => {
+      if (!removed.size) return
+      for (const [key, entry] of entries.current) {
+        if (removed.has(entry.deviceId)) entries.current.delete(key)
+      }
+      if (!accountChanged) cache?.revokeDevices(removed)
+      if (currentAddress.current && removed.has(currentAddress.current.deviceId)) reset()
+    },
+    [cache, currentAddress, reset]
+  )
+
+  const discardPreview = useCallback(
+    (address: RuntimeTaskAddress, entry: ConversationSnapshot, cause: unknown) => {
+      if (cause instanceof MobileTransportError) return
+      entry.previewRead = undefined
+      if (accessDenied(cause)) {
+        // Personal desktop consent covers all tasks. Project grants are independent.
+        if (!address.projectSession && !address.issueExecution) {
+          revokeDevices(new Set([address.deviceId]))
+          return
+        }
+        void entry.store?.write([])
+        const key = runtimeTaskKey(address)
+        entries.current.delete(key)
+        if (currentAddress.current && runtimeTaskKey(currentAddress.current) === key) {
+          reset()
+        }
+        return
+      }
+      if (!entry.loaded) void entry.store?.write([])
+      if (entry.preview) {
+        entry.preview = undefined
+        publish(address, entry)
+      }
+    },
+    [currentAddress, publish, reset, revokeDevices]
+  )
+
   const activate = useCallback(
     (address: RuntimeTaskAddress, options?: { adoptDraft?: boolean }) => {
       const key = runtimeTaskKey(address)
       for (const [candidate, entry] of entries.current) {
-        const running = entry.messages.some(message =>
-          ['pending', 'streaming'].includes(message.status)
-        )
         if (
           !entry.pending &&
           !entry.older &&
-          !running &&
-          Date.now() - entry.touchedAt > IDLE_TTL_MS
+          Date.now() - entry.touchedAt > IDLE_TTL_MS &&
+          !entry.messages.some(
+            message => message.status === 'pending' || message.status === 'streaming'
+          )
         )
           entries.current.delete(candidate)
       }
+      const store = options?.adoptDraft ? undefined : cache?.preview(address)
+      const existing = entries.current.get(key)
+      const previous = existing?.store
+      if (existing && previous && previous.key !== store?.key) {
+        // Creation can precede the first thread and worktree IDs in the task list.
+        const thread = existing.threadId ?? previous.address.threadId
+        const worktree = previous.address.worktreeId
+        if (
+          store &&
+          store.taskKey === previous.taskKey &&
+          (!thread || thread === address.threadId) &&
+          (!worktree || worktree === address.worktreeId)
+        ) {
+          existing.previewRead = undefined
+          existing.preview = undefined
+          existing.store = store
+          if (existing.loaded) {
+            void previous.write([])
+            void store.write(existing.messages)
+          }
+        } else entries.current.delete(key)
+      }
       const entry = entryFor(address)
       if (options?.adoptDraft) entry.messages = messagesRef.current
+      if (!options?.adoptDraft && !entry.store) {
+        entry.store = store
+        if (store && !entry.loaded && !entry.messages.length) {
+          const read = store.read()
+          entry.previewRead = read
+          void read
+            .then(preview => {
+              if (
+                entries.current.get(key) !== entry ||
+                entry.loaded ||
+                entry.messages.length ||
+                entry.previewRead !== read ||
+                !preview.length
+              )
+                return
+              entry.preview = preview
+              recordMobileDiagnostic('[MobileTranscript] Disk preview', {
+                messages: preview.length,
+              })
+              publish(address, entry)
+            })
+            .catch(cause =>
+              recordMobileDiagnosticFailure('[MobileTranscript] Cache read failed', cause)
+            )
+            .finally(() => {
+              if (entry.previewRead === read) entry.previewRead = undefined
+            })
+        }
+      }
       entries.current.delete(key)
       entries.current.set(key, entry)
       entry.touchedAt = Date.now()
@@ -130,29 +257,22 @@ export function useMobileTranscript(
       setLoading(!entry.loaded && entry.messages.length === 0)
       return entry.title
     },
-    [entryFor, publish]
+    [entryFor, cache, publish]
   )
 
-  const reset = useCallback(() => {
-    messagesRef.current = []
-    setMessages([])
-    setLoading(false)
-    setHistoryLoaded(false)
-    setBeforeCursor(null)
-    setLoadingMoreMessagesBefore(false)
-  }, [])
-
   const fail = useCallback(
-    (address: RuntimeTaskAddress, error: string) => {
+    (address: RuntimeTaskAddress, error: unknown) => {
       if (
         !currentAddress.current ||
         runtimeTaskKey(currentAddress.current) !== runtimeTaskKey(address)
       )
         return
+      const entry = entries.current.get(runtimeTaskKey(address))
+      if (entry) discardPreview(address, entry, error)
       setLoading(false)
-      onError(error, address)
+      onError(error instanceof Error ? error.message : String(error), address)
     },
-    [currentAddress, onError]
+    [currentAddress, discardPreview, onError]
   )
 
   const rename = useCallback((previous: RuntimeTaskAddress, next: RuntimeTaskAddress) => {
@@ -191,6 +311,8 @@ export function useMobileTranscript(
       if (key) entry.settledInputs.set(key, action)
       if (entry.pending) entry.buffered.push(action)
       entry.messages = chatReducer(entry.messages, action)
+      if (action.type === 'stream' && action.event.name === 'response.completed' && entry.loaded)
+        void entry.store?.write(entry.messages)
       for (const settled of entry.settledInputs.values())
         entry.messages = chatReducer(entry.messages, settled)
       entry.touchedAt = Date.now()
@@ -221,6 +343,7 @@ export function useMobileTranscript(
     ): Promise<RuntimeTranscriptResponse | null> {
       const entry = entryFor(address)
       const key = runtimeTaskKey(address)
+      if (!entry.store) entry.store = cache?.preview(address)
       if (entry.pending) {
         if (!afterPending) return entry.pending
         // A read started before the socket was ready cannot repair the gap on connection.
@@ -280,12 +403,20 @@ export function useMobileTranscript(
             entry.paginationGeneration += 1
             entry.older = undefined
           }
+          entry.previewRead = undefined
+          entry.preview = undefined
           entry.loaded = true
           entry.title = transcript.title
           entry.threadId = transcript.threadId ?? entry.threadId
           entry.touchedAt = Date.now()
           diagnostic('Hydrated', { buffered: entry.buffered.length })
           publish(address, entry)
+          const store = entry.store
+          if (store && entry.threadId && store.address.threadId !== entry.threadId) {
+            void store.write([])
+            entry.store = cache?.preview({ ...store.address, threadId: entry.threadId })
+          }
+          void entry.store?.write(entry.messages)
           return transcript
         })
         .catch(cause => {
@@ -293,6 +424,7 @@ export function useMobileTranscript(
             errorType: cause instanceof Error ? cause.name : typeof cause,
           })
           if (entries.current.get(runtimeTaskKey(address)) !== entry) return null
+          discardPreview(address, entry, cause)
           onError(cause instanceof Error ? cause.message : String(cause), address)
           throw cause
         })
@@ -310,7 +442,7 @@ export function useMobileTranscript(
       entry.pending = request
       return request
     },
-    [currentAddress, entryFor, observeRead, onError, publish, reader]
+    [currentAddress, discardPreview, entryFor, observeRead, onError, cache, publish, reader]
   )
 
   const loadOlder = useCallback(
@@ -353,8 +485,14 @@ export function useMobileTranscript(
           entry.touchedAt = Date.now()
         })
         .catch(cause => {
+          if (!isCurrentPage()) return
+          if (accessDenied(cause)) {
+            discardPreview(address, entry, cause)
+            // The old cursor was invalidated. Use the standard latest-page retry.
+            onError(cause instanceof Error ? cause.message : String(cause), address, 'revoked')
+            return
+          }
           if (
-            isCurrentPage() &&
             currentAddress.current &&
             runtimeTaskKey(currentAddress.current) === runtimeTaskKey(address)
           )
@@ -371,7 +509,7 @@ export function useMobileTranscript(
       publish(address, entry)
       return entry.older
     },
-    [currentAddress, entryFor, observeRead, onError, publish, reader]
+    [currentAddress, discardPreview, entryFor, observeRead, onError, publish, reader]
   )
 
   const loadMoreMessagesBefore = useCallback(async () => {
@@ -379,13 +517,33 @@ export function useMobileTranscript(
     if (address) await loadOlder(address)
   }, [currentAddress, loadOlder])
 
-  const retainDevices = useCallback((deviceIds: string[]) => {
-    const allowed = new Set(deviceIds)
-    for (const key of entries.current.keys()) {
-      const [deviceId] = JSON.parse(key) as [string, string]
-      if (!allowed.has(deviceId)) entries.current.delete(key)
-    }
-  }, [])
+  const forget = useCallback(
+    (address: RuntimeTaskAddress) => {
+      const key = runtimeTaskKey(address)
+      const entry = entries.current.get(key)
+      entries.current.delete(key)
+      void (entry?.store ?? cache?.preview(address))?.write([])
+    },
+    [cache]
+  )
+
+  const retainDevices = useCallback(
+    (deviceIds: string[], known: string[] = [], accountChanged = false) => {
+      const allowed = new Set(deviceIds)
+      const removed = new Set<string>()
+      for (const { deviceId } of entries.current.values()) {
+        if (!allowed.has(deviceId)) removed.add(deviceId)
+      }
+      if (!accountChanged) {
+        for (const id of inventory.current) if (!allowed.has(id)) removed.add(id)
+        for (const id of known) if (!allowed.has(id) && !disabled.current.has(id)) removed.add(id)
+      }
+      disabled.current = new Set(known.filter(id => !accountChanged && !allowed.has(id)))
+      inventory.current = allowed
+      revokeDevices(removed, accountChanged)
+    },
+    [revokeDevices]
+  )
 
   return {
     messages,
@@ -403,5 +561,7 @@ export function useMobileTranscript(
     reloadTranscript,
     loadMoreMessagesBefore,
     retainDevices,
+    revokeDevices,
+    forget,
   }
 }

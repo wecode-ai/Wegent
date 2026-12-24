@@ -152,6 +152,8 @@ describe('messagePresentation', () => {
       false
     )
     expect(processingDurationLabel(blocks, 1_000, 12_000)).toBe('用时 11秒')
+    expect(processingDurationLabel(blocks, 0, undefined, 169_000)).toBe('用时 2分钟 49秒')
+    expect(processingDurationLabel(blocks, 0, undefined, 3_665_000)).toBe('用时 1小时 1分钟 5秒')
   })
 
   it('matches Wework processing segments and aggregate tool stats', () => {

@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import {
   modelLabel,
+  modelSupportsPersistentMode,
   modelSupportsSpeed,
   reasoningEfforts,
   reasoningLabel,
@@ -23,7 +24,10 @@ import {
   selectableModels,
   speedLabel,
   SPEED_OPTIONS,
+  withPersistentMode,
+  withoutPersistentMode,
 } from '@/domain/modelSelection'
+import { mobileTokens } from '@/mobileTokens'
 import { modelControlAppearance } from '@/domain/modelControlPresentation'
 import type { ModelMenuAnchor } from '@/domain/modelPopoverLayout'
 import type { ModelOptions, UnifiedModel } from '@/types/runtime'
@@ -70,7 +74,11 @@ export function ModelPickerScreen(props: ModelPickerScreenProps) {
       .map(section => ({ ...section, groups: groupModelsByFamily(section.models) }))
       .filter(section => section.groups.length)
   }, [props.models])
-  const efforts = props.selectedModel ? reasoningEfforts(props.selectedModel) : []
+  const persistentSupported = modelSupportsPersistentMode(props.selectedModel)
+  const efforts = useMemo(() => {
+    const base = props.selectedModel ? reasoningEfforts(props.selectedModel) : []
+    return persistentSupported ? [...base, 'persistent'] : base
+  }, [persistentSupported, props.selectedModel])
   const selectedEffort = resolvedReasoningEffort(
     props.selectedModel,
     props.selectedOptions.reasoning
@@ -101,7 +109,15 @@ export function ModelPickerScreen(props: ModelPickerScreenProps) {
   }
   const selectOption = (key: 'reasoning' | 'speed', value: string) => {
     if (!props.selectedModel) return
-    props.onSelect(props.selectedModel, { ...props.selectedOptions, [key]: value })
+    if (key === 'reasoning') {
+      const nextOptions =
+        value === 'persistent'
+          ? withPersistentMode(props.selectedOptions, selectedEffort)
+          : { ...withoutPersistentMode(props.selectedOptions), reasoning: value }
+      props.onSelect(props.selectedModel, nextOptions)
+    } else {
+      props.onSelect(props.selectedModel, { ...props.selectedOptions, speed: value })
+    }
     closeMenu()
   }
 
@@ -245,7 +261,7 @@ export function ModelPickerScreen(props: ModelPickerScreenProps) {
                   {props.loading ? '正在加载模型…' : '暂无可用模型'}
                 </Text>
               ) : null}
-              <View style={styles.rowDivider} />
+              <View style={[styles.rowDivider, styles.refreshDivider]} />
               <OptionMenuItem
                 disabled={props.loading}
                 icon="refresh-outline"
@@ -352,20 +368,19 @@ function OptionMenuItem({
       onPress={onPress}
       style={({ pressed }) => [
         rowStyles.option,
+        icon && rowStyles.optionAligned,
         pressed && rowStyles.pressed,
         disabled && rowStyles.disabled,
       ]}
       testID={testID}
     >
-      <View style={rowStyles.check}>
-        {selected || icon ? (
-          <Ionicons
-            color={theme.colors.onSurface}
-            name={selected ? 'checkmark' : icon!}
-            size={20}
-          />
-        ) : null}
-      </View>
+      {icon ? (
+        <Ionicons color={theme.colors.onSurface} name={icon} size={18} />
+      ) : (
+        <View style={rowStyles.check}>
+          {selected ? <Ionicons color={theme.colors.onSurface} name="checkmark" size={20} /> : null}
+        </View>
+      )}
       <Text style={rowStyles.optionLabel} variant="bodyLarge">
         {title}
       </Text>
@@ -374,44 +389,49 @@ function OptionMenuItem({
 }
 
 function createStyles(colors: MD3Theme['colors'], dark: boolean) {
+  const tokens = mobileTokens(dark)
   return StyleSheet.create({
     overlay: { position: 'absolute', inset: 0, justifyContent: 'flex-end' },
     backdrop: { position: 'absolute', inset: 0 },
     sheet: {
-      marginHorizontal: 8,
-      marginBottom: 8,
-      borderRadius: 42,
+      marginHorizontal: 10,
+      marginBottom: 10,
+      borderRadius: 34,
       paddingHorizontal: 16,
       overflow: 'hidden',
     },
-    handleButton: { height: 12, alignItems: 'center', justifyContent: 'center' },
+    handleButton: { height: 14, alignItems: 'center', justifyContent: 'center' },
     handle: {
-      width: 58,
-      height: 5,
-      borderRadius: 3,
-      backgroundColor: colors.onSurfaceVariant,
-      opacity: 0.55,
+      width: 36,
+      height: 4,
+      borderRadius: 2,
+      backgroundColor: tokens.sheetHandle,
     },
     titleRow: {
-      height: 52,
+      height: 50,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
       gap: 8,
     },
-    title: { color: colors.onSurface, fontWeight: '500' },
+    title: { color: colors.onSurface, fontWeight: '600' },
     sheetContent: { flex: 1 },
-    error: { color: colors.error, marginBottom: 12 },
+    error: { color: tokens.danger, marginBottom: 12 },
     group: {
-      borderRadius: 24,
+      borderRadius: 20,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: tokens.cardBorder,
       overflow: 'hidden',
-      backgroundColor: dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.065)',
+      backgroundColor: tokens.compactTagBg,
     },
-    speedGroup: { marginTop: 34 },
+    speedGroup: { marginTop: 18 },
     rowDivider: {
-      height: StyleSheet.hairlineWidth,
+      height: StyleSheet.hairlineWidth ?? 1,
       marginHorizontal: 16,
-      backgroundColor: dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.1)',
+      backgroundColor: tokens.separator,
+    },
+    refreshDivider: {
+      marginVertical: 6,
     },
     menuSection: { paddingHorizontal: 44, paddingVertical: 8, color: colors.onSurfaceVariant },
     empty: { paddingHorizontal: 24, paddingVertical: 16, color: colors.onSurfaceVariant },
@@ -431,6 +451,9 @@ const rowStyles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  optionAligned: {
+    paddingLeft: 44,
   },
   check: { width: 20, alignItems: 'center' },
   optionLabel: { flex: 1 },

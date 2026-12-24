@@ -46,9 +46,10 @@ export function hydrateRuntimeTranscript(
       // A running page can publish the question before its already observed reply.
       (transcript.running === true &&
         message.role === 'assistant' &&
-        message.status === 'completed' &&
+        message.status !== 'failed' &&
         message.subtaskId &&
-        unanswered.has(message.subtaskId)) ||
+        (unanswered.has(message.subtaskId) ||
+          (message.status === 'streaming' && !snapshotTurns.has(message.subtaskId)))) ||
       (!completeHistory &&
         (!message.subtaskId || !snapshotTurns.has(message.subtaskId)) &&
         !resetPagination &&
@@ -57,6 +58,7 @@ export function hydrateRuntimeTranscript(
   let messages = chatReducer(retained, {
     type: 'merge-latest',
     messages: incoming,
+    running: transcript.running,
   })
   const statusByTurn = new Map<string, ChatMessage['status']>()
   const runningCommands = new Map<string, Set<string>>()

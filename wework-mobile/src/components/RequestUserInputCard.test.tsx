@@ -128,6 +128,23 @@ describe('native request-user-input card', () => {
     expect(find('request-user-input-sheet')).toHaveLength(0)
   })
 
+  it('allows selecting an option and submitting directly inside the inline card', async () => {
+    const props = await render()
+    expect(find('request-user-input-sheet')).toHaveLength(0)
+    expect(
+      find('request-user-input-inline-option-choice-0')[0]!.props.accessibilityState.checked
+    ).toBe(true)
+    await act(() => find('request-user-input-inline-option-choice-1')[0]!.props.onPress())
+    expect(props.onRequestUserInputSubmit).not.toHaveBeenCalled()
+    await act(() => find('request-user-input-inline-submit')[0]!.props.onPress())
+    expect(props.onRequestUserInputSubmit).toHaveBeenCalledWith({
+      requestId: 0,
+      itemId: undefined,
+      interactionScope: 'turn-one',
+      answers: { choice: { answers: ['two'] } },
+    })
+  })
+
   it('preserves a custom draft when closing and reopening the sheet', async () => {
     const props = await render()
     await open()

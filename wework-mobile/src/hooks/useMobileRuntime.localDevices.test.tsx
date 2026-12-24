@@ -39,14 +39,24 @@ vi.mock('react-native', () => ({
 }))
 vi.mock('@/services/runtimePermissionPreference', () => ({
   DEFAULT_RUNTIME_PERMISSION_MODE: 'full-access',
+  DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE: 'ai',
   loadRuntimePermissionMode: async () => 'full-access',
   saveRuntimePermissionMode: async () => undefined,
+  loadRuntimeCommandApprovalMode: async () => 'ai',
+  saveRuntimeCommandApprovalMode: async () => undefined,
 }))
 vi.mock('@/services/runtimeCache', () => ({
   MobileRuntimeCache: class {
     static local() {
-      return { read: mocks.readLocalCache, write: mocks.writeLocalCache }
+      return {
+        read: mocks.readLocalCache,
+        write: mocks.writeLocalCache,
+        revokeDevice: vi.fn(),
+        preview: () => undefined,
+      }
     }
+    revokeDevice = vi.fn()
+    preview = () => undefined
     read = mocks.readCache
     write = mocks.writeCache
   },
@@ -645,6 +655,35 @@ describe('native phone device inventory publication', () => {
     expect(mocks.listWork.mock.calls.filter(([id]) => id === phoneId)).toHaveLength(1)
     await act(async () => pending.resolve(emptyWork))
     expect(state.loading).toBe(false)
+  })
+
+  it('keeps a phone sandbox grant separate from the computer permission across device switches', async () => {
+    await mount()
+    await publish('running')
+    await act(() => state.selectDevice(cloud.device_id))
+    await act(() => {
+      state.selectCommandApproval?.('automatic')
+      state.selectPermissionMode('workspace-write')
+    })
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await act(() => state.selectDevice(phoneId))
+      await act(() => state.selectPermissionMode('full-access'))
+      expect(state.permissionMode).toBe('full-access')
+      await act(() => state.selectDevice(cloud.device_id))
+      expect(state.permissionMode).toBe('workspace-write')
+      expect(state.commandApproval).toBe('automatic')
+    }
+    await act(async () => {
+      await state.openConversation(state.conversations[0]!)
+    })
+    await act(async () => {
+      expect(await state.send('Continue on the computer')).toBe(true)
+    })
+    const sent = mocks.send.mock.calls[0]![0]
+    expect(sent.address.deviceId).toBe(cloud.device_id)
+    expect(sent.modelOptions.permissionMode).toBe('workspace-write')
+    expect(sent.modelOptions).not.toHaveProperty('commandApproval')
+    expect(sent.modelSelection.options).toEqual(sent.modelOptions)
   })
 
   it('shows loading only while the first selected phone query is actually pending', async () => {

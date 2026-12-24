@@ -1,3 +1,9 @@
+import { normalizeWorkspaceSeparators } from '../../../packages/chat-core/src/workspace-file-contract'
+
+export function projectDirectoryName(path: string) {
+  return normalizeWorkspaceSeparators(path).split('/').filter(Boolean).at(-1) ?? path
+}
+
 const DEFAULT_CONVERSATION_WORKSPACE_NAME = 'new-chat'
 const MAX_CONVERSATION_WORKSPACE_NAME_LENGTH = 20
 const PARENT_TRAVERSAL_ERROR = 'Workspace path cannot contain parent traversal'

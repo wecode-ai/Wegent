@@ -6,6 +6,7 @@ settings:
 
 patchedDependencies:
   expo-speech-recognition@57.1.1: f3c319cdbfe558f699d73fe19aecb1ea75bac1b83828890d543a87a07c94c6da
+  react-native-enriched-markdown@1.0.2: c33084d58face26c30477e174387fed2307247128e830a4733f0f4bc9041b3c1
 
 importers:
 
@@ -118,7 +119,7 @@ importers:
         version: 0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3)
       react-native-enriched-markdown:
         specifier: 1.0.2
-        version: 1.0.2(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+        version: 1.0.2(patch_hash=c33084d58face26c30477e174387fed2307247128e830a4733f0f4bc9041b3c1)(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
       react-native-keyboard-controller:
         specifier: 1.23.0
         version: 1.23.0(react-native-reanimated@4.5.1(react-native-worklets@0.10.1(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
@@ -4280,7 +4281,7 @@ snapshots:
       '@types/istanbul-reports': 3.0.4
       '@types/node': 26.4.0
       '@types/yargs': 17.0.35
-      chalk: 4.1.2
+      chalk: 4.0.0
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
@@ -5629,7 +5630,7 @@ snapshots:
     dependencies:
       '@jest/types': 29.6.3
       '@types/node': 26.4.0
-      chalk: 4.1.2
+      chalk: 4.0.0
       ci-info: 3.3.0
       graceful-fs: 4.2.12
       picomatch: 2.3.2
@@ -5638,7 +5639,7 @@ snapshots:
     dependencies:
       '@jest/types': 29.6.3
       camelcase: 6.3.0
-      chalk: 4.1.2
+      chalk: 4.0.0
       jest-get-type: 29.6.3
       leven: 3.1.0
       pretty-format: 29.7.0
@@ -6148,7 +6149,7 @@ snapshots:
 
   react-is@19.2.8: {}
 
-  react-native-enriched-markdown@1.0.2(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3):
+  react-native-enriched-markdown@1.0.2(patch_hash=c33084d58face26c30477e174387fed2307247128e830a4733f0f4bc9041b3c1)(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3):
     dependencies:
       react: 19.2.3
       react-native: 0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3)

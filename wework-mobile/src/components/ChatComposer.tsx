@@ -4,17 +4,8 @@ import { showErrorAlert } from '@/services/errorAlerts'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import * as DocumentPicker from 'expo-document-picker'
 import * as ImagePicker from 'expo-image-picker'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import {
-  Image,
-  Keyboard,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  TextInput,
-  View,
-} from 'react-native'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Image, Keyboard, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native'
 import { ActivityIndicator, Menu, Text, useTheme } from 'react-native-paper'
 
 import { composerLogoUrl, composerMessage } from '@/domain/composerApps'
@@ -23,14 +14,16 @@ import { predictionEdit } from '@/domain/replyPrediction'
 import { useReplyPrediction } from '@/hooks/useReplyPrediction'
 import type { ReplyPredictionTarget } from '@/services/replyPredictions'
 import { useComposerVoiceInput } from '@/hooks/useComposerVoiceInput'
+import { mobileTokens } from '@/mobileTokens'
 import type {
   Attachment,
   RuntimeAttachment,
   RuntimeComposerApp,
   RuntimeUploadAsset,
 } from '@/types/runtime'
+import { submittedAttachment } from '@/domain/mobileUploadPreview'
+import { ComposerAttachmentStrip, type ComposerAttachmentItem } from './ComposerAttachmentStrip'
 import { ComposerContextMenu, type ComposerMenuAnchor } from './ComposerContextMenu'
-import { ModelDialIcon } from './ModelDialIcon'
 import { VoiceGlyph, VoiceInputBar } from './VoiceInputBar'
 import { useMobileFilePreview } from './files/FilePreviewContext'
 
@@ -48,8 +41,6 @@ interface ChatComposerProps {
   disabled: boolean
   emptyContextPlaceholder?: string
   modelLabel: string
-  reasoningEffort?: string
-  reasoningEfforts?: string[]
   onLoadApps: () => Promise<RuntimeComposerApp[]>
   onClearPlanMode: () => void
   onSelectModel: () => void
@@ -75,10 +66,6 @@ interface ChatComposerTestIDs {
   stop: string
 }
 
-interface ComposerAttachment extends Attachment {
-  previewUri?: string
-}
-
 const defaultTestIDs: ChatComposerTestIDs = {
   attachment: 'composer-attachment',
   input: 'chat-input',
@@ -93,6 +80,30 @@ const COMPACT_COMPOSER_HEIGHT = 48
 const composerLineHeight = 24
 const compactInputVerticalInset = (COMPACT_COMPOSER_HEIGHT - composerLineHeight) / 2
 const compactTextOpticalOffset = Platform.OS === 'ios' ? 2 : 0
+let photoReorderHintDismissed = false
+const photoHintListeners = new Set<() => void>()
+
+function subscribePhotoHintDismissed(listener: () => void) {
+  photoHintListeners.add(listener)
+  return () => {
+    photoHintListeners.delete(listener)
+  }
+}
+
+function getPhotoHintDismissed() {
+  return photoReorderHintDismissed
+}
+
+function dismissPhotoReorderHint() {
+  if (photoReorderHintDismissed) return
+  photoReorderHintDismissed = true
+  for (const listener of [...photoHintListeners]) listener()
+}
+
+export function resetComposerPhotoHintForTest() {
+  photoReorderHintDismissed = false
+  for (const listener of [...photoHintListeners]) listener()
+}
 
 export function ChatComposer({
   active,
@@ -104,8 +115,6 @@ export function ChatComposer({
   followUp,
   emptyContextPlaceholder = '跟进',
   modelLabel,
-  reasoningEffort,
-  reasoningEfforts = [],
   onLoadApps,
   onClearPlanMode,
   onSelectModel,
@@ -138,7 +147,13 @@ export function ChatComposer({
   const [message, setMessage] = useState('')
   const [focused, setFocused] = useState(false)
   const [goalDraftActive, setGoalDraftActive] = useState(false)
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
+  const [attachments, setAttachments] = useState<ComposerAttachmentItem[]>([])
+  const [reorderingAttachmentId, setReorderingAttachmentId] = useState<number | null>(null)
+  const photoHintDismissed = useSyncExternalStore(
+    subscribePhotoHintDismissed,
+    getPhotoHintDismissed,
+    getPhotoHintDismissed
+  )
   const [selectedApps, setSelectedApps] = useState<RuntimeComposerApp[]>([])
   const [uploading, setUploading] = useState(false)
   const [menuVisible, setMenuVisible] = useState(false)
@@ -163,24 +178,19 @@ export function ChatComposer({
     if (active && !disabled) inputRef.current?.focus()
   }, [active, disabled, focusRequest, onFocusRequestHandled])
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const filePreview = useMobileFilePreview()
   const outgoingMessage = composerMessage(message, selectedApps)
-  const modelDialProgress =
-    reasoningEfforts.length > 1
-      ? Math.max(0, reasoningEfforts.indexOf(reasoningEffort ?? '')) / (reasoningEfforts.length - 1)
-      : 0
   const behavior = followUp?.canGuide ? (followUp.behavior ?? 'queue') : 'queue'
   const primaryMode = primaryComposerSubmitOptions(running, behavior)?.guideWhenBusy
     ? 'guide'
     : 'queue'
   const canFollowUp = running && followUp && !goalDraftActive && !stopping
   const chooseMode = canFollowUp && followUp.canGuide && behavior !== 'send-only'
+  const hasSendContent =
+    Boolean(outgoingMessage) || (!running && attachments.length > 0 && !goalDraftActive)
   const canSend =
-    Boolean(outgoingMessage) &&
-    !disabled &&
-    (!running || canFollowUp) &&
-    !sendDisabled &&
-    !uploading
+    hasSendContent && !disabled && (!running || canFollowUp) && !sendDisabled && !uploading
   const hasStructuredSelection =
     planModeActive || goalDraftActive || attachments.length > 0 || selectedApps.length > 0
   const hasExpandedContext = hasStructuredSelection || uploading
@@ -216,8 +226,9 @@ export function ChatComposer({
     mode: 'queue' | 'guide' | 'interrupt' | undefined = running ? primaryMode : undefined
   ) => {
     const value = composerMessage(override ?? message, selectedApps)
-    if (!value || disabled || sendDisabled || uploading || submitting.current) return
-    const files = attachments.map(({ previewUri: _previewUri, ...attachment }) => attachment)
+    if (!value && (mode || !attachments.length || goalDraftActive)) return
+    if (disabled || sendDisabled || uploading || submitting.current) return
+    const files = attachments.map(submittedAttachment)
     if (mode && canFollowUp) {
       const request = Symbol()
       submitting.current = request
@@ -256,8 +267,28 @@ export function ChatComposer({
       return
     setMessage('')
     setAttachments([])
+    setReorderingAttachmentId(null)
     setSelectedApps([])
     setGoalDraftActive(false)
+  }
+
+  const moveImageAttachment = (attachmentId: number, direction: -1 | 1) => {
+    dismissPhotoReorderHint()
+    setAttachments(current => {
+      const imageIndices = current
+        .map((item, idx) => (item.previewUri ? idx : -1))
+        .filter(idx => idx >= 0)
+      const pos = imageIndices.findIndex(idx => current[idx]?.id === attachmentId)
+      const targetPos = pos + direction
+      if (pos < 0 || targetPos < 0 || targetPos >= imageIndices.length) return current
+      const next = [...current]
+      const fromIndex = imageIndices[pos]!
+      const toIndex = imageIndices[targetPos]!
+      const temp = next[fromIndex]!
+      next[fromIndex] = next[toIndex]!
+      next[toIndex] = temp
+      return next
+    })
   }
 
   const voice = useComposerVoiceInput({
@@ -304,7 +335,7 @@ export function ChatComposer({
     setUploading(true)
     try {
       const uploaded = await Promise.all(assets.map(onUploadAttachment))
-      const composerAttachments = uploaded.map<ComposerAttachment>((attachment, index) => ({
+      const composerAttachments = uploaded.map<ComposerAttachmentItem>((attachment, index) => ({
         id: attachment.id,
         filename: assets[index]?.name || attachment.filename,
         file_size: attachment.fileSize,
@@ -441,13 +472,13 @@ export function ChatComposer({
       <View
         style={[
           styles.sendButton,
-          { backgroundColor: canSend ? '#0a84ff' : theme.colors.surfaceVariant },
+          { backgroundColor: canSend ? tokens.primaryFill : theme.colors.surfaceVariant },
         ]}
       >
         <Ionicons
-          color={canSend ? '#ffffff' : theme.colors.onSurfaceVariant}
+          color={canSend ? tokens.primaryInk : theme.colors.onSurfaceVariant}
           name="arrow-up"
-          size={22}
+          size={20}
         />
       </View>
     </Pressable>
@@ -473,8 +504,8 @@ export function ChatComposer({
       style={({ pressed }) => [styles.actionButton, pressed && styles.pressed]}
       testID="composer-voice-start"
     >
-      <View style={[styles.voicePrimaryButton, { backgroundColor: '#0a84ff' }]}>
-        <VoiceGlyph />
+      <View style={[styles.voicePrimaryButton, { backgroundColor: tokens.primaryFill }]}>
+        <VoiceGlyph color={tokens.primaryInk} />
       </View>
     </Pressable>
   )
@@ -492,9 +523,9 @@ export function ChatComposer({
     </Pressable>
   )
   const primaryAction =
-    running && (!outgoingMessage || !canFollowUp || pending)
+    running && (!hasSendContent || !canFollowUp || pending)
       ? stopButton
-      : outgoingMessage
+      : hasSendContent
         ? sendButton
         : voiceStartButton
 
@@ -545,59 +576,30 @@ export function ChatComposer({
             </View>
           ) : null}
           {attachments.length || uploading ? (
-            <ScrollView
-              contentContainerStyle={styles.attachmentStrip}
-              horizontal
-              keyboardShouldPersistTaps="handled"
-              showsHorizontalScrollIndicator={false}
-            >
-              {attachments.map(attachment => (
-                <View key={attachment.id} style={styles.attachmentChip}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`预览 ${attachment.filename}`}
-                    disabled={!filePreview}
-                    onPress={() => filePreview?.openAttachment(attachment)}
-                    style={styles.attachmentOpen}
-                    testID={`composer-attachment-preview-${attachment.id}`}
-                  >
-                    {attachment.previewUri ? (
-                      <Image
-                        source={{ uri: attachment.previewUri }}
-                        style={styles.attachmentPreview}
-                      />
-                    ) : (
-                      <View style={styles.fileIcon}>
-                        <Ionicons
-                          color={theme.colors.onSurfaceVariant}
-                          name="document-outline"
-                          size={17}
-                        />
-                      </View>
-                    )}
-                    <Text numberOfLines={1} style={styles.attachmentName} variant="labelMedium">
-                      {attachment.filename}
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityLabel={`移除 ${attachment.filename}`}
-                    hitSlop={6}
-                    onPress={() =>
-                      setAttachments(current => current.filter(item => item.id !== attachment.id))
-                    }
-                    testID={`composer-attachment-remove-${attachment.id}`}
-                  >
-                    <Ionicons color={theme.colors.onSurfaceVariant} name="close" size={16} />
-                  </Pressable>
-                </View>
-              ))}
-              {uploading ? (
-                <View style={styles.attachmentChip}>
-                  <ActivityIndicator color={theme.colors.onSurfaceVariant} size={14} />
-                  <Text variant="labelMedium">正在上传</Text>
-                </View>
-              ) : null}
-            </ScrollView>
+            <ComposerAttachmentStrip
+              attachments={attachments}
+              canPreview={Boolean(filePreview)}
+              reorderingAttachmentId={reorderingAttachmentId}
+              showPhotoReorderHint={
+                !photoHintDismissed &&
+                attachments.filter(item => Boolean(item.previewUri)).length > 1
+              }
+              uploading={uploading}
+              onDismissPhotoHint={dismissPhotoReorderHint}
+              onLongPressPhoto={attachmentId => {
+                dismissPhotoReorderHint()
+                setReorderingAttachmentId(current =>
+                  current === attachmentId ? null : attachmentId
+                )
+              }}
+              onMoveImage={moveImageAttachment}
+              onOpenAttachment={attachment => filePreview?.openAttachment(attachment)}
+              onRemoveAttachment={attachmentId => {
+                setReorderingAttachmentId(null)
+                setAttachments(current => current.filter(item => item.id !== attachmentId))
+              }}
+              onStopReorder={() => setReorderingAttachmentId(null)}
+            />
           ) : null}
           {selectedApps.length ? (
             <View style={styles.selectedApps}>
@@ -690,9 +692,19 @@ export function ChatComposer({
                 style={({ pressed }) => [styles.acceptPrediction, pressed && styles.pressed]}
                 testID="composer-accept-prediction"
               >
-                <Text variant="labelLarge" style={{ color: theme.colors.primary }}>
-                  {expanded ? '空格采纳' : '采纳'}
-                </Text>
+                <View
+                  style={[
+                    styles.spaceKeycap,
+                    {
+                      backgroundColor: theme.colors.surfaceVariant,
+                      borderColor: theme.colors.outline,
+                    },
+                  ]}
+                >
+                  <View
+                    style={[styles.spaceKeyGlyph, { borderColor: theme.colors.onSurfaceVariant }]}
+                  />
+                </View>
               </Pressable>
             ) : expanded ? null : (
               micButton
@@ -701,18 +713,26 @@ export function ChatComposer({
           </View>
           {expanded ? (
             <View style={styles.actions}>
-              {attachmentButton}
-              {secondaryLeadingAction}
-              <View style={styles.actionSpacer} />
-              <Pressable
-                accessibilityLabel={`选择模型，当前 ${modelLabel}`}
-                accessibilityRole="button"
-                onPress={onSelectModel}
-                style={({ pressed }) => [styles.modelButton, pressed && styles.modelPressed]}
-                testID={resolvedTestIDs.model}
-              >
-                <ModelDialIcon progress={modelDialProgress} />
-              </Pressable>
+              <View style={styles.leadingActions}>
+                {attachmentButton}
+                {secondaryLeadingAction}
+                <Pressable
+                  accessibilityLabel={`选择模型，当前 ${modelLabel}`}
+                  accessibilityRole="button"
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  onPress={onSelectModel}
+                  style={({ pressed }) => [styles.modelButton, pressed && styles.pressed]}
+                  testID={resolvedTestIDs.model}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.modelButtonLabel, { color: theme.colors.onSurfaceVariant }]}
+                  >
+                    {modelLabel}
+                  </Text>
+                  <Ionicons color={theme.colors.onSurfaceVariant} name="chevron-down" size={13} />
+                </Pressable>
+              </View>
               {micButton}
               {primaryAction}
             </View>
@@ -868,25 +888,62 @@ const styles = StyleSheet.create({
   },
   expandedInput: { minHeight: 44, maxHeight: 132, paddingHorizontal: 9, paddingVertical: 6 },
   acceptPrediction: {
-    minWidth: 48,
-    minHeight: 48,
-    paddingHorizontal: 8,
+    minWidth: 44,
+    minHeight: 44,
+    paddingHorizontal: 6,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  actionButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  actions: { height: 44, flexDirection: 'row', alignItems: 'center' },
-  actionSpacer: { flex: 1 },
-  modelButton: {
+  spaceKeycap: {
+    width: 32,
+    height: 24,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  spaceKeyGlyph: {
+    width: 14,
+    height: 5,
+    borderLeftWidth: 1.6,
+    borderRightWidth: 1.6,
+    borderBottomWidth: 1.6,
+    borderBottomLeftRadius: 1.5,
+    borderBottomRightRadius: 1.5,
+    marginTop: 2,
+  },
+  actionButton: {
     width: 44,
     height: 44,
-    borderRadius: 22,
+    flexShrink: 0,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  modelPressed: {
-    backgroundColor: 'rgba(10,132,255,0.12)',
-    transform: [{ scale: 0.92 }],
+  actions: { height: 44, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  leadingActions: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  modelButton: {
+    minHeight: 36,
+    flexShrink: 1,
+    minWidth: 0,
+    paddingHorizontal: 8,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  modelButtonLabel: { fontSize: 13.5, fontWeight: '500', flexShrink: 1 },
+  voiceMicButton: {
+    width: 34,
+    height: 34,
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   voicePrimaryButton: {
     width: 34,
@@ -904,28 +961,6 @@ const styles = StyleSheet.create({
   },
   stopGlyph: { width: 11, height: 11, borderRadius: 2 },
   stopping: { opacity: 0.55 },
-  attachmentStrip: { gap: 8, paddingHorizontal: 8, paddingTop: 8 },
-  attachmentChip: {
-    maxWidth: 220,
-    height: 38,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    borderRadius: 19,
-    paddingLeft: 4,
-    paddingRight: 9,
-    backgroundColor: 'rgba(128,128,128,0.16)',
-  },
-  attachmentPreview: { width: 30, height: 30, borderRadius: 9 },
-  attachmentOpen: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    minWidth: 0,
-    flexShrink: 1,
-  },
-  fileIcon: { width: 30, alignItems: 'center', justifyContent: 'center' },
-  attachmentName: { minWidth: 0, flexShrink: 1 },
   selectedApps: { paddingHorizontal: 12, paddingTop: 8 },
   selectedAppRow: {
     alignSelf: 'flex-start',

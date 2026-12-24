@@ -1,7 +1,8 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { memo, useEffect, useRef, useState } from 'react'
-import { View } from 'react-native'
-import { Button, Dialog, Portal, TextInput, useTheme } from 'react-native-paper'
+import { StyleSheet, TextInput, View } from 'react-native'
+import { Button, Dialog, Portal, useTheme } from 'react-native-paper'
+import { mobileTokens } from '@/mobileTokens'
 import type { RuntimeProjectWork } from '@/types/runtime'
 import { confirmNativeAction, showErrorAlert } from '@/services/errorAlerts'
 import { ConversationMenuNative } from './ConversationMenuNative'
@@ -24,6 +25,7 @@ export const ProjectMenu = memo(function ProjectMenu({
   actions: ProjectMenuActions
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const pending = useRef(false)
   const mounted = useRef(true)
   useEffect(() => {
@@ -134,24 +136,45 @@ export const ProjectMenu = memo(function ProjectMenu({
             onDismiss={() => {
               if (!pending.current) setRenaming(false)
             }}
+            style={{
+              borderRadius: 28,
+              backgroundColor: tokens.cardSurface,
+              borderWidth: 0.5,
+              borderColor: tokens.cardBorder,
+            }}
             testID="project-rename-dialog"
           >
-            <Dialog.Title>重命名项目</Dialog.Title>
-            <Dialog.Content>
-              <TextInput
-                autoFocus
-                accessibilityLabel="项目名称"
-                value={name}
-                onChangeText={setName}
-                disabled={busy}
-                testID="project-rename-input"
-              />
+            <Dialog.Title style={{ fontWeight: '700' }}>重命名项目</Dialog.Title>
+            <Dialog.Content style={{ gap: 12 }}>
+              <View
+                style={[
+                  renameInputStyles.field,
+                  { backgroundColor: tokens.compactTagBg, borderColor: tokens.cardBorder },
+                ]}
+              >
+                <TextInput
+                  autoFocus
+                  accessibilityLabel="项目名称"
+                  editable={!busy}
+                  placeholder="输入项目名称"
+                  placeholderTextColor={theme.colors.onSurfaceVariant}
+                  returnKeyType="done"
+                  style={[renameInputStyles.input, { color: theme.colors.onSurface }]}
+                  value={name}
+                  onChangeText={setName}
+                  testID="project-rename-input"
+                />
+              </View>
               {error ? (
                 <ErrorNotice error={error} title="无法重命名项目" testID="project-rename-error" />
               ) : null}
             </Dialog.Content>
-            <Dialog.Actions>
+            <Dialog.Actions style={{ gap: 8, paddingBottom: 16, paddingHorizontal: 20 }}>
               <Button
+                mode="contained-tonal"
+                buttonColor={tokens.compactTagBg}
+                textColor={theme.colors.onSurface}
+                style={{ borderRadius: 22 }}
                 disabled={busy}
                 onPress={() => setRenaming(false)}
                 testID="project-rename-cancel"
@@ -159,6 +182,10 @@ export const ProjectMenu = memo(function ProjectMenu({
                 取消
               </Button>
               <Button
+                mode="contained"
+                buttonColor={tokens.primaryFill}
+                textColor={tokens.primaryInk}
+                style={{ borderRadius: 22 }}
                 loading={busy}
                 disabled={busy || !name.trim()}
                 onPress={() => void run(() => actions.onRename(project, name.trim()), true)}
@@ -172,4 +199,19 @@ export const ProjectMenu = memo(function ProjectMenu({
       ) : null}
     </>
   )
+})
+
+const renameInputStyles = StyleSheet.create({
+  field: {
+    minHeight: 48,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    justifyContent: 'center',
+  },
+  input: {
+    minHeight: 48,
+    fontSize: 16,
+    paddingVertical: 0,
+  },
 })

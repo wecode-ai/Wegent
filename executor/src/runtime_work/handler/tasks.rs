@@ -299,12 +299,12 @@ impl RuntimeWorkRpcHandler {
         let mut applied = false;
         let link = self
             .store
-            .update_task(&link.local_task_id, |current| {
-                if expected_title.is_some_and(|expected| current.title != expected) {
+            .update_task_title(&link.local_task_id, |current, updated_at| {
+                if expected_title.is_some_and(|expected| current.as_str() != expected) {
                     return;
                 }
-                current.title = title.clone();
-                current.updated_at = now_ms();
+                *current = title.clone();
+                *updated_at = now_ms();
                 applied = true;
             })
             .ok_or_else(|| {

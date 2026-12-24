@@ -21,6 +21,7 @@ vi.mock('react-native', () => ({
   Keyboard: { dismiss: vi.fn() },
   Pressable: 'Pressable',
   StyleSheet: { create: (styles: unknown) => styles, absoluteFill: {}, hairlineWidth: 1 },
+  TextInput: 'TextInput',
   View: 'View',
 }))
 vi.mock('react-native-paper', () => {

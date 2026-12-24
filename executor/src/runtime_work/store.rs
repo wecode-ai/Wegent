@@ -26,6 +26,7 @@ use super::local_execution::PersistedLocalExecution;
 use super::response::{RuntimeTaskLink, RuntimeWorkspaceLink};
 use super::util::normalize_workspace_path;
 
+mod attachment_index;
 mod indexed_tasks;
 pub(super) mod segment_retention;
 use indexed_tasks::IndexedTasks;
@@ -129,6 +130,12 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     super::handler::NATIVE_CHILD_PARENT_OUTCOME,
     "connectionEventSubscriptions",
 ];
+
+enum TaskMutation {
+    MayBindThread,
+    General,
+    PreserveAttachments,
+}
 
 #[derive(Clone)]
 pub(crate) struct RuntimeWorkStore {
@@ -1929,7 +1936,10 @@ impl RuntimeWorkStore {
                 .is_none_or(|reader| reader.issue_status_address_is_public(task_id))
     }
 
-    fn with_catalog_index<T>(&self, read: impl FnOnce(&RuntimeWorkIndex) -> T) -> io::Result<T> {
+    fn with_catalog_index<T>(
+        &self,
+        read: impl FnOnce(&mut RuntimeWorkIndex) -> T,
+    ) -> io::Result<T> {
         if self.persistence_unavailable {
             return Err(io::Error::other("Runtime work persistence is unavailable"));
         }
@@ -1943,14 +1953,14 @@ impl RuntimeWorkStore {
                 .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?;
             refresh_sqlite_index(&mut index, &mut state)?;
             drop(state);
-            return Ok(read(&index));
+            return Ok(read(&mut index));
         }
         self.refresh_index_from_disk_if_changed();
-        let index = self
+        let mut index = self
             .index
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
-        Ok(read(&index))
+        Ok(read(&mut index))
     }
 
     pub(super) fn list_filtered_task_values<T>(
@@ -2732,6 +2742,20 @@ impl RuntimeWorkStore {
             .record_shell_approval_scope(task_id, turn_id, account_scope)
     }
 
+    pub(super) fn update_task_title(
+        &self,
+        id: &str,
+        update: impl FnOnce(&mut String, &mut i64),
+    ) -> Option<RuntimeTaskLink> {
+        self.update_task_indexed(
+            id,
+            |task, _| update(&mut task.title, &mut task.updated_at),
+            true,
+            TaskMutation::PreserveAttachments,
+            Clone::clone,
+        )
+    }
+
     pub fn update_task(
         &self,
         local_task_id: &str,
@@ -2802,7 +2826,13 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<()> {
-        self.update_task_indexed(local_task_id, |task, _| updater(task), true, true, |_| ())
+        self.update_task_indexed(
+            local_task_id,
+            |task, _| updater(task),
+            true,
+            TaskMutation::MayBindThread,
+            |_| (),
+        )
     }
 
     /// Platform Codex history belongs to the provider. Keep its local echo
@@ -3219,6 +3249,9 @@ impl RuntimeWorkStore {
             .index
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
+        // These rows are removed before the metadata callback. Only append-only changes
+        // can reuse their indexed prefix after a successful commit.
+        let indexed_attachments = index.tasks.attachments.remove(task_id);
         let Some(task) = index.tasks.get_mut(task_id) else {
             return Ok(None);
         };
@@ -3394,6 +3427,11 @@ impl RuntimeWorkStore {
                     .then(|| super::stand_in_telemetry::snapshot(&next))
                     .flatten();
                 index.replace_task(next);
+                if !clear_messages && presentation_index.is_none_or(|i| i >= presentation_count) {
+                    if let Some(cached) = indexed_attachments {
+                        index.tasks.attachments.insert(task_id.to_owned(), cached);
+                    }
+                }
                 self.enqueue_stand_in(observation);
                 if let Some(committed) = committed.take() {
                     committed();
@@ -3644,6 +3682,28 @@ impl RuntimeWorkStore {
             .running()
     }
 
+    // A notification only appends completed output. Platform settlement also edits input
+    // history and must keep using the general mutation path below.
+    pub(super) fn record_completed_codex_output(
+        &self,
+        task: &str,
+        completed_at: i64,
+        thread: &str,
+        messages: Vec<Value>,
+        merge: impl Fn(&mut Value, &Value),
+    ) {
+        self.update_task_indexed(
+            task,
+            |link, commands| {
+                link.updated_at = link.updated_at.max(completed_at);
+                commands.append(link, thread, messages, merge);
+            },
+            true,
+            TaskMutation::PreserveAttachments,
+            |_| (),
+        );
+    }
+
     pub(super) fn append_completed_codex_messages<T>(
         &self,
         task: &str,
@@ -3659,7 +3719,7 @@ impl RuntimeWorkStore {
                 }
             },
             true,
-            false,
+            TaskMutation::General,
             snapshot,
         )
     }
@@ -3682,9 +3742,7 @@ impl RuntimeWorkStore {
             background_commands,
             ..
         } = &mut *index;
-        if let Some(link) = tasks.get_mut(task) {
-            background_commands.update(link, command, update);
-        }
+        tasks.update_completed_command(background_commands, task, command, update);
     }
 
     fn update_task_with_persistence<T>(
@@ -3698,7 +3756,7 @@ impl RuntimeWorkStore {
             local_task_id,
             |task, _| updater(task),
             persist,
-            false,
+            TaskMutation::General,
             snapshot,
         )
     }
@@ -3708,7 +3766,7 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink, &mut BackgroundCommands),
         persist: bool,
-        may_bind_thread: bool,
+        mutation: TaskMutation,
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
         self.refresh_index_from_disk_if_changed();
@@ -3721,7 +3779,12 @@ impl RuntimeWorkStore {
             closed_catalog_threads,
             ..
         } = &mut *index;
-        let task = tasks.get_mut(local_task_id)?;
+        let task = match mutation {
+            TaskMutation::PreserveAttachments => {
+                tasks.get_mut_preserving_attachments(local_task_id)
+            }
+            _ => tasks.get_mut(local_task_id),
+        }?;
         if self.persistence_unavailable {
             return None;
         }
@@ -3733,8 +3796,8 @@ impl RuntimeWorkStore {
         let previous_assignment = AssignmentTaskKey::from_task(task);
         let previous_pending = assignment_tasks::pending_scope(task);
         let previous_native_ids = native_task_ids(task);
-        let previous_closed_sessions =
-            may_bind_thread.then(|| task.runtime_handle.get(SESSIONS_KEY).cloned());
+        let previous_closed_sessions = matches!(mutation, TaskMutation::MayBindThread)
+            .then(|| task.runtime_handle.get(SESSIONS_KEY).cloned());
         let previous_handoff = personal_pipeline_handoffs::updated_at(task);
         let previous_result = pending_stand_in_result_at(task);
         let before = MetadataSnapshot::capture(task);

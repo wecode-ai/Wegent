@@ -13,6 +13,10 @@ import { canSwitchPreviewMode } from '../../../preview/protocol'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
+vi.mock('react-native-reanimated', () => ({
+  default: { View: 'AnimatedView' },
+  ZoomIn: { duration: () => ({ withInitialValues: () => ({}) }) },
+}))
 vi.mock('../LiquidGlass', () => ({
   LiquidGlassButton: 'GlassButton',
   LiquidGlassSurface: 'GlassSurface',
@@ -42,7 +46,9 @@ vi.mock('react-native-safe-area-context', () => ({
 vi.mock('react-native-paper', () => ({
   ActivityIndicator: 'ActivityIndicator',
   Text: 'Text',
-  Portal: { Host: 'PortalHost' },
+  Portal: Object.assign(({ children }: { children: React.ReactNode }) => <>{children}</>, {
+    Host: 'PortalHost',
+  }),
   Menu: Object.assign(
     ({
       visible,

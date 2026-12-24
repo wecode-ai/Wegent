@@ -1,3 +1,4 @@
+import { uploadedImagePreview } from '@/domain/mobileUploadPreview'
 import { Platform } from 'react-native'
 import { getDocumentAsync } from 'expo-document-picker'
 import React from 'react'
@@ -5,7 +6,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createReplyPredictions } from '@/services/replyPredictions'
-import { ChatComposer } from './ChatComposer'
+import { ChatComposer, resetComposerPhotoHintForTest } from './ChatComposer'
 import { ComposerSurface } from './ComposerSurface'
 import { useMobileFollowUp, type MobileFollowUp } from '@/hooks/mobileFollowUp'
 import { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
@@ -423,11 +424,150 @@ describe('ChatComposer', () => {
       )
       expect(element('composer-attachment-preview-7')).toBeDefined()
       expect(element('composer-attachment-preview-8')).toBeDefined()
+      expect(renderer.root.findAllByProps({ testID: 'composer-attachment-order-8' })).toHaveLength(
+        0
+      )
+      const picked = vi.mocked(props.onSend).mock.calls[0]![1].attachments[1]!
+      expect(uploadedImagePreview(picked)).toBe('file:///image.png')
+      expect(uploadedImagePreview({ ...picked })).toBeUndefined()
       expect(vi.mocked(props.onSend).mock.calls[0]?.[1].attachments[0]).not.toHaveProperty(
         'local_path'
       )
     }
   )
+
+  it('shows 1-based sequence badges, one-time hint, and reorders staged images before send', async () => {
+    resetComposerPhotoHintForTest()
+    vi.mocked(getDocumentAsync).mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        { uri: 'file:///a.png', name: 'a.png', size: 10, mimeType: 'image/png', lastModified: 1 },
+        { uri: 'file:///b.png', name: 'b.png', size: 20, mimeType: 'image/png', lastModified: 2 },
+      ],
+    })
+    const props = await render({
+      onUploadAttachment: vi.fn().mockImplementation(async asset => ({
+        id: asset.name === 'a.png' ? 21 : 22,
+        filename: asset.name,
+        fileSize: asset.size,
+        mimeType: asset.mimeType,
+      })),
+    })
+    await act(() => renderer.root.findByType('ComposerContextMenu' as never).props.onPickDocument())
+    expect(element('composer-photo-reorder-hint')).toBeDefined()
+    expect(element('composer-attachment-order-21').findByType('Text' as never).props.children).toBe(
+      1
+    )
+    expect(element('composer-attachment-order-22').findByType('Text' as never).props.children).toBe(
+      2
+    )
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('长按或拖动缩略图调整发送顺序')
+
+    await act(() => element('composer-attachment-preview-21').props.onLongPress())
+    expect(renderer.root.findAllByProps({ testID: 'composer-photo-reorder-hint' })).toHaveLength(0)
+    await act(() => element('composer-attachment-move-right-21').props.onPress())
+    expect(element('composer-attachment-order-22').findByType('Text' as never).props.children).toBe(
+      1
+    )
+    expect(element('composer-attachment-order-21').findByType('Text' as never).props.children).toBe(
+      2
+    )
+    await act(() => element('chat-input').props.onChangeText('按顺序发'))
+    await act(() => element('chat-send').props.onPress())
+    expect(props.onSend).toHaveBeenCalledWith(
+      '按顺序发',
+      expect.objectContaining({ attachmentIds: [22, 21] })
+    )
+  })
+
+  it('shows the send button and submits attachment-only messages without text', async () => {
+    vi.mocked(getDocumentAsync).mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        {
+          uri: 'file:///only-photo.png',
+          name: 'only-photo.png',
+          mimeType: 'image/png',
+          size: 20,
+          lastModified: 1,
+        },
+      ],
+    })
+    const props = await render({
+      onUploadAttachment: vi.fn().mockResolvedValue({
+        id: 41,
+        filename: 'only-photo.png',
+        fileSize: 20,
+        mimeType: 'image/png',
+      }),
+    })
+    expect(renderer.root.findAllByProps({ testID: 'chat-send' })).toHaveLength(0)
+    await act(() => renderer.root.findByType('ComposerContextMenu' as never).props.onPickDocument())
+    expect(element('chat-send').props.disabled).toBe(false)
+    await act(() => element('chat-send').props.onPress())
+    expect(props.onSend).toHaveBeenCalledWith(
+      '',
+      expect.objectContaining({
+        attachmentIds: [41],
+        pursueGoal: false,
+      })
+    )
+  })
+
+  it('clears photo reorder mode when an image is removed and does not re-enter on re-add', async () => {
+    vi.mocked(getDocumentAsync)
+      .mockResolvedValueOnce({
+        canceled: false,
+        assets: [
+          {
+            uri: 'file:///a.jpg',
+            name: 'a.jpg',
+            mimeType: 'image/jpeg',
+            size: 10,
+            lastModified: 1,
+          },
+          {
+            uri: 'file:///b.jpg',
+            name: 'b.jpg',
+            mimeType: 'image/jpeg',
+            size: 12,
+            lastModified: 2,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        canceled: false,
+        assets: [
+          {
+            uri: 'file:///c.jpg',
+            name: 'c.jpg',
+            mimeType: 'image/jpeg',
+            size: 14,
+            lastModified: 3,
+          },
+        ],
+      })
+    const onUploadAttachment = vi
+      .fn()
+      .mockResolvedValueOnce({ id: 31, filename: 'a.jpg', fileSize: 10, mimeType: 'image/jpeg' })
+      .mockResolvedValueOnce({ id: 32, filename: 'b.jpg', fileSize: 12, mimeType: 'image/jpeg' })
+      .mockResolvedValueOnce({ id: 33, filename: 'c.jpg', fileSize: 14, mimeType: 'image/jpeg' })
+    await render({ onUploadAttachment })
+
+    await act(async () =>
+      renderer.root.findByType('ComposerContextMenu' as never).props.onPickDocument()
+    )
+    await act(() => element('composer-attachment-preview-31').props.onLongPress())
+    expect(element('composer-attachment-move-right-31')).toBeTruthy()
+
+    await act(() => element('composer-attachment-remove-32').props.onPress())
+    await act(async () =>
+      renderer.root.findByType('ComposerContextMenu' as never).props.onPickDocument()
+    )
+    expect(
+      renderer.root.findAllByProps({ testID: 'composer-attachment-move-right-31' })
+    ).toHaveLength(0)
+  })
 
   it('keeps the running draft on rejection and clears it after a single accepted follow-up', async () => {
     const submit = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue('已加入队列')

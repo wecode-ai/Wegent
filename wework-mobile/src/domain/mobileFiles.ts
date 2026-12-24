@@ -1,3 +1,5 @@
+import { localAttachmentPath } from '../services/mobileRemoteFiles'
+export { localAttachmentPath } from '../services/mobileRemoteFiles'
 import {
   classifyMarkdownLink,
   getAuthenticatedAttachmentId,
@@ -8,19 +10,27 @@ import type { MobileWorkspaceFileTarget } from './mobileFileTarget'
 import type { MobileFileRequest } from '@/types/files'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 
-export function isPhoneLocalFile(request: MobileFileRequest): boolean {
+export function mobileFileDevice(request: MobileFileRequest) {
   switch (request.kind) {
     case 'local':
     case 'image':
-      return true
+      return undefined
     case 'workspace':
     case 'git-diff':
-      return isPhoneLocalDeviceId(request.target.deviceId)
+      return request.target.deviceId
     case 'diff':
-      return isPhoneLocalDeviceId(request.summary.device_id)
+      return request.summary.device_id
     case 'attachment':
-      return isPhoneLocalDeviceId(request.attachment.workspace_file?.device_id)
+      return request.attachment.workspace_file?.device_id ?? request.deviceId
   }
+}
+
+export function isPhoneLocalFile(request: MobileFileRequest): boolean {
+  return (
+    request.kind === 'local' ||
+    request.kind === 'image' ||
+    isPhoneLocalDeviceId(mobileFileDevice(request))
+  )
 }
 
 export function mobileAttachmentRequest(
@@ -58,14 +68,24 @@ export function mobileFileKey(request: MobileFileRequest): string {
       ])
     case 'attachment': {
       const reference = request.attachment.workspace_file
+      const localPath = localAttachmentPath(request.attachment)
       return reference
         ? JSON.stringify([
             'workspace',
             reference.device_id,
             reference.workspace_path,
+            request.taskId,
             reference.path,
           ])
-        : JSON.stringify(['attachment', request.attachment.id])
+        : (!Number.isSafeInteger(request.attachment.id) || request.attachment.id <= 0) && localPath
+          ? JSON.stringify([
+              'attachment-local',
+              request.deviceId ?? '',
+              request.attachment.id,
+              request.taskId ?? '',
+              localPath,
+            ])
+          : JSON.stringify(['attachment', request.attachment.id])
     }
     case 'local':
       return JSON.stringify(['local', request.uri])

@@ -12,6 +12,7 @@ import {
 } from '../../../../packages/chat-core/src/workspace-file-paths'
 import { canPreviewSource, canSearchPreview, canSwitchPreviewMode } from '../../../preview/protocol'
 import { formatFileSize, mobileFileKey, mobileFileName } from '@/domain/mobileFiles'
+import { mobileTokens } from '@/mobileTokens'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import type { MobileFileStore } from '@/services/mobileFileStore'
 import type { RuntimeApi } from '@/services/runtimeApi'
@@ -50,6 +51,7 @@ interface FileBrowserModalProps {
 
 export function FileBrowserModal(props: FileBrowserModalProps) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const { location } = props
   return (
     <Modal
@@ -72,7 +74,7 @@ export function FileBrowserModal(props: FileBrowserModalProps) {
               styles.screen,
               {
                 backgroundColor:
-                  location.kind === 'file' && !theme.dark ? '#f8f8f8' : theme.colors.background,
+                  location.kind === 'file' ? theme.colors.background : tokens.canvasMist,
               },
             ]}
           >

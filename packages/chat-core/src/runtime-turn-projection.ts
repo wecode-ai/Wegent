@@ -386,7 +386,8 @@ function projectTurn(
       isLast &&
       turn.status !== "done" &&
       (turn.id !== null || turn.stoppedNotice === true);
-    if (displayItems.length === 0 && !shouldProjectEmptyAssistant) {
+    const fileChanges = isLast ? turn.fileChanges : undefined;
+    if (!displayItems.length && !fileChanges && !shouldProjectEmptyAssistant) {
       return;
     }
     const createdAt =
@@ -408,7 +409,7 @@ function projectTurn(
       runtimeClientUserMessageId: turn.clientUserMessageId ?? undefined,
       blocks: blocks.length > 0 ? blocks : undefined,
       runtimeDisplayItems: displayItems,
-      fileChanges: isLast ? turn.fileChanges : undefined,
+      fileChanges,
       error: isLast ? turn.error : undefined,
       errorType: isLast ? turn.errorType : undefined,
       errorInfo: isLast ? turn.errorInfo : undefined,

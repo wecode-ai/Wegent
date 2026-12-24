@@ -9,7 +9,11 @@ import {
   getModelDisplayLabel,
   getSelectedReasoningOption,
   normalizeModelOptions,
+  supportsPersistentMode,
+  withPersistentMode,
+  withoutPersistentMode,
 } from '../../../packages/collaboration/src/controls/model-ui'
+export { withPersistentMode, withoutPersistentMode }
 
 const CLOUD_NAMESPACE = 'weworkCloudModelNamespace'
 const CLOUD_RESOURCE_USER = 'weworkCloudModelResourceUserId'
@@ -78,8 +82,13 @@ export function reasoningLabel(value: string | undefined): string {
     xhigh: '极高',
     max: 'Max',
     ultra: 'Ultra',
+    persistent: '持续',
   }
   return value ? (labels[value] ?? value) : ''
+}
+
+export function modelSupportsPersistentMode(model: UnifiedModel | null): boolean {
+  return supportsPersistentMode(model)
 }
 
 export const SPEED_OPTIONS = ['standard', 'fast'] as const

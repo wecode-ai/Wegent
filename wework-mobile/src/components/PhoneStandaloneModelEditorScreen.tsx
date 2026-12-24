@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, StyleSheet, TextInput, View } from 'react-native'
 import { confirmNativeAction, showErrorAlert } from '@/services/errorAlerts'
 import { Text, useTheme } from 'react-native-paper'
+import { mobileTokens } from '@/mobileTokens'
 import type { LocalRuntime } from '@/services/localRuntime'
 import {
   phoneLocalModels,
@@ -36,6 +37,7 @@ export function PhoneStandaloneModelEditorScreen({
   onPrivacy: () => void
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const [draft, setDraft] = useState<PhoneLocalModelInput>(emptyModel)
   const [loading, setLoading] = useState(Boolean(modelId))
   const [busy, setBusy] = useState(false)
@@ -148,7 +150,11 @@ export function PhoneStandaloneModelEditorScreen({
         placeholderTextColor={theme.colors.onSurfaceVariant}
         style={[
           styles.input,
-          { color: theme.colors.onSurface, backgroundColor: theme.colors.surfaceVariant },
+          {
+            color: theme.colors.onSurface,
+            backgroundColor: tokens.cardSurface,
+            borderColor: tokens.cardBorder,
+          },
         ]}
       />
     </View>
@@ -207,8 +213,9 @@ export function PhoneStandaloneModelEditorScreen({
 
 const styles = StyleSheet.create({
   input: {
-    minHeight: 52,
-    borderRadius: 14,
+    minHeight: 50,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 16,

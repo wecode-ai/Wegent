@@ -1600,6 +1600,75 @@ fn prompt_binding_reselects_the_first_matching_row_after_a_concurrent_write() {
 }
 
 #[test]
+fn attachment_index_survives_interleaved_terminal_output() {
+    use serde_json::json;
+    let home = tempfile::tempdir().unwrap();
+    let store = RuntimeWorkStore::open_device(
+        home.path().join("index.json"),
+        &home.path().join("tasks.sqlite"),
+        true,
+    );
+    let mut task = RuntimeTaskLink::new_pending("task".into(), ".".into(), "Task".into());
+    task.thread_id = Some("thread".into());
+    let mut messages = vec![json!({}); 300];
+    messages.push(json!({"attachments":[{"id":1,"local_path":"image.png"}]}));
+    task.runtime_handle = json!({
+        "messages": messages,
+        "completedTranscriptThreadId":"thread",
+        "completedTranscriptMessages":[{"id":"cached","blocks":[{
+            "id":"command","status":"running",
+            "render_payload":{"kind":"command_execution","status":"inProgress"}
+        }]}]
+    });
+    store.try_upsert_task(task).unwrap();
+    let advance = || {
+        store
+            .index
+            .lock()
+            .unwrap()
+            .tasks
+            .task_attachment_index("task")
+            .unwrap()
+            .2
+    };
+    let mut remaining = advance();
+    assert!(remaining > 0);
+    for output in ["first", "second"] {
+        let mut updated = false;
+        store.update_completed_codex_command("task", "command", |block| {
+            updated = true;
+            block.insert("output".into(), json!(output));
+        });
+        assert!(updated);
+        store.record_completed_codex_output(
+            "task",
+            1,
+            "thread",
+            vec![json!({"id":output,"blocks":[]})],
+            |_, _| {},
+        );
+        let next = advance();
+        assert!(next < remaining);
+        remaining = next;
+    }
+    store
+        .update_task_title("task", |title, _| *title = "renamed".into())
+        .unwrap();
+    assert_eq!(advance(), 0);
+    store
+        .update_task("task", |task| task.running = true)
+        .unwrap();
+    assert!(advance() > 0);
+    assert_eq!(
+        store
+            .task_attachment_path("task", Some(1), None, std::time::Duration::from_secs(10))
+            .unwrap()
+            .1,
+        "image.png"
+    );
+}
+
+#[test]
 fn incremental_settlement_rebases_after_a_peer_write_and_publishes_once() {
     let home = tempfile::tempdir().unwrap();
     let legacy = home.path().join("runtime-work/index.json");

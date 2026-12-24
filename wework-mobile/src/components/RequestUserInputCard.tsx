@@ -24,12 +24,12 @@ import {
   userInputQuestions,
   userInputResponse,
 } from '@/domain/requestUserInput'
+import { mobileTokens } from '@/mobileTokens'
 import type {
   ChatToolBlock,
   RequestUserInputPayload,
   RequestUserInputResponse,
 } from '@/types/runtime'
-import { ModelControlSurface } from './ModelControlSurface'
 
 export interface RequestUserInputHandlers {
   onRequestUserInputSubmit?: (response: RequestUserInputResponse) => Promise<boolean>
@@ -48,6 +48,7 @@ export function RequestUserInputCard({
   onRequestUserInputSkip,
 }: Props) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const insets = useSafeAreaInsets()
   const payload = block.renderPayload
   const questions = userInputQuestions(payload)
@@ -155,56 +156,252 @@ export function RequestUserInputCard({
     }
   }
 
+  const singleQuestion = questions.length === 1 ? questions[0]! : null
+  const singleTextQuestion =
+    singleQuestion && singleQuestion.options.length === 0 ? singleQuestion : null
+  const canInlineAnswer =
+    canAnswer && Boolean(singleQuestion && singleQuestion.options.length > 0)
+  const sheetTitle =
+    singleQuestion?.header?.trim()
+      ? singleQuestion.header.trim()
+      : singleTextQuestion
+        ? '请回复问题'
+        : '请确认以下问题'
+  const showSheetSubtitle = Boolean(
+    singleTextQuestion && singleTextQuestion.question.trim() !== sheetTitle
+  )
+  const badgeBg = theme.dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.06)'
+  const showInlineStatusBadge = !pending
+
   return (
     <>
       <View
         style={[
           styles.summary,
           {
-            backgroundColor: theme.colors.surfaceVariant,
-            borderColor: theme.colors.outlineVariant,
+            backgroundColor: tokens.cardSurface,
+            borderColor: tokens.cardBorder,
           },
         ]}
         testID="request-user-input-card"
       >
-        <View ref={summaryHeadingRef} accessible accessibilityLabel={status} style={styles.heading}>
-          <Ionicons
-            color={theme.colors.onSurfaceVariant}
-            name="chatbubble-ellipses-outline"
-            size={20}
-          />
-          <Text style={[styles.headingLabel, { color: theme.colors.onSurfaceVariant }]}>
-            {status}
-          </Text>
-        </View>
-        {questions.map(question => (
-          <View key={question.id} style={styles.summaryQuestion}>
-            <Text style={styles.question}>{question.question}</Text>
-            {response?.answers[question.id]?.answers.length ? (
-              <Text style={{ color: theme.colors.onSurfaceVariant }}>
-                {response.answers[question.id]!.answers.map(
-                  answer =>
-                    question.options.find(option => option.value === answer)?.label ?? answer
-                ).join('\n')}
-              </Text>
+        {singleQuestion ? (
+          <View
+            ref={summaryHeadingRef}
+            accessible
+            accessibilityLabel={showInlineStatusBadge ? `${status}：${singleQuestion.question}` : singleQuestion.question}
+            style={styles.inlineTitleRow}
+          >
+            <Ionicons
+              color={theme.colors.onSurface}
+              name="chatbubble-ellipses-outline"
+              size={20}
+              style={styles.inlineTitleIcon}
+            />
+            <Text style={[styles.inlineTitleText, { color: theme.colors.onSurface }]}>
+              {singleQuestion.question}
+            </Text>
+            {showInlineStatusBadge ? (
+              <View style={[styles.statusChip, { backgroundColor: tokens.compactTagBg }]}>
+                <Text style={[styles.statusChipText, { color: theme.colors.onSurfaceVariant }]}>
+                  {status}
+                </Text>
+              </View>
             ) : null}
           </View>
-        ))}
-        {!supportsForm ? <Text>请在电脑端完成此授权请求</Text> : null}
-        {canAnswer ? (
-          <Pressable
-            ref={answerButtonRef}
-            accessibilityRole="button"
-            onPress={() => {
-              Keyboard.dismiss()
-              setOpen(true)
-            }}
-            style={[styles.answerButton, { backgroundColor: theme.colors.surface }]}
-            testID="request-user-input-open"
+        ) : (
+          <View
+            ref={summaryHeadingRef}
+            accessible
+            accessibilityLabel={status}
+            style={styles.summaryHeader}
           >
-            <Text style={styles.buttonLabel}>回答问题</Text>
-          </Pressable>
-        ) : null}
+            <View style={[styles.summaryIconBadge, { backgroundColor: badgeBg }]}>
+              <Ionicons
+                color={theme.colors.onSurface}
+                name="chatbubble-ellipses-outline"
+                size={15}
+              />
+            </View>
+            <Text style={[styles.summaryStatus, { color: theme.colors.onSurfaceVariant }]}>
+              {status}
+            </Text>
+          </View>
+        )}
+
+        {canInlineAnswer && singleQuestion ? (
+          <View style={styles.inlineOptionsBlock}>
+            <View accessibilityRole="radiogroup" style={styles.inlineOptionsList}>
+              {singleQuestion.options.map((option, index) => {
+                const selected =
+                  !customQuestionIds.has(singleQuestion.id) &&
+                  selectedAnswers[singleQuestion.id] === option.value
+                return (
+                  <Pressable
+                    key={`${option.value}:${index}`}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: selected, disabled: busy }}
+                    disabled={busy}
+                    onPress={() => {
+                      setActiveQuestionId(singleQuestion.id)
+                      setCustomQuestionIds(current => {
+                        const next = new Set(current)
+                        next.delete(singleQuestion.id)
+                        return next
+                      })
+                      setAnswers(current => ({
+                        ...current,
+                        [singleQuestion.id]: option.value,
+                      }))
+                    }}
+                    style={({ pressed }) => [styles.inlineOptionRow, pressed && styles.pressed]}
+                    testID={`request-user-input-inline-option-${singleQuestion.id}-${index}`}
+                  >
+                    <View
+                      style={[
+                        styles.codexRadio,
+                        selected
+                          ? {
+                              borderWidth: 6,
+                              borderColor: tokens.primaryFill,
+                              backgroundColor: tokens.cardSurface,
+                            }
+                          : {
+                              borderWidth: 1.5,
+                              borderColor: tokens.cardBorder,
+                              backgroundColor: 'transparent',
+                            },
+                      ]}
+                    />
+                    <View style={styles.optionText}>
+                      <Text style={[styles.inlineOptionLabel, { color: theme.colors.onSurface }]}>
+                        {option.label}
+                      </Text>
+                      {option.description ? (
+                        <Text
+                          style={[
+                            styles.optionDescription,
+                            { color: theme.colors.onSurfaceVariant },
+                          ]}
+                        >
+                          {option.description}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </Pressable>
+                )
+              })}
+            </View>
+            {error && !open ? (
+              <ErrorNotice error={error} title="未能提交回答" testID="request-user-input-inline-error" />
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ disabled: busy }}
+              disabled={busy}
+              onPress={() => void submit(false)}
+              style={({ pressed }) => [
+                styles.answerButton,
+                { backgroundColor: tokens.primaryFill },
+                busy && styles.disabled,
+                pressed && styles.pressed,
+              ]}
+              testID="request-user-input-inline-submit"
+            >
+              {busy ? (
+                <ActivityIndicator color={tokens.primaryInk} size={18} />
+              ) : (
+                <Text style={[styles.buttonLabel, { color: tokens.primaryInk }]}>
+                  {error ? '重试提交' : '提交答案'}
+                </Text>
+              )}
+            </Pressable>
+            <View style={styles.inlineFooterLinks}>
+              <Pressable
+                ref={answerButtonRef}
+                accessibilityRole="button"
+                disabled={busy}
+                onPress={() => {
+                  Keyboard.dismiss()
+                  setOpen(true)
+                }}
+                style={({ pressed }) => [styles.inlineFooterLink, pressed && styles.pressed]}
+                testID="request-user-input-open"
+              >
+                <Text style={[styles.inlineFooterLinkText, { color: theme.colors.onSurfaceVariant }]}>
+                  {singleQuestion.allowCustom ? '自定义回复' : '展开详情'}
+                </Text>
+              </Pressable>
+              {onRequestUserInputSkip ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy}
+                  onPress={() => void submit(true)}
+                  style={({ pressed }) => [styles.inlineFooterLink, pressed && styles.pressed]}
+                  testID="request-user-input-inline-skip"
+                >
+                  <Text
+                    style={[styles.inlineFooterLinkText, { color: theme.colors.onSurfaceVariant }]}
+                  >
+                    跳过
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ) : (
+          <>
+            {questions.map(question => (
+              <View key={question.id} style={styles.summaryQuestion}>
+                {!singleQuestion ? (
+                  <Text style={[styles.summaryQuestionText, { color: theme.colors.onSurface }]}>
+                    {question.question}
+                  </Text>
+                ) : null}
+                {response?.answers[question.id]?.answers.length ? (
+                  <View
+                    style={[
+                      styles.summaryAnswerBox,
+                      { backgroundColor: tokens.compactTagBg, borderColor: tokens.cardBorder },
+                    ]}
+                  >
+                    <Text
+                      style={[styles.summaryAnswerText, { color: theme.colors.onSurfaceVariant }]}
+                    >
+                      {response.answers[question.id]!.answers
+                        .map(
+                          answer =>
+                            question.options.find(option => option.value === answer)?.label ?? answer
+                        )
+                        .join('\n')}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            ))}
+            {!supportsForm ? (
+              <Text style={{ color: theme.colors.onSurfaceVariant }}>请在电脑端完成此授权请求</Text>
+            ) : null}
+            {canAnswer ? (
+              <Pressable
+                ref={answerButtonRef}
+                accessibilityRole="button"
+                onPress={() => {
+                  Keyboard.dismiss()
+                  setOpen(true)
+                }}
+                style={({ pressed }) => [
+                  styles.answerButton,
+                  { backgroundColor: tokens.primaryFill },
+                  pressed && styles.pressed,
+                ]}
+                testID="request-user-input-open"
+              >
+                <Text style={[styles.buttonLabel, { color: tokens.primaryInk }]}>回答问题</Text>
+              </Pressable>
+            ) : null}
+          </>
+        )}
       </View>
       <Modal
         animationType="fade"
@@ -221,7 +418,8 @@ export function RequestUserInputCard({
       >
         <KeyboardAwareScrollView
           bounces={false}
-          bottomOffset={24}
+          bottomOffset={200}
+          extraKeyboardSpace={120}
           contentContainerStyle={[
             styles.modalContent,
             { paddingTop: insets.top + 16, paddingBottom: Math.max(insets.bottom, 12) },
@@ -237,120 +435,150 @@ export function RequestUserInputCard({
             accessibilityLabel="收起问题"
             accessibilityRole="button"
             onPress={() => setOpen(false)}
-            style={styles.backdrop}
+            style={[styles.backdrop, { backgroundColor: tokens.sheetBackdrop }]}
             testID="request-user-input-backdrop"
           />
-          <ModelControlSurface style={styles.sheet} testID="request-user-input-sheet">
-            <View
-              accessibilityViewIsModal
-              onAccessibilityEscape={() => setOpen(false)}
-              style={styles.sheetContent}
-            >
-              <View style={styles.heading}>
+          <View
+            accessibilityViewIsModal
+            onAccessibilityEscape={() => setOpen(false)}
+            style={[
+              styles.sheet,
+              {
+                backgroundColor: tokens.cardSurface,
+                borderColor: tokens.cardBorder,
+              },
+            ]}
+            testID="request-user-input-sheet"
+          >
+            <View style={styles.sheetContent}>
+              <View style={styles.sheetHeader}>
+                <View style={[styles.sheetIconBadge, { backgroundColor: badgeBg }]}>
+                  <Ionicons
+                    color={theme.colors.onSurface}
+                    name="chatbubble-ellipses-outline"
+                    size={24}
+                  />
+                </View>
                 <View
                   ref={sheetHeadingRef}
                   accessible
-                  accessibilityLabel="问题"
+                  accessibilityLabel={sheetTitle}
                   accessibilityRole="header"
-                  style={styles.heading}
                   testID="request-user-input-sheet-heading"
                 >
-                  <Ionicons
-                    color={theme.colors.onSurfaceVariant}
-                    name="chatbubble-ellipses-outline"
-                    size={22}
-                  />
-                  <Text style={[styles.headingLabel, { color: theme.colors.onSurfaceVariant }]}>
-                    问题
+                  <Text style={[styles.sheetTitle, { color: theme.colors.onSurface }]}>
+                    {sheetTitle}
                   </Text>
                 </View>
-                <Pressable
-                  accessibilityLabel="收起问题"
-                  accessibilityRole="button"
-                  onPress={() => setOpen(false)}
-                  style={styles.closeButton}
-                  testID="request-user-input-close"
-                >
-                  <Ionicons color={theme.colors.onSurfaceVariant} name="close" size={23} />
-                </Pressable>
+                {showSheetSubtitle && singleTextQuestion ? (
+                  <Text style={[styles.sheetSubtitle, { color: theme.colors.onSurfaceVariant }]}>
+                    {singleTextQuestion.question}
+                  </Text>
+                ) : null}
               </View>
               <View style={styles.questions}>
                 {questions.map(question => (
                   <View key={question.id} style={styles.questionGroup}>
                     {questions.length > 1 && question.header ? (
-                      <Text style={{ color: theme.colors.onSurfaceVariant }}>
+                      <Text
+                        style={[styles.questionSectionTitle, { color: theme.colors.onSurfaceVariant }]}
+                      >
                         {question.header}
                       </Text>
                     ) : null}
-                    <Text style={styles.question}>{question.question}</Text>
-                    <View accessibilityRole="radiogroup">
-                      {question.options.map((option, index) => {
-                        const selected =
-                          !customQuestionIds.has(question.id) &&
-                          selectedAnswers[question.id] === option.value
-                        return (
-                          <Pressable
-                            key={`${option.value}:${index}`}
-                            accessibilityRole="radio"
-                            accessibilityState={{ checked: selected, disabled: busy }}
-                            disabled={busy}
-                            onPress={() => {
-                              setActiveQuestionId(question.id)
-                              setCustomQuestionIds(current => {
-                                const next = new Set(current)
-                                next.delete(question.id)
-                                return next
-                              })
-                              setAnswers(current => ({
-                                ...current,
-                                ...(implementation
-                                  ? Object.fromEntries(
-                                      questions
-                                        .filter(item => item.allowCustom && !item.options.length)
-                                        .map(item => [item.id, ''])
-                                    )
-                                  : {}),
-                                [question.id]: option.value,
-                              }))
-                            }}
-                            style={[
-                              styles.option,
-                              index > 0 && {
-                                borderTopWidth: StyleSheet.hairlineWidth,
-                                borderTopColor: theme.colors.outlineVariant,
-                              },
-                            ]}
-                            testID={`request-user-input-option-${question.id}-${index}`}
-                          >
-                            <View
-                              style={[
-                                styles.radio,
-                                {
-                                  borderColor: selected
-                                    ? theme.colors.onSurface
-                                    : theme.colors.outline,
-                                  backgroundColor: selected
-                                    ? theme.colors.onSurface
-                                    : 'transparent',
+                    {!singleTextQuestion ? (
+                      <Text style={[styles.question, { color: theme.colors.onSurface }]}>
+                        {question.question}
+                      </Text>
+                    ) : null}
+                    {question.options.length > 0 ? (
+                      <View
+                        accessibilityRole="radiogroup"
+                        style={[
+                          styles.optionsGroup,
+                          { backgroundColor: tokens.compactTagBg, borderColor: tokens.cardBorder },
+                        ]}
+                      >
+                        {question.options.map((option, index) => {
+                          const selected =
+                            !customQuestionIds.has(question.id) &&
+                            selectedAnswers[question.id] === option.value
+                          return (
+                            <Pressable
+                              key={`${option.value}:${index}`}
+                              accessibilityRole="radio"
+                              accessibilityState={{ checked: selected, disabled: busy }}
+                              disabled={busy}
+                              onPress={() => {
+                                setActiveQuestionId(question.id)
+                                setCustomQuestionIds(current => {
+                                  const next = new Set(current)
+                                  next.delete(question.id)
+                                  return next
+                                })
+                                setAnswers(current => ({
+                                  ...current,
+                                  ...(implementation
+                                    ? Object.fromEntries(
+                                        questions
+                                          .filter(item => item.allowCustom && !item.options.length)
+                                          .map(item => [item.id, ''])
+                                      )
+                                    : {}),
+                                  [question.id]: option.value,
+                                }))
+                              }}
+                              style={({ pressed }) => [
+                                styles.option,
+                                index > 0 && {
+                                  borderTopWidth: StyleSheet.hairlineWidth,
+                                  borderTopColor: tokens.separator,
                                 },
+                                pressed && styles.pressed,
                               ]}
+                              testID={`request-user-input-option-${question.id}-${index}`}
                             >
-                              {selected ? (
-                                <Ionicons color={theme.colors.surface} name="checkmark" size={16} />
-                              ) : null}
-                            </View>
-                            <View style={styles.optionText}>
-                              <Text style={styles.optionLabel}>{option.label}</Text>
-                              {option.description ? (
-                                <Text style={{ color: theme.colors.onSurfaceVariant }}>
-                                  {option.description}
+                              <View
+                                style={[
+                                  styles.radio,
+                                  {
+                                    borderColor: selected
+                                      ? tokens.primaryFill
+                                      : theme.colors.outline,
+                                    backgroundColor: selected
+                                      ? tokens.primaryFill
+                                      : 'transparent',
+                                  },
+                                ]}
+                              >
+                                {selected ? (
+                                  <Ionicons
+                                    color={tokens.primaryInk}
+                                    name="checkmark"
+                                    size={14}
+                                  />
+                                ) : null}
+                              </View>
+                              <View style={styles.optionText}>
+                                <Text style={[styles.optionLabel, { color: theme.colors.onSurface }]}>
+                                  {option.label}
                                 </Text>
-                              ) : null}
-                            </View>
-                          </Pressable>
-                        )
-                      })}
-                    </View>
+                                {option.description ? (
+                                  <Text
+                                    style={[
+                                      styles.optionDescription,
+                                      { color: theme.colors.onSurfaceVariant },
+                                    ]}
+                                  >
+                                    {option.description}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            </Pressable>
+                          )
+                        })}
+                      </View>
+                    ) : null}
                     {question.allowCustom ? (
                       <TextInput
                         accessibilityLabel={`${question.question}，自定义回答`}
@@ -361,13 +589,14 @@ export function RequestUserInputCard({
                           setCustomQuestionIds(current => new Set(current).add(question.id))
                           setAnswers(current => ({ ...current, [question.id]: value }))
                         }}
-                        placeholder="回复…"
+                        placeholder={question.options.length > 0 ? '或输入自定义回复…' : '输入你的回复…'}
                         placeholderTextColor={theme.colors.onSurfaceVariant}
                         style={[
                           styles.customInput,
                           {
                             color: theme.colors.onSurface,
-                            borderColor: theme.colors.outlineVariant,
+                            backgroundColor: tokens.compactTagBg,
+                            borderColor: tokens.cardBorder,
                           },
                         ]}
                         testID={`request-user-input-custom-${question.id}`}
@@ -385,45 +614,69 @@ export function RequestUserInputCard({
                 <ErrorNotice error={error} title="未能提交回答" testID="request-user-input-error" />
               ) : null}
               <View style={styles.actions}>
-                {busy ? (
-                  <ActivityIndicator color={theme.colors.onSurfaceVariant} size={18} />
-                ) : null}
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ disabled: busy || !onRequestUserInputSkip }}
-                  disabled={busy || !onRequestUserInputSkip}
-                  onPress={() => void submit(true)}
-                  style={[
-                    styles.actionButton,
-                    { borderColor: theme.colors.outlineVariant },
-                    busy && styles.disabled,
-                  ]}
-                  testID="request-user-input-skip"
-                >
-                  <Text style={styles.buttonLabel}>跳过</Text>
-                </Pressable>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityState={{ disabled: busy || !canAnswer }}
                   disabled={busy || !canAnswer}
                   onPress={() => void submit(false)}
-                  style={[
-                    styles.actionButton,
-                    {
-                      backgroundColor: theme.colors.onSurface,
-                      borderColor: theme.colors.onSurface,
-                    },
-                    busy && styles.disabled,
+                  style={({ pressed }) => [
+                    styles.primaryActionButton,
+                    { backgroundColor: tokens.primaryFill },
+                    (busy || !canAnswer) && styles.disabled,
+                    pressed && styles.pressed,
                   ]}
                   testID="request-user-input-submit"
                 >
-                  <Text style={[styles.buttonLabel, { color: theme.colors.surface }]}>
-                    {error ? '重试' : '发送'}
-                  </Text>
+                  {busy ? (
+                    <ActivityIndicator color={tokens.primaryInk} size={18} />
+                  ) : (
+                    <Text style={[styles.primaryButtonLabel, { color: tokens.primaryInk }]}>
+                      {error ? '重试' : '发送'}
+                    </Text>
+                  )}
                 </Pressable>
+                <View style={styles.secondaryActionRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: busy || !onRequestUserInputSkip }}
+                    disabled={busy || !onRequestUserInputSkip}
+                    onPress={() => void submit(true)}
+                    style={({ pressed }) => [
+                      styles.secondaryActionButton,
+                      { backgroundColor: tokens.compactTagBg },
+                      (busy || !onRequestUserInputSkip) && styles.disabled,
+                      pressed && styles.pressed,
+                    ]}
+                    testID="request-user-input-skip"
+                  >
+                    <Text style={[styles.secondaryButtonLabel, { color: theme.colors.onSurface }]}>
+                      跳过
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityLabel="收起问题"
+                    accessibilityRole="button"
+                    onPress={() => setOpen(false)}
+                    style={({ pressed }) => [
+                      styles.secondaryActionButton,
+                      { backgroundColor: tokens.compactTagBg },
+                      pressed && styles.pressed,
+                    ]}
+                    testID="request-user-input-close"
+                  >
+                    <Text
+                      style={[
+                        styles.secondaryButtonLabel,
+                        { color: theme.colors.onSurfaceVariant },
+                      ]}
+                    >
+                      稍后回答
+                    </Text>
+                  </Pressable>
+                </View>
               </View>
             </View>
-          </ModelControlSurface>
+          </View>
         </KeyboardAwareScrollView>
       </Modal>
     </>
@@ -432,80 +685,190 @@ export function RequestUserInputCard({
 
 const styles = StyleSheet.create({
   summary: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 18,
+    borderWidth: 1,
+    borderRadius: 22,
     padding: 16,
-    gap: 16,
+    gap: 12,
     marginVertical: 8,
+    shadowColor: '#000000',
+    shadowOpacity: 0.05,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 2,
   },
-  heading: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  headingLabel: { fontSize: 16 },
-  summaryQuestion: { gap: 8 },
-  question: { fontSize: 17, lineHeight: 25, fontWeight: '500' },
-  answerButton: {
-    minHeight: 44,
+  summaryHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  inlineTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 9,
+  },
+  inlineTitleIcon: { marginTop: 2 },
+  inlineTitleText: {
+    flex: 1,
+    fontSize: 16.5,
+    lineHeight: 23,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+  },
+  statusChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 10,
+    alignSelf: 'center',
+  },
+  statusChipText: { fontSize: 12, fontWeight: '600' },
+  inlineOptionsBlock: { gap: 12 },
+  inlineOptionsList: { gap: 2 },
+  inlineOptionRow: {
+    minHeight: 42,
+    paddingVertical: 7,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  codexRadio: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+  },
+  inlineOptionLabel: { fontSize: 16, lineHeight: 22, fontWeight: '400' },
+  inlineFooterLinks: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 4,
+    marginTop: -2,
+  },
+  inlineFooterLink: {
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+  },
+  inlineFooterLinkText: { fontSize: 13.5, fontWeight: '500' },
+  summaryIconBadge: {
+    width: 28,
+    height: 28,
     borderRadius: 14,
-    paddingHorizontal: 16,
-    alignSelf: 'flex-start',
-    justifyContent: 'center',
-  },
-  buttonLabel: { fontSize: 16, fontWeight: '600' },
-  modal: { flex: 1 },
-  modalContent: { flexGrow: 1, justifyContent: 'flex-end' },
-  backdrop: { position: 'absolute', inset: 0, backgroundColor: 'rgba(0,0,0,0.14)' },
-  sheet: { marginHorizontal: 16, borderRadius: 28, overflow: 'hidden' },
-  sheetContent: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 16 },
-  closeButton: {
-    width: 44,
-    height: 44,
-    marginLeft: 'auto',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  questions: { gap: 24, paddingTop: 12, paddingBottom: 8 },
-  questionGroup: { gap: 16 },
+  summaryStatus: { fontSize: 13.5, fontWeight: '600' },
+  summaryQuestion: { gap: 8 },
+  summaryQuestionText: { fontSize: 15.5, lineHeight: 23, fontWeight: '500' },
+  summaryAnswerBox: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  summaryAnswerText: { fontSize: 14, lineHeight: 20 },
+  answerButton: {
+    height: 44,
+    borderRadius: 22,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  buttonLabel: { fontSize: 15, fontWeight: '600' },
+  modal: { flex: 1 },
+  modalContent: { flexGrow: 1, justifyContent: 'flex-end' },
+  backdrop: { position: 'absolute', inset: 0 },
+  sheet: {
+    marginHorizontal: 12,
+    borderRadius: 34,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    shadowColor: '#000000',
+    shadowOpacity: 0.16,
+    shadowRadius: 24,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 10,
+  },
+  sheetContent: { paddingHorizontal: 20, paddingTop: 22, paddingBottom: 20 },
+  sheetHeader: { alignItems: 'center', marginBottom: 16 },
+  sheetIconBadge: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  sheetTitle: {
+    fontSize: 20,
+    lineHeight: 26,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+    textAlign: 'center',
+  },
+  sheetSubtitle: {
+    marginTop: 6,
+    fontSize: 15,
+    lineHeight: 22,
+    textAlign: 'center',
+  },
+  questions: { gap: 18, paddingBottom: 6 },
+  questionGroup: { gap: 10 },
+  questionSectionTitle: { fontSize: 12.5, fontWeight: '600', paddingHorizontal: 4 },
+  question: { fontSize: 15.5, lineHeight: 23, fontWeight: '600', paddingHorizontal: 2 },
+  optionsGroup: {
+    borderRadius: 18,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
   option: {
     minHeight: 52,
     paddingVertical: 12,
+    paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
+    gap: 12,
   },
-  optionText: { flex: 1, gap: 4 },
-  optionLabel: { fontSize: 17, lineHeight: 24 },
+  optionText: { flex: 1, gap: 2 },
+  optionLabel: { fontSize: 15.5, lineHeight: 21, fontWeight: '600' },
+  optionDescription: { fontSize: 13, lineHeight: 18 },
   radio: {
-    width: 24,
-    height: 24,
+    width: 22,
+    height: 22,
     borderWidth: 2,
-    borderRadius: 12,
+    borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
   },
   customInput: {
-    minHeight: 48,
-    maxHeight: 120,
+    minHeight: 52,
+    maxHeight: 128,
     borderWidth: 1,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-    fontSize: 17,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    fontSize: 15.5,
+    lineHeight: 22,
     textAlignVertical: 'top',
   },
   actions: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    alignItems: 'center',
     gap: 10,
-    paddingTop: 16,
+    paddingTop: 14,
   },
-  actionButton: {
-    minHeight: 44,
-    minWidth: 72,
+  primaryActionButton: {
+    height: 48,
     borderRadius: 24,
-    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 20,
   },
+  primaryButtonLabel: { fontSize: 16, fontWeight: '600' },
+  secondaryActionRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  secondaryActionButton: {
+    flex: 1,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryButtonLabel: { fontSize: 15, fontWeight: '600' },
+  pressed: { opacity: 0.7 },
   disabled: { opacity: 0.5 },
 })

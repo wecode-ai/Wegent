@@ -7,6 +7,7 @@ import type { MobileWorkspaceChanges, WorkspaceGitSelection } from '@/types/work
 
 export interface MobileFilePreviewActions {
   target: MobileWorkspaceFileTarget | null
+  attachmentScopeKey?: string
   acquireImage: (href: string, signal: AbortSignal) => Promise<MobileFileLease>
   openBrowser: () => void
   openChangesBrowser: (selection?: WorkspaceGitSelection) => void
@@ -18,6 +19,12 @@ export interface MobileFilePreviewActions {
   openLink: (href: string) => void
   openWorkspaceFile: (path: string, lineStart?: number, lineEnd?: number) => void
   openAttachment: (attachment: Attachment) => void
+  isAttachmentPreviewable?: (attachment: Attachment) => boolean
+  cachedAttachmentUri?: (attachment: Attachment) => string | null
+  subscribeAttachmentCache?: (attachment: Attachment, listener: () => void) => () => void
+  acquireCachedAttachment?: (attachment: Attachment) => MobileFileLease | null
+  acquireAttachmentImage?: (attachment: Attachment, signal: AbortSignal) => Promise<MobileFileLease>
+  invalidateAttachmentCache?: (attachment: Attachment, uri: string) => void
   openChanges: (summary: TurnFileChangesSummary, path?: string) => void
 }
 

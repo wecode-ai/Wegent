@@ -13,6 +13,10 @@ import { FileDirectoryBrowser } from './FileDirectoryBrowser'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
+vi.mock('react-native-reanimated', () => ({
+  default: { View: 'AnimatedView' },
+  ZoomIn: { duration: () => ({ withInitialValues: () => ({}) }) },
+}))
 vi.mock('../LiquidGlass', () => ({
   LiquidGlassButton: 'GlassButton',
   LiquidGlassSurface: 'GlassSurface',
@@ -41,7 +45,9 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-keyboard-controller', () => ({
   KeyboardAvoidingView: 'KeyboardAvoidingView',
 }))
+vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: 'SafeAreaView' }))
 vi.mock('react-native-paper', () => ({
+  Portal: 'Portal',
   ActivityIndicator: 'ActivityIndicator',
   Text: 'Text',
   Menu: Object.assign(

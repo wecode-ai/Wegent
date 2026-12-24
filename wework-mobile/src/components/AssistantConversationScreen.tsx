@@ -11,6 +11,7 @@ import type { MobileAssistant } from '@/domain/mobileAssistant'
 import { assistantConversationItem } from '@/domain/mobileAssistant'
 import { modelLabel } from '@/domain/modelSelection'
 import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
+import { attachmentFallbackMessage } from '@/domain/runtimeUserMessage'
 import { showErrorAlert } from '@/services/errorAlerts'
 import type { ConversationItem } from '@/types/runtime'
 import { localRuntimeAttachments } from '../../../packages/chat-core/src/runtime-attachments'
@@ -75,6 +76,11 @@ export function AssistantConversationScreen(props: Props) {
       showErrorAlert(new Error('请先发送首条消息，再在会话中设置目标。'))
       return false
     }
+    const trimmedMessage = message.trim()
+    const outgoingMessage =
+      trimmedMessage ||
+      (options.attachments.length ? attachmentFallbackMessage(options.attachments) : '')
+    if (!outgoingMessage) return false
     sendingRef.current = true
     setSending(true)
     try {
@@ -82,7 +88,7 @@ export function AssistantConversationScreen(props: Props) {
         assistant.ownerId,
         assistant.deviceId,
         assistant.id,
-        message,
+        outgoingMessage,
         {
           ...(runtime.selectedDeviceId === assistant.deviceId && runtime.selectedModel
             ? selectedModelExecutionFields(runtime.selectedModel, runtime.selectedModelOptions)
@@ -96,7 +102,11 @@ export function AssistantConversationScreen(props: Props) {
       )
       if (address.deviceId !== assistant.deviceId || !address.taskId)
         throw new Error('助理返回了不匹配的会话地址')
-      const conversation = assistantConversationItem(address, message.trim(), '')
+      const conversation = assistantConversationItem(
+        address,
+        trimmedMessage || options.attachments[0]?.filename?.trim() || '图片消息',
+        ''
+      )
       props.onAccepted(conversation)
       return true
     } catch (error) {

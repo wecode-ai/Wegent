@@ -272,6 +272,10 @@ classify_path() {
       wework-mobile/src/services/mobileTranscriptTransfer*)
       changed[wework_e2e]=true
       ;;
+    # Remote folder and attachment reads share the personal task consent checkpoint.
+    wework-mobile/src/services/mobileRemoteFiles.ts)
+      changed[wework_e2e]=true
+      ;;
     # Mobile file browsing reuses the real cloud-device file protocol checkpoint.
     wework-mobile/src/components/files/* | wework-mobile/src/domain/mobileFile* | \
       wework-mobile/src/services/mobileFile* | wework-mobile/src/services/mobilePreviewRuntime* | \

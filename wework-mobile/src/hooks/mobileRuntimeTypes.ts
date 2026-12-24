@@ -1,6 +1,9 @@
 import type { ReplyPredictionTarget } from '@/services/replyPredictions'
 import type { RuntimeFailureAction } from './useRuntimeFailures'
-import type { RuntimePermissionMode } from '@/services/runtimePermissionPreference'
+import type {
+  RuntimeCommandApprovalMode,
+  RuntimePermissionMode,
+} from '@/services/runtimePermissionPreference'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import type {
@@ -22,6 +25,7 @@ import type {
 } from '@/types/runtime'
 
 export interface MobileRuntimeState {
+  subscribeRevocations: import('@/services/runtimeSessionCache').RuntimeSessionCache['subscribeRevocations']
   api: RuntimeApi
   replyPrediction?: ReplyPredictionTarget | null
   fileTarget: MobileWorkspaceFileTarget | null
@@ -50,6 +54,7 @@ export interface MobileRuntimeState {
   selectedModel: UnifiedModel | null
   selectedModelOptions: ModelOptions
   permissionMode: RuntimePermissionMode
+  commandApproval?: RuntimeCommandApprovalMode
   loading: boolean
   listSnapshotReady: boolean
   conversationLoading: boolean
@@ -71,6 +76,7 @@ export interface MobileRuntimeState {
   selectWorkspace: (workspace: RuntimeDeviceWorkspace | null) => void
   selectModel: (model: UnifiedModel, options?: ModelOptions) => void
   selectPermissionMode: (mode: RuntimePermissionMode) => void
+  selectCommandApproval?: (mode: RuntimeCommandApprovalMode) => void
   followUp?: import('./mobileFollowUp').MobileFollowUp
   send: (message: string, options?: NewConversationOptions) => Promise<boolean>
   stop: () => Promise<boolean>

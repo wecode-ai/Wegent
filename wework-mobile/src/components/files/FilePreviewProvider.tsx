@@ -1,4 +1,4 @@
-import { createMarkdownImageLoader } from '@/services/markdownImages'
+import { createBoundedImageLoader, createMarkdownImageLoader } from '@/services/markdownImages'
 import { showErrorAlert } from '@/services/errorAlerts'
 import {
   useCallback,
@@ -10,33 +10,46 @@ import {
   type ReactNode,
 } from 'react'
 import { Keyboard, Linking } from 'react-native'
+import {
+  isAbsoluteWorkspacePath,
+  normalizeAbsoluteWorkspacePath,
+} from '../../../../packages/chat-core/src/workspace-file-contract'
 import { workspaceParentPath } from '../../../../packages/chat-core/src/workspace-file-paths'
+import type { Attachment } from '../../../../packages/chat-core/src/runtime'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import {
   isPhoneLocalFile,
+  localAttachmentPath,
   mobileAttachmentRequest,
   mobileFileKey,
+  mobileFileDevice,
   resolveMobileFileLink,
 } from '@/domain/mobileFiles'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 import { MobileFileStore } from '@/services/mobileFileStore'
 import { loadMobileWorkspaceChanges } from '@/services/mobileWorkspaceGit'
 import type { RuntimeApi } from '@/services/runtimeApi'
+import type { RuntimeTaskAddress } from '@/types/runtime'
 import type { LoadedMobileFile, MobileFileRequest, RecentMobileFile } from '@/types/files'
 import { FilePreviewContext, type MobileFilePreviewActions } from './FilePreviewContext'
+import { FilePreviewPresentation } from './FilePreviewPresentation'
 import { FileBrowserModal, type FileLocation } from './FileBrowserModal'
 
 export function FilePreviewProvider({
   api,
   apiBaseUrl,
   target: targetSnapshot,
+  taskAddress,
   backendSession = apiBaseUrl,
+  subscribeRevocations,
   children,
 }: {
   api: RuntimeApi
   apiBaseUrl: string
   target: MobileWorkspaceFileTarget | null
+  taskAddress?: Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'> | null
   backendSession?: string | null
+  subscribeRevocations?: (listener: (ids: ReadonlySet<string>) => void) => () => void
   children: ReactNode
 }) {
   // Work-list refreshes may create a new object for the same file owner.
@@ -45,6 +58,9 @@ export function FilePreviewProvider({
   const path = targetSnapshot?.path
   const taskId = targetSnapshot?.taskId
   const workspaceSource = targetSnapshot?.workspaceSource
+  const attachmentDeviceId = deviceId ?? taskAddress?.deviceId
+  const attachmentTaskId = taskId ?? taskAddress?.taskId
+  const attachmentScopeKey = `${attachmentDeviceId ?? ''}:${attachmentTaskId ?? ''}`
   const target = useMemo<MobileWorkspaceFileTarget | null>(
     () =>
       deviceId !== undefined && path !== undefined
@@ -58,10 +74,36 @@ export function FilePreviewProvider({
     [deviceId, path, taskId, workspaceSource]
   )
   const store = useMemo(() => new MobileFileStore(api), [api])
-  const loadImage = useMemo(() => createMarkdownImageLoader(store), [store])
+  const loadImageRequest = useMemo(() => createBoundedImageLoader(store), [store])
+  const loadImage = useMemo(
+    () => createMarkdownImageLoader(store, loadImageRequest),
+    [loadImageRequest, store]
+  )
   const [locations, setLocations] = useState<FileLocation[]>([])
   const [recent, setRecent] = useState<RecentMobileFile[]>([])
   const opening = useRef(0)
+  const revision = useRef(0)
+  const revokedAt = useRef(new Map<string, number>())
+  const rendered = revision.current
+  useLayoutEffect(
+    () =>
+      subscribeRevocations?.(ids => {
+        revision.current += 1
+        for (const id of ids) revokedAt.current.set(id, revision.current)
+        const retain = (request: MobileFileRequest) => {
+          const id = mobileFileDevice(request)
+          return id === undefined || !ids.has(id)
+        }
+        store.retain(retain)
+        setRecent(current => current.filter(item => retain(item.request)))
+        setLocations(current =>
+          current.filter(location =>
+            location.kind === 'file' ? retain(location.request) : !ids.has(location.target.deviceId)
+          )
+        )
+      }),
+    [subscribeRevocations, store]
+  )
   const currentBackend = useRef(backendSession)
   currentBackend.current = backendSession
   const previousBackend = useRef(backendSession)
@@ -110,8 +152,10 @@ export function FilePreviewProvider({
   const openLinkWithTarget = useCallback(
     async (href: string, owner: MobileWorkspaceFileTarget | null, withinBrowser = false) => {
       const sequence = ++opening.current
+      const started = revision.current
       const stillOwned = () =>
-        currentBackend.current === backendSession || isPhoneLocalDeviceId(owner?.deviceId)
+        (currentBackend.current === backendSession || isPhoneLocalDeviceId(owner?.deviceId)) &&
+        (!owner || (revokedAt.current.get(owner.deviceId) ?? 0) <= started)
       try {
         const attachment = mobileAttachmentRequest(href, apiBaseUrl)
         if (attachment) {
@@ -153,6 +197,79 @@ export function FilePreviewProvider({
       }
     },
     [api, apiBaseUrl, backendSession, showError]
+  )
+  const canReadRemoteTaskAttachment = typeof api.readTaskAttachmentFileChunk === 'function'
+  const buildAttachmentRequest = useCallback(
+    (attachment: Attachment): Extract<MobileFileRequest, { kind: 'attachment' }> => {
+      if (
+        canReadRemoteTaskAttachment &&
+        !attachment.workspace_file &&
+        !isPhoneLocalDeviceId(attachmentDeviceId) &&
+        (!Number.isSafeInteger(attachment.id) || attachment.id <= 0) &&
+        attachmentDeviceId &&
+        attachmentTaskId &&
+        localAttachmentPath(attachment)
+      ) {
+        return {
+          kind: 'attachment',
+          attachment,
+          deviceId: attachmentDeviceId,
+          taskId: attachmentTaskId,
+        }
+      }
+      const qualified = qualifyAttachmentForTarget(attachment, target)
+      if (qualified.workspace_file) {
+        return {
+          kind: 'attachment',
+          attachment: qualified,
+          ...(qualified.workspace_file.device_id === target?.deviceId && target.taskId
+            ? { taskId: target.taskId }
+            : {}),
+        }
+      }
+      return {
+        kind: 'attachment',
+        attachment: qualified,
+      }
+    },
+    [attachmentDeviceId, attachmentTaskId, canReadRemoteTaskAttachment, target]
+  )
+  const isAttachmentPreviewable = useCallback(
+    (attachment: Attachment) => {
+      const qualified = qualifyAttachmentForTarget(attachment, target)
+      return Boolean(
+        qualified.workspace_file ||
+        (Number.isSafeInteger(qualified.id) && qualified.id > 0) ||
+        (canReadRemoteTaskAttachment &&
+          attachmentDeviceId &&
+          attachmentTaskId &&
+          localAttachmentPath(qualified))
+      )
+    },
+    [attachmentDeviceId, attachmentTaskId, canReadRemoteTaskAttachment, target]
+  )
+  const cachedAttachmentUri = useCallback(
+    (attachment: Attachment) => store.cachedUri(buildAttachmentRequest(attachment)),
+    [buildAttachmentRequest, store]
+  )
+  const subscribeAttachmentCache = useCallback(
+    (attachment: Attachment, listener: () => void) =>
+      store.subscribeCached(buildAttachmentRequest(attachment), listener),
+    [buildAttachmentRequest, store]
+  )
+  const acquireCachedAttachment = useCallback(
+    (attachment: Attachment) => store.acquireCached(buildAttachmentRequest(attachment)),
+    [buildAttachmentRequest, store]
+  )
+  const acquireAttachmentImage = useCallback(
+    (attachment: Attachment, signal: AbortSignal) =>
+      loadImageRequest(buildAttachmentRequest(attachment), signal),
+    [buildAttachmentRequest, loadImageRequest]
+  )
+  const invalidateAttachmentCache = useCallback(
+    (attachment: Attachment, uri: string) =>
+      store.invalidate(buildAttachmentRequest(attachment), uri),
+    [buildAttachmentRequest, store]
   )
   const actions = useMemo<MobileFilePreviewActions>(
     () => ({
@@ -197,16 +314,41 @@ export function FilePreviewProvider({
           showError(cause)
         }
       },
-      openAttachment: attachment => openFile({ kind: 'attachment', attachment }),
+      openAttachment: attachment => openFile(buildAttachmentRequest(attachment)),
+      attachmentScopeKey,
+      isAttachmentPreviewable,
+      cachedAttachmentUri,
+      subscribeAttachmentCache,
+      acquireCachedAttachment,
+      acquireAttachmentImage,
+      invalidateAttachmentCache,
       openChanges: (summary, path) =>
         openFile({ kind: 'diff', summary, path, taskId: target?.taskId }),
     }),
-    [api, apiBaseUrl, loadImage, target, openFile, openLinkWithTarget, showError]
+    [
+      acquireAttachmentImage,
+      acquireCachedAttachment,
+      api,
+      apiBaseUrl,
+      attachmentScopeKey,
+      buildAttachmentRequest,
+      cachedAttachmentUri,
+      invalidateAttachmentCache,
+      isAttachmentPreviewable,
+      loadImage,
+      target,
+      openFile,
+      openLinkWithTarget,
+      showError,
+      subscribeAttachmentCache,
+    ]
   )
 
   const remember = useCallback(
     (request: MobileFileRequest, document: LoadedMobileFile) => {
       if (backendSession !== currentBackend.current && !isPhoneLocalFile(request)) return
+      const id = mobileFileDevice(request)
+      if (id && (revokedAt.current.get(id) ?? 0) > rendered) return
       const key = mobileFileKey(request)
       setRecent(previous =>
         [
@@ -221,7 +363,7 @@ export function FilePreviewProvider({
         ].slice(0, 30)
       )
     },
-    [backendSession]
+    [backendSession, rendered]
   )
   const position = useCallback(
     (request: MobileFileRequest, value: number) => {
@@ -236,32 +378,84 @@ export function FilePreviewProvider({
 
   return (
     <FilePreviewContext.Provider value={actions}>
-      {children}
-      {locations.length > 0 ? (
-        <FileBrowserModal
-          api={api}
-          apiBaseUrl={apiBaseUrl}
-          store={store}
-          location={locations.at(-1)!}
-          recent={recent}
-          onClose={close}
-          onBack={() => {
-            opening.current += 1
-            setLocations(current => current.slice(0, -1))
-          }}
-          onNavigate={location => {
-            opening.current += 1
-            if (location.kind === 'file' && location.request.kind === 'git-diff')
-              store.invalidate(location.request)
-            setLocations(current => [...current, location])
-          }}
-          onLoaded={remember}
-          onPositionChange={position}
-          onLink={(href, owner) => {
-            void openLinkWithTarget(href, owner, true)
-          }}
-        />
-      ) : null}
+      <FilePreviewPresentation
+        onDismiss={close}
+        preview={
+          locations.length > 0 ? (
+            <FileBrowserModal
+              api={api}
+              apiBaseUrl={apiBaseUrl}
+              store={store}
+              location={locations.at(-1)!}
+              recent={recent}
+              onClose={close}
+              onBack={() => {
+                opening.current += 1
+                setLocations(current => current.slice(0, -1))
+              }}
+              onNavigate={location => {
+                opening.current += 1
+                if (location.kind === 'file' && location.request.kind === 'git-diff')
+                  store.invalidate(location.request)
+                setLocations(current => [...current, location])
+              }}
+              onLoaded={remember}
+              onPositionChange={position}
+              onLink={(href, owner) => {
+                void openLinkWithTarget(href, owner, true)
+              }}
+            />
+          ) : null
+        }
+      >
+        {children}
+      </FilePreviewPresentation>
     </FilePreviewContext.Provider>
   )
+}
+
+function qualifyAttachmentForTarget(
+  attachment: Attachment,
+  target: MobileWorkspaceFileTarget | null
+): Attachment {
+  const candidatePath = localAttachmentPath(attachment)
+  if (
+    attachment.workspace_file ||
+    (Number.isSafeInteger(attachment.id) && attachment.id > 0) ||
+    !target?.deviceId ||
+    !target.path ||
+    !candidatePath ||
+    candidatePath.includes('\0') ||
+    candidatePath.split(/[\\/]/).includes('..') ||
+    !isAbsoluteWorkspacePath(candidatePath, target.path)
+  ) {
+    return attachment
+  }
+  try {
+    const normalizedRoot = normalizeAbsoluteWorkspacePath(
+      target.path,
+      'Workspace path must be absolute'
+    )
+    const normalizedFile = normalizeAbsoluteWorkspacePath(
+      candidatePath,
+      'Attachment path must be absolute'
+    )
+    const isWindows = /^[a-z]:\//i.test(normalizedRoot) || normalizedRoot.startsWith('//')
+    const comparableRoot = isWindows ? normalizedRoot.toLowerCase() : normalizedRoot
+    const comparableFile = isWindows ? normalizedFile.toLowerCase() : normalizedFile
+    const rootPrefix = comparableRoot.endsWith('/') ? comparableRoot : `${comparableRoot}/`
+    if (comparableFile === comparableRoot || !comparableFile.startsWith(rootPrefix)) {
+      return attachment
+    }
+    return {
+      ...attachment,
+      workspace_file: {
+        device_id: target.deviceId,
+        workspace_path: normalizedRoot,
+        path: normalizedFile,
+      },
+    }
+  } catch {
+    return attachment
+  }
 }
