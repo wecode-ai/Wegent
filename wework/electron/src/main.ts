@@ -70,7 +70,7 @@ import { existsSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { release } from 'node:os'
+import { homedir, release } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -2857,7 +2857,7 @@ async function configureDesktopRuntime(): Promise<void> {
       {
         prefix: 'claude',
         directory: join(
-          environment.WEGENT_CLAUDE_HOME?.trim() || join(executorHome, 'claude'),
+          environment.WEGENT_CLAUDE_HOME?.trim() || join(homedir(), '.claude'),
           'logs'
         ),
       },

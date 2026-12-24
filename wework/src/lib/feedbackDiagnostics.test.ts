@@ -96,5 +96,20 @@ describe('feedbackDiagnostics', () => {
       unregisterFeedbackRemoteRuntimeProvider(tabA)
       unregisterFeedbackRemoteRuntimeProvider(tabB)
     }
+
+    registerFeedbackRemoteRuntimeProvider(tabB)
+    try {
+      expect(captureFeedbackRemoteRuntimeProvider()).toBeNull()
+    } finally {
+      unregisterFeedbackRemoteRuntimeProvider(tabB)
+    }
+
+    const oversized = new Error(`   ${'m'.repeat(20_000)}`)
+    oversized.name = 'N'.repeat(500)
+    recordRuntimeErrorDiagnostic('error-boundary', oversized)
+    const afterOversized = getRuntimeErrorDiagnosticsSnapshot()
+    const bounded = afterOversized?.events[afterOversized.events.length - 1]
+    expect(bounded?.name?.length).toBeLessThanOrEqual(129)
+    expect(bounded?.message.length).toBeLessThanOrEqual(1025)
   })
 })

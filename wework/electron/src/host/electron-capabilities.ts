@@ -2381,13 +2381,11 @@ function parseRemoteDeviceLogs(value: unknown): RemoteDeviceLogBundle[] | null {
     aggregateBytes += Buffer.byteLength(warning ?? '', 'utf8')
     const logs = rawLogs.map((logItem, logIndex) => {
       const logRecord = objectValue(logItem, `request.remoteDeviceLogs[${index}].logs[${logIndex}]`)
-      const name = requiredStringValue(
+      const rawName = requiredStringValue(
         logRecord.name,
         `request.remoteDeviceLogs[${index}].logs[${logIndex}].name`
       )
-      if (name.length > MAX_REMOTE_METADATA_CHARS) {
-        invalidParam(`request.remoteDeviceLogs[${index}].logs[${logIndex}].name`)
-      }
+      const name = rawName.slice(0, MAX_REMOTE_METADATA_CHARS)
       if (typeof logRecord.content !== 'string') {
         invalidParam(`request.remoteDeviceLogs[${index}].logs[${logIndex}].content`)
       }

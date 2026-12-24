@@ -78,7 +78,7 @@ function formatLogLine(
   // Redact full entries first when reasonably sized; for multi-MB bursts, slice on a
   // newline boundary when possible and rely on redactSecrets' unclosed-quote matching so
   // partial credentials can never leak through pre-truncation.
-  const preTruncateLimit = Math.max(maxEntryBytes * 4, 1024 * 1024)
+  const preTruncateLimit = Math.max(maxEntryBytes * 2, 512 * 1024)
   let preTruncated = false
   let boundedInput = value
   if (value.length > preTruncateLimit) {

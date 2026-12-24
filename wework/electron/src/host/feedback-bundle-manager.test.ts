@@ -272,9 +272,11 @@ describe('FeedbackBundleManager', () => {
       'GET /callback?code=opaque-code-123&page=2',
       'url=https://api.example.com/hook?access_token=secret123&page=2',
       'proxy=https://alice:first@second@internal/path',
+      'proxy_colon=https://alice:first:second@internal/path',
+      'proxy_email=https://alice@corp.example:email-pass@internal/path',
       "proxy2=https://o'brien:pa'ss@internal/path",
       "proxy3=https://alice:a'b@c@internal/path",
-      'db=postgres://dbadmin:pg-secret@db.internal:5432/app',
+      'db=postgres://dbadmin:pg:s3cr3t@db.internal:5432/app',
       'cache=redis://:redis-secret@127.0.0.1:6379/0',
       'sql=mysql://root:my-secret@127.0.0.1:3306/wegent',
       'safe=http://example.com:8080/public@tag',
@@ -300,16 +302,22 @@ describe('FeedbackBundleManager', () => {
     expect(sanitized).not.toContain('opaque-code-123')
     expect(sanitized).not.toContain('secret123')
     expect(sanitized).not.toContain('first@second')
+    expect(sanitized).not.toContain('first:second')
+    expect(sanitized).not.toContain('alice:first:')
+    expect(sanitized).not.toContain('email-pass')
     expect(sanitized).not.toContain("pa'ss")
     expect(sanitized).not.toContain("a'b@c")
-    expect(sanitized).not.toContain('pg-secret')
+    expect(sanitized).not.toContain('pg:s3cr3t')
+    expect(sanitized).not.toContain('dbadmin:pg:')
     expect(sanitized).not.toContain('redis-secret')
     expect(sanitized).not.toContain('my-secret')
     expect(sanitized).not.toContain('ZGV2OnBhc3M=')
     expect(sanitized).not.toContain('dig-secret')
     expect(sanitized).not.toContain('escaped-x-api-key-999')
     expect(sanitized).not.toContain('unclosed-trailing-secret')
-    expect(sanitized).toContain('https://alice:[REDACTED]@internal/path')
+    expect(sanitized).toContain('proxy=https://alice:[REDACTED]@internal/path')
+    expect(sanitized).toContain('proxy_colon=https://alice:[REDACTED]@internal/path')
+    expect(sanitized).toContain('proxy_email=https://[REDACTED_EMAIL]:[REDACTED]@internal/path')
     expect(sanitized).toContain("https://o'brien:[REDACTED]@internal/path")
     expect(sanitized).toContain('postgres://dbadmin:[REDACTED]@db.internal:5432/app')
     expect(sanitized).toContain('redis://:[REDACTED]@127.0.0.1:6379/0')

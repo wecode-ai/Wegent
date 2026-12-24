@@ -63,7 +63,7 @@ export function captureFeedbackRemoteRuntimeProvider(): FeedbackRemoteRuntimePro
     const provider = registeredRemoteRuntimeProviders[index]
     if (!provider.isActive || provider.isActive()) return provider
   }
-  return registeredRemoteRuntimeProviders[registeredRemoteRuntimeProviders.length - 1] ?? null
+  return null
 }
 
 type PaneDiagnosticsProvider = () => ActivePaneDiagnostics

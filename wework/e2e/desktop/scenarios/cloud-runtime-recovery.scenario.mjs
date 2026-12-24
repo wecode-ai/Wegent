@@ -1,5 +1,6 @@
 import {
   assertCloudFeedbackDiagnosticsExport,
+  assertCloudSurfaceFeedbackPreselection,
   assertFeedbackModelSnapshot,
 } from '../modules/task-feedback-model-identity.mjs'
 import assert from 'node:assert/strict'
@@ -278,6 +279,12 @@ export function createDesktopScenario(options) {
           },
         })
       )
+      await assertCloudSurfaceFeedbackPreselection(control, {
+        cloud,
+        deviceId: CLOUD_DEVICE_ID,
+        projectRowSelector,
+        uiTimeoutMs: options.uiTimeoutMs,
+      })
     },
     async cleanup() {
       const errors = []

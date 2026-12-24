@@ -10,7 +10,7 @@ use std::{
 };
 
 use flate2::{write::GzEncoder, Compression};
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::{json, Value};
 use wegent_runtime_logging::{read_file_tail, read_recent_executor_log_tail};
 
@@ -45,12 +45,12 @@ fn redaction_patterns() -> &'static RedactionPatterns {
     static PATTERNS: OnceLock<RedactionPatterns> = OnceLock::new();
     PATTERNS.get_or_init(|| RedactionPatterns {
         authorization: Regex::new(
-            r#"(?i)((?:\\?["'])?\bauthorization(?:\\?["'])?\s*[:=]\s*)(?:\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\")?|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|(?:basic|bearer)\s+[A-Za-z0-9._~+/-]+=*|\[REDACTED\]|[^\r\n]+)"#,
+            r#"(?i)((?:\\?["'])?\bauthorization(?:\\?["'])?\s*[:=]\s*)(\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\")?|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|(?:basic|bearer)\s+[A-Za-z0-9._~+/-]+=*|\[REDACTED\]|[^\r\n]+)"#,
         )
         .expect("authorization regex"),
         bearer: Regex::new(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+").expect("bearer regex"),
         quoted_credential_pair: Regex::new(
-            r#"(?i)((?:\\?["'])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|secret|token|set-cookie|cookie)(?:\\?["'])?\s*[:=]\s*)(?:\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\")?|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?)"#,
+            r#"(?i)((?:\\?["'])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|secret|token|set-cookie|cookie)(?:\\?["'])?\s*[:=]\s*)(\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\")?|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?)"#,
         )
         .expect("quoted_credential_pair regex"),
         cookie_header: Regex::new(r"(?i)\b((?:set-)?cookie\s*:\s*)[^\r\n]+")
@@ -59,7 +59,7 @@ fn redaction_patterns() -> &'static RedactionPatterns {
             r#"(?i)(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|secret|token|cookie)["']?\s*[:=]\s*)[^\s,"'&;}\r\n]+"#,
         )
         .expect("credential_pair regex"),
-        url_userinfo: Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]{1,15}://[^\s/@"<>]*:)[^\s/?#"<>]+@"#)
+        url_userinfo: Regex::new(r#"(?i)\b([a-z][a-z0-9+.-]{1,15}://[^\s/:?#"<>]*:)[^\s/?#"<>]+@"#)
             .expect("url_userinfo regex"),
         query_secret: Regex::new(
             r#"(?i)([?&](?:token|access_token|refresh_token|auth|auth_token|code|ticket|key|api_key|secret|sig|signature|password)=)[^&\s#"']+"#,
@@ -72,7 +72,7 @@ fn redaction_patterns() -> &'static RedactionPatterns {
         )
         .expect("prefixed_key regex"),
         sensitive_header: Regex::new(
-            r#"(?i)((?:\\?["'])?\b(?:x-acs-dingtalk-access-token|x-api-key|x-auth-token)(?:\\?["'])?\s*[:=]\s*)(?:\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\")?|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\s,"';}\r\n]+)"#,
+            r#"(?i)((?:\\?["'])?\b(?:x-acs-dingtalk-access-token|x-api-key|x-auth-token)(?:\\?["'])?\s*[:=]\s*)(\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\")?|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\s,"';}\r\n]+)"#,
         )
         .expect("sensitive_header regex"),
         email: Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
@@ -82,18 +82,33 @@ fn redaction_patterns() -> &'static RedactionPatterns {
     })
 }
 
+fn preserve_quote_replacement(captures: &Captures<'_>) -> String {
+    let field = captures.get(1).map_or("", |m| m.as_str());
+    let credential = captures.get(2).map_or("", |m| m.as_str());
+    let quote = if credential.starts_with("\\\"") {
+        "\\\""
+    } else if credential.starts_with('"') {
+        "\""
+    } else if credential.starts_with('\'') {
+        "'"
+    } else {
+        ""
+    };
+    format!("{field}{quote}[REDACTED]{quote}")
+}
+
 pub(crate) fn redact_diagnostic_text(content: &str) -> String {
     let patterns = redaction_patterns();
     let value = patterns
         .authorization
-        .replace_all(content, "${1}[REDACTED]");
+        .replace_all(content, preserve_quote_replacement);
     let value = patterns
         .sensitive_header
-        .replace_all(&value, "${1}[REDACTED]");
+        .replace_all(&value, preserve_quote_replacement);
     let value = patterns.bearer.replace_all(&value, "${1}[REDACTED]");
     let value = patterns
         .quoted_credential_pair
-        .replace_all(&value, "${1}\"[REDACTED]\"");
+        .replace_all(&value, preserve_quote_replacement);
     let value = patterns.cookie_header.replace_all(&value, "${1}[REDACTED]");
     let value = patterns
         .credential_pair
@@ -133,11 +148,8 @@ fn resolve_executor_logs_dir(executor_home: &Path, configured_log_dir: Option<&P
         .unwrap_or_else(|| executor_home.join("logs"))
 }
 
-fn resolve_claude_home(executor_home: &Path) -> PathBuf {
-    std::env::var_os("WEGENT_CLAUDE_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| executor_home.join("claude"))
+fn resolve_claude_home() -> PathBuf {
+    wegent_claude_harness::claude_code::default_claude_config_dir()
 }
 
 struct DiagnosticLogSources<'a> {
@@ -149,7 +161,8 @@ struct DiagnosticLogSources<'a> {
 
 fn collect_diagnostics_logs(sources: &DiagnosticLogSources<'_>, max_bytes: usize) -> Vec<Value> {
     let total_budget = max_bytes.clamp(MIN_TAIL_MAX_BYTES, MAX_TOTAL_RAW_BYTES);
-    let mut mcp_budget = (total_budget * 15 / 100).min(MAX_CHILD_LOG_BYTES);
+    // Reserve an independent quota per allowlisted MCP log so one noisy MCP log cannot starve the other.
+    let per_mcp_budget = (total_budget * 10 / 100).min(MAX_CHILD_LOG_BYTES);
     let mut codex_budget = (total_budget * 20 / 100).min(MAX_CHILD_LOG_BYTES);
     let mut claude_budget = (total_budget * 15 / 100).min(MAX_CHILD_LOG_BYTES);
 
@@ -158,16 +171,15 @@ fn collect_diagnostics_logs(sources: &DiagnosticLogSources<'_>, max_bytes: usize
 
     let logs_dir = resolve_executor_logs_dir(sources.executor_home, sources.configured_log_dir);
     for file_name in ALLOWLISTED_CHILD_LOGS {
-        if mcp_budget == 0 {
+        if per_mcp_budget == 0 {
             break;
         }
         let candidate = logs_dir.join(file_name);
-        if let Ok(Some(tail)) = read_file_tail(&candidate, mcp_budget) {
+        if let Ok(Some(tail)) = read_file_tail(&candidate, per_mcp_budget) {
             if !tail.content.is_empty() || tail.truncated {
                 let (redacted, post_truncated) =
-                    bound_redacted_tail(redact_diagnostic_text(&tail.content), mcp_budget);
+                    bound_redacted_tail(redact_diagnostic_text(&tail.content), per_mcp_budget);
                 let used = redacted.len();
-                mcp_budget = mcp_budget.saturating_sub(used);
                 child_bytes_used = child_bytes_used.saturating_add(used);
                 child_logs.push(json!({
                     "name": file_name,
@@ -201,7 +213,7 @@ fn collect_diagnostics_logs(sources: &DiagnosticLogSources<'_>, max_bytes: usize
     );
     child_bytes_used = child_bytes_used.saturating_add(claude_before.saturating_sub(claude_budget));
 
-    // Give executor.log at least 50% of the total budget, plus any unused child quota.
+    // Give executor.log at least 45% of the total budget, plus any unused child quota.
     let executor_budget = total_budget.saturating_sub(child_bytes_used);
     let mut logs = Vec::with_capacity(child_logs.len() + 1);
     if executor_budget > 0 {
@@ -366,7 +378,7 @@ impl RuntimeWorkRpcHandler {
         let max_bytes = requested.clamp(MIN_TAIL_MAX_BYTES, MAX_TOTAL_RAW_BYTES);
         let executor_home = crate::config::paths::executor_home();
         let codex_home = crate::config::paths::wework_codex_home();
-        let claude_home = resolve_claude_home(&executor_home);
+        let claude_home = resolve_claude_home();
         let configured_log_dir = std::env::var("WEGENT_EXECUTOR_LOG_DIR")
             .ok()
             .map(|value| value.trim().to_owned())
@@ -415,9 +427,11 @@ mod tests {
             "key=sk-1234567890abcdefghij\n",
             "https://user:pass@example.com/path?code=secretcode&foo=bar\n",
             "https://alice:first@second@internal/path\n",
+            "https://alice:first:second@internal/path\n",
             "https://o'brien:pa'ss@internal/path\n",
             "https://alice:a'b@c@internal/path\n",
-            "postgres://dbadmin:pg-s3cr3t@db.internal:5432/app\n",
+            "https://alice@corp.example:email-pass@internal/path\n",
+            "postgres://dbadmin:pg:s3cr3t@db.internal:5432/app\n",
             "redis://:redis-s3cr3t@127.0.0.1:6379/0\n",
             "mysql://root:my-s3cr3t@127.0.0.1:3306/wegent\n",
             "http://example.com:8080/public@tag\n",
@@ -441,9 +455,13 @@ mod tests {
             "sk-1234567890abcdefghij",
             "user:pass@",
             "first@second",
+            "first:second",
+            "alice:first:",
             "pa'ss",
             "a'b@c",
-            "pg-s3cr3t",
+            "email-pass",
+            "pg:s3cr3t",
+            "dbadmin:pg:",
             "redis-s3cr3t",
             "my-s3cr3t",
             "escaped secret value",
@@ -460,8 +478,13 @@ mod tests {
                 "Expected secret {secret:?} to be redacted in:\n{redacted}"
             );
         }
+        assert!(redacted.contains("{\"headers\":{\"authorization\":\"[REDACTED]\"}}"));
+        assert!(redacted.contains("error=\"{\\\"Authorization\\\":\\\"[REDACTED]\\\"}\""));
+        assert!(redacted.contains("error=\"{\\\"x-api-key\\\":\\\"[REDACTED]\\\"}\""));
+        assert!(redacted.contains("error=\"{\\\"token\\\":\\\"[REDACTED]\\\"}\""));
         assert!(redacted.contains("https://alice:[REDACTED]@internal/path"));
         assert!(redacted.contains("https://o'brien:[REDACTED]@internal/path"));
+        assert!(redacted.contains("https://[REDACTED_EMAIL]:[REDACTED]@internal/path"));
         assert!(redacted.contains("postgres://dbadmin:[REDACTED]@db.internal:5432/app"));
         assert!(redacted.contains("redis://:[REDACTED]@127.0.0.1:6379/0"));
         assert!(redacted.contains("mysql://root:[REDACTED]@127.0.0.1:3306/wegent"));
@@ -473,7 +496,20 @@ mod tests {
     }
 
     #[test]
-    fn collects_child_logs_from_configured_codex_and_claude_homes_with_quotas() {
+    fn resolves_claude_home_from_env_or_user_default() {
+        let default_dir = wegent_claude_harness::claude_code::default_claude_config_dir();
+        if std::env::var_os("WEGENT_CLAUDE_HOME").is_none_or(|value| value.is_empty()) {
+            assert!(
+                default_dir.ends_with(".claude"),
+                "Expected default Claude config dir to end with .claude, got {}",
+                default_dir.display()
+            );
+        }
+        assert_eq!(resolve_claude_home(), default_dir);
+    }
+
+    #[test]
+    fn collects_child_logs_with_independent_mcp_quotas_and_configured_homes() {
         let root = tempfile::tempdir().unwrap();
         let custom_codex = tempfile::tempdir().unwrap();
         let custom_claude = tempfile::tempdir().unwrap();
@@ -483,9 +519,21 @@ mod tests {
         fs::create_dir_all(&logs_dir).unwrap();
         fs::create_dir_all(&codex_logs).unwrap();
         fs::create_dir_all(&claude_logs).unwrap();
+        // Both MCP logs exceed their individual 10% quota so neither can starve the other.
         fs::write(
             logs_dir.join("space-mcp.log"),
-            "hello Bearer topsecret-xyz alice@example.com\n",
+            format!(
+                "{}\nhello Bearer topsecret-xyz alice@example.com\nspace-tail-marker\n",
+                "s".repeat(12 * 1024)
+            ),
+        )
+        .unwrap();
+        fs::write(
+            logs_dir.join("wework-browser-mcp.log"),
+            format!(
+                "{}\ntoken=browser-secret-123\nbrowser-tail-marker\n",
+                "b".repeat(12 * 1024)
+            ),
         )
         .unwrap();
         fs::write(
@@ -511,11 +559,30 @@ mod tests {
             .iter()
             .find(|item| item["name"] == "space-mcp.log")
             .expect("space-mcp.log");
+        assert_eq!(space["truncated"], json!(true));
+        assert!(space["content"]
+            .as_str()
+            .unwrap()
+            .contains("space-tail-marker"));
         assert!(!space["content"].as_str().unwrap().contains("topsecret-xyz"));
         assert!(!space["content"]
             .as_str()
             .unwrap()
             .contains("alice@example.com"));
+
+        let browser = logs
+            .iter()
+            .find(|item| item["name"] == "wework-browser-mcp.log")
+            .expect("wework-browser-mcp.log must not be starved by space-mcp.log");
+        assert_eq!(browser["truncated"], json!(true));
+        assert!(browser["content"]
+            .as_str()
+            .unwrap()
+            .contains("browser-tail-marker"));
+        assert!(!browser["content"]
+            .as_str()
+            .unwrap()
+            .contains("browser-secret-123"));
 
         let codex = logs
             .iter()

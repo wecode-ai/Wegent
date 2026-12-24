@@ -410,50 +410,68 @@ pub fn read_recent_executor_log_tail(max_bytes: usize) -> Option<ExecutorLogTail
     if max_bytes == 0 {
         return None;
     }
-    let configured = {
+    let (file_tail, ring_tail) = if HAS_FALLBACK_ENTRIES.load(Ordering::Acquire) {
+        // Hold the logger lock only while fallback entries are pending so a concurrent
+        // recovery flush cannot duplicate lines across the file tail and ring buffer.
         let logger = rolling_logger().lock().expect("rolling logger lock");
-        logger
-            .as_ref()
-            .map(|file| (file.config.path.clone(), file.config.backup_count))
+        let file_tail = logger.as_ref().and_then(|file| {
+            read_rolling_family_tail(&file.config.path, file.config.backup_count, max_bytes)
+        });
+        let ring_tail = {
+            let ring = recent_log_buffer().lock().expect("recent log buffer lock");
+            ring.tail(max_bytes)
+        };
+        (file_tail, ring_tail)
+    } else {
+        let configured = {
+            let logger = rolling_logger().lock().expect("rolling logger lock");
+            logger
+                .as_ref()
+                .map(|file| (file.config.path.clone(), file.config.backup_count))
+        };
+        let file_tail = configured.and_then(|(path, backup_count)| {
+            read_rolling_family_tail(&path, backup_count, max_bytes)
+        });
+        let ring_tail = if file_tail.is_none() || HAS_FALLBACK_ENTRIES.load(Ordering::Acquire) {
+            let ring = recent_log_buffer().lock().expect("recent log buffer lock");
+            ring.tail(max_bytes)
+        } else {
+            None
+        };
+        (file_tail, ring_tail)
     };
-    let ring_tail = {
-        let ring = recent_log_buffer().lock().expect("recent log buffer lock");
-        ring.tail(max_bytes)
-    };
-    if let Some((path, backup_count)) = configured {
-        if let Some(file_tail) = read_rolling_family_tail(&path, backup_count, max_bytes) {
-            let Some(fallback) = ring_tail else {
-                return Some(file_tail);
-            };
-            // Append any failure-period fallback entries retained after file-write errors.
-            if fallback.content.len() >= max_bytes {
-                return Some(fallback);
-            }
-            let remaining = max_bytes.saturating_sub(fallback.content.len());
-            let mut prefix = file_tail.content;
-            let mut truncated = file_tail.truncated || fallback.truncated;
-            if prefix.len() > remaining {
-                let mut start = prefix.len() - remaining;
-                while start < prefix.len() && !prefix.is_char_boundary(start) {
-                    start += 1;
-                }
-                if let Some(newline) = prefix[start..].find('\n') {
-                    prefix.drain(..start + newline + 1);
-                } else {
-                    prefix.clear();
-                }
-                truncated = true;
-            }
-            if !prefix.is_empty() && !prefix.ends_with('\n') {
-                prefix.push('\n');
-            }
-            prefix.push_str(&fallback.content);
-            return Some(ExecutorLogTail {
-                content: prefix,
-                truncated,
-                source_bytes: file_tail.source_bytes.saturating_add(fallback.source_bytes),
-            });
+    if let Some(file_tail) = file_tail {
+        let Some(fallback) = ring_tail else {
+            return Some(file_tail);
+        };
+        // Append any failure-period fallback entries retained after file-write errors.
+        if fallback.content.len() >= max_bytes {
+            return Some(fallback);
         }
+        let remaining = max_bytes.saturating_sub(fallback.content.len());
+        let mut prefix = file_tail.content;
+        let mut truncated = file_tail.truncated || fallback.truncated;
+        if prefix.len() > remaining {
+            let mut start = prefix.len() - remaining;
+            while start < prefix.len() && !prefix.is_char_boundary(start) {
+                start += 1;
+            }
+            if let Some(newline) = prefix[start..].find('\n') {
+                prefix.drain(..start + newline + 1);
+            } else {
+                prefix.clear();
+            }
+            truncated = true;
+        }
+        if !prefix.is_empty() && !prefix.ends_with('\n') {
+            prefix.push('\n');
+        }
+        prefix.push_str(&fallback.content);
+        return Some(ExecutorLogTail {
+            content: prefix,
+            truncated,
+            source_bytes: file_tail.source_bytes.saturating_add(fallback.source_bytes),
+        });
     }
     ring_tail
 }

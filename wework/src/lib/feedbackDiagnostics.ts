@@ -175,15 +175,18 @@ export function recordRuntimeErrorDiagnostic(
   } else {
     message = String(errorOrMessage)
   }
+  const normalizedName = name
+    ? truncateDiagnosticText(name.slice(0, 256).trim(), 128) || null
+    : null
   const normalized = truncateDiagnosticText(
-    message.trim() || 'Unknown runtime error',
+    message.slice(0, MAX_MESSAGE_CHARS * 2).trim() || 'Unknown runtime error',
     MAX_MESSAGE_CHARS
   )
   runtimeErrorRing.push(sequence => ({
     sequence,
     timestampUnixMs: Date.now(),
     source,
-    ...(name ? { name } : {}),
+    ...(normalizedName ? { name: normalizedName } : {}),
     message: normalized,
     ...(stack ? { stack } : {}),
     route: currentRoutePath(),

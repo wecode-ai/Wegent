@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { openAssistantDashboard } from './collaboration-exp-assistant-entry.mjs'
+import { ACTIVE_WORKBENCH_SELECTOR, CLOUD_PUBLIC_MODEL_NAME, fetchJson } from './shared.mjs'
 import { extractZipFixture } from './zip-fixtures.mjs'
 
 const REMOTE_SELECT = '[data-testid="task-feedback-remote-device-select"]'
@@ -255,49 +257,8 @@ export async function assertCloudFeedbackDiagnosticsExport(
       timeoutMs: uiTimeoutMs,
     })
 
-    // 3. New task draft surface inherits its bound cloud project device in the selector.
-    await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
-    await control.command('waitFor', '[data-testid="topnav-feedback-button"]', {
-      timeoutMs: uiTimeoutMs,
-    })
-    await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
-    await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
-    await control.command('waitFor', REMOTE_SELECT, { visible: true, timeoutMs: uiTimeoutMs })
-    const draftPreselected = await control.command('getAttribute', REMOTE_SELECT, {
-      value: 'data-value',
-    })
-    assert.ok(
-      draftPreselected === deviceId || draftPreselected === '__local_only__',
-      `Unexpected new-task draft preselected device: ${draftPreselected}`
-    )
-    await control.command('clickWhenEnabled', '[data-testid="task-feedback-close-button"]')
-    await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
-      visible: false,
-      timeoutMs: uiTimeoutMs,
-    })
-
-    // 4. Collaboration surface exposes the remote selector with a valid initial preselection.
-    await control.command('navigate', 'body', { value: '/collaboration-exp?view=assistant' })
-    await control.command('waitFor', '[data-testid="topnav-feedback-button"]', {
-      timeoutMs: uiTimeoutMs,
-    })
-    await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
-    await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
-    await control.command('waitFor', REMOTE_SELECT, { visible: true, timeoutMs: uiTimeoutMs })
-    const collabPreselected = await control.command('getAttribute', REMOTE_SELECT, {
-      value: 'data-value',
-    })
-    assert.ok(
-      collabPreselected === deviceId || collabPreselected === '__local_only__',
-      `Unexpected collaboration view preselected device: ${collabPreselected}`
-    )
-    await control.command('clickWhenEnabled', '[data-testid="task-feedback-close-button"]')
-    await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
-      visible: false,
-      timeoutMs: uiTimeoutMs,
-    })
-
-    // 5. Non-task surface (/plugins) verifies initial auto-preselection and degrades gracefully when offline.
+    // 3. Non-task surface (/plugins) defaults to local-only, degrades gracefully when the
+    //    selected remote device is offline, and still produces a valid ZIP with the warning.
     await control.command('navigate', 'body', { value: '/plugins' })
     await control.command('waitFor', '[data-testid="topnav-feedback-button"]', {
       timeoutMs: uiTimeoutMs,
@@ -308,7 +269,7 @@ export async function assertCloudFeedbackDiagnosticsExport(
     assert.equal(
       await control.command('getAttribute', REMOTE_SELECT, { value: 'data-value' }),
       '__local_only__',
-      '/plugins must auto-preselect local-only when its active device is local'
+      '/plugins must auto-preselect local-only when no remote task or assistant is active'
     )
     const remoteOption = `[data-testid="task-feedback-remote-device-select-option-${deviceId}"]`
     await control.command('clickWhenEnabled', REMOTE_SELECT)
@@ -318,6 +279,9 @@ export async function assertCloudFeedbackDiagnosticsExport(
       value: 'Cloud feedback diagnostics E2E: unreachable remote device degrades with warning.',
     })
 
+    const offlineExtractionDirectory = await mkdtemp(
+      join(electronUserDataDirectory, '.cloud-feedback-offline-export-')
+    )
     proxy.disconnectWebSockets(true)
     try {
       await control.command('clickWhenEnabled', '[data-testid="task-feedback-export-button"]')
@@ -336,11 +300,37 @@ export async function assertCloudFeedbackDiagnosticsExport(
         warningsText.includes(`Remote device ${deviceId}`),
         `Expected remote device degradation warning; got: ${warningsText}`
       )
+      await control.command('clickWhenEnabled', '[data-testid="task-feedback-confirm-button"]')
+      await control.command('waitFor', '[data-testid="task-feedback-cancel-button"]', {
+        timeoutMs: uiTimeoutMs,
+      })
+      const offlineExportedPath = (
+        await control.command('getText', '[data-testid="task-feedback-dialog-overlay"] p.break-all')
+      ).trim()
+      await extractZipFixture(offlineExportedPath, offlineExtractionDirectory)
+      const offlineManifest = JSON.parse(
+        await readFile(join(offlineExtractionDirectory, 'manifest.json'), 'utf8')
+      )
+      assert.ok(
+        Array.isArray(offlineManifest.warnings) &&
+          offlineManifest.warnings.some(warning =>
+            String(warning).includes(`Remote device ${deviceId}`)
+          ),
+        `Offline exported ZIP manifest missing remote degradation warning: ${JSON.stringify(offlineManifest.warnings)}`
+      )
+      const offlineNetworkDiag = JSON.parse(
+        await readFile(
+          join(offlineExtractionDirectory, 'logs/webview/network-diagnostics.json'),
+          'utf8'
+        )
+      )
+      assert.equal(offlineNetworkDiag.schemaVersion, 1)
     } finally {
       proxy.disconnectWebSockets(false)
+      await rm(offlineExtractionDirectory, { recursive: true, force: true })
     }
 
-    await control.command('clickWhenEnabled', '[data-testid="task-feedback-close-button"]')
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-cancel-button"]')
     await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
       visible: false,
       timeoutMs: uiTimeoutMs,
@@ -352,9 +342,109 @@ export async function assertCloudFeedbackDiagnosticsExport(
     }
     assert.ok(proxy.websockets.size > 0, 'Cloud socket did not reconnect after feedback test')
     console.log(
-      '[desktop-e2e] PASS cloud feedback diagnostics: auto-preselect, real remote log tail, local-only switch, and offline warning degradation'
+      '[desktop-e2e] PASS cloud feedback diagnostics: auto-preselect, real remote log tail, local-only switch, and offline warning ZIP export'
     )
   } finally {
     await rm(extractionDirectory, { recursive: true, force: true })
   }
+}
+
+export async function assertCloudSurfaceFeedbackPreselection(
+  control,
+  { cloud, deviceId, projectRowSelector, uiTimeoutMs }
+) {
+  // 1. New-task draft under a cloud project strictly preselects that project's cloud device.
+  await control.command(
+    'clickWhenEnabled',
+    `${projectRowSelector} [data-testid="project-new-conversation-button"]`
+  )
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"]`,
+    {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    }
+  )
+  await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
+  await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
+  await control.command('waitFor', REMOTE_SELECT, { visible: true, timeoutMs: uiTimeoutMs })
+  assert.equal(
+    await control.command('getAttribute', REMOTE_SELECT, { value: 'data-value' }),
+    deviceId,
+    'New-task draft under a cloud project must strictly auto-preselect that cloud device'
+  )
+  await control.command('clickWhenEnabled', '[data-testid="task-feedback-close-button"]')
+  await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
+    visible: false,
+    timeoutMs: uiTimeoutMs,
+  })
+
+  // 2. Collaboration AssistantHome bound to a cloud execution device strictly preselects it.
+  const { assistant } = await fetchJson(`${cloud.backendUrl}/api/v1/personal-assistant`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cloud.authToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      definitions: [
+        {
+          roleId: '@primary',
+          name: 'Cloud feedback assistant',
+          prompt: 'Reply to the message.',
+          executionDeviceId: deviceId,
+          settings: {
+            model: {
+              runtime: 'codex',
+              provider: 'openai',
+              model_id: CLOUD_PUBLIC_MODEL_NAME,
+              source: 'cloud',
+              cloud_model: {
+                name: CLOUD_PUBLIC_MODEL_NAME,
+                type: 'public',
+                namespace: 'default',
+                resource_user_id: 0,
+              },
+            },
+          },
+        },
+      ],
+    }),
+    signal: AbortSignal.timeout(uiTimeoutMs),
+  })
+  assert.equal(
+    assistant.definitions.find(item => item.roleId === '@primary')?.bot?.spec?.execution_policy
+      ?.environment_id,
+    deviceId,
+    'Fixture personal assistant must bind to the cloud device'
+  )
+
+  await control.command('setAppPreferences', 'body', {
+    value: JSON.stringify({ collaborationExperienceEnabled: true }),
+  })
+  try {
+    await control.command('navigate', 'body', { value: '/stand-in' })
+    await openAssistantDashboard(control)
+    await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
+    await control.command('waitFor', REMOTE_SELECT, { visible: true, timeoutMs: uiTimeoutMs })
+    assert.equal(
+      await control.command('getAttribute', REMOTE_SELECT, { value: 'data-value' }),
+      deviceId,
+      'Collaboration AssistantHome must strictly auto-preselect its bound cloud execution device'
+    )
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-close-button"]')
+    await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
+      visible: false,
+      timeoutMs: uiTimeoutMs,
+    })
+  } finally {
+    await control.command('setAppPreferences', 'body', {
+      value: JSON.stringify({ collaborationExperienceEnabled: false }),
+    })
+  }
+  console.log(
+    '[desktop-e2e] PASS cloud surface feedback preselection: new-task draft and collaboration AssistantHome'
+  )
 }

@@ -73,7 +73,7 @@ export function redactSecrets(value: string): string {
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
   if (redacted.includes('://')) {
     redacted = redacted.replace(
-      /\b([a-z][a-z0-9+.-]{1,15}:\/\/[^\s/@"<>]*:)[^\s/?#"<>]+@/gi,
+      /\b([a-z][a-z0-9+.-]{1,15}:\/\/[^\s/:?#"<>]*:)[^\s/?#"<>]+@/gi,
       '$1[REDACTED]@'
     )
   }
