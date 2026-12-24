@@ -5,6 +5,7 @@ import { useContext, useMemo, useSyncExternalStore, useState, memo, type RefObje
 import { AgentMcpConnections, AgentMcpConnection, type AppMatch } from './AgentMcpConnection'
 import { X } from 'lucide-react'
 import { Button } from '../markdown/Button'
+import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
 import { IconButton } from '../controls/IconButton'
 import { TextField } from '../controls/TextField'
 import { declaresOAuth, resourceUrl, headerAuth, sensitiveHeader } from './mcpAuthentication'
@@ -160,7 +161,6 @@ export const AgentMcpHeaders = memo(function AgentMcpHeaders({
   rows: [string, string][]
   onChange(rows: [string, string][]): void
 }) {
-  const [open, setOpen] = useState(false)
   const [ids, setIds] = useState(() => rows.map((_, index) => index))
   const [nextId, setNextId] = useState(rows.length)
   function edit(index: number, column: 0 | 1, value: string) {
@@ -174,13 +174,13 @@ export const AgentMcpHeaders = memo(function AgentMcpHeaders({
     if (liveHeaders.current !== rows) onChange(liveHeaders.current)
   }
   return (
-    <details className="space-y-2" onToggle={event => setOpen(event.currentTarget.open)}>
-      <summary data-testid={id + '-advanced'} className="cursor-pointer">
+    <CollapsibleRoot>
+      <CollapsibleTrigger data-testid={id + '-advanced'} className="cursor-pointer">
         {labels.advanced} {rows.length > 0 && '(' + rows.length + ')'}
-      </summary>
-      <p className="text-xs">{labels.headerHelp}</p>
-      {open &&
-        rows.map(([key, value], index) => {
+      </CollapsibleTrigger>
+      <CollapsiblePanel keepMounted={false} className="space-y-2">
+        <p className="text-xs">{labels.headerHelp}</p>
+        {rows.map(([key, value], index) => {
           const prefix = id + '-header-' + index
           return (
             <div key={ids[index]} className="flex items-center gap-2">
@@ -208,20 +208,21 @@ export const AgentMcpHeaders = memo(function AgentMcpHeaders({
             </div>
           )
         })}
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        data-testid={id + '-add-header'}
-        disabled={disabled}
-        onClick={() => {
-          setIds([...ids, nextId])
-          setNextId(nextId + 1)
-          onChange([...liveHeaders.current, ['', '']])
-        }}
-      >
-        {labels.addHeader}
-      </Button>
-    </details>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid={id + '-add-header'}
+          disabled={disabled}
+          onClick={() => {
+            setIds([...ids, nextId])
+            setNextId(nextId + 1)
+            onChange([...liveHeaders.current, ['', '']])
+          }}
+        >
+          {labels.addHeader}
+        </Button>
+      </CollapsiblePanel>
+    </CollapsibleRoot>
   )
 })

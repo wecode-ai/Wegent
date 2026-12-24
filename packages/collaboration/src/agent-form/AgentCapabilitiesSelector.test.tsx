@@ -148,8 +148,7 @@ describe("AgentCapabilitiesSelector", () => {
     act(() => root.render(<AgentMcpServices busy={false} field={field} locale="en" />))
     click('docs-edit')
     click('advanced')
-    const details = element('agent-mcp-advanced').parentElement!
-    act(() => { details.dispatchEvent(new Event('toggle')) })
+    expect(element('agent-mcp-advanced').getAttribute('aria-expanded')).toBe('true')
     click('add-header')
     expect(element<HTMLInputElement>('agent-mcp-header-0-value').type).toBe('text')
     fill('1-key', 'Authorization')
