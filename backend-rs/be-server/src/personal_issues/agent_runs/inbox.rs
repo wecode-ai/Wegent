@@ -151,9 +151,12 @@ pub(super) async fn admit(
     columns
         .insert_once(tx, "agent_run_index", row.clone())
         .await?;
-    let (active, Json(head)):(i32,Json<Value>) = tx.fetch_one(
+    let (active, previous, Json(head)): (i32, Option<String>, Json<Value>) = tx.fetch_one(
         format!("SELECT IF(r.status='running' AND r.updated_at>={DATABASE_NOW_SQL} - INTERVAL 6 MINUTE,1,0),
-            IF(?,i.metadata,JSON_OBJECT()) FROM loop_items i LEFT JOIN loop_items r ON r.id=i.task_id AND r.resource_type='agent_run'
+            r.id, IF(?,i.metadata,JSON_OBJECT()) FROM loop_items i
+            LEFT JOIN loop_items r ON r.id=i.task_id AND r.resource_type='agent_run'
+                AND r.created_by_user_id=i.created_by_user_id AND r.assignee_team_id=i.assignee_team_id
+                AND r.loop_item_id=i.loop_item_id
             WHERE i.id=? AND i.resource_type='agent_run_index' FOR UPDATE"),
         (context.is_some(),key.as_str())).await?;
     if let Some(context) = context {
@@ -172,6 +175,11 @@ pub(super) async fn admit(
     }
     if active != 0 {
         return Ok(Admission::Active);
+    }
+    // The caller can browse every attempt, including failed and one-off runs.
+    // This pointer is never used to hydrate the recipient's conversation.
+    if let Some(previous) = previous {
+        row["metadata"]["previous_receipt_id"] = Value::String(previous);
     }
     row["id"] = json!(run);
     row["status"] = json!("running");
@@ -294,6 +302,12 @@ fn continuations_are_bounded_and_do_not_cross_a_resource_or_identity_change() {
 #[cfg(test)]
 pub(super) async fn verify(state: &AppState, issue: &str, user: fn(i32) -> SessionUser) {
     use crate::collaboration_agent_access::instance;
+    let linked = || ReceiptQuery { history: true };
+    let latest_for_actor = async || {
+        latest(state, user(7), issue, 3102, Query(linked()))
+            .await
+            .unwrap()
+    };
     let submit = async |turn: &mut Turn| {
         state
             .mysql
@@ -330,7 +344,9 @@ pub(super) async fn verify(state: &AppState, issue: &str, user: fn(i32) -> Sessi
         "need logs"
     );
     assert_eq!(
-        receipt(state, 7, issue, 3102, &second.id).await.unwrap()["previous_run_id"],
+        receipt(state, 7, issue, 3102, &second.id, linked())
+            .await
+            .unwrap()["previous_run_id"],
         first.id
     );
     assert!(matches!(submit(&mut first).await, Admission::Replay));
@@ -352,7 +368,9 @@ pub(super) async fn verify(state: &AppState, issue: &str, user: fn(i32) -> Sessi
         .save(state, "completed", "late output")
         .await
         .unwrap();
-    let late = receipt(state, 7, issue, 3102, &second.id).await.unwrap();
+    let late = receipt(state, 7, issue, 3102, &second.id, linked())
+        .await
+        .unwrap();
     assert_eq!(late["status"], "failed");
     assert_eq!(late["output"], "");
     assert!(matches!(submit(&mut second).await, Admission::Retired));
@@ -360,4 +378,54 @@ pub(super) async fn verify(state: &AppState, issue: &str, user: fn(i32) -> Sessi
     assert!(matches!(submit(&mut fresh).await, Admission::Accepted));
     assert!(fresh.context.as_ref().unwrap().history.is_empty());
     fresh.save(state, "completed", "fresh").await.unwrap();
+    let renewed = latest_for_actor().await;
+    assert!(renewed["previous_run_id"].is_null());
+    assert_eq!(renewed["previous_receipt_id"], second.id);
+    assert_eq!(late["previous_receipt_id"], first.id);
+    assert!(
+        receipt(state, 8, issue, 3102, &first.id, linked())
+            .await
+            .is_err()
+    );
+
+    let mut once = test_turn(issue, &new, "one-off");
+    once.scope.instance = None;
+    once.body.instance_id = None;
+    once.body.request_id = None;
+    once.context = None;
+    once.id = once.scope.run_id(None).unwrap();
+    assert!(matches!(submit(&mut once).await, Admission::Accepted));
+    once.save(state, "completed", "private one-off")
+        .await
+        .unwrap();
+    let single = latest_for_actor().await;
+    assert_eq!(single["previous_receipt_id"], fresh.id);
+    assert!(single.get("instance_id").is_none());
+    let legacy = read(
+        state,
+        user(7),
+        issue,
+        3102,
+        &once.id,
+        Query(Default::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        legacy,
+        json!({"run_id":once.id, "status":"completed", "output":"private one-off"})
+    );
+
+    let mut follow = test_turn(issue, &new, "follow-up");
+    assert!(matches!(submit(&mut follow).await, Admission::Accepted));
+    let history = &follow.context.as_ref().unwrap().history;
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["reply"], "fresh");
+    follow
+        .save(state, "completed", "followed up")
+        .await
+        .unwrap();
+    let last = latest_for_actor().await;
+    assert_eq!(last["previous_run_id"], fresh.id);
+    assert_eq!(last["previous_receipt_id"], once.id);
 }

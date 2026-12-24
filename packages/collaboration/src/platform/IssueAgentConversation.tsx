@@ -6,7 +6,7 @@ import { Button } from '../markdown/Button'
 import type { CollaborationLocale } from '../i18n'
 import { agentMarketMessages } from './agentMarketModel'
 import { observeAgentRun, terminalAgentRun, type AgentRun } from './agentInstance'
-import { instanceScope } from './AgentInstancePanel'
+import { instanceFailureMessage, instanceScope } from './AgentInstancePanel'
 import { defaultIssueBinding, IssueBindingChoices, type IssueRunHost } from './IssueBindingFields'
 import { offeredRunInput, selectedIssueOffers, type IssueAgentBinding } from './issueResources'
 import type { IndependentIssue, PersonalIssuesApi } from './personalIssuesApi'
@@ -81,27 +81,38 @@ function Result({
   const copy = agentMarketMessages[locale].instance
   const [cursor, setCursor] = useState<string>()
   const load = useCallback(
-    () => api.agentRuns.getIssueAgentRun(issue, team, cursor!),
+    (signal: AbortSignal) => api.agentRuns.getIssueAgentRun(issue, team, cursor!, signal),
     [api, issue, team, cursor]
   )
   const previous = usePanelData(load, Boolean(cursor))
-  const current = previous.data ?? run
+  const current = cursor ? previous.data : run
+  const earlier = current?.previous_receipt_id ?? current?.previous_run_id
   return (
-    <div data-testid="issue-agent-result" className="grid gap-1">
-      <span role="status">
-        {current.instance_id ? copy.inbox : copy.once} · {copy[current.status]}
-      </span>
-      {current.output && <p className="whitespace-pre-wrap break-words">{current.output}</p>}
-      {previous.error !== undefined && <span role="alert">{copy.unavailable}</span>}
+    <div
+      data-testid="issue-agent-result"
+      data-run-id={current?.run_id}
+      data-status={current?.status}
+      className="grid gap-1"
+    >
+      {current && (
+        <span role="status">
+          {current.instance_id ? copy.inbox : copy.once} · {copy[current.status]}
+        </span>
+      )}
+      {current?.output && <p className="whitespace-pre-wrap break-words">{current.output}</p>}
+      {previous.loading && <span role="status">{copy.loading}</span>}
+      {previous.error !== undefined && (
+        <span role="alert">{instanceFailureMessage(previous.error, copy)}</span>
+      )}
       <div className="flex flex-wrap gap-2">
-        {current.previous_run_id && (
+        {earlier && (
           <Button
             type="button"
             variant="ghost"
             size="sm"
             disabled={previous.loading}
             data-testid="issue-agent-previous"
-            onClick={() => setCursor(current.previous_run_id!)}
+            onClick={() => setCursor(earlier)}
           >
             {copy.previous}
           </Button>
@@ -144,7 +155,11 @@ function Exchange({
   const [accepted, setAccepted] = useState<string>()
   const original = accepted ?? address ?? run?.instance_id
   const changed = original && target !== original
-  const blocked = binding.error !== undefined || status.status === 'error'
+  // Legacy bindings omit the instance. A supported, disabled instance has a null address.
+  const unsupported = binding.data !== undefined && !instance
+  const failed = binding.error !== undefined || status.status === 'error'
+  const blocked = unsupported || failed
+  const loading = binding.loading || status.status === 'loading'
   const refresh = () => {
     void binding.refresh()
     void receipt.reload()
@@ -159,19 +174,20 @@ function Exchange({
       )}
       {blocked ? (
         <div role="alert">
-          {copy.unavailable}
+          {failed ? instanceFailureMessage(binding.error ?? status.error, copy) : copy.unsupported}
           <Button
             type="button"
             variant="ghost"
             size="sm"
             data-testid="issue-agent-reload"
+            disabled={loading}
             onClick={refresh}
           >
-            {copy.retry}
+            {unsupported ? copy.refresh : copy.retry}
           </Button>
         </div>
       ) : null}
-      {!binding.data || !status.settled ? (
+      {!binding.data || !instance || !status.settled ? (
         !blocked && <span role="status">{copy.loading}</span>
       ) : !target ? (
         <span role="status">{copy.inactiveContact}</span>
@@ -204,7 +220,7 @@ function Exchange({
                 host={host}
                 locale={locale}
                 receipt={receipt}
-                running={blocked || binding.loading || Boolean(run && !terminalAgentRun(run))}
+                running={blocked || loading || Boolean(run && !terminalAgentRun(run))}
                 refresh={refresh}
               />
             )
@@ -244,7 +260,7 @@ function SendRequest({
   )
   const [message, setMessage] = useState('')
   const [sending, setSending] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failure, setFailure] = useState<string>()
   const request = useRef<{ id: string; input: string } | undefined>(undefined)
   const selected = selectedIssueOffers(offers, draft)
   const online = useMemo(
@@ -262,7 +278,7 @@ function SendRequest({
   const submit = async () => {
     if (!input || !input.message.trim() || sending || running) return
     setSending(true)
-    setFailed(false)
+    setFailure(undefined)
     const fingerprint = JSON.stringify(input)
     if (request.current?.input !== fingerprint)
       request.current = { id: crypto.randomUUID(), input: fingerprint }
@@ -275,8 +291,8 @@ function SendRequest({
       receipt.follow(next)
       setMessage('')
       request.current = undefined
-    } catch {
-      setFailed(true)
+    } catch (reason) {
+      setFailure(instanceFailureMessage(reason, copy, copy.sendFailed))
       await receipt.reload()
     } finally {
       setSending(false)
@@ -314,9 +330,9 @@ function SendRequest({
         disabled={sending}
         onChange={event => setMessage(event.target.value)}
       />
-      {failed && (
+      {failure && (
         <div role="alert">
-          {copy.sendFailed}
+          {failure}
           <Button
             type="button"
             variant="ghost"

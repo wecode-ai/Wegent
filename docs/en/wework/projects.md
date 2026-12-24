@@ -70,8 +70,8 @@ Select the arrow beside a group to expand or collapse its projects. The project 
 
 1. Open a saved cloud agent under **Collaboration → Agents → I maintain**. Check the owner or group under **Basic profile → Ongoing collaboration**. Authorized maintainers can select **Enable collaboration**. This takes effect immediately and preserves existing sharing, resource grants and project bindings.
 2. If you have delegation access, open the profile under **Discover** or **Shared with me**, check the scope and select **Contact agent**. Create an independent issue. Choose an online device and cloud model or use the resources offered to you, enter a message and select **Send**. Work begins when you send the message. **Delegate once** remains available separately.
-3. Reopen the independent issue in **My work** and select **Contact agent** to review the result and follow up. Changing the device, model or grant starts a fresh conversation. Work in a project uses that project's permissions.
-4. To retire the address, return to **Basic profile → Ongoing collaboration**, select **Disable collaboration** and confirm. Re-enabling creates a new address. Verify the new recipient before sharing anything. You can still delegate once on earlier servers.
+3. Reopen the independent issue in **My work** and select **Contact agent** to review the result and follow up. Use **Previous result** to step through your own requests to that agent in the issue, including one-time runs and failed attempts. Select **Latest result** to return. For older records, you can only follow links saved before the upgrade. Changing the instance, device, model or grant starts a fresh conversation. Work in a project uses that project's permissions.
+4. To retire the address, return to **Basic profile → Ongoing collaboration**, select **Disable collaboration** and confirm. Re-enabling creates a new address. Verify the new recipient before sharing anything. You can still delegate once on earlier servers. After the server upgrade, select **Refresh** to check the recipient and results without sending a message.
 
 #### Manage project invitations
 

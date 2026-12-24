@@ -1099,7 +1099,7 @@ it('waits for project scope and ignores a late team roster after unlinking the d
   }
 })
 
-it('requires a fresh choice after retirement and reuses the request id after a lost response', async () => {
+it('preserves results across a server upgrade, confirms a new recipient and retries a lost reply safely', async () => {
   const issue = {
     id: 'shared-review',
     status: 'pending',
@@ -1107,20 +1107,37 @@ it('requires a fresh choice after retirement and reuses the request id after a l
       resource_participants: [{ kind: 'agent', id: 21, team_id: 21, name: 'Review' }],
     },
   } as IndependentIssue
-  const post = vi
-    .fn()
-    .mockRejectedValueOnce(new Error('Response lost'))
-    .mockResolvedValue({ status: 'completed', instance_id: 'new', run_id: 'work', output: 'Done' })
+  const post = vi.fn().mockRejectedValueOnce(new Error('Response lost')).mockResolvedValue({
+    status: 'completed',
+    instance_id: 'new',
+    run_id: 'work',
+    previous_receipt_id: 'old',
+    output: 'Done',
+  })
+  let upgraded = false
+  let bindingError: number | undefined
   const api = createPersonalIssuesApi({
-    get: vi.fn(async path =>
-      path.endsWith('/binding')
-        ? {
-            instance: { namespace: 'reviewers', owner_id: '7', instance_id: 'new' },
-            offered_device: { name: 'Shared computer', grant_id: '17' },
-            offered_model: { name: 'Shared model', grant_id: '22' },
-          }
-        : { status: 'completed', instance_id: 'retired', run_id: 'old', output: 'Prior answer' }
-    ),
+    get: vi.fn(async path => {
+      if (path.endsWith('/runs/old?history=true'))
+        return {
+          status: 'completed',
+          instance_id: 'retired',
+          run_id: 'old',
+          output: 'Prior answer',
+        }
+      if (path.endsWith('/runs?history=true'))
+        return upgraded
+          ? { status: 'completed', instance_id: 'retired', run_id: 'old', output: 'Prior answer' }
+          : { status: 'completed', run_id: 'once', output: 'One-time answer' }
+      if (!path.endsWith('/binding')) throw new Error('Unknown request')
+      if (bindingError) throw Object.assign(new Error('Private details'), { status: bindingError })
+      if (!upgraded) return { binding: null }
+      return {
+        instance: { namespace: 'reviewers', owner_id: '7', instance_id: 'new' },
+        offered_device: { name: 'Shared computer', grant_id: '17' },
+        offered_model: { name: 'Shared model', grant_id: '22' },
+      }
+    }),
     post,
     patch: vi.fn(),
     delete: vi.fn(),
@@ -1141,6 +1158,26 @@ it('requires a fresh choice after retirement and reuses the request id after a l
       )
     })
     await click('issue-contact-agent-21')
+    expect(container.textContent).toContain('One-time answer')
+    expect(container.textContent).toContain('This server does not support ongoing collaboration')
+    expect(container.textContent).not.toContain('This agent is not accepting')
+    expect(find('issue-agent-message')).toBeNull()
+    for (const [status, feedback] of [
+      [403, 'You do not have permission'],
+      [404, 'Check your access and server version'],
+      [503, 'Check your connection'],
+    ] as const) {
+      bindingError = status
+      await click('issue-agent-reload')
+      expect(container.textContent).toContain(feedback)
+      expect(container.textContent).not.toContain('Private details')
+      expect(container.textContent).toContain('One-time answer')
+      expect(find('issue-agent-message')).toBeNull()
+    }
+    bindingError = undefined
+    upgraded = true
+    await click('issue-agent-reload')
+    expect(post).not.toHaveBeenCalled()
     expect(container.textContent).toContain('Prior answer')
     expect(find('issue-agent-message')).toBeNull()
     await click('issue-agent-confirm-recipient')
@@ -1167,6 +1204,12 @@ it('requires a fresh choice after retirement and reuses the request id after a l
       model_grant_id: '22',
     })
     expect(post.mock.calls[1][1]).toEqual(body)
+    await click('issue-agent-previous')
+    expect(find('issue-agent-result')?.textContent).toContain('Prior answer')
+    expect(find('issue-agent-result')?.textContent).not.toContain('Done')
+    await click('issue-agent-latest')
+    expect(find('issue-agent-result')?.textContent).toContain('Done')
+    expect(post).toHaveBeenCalledTimes(2)
   } finally {
     await act(async () => root.unmount())
     container.remove()

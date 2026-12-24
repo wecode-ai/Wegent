@@ -6,7 +6,7 @@ pub(super) mod binding;
 mod inbox;
 mod receipts;
 use super::*;
-use receipts::receipt;
+use receipts::{ReceiptQuery, receipt};
 
 use crate::{
     background_jobs::project::{agents, runtime_rpc},
@@ -542,7 +542,17 @@ async fn start(
         .map_err(internal)?
     {
         Admission::Accepted => {}
-        Admission::Replay => return receipt(state, user.id, issue_id, team_id, &turn.id).await,
+        Admission::Replay => {
+            return receipt(
+                state,
+                user.id,
+                issue_id,
+                team_id,
+                &turn.id,
+                ReceiptQuery { history: true },
+            )
+            .await;
+        }
         Admission::Conflict => {
             return Err(FastApiError::detail(
                 StatusCode::CONFLICT,
@@ -610,6 +620,7 @@ async fn latest(
     #[auth] user: SessionUser,
     issue_id: &str,
     team_id: i64,
+    query: Query<ReceiptQuery>,
 ) -> Result<Value, FastApiError> {
     let key = receipt_index(user.id, team_id, issue_id);
     let row:Option<(String,)> = state.mysql.fetch_optional(
@@ -617,7 +628,7 @@ async fn latest(
         (key.as_str(),user.id,team_id,issue_id)
     ).await.map_err(internal)?;
     match row {
-        Some((id,)) => receipt(state, user.id, issue_id, team_id, &id).await,
+        Some((id,)) => receipt(state, user.id, issue_id, team_id, &id, query.0).await,
         None => Ok(Value::Null),
     }
 }
@@ -632,8 +643,9 @@ async fn read(
     issue_id: &str,
     team_id: i64,
     run_id: &str,
+    query: Query<ReceiptQuery>,
 ) -> Result<Value, FastApiError> {
-    receipt(state, user.id, issue_id, team_id, run_id).await
+    receipt(state, user.id, issue_id, team_id, run_id, query.0).await
 }
 
 #[cfg(test)]
@@ -643,7 +655,11 @@ pub(super) async fn verify_receipt_recovery(
     user: fn(i32) -> SessionUser,
 ) {
     binding::tests::verify(state, issue, user).await;
-    let issue_user = || user(7);
+    let current_run = async |actor, team| {
+        latest(state, user(actor), issue, team, Query(Default::default()))
+            .await
+            .unwrap()
+    };
     let submit = async |id: &str| {
         let scope = Scope {
             actor: 7,
@@ -660,24 +676,14 @@ pub(super) async fn verify_receipt_recovery(
             Admission::Accepted
         )
     };
-    assert!(
-        latest(state, issue_user(), issue, 3101)
-            .await
-            .unwrap()
-            .is_null()
-    );
+    assert!(current_run(7, 3101).await.is_null());
     assert!(submit("first-turn").await);
     assert!(!submit("blocked-turn").await);
-    let current = latest(state, issue_user(), issue, 3101).await.unwrap();
+    let current = current_run(7, 3101).await;
     assert_eq!(current["run_id"], "first-turn");
     assert_eq!(current["status"], "running");
-    assert!(latest(state, user(8), issue, 3101).await.unwrap().is_null());
-    assert!(
-        latest(state, issue_user(), issue, 3102)
-            .await
-            .unwrap()
-            .is_null()
-    );
+    assert!(current_run(8, 3101).await.is_null());
+    assert!(current_run(7, 3102).await.is_null());
     state
         .mysql
         .execute(
@@ -687,12 +693,11 @@ pub(super) async fn verify_receipt_recovery(
         .await
         .unwrap();
     assert!(submit("second-turn").await);
+    assert_eq!(current_run(7, 3101).await["run_id"], "second-turn");
     assert_eq!(
-        latest(state, issue_user(), issue, 3101).await.unwrap()["run_id"],
-        "second-turn"
-    );
-    assert_eq!(
-        receipt(state, 7, issue, 3101, "first-turn").await.unwrap(),
+        receipt(state, 7, issue, 3101, "first-turn", ReceiptQuery::default())
+            .await
+            .unwrap(),
         json!({"run_id":"first-turn","status":"completed","output":"done"})
     );
     inbox::verify(state, issue, user).await;

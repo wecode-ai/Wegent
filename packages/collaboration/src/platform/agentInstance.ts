@@ -35,6 +35,7 @@ export interface AgentRun {
   output?: string
   instance_id?: string | null
   previous_run_id?: string | null
+  previous_receipt_id?: string | null
 }
 
 interface RunResources {
@@ -58,10 +59,14 @@ export function createIssueAgentRuns(client: Pick<PersonalIssueTransport, 'get' 
       return client.post<AgentRun>(agentRunsPath(issue, team), input)
     },
     latestIssueAgentRun(issue: string, team: number, signal: AbortSignal) {
-      return client.get<AgentRun | null>(agentRunsPath(issue, team), { cache: 'no-store', signal })
+      return client.get<AgentRun | null>(agentRunsPath(issue, team) + '?history=true', {
+        cache: 'no-store',
+        signal,
+      })
     },
     getIssueAgentRun(issue: string, team: number, run: string, signal?: AbortSignal) {
-      return client.get<AgentRun>(agentRunsPath(issue, team) + '/' + encodeURIComponent(run), {
+      const path = agentRunsPath(issue, team) + '/' + encodeURIComponent(run)
+      return client.get<AgentRun>(path + '?history=true', {
         cache: 'no-store',
         signal,
       })

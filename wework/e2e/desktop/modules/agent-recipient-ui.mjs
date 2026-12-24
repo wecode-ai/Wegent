@@ -88,6 +88,13 @@ async function prepareRecipientStory({ request, createAgent, token, recipient, m
         409
       )
     },
+    async publishInbox() {
+      await grant(supplied, { model_id: model.id })
+      const path = base + '/' + supplied + '/instance'
+      const inbox = await request(path, 'PATCH', { instance_id: null, enabled: true }, token)
+      assert.ok(inbox.instance_id, 'The provider must publish an address before receiving messages')
+      return inbox.instance_id
+    },
     startPeer: async environment => {
       const device = await startProviderDevice(environment, request, token)
       await grant(supplied, { device_id: String(device.id), model_id: model.id })
@@ -288,6 +295,41 @@ async function verifyRecipientRuns(control, actions) {
   await choosePersonalModel(control, actions, story.recipient)
   await sendTurn(4)
   await close('recipient-device-only-closed')
+  await verifyInboxHistory(control, actions, issue.id, previous)
+}
+
+async function verifyInboxHistory(control, { click, wait, story, request }, issueId, previous) {
+  const address = await story.publishInbox()
+  const contact = 'issue-contact-agent-' + story.supplied
+  await click(control, contact)
+  const result = byId('issue-agent-result') + '[data-status="completed"]'
+  const completed = id => result + '[data-run-id="' + id + '"]'
+  await wait(control, completed(previous), { visible: true })
+  await wait(control, byId('issue-run-device') + ':enabled', { visible: true })
+  await click(control, 'issue-run-device')
+  await wait(control, '[role="listbox"]', { visible: true })
+  await control.command('clickElementWithText', '[role="listbox"] [role="option"]', {
+    text: 'provider-' + process.pid,
+    visible: true,
+    timeoutMs: 5000,
+  })
+  await wait(control, '[role="listbox"]', { visible: false })
+  await control.command('fill', byId('issue-agent-message'), { value: PLUGIN_REFINEMENT_PROMPT })
+  await click(control, 'issue-agent-send')
+  const fresh = result + ':not([data-run-id="' + previous + '"])'
+  await wait(control, fresh, { visible: true, timeoutMs: MODEL_REQUEST_TIMEOUT_MS })
+  assert.equal(await control.command('getText', fresh + ' p'), PLUGIN_REFINEMENT_COMPLETION_TEXT)
+  const latest = await request(
+    '/api/v1/personal-issues/' + issueId + '/agents/' + story.supplied + '/runs?history=true'
+  )
+  assert.equal(latest.instance_id, address)
+  assert.equal(latest.previous_receipt_id, previous)
+  assert.equal(latest.previous_run_id, null)
+  await click(control, 'issue-agent-previous')
+  await wait(control, completed(previous), { visible: true })
+  await click(control, 'issue-agent-latest')
+  await wait(control, completed(latest.run_id), { visible: true })
+  await click(control, contact)
 }
 
 export async function verifyRecipientStory(

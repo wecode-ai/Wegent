@@ -15,12 +15,19 @@ fn status_sql() -> String {
     )
 }
 
+#[derive(Default, Deserialize)]
+pub(super) struct ReceiptQuery {
+    #[serde(default)]
+    pub(super) history: bool,
+}
+
 pub(super) async fn receipt(
     state: &AppState,
     actor: i32,
     issue_id: &str,
     team_id: i64,
     run_id: &str,
+    query: ReceiptQuery,
 ) -> Result<Value, FastApiError> {
     let invited = collaborator_exists("loop_items.id", "?");
     let row:Option<(String,String,Json<Value>)> = state.mysql.fetch_optional(
@@ -31,6 +38,11 @@ pub(super) async fn receipt(
         (run_id,actor,team_id,issue_id,actor,actor)).await.map_err(internal)?;
     let (status, output, Json(meta)) = row.ok_or_else(missing)?;
     let mut data = json!({"run_id":run_id,"status":status,"output":output});
+    if query.history
+        && let Some(previous) = meta["previous_receipt_id"].as_str()
+    {
+        data["previous_receipt_id"] = json!(previous);
+    }
     if meta["instance_id"].is_string() {
         data["instance_id"] = meta["instance_id"].clone();
         data["previous_run_id"] = meta["previous_run_id"].clone();
@@ -208,7 +220,9 @@ pub(super) async fn verify_retired(state: &AppState, issue: &str, run: &str, use
     let batch =
         serde_json::from_value(json!({"runs":[{"issue_id":issue,"team_id":3102,"run_id":run}]}))
             .unwrap();
-    let historical = receipt(state, user.id, issue, 3102, run).await.unwrap();
+    let historical = receipt(state, user.id, issue, 3102, run, ReceiptQuery::default())
+        .await
+        .unwrap();
     assert_eq!(historical["output"], "need logs");
     let data = batch_receipts(state, user, batch).await.unwrap();
     assert_eq!(data["runs"][0]["status"], "unavailable");
