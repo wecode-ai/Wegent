@@ -143,6 +143,7 @@ export interface RuntimeAttachmentDownload {
 }
 
 type RuntimeFileUploader = (input: {
+  signal?: AbortSignal
   headers: Record<string, string>
   mimeType: string
   name: string
@@ -745,6 +746,7 @@ export class RuntimeApi {
   }
 
   async uploadAttachment(asset: RuntimeUploadAsset, deviceId?: string): Promise<RuntimeAttachment> {
+    throwIfAborted(asset.signal)
     if (isPhoneLocalDeviceId(deviceId) && !this.local?.runtime.ownsDevice(deviceId))
       throw new Error('本机执行环境尚未就绪，请恢复或重新选择设备后添加附件')
     if (this.local?.runtime.ownsDevice(deviceId)) return this.local.uploadAttachment(asset)
@@ -753,6 +755,7 @@ export class RuntimeApi {
     }
     const generation = this.backendGeneration
     const response = await this.uploadFile({
+      ...(asset.signal && { signal: asset.signal }),
       url: `${this.requireBackend().apiBaseUrl}/attachments/upload`,
       uri: asset.uri,
       name: asset.name,
@@ -1437,14 +1440,11 @@ function attachmentDownloadName(disposition: string | null): string | undefined 
   return filename && filename !== '.' && filename !== '..' ? filename : undefined
 }
 
-async function uploadRuntimeFile(input: {
-  headers: Record<string, string>
-  mimeType: string
-  name: string
-  uri: string
-  url: string
-}): Promise<RuntimeFileUploadResult> {
+async function uploadRuntimeFile(
+  input: Parameters<RuntimeFileUploader>[0]
+): Promise<RuntimeFileUploadResult> {
   const { Directory, File, Paths, UploadType } = await import('expo-file-system')
+  throwIfAborted(input.signal)
   const source = new File(input.uri)
   if (!source.exists) throw new Error('无法读取所选附件')
   if (source.size > 100 * 1024 * 1024) throw new Error('附件不能超过 100 MB')
@@ -1458,7 +1458,9 @@ async function uploadRuntimeFile(input: {
   const stagedFile = new File(uploadDirectory, safeUploadName(input.name))
   try {
     await source.copy(stagedFile)
+    throwIfAborted(input.signal)
     return await stagedFile.upload(input.url, {
+      signal: input.signal,
       fieldName: 'file',
       headers: input.headers,
       httpMethod: 'POST',

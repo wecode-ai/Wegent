@@ -628,6 +628,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
             </View>
           ) : null}
           <ChatComposer
+            key={isPhoneLocalPermission ? permissionDeviceId : props.backendSession}
             replyPrediction={props.replyPrediction}
             active={
               isFocused && !quickModelVisible && selector === null && !pendingPermissionConfirm

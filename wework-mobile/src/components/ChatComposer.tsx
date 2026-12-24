@@ -1,6 +1,5 @@
 import { ComposerSurface } from './ComposerSurface'
 import { primaryComposerSubmitOptions } from '../../../packages/collaboration/src/composer/composerInputTypes'
-import { createTransferLimiter } from '@/services/mobileAbort'
 import { showErrorAlert } from '@/services/errorAlerts'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import * as DocumentPicker from 'expo-document-picker'
@@ -87,7 +86,6 @@ const defaultTestIDs: ChatComposerTestIDs = {
 
 const emptyMenuAnchor: ComposerMenuAnchor = { x: 12, y: 120, width: 320, height: 56 }
 
-const uploadFile = createTransferLimiter(2)
 const COMPACT_COMPOSER_HEIGHT = 48
 const composerLineHeight = 24
 const compactInputVerticalInset = (COMPACT_COMPOSER_HEIGHT - composerLineHeight) / 2
@@ -365,6 +363,12 @@ export function ChatComposer({
     },
   })
   const voiceActive = voice.state !== 'idle'
+  const voiceDraft = useRef(draft)
+  useLayoutEffect(() => {
+    if (voiceDraft.current === draft) return
+    voiceDraft.current = draft
+    if (voiceActive) voice.cancel()
+  }, [draft, voiceActive, voice.cancel])
   const prediction = useReplyPrediction(
     !disabled && !running && !stopping && !sendDisabled ? replyPrediction : null,
     active && !message && !voiceActive && !hasExpandedContext && !menuVisible
@@ -398,13 +402,20 @@ export function ChatComposer({
 
   const uploadAssets = async (assets: RuntimeUploadAsset[]) => {
     if (!draft.controller || !assets.length) return
+    const batch = draft.controller
+    const { signal } = batch
+    const uploaded: RuntimeAttachment[] = []
+    let next = 0
+    const uploadNext = async () => {
+      while (!signal.aborted && next < assets.length) {
+        const index = next++
+        uploaded[index] = await onUploadAttachment({ ...assets[index]!, signal })
+      }
+    }
     setUploading(true)
     try {
-      const { signal } = draft.controller
-      const uploaded = await Promise.all(
-        assets.map(asset => uploadFile(signal, () => onUploadAttachment(asset)))
-      )
-      if (!draft.controller) return
+      await Promise.all([uploadNext(), uploadNext()])
+      if (signal.aborted) return
       const composerAttachments = uploaded.map<ComposerAttachmentItem>((attachment, index) => ({
         id: attachment.id,
         filename: assets[index]?.name || attachment.filename,
@@ -419,14 +430,20 @@ export function ChatComposer({
           ? { previewUri: assets[index]?.uri, local_preview_url: assets[index]?.uri }
           : {}),
       }))
-      setAttachments(current => [
-        ...current,
-        ...composerAttachments.filter(item => !current.some(existing => existing.id === item.id)),
-      ])
+      setAttachments(current => {
+        const ids = new Set(current.map(item => item.id))
+        return [...current, ...composerAttachments.filter(item => !ids.has(item.id))]
+      })
     } catch (cause) {
-      if (draft.controller) showErrorAlert(cause, { title: '无法添加附件' })
+      if (!signal.aborted) {
+        batch.abort()
+        showErrorAlert(cause, { title: '无法添加附件' })
+      }
     } finally {
-      if (draft.controller) setUploading(false)
+      if (draft.controller === batch) {
+        draft.controller = new AbortController()
+        setUploading(false)
+      }
     }
   }
 

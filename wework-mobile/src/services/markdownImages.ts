@@ -3,7 +3,7 @@ import { mobileAttachmentRequest, resolveMobileFileLink } from '@/domain/mobileF
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import type { MobileFileRequest } from '@/types/files'
 import type { MobileFileStore } from './mobileFileStore'
-import { createTransferLimiter, throwIfAborted } from './mobileAbort'
+import { mobileAbortError, throwIfAborted } from './mobileAbort'
 
 export function resolveMarkdownResource(
   href: string,
@@ -20,9 +20,27 @@ export function resolveMarkdownResource(
 
 // Bound automatic device reads across all mounted messages, leaving manual previews independent.
 export function createBoundedImageLoader(store: MobileFileStore) {
-  const load = createTransferLimiter(2)
-  return (request: MobileFileRequest, signal: AbortSignal) =>
-    load(signal, async () => {
+  const waiting = new Set<() => void>()
+  let active = 0
+  return async (request: MobileFileRequest, signal: AbortSignal) => {
+    throwIfAborted(signal)
+    if (active >= 2) {
+      await new Promise<void>((resolve, reject) => {
+        const cancel = () => {
+          waiting.delete(resume)
+          reject(mobileAbortError())
+        }
+        const resume = () => {
+          waiting.delete(resume)
+          signal.removeEventListener('abort', cancel)
+          resolve()
+        }
+        signal.addEventListener('abort', cancel, { once: true })
+        waiting.add(resume)
+      })
+    } else active++
+    try {
+      throwIfAborted(signal)
       const lease = await store.acquire(request, { signal, complete: true, image: true })
       if (!lease.document.mimeType.startsWith('image/') || !lease.document.size) {
         store.invalidate(request, lease.document.uri)
@@ -30,7 +48,12 @@ export function createBoundedImageLoader(store: MobileFileStore) {
         throw new Error('无法预览此图片')
       }
       return lease
-    })
+    } finally {
+      const next = waiting.values().next().value
+      if (next) next()
+      else active--
+    }
+  }
 }
 
 export function createMarkdownImageLoader(

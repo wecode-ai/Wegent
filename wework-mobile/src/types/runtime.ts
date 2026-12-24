@@ -230,6 +230,7 @@ export interface RuntimeAttachment {
 }
 
 export interface RuntimeUploadAsset {
+  signal?: AbortSignal
   uri: string
   name: string
   mimeType: string

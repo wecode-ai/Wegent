@@ -532,6 +532,52 @@ describe('ChatComposer', () => {
     expect(props.onSend).toHaveBeenCalledWith('', expect.objectContaining({ attachmentIds: [12] }))
   })
 
+  it('cancels both old uploads without starting queued files or blocking another draft', async () => {
+    const file = { uri: 'file:///a.png', name: 'a.png', mimeType: 'image/png', lastModified: 1 }
+    vi.mocked(getDocumentAsync)
+      .mockResolvedValueOnce({ canceled: false, assets: [file, file, file] })
+      .mockResolvedValueOnce({ canceled: false, assets: [file] })
+    const releases: Array<() => void> = []
+    const upload = vi.fn(
+      (_asset: { signal?: AbortSignal }) =>
+        new Promise<{ id: number; filename: string; fileSize: number; mimeType: string }>(
+          resolve => {
+            const id = releases.length + 1
+            releases.push(() =>
+              resolve({ id, filename: file.name, fileSize: 1, mimeType: file.mimeType })
+            )
+          }
+        )
+    )
+    const props = await render({ conversationKey: 'a', onUploadAttachment: upload })
+    const pick = () =>
+      renderer.root.findByType('ComposerContextMenu' as never).props.onPickDocument()
+    let old!: Promise<void>
+    await act(async () => {
+      old = pick()
+    })
+    expect(upload).toHaveBeenCalledTimes(2)
+    await act(() => renderer.update(<ChatComposer {...props} conversationKey="b" />))
+    for (const [asset] of upload.mock.calls) expect(asset.signal?.aborted).toBe(true)
+    let fresh!: Promise<void>
+    await act(async () => {
+      fresh = pick()
+    })
+    expect(upload).toHaveBeenCalledTimes(3)
+    await act(async () => {
+      releases[2]!()
+      await fresh
+    })
+    await act(async () => {
+      releases[0]!()
+      releases[1]!()
+      await old
+    })
+    expect(upload).toHaveBeenCalledTimes(3)
+    await act(() => element('chat-send').props.onPress())
+    expect(props.onSend).toHaveBeenCalledWith('', expect.objectContaining({ attachmentIds: [3] }))
+  })
+
   it('shows the send button and submits attachment-only messages without text', async () => {
     vi.mocked(getDocumentAsync).mockResolvedValueOnce({
       canceled: false,
@@ -1042,6 +1088,19 @@ describe('ChatComposer', () => {
     speech.start.mockClear()
     await act(async () => element('composer-voice-retry').props.onPress())
     expect(speech.start).toHaveBeenCalledOnce()
+  })
+
+  it('discards a late speech result after leaving the sending draft', async () => {
+    const props = await render({ conversationKey: 'a' })
+    await act(async () => element('composer-voice-mic').props.onPress())
+    await act(() => speech.emit('start'))
+    await act(() => element('composer-voice-stop').props.onPress())
+    await act(() => element('composer-voice-send').props.onPress())
+    await act(() => renderer.update(<ChatComposer {...props} conversationKey="b" />))
+    await act(() => speech.emit('result', { isFinal: true, results: [{ transcript: 'old' }] }))
+    await act(() => speech.emit('end'))
+    expect(props.onSend).not.toHaveBeenCalled()
+    expect(element('chat-input').props.value).toBe('')
   })
 
   it('cancels local dictation without changing the draft', async () => {
