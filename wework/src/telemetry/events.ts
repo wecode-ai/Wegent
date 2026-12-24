@@ -341,7 +341,6 @@ export interface AnalyticsEventMap
       | 'boards'
       | 'personal-issue'
       | 'board'
-      | 'platform-task'
       | 'task'
       | 'interaction'
       | 'app'
@@ -738,7 +737,6 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
       'boards',
       'personal-issue',
       'board',
-      'platform-task',
       'task',
       'interaction',
       'app',

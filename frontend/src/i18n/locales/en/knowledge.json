@@ -16,6 +16,7 @@
   "document_count": "{{count}} document",
   "documents_count": "{{count}} documents",
   "picker": {
+    "manageKnowledge": "Manage knowledge bases",
     "selectContent": "Select content",
     "selectedCount": "{{count}} selected",
     "columns": {
