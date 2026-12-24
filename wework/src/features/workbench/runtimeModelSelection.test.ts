@@ -1,11 +1,16 @@
 // @vitest-environment node
 
+import { conversationRunnerModels } from '@wegent/collaboration'
+import { modelFromTaskSnapshot } from '@wegent/chat-core/runtime-model-selection'
 import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
 import { describe, expect, test, vi } from 'vitest'
+import { projectAntigravityCatalogModel } from './antigravityCatalogModels'
+import { withAntigravityBilling } from './antigravityBillingPicker'
 import {
   conversationExecutionTool,
   conversationExecutionToolLabel,
   conversationExecutionTools,
+  conversationPickerIds,
   conversationToolSetup,
   modelForNewChatToolSwitch,
   defaultNewChatModelSelection,
@@ -34,17 +39,19 @@ describe('runtimeModelSelection', () => {
         runtime: { family: 'claude_code' },
       }
       const tools = conversationExecutionTools([codex, chosen, claude], [])
-      expect(modelForNewChatToolSwitch('a', chosen, tools.get('claude_code')!)).toBe(claude)
+      expect(modelForNewChatToolSwitch('a', chosen, tools.get('claude_code')!, 'codex')).toBe(
+        claude
+      )
       const refreshed = { ...chosen }
       const target = conversationExecutionTools([codex, refreshed], [], true).get('codex')!
-      expect(modelForNewChatToolSwitch('a', claude, target)).toBe(refreshed)
-      expect(modelForNewChatToolSwitch('b', claude, target)).toBe(codex)
+      expect(modelForNewChatToolSwitch('a', claude, target, 'claude_code')).toBe(refreshed)
+      expect(modelForNewChatToolSwitch('b', claude, target, 'claude_code')).toBe(codex)
       const disabled = conversationExecutionTools(
         [codex, { ...chosen, compatibilityDisabled: true }],
         [],
         true
       ).get('codex')!
-      expect(modelForNewChatToolSwitch('a', claude, disabled)).toBe(codex)
+      expect(modelForNewChatToolSwitch('a', claude, disabled, 'claude_code')).toBe(codex)
     } finally {
       vi.unstubAllGlobals()
     }
@@ -139,6 +146,242 @@ describe('runtimeModelSelection', () => {
       models: [cached],
       preferredModel: null,
     })
+  })
+
+  test('uses one Antigravity billing choice for new chats and preserves bound model variants', () => {
+    const sub = {
+      id: 'antigravity',
+      runtime: 'acp' as const,
+      label: 'Antigravity',
+      available: true,
+    }
+    const app = {
+      ...sub,
+      id: 'antigravity_app',
+      label: 'Antigravity · App Key',
+      use_for_new_chats: true,
+    }
+    const models = conversationRunnerModels(
+      [sub, app].flatMap(instance =>
+        (instance === sub ? ['high', 'low'] : ['medium', 'high', 'xhigh', 'low']).map(effort => ({
+          runtime: instance.runtime,
+          provider: instance.id,
+          provider_instance_id: instance.id,
+          account_label: instance.label,
+          model_id: 'gemini-4-neon-' + effort,
+          local_model_id: 'gemini-4-neon-' + effort,
+          label: 'Gemini 4 Neon (' + effort + ')',
+          is_default: effort === 'high',
+          model_family: ['low', 'high'].includes(effort)
+            ? {
+                id: 'gemini-4-neon',
+                label: 'Gemini 4 Neon',
+                effort: { id: effort, label: effort, order: effort === 'low' ? 0 : 1 },
+              }
+            : undefined,
+        }))
+      )
+    )
+    expect(models).toHaveLength(2)
+    const tools = conversationExecutionTools(models, [sub, app], true)
+    expect([...tools.keys()]).toEqual(['acp:antigravity_app'])
+    expect(conversationToolSetup(tools)).toMatchObject({ antigravity: false, openCode: true })
+    const selected = tools.get('acp:antigravity_app')!
+    expect(selected.label).toBe('Antigravity')
+    expect(selected.preferredModel?.config?.ui).toMatchObject({
+      reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+      defaultReasoningEffort: 'high',
+    })
+    expect(
+      selectedModelExecutionFields(selected.preferredModel, { reasoning: 'medium' })
+    ).toMatchObject({
+      modelId: 'acp:["antigravity_app","gemini-4-neon-medium"]',
+      modelOptions: { providerInstanceId: app.id, nativeModelId: 'gemini-4-neon-medium' },
+    })
+    const restored = conversationExecutionTools(models, [sub, app])
+    expect(restored.get('acp:antigravity')?.preferredModel?.config?.ui).toMatchObject({
+      reasoningEfforts: ['low', 'high'],
+    })
+    expect(restored.get('acp:antigravity_app')?.preferredModel).toBe(selected.preferredModel)
+    for (const [owner, target] of [
+      [sub, app],
+      [app, sub],
+    ] as const) {
+      const bound = 'acp:' + owner.id
+      const original = restored.get(bound)!.preferredModel!
+      const inventory = conversationExecutionTools(models, [
+        sub,
+        { ...app, use_for_new_chats: target === app },
+      ])
+      const address = {
+        deviceId: 'local',
+        taskId: 'example',
+        runtimeHandle: { providerInstanceId: owner.id },
+      }
+      const controls = {
+        models: restored.get(bound)!.models,
+        selectedModel: original,
+        selectedModelOptions: { reasoning: 'high' },
+        setSelectedModelOption: vi.fn(),
+        setSelectedModelAndOptions: vi.fn(),
+      }
+      const visible = withAntigravityBilling(controls, inventory, bound, address)
+      expect(visible.selectedModel?.config?.harnessProviderLabel).toBe(target.label)
+      const closed = withAntigravityBilling(
+        controls,
+        restored,
+        bound,
+        address,
+        address.runtimeHandle,
+        models,
+        false,
+        target === app
+      )
+      expect(closed.models).toBe(controls.models)
+      expect(closed.selectedModel?.config?.harnessProviderLabel).toBe(target.label)
+      expect(visible.models[0].config?.ui).toMatchObject({
+        familyLabel: target.label,
+        reasoningEfforts: target === app ? ['low', 'medium', 'high', 'xhigh'] : ['low', 'high'],
+      })
+      expect(selectedModelExecutionFields(visible.selectedModel, { reasoning: 'high' })).toEqual(
+        selectedModelExecutionFields(original, { reasoning: 'high' })
+      )
+      expect(
+        withAntigravityBilling(controls, inventory, bound, address, {
+          origin: { type: 'board_task' },
+          cloudProjectId: 'project',
+        })
+      ).toBe(controls)
+      if (target === app) {
+        visible.setSelectedModelOption('reasoning', 'medium')
+        const [variant, options] = controls.setSelectedModelAndOptions.mock.calls[0]
+        expect(selectedModelExecutionFields(variant, options)).toMatchObject({
+          modelId: 'acp:["antigravity","gemini-4-neon-medium"]',
+          modelOptions: { providerInstanceId: sub.id, nativeModelId: 'gemini-4-neon-medium' },
+        })
+        const picked = { ...controls, selectedModel: variant, selectedModelOptions: options }
+        const back = conversationExecutionTools(models, [sub, { ...app, use_for_new_chats: false }])
+        expect(withAntigravityBilling(picked, back, bound, address).selectedModel).toBeNull()
+        expect(
+          withAntigravityBilling(picked, inventory, bound, address).selectedModel?.modelId
+        ).toBe('gemini-4-neon-medium')
+      } else {
+        const missing = withAntigravityBilling(
+          { ...controls, selectedModelOptions: { reasoning: 'medium' } },
+          inventory,
+          bound,
+          address
+        )
+        expect(missing.selectedModel).toBeNull()
+        expect(missing.models).toHaveLength(1)
+      }
+    }
+    const subscription = conversationExecutionTools(
+      models,
+      [sub, { ...app, use_for_new_chats: false }],
+      true
+    )
+    expect([...subscription.keys()]).toEqual(['acp:antigravity'])
+    expect(subscription.get('acp:antigravity')?.models).toEqual([models[0]])
+    const missing = conversationExecutionTools(models, [sub, { ...app, available: false }], true)
+    expect(missing.has('acp:antigravity')).toBe(false)
+    expect(missing.get('acp:antigravity_app')?.preferredModel).toBeNull()
+    expect(conversationExecutionTools(models, [], true).size).toBe(0)
+    const managed = projectAntigravityCatalogModel({
+      name: 'local-model',
+      type: 'runtime',
+      config: { weworkModelKind: 'model-interface', upstreamApiFormat: 'openai-chat-completions' },
+    })!
+    const combined = [...models, managed]
+    const inventory = [{ ...sub, managed_model_available: true }, app]
+    const removed = {
+      modelName: 'removed',
+      modelType: 'runtime' as const,
+      options: {
+        providerInstanceId: sub.id,
+        nativeModelId: 'removed',
+        weworkAntigravityModel: 'removed',
+      },
+    }
+    const savedTools = conversationExecutionTools(combined, inventory)
+    const gateway = {
+      models: savedTools.get('acp:antigravity')!.models,
+      selectedModel: modelFromTaskSnapshot(removed),
+      selectedModelOptions: removed.options,
+      setSelectedModelOption: vi.fn(),
+    }
+    expect(
+      withAntigravityBilling(gateway, savedTools, 'acp:antigravity', {
+        deviceId: 'local',
+        taskId: 'gateway',
+        runtimeHandle: { providerInstanceId: sub.id },
+      }).models
+    ).toContain(managed)
+    const merged = conversationExecutionTools(combined, inventory, true)
+    expect(merged.size).toBe(1)
+    expect(merged.get(selected.id)?.models).toEqual([models[1], managed])
+    const picker = conversationPickerIds(merged, selected.id, managed, 'acp:antigravity', true)
+    expect(picker).toMatchObject({
+      modelToolId: selected.id,
+      selectedToolId: selected.id,
+      unavailable: false,
+    })
+    const values = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: values.get.bind(values),
+      setItem: values.set.bind(values),
+    })
+    try {
+      const other = conversationExecutionTools(
+        [{ name: 'other', type: 'runtime', runtime: { family: 'claude_code' } }],
+        [],
+        true
+      ).get('claude_code')!
+      const away = modelForNewChatToolSwitch('a', managed, other, picker.modelToolId)
+      expect(away).toBe(other.preferredModel)
+      expect(modelForNewChatToolSwitch('a', away, merged.get(selected.id)!, other.id)).toBe(managed)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(selectedModelExecutionFields(managed, {}).modelOptions).toMatchObject({
+      providerInstanceId: sub.id,
+      weworkAntigravityModel: 'local-model',
+    })
+    expect(conversationExecutionTools(combined, inventory).get(selected.id)?.models).toEqual([
+      models[1],
+    ])
+    expect(conversationExecutionTools(combined, [sub, app], true).get(selected.id)?.models).toEqual(
+      [models[1]]
+    )
+  })
+
+  test('merges other Antigravity families only with an exact same-instance match', () => {
+    const variants = ['high', 'medium', 'low'].map((effort, order) => ({
+      runtime: 'acp' as const,
+      provider: 'antigravity',
+      account_label: 'Antigravity',
+      label: 'Example (' + effort + ')',
+      model_id: 'example-pro-' + effort,
+      local_model_id: 'example-pro-' + effort,
+      is_default: false,
+      model_family:
+        effort === 'medium'
+          ? undefined
+          : { id: 'example-pro', label: 'Example', effort: { id: effort, label: effort, order } },
+    }))
+    const models = conversationRunnerModels([
+      ...variants,
+      { ...variants[1], provider: 'another-acp-tool' },
+      { ...variants[1], model_id: 'example-pro-mid-low', local_model_id: 'example-pro-mid-low' },
+    ])
+    expect(models).toHaveLength(3)
+    expect(
+      selectedModelExecutionFields(models[0], { reasoning: 'medium' }).modelOptions?.nativeModelId
+    ).toBe('example-pro-medium')
+    expect(models.slice(1).map(model => model.config?.nativeModelId)).toEqual([
+      'example-pro-medium',
+      'example-pro-mid-low',
+    ])
   })
 
   test('requires a new conversation when a saved ACP session moves to another instance', () => {

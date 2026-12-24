@@ -52,7 +52,7 @@ describe('artifact database process isolation', () => {
       '--frozen',
       '--no-env-file',
       'python',
-      expect.stringMatching(/backend\/tests\/e2e\/artifact_task_state\.py$/),
+      expect.stringMatching(/backend-rs\/tests\/e2e\/artifact_task_state\.py$/),
     ])
     expect(options.env.UV_NO_SYNC).toBe('0')
     expect(options.timeout).toBe(30_000)

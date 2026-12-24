@@ -544,6 +544,8 @@ export function OwnedWorkbenchProvider({
     setRuntimeTaskSelectedModelAndOptions,
     setRuntimeTaskSelectedModelOption,
   } = useRuntimeTaskModelSelection({
+    devices: state.devices,
+    readCatalog: resolvedServices.standInApi?.catalog,
     userId: currentUser.id,
     resolveTask: resolveRuntimeTaskSummary,
     modelStore: modelSelection,

@@ -199,6 +199,8 @@ struct RuntimeWorkIndex {
     #[serde(skip)]
     background_commands: BackgroundCommands,
     #[serde(skip)]
+    pending_side_inputs: HashMap<String, PendingSideInputs>,
+    #[serde(skip)]
     active_assistants: BTreeMap<(i64, String), BTreeSet<String>>,
     #[serde(skip)]
     legacy_presentation_ids: Option<BTreeMap<String, HashSet<String>>>,
@@ -210,6 +212,49 @@ struct RuntimeWorkIndex {
     deleted_role_attempts: HashMap<String, DeletedRoleAttempt>,
     #[serde(default, deserialize_with = "deserialize_deleted_archived_task_ids")]
     deleted_archived_task_ids: HashMap<String, i64>,
+}
+
+impl RuntimeTaskLink {
+    pub(super) fn awaiting_side_prompt(&self) -> bool {
+        if !self.ephemeral || self.runtime != "acp" {
+            return false;
+        }
+        let session = &self.runtime_handle["executorSession"];
+        session.get("pendingFork").is_some() || session["pendingSideBoundary"].is_string()
+    }
+}
+
+// Only the first side prompt may need replay. Index new transcript rows without
+// growing the session metadata copied and persisted on every failed attempt.
+#[derive(Clone, Default)]
+struct PendingSideInputs {
+    indexed: usize,
+    turns: HashMap<String, usize>,
+}
+
+fn sync_side_inputs(inputs: &mut HashMap<String, PendingSideInputs>, task: &RuntimeTaskLink) {
+    if !task.awaiting_side_prompt() {
+        if !inputs.is_empty() {
+            inputs.remove(&task.local_task_id);
+        }
+        return;
+    }
+    let Some(rows) = task.runtime_handle["messages"].as_array() else {
+        inputs.remove(&task.local_task_id);
+        return;
+    };
+    let entry = inputs.entry(task.local_task_id.clone()).or_default();
+    if rows.len() < entry.indexed {
+        *entry = PendingSideInputs::default();
+    }
+    for (index, row) in rows.iter().enumerate().skip(entry.indexed) {
+        if row["role"] == "user" {
+            if let Some(turn) = row["turnId"].as_str() {
+                entry.turns.insert(turn.to_owned(), index);
+            }
+        }
+    }
+    entry.indexed = rows.len();
 }
 
 fn supervision_enabled(task: &RuntimeTaskLink) -> bool {
@@ -376,6 +421,7 @@ impl RuntimeWorkIndex {
             self.remove_deleted_role_attempt(&task);
         }
         self.background_commands.forget(&task.local_task_id);
+        self.pending_side_inputs.remove(&task.local_task_id);
         self.replace_task(task);
     }
 
@@ -405,6 +451,7 @@ impl RuntimeWorkIndex {
         self.update_collaboration_round(&id, collaboration_rounds::ready(&task));
         let pending = assignment_tasks::pending_scope(&task);
         self.background_commands.sync(&task);
+        sync_side_inputs(&mut self.pending_side_inputs, &task);
         let handoff = personal_pipeline_handoffs::updated_at(&task);
         let result = pending_stand_in_result_at(&task);
         update_closed_catalog_threads(
@@ -467,6 +514,11 @@ impl RuntimeWorkIndex {
     }
 
     fn remove_task(&mut self, id: &str) -> Option<RuntimeTaskLink> {
+        self.pending_side_inputs.remove(id);
+        self.detach_task(id)
+    }
+
+    fn detach_task(&mut self, id: &str) -> Option<RuntimeTaskLink> {
         self.segment_retention.remove(id);
         let task = self.tasks.remove(id)?;
         self.update_active_assistant(id, active_assistant(&task), None);
@@ -505,7 +557,18 @@ impl RuntimeWorkIndex {
             self.apply_collection_metadata(collection);
         }
         for (id, change) in changes.tasks {
-            let previous = self.remove_task(&id);
+            // An append preserves every previously indexed transcript position.
+            let previous = if matches!(
+                &change,
+                sqlite::TaskRowChange::Delta {
+                    clear_messages: false,
+                    ..
+                }
+            ) {
+                self.detach_task(&id)
+            } else {
+                self.remove_task(&id)
+            };
             match change {
                 sqlite::TaskRowChange::Full(persisted) => {
                     let task = if let Some(mut task) = previous {
@@ -587,6 +650,7 @@ impl RuntimeWorkIndex {
         self.collaboration_rounds.clear();
         self.personal_pipeline_handoffs.clear();
         self.background_commands = BackgroundCommands::default();
+        self.pending_side_inputs.clear();
         self.active_assistants.clear();
         if let Some(presentations) = self.legacy_presentation_ids.as_mut() {
             presentations.clear();
@@ -604,6 +668,7 @@ impl RuntimeWorkIndex {
                 .update(id, None, history_tasks::position(task));
             let (workspaces, blocker) = task_workspace(task);
             self.background_commands.sync(task);
+            sync_side_inputs(&mut self.pending_side_inputs, task);
             if let Some(scope) = assignment_tasks::pending_scope(task) {
                 self.pending_assignment_states
                     .entry(scope)
@@ -1993,6 +2058,35 @@ impl RuntimeWorkStore {
             .as_ref()
             .and_then(|presentations| presentations.get(task_id))
             .is_some_and(|ids| ids.contains(client_id)))
+    }
+
+    pub(super) fn pending_side_input(&self, task_id: &str, turn_id: &str) -> Option<Value> {
+        self.refresh_index_from_disk_if_changed();
+        let Ok(index) = self.index.lock() else {
+            eprintln!(
+                "[runtime-work-store] cannot replay side input: runtime index lock is poisoned"
+            );
+            return None;
+        };
+        let task = index
+            .tasks
+            .get(task_id)
+            .filter(|task| task.awaiting_side_prompt())?;
+        let rows = task.runtime_handle["messages"].as_array()?;
+        let inputs = &index.pending_side_inputs.get(task_id)?.turns;
+        let user = |turn: &str| {
+            rows.get(*inputs.get(turn)?)
+                .filter(|row| row["role"] == "user" && row["turnId"] == turn)
+        };
+        let selected = user(turn_id)?;
+        let original = match selected.get("sideInputTurnId") {
+            Some(turn) => user(turn.as_str()?)?,
+            None => selected,
+        };
+        original
+            .get("sideInputTurnId")
+            .is_none()
+            .then(|| original.clone())
     }
 
     /// Read task metadata without copying its buffered transcript.
@@ -3625,6 +3719,7 @@ impl RuntimeWorkStore {
         let RuntimeWorkIndex {
             tasks,
             background_commands,
+            pending_side_inputs,
             closed_catalog_threads,
             ..
         } = &mut *index;
@@ -3692,6 +3787,7 @@ impl RuntimeWorkStore {
         let handoff = personal_pipeline_handoffs::updated_at(task);
         let pending_assignment = assignment_tasks::pending_scope(task);
         background_commands.sync(task);
+        sync_side_inputs(pending_side_inputs, task);
         if let Some(previous_closed_sessions) = previous_closed_sessions {
             update_closed_catalog_threads(
                 closed_catalog_threads,

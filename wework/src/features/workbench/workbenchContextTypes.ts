@@ -236,6 +236,7 @@ export interface RuntimePaneGuidanceResult {
 }
 
 export interface RuntimeTaskModelSelectionControls {
+  billingModelUnavailable?: boolean
   fixedModelName?: string
   /** Whether the conversation's persisted selection has been loaded, even when it has none. */
   selectionResolved: boolean

@@ -90,10 +90,14 @@ export function mobileFileKey(request: MobileFileRequest): string {
   }
 }
 
-export function resolveMobileFileLink(href: string, target: MobileWorkspaceFileTarget | null) {
+export function resolveMobileFileLink(
+  href: string,
+  target: MobileWorkspaceFileTarget | null,
+  purpose: 'reference' | 'open' = 'reference'
+) {
   const safeUrl = transformMarkdownUrl(href, 'href')
   if (!safeUrl) return { kind: 'none' } as const
-  const link = classifyMarkdownLink(safeUrl)
+  const link = classifyMarkdownLink(safeUrl, purpose)
   if (link.kind === 'external') return { kind: 'external', url: safeUrl } as const
   if (link.kind !== 'file') return { kind: 'none' } as const
   if (!target) throw new Error('当前会话尚无可访问的文件目录')

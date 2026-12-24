@@ -622,7 +622,6 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
         };
-        let provider_instance = self.resolve_new_task_provider(&runtime, &payload)?;
         let force_start = bool_field(&payload, "forceStart")
             .or_else(|| bool_field(&payload, "force_start"))
             .unwrap_or(false);
@@ -663,6 +662,7 @@ impl RuntimeWorkRpcHandler {
             input
         };
         apply_runtime_payload_metadata(&mut request, &payload);
+        let provider_instance = self.resolve_new_task_provider(&runtime, &payload, &request)?;
         request.extra.remove(side_source::SIDE_PARENT);
         if is_codex_runtime(&runtime)
             && !request.ephemeral
@@ -748,7 +748,34 @@ impl RuntimeWorkRpcHandler {
             .get("workspaceSourceTask")
             .or_else(|| payload.get("workspace_source_task"))
             .and_then(Value::as_object);
-        let mut side_source = side_source_thread(&payload)?;
+        let acp_parent = provider_instance
+            .as_ref()
+            .zip(acp_side_source_address(&payload));
+        let mut pending_fork = None;
+        let mut side_source = if let Some(((instance, revision), address)) = acp_parent {
+            if !request.ephemeral || !request.new_session {
+                return Err(AppIpcError::new(
+                    "bad_request",
+                    "A side chat requires a new temporary session",
+                ));
+            }
+            let (source, generation) = self.antigravity_side_source(
+                address,
+                &local_task_id,
+                &request,
+                instance,
+                revision,
+            )?;
+            pending_fork = Some(json!({
+                "deviceId": self.device_id,
+                "taskId": runtime_task_id(address),
+                "parentSessionId": source.thread_id,
+                "scopeGeneration": generation,
+            }));
+            Some(source)
+        } else {
+            side_source_thread(&payload)?
+        };
         let side_source_workspace_path = side_source
             .as_ref()
             .map(|source| source.workspace_path.clone());
@@ -966,6 +993,11 @@ impl RuntimeWorkRpcHandler {
             }
             link.runtime_handle["providerInstanceId"] = json!(instance_id);
             link.runtime_handle["providerRevision"] = json!(revision);
+        }
+        let creating_side_fork = pending_fork.is_some();
+        if let Some(parent) = pending_fork {
+            // The first successful session save atomically replaces this binding, including on retry.
+            link.runtime_handle["executorSession"] = json!({ "pendingFork": parent });
         }
         link.ephemeral = request.ephemeral || bool_field(&payload, "ephemeral").unwrap_or(false);
         if is_codex_runtime(&runtime) && link.ephemeral {
@@ -1216,6 +1248,21 @@ impl RuntimeWorkRpcHandler {
                     );
                     AppIpcError::new("runtime_task_save_failed", "Could not save delegated task")
                 })?.ok_or_else(super::stand_in_role_dependencies::role_settings_changed)?;
+                self.retain_runtime_model_config(&local_task_id, &request.model_config);
+                self.project_runtime_link_status(&link);
+            } else if creating_side_fork {
+                // A repeated create must never replace the child with another pending fork.
+                let link = self
+                    .store
+                    .try_upsert_task_if_source_matches(link, Some(&local_task_id), None, |child| {
+                        child.is_none()
+                    })
+                    .map_err(|_| {
+                        AppIpcError::new("runtime_task_save_failed", "Could not save side chat")
+                    })?
+                    .ok_or_else(|| {
+                        AppIpcError::new("task_already_exists", "The side chat already exists")
+                    })?;
                 self.retain_runtime_model_config(&local_task_id, &request.model_config);
                 self.project_runtime_link_status(&link);
             } else {
@@ -2587,7 +2634,22 @@ impl RuntimeWorkRpcHandler {
                 })?;
         }
         if matches!(runtime.as_str(), "claude_code" | "acp") {
-            self.record_shell_user_message(&local_task_id, &workspace_path, &request, &payload);
+            let side_input = if runtime == "acp"
+                && existing_link
+                    .as_ref()
+                    .is_some_and(|link| link.awaiting_side_prompt())
+            {
+                self.prepare_pending_side_input(&local_task_id, &mut request, &payload)?
+            } else {
+                None
+            };
+            self.record_shell_user_message(
+                &local_task_id,
+                &workspace_path,
+                &request,
+                &payload,
+                side_input,
+            );
             let admission = if was_busy {
                 TurnAdmission::Queue
             } else {

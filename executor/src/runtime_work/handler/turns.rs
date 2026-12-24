@@ -2489,28 +2489,36 @@ impl RuntimeWorkRpcHandler {
         request: &ExecutionRequest,
         turn_id: Option<&str>,
     ) -> ExecutionRequest {
-        let mut event_request = request.clone();
-        event_request.extra.remove("standInGuidanceSources");
-        if let Some(turn_id) = turn_id {
-            event_request.subtask_id = turn_id.to_owned();
-            if let Some(Some(sources)) = self.store.read_task(local_task_id, |link| {
-                let replies = &link.runtime_handle["standInGuidanceReplies"];
-                (replies["turnId"] == turn_id).then(|| replies["sources"].clone())
-            }) {
-                event_request
-                    .extra
-                    .insert("standInGuidanceSources".into(), sources);
-            }
-        }
-        let client_id = request
-            .extra
-            .get("client_user_message_id")
-            .or_else(|| request.extra.get("clientUserMessageId"))
-            .and_then(Value::as_str);
-        // A new send may reuse a request subtask before turn/start returns.
-        // Only this client's native binding distinguishes an autonomous continuation.
-        let continuation = turn_id.zip(client_id).is_some_and(|(turn_id, client_id)| {
+        self.map_codex_event_request(local_task_id, request.clone(), turn_id)
+    }
+
+    pub(super) fn map_codex_event_request(
+        &self,
+        local_task_id: &str,
+        mut request: ExecutionRequest,
+        turn_id: Option<&str>,
+    ) -> ExecutionRequest {
+        request.extra.remove("standInGuidanceSources");
+        let continuation = turn_id.is_some_and(|turn_id| {
+            request.subtask_id = turn_id.to_owned();
+            // Resolve guidance and the opening turn against the same task revision.
             self.store.read_task(local_task_id, |link| {
+                let replies = &link.runtime_handle["standInGuidanceReplies"];
+                if replies["turnId"] == turn_id {
+                    request
+                        .extra
+                        .insert("standInGuidanceSources".into(), replies["sources"].clone());
+                }
+                let Some(client_id) = request
+                    .extra
+                    .get("client_user_message_id")
+                    .or_else(|| request.extra.get("clientUserMessageId"))
+                    .and_then(Value::as_str)
+                else {
+                    return false;
+                };
+                // A new send may reuse a subtask before turn/start returns.
+                // Only this client's native binding distinguishes a continuation.
                 link.runtime_handle["userMessagePresentations"]
                     .as_array()
                     .into_iter()
@@ -2538,11 +2546,11 @@ impl RuntimeWorkRpcHandler {
             == Some(true)
             || continuation
         {
-            event_request.extra.remove("client_user_message_id");
-            event_request.extra.remove("clientUserMessageId");
-            event_request.extra.remove("runtime_generated_user_message");
+            request.extra.remove("client_user_message_id");
+            request.extra.remove("clientUserMessageId");
+            request.extra.remove("runtime_generated_user_message");
         }
-        event_request
+        request
     }
 
     pub(super) fn start_turn(&self, turn: SpawnTurnRequest) -> bool {

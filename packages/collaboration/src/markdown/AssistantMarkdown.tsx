@@ -762,7 +762,7 @@ function AssistantMarkdownLink({
   const linkContent = (
     <MarkdownLinkScope.Provider value={true}>{children}</MarkdownLinkScope.Provider>
   )
-  const target: MarkdownLinkTarget = citation ?? classifyMarkdownLink(href)
+  const target: MarkdownLinkTarget = citation ?? classifyMarkdownLink(href, 'open')
   const icon =
     target.kind === 'file' ? (
       target.isDirectory ? (

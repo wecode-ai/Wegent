@@ -713,3 +713,21 @@ pub(crate) async fn seed_collaboration(mysql: &MysqlService) -> Result<()> {
     mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,role,status,requested_at,created_at,updated_at) VALUES ('CloudProject',1001,'workspace','2001','Owner','approved',NOW(),NOW(),NOW()),('CloudProject',1001,'user','7','Maintainer','approved',NOW(),NOW(),NOW()),('CloudProject',1001,'user','8','Developer','approved',NOW(),NOW(),NOW())", ()).await?;
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn fresh_schema_can_roll_back_past_team_assignee_sentinels() -> Result<()> {
+    isolated(async |mysql| {
+        upgrade(mysql).await?;
+        // Fresh schemas already contain the named assignee FK restored by
+        // a3b4c5d6e7f8. The next downgrade needs to remove it exactly once.
+        downgrade(mysql, "c4d5e6f7a8b9").await?;
+        assert_eq!(
+            current(mysql).await?,
+            BTreeSet::from(["c4d5e6f7a8b9".into()])
+        );
+        upgrade(mysql).await?;
+        check(mysql).await
+    })
+    .await
+}

@@ -233,7 +233,10 @@ export function StandInConversation({
     active && !readOnly && hasComposerModel,
     isSharedConversation
       ? { conversationKey: identityTaskId, selection: persistedModelSelection }
-      : undefined
+      : undefined,
+    address || !showModelSelector
+      ? (persistedModelSelection?.options?.providerInstanceId ?? settings?.model?.provider ?? null)
+      : null
   )
   const baseConversationModelControls =
     !showModelSelector && modelControls.unavailable
