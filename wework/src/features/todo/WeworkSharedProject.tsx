@@ -28,6 +28,7 @@ import {
   type WorkspaceTaskBinding,
 } from '@wegent/collaboration'
 
+import { ProjectWebActions } from './ProjectWebActions'
 import { type CloudLoopItem, type CloudProject } from '@/api/deliveries'
 import { loopItemLocalProject } from '@/api/localProjectAssociation'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -289,6 +290,7 @@ export function WeworkSharedProject({
         : undefined,
       renderProjectHeaderAction: currentProject => (
         <div className="flex items-center gap-2">
+          <ProjectWebActions project={currentProject} />
           {experimentalFeaturesEnabled && (
             <ProjectCoordinatorConversation
               key={`${currentProject.project_store}:${currentProject.id}:${userId}`}

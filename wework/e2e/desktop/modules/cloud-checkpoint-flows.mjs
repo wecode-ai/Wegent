@@ -1889,14 +1889,6 @@ async function verifyCloudCheckpoint({
           assert.ok(device && device.device_type === 'cloud' && device.status === 'online')
           return device
         },
-        async verifyCurrentTask() {
-          const snapshot = await waitForWorkbenchDebugState(
-            control,
-            value => currentRuntimeTaskFromDebugSnapshot(value)?.deviceId === CLOUD_DEVICE_ID,
-            'The platform task did not open on the selected cloud Executor'
-          )
-          return currentRuntimeTaskFromDebugSnapshot(snapshot)
-        },
       })
       platform.setCloudEnvironment(cloudEnvironment)
       await withScenario(platform, () => platform.verify(control))
