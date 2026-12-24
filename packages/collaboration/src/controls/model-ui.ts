@@ -95,8 +95,6 @@ const FAMILY_ORDER = [
   "other",
 ];
 
-const HIDDEN_MODEL_FAMILIES = new Set(["gemini"]);
-
 const OPENAI_RESPONSES_CONTROLS: ModelControlConfig[] = [
   OPENAI_REASONING_CONTROL,
   {
@@ -900,7 +898,6 @@ export function groupModelsByFamily(models: UnifiedModel[]) {
   for (const model of models) {
     const metadata = getModelUiMetadata(model);
     const family = metadata.family;
-    if (HIDDEN_MODEL_FAMILIES.has(family)) continue;
     const group = groups.get(family);
     if (group) {
       group.models.push(model);
