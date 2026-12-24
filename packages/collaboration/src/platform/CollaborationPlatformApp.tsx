@@ -400,8 +400,11 @@ function CollaborationPlatformAppContent({
     )
   } else if (state.error && !ownsPageRequests && !isMarketPage) {
     content = (
-      <div className="collaboration-alert" role="alert">
-        {state.error}
+      <div className="flex items-start gap-2">
+        <CollaborationCollapsedSidebarControl className="ml-3 mt-2.5" />
+        <div className="collaboration-alert min-w-0 flex-1" role="alert">
+          {state.error}
+        </div>
       </div>
     )
   } else if (
