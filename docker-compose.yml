@@ -182,7 +182,7 @@ services:
     networks:
       - wegent-network
 
-  # Keep the standalone installer aligned with .github/scripts/legacy-image.txt.
+  # Keep the Legacy image aligned with .github/scripts/legacy-image.txt.
   # Rust owns initialization. Only the gateway exposes a host port.
   backend-python-legacy:
     image: ghcr.io/wecode-ai/wegent-be-legacy:2026122201@sha256:48a2a89f70e697a7da02e7135907b9dd80f9651d366a9fe08344958fb2ff63e4
@@ -205,7 +205,7 @@ services:
       backend:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health"]
       interval: 5s
       timeout: 3s
       retries: 12

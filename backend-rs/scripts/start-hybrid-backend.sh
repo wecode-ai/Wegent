@@ -4,9 +4,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Runs the Backend behind the Rust migration gateway. This script intentionally
-# owns only the two Backend processes; repository-level dependency and service
-# setup remains in start.sh.
+# Runs the Backend behind the Rust migration gateway. Local launchers also
+# request the pinned Legacy service for routes still awaiting migration.
 
 set -euo pipefail
 
@@ -212,6 +211,8 @@ write_state() {
 }
 
 IPC_RUNTIME_DIR=""
+LEGACY_CONTAINER=""
+LEGACY_PORT=""
 cleanup() {
     trap - EXIT INT TERM
     for child_pid in "$RUST_PID" "$PYTHON_PID" "$BUILD_PID"; do
@@ -224,6 +225,9 @@ cleanup() {
             wait "$child_pid" 2>/dev/null || true
         fi
     done
+    if [ -n "$LEGACY_CONTAINER" ]; then
+        docker rm -f "$LEGACY_CONTAINER" >/dev/null 2>&1 || true
+    fi
     if [ -n "$IPC_RUNTIME_DIR" ]; then
         rmdir "$IPC_RUNTIME_DIR" 2>/dev/null || true
     fi
@@ -317,8 +321,46 @@ if [ -z "${WEGENT_IPC_SOCKET:-}" ]; then
     IPC_RUNTIME_DIR=$(mktemp -d /tmp/wegent-ipc.XXXXXXXX)
     export WEGENT_IPC_SOCKET="$IPC_RUNTIME_DIR/backend.sock"
 fi
+# Production and CI own their Legacy services separately. For a local launch,
+# resolve the endpoint before starting Rust, then let Rust migrate the database
+# before starting the read-only Legacy image.
+local_legacy() {
+    uv run --project "$BACKEND_DIR" --no-sync python - "$RS_ENV_FILE" "$@" <<'PY'
+import os
+import socket
+import sys
+
+from dotenv import load_dotenv
+
+load_dotenv(sys.argv[1], override=False, interpolate=False)
+if len(sys.argv) > 2:
+    os.execvp("bash", ["bash", *sys.argv[2:]])
+
+url = os.getenv("LEGACY_BACKEND_URL", "").strip()
+if url:
+    print(url)
+else:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        print(sock.getsockname()[1])
+PY
+}
+
+if [ "${WEGENT_LOCAL_LEGACY:-}" = 1 ]; then
+    LEGACY_BACKEND_URL=$(local_legacy)
+    if [[ "$LEGACY_BACKEND_URL" =~ ^[0-9]+$ ]]; then
+        LEGACY_PORT="$LEGACY_BACKEND_URL"
+        LEGACY_BACKEND_URL="http://127.0.0.1:$LEGACY_PORT"
+    fi
+    export LEGACY_BACKEND_URL
+fi
 start_rust
 wait_for_backend "$RUST_PID" "$PUBLIC_PORT" "Rust gateway"
+
+if [ -n "${LEGACY_PORT:-}" ]; then
+    LEGACY_CONTAINER="wegent-local-legacy-$$-$RANDOM"
+    local_legacy "$REPOSITORY_ROOT/.github/scripts/start-e2e-legacy.sh" "$LEGACY_CONTAINER" "$LEGACY_PORT"
+fi
 
 echo "Starting Python Backend upstream on http://127.0.0.1:$PYTHON_UPSTREAM_PORT"
 (
