@@ -215,6 +215,13 @@ describe('FilePreviewProvider', () => {
   })
 
   it('preserves explicit line targets without directory probing and detects directory links from the owning device', async () => {
+    await act(() => actions.openLink('./src/b%20c.ts#L12-L14'))
+    expect(modal().props.location.request).toMatchObject({
+      target,
+      path: '/repo/src/b c.ts',
+      lineStart: 12,
+      lineEnd: 14,
+    })
     await act(() => actions.openWorkspaceFile('src/a.ts:7-9'))
     expect(modal().props.location.request).toMatchObject({
       target,

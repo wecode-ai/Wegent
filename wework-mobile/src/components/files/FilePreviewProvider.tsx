@@ -122,7 +122,7 @@ export function FilePreviewProvider({
           ])
           return
         }
-        const resolved = resolveMobileFileLink(href, owner)
+        const resolved = resolveMobileFileLink(href, owner, 'open')
         if (resolved.kind === 'external') {
           await Linking.openURL(resolved.url)
           return
