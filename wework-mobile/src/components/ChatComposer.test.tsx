@@ -1,3 +1,4 @@
+import { Platform } from 'react-native'
 import { getDocumentAsync } from 'expo-document-picker'
 import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
@@ -5,6 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createReplyPredictions } from '@/services/replyPredictions'
 import { ChatComposer } from './ChatComposer'
+import { ComposerSurface } from './ComposerSurface'
+import { useMobileFollowUp, type MobileFollowUp } from '@/hooks/mobileFollowUp'
+import { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
 import type { MobileFilePreviewActions } from './files/FilePreviewContext'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -24,6 +28,7 @@ const speech = vi.hoisted(() => {
     }),
     isRecognitionAvailable: vi.fn(() => true),
     listeners,
+    requestMicrophonePermissionsAsync: vi.fn().mockResolvedValue({ granted: true }),
     requestPermissionsAsync: vi.fn().mockResolvedValue({ granted: true }),
     start: vi.fn(),
     stop: vi.fn(),
@@ -37,6 +42,9 @@ vi.mock('expo-speech-recognition', () => ({
   },
 }))
 
+vi.mock('@expo/ui/community/bottom-sheet', () => ({
+  BottomSheet: 'BottomSheet',
+}))
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('react-native-svg', () => ({ __esModule: true, default: 'Svg', Circle: 'Circle' }))
 vi.mock('react-native-reanimated', () => {
@@ -56,6 +64,8 @@ vi.mock('react-native-reanimated', () => {
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'prediction-id' }))
 vi.mock('expo-document-picker', () => ({ getDocumentAsync: vi.fn() }))
+const copyDetails = vi.hoisted(() => vi.fn().mockResolvedValue(true))
+vi.mock('expo-clipboard', () => ({ setStringAsync: copyDetails }))
 vi.mock('expo-image-picker', () => ({}))
 vi.mock('react-native', () => ({
   Alert: { alert: vi.fn() },
@@ -70,8 +80,19 @@ vi.mock('react-native', () => ({
     timing: () => ({ start: vi.fn(), stop: vi.fn() }),
   },
   Easing: { linear: 'linear' },
+  FlatList: ({
+    data,
+    renderItem,
+  }: {
+    data: { id: string }[]
+    renderItem: (p: { item: { id: string }; index: number }) => React.ReactNode
+  }) =>
+    data.map((item, index) => (
+      <React.Fragment key={item.id}>{renderItem({ item, index })}</React.Fragment>
+    )),
+  useWindowDimensions: () => ({ fontScale: 1 }),
   Image: 'Image',
-  Keyboard: { isVisible: () => keyboard.visible },
+  Keyboard: { dismiss: vi.fn(), isVisible: () => keyboard.visible },
   Platform: { OS: 'android', Version: 33 },
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
@@ -80,6 +101,15 @@ vi.mock('react-native', () => ({
   View: 'View',
 }))
 vi.mock('react-native-paper', () => ({
+  Portal: 'Portal',
+  TextInput: 'Editor',
+  Button: 'Button',
+  Dialog: Object.assign(({ children }: React.PropsWithChildren) => children, {
+    Title: 'Title',
+    Content: 'Content',
+    Actions: 'Actions',
+  }),
+  Menu: Object.assign(({ children }: React.PropsWithChildren) => children, { Item: 'MenuItem' }),
   ActivityIndicator: 'ActivityIndicator',
   Text: 'Text',
   useTheme: () => ({
@@ -113,6 +143,8 @@ describe('ChatComposer', () => {
     speech.listeners.clear()
     speech.abort.mockClear()
     speech.requestPermissionsAsync.mockClear()
+    speech.requestMicrophonePermissionsAsync.mockClear()
+    speech.supportsOnDeviceRecognition.mockReset()
     speech.start.mockClear()
     speech.stop.mockClear()
   })
@@ -140,7 +172,12 @@ describe('ChatComposer', () => {
     }
     await act(() => {
       renderer = create(<ChatComposer {...props} />, {
-        createNodeMock: element => (element.type === 'TextInput' ? { focus, blur } : null),
+        createNodeMock: element =>
+          element.type === 'TextInput'
+            ? { focus, blur }
+            : element.type === 'BottomSheet'
+              ? { close: vi.fn() }
+              : null,
       })
     })
     return props
@@ -397,10 +434,15 @@ describe('ChatComposer', () => {
     const props = await render({ running: true, followUp: { canGuide: true, submit } })
     expect(element('chat-guide')).toBeUndefined()
     await act(() => element('chat-input').props.onChangeText('继续检查'))
+    expect(element('chat-stop')).toBeUndefined()
+    expect(element('chat-guide')).toBeUndefined()
+    await act(() =>
+      element('chat-send').props.onLongPress({ nativeEvent: { pageX: 200, pageY: 400 } })
+    )
     await act(() => element('chat-guide').props.onPress())
     expect(element('chat-input').props.value).toBe('继续检查')
     await act(async () => {
-      const press = element('chat-queue').props.onPress
+      const press = element('chat-send').props.onPress
       await Promise.all([press(), press()])
     })
     expect(submit.mock.calls).toEqual([
@@ -408,10 +450,192 @@ describe('ChatComposer', () => {
       ['queue', '继续检查', []],
     ])
     expect(element('chat-input').props.value).toBe('')
-    expect(element('chat-follow-up-receipt')).toBeDefined()
+    expect(element('chat-follow-up-receipt')).toBeUndefined()
     expect(element('chat-stop')).toBeDefined()
     expect(props.onStop).not.toHaveBeenCalled()
   })
+
+  it('steers the first queued message without opening a sheet or changing the stop button', async () => {
+    const items = [
+      { id: 'first', status: 'queued' as const, content: 'first', createdAt: '2026-01-01' },
+    ]
+    const queue = {
+      subscribe: () => () => {},
+      getSnapshot: () => items,
+      startEdit: vi.fn(),
+      finishEdit: vi.fn(),
+      cancel: vi.fn(),
+      expedite: vi.fn().mockResolvedValue(undefined),
+    }
+    await render({ running: true, followUp: { canGuide: true, submit: vi.fn(), queue } })
+    expect(element('chat-stop')).toBeDefined()
+    expect(element('follow-up-quick-interrupt').props.accessibilityLabel).toBe('立即发送')
+    expect(element('follow-up-quick-cancel')).toBeDefined()
+    await act(() => element('follow-up-quick-guide').props.onPress())
+    expect(queue.expedite).toHaveBeenCalledExactlyOnceWith('first', 'guide')
+    expect(element('follow-up-list')).toBeUndefined()
+    await act(() => element('follow-up-quick-more').props.onPress())
+    expect(element('follow-up-more-first')).toBeDefined()
+  })
+
+  it('copies only the selected failure details without resending or editing the message', async () => {
+    const items = [
+      { id: 'first', status: 'queued' as const, content: 'draft', createdAt: '2026-01-01' },
+      {
+        id: 'second',
+        status: 'failed' as const,
+        content: 'private message',
+        error: 'denied Bearer private-secret\ninterrupt · HTTP 403',
+        createdAt: '2026-01-01',
+      },
+    ]
+    const queue = {
+      subscribe: () => () => {},
+      getSnapshot: () => items,
+      startEdit: vi.fn(),
+      finishEdit: vi.fn(),
+      cancel: vi.fn(),
+      expedite: vi.fn(),
+    }
+    await render({ running: true, followUp: { canGuide: true, submit: vi.fn(), queue } })
+    await act(() => element('follow-up-row-first').props.onPress())
+    expect(element('follow-up-error-first-copy-details')).toBeUndefined()
+    const copy = () => element('follow-up-error-second-copy-details')
+    expect(copy().props.accessibilityLabel).toBe('复制错误详情')
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('private-secret')
+    expect(copyDetails).not.toHaveBeenCalled()
+    await act(() => copy().props.onPress())
+    expect(copyDetails).toHaveBeenCalledExactlyOnceWith(
+      'denied Bearer [已隐藏]\ninterrupt · HTTP 403'
+    )
+    expect(copy().props.accessibilityLabel).toContain('已复制')
+    expect(queue.expedite).not.toHaveBeenCalled()
+    expect(queue.cancel).not.toHaveBeenCalled()
+    expect(queue.startEdit).not.toHaveBeenCalled()
+  })
+
+  it('never flushes a paused remote edit under a different account', async () => {
+    const host = {
+      api: { sendMessage: vi.fn().mockResolvedValue({ accepted: true }), guideTask: vi.fn() },
+      lifecycle: new RuntimeTaskLifecycleProjection(),
+      publish: vi.fn(),
+      dispatch: vi.fn(),
+    }
+    let actions: MobileFollowUp
+    function Session({ account, running }: { account: string; running: boolean }) {
+      const { followUp } = useMobileFollowUp({
+        ...host,
+        address,
+        current: { current: address },
+        selection: { modelName: 'm', options: {} },
+        preference: 'queue',
+        running,
+        backendIdentity: account,
+        ownsLocal: () => false,
+        readMessages: () => [],
+      })
+      actions = followUp!
+      return (
+        <ComposerSurface
+          queue={actions.queue}
+          running={running}
+          canGuide
+          stopping={false}
+          expanded={false}
+          voiceActive={false}
+        >
+          {null}
+        </ComposerSurface>
+      )
+    }
+    await act(() => {
+      renderer = create(<Session account="a" running />)
+    })
+    await act(async () => {
+      await actions.submit('queue', 'private draft', [])
+    })
+    const id = actions!.queue!.getSnapshot()[0]!.id
+    await act(() => element('follow-up-row-' + id).props.onPress())
+    await act(() => element('follow-up-edit').props.onPress())
+    await act(() => renderer.update(<Session account="a" running={false} />))
+    expect(host.api.sendMessage).not.toHaveBeenCalled()
+    await act(() => renderer.update(<Session account="b" running={false} />))
+    expect(host.api.sendMessage).not.toHaveBeenCalled()
+    expect(actions!.queue!.getSnapshot()).toHaveLength(0)
+  })
+
+  it.each(['save', 'cancel', 'switch'] as const)(
+    'preserves the composer draft and releases the paused queue on %s',
+    async action => {
+      const items = [
+        {
+          id: 'first',
+          status: 'queued' as const,
+          content: 'original\nsecond line',
+          createdAt: '2026-01-01',
+        },
+        { id: 'second', status: 'queued' as const, content: 'previous', createdAt: '2026-01-01' },
+      ]
+      const queue = {
+        subscribe: () => () => {},
+        getSnapshot: () => items,
+        startEdit: vi.fn(() => true),
+        finishEdit: vi.fn(),
+        cancel: vi.fn(),
+        expedite: vi.fn(),
+      }
+      const props = await render({
+        running: true,
+        followUp: { canGuide: true, submit: vi.fn(), queue },
+      })
+      await act(() => element('chat-input').props.onChangeText('independent'))
+      expect(element('follow-up-edit')).toBeUndefined()
+      await act(() => element('follow-up-row-first').props.onPress())
+      expect(element('follow-up-more-first').props.accessibilityLabel).not.toContain('second line')
+      await act(() => element('follow-up-full-text').props.onPress())
+      expect(element('follow-up-more-first').props.accessibilityLabel).toContain('second line')
+      await act(() => element('follow-up-more-second').props.onPress())
+      expect(element('follow-up-guide')).toBeDefined()
+      expect(element('follow-up-interrupt')).toBeDefined()
+      await act(() => element('follow-up-edit').props.onPress())
+      expect(queue.startEdit).toHaveBeenCalledWith('second', 1)
+      expect(element('follow-up-edit-input')).toBeUndefined()
+      if (action === 'switch') {
+        await act(() =>
+          renderer.update(<ChatComposer {...props} followUp={undefined} conversationKey="other" />)
+        )
+        expect(queue.finishEdit.mock.calls).toEqual([['second']])
+        expect(element('follow-up-editor')).toBeUndefined()
+        return
+      }
+      await act(() => renderer.update(<ChatComposer {...props} running={false} />))
+      expect(queue.finishEdit).not.toHaveBeenCalled()
+      const sheet = renderer.root.find(node => String(node.type) === 'BottomSheet')
+      await act(() => sheet.props.onDismiss())
+      expect(element('follow-up-edit-input').props.value).toBe('previous')
+      expect(element('follow-up-edit-save').props.disabled).toBe(true)
+      await act(() => element('follow-up-edit-input').props.onChangeText('updated'))
+      await act(() => element('follow-up-edit-' + action).props.onPress())
+      expect(queue.finishEdit.mock.calls).toEqual([
+        ['second', action === 'save' ? 'updated' : undefined],
+      ])
+      expect(element('chat-input').props.value).toBe('independent')
+    }
+  )
+
+  it.each(['guide', 'send-only'] as const)(
+    'uses %s for the running primary send action',
+    async behavior => {
+      const submit = vi.fn().mockResolvedValue('已发送引导')
+      await render({ running: true, followUp: { canGuide: true, behavior, submit } })
+      await act(() => element('chat-input').props.onChangeText('继续'))
+      expect(Boolean(element('chat-send').props.onLongPress)).toBe(behavior === 'guide')
+      await act(() => element('chat-send').props.onPress())
+      expect(submit).toHaveBeenCalledWith('guide', '继续', [])
+      expect(element('chat-follow-up-receipt')).toBeDefined()
+      expect(element('chat-stop')).toBeDefined()
+    }
+  )
 
   it('allows stopping and ignores a late queue receipt after switching conversations', async () => {
     let finish!: (status: string) => void
@@ -427,7 +651,7 @@ describe('ChatComposer', () => {
     await act(() => element('chat-input').props.onChangeText('later'))
     expect(element('chat-guide')).toBeUndefined()
     await act(() => {
-      void element('chat-queue').props.onPress()
+      void element('chat-send').props.onPress()
     })
     expect(element('chat-stop').props.disabled).toBe(false)
     await act(() => renderer.update(<ChatComposer {...props} conversationKey="second" />))
@@ -576,6 +800,44 @@ describe('ChatComposer', () => {
     )
   })
 
+  it('starts Mandarin offline even when the default iOS recognizer lacks offline support', async () => {
+    const platform = Platform.OS
+    Object.assign(Platform, { OS: 'ios' })
+    speech.supportsOnDeviceRecognition.mockReturnValue(false)
+    try {
+      await render()
+      await act(async () => element('composer-voice-mic').props.onPress())
+      expect(speech.start).toHaveBeenCalledWith(
+        expect.objectContaining({ lang: 'zh-CN', requiresOnDeviceRecognition: true })
+      )
+      await act(() => speech.emit('error', { error: 'language-not-supported' }))
+      expect(element('composer-voice-error').props.children).toBe('当前设备不支持中文离线语音识别')
+      expect(speech.start).toHaveBeenCalledOnce()
+    } finally {
+      Object.assign(Platform, { OS: platform })
+    }
+  })
+
+  it('keeps the latest iOS dictation segment when stop ends without a final result', async () => {
+    const platform = Platform.OS
+    Object.assign(Platform, { OS: 'ios' })
+    try {
+      await render()
+      await act(() => element('chat-input').props.onFocus())
+      await act(async () => element('composer-voice-mic').props.onPress())
+      expect(speech.requestMicrophonePermissionsAsync).toHaveBeenCalledOnce()
+      await act(() => speech.emit('start'))
+      for (const transcript of ['你', '你好']) {
+        await act(() => speech.emit('result', { isFinal: false, results: [{ transcript }] }))
+      }
+      await act(() => element('composer-voice-stop').props.onPress())
+      await act(() => speech.emit('end'))
+      expect(element('chat-input').props.value).toBe('你好')
+    } finally {
+      Object.assign(Platform, { OS: platform })
+    }
+  })
+
   it('shows the transcript error state and retries', async () => {
     await render()
     await act(() => element('chat-input').props.onFocus())
@@ -583,7 +845,7 @@ describe('ChatComposer', () => {
     await act(() => speech.emit('start'))
     await act(() => speech.emit('error', { error: 'no-speech', message: '' }))
     await act(() => speech.emit('end'))
-    expect(element('composer-voice-error').props.children).toBe('转文字出错')
+    expect(element('composer-voice-error').props.children).toBe('没有识别到语音')
     expect(element('composer-voice-retry')).toBeTruthy()
     speech.start.mockClear()
     await act(async () => element('composer-voice-retry').props.onPress())

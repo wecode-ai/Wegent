@@ -598,6 +598,29 @@ describe('phone-local PC protocol adapter', () => {
     })
     expect(send.params.executionRequest.new_session).toBe(false)
     expect(send.params.executionRequest.client_user_message_id).toBe('user-2')
+    const address = { deviceId, taskId: 'task', workspacePath: '/root/project' }
+    await api.sendMessage(address, 'replace', 'interrupt', send.params.modelSelection, {
+      interrupt: true,
+    })
+    expect(native.requestAsync).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: 'runtime.tasks.interrupt_and_send',
+        params: expect.objectContaining({
+          address,
+          executionRequest: expect.objectContaining({ client_user_message_id: 'interrupt' }),
+        }),
+      })
+    )
+    const guidanceCorrection = { clientGuidanceId: 'guide', content: 'new' }
+    await api.sendMessage(address, 'correct', 'correction', send.params.modelSelection, {
+      guidanceCorrection,
+    })
+    expect(native.requestAsync).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: 'runtime.tasks.send',
+        params: expect.objectContaining({ address, guidanceCorrection }),
+      })
+    )
   })
 
   it.each(['read-only', 'workspace-write'])(

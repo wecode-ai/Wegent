@@ -167,11 +167,14 @@ async function verifySharedDesktopLayout(control) {
   }
   const boardHandle = `${boardSidebar} [data-testid="collaboration-sidebar-resize-handle"]`
   const taskHandle = `${taskSidebar} [data-testid="sidebar-resize-handle"]`
+  const boardCollapse = `${boardSidebar} [data-testid="collaboration-collapse-sidebar"]`
   const boardSearch = `${boardSidebar} [data-testid="collaboration-issue-search-open"]`
   const verifyBoardAlignment = async () => {
+    await control.command('waitFor', boardCollapse, { visible: true, timeoutMs: 3000 })
     await control.command('waitFor', boardSearch, { visible: true, timeoutMs: 3000 })
     const sidebarBounds = await metrics(boardSidebar)
     const mainBounds = await metrics(frame)
+    const collapseBounds = await metrics(boardCollapse)
     const searchBounds = await metrics(boardSearch)
     const homeBounds = await metrics(`${boardSidebar} [data-testid="collaboration-primary-home"]`)
     assert.equal(
@@ -181,6 +184,14 @@ async function verifySharedDesktopLayout(control) {
     assert.ok(
       Math.abs(mainBounds.left - sidebarBounds.right) <= 1,
       'The main frame must start at the sidebar edge'
+    )
+    assert.ok(
+      collapseBounds.left >= sidebarBounds.left && collapseBounds.right < sidebarBounds.right,
+      'The collapse button must be inside the sidebar'
+    )
+    assert.ok(
+      collapseBounds.right <= searchBounds.left + 1,
+      'The collapse button must appear before the search button'
     )
     assert.ok(
       searchBounds.left >= sidebarBounds.left && searchBounds.right < sidebarBounds.right,
@@ -197,8 +208,8 @@ async function verifySharedDesktopLayout(control) {
           `${boardSidebar} .collaboration-platform-brand button`
         )
       ),
-      1,
-      'The Collaboration header should contain only the search action'
+      2,
+      'The Collaboration header should contain the collapse and search actions'
     )
   }
   const initial = await metrics(boardSidebar)
@@ -245,8 +256,22 @@ async function verifySharedDesktopLayout(control) {
   await control.command('waitFor', boardSidebar, { visible: true, timeoutMs: 3000 })
   await waitForWidth(boardSidebar, 420)
   await verifyBoardAlignment()
-  await resize(boardSidebar, boardHandle, 0)
   const expand = `${frame} [data-testid="collaboration-expand-sidebar"]`
+  await control.command('clickWhenEnabled', boardCollapse, { timeoutMs: 3000 })
+  await waitForWidth(boardSidebar, 0)
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        `${ACTIVE_WORKBENCH_SELECTOR} header [data-testid="collaboration-expand-sidebar"]`
+      )
+    ),
+    1,
+    'The expand sidebar control must sit inside the content header row'
+  )
+  await control.command('clickWhenEnabled', expand, { timeoutMs: 3000 })
+  await waitForWidth(boardSidebar, 420)
+  await resize(boardSidebar, boardHandle, 0)
   await control.command('clickWhenEnabled', expand, { timeoutMs: 3000 })
   await waitForWidth(boardSidebar, 420)
   const toggleKey = process.platform === 'win32' ? 'Control+B' : 'Meta+B'

@@ -1,3 +1,4 @@
+import { chatReducer } from '@/domain/chatReducer'
 import { KeyboardAwareLegendList } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
 import React, { type ComponentProps, type ReactNode, type RefObject } from 'react'
@@ -141,6 +142,29 @@ describe('conversation waiting, streaming and native list integration (PC contra
   }
 
   const loadMoreBefore = async () => {}
+
+  it('offers a correction only for the latest settled guidance, or appends while running', async () => {
+    const messages = chatReducer([], {
+      type: 'replace',
+      messages: [
+        { role: 'user', id: 'older', content: 'old', runtimeGuidance: true },
+        { role: 'user', id: 'last', content: 'new', runtimeGuidance: true },
+        { role: 'assistant', id: 'reply', content: 'Done', status: 'done' },
+      ],
+    })
+    const followUp = { canGuide: true, submit: vi.fn(), correct: vi.fn() }
+    const action = async (id: string) => {
+      await act(() =>
+        button('message-' + id).props.onLongPress({ nativeEvent: { pageX: 20, pageY: 40 } })
+      )
+      return renderer!.root.findByType('MessageContextMenu' as never).props.correction?.label
+    }
+    await render(messages, { running: false, followUp })
+    expect(await action('older')).toBeUndefined()
+    expect(await action('last')).toBe('修改并继续')
+    await render(messages, { running: true, followUp })
+    expect(await action('last')).toBe('追加纠正')
+  })
 
   it('shows empty history only after a successful read, without cloud onboarding on failure', async () => {
     await render([], { historyLoaded: false, running: false })
