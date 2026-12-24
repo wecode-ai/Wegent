@@ -86,6 +86,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 让助理管理项目事项              | 协作 → 项目 → 选择项目 → 问 AI                                                             | 查询、创建和更新当前项目 Issue；支持“查一下事项”，个人任务需明确指定，见[项目会话](./projects.md#project-conversations)。                                                                                                                                       |
 | 发起独立事项                    | 协作 → 新建事项                                                                 | 无需项目或分组，默认仅创建者可见，见[独立事项与我的事项](./projects.md#independent-issues)。                                                                                                                                                                    |
 | 查找和委托智能体 | 协作 → 智能体 → 发现 / 分享给我的 → 点击卡片（更多智能体可从分类标题右侧的“查看全部”进入） | 详情页按权限提供委托一次、邀请到项目和管理。见[委托智能体](./projects.md#workspace-resource-controls) |
+| 连接共享智能体的应用 | 协作 → 智能体 → 分享给我的 → 详情 → 管理我的连接 | 云端已连接且可委托时显示。见[项目与工作区](./projects.md#workspace-resource-controls) |
 | 委托 Leader 智能体 | 协作 → 新建事项 → 负责人 → 智能体 | 选择负责事项的智能体，核对它下方的协作成员和职责。见[新建事项](./projects.md#independent-issues) |
 | 新建或编辑智能体 | 协作 → 智能体 → 新建智能体，或我维护的 → 点击卡片 | 新建保存在云端，未登录时先登录。见[管理智能体](./projects.md#agent-management) |
 | 添加 MCP 服务 | 智能体管理页 → 基本资料 → 技能与工具 → 固定在智能体上 → MCP 服务 → 添加服务 | 所有者可通过地址或 JSON 配置添加服务。见[管理智能体](./projects.md#agent-management) |

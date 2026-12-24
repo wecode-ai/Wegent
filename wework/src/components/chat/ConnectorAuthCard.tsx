@@ -35,6 +35,7 @@ interface ConnectorAuthCardProps {
 }
 
 interface CloudConnectorAuthCardProps {
+  configurationName?: string
   slug: string
   apiBaseUrl?: string | null
   token?: string | null
@@ -49,6 +50,7 @@ interface CloudConnectorAuthCardProps {
  * executor's local plugin login, so they get their own card.
  */
 export function CloudConnectorAuthCard({
+  configurationName,
   slug,
   apiBaseUrl,
   token,
@@ -85,12 +87,18 @@ export function CloudConnectorAuthCard({
     setBusy(true)
     setError(null)
     try {
+      let sync: Promise<boolean> | undefined
       const connection = await authorizeWegentConnector(
         apiBaseUrl,
         token,
         slug,
         openConnectorAuthorizationWindow,
-        { isCurrent: isCurrentAttempt }
+        {
+          isCurrent: isCurrentAttempt,
+          onSync: pending => {
+            sync = pending
+          },
+        }
       )
       if (!isCurrentAttempt()) return
       if (connection.status !== 'connected') {
@@ -109,8 +117,7 @@ export function CloudConnectorAuthCard({
       }
       if (isLocalFirstAppRuntime()) {
         const synced = await waitForLocalConnectorSync({
-          apiBaseUrl,
-          token,
+          sync,
           slug,
           isCurrent: isCurrentAttempt,
         })
@@ -139,14 +146,17 @@ export function CloudConnectorAuthCard({
     >
       <div className="mb-3">
         <h3 className="text-sm font-semibold">
-          {t('workbench.plugins_connector_auth_title', { name: slug })}
+          {t('workbench.plugins_connector_auth_title', { name: configurationName ?? slug })}
         </h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          {t('workbench.connector_auth_description')}
+          {configurationName
+            ? t('workbench.connector_config_description')
+            : t('workbench.connector_auth_description')}
         </p>
       </div>
       <div className="flex flex-col items-center gap-3 rounded-xl bg-muted/30 p-4">
         <Button
+          type="button"
           data-testid="cloud-connector-auth-authorize"
           onClick={() => void authorize()}
           disabled={busy}
