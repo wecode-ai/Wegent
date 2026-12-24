@@ -2200,7 +2200,15 @@ impl RuntimeWorkRpcHandler {
                                     &link.runtime_handle["origin"],
                                 ))
                     }
-                    Some("connection_work" | "dingtalk_work") => from_event,
+                    Some("connection_work" | "dingtalk_work") => {
+                        // Each custom Codex source turn must obtain its current account grant
+                        // before execution. Steering would reuse the running turn's grant.
+                        from_event
+                            && !super::stand_in_work::custom_codex_connection(
+                                &link.runtime,
+                                &link.runtime_handle["origin"],
+                            )
+                    }
                     _ => false,
                 }
             });
