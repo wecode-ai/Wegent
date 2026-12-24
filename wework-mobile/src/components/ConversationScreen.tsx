@@ -112,6 +112,7 @@ interface ConversationScreenProps {
   onSelectModel: (model: UnifiedModel, options?: ModelOptions) => void
   onSelectPermissionMode: (mode: RuntimePermissionMode) => void
   onSelectWorkspace: (workspace: RuntimeDeviceWorkspace | null) => void
+  followUp?: import('@/hooks/mobileRuntimeTypes').MobileRuntimeState['followUp']
   onSend: (message: string, options?: NewConversationOptions) => Promise<boolean>
   onStop: () => Promise<boolean>
   onRequestUserInputSubmit?: (response: RequestUserInputResponse) => Promise<boolean>
@@ -554,6 +555,8 @@ export function ConversationScreen(props: ConversationScreenProps) {
             onLoadApps={props.onLoadApps}
             onSelectModel={openQuickModel}
             onSend={sendMessage}
+            followUp={props.followUp}
+            conversationKey={conversationKey}
             onStop={props.onStop}
             onSetPlanMode={() =>
               selectModelOptions({ ...props.modelOptions, collaborationMode: 'plan' })

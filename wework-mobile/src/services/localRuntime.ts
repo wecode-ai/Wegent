@@ -67,9 +67,7 @@ export const UNAVAILABLE_LOCAL_RUNTIME: LocalRuntimeStatus = {
   background: 'unavailable',
 }
 
-export function isPhoneLocalDeviceId(deviceId: unknown): boolean {
-  return typeof deviceId === 'string' && deviceId.startsWith('mobile-local:')
-}
+export { isPhoneLocalDeviceId } from '../domain/phoneDeviceId'
 
 /** Owns one phone environment's native transport; remote IDs never enter this bridge. */
 export class LocalRuntime {

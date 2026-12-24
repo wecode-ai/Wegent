@@ -345,7 +345,7 @@ fn present_field<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum GoalStatus {
+pub(super) enum GoalStatus {
     Active,
     Paused,
     Blocked,

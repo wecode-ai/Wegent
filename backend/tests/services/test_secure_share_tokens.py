@@ -401,8 +401,9 @@ def test_share_link_commit_error_does_not_log_bearer(
 
 @pytest.mark.unit
 def test_share_fixture_team_does_not_break_bot_reference_scans(test_db: Session):
+    from e2e.legacy_share_state import build_shared_resource
+
     from app.services.adapters.bot_kinds import bot_kinds_service
-    from tests.e2e.legacy_share_state import build_shared_resource
 
     owner = _add_user(test_db, "fixture-team-owner")
     name = "e2e-legacy-share-fixture-Team"
