@@ -13,17 +13,14 @@ import {
 } from '@/lib/file-preview-diagnostics'
 import { isEditableShortcutTarget } from '@/lib/keybindings'
 import { isDocxPreviewFile, safeOfficePreviewFile } from '@/lib/safe-office-preview'
-import {
-  isXlsxPreviewFile,
-  recalculateXlsxForPreview,
-  type SpreadsheetRecalcReport,
-} from '@/lib/xlsx-preview-recalc'
+import { isXlsxPreviewFile, recalculateXlsxInWorker } from '@/lib/xlsx-preview-client'
+import type { SpreadsheetRecalcReport } from '@/lib/xlsx-preview-report'
 import { publishSelectedTextSelection, writeSelectedTextDragData } from '@/lib/selected-text-drag'
 import type { CodeCommentContext, WorkspaceTextFileResponse } from '@/types/workspace-files'
 import engineeringRenderers from '@file-viewer/preset-engineering'
 import liteRenderers from '@file-viewer/preset-lite'
 import officeRenderers from '@file-viewer/preset-office'
-import FileViewer from '@file-viewer/react'
+import FileViewer, { type FileViewerProps } from '@file-viewer/react'
 import type { CodeViewFileItem } from '@pierre/diffs'
 import { CodeView, EditProvider, type CodeViewHandle } from '@pierre/diffs/react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
@@ -162,12 +159,12 @@ const WorkspaceBinaryFilePreview = memo(function WorkspaceBinaryFilePreview({
     () =>
       createAsyncResource(
         `workspace-office-preview:${preparationAttempt}`,
-        async (): Promise<PreparedBinaryFile> =>
+        (signal): Promise<PreparedBinaryFile> =>
           isSpreadsheet
-            ? recalculateXlsxForPreview(file.file)
-            : { file: await safeOfficePreviewFile(file.file) }
+            ? recalculateSpreadsheet(file.file, signal, file.traceId)
+            : safeOfficePreviewFile(file.file).then(safe => ({ file: safe }))
       ),
-    [file.file, isSpreadsheet, preparationAttempt]
+    [file.file, file.traceId, isSpreadsheet, preparationAttempt]
   )
   const prepared = useSyncExternalStore(
     preparation.subscribe,
@@ -191,6 +188,19 @@ const WorkspaceBinaryFilePreview = memo(function WorkspaceBinaryFilePreview({
       theme: themeType,
     }
   }, [themeType])
+
+  const viewerLoadStart = useRef(0)
+  const handleFileViewerEvent = useCallback<NonNullable<FileViewerProps['onEvent']>>(
+    event => {
+      if (event.type === 'load-start') viewerLoadStart.current = performance.now()
+      if (event.type !== 'load-complete' || !file.traceId) return
+      logFilePreviewDiagnostic(file.traceId, 'file_viewer_load_completed', {
+        renderMs: Math.round((performance.now() - viewerLoadStart.current) * 10) / 10,
+        viewerType: viewerType ?? null,
+      })
+    },
+    [file.traceId, viewerType]
+  )
 
   const bindBinaryPreview = useCallback(
     (container: HTMLElement | null) => {
@@ -276,6 +286,7 @@ const WorkspaceBinaryFilePreview = memo(function WorkspaceBinaryFilePreview({
           data-viewer-theme={themeType}
           className="wework-workspace-file-viewer scrollbar-soft h-full w-full overflow-auto"
           options={viewerOptions}
+          onEvent={handleFileViewerEvent}
         />
       </Profiler>
       {isDiagram ? (
@@ -294,9 +305,33 @@ interface PreparedBinaryFile {
   report?: SpreadsheetRecalcReport
 }
 
+async function recalculateSpreadsheet(
+  file: File,
+  signal: AbortSignal,
+  traceId: string | undefined
+): Promise<PreparedBinaryFile> {
+  const startedAt = performance.now()
+  const { file: prepared, report, timings } = await recalculateXlsxInWorker(file, signal)
+  if (traceId) {
+    logFilePreviewDiagnostic(traceId, 'spreadsheet_recalculated', {
+      ...timings,
+      totalMs: Math.round((performance.now() - startedAt) * 10) / 10,
+      fileSize: file.size,
+      ...report,
+    })
+  }
+  return { file: prepared, report }
+}
+
 /** Tells the reader whether the formula results on screen were recalculated or may be stale. */
 function SpreadsheetRecalcNotice({ report }: { report: SpreadsheetRecalcReport }) {
   const { t } = useTranslation('common')
+  // Names only what is present, so a workbook without charts never mentions "0 chart series".
+  const describe = (formulas: number, series: number) => {
+    if (!series) return t('workbench.workspace_spreadsheet_formulas', { formulas })
+    if (!formulas) return t('workbench.workspace_spreadsheet_chart_series', { series })
+    return t('workbench.workspace_spreadsheet_formulas_and_chart_series', { formulas, series })
+  }
   const recalculated = report.recalculatedFormulas + report.recalculatedChartSeries
   const unverified = report.unverifiedFormulas + report.unverifiedChartSeries
   const messages: Array<{ tone: 'info' | 'warning'; text: string }> = []
@@ -307,8 +342,7 @@ function SpreadsheetRecalcNotice({ report }: { report: SpreadsheetRecalcReport }
     messages.push({
       tone: 'info',
       text: t('workbench.workspace_spreadsheet_recalculated', {
-        formulas: report.recalculatedFormulas,
-        series: report.recalculatedChartSeries,
+        items: describe(report.recalculatedFormulas, report.recalculatedChartSeries),
       }),
     })
   }
@@ -316,8 +350,7 @@ function SpreadsheetRecalcNotice({ report }: { report: SpreadsheetRecalcReport }
     messages.push({
       tone: 'warning',
       text: t('workbench.workspace_spreadsheet_unverified', {
-        formulas: report.unverifiedFormulas,
-        series: report.unverifiedChartSeries,
+        items: describe(report.unverifiedFormulas, report.unverifiedChartSeries),
       }),
     })
   }

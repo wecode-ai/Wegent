@@ -200,6 +200,68 @@ describe('recalculateXlsxForPreview', () => {
     })
   })
 
+  it.each([
+    ['2^3^2', '64'],
+    ['-2^2', '4'],
+    ['50%*A1', '5'],
+    ['AVERAGE(A1:C1)', '2'],
+    ['ABS(B1)', '4'],
+    ['ROUND(2.345,2)', '2.35'],
+    ['ROUND(-2.5,0)', '-3'],
+    ['ROUND(1234,-2)', '1200'],
+    ['A1>B1', '1'],
+    ['A1<=B1', '0'],
+    ['A1<>B1', '1'],
+    ['A1=10', '1'],
+    ['IF(A1>5,1,2)', '1'],
+    ['IF(A1<5,1,2)', '2'],
+    ['IF(A1<5,1)', '0'],
+  ])('evaluates %s like Excel', async (formula, expected) => {
+    const escaped = formula.replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const source = await singleSheetWorkbook(
+      '<row r="1"><c r="A1"><v>10</v></c><c r="B1"><v>-4</v></c><c r="C1"><v>0</v></c></row>' +
+        `<row r="2"><c r="A2"><f>${escaped}</f><v>-999</v></c></row>`
+    )
+
+    const { file, report } = await recalculateXlsxForPreview(source)
+
+    expect(report).toMatchObject({ recalculatedFormulas: 1, unverifiedFormulas: 0 })
+    expect(await readCells(file, 'xl/worksheets/sheet1.xml')).toMatchObject({ A2: expected })
+  })
+
+  it('changes only the rewritten cells and keeps every other character of the sheet', async () => {
+    const before =
+      '<row r="1" spans="1:2"><c r="A1" s="3"><v>1</v></c>\n  <c r="B1" t="inlineStr"><is><t xml:space="preserve"> a&amp;b </t></is></c></row>'
+    const source = await singleSheetWorkbook(
+      `${before}<row r="2"><c r="A2" s="7"><f>A1+1</f><v>9</v></c></row>`
+    )
+
+    const { file } = await recalculateXlsxForPreview(source)
+
+    const archive = await JSZip.loadAsync(await file.arrayBuffer())
+    expect(await archive.file('xl/worksheets/sheet1.xml')!.async('string')).toBe(
+      sheetXml(`${before}<row r="2"><c r="A2" s="7"><f>A1+1</f><v>2</v></c></row>`)
+    )
+  })
+
+  it('keeps emoji intact in a large rewritten sheet', async () => {
+    const text = '表😀'.repeat(20_000)
+    const label = `<c r="B1" t="inlineStr"><is><t>${text}</t></is></c>`
+    const archive = await JSZip.loadAsync(await (await singleSheetWorkbook('')).arrayBuffer())
+    archive.file(
+      'xl/worksheets/sheet1.xml',
+      new Blob([sheetXml(`<row r="1"><c r="A1"><f>1+1</f><v>9</v></c>${label}</row>`)])
+    )
+    const source = new File([await archive.generateAsync({ type: 'arraybuffer' })], 'emoji.xlsx')
+
+    const { file, report } = await recalculateXlsxForPreview(source)
+
+    expect(report.recalculatedFormulas).toBe(1)
+    const result = await JSZip.loadAsync(await file.arrayBuffer())
+    const bytes = await result.file('xl/worksheets/sheet1.xml')!.async('uint8array')
+    expect(new TextDecoder().decode(bytes).includes(text)).toBe(true)
+  })
+
   it('keeps saved results it cannot reproduce: off-sheet references and dates', async () => {
     const workbook = await singleSheetWorkbook(
       // C1 shifts the shared XFD1 one column past the last one, so its saved #REF! is right.
