@@ -33,6 +33,7 @@ import {
 import { runtimeGoalCreateInput } from '@/lib/runtime-goal'
 import { appendCodeCommentContexts } from '@/lib/code-comment-context'
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
+import { withCadContext } from '@/features/cad/cadRequest'
 
 import type { RuntimeTaskAddress } from '@/types/api'
 
@@ -292,9 +293,9 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       }
 
       const goalMessage = composeImageMarkupMessage(submittedInput, currentAttachments)
-      const goalContext = appendConversationMentionContext(
+      const goalContext = withCadContext(
         submittedInput,
-        options.additionalContext
+        appendConversationMentionContext(submittedInput, options.additionalContext)
       )
       // Errors belong to the previous action; a new goal submission starts fresh.
       setError(null)
@@ -583,10 +584,13 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       return true
     }
 
-    const resolvedAdditionalContext = appendConversationMentionContext(
+    const context = appendConversationMentionContext(
       effectiveSubmittedInput,
       options.additionalContext
     )
+    const resolvedAdditionalContext = hasCodeComments
+      ? context
+      : withCadContext(effectiveSubmittedInput, context)
     // Do not keep an earlier action error visible once the user sends a new message.
     setError(null)
     const visibleSubmittedInput =

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { waitForValue } from '../modules/wait.mjs'
 import { invokeLocalHost } from '../modules/runtime-request.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 
@@ -144,9 +145,59 @@ async function countInSection(control, section, id) {
   )
 }
 
+async function verifyCadModel(control, path, downloads) {
+  const timeoutMs = 8000
+  const width = '[data-testid="cad-parameter-0"]'
+  const apply = '[data-testid="cad-apply"]'
+  const size = '[data-testid="cad-size"]'
+  await control.command('clickWhenEnabled', '[data-item-path="plate.cad.json"]', { timeoutMs })
+  await control.command('waitFor', size, { text: '60 × 24 × 4 mm', timeoutMs })
+  await control.command('waitFor', '[data-testid="cad-canvas"]', { visible: true, timeoutMs })
+  await control.command('clickWhenEnabled', '[data-testid="cad-measure"]', { timeoutMs })
+  await control.command('waitFor', '[data-testid="cad-measure"][aria-pressed="true"]', {
+    timeoutMs,
+  })
+  await control.command('fill', width, { value: '-1' })
+  await control.command('clickWhenEnabled', apply, { timeoutMs })
+  await control.command('waitFor', '[data-testid="cad-preview"] [role="alert"]', { timeoutMs })
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).parameters.Width, 60)
+  await control.command('fill', width, { value: '72' })
+  await control.command('clickWhenEnabled', apply, { timeoutMs })
+  await control.command('waitFor', size, { text: '72 × 24 × 4 mm', timeoutMs })
+  await waitForValue(
+    () => readFile(path, 'utf8'),
+    text => JSON.parse(text).parameters.Width === 72,
+    'CAD parameter edit did not persist',
+    timeoutMs
+  )
+  for (const format of ['stl', '3mf', 'step']) {
+    await control.command('clickWhenEnabled', '[data-testid="cad-export-' + format + '"]', {
+      timeoutMs,
+    })
+    const bytes = await waitForValue(
+      () =>
+        readFile(join(downloads, 'plate.' + format)).catch(error => {
+          if (error.code === 'ENOENT') return null
+          throw error
+        }),
+      file => Boolean(file?.length > 84),
+      'Missing CAD download: ' + format,
+      timeoutMs
+    )
+    if (format === 'stl') assert.equal(bytes.length, 84 + 50 * bytes.readUInt32LE(80))
+    else
+      assert.ok(bytes.toString('ascii', 0, 32).startsWith(format === '3mf' ? 'PK' : 'ISO-10303-21'))
+  }
+}
+
 export function createDesktopScenario(options) {
+  const downloads = join(options.resultDir, 'cad-downloads')
   let restartDesktopApp
   return {
+    async prepareApp({ appEnvironment }) {
+      await mkdir(downloads, { recursive: true })
+      appEnvironment.WEWORK_E2E_DOWNLOADS_DIR = downloads
+    },
     setRestartDesktopApp(value) {
       restartDesktopApp = value
     },
@@ -228,6 +279,16 @@ export function createDesktopScenario(options) {
         'Opening a missing workspace must report the missing target'
       )
 
+      const cadPath = join(workspacePath, 'plate.cad.json')
+      await writeFile(
+        cadPath,
+        await readFile(
+          new URL(
+            '../../../resources/bundled-plugins/wework-personal/plugins/wework-runtime/skills/3d-modeling/plate.cad.json',
+            import.meta.url
+          )
+        )
+      )
       const recoveryPath = join(workspacePath, RECOVERY_FILE_NAME)
       await writeFile(recoveryPath, RECOVERY_FILE_CONTENT)
       const htmlName = 'workspace-refresh.html'
@@ -239,6 +300,7 @@ export function createDesktopScenario(options) {
         text: workspacePath.replaceAll('\\', '/'),
         timeoutMs: options.uiTimeoutMs,
       })
+      await verifyCadModel(control, cadPath, downloads)
       await control.command('clickWhenEnabled', `[data-item-path="${RECOVERY_FILE_NAME}"]`, {
         timeoutMs: options.uiTimeoutMs,
       })

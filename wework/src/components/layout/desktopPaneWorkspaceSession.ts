@@ -1,3 +1,5 @@
+import { createCadDeliveryObserver } from '@/features/cad/cadDelivery'
+import type { CadDocument } from '@/features/cad/cadDelivery'
 import type { RightWorkspaceTerminalTab } from './workspace-panels/RightWorkspacePanel'
 import {
   createDesktopPaneSidebarService,
@@ -75,6 +77,8 @@ export interface DesktopPaneWorkspaceInput
   rightPanelSessionKey: string
   startupSurfaceReady: boolean
   startupSurfaceSource: string
+  cadTarget?: CadDocument['target'] | null
+  paneBusy?: boolean
   paneMessages: WorkbenchMessage[]
   activeBottomPanelContext: BottomPanelRenderContext
   environmentInfoDocked: boolean
@@ -118,6 +122,7 @@ export function createDesktopPaneWorkspaceSession(
   }
   let committedPanels: DesktopPanePanelProjectionInput | null = null
   let sessionKey = initialSessionKey
+  const observeCadDelivery = createCadDeliveryObserver()
   let observers = 0
   let version = 0
   let scheduled = false
@@ -298,6 +303,8 @@ export function createDesktopPaneWorkspaceSession(
         rightPanelView: 'launcher',
         rightPanelTabs: [],
         rightPanelExpanded: false,
+        cadDocument: undefined,
+        cadRequest: undefined,
         selectedAssistantPlan: null,
         reviewState: { loading: false, diff: '' },
       })
@@ -421,6 +428,21 @@ export function createDesktopPaneWorkspaceSession(
       input.tabs.getSessionSnapshot().state.activeTabId === input.workspaceTabId
     const active =
       input.paneActive && input.paneVisible && input.workbenchVisible && workspaceTabActive
+    const messages = input.paneMessages
+    const delivery = observeCadDelivery(
+      input.paneKey,
+      messages.at(-1),
+      input.cadTarget,
+      input.paneBusy,
+      messages.at(-2)
+    )
+    if (delivery) {
+      if (!active || !observers || snapshot.fileWorkspaceDirty) state.finishCadRequest()
+      else if (typeof delivery === 'string' && input.cadTarget)
+        state.openCad({ target: input.cadTarget, path: delivery })
+      else if (typeof delivery !== 'string' && delivery.request === 'generating') state.openCad()
+      else state.finishCadRequest()
+    }
     if (observers) sidebarService.reconcile({ ...input.sidebar, active })
     else sidebarService.suspend()
     canRegisterView = active && observers > 0

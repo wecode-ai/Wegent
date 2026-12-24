@@ -1,3 +1,4 @@
+import { isCadFile } from './workspace-panels/workspaceFileTypes'
 import { resolveWorkspaceFilePath } from './workspace-panels/workspaceFilePaths'
 import { workspaceFileTabId, type OpenWorkspaceFileTab } from './workspace-panels/workspaceFileTabs'
 import { useCallback, useMemo } from 'react'
@@ -75,6 +76,7 @@ interface Input {
   reviewState: DesktopPaneWorkspaceSnapshot['reviewState']
   setSelectedFileWorkspaceTargetKey: DesktopPaneWorkspaceState['setSelectedFileWorkspaceTargetKey']
   setSelectedWorkspaceFile: DesktopPaneWorkspaceState['setSelectedWorkspaceFile']
+  openCad: DesktopPaneWorkspaceState['openCad']
   setFileTabs: DesktopPaneWorkspaceState['setFileTabs']
   setReviewState: DesktopPaneWorkspaceState['setReviewState']
   setOpenFileRequest: Dispatch<SetStateAction<WorkspaceFileOpenRequest | null>>
@@ -112,6 +114,7 @@ export function useDesktopPaneFileActions({
   reviewState,
   setSelectedFileWorkspaceTargetKey,
   setSelectedWorkspaceFile,
+  openCad,
   setFileTabs,
   setReviewState,
   setOpenFileRequest,
@@ -215,6 +218,7 @@ export function useDesktopPaneFileActions({
   )
   const openFileTab = useCallback<OpenWorkspaceFileTab>(
     (target, path, options) => {
+      if (isCadFile(path)) return openCad({ target, path })
       const tab = workspaceFileTabId(target, path)
       const independent = options && 'independent' in options
       const requestOptions = independent ? undefined : options
@@ -252,7 +256,14 @@ export function useDesktopPaneFileActions({
       })
       openRightPanelTab(tab)
     },
-    [openRightPanelTab, rightPanelTabs, selectedWorkspaceFile, setFileTabs, setOpenFileRequest]
+    [
+      openCad,
+      openRightPanelTab,
+      rightPanelTabs,
+      selectedWorkspaceFile,
+      setFileTabs,
+      setOpenFileRequest,
+    ]
   )
   const handleFileWorkspaceSelectionChange = useCallback(
     (selection: { path: string; isDirectory: boolean }) => {

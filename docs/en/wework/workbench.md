@@ -283,6 +283,23 @@ When no task is running, the Wework Popout Window uses a compact composer with a
 
 ## Files and terminals
 
+<a id="cad-modeling"></a>
+
+### 3D modeling and printing
+
+In a desktop task, send “Design an adjustable 60 × 24 × 4 mm plate with two 5 mm holes spaced 40 mm apart.” When Wework recognizes a design request, it opens **3D Builds** beside the conversation while the model is being created. If the reply contains only STEP or STL files, ask for an editable .cad.json model with a workspace file link.
+
+You can also choose **+ → 3D Builds → Start in chat** in the right workspace and add dimensions and fabrication requirements to the draft. With the bundled Wework Runtime plugin enabled, type `$` and select `wework-runtime:3d-modeling`.
+
+A new reply linking a `.cad.json` design inside the active task workspace opens it beside the conversation. Further responses linking the same file refresh that panel. You can also click a model link, or open a model under **Files** and choose **3D Builds**. Use the file preview toolbar to see the source.
+
+1. Drag to orbit, scroll to zoom, right-drag to pan, or choose **Reset view**. With the canvas focused, use the arrow keys to rotate and plus or minus to zoom. Use **Section** to look inside or **Explode** to see the construction features separately. These views leave the exported solid unchanged.
+2. Choose **Change**, then click a visible surface or drag a radius from the center. Check the highlighted face, feature number and part-local direction before choosing **Add to chat**. Picking a face never snaps to a hole center. For a box, try “Round only the four edges of this side to a 2 mm radius.” To change a whole feature, select it under **All parts** and choose **Change**. Describe the change in the main draft and send it.
+3. Edit dimensions and choose **Apply and save**. To sketch a profile, choose **Edit by hand**, place points on the XY plane and set the extrusion height to add or cut material. Only successful builds update writable files. If a save conflicts, note your changes and reload. The most recent 32 versions of a writable model are kept locally. Choose a version to preview it and **Restore this version** to save a new revision. Sample edits are temporary.
+4. Choose **Measure** and pick two points for straight-line distance. Blue markers indicate cylinder centers. Surface measurements use the mesh and snap to nearby vertices. Pick again to start another measurement.
+5. Choose **Build it** to compare the current orientation with a preset or custom build volume. Use **Import** or drop a STEP solid or STL, OBJ or 3MF mesh into the panel. Imports have no parametric history. Mesh files are limited to 128 MiB and STEP to 400 MiB. Complex geometry can exceed processing or memory limits.
+6. Export **STL**, **3MF** or **STEP** to your desktop download location. 3MF carries geometry only. Meshes cannot be exported as STEP. Check placement, supports and settings in your slicer before printing.
+
 <a id="file-tree-path-menu-and-ide"></a>
 
 ### File tree, path menu and IDE
