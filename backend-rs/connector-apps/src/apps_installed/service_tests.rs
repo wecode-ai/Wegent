@@ -376,9 +376,14 @@ async fn compact_installed_catalog_never_contacts_lazy_upstreams() {
         }),
     ));
     let mysql = crate::sql_test_support::KindQueryCapture::default();
-    let catalog = installed_apps(&mysql, std::slice::from_ref(&app), &user(), true)
-        .await
-        .unwrap();
+    let catalog = installed_apps(
+        &mysql,
+        std::slice::from_ref(&app),
+        &user(),
+        Inventory::Compact,
+    )
+    .await
+    .unwrap();
     assert_eq!(catalog.apps.len(), 1);
     assert!(catalog.apps[0].callable);
     assert!(catalog.apps[0].tool_summaries.is_empty());

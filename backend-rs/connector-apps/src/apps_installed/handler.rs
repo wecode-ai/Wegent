@@ -132,10 +132,7 @@ async fn installed_apps(
 ) -> Result<super::models::InstalledResponse, crate::http_compat::FastApiError> {
     crate::with_request_id(
         request_id,
-        crate::apps_installed::coordination::scope(
-            state,
-            apps(state, &*user, scope, loading == Some("compact")),
-        ),
+        crate::apps_installed::coordination::scope(state, apps(state, &*user, scope, loading)),
     )
     .await
 }
@@ -145,7 +142,7 @@ async fn apps<U>(
     state: &Arc<ConnectorState>,
     user: &U,
     scope: Option<&str>,
-    compact: bool,
+    loading: Option<&str>,
 ) -> Result<super::models::InstalledResponse, crate::http_compat::FastApiError>
 where
     U: service::AppUser + Sync + ?Sized,
@@ -157,7 +154,12 @@ where
             internal_error()
         })?;
     let apps: Vec<ConnectorApp> = rows.iter().map(service::row_to_app).collect();
-    service::installed_apps(&state.mysql, &apps, user, compact)
+    let inventory = match loading {
+        Some("compact") => service::Inventory::Compact,
+        Some("cached") => service::Inventory::Cached,
+        _ => service::Inventory::Live,
+    };
+    service::installed_apps(&state.mysql, &apps, user, inventory)
         .await
         .map_err(|error| {
             tracing::error!(%error, "installed apps projection failed");

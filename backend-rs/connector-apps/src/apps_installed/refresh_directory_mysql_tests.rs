@@ -29,7 +29,7 @@ async fn stale_binding_blocks_use_of_unexpired_grant_in_all_catalog_modes() {
             ).await.unwrap();
             let apps = [catalog_app(&mysql).await];
             assert_eq!(apps[0].oauth_epoch, "old");
-            let before = service::installed_apps(&mysql, &apps, &user(), true)
+            let before = service::installed_apps(&mysql, &apps, &user(), service::Inventory::Compact)
                 .await
                 .unwrap();
             assert!(before.apps[0].callable);
@@ -50,8 +50,8 @@ async fn stale_binding_blocks_use_of_unexpired_grant_in_all_catalog_modes() {
             ).await.unwrap();
             let apps = [catalog_app(&mysql).await];
             assert_eq!(apps[0].oauth_epoch, "new");
-            for compact in [false, true] {
-                let after = service::installed_apps(&mysql, &apps, &user(), compact)
+            for mode in [service::Inventory::Live, service::Inventory::Cached, service::Inventory::Compact] {
+                let after = service::installed_apps(&mysql, &apps, &user(), mode)
                     .await
                     .unwrap();
                 assert_eq!(after.apps[0].connection.status, "expired");
@@ -421,7 +421,9 @@ async fn installed_directory_rejection_expires_the_used_grant() {
             let apps = [bind_current_app(&mysql, &url).await];
             let listing = tokio::spawn({
                 let mysql = mysql.clone();
-                async move { service::installed_apps(&mysql, &apps, &user(), false).await }
+                async move {
+                    service::installed_apps(&mysql, &apps, &user(), service::Inventory::Live).await
+                }
             });
             attempted.await.unwrap();
             release.send(()).unwrap();
@@ -501,7 +503,9 @@ async fn directory_transport_failure_keeps_the_grant_connected() {
             let apps = [bind_current_app(&mysql, &url).await];
             let listing = tokio::spawn({
                 let mysql = mysql.clone();
-                async move { service::installed_apps(&mysql, &apps, &user(), false).await }
+                async move {
+                    service::installed_apps(&mysql, &apps, &user(), service::Inventory::Live).await
+                }
             });
             attempted.await.unwrap();
             release.send(()).unwrap();
@@ -523,7 +527,7 @@ async fn directory_transport_failure_keeps_the_grant_connected() {
 
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
-async fn installed_and_runtime_reuse_one_directory_across_database_time_zones() {
+async fn compact_installed_and_runtime_reuse_one_directory_across_database_time_zones() {
     let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
     assert!(address.starts_with("127.0.0.1:"));
     let (admin, mysql, name) = connect(&address).await;
@@ -531,8 +535,10 @@ async fn installed_and_runtime_reuse_one_directory_across_database_time_zones() 
         let mysql = mysql.clone();
         async move {
             seed_current_grant(&mysql).await;
-            // No upstream exists. Both views must use the same successful discovery.
-            let mut app = bind_current_app(&mysql, "http://127.0.0.1:1").await;
+            // Only the full settings inventory should contact the upstream.
+            let (url, mut attempted, release) = rejecting_mcp_server(401).await;
+            release.send(()).unwrap();
+            let mut app = bind_current_app(&mysql, &url).await;
             let now = chrono::Utc::now();
             app.updated_at = now.naive_utc() + chrono::TimeDelta::hours(8);
             let summaries = crate::apps_installed::refresh_endpoint::tool_summaries(
@@ -555,10 +561,12 @@ async fn installed_and_runtime_reuse_one_directory_across_database_time_zones() 
                 .await
                 .unwrap();
             let apps = std::slice::from_ref(&app);
-            let installed = service::installed_apps(&mysql, apps, &user(), false)
-                .await
-                .unwrap();
-            assert!(installed.apps[0].callable);
+            for mode in [service::Inventory::Compact, service::Inventory::Cached] {
+                let installed = service::installed_apps(&mysql, apps, &user(), mode)
+                    .await
+                    .unwrap();
+                assert!(installed.apps[0].callable);
+            }
             let grants = service::grants(&mysql, apps.iter(), USER_ID).await.unwrap();
             let tools = crate::connector_runtime::list_connected_tools(
                 &mysql,
@@ -575,6 +583,16 @@ async fn installed_and_runtime_reuse_one_directory_across_database_time_zones() 
                 true
             );
             assert!(read_spec(&mysql).await["lastError"].is_null());
+            assert_eq!(
+                attempted.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            );
+            let full = service::installed_apps(&mysql, apps, &user(), service::Inventory::Live)
+                .await
+                .unwrap();
+            attempted.await.unwrap();
+            assert_eq!(full.apps[0].connection.status, "expired");
+            assert!(!full.apps[0].callable);
             app.updated_at += chrono::TimeDelta::seconds(1);
             assert!(!grants[SLUG].fresh_for(&app));
         }

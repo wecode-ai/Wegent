@@ -225,11 +225,11 @@ export async function projectConnectorReader(
 export function listWegentInstalledConnectorApps(
   apiBaseUrl: string,
   token: string,
-  options: { compact?: boolean; slug?: string } = {}
+  options: { loading: 'compact' | 'cached'; slug?: string }
 ): Promise<WegentInstalledConnectorResponse> {
   return client(apiBaseUrl, token).get<WegentInstalledConnectorResponse>('/apps/installed', {
     headers: {
-      ...(options.compact ? { 'X-Connector-Loading': 'compact' } : {}),
+      'X-Connector-Loading': options.loading,
       ...(options.slug ? { 'X-Connector-App': options.slug } : {}),
     },
   })
@@ -299,7 +299,7 @@ export async function waitForConnectorToolCatalog(
     try {
       const catalog = await listWegentInstalledConnectorApps(apiBaseUrl, token, {
         slug,
-        compact: true,
+        loading: 'compact',
       })
       const app = catalog.apps.find(item => item.slug === slug)
       if (

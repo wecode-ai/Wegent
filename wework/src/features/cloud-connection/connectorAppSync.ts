@@ -84,7 +84,7 @@ export async function synchronizeConnectorApps({
     onConfigured?.(deadline)
   }
   const [installed, catalog] = await Promise.all([
-    listWegentInstalledConnectorApps(apiBaseUrl, token, { compact: true, slug }),
+    listWegentInstalledConnectorApps(apiBaseUrl, token, { loading: 'compact', slug }),
     listWegentConnectorApps(apiBaseUrl, token, undefined, slug).catch(error => {
       if (slug) throw error
       return []

@@ -652,7 +652,7 @@ fn insert_header(headers: &mut Vec<(String, String)>, name: &str, value: String)
     }
 }
 
-/// Only cold directories need live credentials and remote discovery.
+/// Probe selected directories with bounded concurrency.
 async fn list_tools<M: Mysql, U: AppUser + Sync + ?Sized>(
     mysql: &M,
     apps: &[&ConnectorApp],
@@ -745,12 +745,19 @@ async fn list_tools<M: Mysql, U: AppUser + Sync + ?Sized>(
     Ok(batches.into_iter().flatten().collect())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Inventory {
+    Live,
+    Cached,
+    Compact,
+}
+
 /// Build the response for `installed_apps`.
 pub(crate) async fn installed_apps<M, U>(
     mysql: &M,
     apps: &[ConnectorApp],
     user: &U,
-    compact: bool,
+    inventory: Inventory,
 ) -> MysqlResult<InstalledResponse>
 where
     M: Mysql,
@@ -758,7 +765,8 @@ where
 {
     let visible = list_visible_apps(apps, user);
     let mut loaded = grants(mysql, visible.iter().copied(), user.user_id()).await?;
-    let cold: Vec<_> = visible
+    let compact = inventory == Inventory::Compact;
+    let probes: Vec<_> = visible
         .iter()
         .copied()
         .filter(|app| {
@@ -768,12 +776,15 @@ where
             if !available(app, &loaded) {
                 return false;
             }
-            app.transport == "http" || !loaded.get(&app.slug).is_some_and(|g| g.fresh_for(app))
+            // Settings reads must observe upstream removals even within the cache TTL.
+            inventory == Inventory::Live
+                || app.transport == "http"
+                || !loaded.get(&app.slug).is_some_and(|g| g.fresh_for(app))
         })
         .collect();
-    let tools = list_tools(mysql, &cold, user, &loaded).await?;
+    let tools = list_tools(mysql, &probes, user, &loaded).await?;
     // A live probe can refresh or expire a grant. Reload only affected rows in one batch.
-    let probed = cold
+    let probed = probes
         .iter()
         .copied()
         .filter(|app| app.transport != "http" && app.auth_type != "none");
