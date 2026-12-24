@@ -7,7 +7,6 @@ use brz_http_server::StatusCode;
 use brz_mysql::{Json, MysqlResult, MysqlTransaction};
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
-use std::sync::Mutex;
 
 use super::{AGENT_KIND, INVOCATION_KIND, database, hook, queue, registration};
 use crate::auth::SessionUser;
@@ -139,23 +138,11 @@ async fn cancel(
     Ok(json!({"requested":true}))
 }
 
-// The status index also orders rows by their primary key. Advance over a
-// bounded page of live work, including leases, without scanning task history.
-pub(super) async fn dispatch(state: &AppState, cursor: &Mutex<String>) -> MysqlResult<()> {
-    let last = cursor.lock().expect("A2A cursor").clone();
-    let page:Vec<(String,i64)>=state.mysql.fetch_all(
-        format!("SELECT id,CASE WHEN due_at IS NULL OR due_at<=({DATABASE_NOW_SQL}) THEN 1 ELSE 0 END
-         FROM loop_items WHERE status='external_a2a' AND resource_type='external_invocation' AND id>? ORDER BY id LIMIT 8"),(last,)
-    ).await?;
-    *cursor.lock().expect("A2A cursor") = if page.len() == 8 {
-        page[7].0.clone()
-    } else {
-        String::new()
-    };
+pub(super) async fn dispatch(state: &AppState, cursor: &queue::Cursor) -> MysqlResult<()> {
+    let ids = cursor.ready::<8>(state, "external_a2a").await?;
     stream::iter(
-        page.into_iter()
-            .filter(|(_, ready)| *ready == 1)
-            .map(|(id, _)| async move { deliver(state, &id).await }),
+        ids.into_iter()
+            .map(|id| async move { deliver(state, &id).await }),
     )
     .buffer_unordered(4)
     // Never drop another in-flight SendMessage on a sibling database error.

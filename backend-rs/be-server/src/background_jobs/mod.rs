@@ -82,7 +82,6 @@ fn register_native_jobs(
     cleanup::register_native(registry, state.clone())?;
     device::register_native(registry, state.clone())?;
     project::register_workbench(registry, state.clone())?;
-    crate::external_agents::register_jobs(registry, state.clone())?;
     Ok(())
 }
 
@@ -94,6 +93,7 @@ pub fn register_standalone_jobs(
     runtime_observations: bool,
 ) -> anyhow::Result<()> {
     register_managed_issues(registry, state.clone())?;
+    crate::external_agents::register_jobs(registry, state.clone())?;
     if runtime_observations {
         wegent_runtime_observations::register_jobs(
             registry,
@@ -140,7 +140,10 @@ async fn cutover_keeps_queue_refresh_and_migrated_jobs_only() -> anyhow::Result<
         register_public_jobs(&mut registry, state.clone())?;
         register_standalone_jobs(&mut registry, state.clone(), enabled)?;
         let standalone = registry.registered_names().collect::<Vec<_>>();
-        assert_eq!(standalone.len(), shared_count + if enabled { 4 } else { 2 });
+        assert_eq!(standalone.len(), shared_count + if enabled { 7 } else { 5 });
+        assert!(standalone.contains(&"external_agent_delivery"));
+        assert!(standalone.contains(&"external_agent_a2a"));
+        assert!(standalone.contains(&"external_agent_expiry"));
         assert!(standalone.contains(&"wegent.managed_issue.scan"));
         assert!(standalone.contains(&"wegent.managed_issue.execute"));
         assert_eq!(

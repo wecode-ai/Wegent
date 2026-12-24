@@ -6,9 +6,11 @@ sidebar_position: 20
 
 云端项目的外部智能体可通过 A2A、HTTP Hook 或 WebSocket Worker 接收事项调用。接入入口见[项目设置](./projects.md#external-agents)。
 
+独立部署的 Rust 后端分别通过 `external_agent_a2a` 投递 A2A 请求并查询进度，通过 `external_agent_delivery` 投递 HTTP Hook，通过 `external_agent_expiry` 清理过期调用。请确保至少有一个进程启用调度器（`SCHEDULED_TASKS_ENABLED=true`），至少有一个进程启用 Worker（`EMBEDDED_CELERY_ENABLED=true`）。两个角色可在同一进程运行。嵌入式部署需自行注册投递作业。
+
 ## A2A 1.0（JSON-RPC）
 
-在 `WEWORK_EXTERNAL_HOOK_ORIGINS` 中允许外部服务的 HTTPS 来源，确保调度器和 Worker 启用了 `external_agent_delivery`。添加时，后端读取 Agent Card，选择同源的 A2A 1.0 JSON-RPC 接口，并固定接入地址与租户。地址不能有查询参数。服务支持无认证或 HTTP Bearer，令牌在服务端加密存储。地址及令牌随绑定隔离。更换服务时请停用原绑定后重新接入。
+在 `WEWORK_EXTERNAL_HOOK_ORIGINS` 中允许外部服务的 HTTPS 来源。添加时，后端读取 Agent Card，选择同源的 A2A 1.0 JSON-RPC 接口，并固定接入地址与租户。地址不能有查询参数。服务支持无认证或 HTTP Bearer，令牌在服务端加密存储。地址及令牌随绑定隔离。更换服务时请停用原绑定后重新接入。
 
 事项内的明确提及会发送文本。附件不会自动外发。服务可以直接返回消息，也可以返回任务。后台通过 GetTask 获取状态和文本或 JSON 成果。等待输入时，由原发起人在同一讨论中回复并 @ 该智能体。若需认证，先到服务端授权，再通知智能体继续，切勿在事项中粘贴凭据。普通讨论不会触发外发。任务结束后再次明确联系会使用原上下文开始新一轮工作。
 
@@ -17,8 +19,6 @@ sidebar_position: 20
 ## HTTP Hook
 
 部署管理员在 `WEWORK_EXTERNAL_HOOK_ORIGINS` 中配置允许的接收方 origin，用逗号分隔。回调地址以 `WEGENT_BACKEND_PUBLIC_URL` 为准。生产接入使用 HTTPS。
-
-如果部署显式设置了 `WEGENT_RS_JOB_ALLOWLIST`，请在 Rust 调度器和 Worker 进程的列表中加入 `external_agent_delivery`。该作业负责 Hook 投递和过期处理。
 
 项目管理员可选 POST、PUT 或 PATCH。模板使用 `{{input}}`、`{{invocationId}}`、`{{deliveryId}}`、`{{projectId}}`、`{{issueId}}`、`{{callbackUrl}}`、`{{callbackToken}}`。JSON 模板中的变量用作完整的值，周围无需双引号。表单和 XML 按各自编码规则处理。HTTP 2xx 表示服务已接收，外部服务通过回调提交处理状态。
 
