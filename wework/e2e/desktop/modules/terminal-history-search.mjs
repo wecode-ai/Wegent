@@ -255,8 +255,10 @@ export const terminalHistoryUserText = (index, fallbackText) => {
 // Persist the same explicit question identities as a submitted async answer.
 // Legacy Codex numbers text items across the rollout, starting at item-1.
 // Native history already has stable item IDs in the seeded thread.
-export function historyReplyPresentations(rollout) {
-  const prefix = rollout ? 'cloud-search-turn-' : 'native-search-turn-'
+export function historyReplyPresentations(
+  rollout,
+  prefix = rollout ? 'cloud-search-turn-' : 'native-search-turn-'
+) {
   const questionIds = new Map()
   if (rollout) {
     let ordinal = 0

@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 export function writeStoppedRunningHistoryFixtures(
   executorHome,
   tasks,
-  { cachedTask, legacyPresentation } = {}
+  { cachedTask, presentations = [] } = {}
 ) {
   const database = new DatabaseSync(join(executorHome, 'data', 'tasks.sqlite'))
   try {
@@ -42,20 +42,20 @@ export function writeStoppedRunningHistoryFixtures(
         )
       )
     }
-    if (legacyPresentation) {
-      const { taskId, presentation } = legacyPresentation
-      database
-        .prepare(
-          `INSERT INTO runtime_work_presentations (task_id, ordinal, client_id, payload)
+    if (presentations.length) {
+      const insert = database.prepare(
+        `INSERT INTO runtime_work_presentations (task_id, ordinal, client_id, payload)
            VALUES (?, (SELECT COALESCE(MAX(ordinal), -1) + 1 FROM runtime_work_presentations
                        WHERE task_id = ?), ?, ?)`
-        )
-        .run(
+      )
+      for (const { taskId, presentation } of presentations) {
+        insert.run(
           taskId,
           taskId,
           presentation.clientUserMessageId,
           Buffer.from(JSON.stringify(presentation))
         )
+      }
     }
     database.exec('COMMIT')
   } finally {
