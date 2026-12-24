@@ -216,7 +216,7 @@ impl RuntimeWorkRpcHandler {
         let mut target = json!({"name":name});
         if matches!(
             reply["status"].as_str(),
-            None | Some("running" | "dispatched" | "waiting_for_user")
+            None | Some("queued" | "running" | "dispatched" | "waiting_for_user")
         ) {
             target["taskId"] = json!(task);
             target["deviceId"] = intent["targetDevice"].clone();
@@ -357,9 +357,13 @@ impl Outcome {
 
     pub(super) fn public_body(content: &str) -> &str {
         let (state, body) = Self::parse(content);
-        if !matches!(state, Self::NeedsOwner | Self::Risk) {
-            return body.trim();
-        }
+        let body = if state == Self::Unknown {
+            body
+        } else {
+            body.trim_start()
+        };
+        // Owner-only suggestions must stay private even if the model omitted
+        // the outcome tag. Preserve indentation in ordinary Markdown messages.
         let mut end = 0;
         for line in body.split_inclusive('\n') {
             let trimmed = line.trim_start();
@@ -369,7 +373,11 @@ impl Outcome {
             }
             end += line.len();
         }
-        body[..end].trim()
+        if end == body.len() {
+            body
+        } else {
+            body[..end].trim_end()
+        }
     }
 
     pub(super) fn detail(&self) -> Option<Value> {
@@ -562,6 +570,10 @@ mod tests {
         assert_eq!(
             Outcome::parse("quoted 【AI处理中】text").0,
             Outcome::Unknown
+        );
+        assert_eq!(
+            Outcome::public_body("    code\n[Suggested action] Approve | Private draft"),
+            "    code"
         );
         let mut task = RuntimeTaskLink::default();
         task.runtime_handle = json!({"executionRequest":{"runtime_command_id":"now"}});

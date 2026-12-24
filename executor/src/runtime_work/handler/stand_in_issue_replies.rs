@@ -232,8 +232,8 @@ impl RuntimeWorkRpcHandler {
         if notification.method != "turn/started" && notification.method != "item/completed" {
             return;
         }
-        if self.store.read_task(task, |link| {
-            is_public_issue_origin(&link.runtime_handle["origin"])
+        let Some((true, stand_in)) = self.store.read_task(task, |link| {
+            let eligible = is_public_issue_origin(&link.runtime_handle["origin"])
                 && !super::super::util::stored_private_discussion(&link.runtime_handle)
                 && crate::runtime_work::lifecycle::native_execution_state(link).is_none_or(
                     |state| {
@@ -242,11 +242,14 @@ impl RuntimeWorkRpcHandler {
                             && (notification.method != "turn/started"
                                 || state.native_sequence == message.sequence())
                     },
-                )
-        }) != Some(true)
-        {
+                );
+            (
+                eligible,
+                link.runtime_handle["origin"]["initiatedBy"] == "stand_in",
+            )
+        }) else {
             return;
-        }
+        };
         if notification.method == "turn/started" {
             let trigger_comment_id = self
                 .active_local_executions
@@ -313,10 +316,14 @@ impl RuntimeWorkRpcHandler {
         else {
             return;
         };
+        let text = if stand_in {
+            super::stand_in_outcome::Outcome::public_body(text)
+        } else {
+            text
+        };
         if text.trim().is_empty() {
             return;
         }
-        let public_body = super::stand_in_outcome::Outcome::public_body(text);
         let key = format!(
             "{:x}",
             Sha256::digest(json!([thread, turn, item_id]).to_string().as_bytes())
@@ -326,6 +333,8 @@ impl RuntimeWorkRpcHandler {
             let origin = &public_turn["origin"];
             if !is_public_issue_origin(origin)
                 || !is_public_issue_origin(&link.runtime_handle["origin"])
+                || (origin["initiatedBy"] == "stand_in") != stand_in
+                || (link.runtime_handle["origin"]["initiatedBy"] == "stand_in") != stand_in
                 || link.thread_id.as_deref() != Some(&thread)
                 || link.runtime_handle["lastTurnId"].as_str() != Some(&turn)
                 || public_turn["thread"] != thread
@@ -337,14 +346,6 @@ impl RuntimeWorkRpcHandler {
             let autonomous_collaboration = is_cloud_collaboration_issue_origin(origin)
                 && public_turn["triggerCommentId"].is_null();
             if autonomous_collaboration && item["phase"] == "commentary" {
-                return;
-            }
-            let text = if origin["initiatedBy"] == "stand_in" {
-                public_body
-            } else {
-                text
-            };
-            if text.is_empty() {
                 return;
             }
             let mut public_turn = public_turn.clone();

@@ -866,6 +866,8 @@ mod tests {
         );
         handler.store.update_task("child", |task| {
             task.runtime_handle["executionRequest"]["runtime_command_id"] = json!("result");
+            // Simulate a logical ordering timestamp ahead of wall time.
+            task.recency_at = now_ms() + 60_000;
         });
         let second = start();
         assert!(handler.finish_local_shell_task("child", second, "done", Outcome::Resolved));

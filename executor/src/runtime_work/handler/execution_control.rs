@@ -280,9 +280,13 @@ impl RuntimeWorkRpcHandler {
         let link = self.store.update_task(&local_task_id, |link| {
             crate::runtime_work::lifecycle::begin_native_request(link);
             apply_local_execution_state(link, true, None);
-            let started_at = now_ms().max(link.updated_at.max(link.recency_at).saturating_add(1));
-            link.updated_at = started_at;
-            link.recency_at = started_at;
+            // The ordering timestamp can be ahead of the wall clock on rapid
+            // follow-ups. Time the run with the same clock used at completion.
+            let started_at = now_ms();
+            let activity_at =
+                started_at.max(link.updated_at.max(link.recency_at).saturating_add(1));
+            link.updated_at = activity_at;
+            link.recency_at = activity_at;
             crate::runtime_work::stand_in_report::start(link, started_at);
             link.completed_at = None;
         });
