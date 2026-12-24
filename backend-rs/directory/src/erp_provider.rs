@@ -65,6 +65,17 @@ pub trait ErpProvider<R: brz_redis::Redis = brz_redis::RedisService>: Send + Syn
         dept_ids: &[String],
     ) -> Vec<String>;
 
+    /// Batch decisions for revocation. Omit uncertain identities or lookups.
+    /// The read-only membership path can collapse outages into empty results.
+    async fn revocation_membership(
+        &self,
+        _redis: Option<&R>,
+        _users: &[i64],
+        _dept_ids: &[String],
+    ) -> brz_mysql::MysqlResult<std::collections::BTreeMap<i64, bool>> {
+        Ok(Default::default())
+    }
+
     /// Search for an employee by keyword. The default returns `None`.
     async fn search_employee(&self, keyword: &str) -> Option<EmployeeInfo>;
 
