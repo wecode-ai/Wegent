@@ -31,16 +31,35 @@ if redis.call('get', KEYS[1]) ~= KEYS[2] then return nil end
 return redis.call('get', KEYS[2])
 "#;
 
-const START: &str = r#"
-if redis.call('get', KEYS[4]) ~= ARGV[3] then return 0 end
-local function snapshot(key)
-  return {redis.call('get', key) or '', redis.call('pttl', key)}
+const SNAPSHOT: &str = r#"
+local now = redis.call('time')
+local millis = now[1] * 1000 + math.floor(now[2] / 1000)
+local index = redis.call('get', KEYS[1]) or ''
+local function snapshot(key, value)
+  local ttl = redis.call('pttl', key)
+  return {value, ttl < 0 and ttl or millis + ttl}
 end
-local saved = cjson.encode({
-  snapshot(KEYS[1]), snapshot(KEYS[2]), tonumber(ARGV[2]) * 1000, ARGV[3]
-})
+-- A callback can still refresh a displaced channel and the index TTL.
+local displaced = ''
+if index ~= '' and index ~= KEYS[2] then displaced = redis.call('get', index) or '' end
+-- Keep the session in slot 4 for the callback's lease guard.
+local saved = {
+  snapshot(KEYS[1], index),
+  snapshot(KEYS[2], redis.call('get', KEYS[2]) or ''),
+  false,
+  ARGV[1]
+}
+return {cjson.encode(saved), displaced}
+"#;
+
+const START: &str = r#"
+if redis.call('get', KEYS[4]) ~= ARGV[3] then return -1 end
+local saved = cjson.decode(ARGV[4])
+local index = redis.call('get', KEYS[1]) or ''
+if index ~= saved[1][1] or (redis.call('get', KEYS[2]) or '') ~= saved[2][1] then return 0 end
+if index ~= '' and index ~= KEYS[2] and (redis.call('get', index) or '') ~= ARGV[5] then return 0 end
 -- One undo record per user also covers a lost START response.
-redis.call('setex', KEYS[3], ARGV[2], saved)
+redis.call('setex', KEYS[3], ARGV[2], ARGV[4])
 redis.call('setex', KEYS[2], ARGV[2], ARGV[1])
 redis.call('setex', KEYS[1], ARGV[2], KEYS[2])
 return 1
@@ -54,16 +73,13 @@ if ARGV[2] ~= '' and redis.call('get', KEYS[1]) == KEYS[2]
   local encoded = redis.call('get', KEYS[3])
   if encoded then
     local saved = cjson.decode(encoded)
-    -- The undo key's TTL tracks elapsed time without invoking TIME in a write script.
-    local elapsed = math.max(0, saved[3] - redis.call('pttl', KEYS[3]))
     local function restore(key, entry)
-      local ttl = entry[2]
-      if ttl == -1 then
-        redis.call('set', key, entry[1])
-      elseif ttl > elapsed then
-        redis.call('psetex', key, ttl - elapsed, entry[1])
-      else
+      local expiry = entry[2]
+      if expiry == -2 then
         redis.call('del', key)
+      else
+        redis.call('set', key, entry[1])
+        if expiry ~= -1 then redis.call('pexpireat', key, expiry) end
       end
     end
     restore(KEYS[1], saved[1])
@@ -148,17 +164,36 @@ impl<'a> PendingKeys<'a> {
     }
 
     pub(super) async fn start(&self, session: &str, raw: &str) -> Result<(), MysqlError> {
-        let applied: i64 = self
-            .redis
-            .eval(START, self.write_keys(), (raw, TTL_SECONDS, session))
-            .await
-            .map_err(redis_error)?;
-        if applied != 1 {
-            return Err(MysqlError::InvalidQuery {
-                reason: "Subscription binding start lost its Redis lease".into(),
-            });
+        let ttl = TTL_SECONDS.to_string();
+        // A post-commit callback or expiration can invalidate the read-only snapshot.
+        for _ in 0..2 {
+            let (snapshot, displaced): (String, String) = self
+                .redis
+                .eval(SNAPSHOT, self.keys(), [session])
+                .await
+                .map_err(redis_error)?;
+            let applied: i64 = self
+                .redis
+                .eval(
+                    START,
+                    self.write_keys(),
+                    [raw, ttl.as_str(), session, &snapshot, &displaced],
+                )
+                .await
+                .map_err(redis_error)?;
+            match applied {
+                1 => return Ok(()),
+                -1 => {
+                    return Err(MysqlError::InvalidQuery {
+                        reason: "Subscription binding start lost its Redis lease".into(),
+                    });
+                }
+                _ => {}
+            }
         }
-        Ok(())
+        Err(MysqlError::InvalidQuery {
+            reason: "Subscription binding snapshot changed while starting".into(),
+        })
     }
 
     fn write_keys(&self) -> [&str; 4] {
