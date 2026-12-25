@@ -261,3 +261,25 @@ async fn full_scope_fence_survives_restart_and_resets_on_account_switch() {
         assert!(manifest["plugin_sync"].get("removals").is_none());
     }
 }
+
+#[tokio::test]
+async fn standalone_skill_and_mcp_writes_preserve_the_plugin_receipt() {
+    let (_root, handler) = scope_fixture(true);
+    handler
+        .bind_account_scope("https://example.org", 7)
+        .unwrap();
+    let mut snapshot = complete(11, vec![]);
+    snapshot["device_id"] = json!("route");
+    snapshot["desired_revision"] = json!(4);
+    assert_eq!(handler.apply_sync(snapshot).await.unwrap()["success"], true);
+    let other = full_all(12, vec![], 12);
+    for field in ["skills", "mcps"] {
+        let merge = json!({"mode":"merge", (field):other[field]});
+        assert_eq!(handler.apply_sync(merge).await.unwrap()["success"], true);
+        assert_eq!(handler.healthy_plugin_revision("route"), Some(4));
+    }
+    assert_non_plugin_state(&handler, 12);
+    let legacy = json!({"scope":"plugins","mode":"merge","plugins":[]});
+    assert_eq!(handler.apply_sync(legacy).await.unwrap()["success"], true);
+    assert_eq!(handler.healthy_plugin_revision("route"), None);
+}

@@ -168,6 +168,14 @@ where
 
         {
             let _binding = self.plugin_sync_binding.lock_active()?;
+            if mode == "replace" || plugins_only || !plugin_specs.is_empty() {
+                if let Some(state) = manifest
+                    .get_mut("plugin_sync")
+                    .and_then(Value::as_object_mut)
+                {
+                    state.remove("applied");
+                }
+            }
             if mode == "replace" || plugins_only {
                 let desired_skills = skill_specs
                     .iter()

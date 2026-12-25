@@ -76,6 +76,7 @@ pub(super) async fn await_acknowledgement(
             &socket_id,
             Some((&socket_id, next_call.id())),
         );
+        tracing::info!(retry = true, "plugin_sync_rpc_publish");
         if redis
             .publish(crate::socketio_emit::SOCKETIO_CHANNEL, message)
             .await

@@ -32,6 +32,8 @@ pub struct ManagedCapabilitySnapshot {
     locations: OnceLock<HashMap<PluginLocation, Vec<String>>>,
     manifest: Arc<Value>,
     installed: HashMap<u64, Option<String>>,
+    pub(super) runtime_ids: Vec<u64>,
+    pub(super) recovery_pending: bool,
 }
 
 impl ManagedCapabilitySnapshot {
@@ -124,9 +126,19 @@ impl ManagedCapabilitySnapshot {
 
     fn new(manifest: Value, capabilities: &Path) -> Self {
         let mut installed = HashMap::new();
+        let mut runtime_ids = Vec::new();
+        let mut recovery_pending = false;
         if let Some(plugins) = manifest["plugins"].as_object() {
             for (key, plugin) in plugins {
                 if let Some(id) = plugin["installed_plugin_id"].as_u64().filter(|id| *id > 0) {
+                    if plugin["managed"] == true {
+                        recovery_pending |= plugin.get("runtime_recovery_error").is_some();
+                        if plugin["runtime"]["codex_link"].is_string()
+                            && plugin["materialization"] != "author_source"
+                        {
+                            runtime_ids.push(id);
+                        }
+                    }
                     installed
                         .entry(id)
                         .and_modify(|key| *key = None)
@@ -139,6 +151,8 @@ impl ManagedCapabilitySnapshot {
             capabilities: capabilities.to_owned(),
             locations: OnceLock::new(),
             installed,
+            runtime_ids,
+            recovery_pending,
         }
     }
 }
