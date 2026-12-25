@@ -211,6 +211,12 @@ Expand the entries and check the destination before selecting **Submit feedback*
 
 If the result is uncertain, keep the dialog open and select **Check submission**. This reads the receipt without resubmitting. The receipt credential lasts only for the current app session. If an issue was created but its attachment failed, select **Retry attachment** to send the original bundle to the same issue. If the bundle is too large, export a local copy.
 
+### Let AI report a problem during a task
+
+Once the desktop app confirms that feedback is available, the AI can show a card explaining your goal, the missing capability or problem, and why reporting it helps. In Codex conversations, **Submit feedback** is preselected. Send your choice to prepare the report, or choose **Skip**. For example, you can request a missing bulk export tool even when a workaround exists. Skipping or ignoring the offer sends nothing and does not interrupt other work.
+
+If you agree, the AI summarizes your goal, the obstacle and the desired outcome for the same project used by manual feedback. Check the title, text, destination and attachment in **Review feedback**. Only the final **Submit feedback** button sends the report. If the dialog lists a diagnostic bundle, submitting also uploads redacted runtime logs and system information. You can cancel. The AI returns the issue ID after submission or keeps a draft if the channel is unavailable, without posting elsewhere.
+
 <a id="ai-troubleshooting"></a>
 
 ### Ask the local AI to troubleshoot Wework

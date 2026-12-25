@@ -48,7 +48,7 @@ impl CodexAppServerClient {
         retain_registration: impl FnOnce(Option<ModelActionRegistration>) + Send,
     ) -> Result<String, String> {
         ensure_codex_mcp_endpoints().await?;
-        let launch = {
+        let mut launch = {
             let _launch = crate::services::capability_activation::begin_execution().await;
             let owner = self.for_request(request)?;
             let _snapshot = owner.state.config_snapshot().await?;
@@ -58,12 +58,12 @@ impl CodexAppServerClient {
                 gateway_credentials,
             )?
         };
+        self.prepare_thread_policy(request, &mut launch).await?;
         let mut params = thread_resume_params(thread_id, request, &launch);
         params["excludeTurns"] = json!(true);
         if let Some(path) = thread_path {
             params["path"] = json!(path);
         }
-        self.ensure_process_for_launch_config(&launch).await?;
         let process_generation = self.current_process_generation().await;
         let gate = self.thread_lifecycle_gate(thread_id).await;
         let _admission = gate.lock().await;
