@@ -360,7 +360,7 @@ mod tests {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    std::thread::current().name().unwrap(),
+                    "linux_tree::tests::reads_children_spawned_by_a_nonleader_thread",
                     "--nocapture",
                 ])
                 .env(ISOLATED, "1")

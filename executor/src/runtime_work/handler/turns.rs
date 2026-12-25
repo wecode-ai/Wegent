@@ -2147,6 +2147,15 @@ impl RuntimeWorkRpcHandler {
         mut turn: SpawnTurnRequest,
         await_launch: bool,
     ) -> Result<bool, AppIpcError> {
+        // Deferred setup persists the request before the usual launch-time check.
+        if turn.request.extra.get(stand_in_subagents::RESUME_MARKER) == Some(&Value::Bool(true))
+            && !self.stand_in_owner_request_matches(&turn.request, &turn.local_task_id)
+        {
+            self.clear_unlaunched_turn_preparation(&turn);
+            self.finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
+                .await;
+            return Ok(false);
+        }
         let workspace_policy = super::providers::unsupported_workspace_setup(&turn.runtime, || {
             self.store.read_loaded_task(&turn.local_task_id, |link| {
                 super::super::stand_in_task_permissions::task_permission_state(link).1

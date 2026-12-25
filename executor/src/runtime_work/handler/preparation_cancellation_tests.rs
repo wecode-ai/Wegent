@@ -303,6 +303,11 @@ async fn active_stop_is_signalled_when_owner_persistence_fails() {
 
 #[tokio::test]
 async fn stale_native_subagent_resume_keeps_the_completed_connection_turn() {
+    check_expired_resume(false).await;
+    check_expired_resume(true).await;
+}
+
+async fn check_expired_resume(deferred: bool) {
     use crate::runtime_work::lifecycle::{
         begin_native_request, native_execution_state, settle_native_execution, NativeExecutionPhase,
     };
@@ -328,6 +333,12 @@ async fn stale_native_subagent_resume_keeps_the_completed_connection_turn() {
         ("runtime_command_input".into(), json!(["child result"])),
         (stand_in_subagents::RESUME_MARKER.into(), json!(true)),
     ]);
+    if deferred {
+        request.extra.insert(
+            super::super::project_preparation::DEFERRED_ENVIRONMENT.into(),
+            json!({}),
+        );
+    }
     assert!(handler.stand_in_owner_request_matches(&request, "task"));
     let wake = SpawnTurnRequest::new("task".into(), "codex".into(), request);
     handler
@@ -356,9 +367,17 @@ async fn stale_native_subagent_resume_keeps_the_completed_connection_turn() {
         Some(false)
     );
     let mut events = handler.event_tx.as_ref().unwrap().subscribe();
-    assert!(handler
-        .prepare_authorized_launch(reserved, None, None, None)
-        .is_none());
+    if deferred {
+        assert!(!handler
+            .prepare_and_start_reserved_turn(reserved)
+            .await
+            .unwrap());
+        assert!(!handler.preparing_turns.lock().unwrap().contains_key("task"));
+    } else {
+        assert!(handler
+            .prepare_authorized_launch(reserved, None, None, None)
+            .is_none());
+    }
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             events.recv().await.unwrap();
