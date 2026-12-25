@@ -3334,7 +3334,11 @@ impl RuntimeWorkRpcHandler {
         shell.map(|shell| self.register_shell_turn(shell))
     }
 
-    fn fail_session_shell_preparation(&self, turn: SpawnTurnRequest, error: AppIpcError) {
+    pub(super) fn fail_session_shell_preparation(
+        &self,
+        turn: SpawnTurnRequest,
+        error: AppIpcError,
+    ) {
         let projection = self
             .with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
                 self.store.update_task(&turn.local_task_id, |link| {

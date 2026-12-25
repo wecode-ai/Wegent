@@ -12,17 +12,6 @@ use super::*;
 
 pub(super) use stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
 
-fn queued_permission_policy(turn: &SpawnTurnRequest) -> StandInPermissionSource {
-    let source = StandInPermissionSource::from_queued_request(&turn.request);
-    // Claude owner continuations keep the provider's source policy even when
-    // the native queue identifies the sender for Issue authorization.
-    if source == StandInPermissionSource::OwnerTurn && is_claude_runtime(&turn.runtime) {
-        StandInPermissionSource::SourcePolicy
-    } else {
-        source
-    }
-}
-
 fn saved_permission_account(link: &RuntimeTaskLink) -> StandInPermissionSource {
     StandInPermissionSource::from_queued_value(
         link.runtime_handle.get("standInTaskPermissionsAccount"),
@@ -368,7 +357,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) fn bind_saved_task_grant_account(&self, turn: &mut SpawnTurnRequest, refresh: bool) {
         turn.request.extra.remove(SAVED_TASK_GRANT_ACCOUNT);
         let uses_role_grant = matches!(
-            queued_permission_policy(turn),
+            StandInPermissionSource::from_queued_request(&turn.request),
             StandInPermissionSource::SavedTask | StandInPermissionSource::OwnerTurn
         );
         let issue_origin = turn
@@ -521,7 +510,7 @@ impl RuntimeWorkRpcHandler {
         turn: &mut SpawnTurnRequest,
         issue_grant: Option<&IssueAccountGrant>,
     ) -> Result<(), AppIpcError> {
-        let permission_source = queued_permission_policy(turn);
+        let permission_source = StandInPermissionSource::from_queued_request(&turn.request);
         let resource_event_turn = turn.request.extra.contains_key("resource_event_keys");
         let use_saved_stand_in_permissions =
             permission_source != StandInPermissionSource::SourcePolicy && !resource_event_turn;
@@ -2317,7 +2306,29 @@ mod tests {
                 "executionRequest":{"user_id":7,"standInDelegation":{"userId":7,"sourceTaskId":"parent","roleDelegation":branch}},
             });
             assert_eq!(task_permissions(&link), None);
+            let owner_permissions = |task: &RuntimeTaskLink| {
+                handler.store.upsert_task(task.clone());
+                let mut turn = SpawnTurnRequest::new(
+                    runtime.into(),
+                    runtime.into(),
+                    ExecutionRequest::default(),
+                );
+                turn.request.extra.insert(
+                    "useSavedStandInTaskPermissions".into(),
+                    StandInPermissionSource::OwnerTurn.queued_value().unwrap(),
+                );
+                handler.bind_saved_task_grant_account(&mut turn, false);
+                handler
+                    .apply_stand_in_turn_permissions(&mut turn, None)
+                    .unwrap();
+                turn.request.stand_in_task_permissions
+            };
+            assert_eq!(owner_permissions(&link), None);
             link.runtime_handle[TASK_PERMISSIONS] = json!({"permissionMode":"read-only"});
+            assert_eq!(
+                owner_permissions(&link),
+                Some(StandInTaskPermissions::default())
+            );
             assert_eq!(
                 task_permissions(&link),
                 Some(StandInTaskPermissions::default())
@@ -2338,7 +2349,6 @@ mod tests {
             ephemeral.ephemeral = true;
             assert_eq!(task_permissions(&ephemeral), None);
 
-            handler.store.upsert_task(link);
             let request = json!({"method":"runtime.tasks.permissions.set","payload":{
                 "taskId":runtime,"userId":7,"taskPermissions":{"permissionMode":"workspace-write"}
             }});

@@ -24,6 +24,10 @@ export function runtimeStartupFailure(task?: RuntimeTaskSummary | null) {
   }
 }
 
+export function isStartupFailureFor(task: RuntimeTaskSummary | null, messageId?: string): boolean {
+  return !!messageId && runtimeStartupFailure(task)?.clientUserMessageId === messageId
+}
+
 export function summarizeRuntimeTaskExecution(task: RuntimeTaskSummary | null) {
   if (!task) return null
   return {
