@@ -445,6 +445,7 @@ pub async fn delete_object(
 }
 
 pub use crate::encode_object_path;
+pub use crate::minio_multipart::copy_object;
 
 /// Build the process-lifetime storage HTTP client (the source builds one
 /// `Minio` client per backend instance sharing urllib3 pools). This is also the

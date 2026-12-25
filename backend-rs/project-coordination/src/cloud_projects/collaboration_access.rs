@@ -21,11 +21,46 @@ pub struct CollaborativeProject {
 }
 
 pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i64>) -> String {
-    let sql = include_str!("collaboration_access.sql")
-        .replace("{parent_filter}", "")
-        .replace("{membership_filter}", "")
+    let sql = scoped_access_sql(user_id, project_id, workspace_id, LOOP_ITEMS_COLUMNS);
+    format!("{sql} ORDER BY loop_items.updated_at DESC, loop_items.id")
+}
+
+/// Navigation reveals the workspace identity only, never the projects or grants.
+pub fn readable_workspace_sql(user_id: i32, workspace_id: i64) -> String {
+    let sql = scoped_access_sql(user_id, None, Some(workspace_id), "1 AS readable");
+    format!("SELECT EXISTS ({sql})")
+}
+
+fn scoped_access_sql(
+    user_id: i32,
+    project_id: Option<i64>,
+    workspace_id: Option<i64>,
+    columns: &str,
+) -> String {
+    // Narrow candidates first, but count all approved parents of each candidate.
+    // Filtering entity_id directly in parents would hide ambiguous ownership.
+    let parent_filter = workspace_id
+        .map(|id| {
+            format!(
+                " AND resource_id IN (SELECT resource_id FROM resource_members
+        WHERE entity_type='workspace' AND entity_id='{id}' AND status='approved'
+        AND resource_type='CloudProject')"
+            )
+        })
+        .unwrap_or_default();
+    let membership_filter = workspace_id
+        .map(|id| {
+            format!(
+        "AND ((resource_type='CloudProject' AND resource_id IN (SELECT project_id FROM parents))
+          OR (resource_type='Workspace' AND resource_id={id}))"
+    )
+        })
+        .unwrap_or_default();
+    include_str!("collaboration_access.sql")
+        .replace("{parent_filter}", &parent_filter)
+        .replace("{membership_filter}", &membership_filter)
         .replace("{candidate_filter}", "")
-        .replace("{columns}", LOOP_ITEMS_COLUMNS)
+        .replace("{columns}", columns)
         .replace("{user_id}", &user_id.to_string())
         .replace(
             "{project_filter}",
@@ -38,8 +73,7 @@ pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i6
             &workspace_id
                 .map(|id| format!("AND access.workspace_id = {id}"))
                 .unwrap_or_default(),
-        );
-    format!("{sql} ORDER BY loop_items.updated_at DESC, loop_items.id")
+        )
 }
 
 /// Limit project and membership lookups to the requested IDs and their parents.

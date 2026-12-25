@@ -297,7 +297,7 @@ pub fn url_encode_path(value: &str) -> String {
 }
 
 /// `_open_state(project)`: `"open"` for github, `"opened"` for gitlab.
-fn open_state(task_provider: &str) -> &'static str {
+pub fn open_state(task_provider: &str) -> &'static str {
     if task_provider == "github" {
         "open"
     } else {
@@ -373,7 +373,7 @@ pub async fn list_issue_values(
     .await
 }
 
-pub(crate) async fn list_issue_values_by_state(
+pub async fn list_issue_values_by_state(
     client: &RequestHttp<'_>,
     zinfo_key: &str,
     project: &ProjectRow,
@@ -660,7 +660,7 @@ pub async fn set_issue_closed(
     project: &ProjectRow,
     number: i64,
     closed: bool,
-) -> Result<(), crate::http_compat::FastApiError> {
+) -> Result<serde_json::Value, crate::http_compat::FastApiError> {
     let conflict = |reason| {
         crate::http_compat::FastApiError::detail(brz_http_server::StatusCode::CONFLICT, reason)
     };
@@ -684,8 +684,7 @@ pub async fn set_issue_closed(
         .map_err(|e| RequestError::Failed(python_httpx_error_text(&e)).into_fastapi())?;
     send_json(authorize(request, &token, &provider).json(&payload))
         .await
-        .map_err(RequestError::into_fastapi)?;
-    Ok(())
+        .map_err(RequestError::into_fastapi)
 }
 
 #[cfg(test)]

@@ -229,7 +229,7 @@ pub(crate) async fn enqueue_on(
     Ok(execution)
 }
 
-fn execution_intent(selection: &Value, context: &Value) -> Value {
+pub(crate) fn execution_intent(selection: &Value, context: &Value) -> Value {
     let mut intent = json!({
         "schema_version": 2,
         "runtime_selection": selection,

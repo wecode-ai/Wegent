@@ -256,6 +256,36 @@ pub async fn revoke_workspace_work(
     Ok(batch)
 }
 
+/// A project belongs to this workspace only if it has exactly one approved parent.
+pub fn workspace_project_ids(workspace: i64) -> String {
+    format!(
+        "SELECT p.id FROM resource_members link
+ JOIN loop_items p ON p.id=CAST(link.resource_id AS CHAR) AND p.resource_type='project'
+ WHERE link.resource_type='CloudProject' AND link.entity_type='workspace'
+ AND link.entity_id='{workspace}' AND link.status='approved' AND NOT EXISTS (
+ SELECT 1 FROM resource_members other WHERE other.resource_type='CloudProject'
+ AND other.resource_id=link.resource_id AND other.entity_type='workspace'
+ AND other.status='approved' AND other.entity_id<>link.entity_id)"
+    )
+}
+
+pub async fn recheck_workspace_scope(
+    tx: &mut MysqlTransactionService,
+    state: &ProjectState,
+    workspace: i64,
+    caller: i32,
+    member: Option<i32>,
+) -> MysqlResult<PendingCancellations> {
+    let projects = workspace_project_ids(workspace);
+    let actor = member
+        .map(|id| format!(" AND loop_item_executions.assigner_user_id={id}"))
+        .unwrap_or_default();
+    let sql = execution_selection(&format!(
+        "{ACTIVE}{actor} AND loop_item_executions.cloud_project_id IN ({projects})"
+    ));
+    revoke_candidates(tx, state, caller, None, sql, IssueSource::Queue(None)).await
+}
+
 pub(crate) async fn revoke_unauthorized_project_work(
     tx: &mut MysqlTransactionService,
     state: &ProjectState,

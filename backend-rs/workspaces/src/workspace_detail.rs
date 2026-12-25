@@ -7,8 +7,7 @@
 //! (`app.api.endpoints.workspaces.get_workspace`, router prefix
 //! `/v1/workspaces` under the app prefix `/api`).
 //!
-//! The endpoint reads the active Workspace twice, first to resolve the
-//! resource and then to render the caller's current role. Owners need no
+//! Resolve the current role once. Owners need no
 //! membership grant. Only active projects with a unique parent count.
 
 use brz_mysql::{FromMysqlRow, Mysql};
@@ -16,7 +15,6 @@ use wegent_identity::flexible_auth::FlexibleUser;
 
 use crate::WorkspaceState;
 use crate::http_compat::FastApiError;
-#[cfg(test)]
 use crate::runner_catalog::VALID_WORKSPACE_MEMBER_ROLES;
 use crate::workspace_members::{membership_sql, workspace_kind_sql, workspace_not_found};
 use crate::workspaces::{WorkspaceBody, WorkspaceRow};
@@ -29,10 +27,12 @@ struct MembershipRow {
     role: String,
 }
 
-/// One `_grant_count` result.
-#[derive(Debug, FromMysqlRow)]
-struct CountRow {
-    count_1: i64,
+#[derive(FromMysqlRow)]
+struct Counts {
+    members: i64,
+    projects: i64,
+    agents: i64,
+    devices: i64,
 }
 
 /// `_grant_count` with `resource_side` filters by the numeric
@@ -95,60 +95,22 @@ async fn require_workspace_role<M: Mysql>(
     })
 }
 
-async fn grant_count(
-    mysql: &impl Mysql,
-    resource_type: &str,
-    workspace_id: i64,
-    resource_side: bool,
-) -> Result<i64, FastApiError> {
-    let row: CountRow = mysql
+async fn counts(mysql: &impl Mysql, id: i64) -> Result<Counts, FastApiError> {
+    let projects = wegent_project_coordination::loop_item_executions::workspace_project_ids(id);
+    let members = grant_count_sql("Workspace", id, true);
+    let agents = grant_count_sql("Team", id, false);
+    let devices = grant_count_sql("Device", id, false);
+    mysql
         .fetch_one(
-            grant_count_sql(resource_type, workspace_id, resource_side),
-            (),
-        )
-        .await
-        .map_err(internal_error)?;
-    Ok(row.count_1)
-}
-
-/// CloudProject.workspace_id is defined only for one distinct approved parent.
-/// Preserve the first read's order and convert the string IDs to integers as
-/// project_ids_for_workspace does before passing them to the active query.
-async fn active_project_count(mysql: &impl Mysql, workspace_id: i64) -> Result<i64, FastApiError> {
-    use std::fmt::Write;
-    let projects: Vec<(String,)> = mysql
-        .fetch_all(
             format!(
-                "SELECT loop_items.id AS loop_items_id \nFROM loop_items \n\
-         WHERE (SELECT CASE WHEN (count(distinct(resource_members.entity_id)) = 1) \
-         THEN CAST(min(resource_members.entity_id) AS SIGNED INTEGER) END AS anon_1 \n\
-         FROM resource_members \nWHERE resource_members.resource_type = 'CloudProject' \
-         AND resource_members.resource_id = CAST(loop_items.id AS SIGNED INTEGER) \
-         AND resource_members.entity_type = 'workspace' AND resource_members.status = 'approved') \
-         = {workspace_id} AND loop_items.resource_type IN ('project')"
+                "SELECT ({members}) AS members,
+        (SELECT COUNT(*) FROM ({projects} AND p.status='active') AS active_projects) AS projects,
+        ({agents}) AS agents, ({devices}) AS devices"
             ),
             (),
         )
         .await
-        .map_err(internal_error)?;
-    if projects.is_empty() {
-        return Ok(0);
-    }
-    let mut sql = String::from(
-        "SELECT loop_items.id AS loop_items_id \nFROM loop_items \nWHERE loop_items.id IN (",
-    );
-    for (index, (value,)) in projects.into_iter().enumerate() {
-        let id = value
-            .parse::<i64>()
-            .map_err(|_| FastApiError::unhandled())?;
-        if index > 0 {
-            sql.push_str(", ");
-        }
-        write!(sql, "{id}").expect("writing into a string");
-    }
-    sql.push_str(") AND loop_items.status = 'active' AND loop_items.resource_type IN ('project')");
-    let active: Vec<(String,)> = mysql.fetch_all(sql, ()).await.map_err(internal_error)?;
-    Ok(active.len() as i64)
+        .map_err(internal_error)
 }
 
 fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
@@ -184,24 +146,57 @@ fn path_int_error(input: &str) -> FastApiError {
 
 /// Handler body for `GET /api/v1/workspaces/{workspace_id}`.
 ///
-/// `_response` runs `workspace_service.access` after `workspace_service.get`,
-/// so the kind and membership rows are each read twice, exactly like the
-/// recorded dependency sequence.
-async fn workspace_body<M: Mysql>(
+pub(super) async fn workspace_body<M: Mysql>(
     mysql: &M,
     workspace_id: i64,
     user_id: i32,
 ) -> Result<WorkspaceBody, FastApiError> {
-    let WorkspaceAccess { kind, .. } = require_workspace_role(mysql, workspace_id, user_id).await?;
-    // `workspace_service.access(...).role` recomputes `require_workspace_role`,
-    // so the kind and membership rows are each read again; only its role
-    // reaches the response.
-    let WorkspaceAccess { role, .. } = require_workspace_role(mysql, workspace_id, user_id).await?;
-    let members = grant_count(mysql, "Workspace", workspace_id, true).await?;
-    let projects = active_project_count(mysql, workspace_id).await?;
-    let agents = grant_count(mysql, "Team", workspace_id, false).await?;
-    let devices = grant_count(mysql, "Device", workspace_id, false).await?;
+    let WorkspaceAccess { kind, role } =
+        require_workspace_role(mysql, workspace_id, user_id).await?;
+    let Counts {
+        members,
+        projects,
+        agents,
+        devices,
+    } = counts(mysql, workspace_id).await?;
     kind.into_body(role, members, projects, agents, devices)
+}
+
+#[brz_http_server::get("/api/v1/workspaces/:workspace_id/navigation-context")]
+async fn navigation_context(
+    #[inject(state)] state: &WorkspaceState,
+    workspace_id: &str,
+    #[auth] user: FlexibleUser,
+) -> Result<serde_json::Value, FastApiError> {
+    let id: i64 = workspace_id
+        .parse()
+        .map_err(|_| path_int_error(workspace_id))?;
+    let identity: Option<(String, Option<String>, i64)> = state
+        .mysql
+        .fetch_optional(
+            format!(
+                "SELECT k.name, NULLIF(k.json->>'$.metadata.publicId','null'),
+            (k.user_id=? OR EXISTS (SELECT 1 FROM resource_members WHERE resource_type='Workspace'
+             AND resource_id=k.id AND entity_type='user' AND entity_id=? AND status='approved'
+             AND `role` IN {VALID_WORKSPACE_MEMBER_ROLES}))
+            FROM kinds k WHERE k.id=? AND k.kind='CollaborationWorkspace' AND k.is_active=1"
+            ),
+            (user.id, user.id.to_string(), id),
+        )
+        .await
+        .map_err(internal_error)?;
+    let (name, public_id, member) = identity.ok_or_else(workspace_not_found)?;
+    if member == 0 {
+        let readable:i64=state.mysql.fetch_one(
+            wegent_project_coordination::cloud_projects::collaboration_access::readable_workspace_sql(user.id,id),()
+        ).await.map_err(internal_error)?;
+        if readable == 0 {
+            return Err(workspace_not_found());
+        }
+    }
+    Ok(
+        serde_json::json!({"id":id.to_string(),"public_id":public_id.unwrap_or_else(||id.to_string()),"name":name}),
+    )
 }
 
 #[cfg(test)]
@@ -309,17 +304,13 @@ mod tests {
                 kind_row()
             } else if sql.starts_with("SELECT resource_members.id") {
                 vec![("resource_members_role", Cell::Text("Reporter".into()))]
-            } else if sql.starts_with("SELECT loop_items.id") {
-                let first = vec![("loop_items_id", Cell::Text("99".into()))];
-                if !sql.contains("loop_items.status") {
-                    return (
-                        first.clone(),
-                        vec![first, vec![("loop_items_id", Cell::Text("12".into()))]],
-                    );
-                }
-                first
             } else {
-                vec![("count_1", Cell::I64(2))]
+                vec![
+                    ("members", Cell::I64(2)),
+                    ("projects", Cell::I64(1)),
+                    ("agents", Cell::I64(2)),
+                    ("devices", Cell::I64(2)),
+                ]
             };
             (row.clone(), vec![row])
         })
@@ -364,14 +355,12 @@ mod tests {
         assert_eq!(rendered["project_count"], 1);
         assert_eq!(rendered["execution_environment_count"], 2);
         let q = db.queries();
-        assert_eq!(q.len(), 9);
-        assert_eq!(q[..2], q[2..4]);
-        assert_eq!(q[4], grant_count_sql("Workspace", 123, true));
-        assert!(q[5].contains("count(distinct(resource_members.entity_id)) = 1"));
-        assert!(q[5].ends_with("= 123 AND loop_items.resource_type IN ('project')"));
-        assert!(q[6].ends_with("loop_items.id IN (99, 12) AND loop_items.status = 'active' AND loop_items.resource_type IN ('project')"));
-        assert_eq!(q[7], grant_count_sql("Team", 123, false));
-        assert_eq!(q[8], grant_count_sql("Device", 123, false));
+        assert_eq!(q.len(), 3);
+        assert!(q[2].contains("other.entity_id<>link.entity_id"));
+        assert!(q[2].contains("p.status='active'"));
+        for (resource, side) in [("Workspace", true), ("Team", false), ("Device", false)] {
+            assert!(q[2].contains(&grant_count_sql(resource, 123, side)));
+        }
     }
 
     #[tokio::test]
@@ -381,12 +370,20 @@ mod tests {
                 let row = kind_row();
                 return (row.clone(), vec![row]);
             }
-            (vec![("loop_items_id", Cell::Text(String::new()))], vec![])
+            {
+                let row = vec![
+                    ("members", Cell::I64(0)),
+                    ("projects", Cell::I64(0)),
+                    ("agents", Cell::I64(0)),
+                    ("devices", Cell::I64(0)),
+                ];
+                (row.clone(), vec![row])
+            }
         })
         .await;
         let access = require_workspace_role(&db.mysql, 123, 42).await.unwrap();
         assert_eq!(access.role, "Owner");
-        assert_eq!(active_project_count(&db.mysql, 123).await.unwrap(), 0);
+        assert_eq!(counts(&db.mysql, 123).await.unwrap().projects, 0);
         assert_eq!(db.queries().len(), 2);
     }
 }

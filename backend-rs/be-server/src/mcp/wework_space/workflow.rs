@@ -17,6 +17,11 @@ use wegent_project_coordination::{
     project_group_access::{coordination_key, current_dispatch_id, member_id},
 };
 mod plan;
+mod routes;
+enum Source<'a> {
+    Managed(&'a Context),
+    Http(&'a routes::Command),
+}
 
 struct Manager {
     agent: String,
@@ -77,7 +82,7 @@ pub(super) async fn execute(
     };
     let (response, wake, pending, publish) = run(
         &state.mysql,
-        async |tx| Box::pin(admit(tx, &board, c, name, a, key)).await,
+        async |tx| Box::pin(admit(tx, &board, Source::Managed(c), name, a, key)).await,
         Error::internal,
     )
     .await
@@ -103,7 +108,7 @@ type Admission = Completion<(Value, Vec<i64>, Vec<notifications::Pending>, Vec<S
 async fn admit(
     tx: &mut Tx,
     board: &Board<'_>,
-    c: &Context,
+    source: Source<'_>,
     name: &str,
     a: &Value,
     key: &str,
@@ -115,13 +120,31 @@ async fn admit(
         .filter(|v| v.cloud_project_id == id.to_string())
         .ok_or_else(denied)?;
     board.manager_project(tx).await?;
-    let manager = authorize(tx, state, user, c, &issue).await?;
+    let (mut manager, task_id) = match source {
+        Source::Managed(c) => (authorize(tx, state, user, c, &issue).await?, c.task_id),
+        Source::Http(command) => (
+            routes::authorize_http(tx, board, &issue, command).await?,
+            None,
+        ),
+    };
     let root_id = coordination_key(
         "issue_coordination",
         &[&issue.cloud_project_id, key, &manager.dispatch],
     );
     let row:Option<(String,Json<Value>)>=tx.fetch_optional("SELECT status,metadata FROM project_chat_messages WHERE message_id=? AND message_type='coordination' FOR UPDATE",(root_id.as_str(),)).await.map_err(internal)?;
+    let row_missing = row.is_none();
     let (status,Json(mut root))=row.unwrap_or_else(||("active".into(),Json(json!({"group":manager.group,"round":1,"protocol":2,"issue_id":key,"project_id":issue.cloud_project_id,"assignment_key":issue.metadata.0["collaboration_group_assignment_key"]}))));
+    if manager.human() {
+        let snapshot = &root["group"];
+        if row_missing
+            || member_id(snapshot) != member_id(&manager.group)
+            || snapshot["leader"]["kind"] != "human"
+            || member_id(&snapshot["leader"]) != manager.agent
+        {
+            return Err(denied());
+        }
+        manager.group = snapshot.clone();
+    }
     if root["group"] != manager.group || !root["manager_reply_execution_id"].is_null() {
         return Err(denied());
     }
@@ -139,6 +162,12 @@ async fn admit(
             &[&issue.cloud_project_id, key, &manager.dispatch, round],
         );
         let mut input = json!([user.id, manager.agent, plan["items"]]);
+        if manager.human() && !manager.intent["origin_context"]["runner_selection"].is_null() {
+            input
+                .as_array_mut()
+                .unwrap()
+                .push(manager.intent["origin_context"]["runner_selection"].clone());
+        }
         input.sort_all_objects();
         let digest = hash(crate::json_compat::python_json_compact(&input));
         let previous:Option<(Json<Value>,)>=tx.fetch_optional("SELECT metadata FROM project_chat_messages WHERE message_id=? AND project_id=? AND task_id=? FOR UPDATE",(mid.as_str(),issue.cloud_project_id.as_str(),key)).await.map_err(internal)?;
@@ -179,8 +208,7 @@ async fn admit(
                 .filter_map(|v| v["execution_id"].as_i64()),
         );
         let frontend = state.oidc_config.frontend_url.trim_end_matches('/');
-        let task_id = c.task_id.ok_or_else(denied)?;
-        let execution_url = format!("{frontend}/chat?taskId={task_id}");
+        let execution_url = task_id.map(|task_id| format!("{frontend}/chat?taskId={task_id}"));
         let data = json!({"execution_url":execution_url,"request_digest":digest,"submission_result":result,"dispatch_role":"manager","activity_type":"manager_assignment","dispatch_id":manager.dispatch,"manager_runtime_task_id":manager.turn,"coordination_round_id":round,"dispatch_assignments":assignments,"backend_task_id":task_id});
         manager.message(tx, &issue, &mid, &mid, "", data).await?;
         if let Some(batch_id) = previous_batch.as_deref()
@@ -200,9 +228,13 @@ async fn admit(
         let target = &a["target_status"];
         let digest = hash(crate::json_compat::python_json_compact(&json!([
             user.id,
-            "agent",
+            if manager.human() { "human" } else { "agent" },
             manager.agent,
-            null,
+            if manager.human() {
+                a["round_id"].clone()
+            } else {
+                Value::Null
+            },
             a["idempotency_key"],
             target,
             a["reason"],
@@ -257,7 +289,7 @@ async fn admit(
         json!(item)
     };
     let activity = hash(format!("message\0{root_id}"));
-    tx.execute("INSERT INTO project_chat_messages(message_id,runtime_activity_key,message_type,status,content,metadata) VALUES(?,?,'coordination',?,'',?) ON DUPLICATE KEY UPDATE status=VALUES(status),metadata=VALUES(metadata)",(root_id,activity,next,Json(root))).await.map_err(internal)?;
+    tx.execute("INSERT INTO project_chat_messages(project_id,sender_type,sender_id,sender_name,message_id,runtime_activity_key,message_type,status,content,metadata) VALUES('','','','',?,?,'coordination',?,'',?) ON DUPLICATE KEY UPDATE status=VALUES(status),metadata=VALUES(metadata)",(root_id,activity,next,Json(root))).await.map_err(internal)?;
     Ok(Completion::Commit((result, wake, pending, publish)))
 }
 
@@ -358,22 +390,7 @@ async fn authorize(
     }
     let task = c.task_id.ok_or_else(denied)?;
     let assistant = c.subtask_id.ok_or_else(denied)?;
-    let sql = format!(
-        "SELECT {} FROM loop_item_executions WHERE loop_item_id=? AND cloud_project_id=? AND JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{{}}'),'$.origin_context.dispatch_id'))=? AND JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{{}}'),'$.runtime_selection.executor_kind'))='collaboration_group_dispatch' ORDER BY id DESC LIMIT 1 FOR UPDATE",
-        robot::model::COLUMNS
-    );
-    let row: robot::model::Execution = tx
-        .fetch_optional(
-            sql,
-            (
-                issue.id.as_str(),
-                issue.cloud_project_id.as_str(),
-                dispatch.as_str(),
-            ),
-        )
-        .await
-        .map_err(internal)?
-        .ok_or_else(denied)?;
+    let row = dispatch_execution(tx, issue, &dispatch).await?;
     let o = row.context();
     let group = o["collaboration_group"].clone();
     let execution_id = row.id.to_string();
@@ -446,6 +463,9 @@ async fn authorize(
     })
 }
 impl Manager {
+    fn human(&self) -> bool {
+        self.execution == 0
+    }
     fn receipt(&self, previous: &Value, digest: &str, field: &str) -> Result<(), Error> {
         if (!self.live && previous["manager_runtime_task_id"] != self.turn)
             || previous[field] != digest
@@ -464,6 +484,7 @@ impl Manager {
     ) -> Result<(), Error> {
         if !self.live
             || status != "active"
+            || (self.human() && root["round"].as_u64().unwrap_or(1).to_string() != self.turn)
             || root["last_manager_turn"] == self.first
             || root["last_manager_run"] == self.turn
         {
@@ -493,7 +514,7 @@ impl Manager {
         content: &str,
         data: Value,
     ) -> Result<u64, Error> {
-        let result = tx.execute("INSERT INTO project_chat_messages(message_id,client_message_id,project_id,task_id,sender_type,sender_id,sender_name,message_type,content,metadata,agent_id,runtime_task_id,runtime_activity_key,status) VALUES(?,?,?,?,'agent',?,?,'text',?,?,?,?,?,'completed')",(id,client,issue.cloud_project_id.as_str(),issue.id.as_str(),self.agent.as_str(),self.name.as_str(),content,Json(data),self.agent.as_str(),self.turn.as_str(),hash(format!("message\0{id}")))).await.map_err(internal)?;
+        let result = tx.execute("INSERT INTO project_chat_messages(message_id,client_message_id,project_id,task_id,sender_type,sender_id,sender_name,message_type,content,metadata,agent_id,runtime_task_id,runtime_activity_key,status,runtime_device_id,trigger_message_id,reply_to_message_id,thread_root_message_id) VALUES(?,?,?,?,?,?,?,'text',?,?,?,?,?,'completed','','','','')",(id,client,issue.cloud_project_id.as_str(),issue.id.as_str(),if self.human(){"user"}else{"agent"},self.agent.as_str(),self.name.as_str(),content,Json(data),if self.human(){""}else{self.agent.as_str()},if self.human(){""}else{self.turn.as_str()},hash(format!("message\0{id}")))).await.map_err(internal)?;
         Ok(result.last_insert_id)
     }
 }
@@ -594,4 +615,24 @@ async fn finish_planning_closes_the_pending_round_card() {
             .as_str()
             .is_some_and(|value| !value.is_empty())
     );
+}
+
+async fn dispatch_execution(
+    tx: &mut Tx,
+    issue: &store::Node,
+    dispatch: &str,
+) -> Result<robot::model::Execution, Error> {
+    let sql = format!(
+        "SELECT {} FROM loop_item_executions WHERE loop_item_id=? AND cloud_project_id=? AND JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{{}}'),'$.origin_context.dispatch_id'))=? AND JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{{}}'),'$.runtime_selection.executor_kind'))='collaboration_group_dispatch' ORDER BY id DESC LIMIT 1 FOR UPDATE",
+        robot::model::COLUMNS
+    );
+    let row: robot::model::Execution = tx
+        .fetch_optional(
+            sql,
+            (issue.id.as_str(), issue.cloud_project_id.as_str(), dispatch),
+        )
+        .await
+        .map_err(internal)?
+        .ok_or_else(denied)?;
+    Ok(row)
 }

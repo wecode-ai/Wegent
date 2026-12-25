@@ -10,6 +10,7 @@ use chrono::NaiveDateTime;
 use sha2::{Digest, Sha256};
 use wegent_project_coordination::project_store::new_uuid;
 mod changes;
+mod http_routes;
 mod snapshots;
 
 pub(super) struct Board<'a> {
@@ -283,7 +284,7 @@ impl Board<'_> {
             let binding:Binding=tx.fetch_optional(BINDING,(self.item,self.user,task)).await?.ok_or_else(||denied(UNBOUND))?;
             if name=="create_delivery"{
                 if issue.status=="completed"{return Err(denied("TODO is already completed"))}
-                let view=self.create(tx,&binding,args,chat.as_ref(),&new_id).await?;
+                let view=self.create(tx,Some(&binding),args,chat.as_ref(),&new_id).await?;
                 return Ok((view,None))
             }
             let draft=self.draft(tx,id,&binding).await?;
@@ -382,7 +383,7 @@ impl Board<'_> {
     async fn create(
         &self,
         tx: &mut impl MysqlTransaction,
-        binding: &Binding,
+        binding: Option<&Binding>,
         args: &Value,
         chat: Option<&Value>,
         id: &str,
@@ -392,6 +393,7 @@ impl Board<'_> {
         let chat_key = format!("{prefix}/chat.json");
         let md = arg(args, "markdown");
         let meta = json!({"has_notes":!md.trim().is_empty(),"message_count":delivery_update::message_count(chat)});
+        let snapshot = binding.map(|binding| {
         let mut snapshot = json!({"taskId":binding.task_id,"deviceId":binding.device_id,"userId":self.user,"backendTaskId":self.task});
         let labels = metadata(&binding.metadata);
         for (source, dest) in [
@@ -404,6 +406,8 @@ impl Board<'_> {
                 snapshot[dest] = labels[source].clone()
             }
         }
+        snapshot
+        });
         let required = loop_node_storage::required_columns(tx).await?;
         let sql = loop_node_storage::insert_sql(
             &[
@@ -439,7 +443,7 @@ impl Board<'_> {
                 "?",
                 "?",
                 "'draft'",
-                "''",
+                "?",
                 "''",
                 "0",
                 "''",
@@ -459,11 +463,18 @@ impl Board<'_> {
                 id,
                 self.item,
                 self.user,
-                binding.id.as_str(),
-                snapshot.to_string(),
+                binding
+                    .map(|b| b.id.as_str())
+                    .or_else(|| required.contains("source_task_binding_id").then_some("")),
+                snapshot.map(|v| v.to_string()).or_else(|| {
+                    required
+                        .contains("source_task_snapshot")
+                        .then(|| "{}".into())
+                }),
                 meta.to_string(),
                 markdown.as_str(),
                 chat_key,
+                arg(args, "title").trim(),
             ),
         )
         .await?;
@@ -510,7 +521,11 @@ impl Board<'_> {
             tx.execute(sql, (new_uuid(), self.item, self.user, self.user))
                 .await?;
         }
-        Ok(self.draft(tx, id, binding).await?.view(&[]))
+        let row: Delivery = tx
+            .fetch_optional(format!("{DELIVERY} AND id=?"), (self.item, id))
+            .await?
+            .ok_or_else(|| denied(MISMATCH))?;
+        Ok(row.view(&[]))
     }
     async fn upload(
         &self,

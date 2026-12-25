@@ -258,7 +258,7 @@ pub async fn project_group_candidates(
         .collect()
 }
 
-fn group_values(
+pub(super) fn group_values(
     row: &CollaborationGroupRow,
     workspace_id: i64,
     owner_type: &str,

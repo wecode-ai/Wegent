@@ -1,0 +1,284 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+use wegent_identity::{
+    auth::session_auth_error,
+    flexible_auth::{TransactionFlexibleUser, flexible_user_in_transaction},
+};
+use wegent_project_coordination::project_group_access::{
+    authorize_snapshot_on, authorized_definition_on,
+};
+
+mod activity;
+
+pub(super) struct Command {
+    dispatch: String,
+    agent: Option<String>,
+    runtime: Option<String>,
+    turn: Option<String>,
+    round: Option<String>,
+    runner: Value,
+    execution: Option<i64>,
+}
+
+fn normalize(body: &mut Value) -> Result<(), Error> {
+    let map = body
+        .as_object_mut()
+        .ok_or_else(|| invalid("Invalid request"))?;
+    for (key, alias) in [
+        ("loop_item_id", "loopItemId"),
+        ("dispatch_id", "dispatchId"),
+        ("round_id", "roundId"),
+        ("manager_agent_id", "managerAgentId"),
+        ("manager_runtime_task_id", "managerRuntimeTaskId"),
+        ("manager_turn_id", "managerTurnId"),
+        ("runner_selection", "runnerSelection"),
+        ("target_status", "targetStatus"),
+        ("idempotency_key", "idempotencyKey"),
+        ("runtime_device_id", "runtimeDeviceId"),
+        ("runtime_task_id", "runtimeTaskId"),
+        ("assignment_id", "assignmentId"),
+        ("refresh_runtime_profiles", "refreshRuntimeProfiles"),
+    ] {
+        if let Some(value) = map.remove(alias) {
+            map.insert(key.into(), value);
+        }
+    }
+    Ok(())
+}
+fn field<'a>(body: &'a Value, key: &str, max: usize) -> Result<&'a str, Error> {
+    body[key]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.chars().count() <= max)
+        .ok_or_else(|| invalid(&format!("Invalid {key}")))
+}
+fn optional(body: &Value, key: &str, max: usize) -> Result<Option<String>, Error> {
+    if body[key].is_null() {
+        Ok(None)
+    } else {
+        field(body, key, max).map(|s| Some(s.to_owned()))
+    }
+}
+
+async fn submit(
+    state: &AppState,
+    project: i64,
+    principal: TransactionFlexibleUser,
+    header: Option<&str>,
+    mut body: Value,
+    batch: bool,
+) -> Result<Value, Error> {
+    normalize(&mut body)?;
+    let key = field(&body, "loop_item_id", 64)?.to_owned();
+    let agent = optional(&body, "manager_agent_id", 128)?;
+    let identity = authorization::identity(state, header);
+    if agent.is_none() && !matches!(principal, TransactionFlexibleUser::Session(_)) {
+        return Err(Error::forbidden(
+            "Human coordination requires the leader's signed-in session",
+        ));
+    }
+    if !body["runner_selection"].is_null() {
+        wegent_project_coordination::cloud_projects::normalize_runner_selection(
+            &mut body["runner_selection"],
+            "runnerSelection",
+        )?;
+    }
+    let command = Command {
+        dispatch: field(&body, "dispatch_id", 255)?.into(),
+        agent,
+        runtime: optional(&body, "manager_runtime_task_id", 255)?,
+        turn: optional(&body, "manager_turn_id", 255)?,
+        round: optional(&body, "round_id", 128)?,
+        runner: body["runner_selection"].clone(),
+        execution: identity
+            .as_ref()
+            .and_then(|v| v.device_manager_execution_id),
+    };
+    let name = if batch {
+        body["plan"] = json!({"round_id":command.round,"items":body["items"].take()});
+        "submit_workflow_plan"
+    } else {
+        field(&body, "idempotency_key", 255)?;
+        field(&body, "reason", 2000)?;
+        if !matches!(
+            body["target_status"].as_str(),
+            Some("inbox" | "pending" | "in_progress" | "in_review" | "completed")
+        ) || body
+            .get("comment")
+            .is_some_and(|c| c.as_str().is_none_or(|v| v.chars().count() > 100000))
+        {
+            return Err(invalid("Invalid decision"));
+        }
+        "update_issue_status"
+    };
+    let managed = if let Some(identity) = identity.as_ref().filter(|v| v.task_id > 0) {
+        let mut context = authorization::resolve(state, identity, true)
+            .await
+            .map_err(|_| denied())?;
+        context.task_id = Some(identity.task_id);
+        context.subtask_id = Some(identity.subtask_id);
+        if context.labels["dispatchId"] != command.dispatch
+            || context.labels["managerAgentId"].as_str() != command.agent.as_deref()
+            || context
+                .board_scope
+                .as_ref()
+                .is_none_or(|s| s["item_id"] != key || s["dispatch_role"] != "manager")
+        {
+            return Err(denied());
+        }
+        Some(context)
+    } else {
+        None
+    };
+    let (result, wake, notices, messages) = run(
+        &state.mysql,
+        async move |tx| {
+            let actor = flexible_user_in_transaction(tx, principal)
+                .await
+                .map_err(session_auth_error)?;
+            let board = Board {
+                state,
+                actor: &actor,
+                project,
+            };
+            let source = managed
+                .as_ref()
+                .map(Source::Managed)
+                .unwrap_or(Source::Http(&command));
+            Box::pin(admit(tx, &board, source, name, &body, &key)).await
+        },
+        Error::internal,
+    )
+    .await?;
+    for message in messages {
+        crate::project_activity_comments::publish_project_message(
+            state,
+            &project.to_string(),
+            &message,
+        )
+        .await;
+    }
+    for notice in notices {
+        notifications::deliver(state, notice).await;
+    }
+    for id in wake {
+        robot::wake_after_enqueue(state, id).await;
+    }
+    Ok(if batch {
+        result
+    } else {
+        json!({"item":result,"comment":null})
+    })
+}
+
+pub(super) async fn authorize_http(
+    tx: &mut Tx,
+    board: &Board<'_>,
+    issue: &store::Node,
+    cmd: &Command,
+) -> Result<Manager, Error> {
+    let user = board.actor;
+    if current_dispatch_id(&issue.metadata.0).as_deref() != Some(&cmd.dispatch) {
+        return Err(denied());
+    }
+    let dispatch = cmd.dispatch.clone();
+    let Some(agent) = cmd.agent.as_ref() else {
+        let group = issue.metadata.0["collaboration_group"].clone();
+        let current = authorized_definition_on(
+            &mut &mut *tx,
+            &issue.cloud_project_id,
+            &member_id(&group),
+            user.id.into(),
+        )
+        .await
+        .map_err(|_| denied())?;
+        if current["leader"]["kind"] != "human"
+            || member_id(&current["leader"]) != user.id.to_string()
+        {
+            return Err(denied());
+        }
+        if !board.read(tx, &issue.id).await?.can_view_detail {
+            return Err(denied());
+        }
+        let turn = cmd.round.clone().ok_or_else(|| invalid("Missing round"))?;
+        return Ok(Manager {
+            agent: user.id.to_string(),
+            name: user.user_name.clone(),
+            dispatch,
+            group,
+            execution: 0,
+            intent: json!({"origin_context":{"dispatch_protocol_version":2,"runner_selection":cmd.runner}}),
+            first: turn.clone(),
+            turn,
+            live: true,
+        });
+    };
+    let row = dispatch_execution(tx, issue, &dispatch).await?;
+    let context = row.context();
+    if row.agent_id != *agent
+        || row.executor_owner_user_id != i64::from(user.id)
+        || row.execution_environment == "wegent"
+        || cmd.execution.is_some_and(|v| v != row.id)
+        || context["manager_agent_id"] != *agent
+        || !robot::authority::authorized_on(board.state, &mut &mut *tx, &row, Some(issue))
+            .await
+            .map_err(internal)?
+    {
+        return Err(denied());
+    }
+    let group = context["collaboration_group"].clone();
+    authorize_snapshot_on(
+        &mut &mut *tx,
+        &issue.cloud_project_id,
+        &group,
+        row.assigner_user_id,
+    )
+    .await
+    .map_err(|_| denied())?;
+    let runtime = cmd.runtime.as_ref().ok_or_else(denied)?;
+    let verified=runtime==&row.runtime_task_id || tx.fetch_optional::<_,_,(i32,)>("SELECT 1 FROM project_chat_messages WHERE project_id=? AND task_id=? AND agent_id=? AND runtime_task_id=? AND metadata->>'$.dispatch_id'=? AND metadata->>'$.activity_type'='manager_execution' AND status IN ('pending','streaming') LIMIT 1 FOR UPDATE",(issue.cloud_project_id.as_str(),issue.id.as_str(),agent.as_str(),runtime.as_str(),dispatch.as_str())).await.map_err(internal)?.is_some();
+    if !verified || runtime.is_empty() {
+        return Err(denied());
+    }
+    let member = store::get_on(&mut &mut *tx, "chat_agent", agent)
+        .await
+        .map_err(internal)?
+        .filter(|node| node.cloud_project_id == issue.cloud_project_id && node.status == "active")
+        .ok_or_else(denied)?;
+    Ok(Manager {
+        agent: agent.clone(),
+        name: if member.title.is_empty() {
+            member.name
+        } else {
+            member.title
+        },
+        dispatch,
+        group,
+        execution: row.id,
+        intent: row.intent(),
+        turn: runtime.clone(),
+        first: cmd.turn.clone().unwrap_or_else(|| runtime.clone()),
+        live: matches!(row.status.as_str(), "claimed" | "running" | "completed"),
+    })
+}
+#[brz_http_server::post("/api/v1/cloud-projects/:project_id/executions/batch")]
+async fn submit_batch(
+    #[inject(state)] state: &Arc<AppState>,
+    project_id: i64,
+    #[auth] user: TransactionFlexibleUser,
+    #[header("authorization")] header: Option<&str>,
+    body: Value,
+) -> Result<Value, Error> {
+    submit(state, project_id, user, header, body, true).await
+}
+#[brz_http_server::post("/api/v1/cloud-projects/:project_id/executions/manager-decision")]
+async fn submit_manager_decision(
+    #[inject(state)] state: &Arc<AppState>,
+    project_id: i64,
+    #[auth] user: TransactionFlexibleUser,
+    #[header("authorization")] header: Option<&str>,
+    body: Value,
+) -> Result<Value, Error> {
+    submit(state, project_id, user, header, body, false).await
+}

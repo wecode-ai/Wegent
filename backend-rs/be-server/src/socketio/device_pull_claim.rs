@@ -388,20 +388,62 @@ async fn bind_issue_task(
     prepared: &ClaimPreparation,
     canonical_device: &str,
 ) -> MysqlResult<()> {
+    bind_runtime(
+        tx,
+        command.owner_user_id,
+        command.runtime_device_id,
+        issue,
+        &row.execution_device_id,
+        prepared,
+        canonical_device,
+    )
+    .await
+}
+
+pub(crate) async fn bind_requested(
+    tx: &mut impl MysqlTransaction,
+    issue: &store::Node,
+    row: &model::Execution,
+) -> MysqlResult<()> {
+    if row.runtime_device_id.is_empty() || row.runtime_task_id.is_empty() {
+        return Ok(());
+    }
+    let prepared = claim_preparation(row.id, row.intent(), None);
+    bind_runtime(
+        tx,
+        row.executor_owner_user_id,
+        &row.runtime_device_id,
+        issue,
+        &row.execution_device_id,
+        &prepared,
+        &row.runtime_device_id,
+    )
+    .await
+}
+
+async fn bind_runtime(
+    tx: &mut impl MysqlTransaction,
+    owner: i64,
+    runtime: &str,
+    issue: &store::Node,
+    execution_device: &str,
+    prepared: &ClaimPreparation,
+    canonical_device: &str,
+) -> MysqlResult<()> {
     let task_id = prepared.binding_task_id();
     let existing: Option<(String, String)> = tx.fetch_optional(
         format!("SELECT id, loop_item_id FROM loop_items WHERE resource_type='execution'
                  AND task_user_id=? AND device_id=? AND task_id=? AND {}
                  AND (unlinked_at IS NULL OR unlinked_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
                  ORDER BY id DESC LIMIT 1 FOR UPDATE", store::LIVE),
-        (command.owner_user_id, command.runtime_device_id, task_id.as_str()),
+        (owner, runtime, task_id.as_str()),
     ).await?;
     let metadata = binding_metadata(
         &prepared.intent,
-        if row.execution_device_id.is_empty() {
+        if execution_device.is_empty() {
             canonical_device
         } else {
-            &row.execution_device_id
+            &execution_device
         },
     );
     if let Some((id, item)) = existing {
@@ -424,9 +466,9 @@ async fn bind_issue_task(
         "execution",
         json!({
             "cloud_project_id": issue.cloud_project_id, "loop_item_id": issue.id,
-            "task_user_id": command.owner_user_id, "device_id": command.runtime_device_id,
+            "task_user_id": owner, "device_id": runtime,
             "task_id": task_id, "task_title": prepared.assigned_title().unwrap_or(&issue.title),
-            "linked_by_user_id": command.owner_user_id,
+            "linked_by_user_id": owner,
             "linked_at": chrono::Utc::now().naive_utc().format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
             "metadata": metadata
         }),
@@ -729,7 +771,7 @@ async fn issue_runtime_device(
 
 /// `_same_runtime_device` (`service.py:164-187`): the two Runtime identities
 /// name one device when their alias sets intersect.
-pub(super) async fn same_runtime_device(
+pub(crate) async fn same_runtime_device(
     app: &AppState,
     owner_user_id: i64,
     left_device_id: &str,

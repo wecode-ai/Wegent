@@ -19,6 +19,7 @@
 //!   ordered by `created_at DESC`.
 
 mod content;
+pub(crate) use content::content_disposition;
 pub mod handler;
 mod import;
 

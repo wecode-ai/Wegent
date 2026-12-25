@@ -84,7 +84,7 @@ async fn authorized_definition(
     authorized_definition_on(&mut mysql, project_id, id, actor).await
 }
 
-async fn authorized_definition_on(
+pub async fn authorized_definition_on(
     query: &mut impl MysqlExecutor,
     project_id: &str,
     id: &str,

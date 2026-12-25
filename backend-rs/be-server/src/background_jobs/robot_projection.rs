@@ -277,7 +277,7 @@ pub(crate) async fn publish(state: &AppState, effects: Effects) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn notify_on(
+pub(crate) async fn notify_on(
     tx: &mut impl MysqlTransaction,
     app: &AppState,
     row: &Execution,
@@ -335,7 +335,7 @@ pub(super) async fn notify_on(
     Ok(notice)
 }
 
-fn projection_owner() -> String {
+pub(crate) fn projection_owner() -> String {
     fn field(parent: &str, key: &str) -> String {
         let path = format!(
             r#"JSON_EXTRACT(JSON_EXTRACT(CASE WHEN (json_valid(loop_item_executions.execution_payload) = 1) THEN loop_item_executions.execution_payload ELSE '{{}}' END, '$.\"{parent}\"'), '$.\"{key}\"')"#
@@ -367,7 +367,7 @@ pub(super) fn terminal_runs() -> String {
     )
 }
 
-pub(super) async fn repair_terminal(state: &AppState, runs: Vec<(String,)>) -> Result<usize> {
+pub(crate) async fn repair_terminal(state: &AppState, runs: Vec<(String,)>) -> Result<usize> {
     use wegent_project_coordination::loop_item_executions::{
         ExecutionRow, queue_targets::execution_columns,
     };

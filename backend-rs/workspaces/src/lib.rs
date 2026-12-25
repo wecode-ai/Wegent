@@ -28,6 +28,15 @@ mod workspaces_execution_environments;
 /// Read device presence in the same order as the requested owner/route pairs.
 #[async_trait::async_trait]
 pub trait DevicePresence: Send + Sync {
+    async fn prepare_environment(
+        &self,
+        owner: i64,
+        logical: &str,
+        route: &str,
+        environment: &str,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value, http_compat::FastApiError>;
+    async fn disconnect_runner(&self, owner: i32, device: &str) -> Result<(), String>;
     async fn refresh_catalog(&self, owner: i32, route: &str) -> Result<serde_json::Value, String>;
     async fn online_info(&self, devices: &[(i32, String)]) -> Vec<Option<serde_json::Value>>;
 }

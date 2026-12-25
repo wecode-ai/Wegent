@@ -88,6 +88,17 @@ pub async fn write_object(
         .map_err(|_| DeliveryReadError::Unavailable)
 }
 
+pub async fn copy_object(
+    client: &impl minio_client::MinioHttp,
+    source: &str,
+    target: &str,
+) -> Result<(), DeliveryReadError> {
+    let config = ready_config(client).await?;
+    minio_client::copy_object(client, &config, source, target)
+        .await
+        .map_err(|_| DeliveryReadError::Unavailable)
+}
+
 /// Remove abandoned staging objects or objects superseded by a committed save.
 pub async fn delete_object(
     client: &impl minio_client::MinioHttp,
@@ -257,4 +268,34 @@ mod tests {
             ]
         );
     }
+}
+
+pub(crate) fn max_bytes() -> usize {
+    crate::config::env_or_dotenv("DELIVERY_MAX_ASSET_SIZE_MB")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(2048)
+        .saturating_mul(1024 * 1024)
+}
+
+pub(crate) async fn inline_content(
+    http: &impl minio_client::MinioHttp,
+    key: &str,
+    name: &str,
+    mime: Option<&str>,
+) -> Result<brz_http_server::HttpResponse<brz_http_server::Binary>, crate::http_compat::FastApiError>
+{
+    use crate::{http_compat::FastApiError, loop_item_attachments::content_disposition};
+    use brz_http_server::{Binary, HttpResponse};
+    use wegent_http_compat::content_type::content_type_value;
+    let bytes = read_object_limited(http, key, max_bytes())
+        .await
+        .map_err(|_| FastApiError::unhandled())?;
+    let mime = content_type_value(
+        mime.filter(|s| !s.is_empty())
+            .unwrap_or("application/octet-stream"),
+    );
+    HttpResponse::new(Binary::new(bytes))
+        .header("content-type", mime.as_ref())
+        .and_then(|r| r.header("content-disposition", &content_disposition(name)))
+        .map_err(|_| FastApiError::internal())
 }

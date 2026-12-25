@@ -22,6 +22,8 @@ use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction, RequestMysql}
 use serde_json::{Value, json};
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
 
+mod edit;
+
 struct Input {
     user_id: i32,
     role: &'static str,

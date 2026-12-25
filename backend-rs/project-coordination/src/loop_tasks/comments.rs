@@ -208,14 +208,13 @@ async fn external_comments(
     list_provider_comments(state, &project, number).await
 }
 
-/// `_list_comments`: paginated provider comments in creation order.
-async fn list_provider_comments(
-    state: &ProjectState,
+fn comment_endpoint(
+    key: &str,
     project: &ProjectRow,
     number: i64,
-) -> Result<Vec<LoopItemCommentResponse>, FastApiError> {
+) -> Result<(String, String, String), FastApiError> {
     let task_provider = project.task_provider();
-    let (config, token) = provider::resolve_provider_config(&state.jwt_key, project)
+    let (config, token) = provider::resolve_provider_config(key, project)
         .map_err(|error| FastApiError::detail(StatusCode::CONFLICT, error))?;
     let repository = provider::provider_repository(&config)
         .map_err(|error| FastApiError::detail(StatusCode::CONFLICT, error))?;
@@ -229,16 +228,46 @@ async fn list_provider_comments(
         )
     };
 
+    Ok((task_provider, token, format!("{api_base}{path}")))
+}
+
+pub async fn post_external_comment(
+    client: &brz_http::RequestHttp<'_>,
+    key: &str,
+    project: &ProjectRow,
+    id: &str,
+    body: &str,
+) -> Result<serde_json::Value, FastApiError> {
+    let (kind, token, url) =
+        comment_endpoint(key, project, item_number(id).ok_or_else(todo_not_found)?)?;
+    let request = client
+        .request(brz_http::Method::POST, &url)
+        .map_err(|_| FastApiError::internal())?;
+    let result = provider::send_json(
+        provider::authorize(request, &token, &kind).json(&serde_json::json!({"body":body})),
+    )
+    .await
+    .map_err(provider::RequestError::into_fastapi)?;
+    serde_json::to_value(external_response(&kind, &result)).map_err(|_| FastApiError::internal())
+}
+
+/// `_list_comments`: paginated provider comments in creation order.
+async fn list_provider_comments(
+    state: &ProjectState,
+    project: &ProjectRow,
+    number: i64,
+) -> Result<Vec<LoopItemCommentResponse>, FastApiError> {
+    let (task_provider, token, api_base) = comment_endpoint(&state.jwt_key, project, number)?;
     let mut comments = Vec::new();
     for page in 1..=(MAX_EXTERNAL_COMMENT_PAGES + 1) {
         let url = if task_provider == "github" {
             format!(
-                "{api_base}{path}?per_page={ISSUE_LIST_PAGE_SIZE}&page={page}\
+                "{api_base}?per_page={ISSUE_LIST_PAGE_SIZE}&page={page}\
                  &sort=created&direction=asc"
             )
         } else {
             format!(
-                "{api_base}{path}?per_page={ISSUE_LIST_PAGE_SIZE}&page={page}\
+                "{api_base}?per_page={ISSUE_LIST_PAGE_SIZE}&page={page}\
                  &order_by=created_at&sort=asc"
             )
         };

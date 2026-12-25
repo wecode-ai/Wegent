@@ -344,7 +344,7 @@ pub(crate) async fn record_coordination_on(
         "{:x}",
         <sha2::Sha256 as sha2::Digest>::digest(format!("message\0{id}"))
     );
-    tx.execute("INSERT INTO project_chat_messages(message_id,runtime_activity_key,message_type,status,content,metadata) VALUES(?,?,'coordination','active','',?) ON DUPLICATE KEY UPDATE id=id",
+    tx.execute("INSERT INTO project_chat_messages(project_id,sender_type,sender_id,sender_name,message_id,runtime_activity_key,message_type,status,content,metadata) VALUES('','','','',?,?,'coordination','active','',?) ON DUPLICATE KEY UPDATE id=id",
         (id,activity_key,brz_mysql::Json(json!({"group":assignment.group,"round":1,"protocol":2,"issue_id":issue.id,"project_id":project.id,"assignment_key":issue.metadata.0["collaboration_group_assignment_key"]})))
     ).await?;
     Ok(())
