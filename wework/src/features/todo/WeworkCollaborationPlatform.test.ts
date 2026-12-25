@@ -3,7 +3,7 @@ import { telemetryFeatureForLocation } from '@/telemetry/routes'
 import type { PersonalIssuesApi } from '@/api/personalIssues'
 import {
   createCollaborationVisit,
-  observePersonalIssues,
+  observeTaskSharing,
   observeWorkspace,
 } from './collaborationTelemetry'
 import { initialLocation } from './weworkCollaborationRuntime'
@@ -522,14 +522,16 @@ describe('Wework collaboration workspace API', () => {
   it('separates task share destinations without collecting content or identities', async () => {
     const events: unknown[] = []
     const unsubscribe = subscribeBusinessEvents(event => events.push(event))
-    const api = observePersonalIssues({
+    const api = observeTaskSharing({
+      comment: async () => ({ id: 'comment' }),
+      addCollaborator: vi.fn().mockResolvedValue({}),
       createShared: async () => ({
         id: 'private',
         title: 'private',
         project_id: null,
         restricted: false,
       }),
-    } as PersonalIssuesApi)
+    } as unknown as PersonalIssuesApi)
     try {
       for (const [projectId, participants, action] of [
         [undefined, [], 'task_share_private'],
@@ -560,6 +562,11 @@ describe('Wework collaboration workspace API', () => {
           }))
         )
       }
+      // The same dialog remains open on the new issue after a non-project share.
+      await api.comment('private', 'private')
+      await api.addCollaborator('private', 2)
+      await Promise.resolve()
+      expect(events).toEqual([])
     } finally {
       unsubscribe()
     }

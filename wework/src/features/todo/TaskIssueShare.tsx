@@ -28,7 +28,7 @@ import type { RuntimeTranscriptResponse } from '@/types/api'
 import { projectRuntimePaneTranscript } from '@wegent/chat-core/runtime-transcript-page'
 
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
-import { observePersonalIssues } from './collaborationTelemetry'
+import { observeTaskSharing } from './collaborationTelemetry'
 import { taskShareProjectPreference } from './taskShareProjectPreference'
 
 export type { TaskIssueShareDraft } from '@wegent/collaboration/platform'
@@ -145,7 +145,7 @@ export function TaskIssueShare({
   const personal = apis?.personal
   const sharing = Boolean(draft)
   const shareApi = useMemo(
-    () => (sharing && personal ? observePersonalIssues(personal) : null),
+    () => (sharing && personal ? observeTaskSharing(personal) : null),
     [sharing, personal]
   )
   const loadLinks = useCallback(
