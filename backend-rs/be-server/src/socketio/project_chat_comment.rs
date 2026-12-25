@@ -249,10 +249,14 @@ pub(super) async fn enqueue_root(
                 return Ok(Err(ack_error("SCOPE_FORBIDDEN", "Comment execution authorization is revoked")));
             }
             if group && human_request_id.is_none() {
-                let guidance = guide_active_comment(state, tx, trigger, bound, original, &attachments).await?;
-                question = crate::project_activity_comments::MemberReply::matching(
-                    tx, original, &group_context, root, user_id,
+                question = crate::project_activity_comments::MemberReply::in_thread(
+                    tx, original, &group_context, root,
                 ).await?;
+                if question.as_ref().is_some_and(|q| !q.accepts(trigger.id, user_id)) {
+                    mark_comment_only(tx, trigger.id).await?;
+                    return Ok(Ok(None));
+                }
+                let guidance = guide_active_comment(state, tx, trigger, bound, original, &attachments).await?;
                 match guidance {
                     Ok(Some(id)) => {
                         if let Some(pending) = question {

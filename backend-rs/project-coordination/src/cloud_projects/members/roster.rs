@@ -246,6 +246,49 @@ pub async fn dispatch_members_on(
     membership_mode: &str,
     selected: &HashSet<i32>,
 ) -> MysqlResult<HashMap<i32, DispatchMember>> {
+    selected_members_on(
+        query,
+        project_id,
+        workspace_id,
+        membership_mode,
+        selected,
+        "Developer",
+        true,
+    )
+    .await
+}
+
+/// Read only the recipients of this comment. Never retain user row locks
+/// across external provider access checks; inbox allocation locks separately.
+pub async fn mention_members_on(
+    query: &mut impl MysqlExecutor,
+    project_id: i64,
+    workspace_id: Option<i64>,
+    membership_mode: &str,
+    selected: &HashSet<i32>,
+    required_role: &str,
+) -> MysqlResult<HashMap<i32, DispatchMember>> {
+    selected_members_on(
+        query,
+        project_id,
+        workspace_id,
+        membership_mode,
+        selected,
+        required_role,
+        false,
+    )
+    .await
+}
+
+async fn selected_members_on(
+    query: &mut impl MysqlExecutor,
+    project_id: i64,
+    workspace_id: Option<i64>,
+    membership_mode: &str,
+    selected: &HashSet<i32>,
+    required_role: &str,
+    lock: bool,
+) -> MysqlResult<HashMap<i32, DispatchMember>> {
     let Some(workspace) = workspace_kind_on(query, workspace_id).await? else {
         return Ok(HashMap::new());
     };
@@ -257,7 +300,7 @@ pub async fn dispatch_members_on(
         workspace.user_id,
         &grants,
         membership_mode == "inherit",
-        "Developer",
+        required_role,
     );
     ids.retain(|id| selected.contains(id));
     if ids.is_empty() {
@@ -266,8 +309,9 @@ pub async fn dispatch_members_on(
     let ids = ids.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
     // Lock the inbox owners in key order before allocation, even when two
     // projects concurrently dispatch to the same set in opposite order.
+    let suffix = if lock { " FOR UPDATE" } else { "" };
     let rows:Vec<DispatchMember> = query.fetch_all(format!(
-        "SELECT id,user_name,preferences FROM users WHERE id IN ({ids}) AND is_active IS true ORDER BY id FOR UPDATE"
+        "SELECT id,user_name,preferences FROM users WHERE id IN ({ids}) AND is_active IS true ORDER BY id{suffix}"
     ),()).await?;
     Ok(rows.into_iter().map(|member| (member.id, member)).collect())
 }
@@ -298,19 +342,44 @@ pub async fn active_project_participant_ids_on(
     membership_mode: &str,
     required_role: &str,
 ) -> MysqlResult<HashSet<i32>> {
+    active_participants_on(
+        mysql,
+        project_id,
+        workspace_id,
+        membership_mode,
+        required_role,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn active_participants_on(
+    mysql: &mut impl MysqlExecutor,
+    project_id: i64,
+    workspace_id: Option<i64>,
+    membership_mode: &str,
+    required_role: &str,
+    selected: Option<&HashSet<i32>>,
+) -> MysqlResult<HashSet<i32>> {
+    if selected.is_some_and(HashSet::is_empty) {
+        return Ok(HashSet::new());
+    }
     let Some(workspace) = workspace_kind_on(mysql, workspace_id).await? else {
         return Ok(HashSet::new());
     };
     if workspace.kind != "CollaborationWorkspace" || !workspace.is_active {
         return Ok(HashSet::new());
     }
-    let roster_grants = grants(mysql, project_id, workspace.id).await?;
-    let ids = participant_order_for_role(
+    let roster_grants = grants_for(mysql, project_id, workspace.id, selected).await?;
+    let mut ids = participant_order_for_role(
         workspace.user_id,
         &roster_grants,
         membership_mode == "inherit",
         required_role,
     );
+    if let Some(selected) = selected {
+        ids.retain(|id| selected.contains(id));
+    }
     if ids.is_empty() {
         return Ok(HashSet::new());
     }

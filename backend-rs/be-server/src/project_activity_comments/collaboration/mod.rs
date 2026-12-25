@@ -259,6 +259,11 @@ async fn write_on(
         &author.name,
         &input.body,
         mentions,
+        if question.is_some() {
+            mentions::Audience::Blocking
+        } else {
+            mentions::Audience::Discussion
+        },
         reply.preview.as_deref(),
         &message_id,
         Some(&issue),
@@ -266,10 +271,13 @@ async fn write_on(
         external.as_ref(),
     )
     .await??;
+    if let Some(member) = question {
+        MemberReply::authorize_recipients(tx, dispatch, member, &pending.recipients).await?;
+    }
     advance_content_revision(&mut metadata);
     protect_runner_binding(tx, item_id, &mut metadata).await?;
     update_item(tx, &item, item_id, &metadata, false, None, None).await?;
-    pending.advance(tx).await?;
+    pending.advance(tx, item_id).await?;
     let saved = tx
         .execute(
             publication.insert(&message_id, &key, &reply, &reply_meta),
@@ -284,7 +292,14 @@ async fn write_on(
         } else {
             &reply.root_id
         };
-        MemberReply::ask(tx, member, thread, mentions).await?;
+        MemberReply::ask(
+            tx,
+            member,
+            thread,
+            saved.last_insert_id as i64,
+            &pending.recipients,
+        )
+        .await?;
     }
     // Only the authenticated member activity can attest to progress. Keep public
     // replies unbound so Runtime deltas cannot overwrite the conversation.
