@@ -1283,16 +1283,14 @@ fn revoked_share_refresh_rejection_still_fails_during_shutdown() {
             auth_token: "wg-share-rejection-device".into(),
             ..Default::default()
         });
-        let root = std::env::temp_dir().join(format!(
-            "wegent-share-revoked-during-shutdown-{}",
-            uuid::Uuid::new_v4()
-        ));
-        fs::create_dir_all(&root).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        // Other handlers can open the process-wide home during role admission.
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
         let task_id = "task-share-revoked";
         let command_id = "cmd-share-revoked";
         let link = RuntimeTaskLink::new_pending(
             task_id.into(),
-            root.to_string_lossy().into_owned(),
+            root.path().to_string_lossy().into_owned(),
             "Shared".into(),
         );
         handler.upsert_local_task(link);
@@ -1377,7 +1375,6 @@ fn revoked_share_refresh_rejection_still_fails_during_shutdown() {
             "assistant_share_unavailable"
         );
         server.abort();
-        let _ = fs::remove_dir_all(root);
     });
 }
 
