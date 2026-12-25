@@ -3,6 +3,14 @@ import type {
   RightWorkspaceBrowserState,
   RightWorkspacePanelProps,
 } from '@/components/layout/workspace-panels/RightWorkspacePanel.types'
+import {
+  isMentionUrl,
+  mentionableTab,
+  recordSearchChanges,
+  searchableTab,
+  type SearchMode,
+  type TabSearchInput,
+} from './browserTabSearchInput'
 import { HotSuffixIndex, type SuffixState } from './browserMentionSuffixIndex'
 
 const FIELD_SEP = '\u0000'
@@ -17,7 +25,6 @@ const TAB_SEARCH_SLICE_MS = 3
 
 type BrowserStatesMap = RightWorkspacePanelProps['browserStates']
 type BrowserTabKey = keyof BrowserStatesMap
-type SearchMode = 'mention' | 'switch'
 
 interface BrowserStateTimeline {
   version: number
@@ -27,68 +34,6 @@ interface BrowserStateTimeline {
 
 const stateTimelines = new WeakMap<BrowserStatesMap, BrowserStateTimeline>()
 const stateVersions = new WeakMap<BrowserStatesMap, number>()
-
-export type TabSearchInput = { current: BrowserStatesMap }
-
-interface SearchRevision {
-  version: symbol
-  except?: { key: string; version: symbol }
-}
-
-const searchRevisions = {
-  mention: new WeakMap<BrowserStatesMap, SearchRevision>(),
-  switch: new WeakMap<BrowserStatesMap, SearchRevision>(),
-}
-
-export function tabSearchVersion(states: BrowserStatesMap, mode: SearchMode, exclude?: string) {
-  const revisions = searchRevisions[mode]
-  let revision = revisions.get(states)
-  if (!revision) {
-    revision = { version: Symbol() }
-    revisions.set(states, revision)
-  }
-  const { except, version } = revision
-  return except && except.key === exclude ? except.version : version
-}
-
-function searchableTab(
-  tab: RightWorkspaceBrowserState | undefined
-): tab is RightWorkspaceBrowserState & { url: string } {
-  return !!tab?.url && !tab.developmentPreview && tab.activity !== 'handoff'
-}
-
-function mentionableTab(
-  tab: RightWorkspaceBrowserState | undefined
-): tab is RightWorkspaceBrowserState & { url: string; nativeLabel: string; documentId: string } {
-  return (
-    searchableTab(tab) &&
-    !tab.isLoading &&
-    !!tab.nativeLabel &&
-    !!tab.documentId &&
-    tab.documentId.startsWith(tab.nativeLabel + '@')
-  )
-}
-
-function sameSearchInput(
-  before: RightWorkspaceBrowserState | undefined,
-  after: RightWorkspaceBrowserState | undefined,
-  mode: SearchMode
-) {
-  const eligible = mode === 'mention' ? mentionableTab : searchableTab
-  const a = eligible(before) ? before : undefined
-  const b = eligible(after) ? after : undefined
-  if (a === b) return true
-  if (
-    a &&
-    b &&
-    a.url === b.url &&
-    (a.customTitle || a.title) === (b.customTitle || b.title) &&
-    (mode === 'switch' || (a.nativeLabel === b.nativeLabel && a.documentId === b.documentId))
-  )
-    return true
-  // Do not reparse a long URL on unrelated updates.
-  return mode === 'mention' && !(a && isMentionUrl(a.url)) && !(b && isMentionUrl(b.url))
-}
 
 /** Register the keys collected during workspace restoration without a second pass over the tabs. */
 export function registerBrowserStates(states: BrowserStatesMap, keys: Set<string>) {
@@ -134,34 +79,7 @@ export function recordBrowserStatesDelta<T extends BrowserStatesMap>(
   }
   stateTimelines.set(next, timeline)
   stateVersions.set(next, timeline.version)
-  // Reuse the source and skip queuing work for the next query on equivalent updates.
-  for (const mode of ['mention', 'switch'] as const) {
-    let revision = searchRevisions[mode].get(prev)
-    const subscribers = timeline.subscribers[mode]
-    for (const key of keys) {
-      if (!revision && !subscribers.size) break
-      const present = timeline.keys.has(key)
-      const changed = !sameSearchInput(prev[key as BrowserTabKey], next[key as BrowserTabKey], mode)
-      if (!changed && present) continue
-      if (changed && revision) {
-        // Only the most recently changed tab can have changed alone since a prior snapshot.
-        // Keep its previous version for menus that exclude it, while still indexing the change.
-        const except: SearchRevision['except'] =
-          mode === 'switch' && present
-            ? revision.except?.key === key
-              ? revision.except
-              : { key, version: revision.version }
-            : undefined
-        revision = { version: Symbol(), except }
-      }
-      for (const ref of subscribers) {
-        const index = ref.deref()
-        if (index) index.recordChange(key, present, timeline.version)
-        else subscribers.delete(ref)
-      }
-    }
-    if (revision) searchRevisions[mode].set(next, revision)
-  }
+  recordSearchChanges(prev, next, keys, timeline.version, timeline.subscribers)
   return next
 }
 
@@ -598,10 +516,6 @@ export class IncrementalTabIndex<K extends string, T> {
   }
 }
 
-function isMentionUrl(url: string) {
-  return /^https?:\/\//i.test(url) && URL.canParse(url)
-}
-
 function parseMentionUrl(url: string) {
   if (!isMentionUrl(url)) return null
   const parsed = new URL(url)
@@ -680,6 +594,7 @@ export function createBrowserMentionList(
       const { timeline, version } = ensureTimeline(states)
       if (version !== timeline.version) {
         items = []
+        keys = undefined
         return true
       }
       keys ??= timeline.keys.values()
@@ -804,7 +719,6 @@ class TimelineSyncedIndex {
     if (!timeline || timeline !== this.timeline) return 'reset'
     if (stateVersions.get(states) !== timeline.version) return 'done'
     if (!timeline.keys.size || !timeline.subscribers[this.mode].has(this.subscriber)) return 'reset'
-    if (this.closedKeys.size && this.closedKeys.size === this.known.size) return 'reset'
     for (const key of this.closedKeys) {
       if (limit-- === 0) return 'more'
       this.closedKeys.delete(key)

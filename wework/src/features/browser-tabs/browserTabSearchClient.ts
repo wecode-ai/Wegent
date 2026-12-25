@@ -1,3 +1,4 @@
+import { bindSearch, type TabSearchInput } from './browserTabSearchInput'
 import type { ComposerExternalMentionCandidate } from '@/components/chat/composer/composerTextareaTypes'
 import type { RightWorkspacePanelProps } from '@/components/layout/workspace-panels/RightWorkspacePanel.types'
 import {
@@ -9,11 +10,9 @@ import {
   createBrowserSwitchTabIndex,
   createTabSearchSource,
   sameTabSignature,
-  tabSearchVersion,
   type BrowserMentionIndex,
   type BrowserSwitchTabIndex,
   type TabIndex,
-  type TabSearchInput,
   type TabSearchList,
   type TabSearchMaintenance,
   type TabSignature,
@@ -190,27 +189,6 @@ function createTabSearchClient<K extends string, T, Index extends TabSearchMaint
 }
 
 type BrowserStates = RightWorkspacePanelProps['browserStates']
-
-function bindSearch<Args extends [string, ...unknown[]], Source>(
-  mode: 'mention' | 'switch',
-  bind: (input: TabSearchInput, ...args: Args) => Source
-) {
-  let previous: { version: symbol; input: TabSearchInput; args: Args; source: Source } | undefined
-  return (states: BrowserStates, ...args: Args) => {
-    const version = tabSearchVersion(states, mode, mode === 'switch' ? args[0] : undefined)
-    if (
-      previous?.version === version &&
-      args.every((value, index) => value === previous?.args[index])
-    ) {
-      previous.input.current = states
-      return previous.source
-    }
-    const input = { current: states }
-    const source = bind(input, ...args)
-    previous = { version, input, args, source }
-    return source
-  }
-}
 
 export function createMentionSearchClient(createWorker: () => Worker) {
   const client = createTabSearchClient<

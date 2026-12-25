@@ -627,7 +627,8 @@ test('bare @ lists eligible tabs in timeline order without reading beyond the fi
   const postMessage = vi.fn<(batch: TabSearchBatch) => void>()
   const worker = { postMessage, terminate: vi.fn() } as unknown as Worker
   const start = vi.fn(() => worker)
-  const source = createMentionSearchClient(start)(states, 'Browser')
+  const client = createMentionSearchClient(start)
+  const source = client(states, 'Browser')
   const published = vi.fn()
   const stop = source.subscribe(published)
   vi.useFakeTimers()
@@ -638,7 +639,18 @@ test('bare @ lists eligible tabs in timeline order without reading beyond the fi
         .getSnapshot()('')
         .map(item => item.id)
     expect(ids()).toEqual([])
+    // The next slice can finish before React binds the equivalent snapshot.
+    const changed = recordBrowserStatesDelta(
+      states,
+      { ...states, 'browser:50': { ...states['browser:50']!, hasActiveDownload: true } },
+      ['browser:50']
+    )
     vi.runAllTimers()
+    expect(
+      client(changed, 'Browser')
+        .getSnapshot()('')
+        .map(item => item.id)
+    ).toEqual(expected)
     expect(ids()).toEqual(expected)
     expect(start).not.toHaveBeenCalled()
     expect(tailUrl).not.toHaveBeenCalled()

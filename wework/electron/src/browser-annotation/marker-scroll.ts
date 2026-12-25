@@ -6,6 +6,7 @@ type Shift = {
   scope: PinScope
 }
 type Position = { box: Shift; contents: Shift; matrix?: DOMMatrixReadOnly; slot?: HTMLSlotElement }
+type Pin = { shift: Shift; visible?: Set<Element> }
 export type Marker = Point & { button: HTMLButtonElement }
 
 // Scroll offsets are local CSS pixels. Compose the linear parts in CSS order,
@@ -211,7 +212,8 @@ class PinScope {
 export class MarkerScroll {
   private readonly sources = new Map<EventTarget, Shift>()
   private readonly positions = new Map<Element, Position>()
-  private readonly pinned = new Map<Element, Shift>()
+  private readonly pinned = new Map<Element, Pin>()
+  private readonly projected = new Map<HTMLSlotElement, Pin>()
   private readonly scrolled = new Set<PinScope>()
   private readonly pending = new Set<Shift>()
   private readonly roots: MarkerMovement[] = []
@@ -262,15 +264,28 @@ export class MarkerScroll {
     while (this.layers.length > this.used) this.layers.pop()!.remove()
   }
 
-  private position(element: Element, scope: PinScope): Shift {
-    const shift = this.shift(() => element.getBoundingClientRect(), scope)
-    this.pinned.set(element, shift)
+  private position(element: Element, scope: PinScope, slot?: HTMLSlotElement): Shift {
+    // Absolute boxes whose containing block is beyond the same slot share its
+    // displacement. Keep measuring it until the last visible member leaves.
+    let pin = slot && this.projected.get(slot)
+    if (!pin) {
+      pin = { shift: this.shift(() => element.getBoundingClientRect(), scope) }
+      if (slot) {
+        pin.visible = new Set()
+        this.projected.set(slot, pin)
+      }
+    }
+    this.pinned.set(element, pin)
     // Fixed and sticky ancestors can move independently of their scroll roots.
     // Only track those near the viewport, measuring once on either crossing.
     this.observer ??= new IntersectionObserver(entries => {
       if (!this.observer) return
       for (const entry of entries) {
-        const target = this.pinned.get(entry.target)!
+        const { shift: target, visible } = this.pinned.get(entry.target)!
+        if (visible) {
+          if (entry.isIntersecting) visible.add(entry.target)
+          else if (!visible.delete(entry.target) || visible.size) continue
+        }
         if (entry.isIntersecting) target.scope.show(target)
         else if (!target.scope.hide(target)) continue
         this.pending.add(target)
@@ -278,7 +293,7 @@ export class MarkerScroll {
       this.schedule()
     })
     this.observer.observe(element)
-    return shift
+    return pin.shift
   }
 
   private scroller(element: Element | Window, parent?: Shift, matrix?: DOMMatrixReadOnly) {
@@ -329,7 +344,7 @@ export class MarkerScroll {
         box = container?.contents ?? this.scroller(window)
         if (crossesSlot) {
           const projected = this.coordinates(nearestSlot).contents
-          if (projected !== box) box = this.position(element, projected.scope)
+          if (projected !== box) box = this.position(element, projected.scope, nearestSlot)
         }
       } else if (htmlBox && !crossesSlot) {
         box = this.position(element, container?.contents.scope ?? new PinScope())
