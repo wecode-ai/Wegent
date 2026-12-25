@@ -835,3 +835,17 @@ async fn personal_detail_reads_context_then_relatives_and_participants_without_a
     assert_eq!(error.status(), StatusCode::NOT_FOUND);
     assert_eq!(server.queries().len(), 7);
 }
+
+#[test]
+fn round_assignee_and_owning_group_can_coexist_only_with_current_coordination() {
+    let mut item = user_id_item(0, 7);
+    let meta = metadata(json!({"collaboration_group":{"id":"2780179","name":"Team"}}));
+    let group = (Some("2780179".to_string()), Some("Team".to_string()));
+    assert_eq!(group_ownership(&item, &meta, false), group);
+    item.assignee_agent_id = Some("dev".into());
+    assert_eq!(group_ownership(&item, &meta, true), group);
+    assert_eq!(group_ownership(&item, &meta, false), (None, None));
+    let human = user_id_item(8, 7);
+    assert_eq!(group_ownership(&human, &meta, true), group);
+    assert_eq!(group_ownership(&human, &meta, false), (None, None));
+}
