@@ -5,6 +5,29 @@ use crate::runtime_work::lifecycle::{native_execution_state, settle_native_execu
 use command_journal::CommandState;
 
 impl RuntimeWorkRpcHandler {
+    // Restart can discard a queued worktree turn before the first queue
+    // commit. Only a released, never-started command proves non-delivery.
+    pub(in crate::runtime_work::handler) fn ci_command_discarded(
+        &self,
+        task: &str,
+        operation: &str,
+    ) -> bool {
+        self.command_journal
+            .lock()
+            .expect("command journal poisoned")
+            .get(&command_journal::key(task, operation))
+            .is_some_and(|command| {
+                command.native.is_none()
+                    && command.resource_event_keys.is_empty()
+                    && (command.state == CommandState::Cancelled
+                        || (command.state == CommandState::Queued
+                            && ci::is_ci_input(&command.turn.request)
+                            && command.turn.request.extra["resource_event_keys"]
+                                .as_array()
+                                .is_some_and(|keys| !keys.is_empty())))
+            })
+    }
+
     pub(in crate::runtime_work::handler) async fn remove_queued_ci_command(
         &self,
         task: &str,

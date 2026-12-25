@@ -122,7 +122,9 @@ function managerToolEvents(body, toolName, toolCallId, argumentsValue) {
   ) {
     const selection = selectToolSearch(body, toolName)
     selection.codeMode.input = [
-      'if (ALL_TOOLS.some(tool => /(^|__)wework_control__/.test(tool.name))) throw new Error("Project manager exposed personal event subscriptions through wework_control")',
+      'const SCOPED_CONTROL_EVENTS = new Set(["list_connection_event_providers", "list_connection_event_resources", "subscribe_connection_events", "list_connection_event_subscriptions", "cancel_connection_event_subscription"])',
+      'const forbiddenControlTools = ALL_TOOLS.filter(tool => /(^|__)wework_control__/.test(tool.name) && !SCOPED_CONTROL_EVENTS.has(tool.name.split("__").pop()))',
+      'if (forbiddenControlTools.length > 0) throw new Error(`Project manager exposed personal control tools through wework_control: ${forbiddenControlTools.map(tool => tool.name).join(",")}`)',
       selection.codeMode.input,
     ].join('\n')
     return { mode: 'search', events: toolSearchResponseEvents(searchCallId, selection) }
@@ -1104,9 +1106,9 @@ export async function createDesktopScenario({
           { taskId: initialManagerTaskId, subscriptionKey: `${MARKER}_cancel` },
           REMOTE_DOCKER_DEVICE_ID
         )
-        assert.equal(denied.ok, false, 'Project manager accepted personal event control')
+        assert.equal(denied.ok, false, 'Cancelling an unknown manager subscription must fail')
         assert.equal(denied.error?.code, 'invalid_event_subscription')
-        assert.equal(denied.error?.message, 'Conversation no longer permits personal control')
+        assert.equal(denied.error?.message, 'Subscription not found in this conversation')
       })
 
       await captureScreenshot(

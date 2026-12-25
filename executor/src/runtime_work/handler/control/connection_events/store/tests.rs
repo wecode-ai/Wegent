@@ -467,7 +467,9 @@ fn task_projection_releases_delivered_snapshots_without_deleting_receipts() {
     let connection = open(&path).unwrap();
     connection
         .execute_batch(
-            "DROP INDEX records_task_projection;
+            "DROP INDEX records_ci_settlement;
+             DROP INDEX records_task_binding;
+             DROP INDEX records_task_projection;
              DROP INDEX records_task_active;
              WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<2000)
              INSERT INTO records
@@ -480,11 +482,45 @@ fn task_projection_releases_delivered_snapshots_without_deleting_receipts() {
     prepare_existing(&path).unwrap();
 
     let connection = open(&path).unwrap();
+    connection
+        .execute(
+            "INSERT INTO records SELECT section, 'cancel-' || id,
+        json_object('status','cancelled','cloud_cancel_pending',json('true'),'ci_binding','prior'),
+        'other',source,'cancelled',NULL,cloud,1,'null',0,0,0,0,stop_attempt
+        FROM records WHERE id LIKE 'receipt-%'",
+            [],
+        )
+        .unwrap();
+    let mut pending = connection.prepare(PENDING_CI_SQL).unwrap();
+    assert!(!pending
+        .query_row(["other"], |row| row.get::<_, bool>(0))
+        .unwrap());
+    assert!(pending.get_status(StatementStatus::VmStep) < 200);
+    connection.execute("UPDATE records SET value=json_set(value,'$.ci_settlement_pending',json('true')) WHERE id='cancel-receipt-1'", []).unwrap();
+    assert!(has_pending_ci_settlement(&path, "other").unwrap());
+    read(&path, Scope::TaskBinding("other", None), |state| {
+        assert!(state["operations"].as_object().unwrap().is_empty());
+        Ok(())
+    })
+    .unwrap();
     let mut active = connection.prepare(ACTIVE_TASK_WAITS_SQL).unwrap();
     assert!(!active.exists(["task"]).unwrap());
     assert!(
         active.get_status(StatementStatus::VmStep) < 200,
         "role cancellation must not scan completed delivery receipts"
+    );
+    let mut active = connection.prepare(ACTIVE_TASK_WAITS_SQL).unwrap();
+    assert_eq!(
+        active
+            .query_map(["other"], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap(),
+        ["cancel-receipt-1"]
+    );
+    assert!(
+        active.get_status(StatementStatus::VmStep) < 200,
+        "role cancellation must skip pending cloud acknowledgements"
     );
     let mut projection = connection.prepare(TASK_PROJECTION_SQL).unwrap();
     assert_eq!(
@@ -651,6 +687,7 @@ fn issue_assignment_receipts_follow_ci_settlement() {
         ("cancelled", "cancelled", "late_queued"),
         ("cancelled", "cancelled", "late_sole"),
         ("cancelled", "cancelled", "late_worktree"),
+        ("delivered", "failed", "discarded"),
         ("cancelled", "cancelled", "visible"),
         ("cancelled", "cancelled", "replace"),
         ("cancelled", "cancelled", "next_replace"),
@@ -736,7 +773,7 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
         .build()
         .unwrap();
     check_receipt(&handler, "running");
-    if late || finish_at == "visible" {
+    if late || matches!(finish_at, "visible" | "discarded") {
         runtime.block_on(late_waits::close(
             &handler,
             wait,
@@ -925,7 +962,11 @@ fn verify_issue_ci_receipt(terminal: &str, expected: &str, finish_at: &str) {
     check_receipt(&handler, late_waits::receipt(finish_at, expected));
     let settled = handler.store.get_task("caller").unwrap();
     let result = &settled.runtime_handle["standInResult"];
-    if terminal == "delivered" {
+    if finish_at == "discarded" {
+        assert_eq!(result["status"], "failed");
+        assert_eq!(result["ciDeliveryRejected"], true);
+        assert_eq!(result["errorCode"], "ci_command_discarded");
+    } else if terminal == "delivered" {
         if finish_at != "before" {
             assert_eq!(result["businessOutcome"], "unconfirmed");
             assert_eq!(result["reportOnly"], false);
@@ -964,7 +1005,7 @@ fn goal_cancellation_cannot_be_overwritten_by_an_earlier_ci_projection() {
         root.path().to_string_lossy().into_owned(),
         "Issue".into(),
     );
-    link.runtime_handle = json!({"origin":{"type":"stand_in_task","deviceId":handler.device_id}});
+    link.runtime_handle = json!({"origin":{"type":"stand_in_task","sourceTaskId":"parent","deviceId":handler.device_id}});
     let wait = json!({"task_id":task,"device_id":handler.device_id,"status":"armed",
         "ci_binding":ci::binding(&link).unwrap(),"wait_for_event":true,
         "waiting_goal":{"objective":"Check build"}});

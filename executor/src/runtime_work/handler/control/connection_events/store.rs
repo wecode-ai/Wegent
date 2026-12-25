@@ -17,9 +17,12 @@ const TASK_PROJECTION_SQL: &str = "SELECT section,id,metadata FROM records
 const ACTIVE_TASK_WAITS_SQL: &str =
     "SELECT section,id,value FROM records INDEXED BY records_task_active
     WHERE section='operations' AND active=1 AND task=?1
-    AND (status IN ('preparing','armed','pending')
-         OR (expires IS NULL AND status IN ('needs_attention','cancelled','delivered')
-             AND json_extract(value,'$.ci_settlement_pending')=1))";
+    AND status IN ('preparing','armed','pending')
+    UNION ALL
+    SELECT section,id,value FROM records INDEXED BY records_ci_settlement
+    WHERE section='operations' AND active=1 AND task=?1 AND expires IS NULL
+    AND status IN ('needs_attention','cancelled','delivered')
+    AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_settlement_pending')=1 ELSE 0 END";
 
 // Keep receipts without public metadata outside the projection index.
 const TASK_OPERATION_INDEXES: &str = "
@@ -28,6 +31,13 @@ const TASK_OPERATION_INDEXES: &str = "
         WHERE section='operations';
     CREATE INDEX IF NOT EXISTS records_task_active
         ON records(task,status) WHERE section='operations' AND active=1;
+    CREATE INDEX IF NOT EXISTS records_ci_settlement
+        ON records(task) WHERE section='operations' AND active=1 AND expires IS NULL
+        AND status IN ('needs_attention','cancelled','delivered')
+        AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_settlement_pending')=1 ELSE 0 END;
+    CREATE INDEX IF NOT EXISTS records_task_binding
+        ON records(task,CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_binding') END)
+        WHERE section='operations';
     CREATE INDEX IF NOT EXISTS records_task_projection
         ON records(section,task,status)
         WHERE section='operations' AND metadata<>'null';";
@@ -35,6 +45,9 @@ const TASK_OPERATION_INDEXES: &str = "
 pub(super) enum Scope<'a> {
     Row(&'a str, &'a str),
     Task(&'a str),
+    TaskBinding(&'a str, Option<&'a str>),
+    MergeWaits(&'a str, &'a str),
+    Replacement(&'a str, String),
     AwaitingEvent(&'a str),
     ActiveTaskWaits(&'a str),
     Waiting(&'a str),
@@ -266,6 +279,13 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
     let (sql, args): (&str, Vec<&dyn rusqlite::ToSql>) = match &scope {
         Scope::Row(section, id) => ("SELECT section,id,value FROM records WHERE section=?1 AND id=?2", vec![section,id]),
         Scope::Task(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1", vec![task]),
+        Scope::TaskBinding(task, binding) => ("SELECT section,id,value FROM records INDEXED BY records_task_binding
+            WHERE section='operations' AND task=?1 AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_binding') END IS ?2", vec![task,binding]),
+        Scope::MergeWaits(task, id) => ("SELECT section,id,value FROM records WHERE section='operations' AND id=?2
+            UNION ALL SELECT section,id,value FROM records INDEXED BY records_task_active
+            WHERE section='operations' AND task=?1 AND active=1 AND status IN ('preparing','armed','pending') AND id<>?2", vec![task,id]),
+        Scope::Replacement(id, old) => ("SELECT section,id,value FROM records WHERE section='operations'
+            AND id IN (SELECT value FROM json_each(?2) UNION ALL SELECT ?1)", vec![id,old]),
         Scope::AwaitingEvent(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed')", vec![task]),
         Scope::ActiveTaskWaits(task) => (ACTIVE_TASK_WAITS_SQL, vec![task]),
         Scope::TaskProjection(task) => (TASK_PROJECTION_SQL, vec![task]),
@@ -310,18 +330,16 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
     Ok(state)
 }
 
-// The active task index excludes historical deliveries. Do not load active
-// provider snapshots just to find out whether projection repair is needed.
+// Cloud cancellations stay active until acknowledged. They are not settlement work.
+const PENDING_CI_SQL: &str =
+    "SELECT EXISTS(SELECT 1 FROM records INDEXED BY records_ci_settlement
+     WHERE section='operations' AND active=1 AND task=?1 AND expires IS NULL
+       AND status IN ('needs_attention','cancelled','delivered')
+       AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_settlement_pending')=1 ELSE 0 END)";
+
 pub(super) fn has_pending_ci_settlement(path: &Path, task: &str) -> Result<bool, AppIpcError> {
     open(path)?
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM records INDEXED BY records_task_active
-         WHERE section='operations' AND active=1 AND task=?1
-         AND status IN ('needs_attention','cancelled','delivered') AND expires IS NULL
-         AND json_extract(value,'$.ci_settlement_pending')=1)",
-            [task],
-            |row| row.get(0),
-        )
+        .query_row(PENDING_CI_SQL, [task], |row| row.get(0))
         .map_err(storage)
 }
 
@@ -559,9 +577,9 @@ fn has_task_operation_indexes(connection: &Connection) -> Result<bool, AppIpcErr
     connection
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='index'
-               AND name IN ('records_task_operation', 'records_task_projection', 'records_task_active')",
+               AND name IN ('records_task_operation', 'records_task_projection', 'records_task_active','records_ci_settlement','records_task_binding')",
             [],
-            |row| row.get::<_, i64>(0).map(|count| count == 3),
+            |row| row.get::<_, i64>(0).map(|count| count == 5),
         )
         .map_err(storage)
 }

@@ -29,13 +29,10 @@ pub(super) fn denied() -> AppIpcError {
 
 pub(in crate::runtime_work::handler) fn is_ci_input(request: &ExecutionRequest) -> bool {
     request.extra.contains_key("resource_event_keys")
-        && request.extra.get("origin").is_some_and(|origin| {
-            origin["initiatedBy"] == "stand_in"
-                && matches!(
-                    origin["type"].as_str(),
-                    Some("issue_dispatch" | "stand_in_task")
-                )
-        })
+        && request
+            .extra
+            .get("origin")
+            .is_some_and(workbench_control::delegated_ci_origin)
 }
 
 // The queue and the subscription journal commit separately. Keep a
@@ -72,9 +69,7 @@ pub(super) fn settlement_status(record: &Value) -> Option<&'static str> {
 // Keep this proof local. A cloud snapshot alone cannot attest to a delegated attempt.
 pub(super) fn binding(link: &RuntimeTaskLink) -> Option<Value> {
     let origin = &link.runtime_handle["origin"];
-    if origin["type"] != "stand_in_task"
-        && !(origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in")
-    {
+    if !workbench_control::delegated_ci_origin(origin) {
         return None;
     }
     // A comment can reuse an assignment and change trigger fields between turns.
@@ -160,11 +155,39 @@ pub(super) fn same_scope(record: &Value, link: &RuntimeTaskLink) -> bool {
     record.get("ci_binding") == binding(link).as_ref()
 }
 
+pub(super) fn matches_task_scope(record: &Value, link: &RuntimeTaskLink) -> bool {
+    if record.get("ci_binding").is_some() {
+        bound(record, link)
+    } else {
+        binding(link).is_none()
+    }
+}
+
 pub(in crate::runtime_work::handler) fn bound(record: &Value, link: &RuntimeTaskLink) -> bool {
     record["task_id"] == link.local_task_id
         && record["device_id"] == link.runtime_handle["origin"]["deviceId"]
         && record["ci_binding"].is_string()
         && same_scope(record, link)
+}
+
+// refresh_stand_in_confirmation can tighten confirmation on a continuation.
+// No other origin change, including relaxing confirmation, belongs to this wait.
+fn matches_ci_origin(request: &ExecutionRequest, saved: &Value) -> bool {
+    let Some(actual) = request.extra.get("origin") else {
+        return false;
+    };
+    if actual == saved {
+        return true;
+    }
+    if actual["askBeforeAct"] != true
+        || !matches!(saved.get("askBeforeAct"), None | Some(Value::Bool(false)))
+        || !saved.is_object()
+    {
+        return false;
+    }
+    let mut stricter = saved.clone();
+    stricter["askBeforeAct"] = json!(true);
+    actual == &stricter
 }
 
 impl RuntimeWorkRpcHandler {
@@ -204,7 +227,7 @@ impl RuntimeWorkRpcHandler {
             || context.task_id != link.local_task_id
             || context.device_id != self.device_id
             || !roles::owned_role_task(link, user, &self.device_id)
-            || context.request.extra.get("origin") != saved.get("origin")
+            || !matches_ci_origin(&context.request, &saved["origin"])
             || context.request.extra.get("standInDelegation")
                 != saved["executionRequest"].get("standInDelegation")
             || binding(link).is_none()
@@ -219,12 +242,13 @@ impl RuntimeWorkRpcHandler {
         request: &ExecutionRequest,
         link: &RuntimeTaskLink,
     ) -> Result<ControlContext, AppIpcError> {
-        let context = ControlContext::for_event_tools(request)
-            .ok_or_else(|| invalid("Conversation no longer permits personal control"))?;
+        let context = ControlContext::for_connection_events(request).ok_or_else(|| {
+            invalid("Conversation no longer permits connection event subscriptions")
+        })?;
         if context.ci_only() {
             self.check_ci_caller(&context, link)?;
         } else {
-            self.validate_control_context(&context)?;
+            self.validate_connection_events_context(&context)?;
         }
         Ok(context)
     }
@@ -238,7 +262,7 @@ impl RuntimeWorkRpcHandler {
             .store
             .read_task(task, RuntimeTaskLink::shell_execution_snapshot)
             .ok_or_else(denied)?;
-        if request.extra.get("origin") != link.runtime_handle.get("origin")
+        if !matches_ci_origin(request, &link.runtime_handle["origin"])
             || request.extra.get("standInDelegation")
                 != link.runtime_handle["executionRequest"].get("standInDelegation")
         {

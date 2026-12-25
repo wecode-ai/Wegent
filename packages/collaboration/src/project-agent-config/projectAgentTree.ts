@@ -8,23 +8,33 @@ import type { ProjectAgentConfigurationRecord as Agent } from './model'
 type Roster = Pick<CollaborationGroup, 'leader' | 'members'> &
   Partial<Pick<CollaborationGroup, 'owner_type'>>
 
-export function projectAgentTree(
+export function projectAgentTree<T extends Roster>(
   agents: readonly Agent[],
-  groups: readonly Roster[],
+  groups: readonly T[],
   leaderId?: string | null
 ) {
   const { resolve } = projectAgentIndex(agents)
   const root = leaderId ? resolve(leaderId) : undefined
   const children = new Map<string, Agent[]>()
   const assigned = new Set<string>()
-  for (const { leader, members, owner_type } of groups) {
-    if (leader.kind !== 'agent') continue
-    const parent = resolve(leader.id, owner_type)
-    if (!parent) continue
-    for (const member of members) {
+  const duties = new Map<string, { group: T; index: number }[]>()
+  const addDuty = (agent: Agent, group: T, index: number) => {
+    if (group.owner_type !== 'project') return
+    const entry = { group, index }
+    const existing = duties.get(agent.id)
+    if (existing) existing.push(entry)
+    else duties.set(agent.id, [entry])
+  }
+  for (const group of groups) {
+    const { leader, members, owner_type } = group
+    const parent = leader.kind === 'agent' ? resolve(leader.id, owner_type) : undefined
+    if (parent) addDuty(parent, group, -1)
+    for (const [index, member] of members.entries()) {
       if (member.kind !== 'agent') continue
       const child = resolve(member.id, owner_type)
-      if (!child || child === root || child === parent || assigned.has(child.id)) continue
+      if (!child || child === parent) continue
+      addDuty(child, group, index)
+      if (!parent || child === root || assigned.has(child.id)) continue
       assigned.add(child.id)
       const list = children.get(parent.id)
       if (list) list.push(child)
@@ -54,5 +64,5 @@ export function projectAgentTree(
   if (root) visit(root)
   for (const agent of agents) if (agent !== root && !assigned.has(agent.id)) visit(agent, root)
   for (const agent of agents) if (!position.has(agent.id)) visit(agent, root)
-  return { order, position }
+  return { order, position, duties }
 }

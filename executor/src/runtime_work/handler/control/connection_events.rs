@@ -402,7 +402,10 @@ impl RuntimeWorkRpcHandler {
         let scope = if superseded.is_empty() {
             event_store::Scope::Row("operations", id)
         } else {
-            event_store::Scope::Task(task)
+            event_store::Scope::Replacement(
+                id,
+                serde_json::to_string(superseded).map_err(|_| ci::projection_error())?,
+            )
         };
         let projected = event_store::update_and_read(
             &self.event_subscription_path(),
@@ -410,7 +413,18 @@ impl RuntimeWorkRpcHandler {
             |transaction, state| {
                 let mut replaced_owner = None;
                 for old_id in superseded {
-                    let old = &mut state["operations"][*old_id];
+                    let old = state["operations"]
+                        .get_mut(*old_id)
+                        .ok_or_else(ci::projection_error)?;
+                    if old["task_id"] != task
+                        || old.get("ci_binding") != record.get("ci_binding")
+                        || !matches!(
+                            old["status"].as_str(),
+                            Some("preparing" | "armed" | "pending")
+                        )
+                    {
+                        return Err(ci::projection_error());
+                    }
                     if observed
                         .as_ref()
                         .is_some_and(|waits| waits[*old_id] == true)
@@ -609,6 +623,9 @@ impl RuntimeWorkRpcHandler {
         operation: &str,
         args: Value,
     ) -> Result<Value, AppIpcError> {
+        if !context.ci_only() && context.request.extra.contains_key("standInDelegation") {
+            return Err(ci::denied());
+        }
         if context.ci_only() {
             if !context.permits_ci(operation) {
                 return Err(ci::denied());
@@ -660,10 +677,8 @@ impl RuntimeWorkRpcHandler {
             .store
             .read_task(task, RuntimeTaskLink::shell_execution_snapshot)
             .ok_or_else(|| invalid("Conversation not found"))?;
-        if !context.ci_only() {
-            self.authorize_control_target(context, &link).await?;
-        }
         if operation == "start_temporary_connection" {
+            self.authorize_control_target(context, &link).await?;
             return self
                 .start_temporary_connection(
                     task,
@@ -672,6 +687,10 @@ impl RuntimeWorkRpcHandler {
                     &scope,
                 )
                 .await;
+        }
+        if !context.ci_only() {
+            self.authorize_connection_event_target(context, &link)
+                .await?;
         }
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
@@ -682,7 +701,7 @@ impl RuntimeWorkRpcHandler {
             let binding = ci::binding(&link);
             return event_store::read(
                 &self.event_subscription_path(),
-                event_store::Scope::Task(task),
+                event_store::Scope::TaskBinding(task, binding.as_ref().and_then(Value::as_str)),
                 |state| {
                     Ok(
                         json!({"items":state["operations"].as_object().unwrap().values().filter(|record| record.get("ci_binding") == binding.as_ref()).map(public_subscription).collect::<Vec<_>>()}),
@@ -708,7 +727,7 @@ impl RuntimeWorkRpcHandler {
                         .ok_or_else(|| invalid("Subscription not found in this conversation"))
                 },
             )?;
-            if context.ci_only() && !ci::bound(&record, &link) {
+            if !ci::matches_task_scope(&record, &link) {
                 return Err(ci::denied());
             }
             record["status"] = json!("cancelled");
@@ -724,7 +743,7 @@ impl RuntimeWorkRpcHandler {
         }
         let filter = conditions::resolve(&args)?;
         let scope = if args["git_wait"] == "merge" {
-            event_store::Scope::Task(task)
+            event_store::Scope::MergeWaits(task, &id)
         } else {
             event_store::Scope::Row("operations", &id)
         };
@@ -1016,6 +1035,19 @@ impl RuntimeWorkRpcHandler {
         }
         if settling {
             ci::settlement_status(&record).ok_or_else(ci::projection_error)?;
+            if record["status"] == "delivered" && !record["reused_operation_id"].is_string() {
+                if let Some(operation) = record["operation_id"]
+                    .as_str()
+                    .filter(|op| self.ci_command_discarded(task, op))
+                {
+                    self.remove_queued_ci_command(task, operation, &record)
+                        .await?;
+                    record["status"] = json!("needs_attention");
+                    record["delivery_rejected"] = json!(true);
+                    record["error_code"] = json!("ci_command_discarded");
+                    return self.save_event_subscription(id, &record);
+                }
+            }
             // This receipt is already projected. The outstanding sibling will
             // project its own closure, including after an interrupted write.
             if !cancelling

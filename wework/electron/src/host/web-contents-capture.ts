@@ -59,6 +59,44 @@ export async function captureWebContentsDataUrl(
   throw new HostCapabilityError('e2e_capture_failed', failures.join('; '))
 }
 
+/** Document-space clipping avoids scrolling the live page and repeating fixed elements. */
+export function captureDocument(contents: WebContentsCaptureTarget, clip?: CaptureRect) {
+  return withDebuggerSession(contents, async session => {
+    const { cssContentSize } = await session.sendCommand('Page.getLayoutMetrics')
+    const rect = clip ?? {
+      x: 0,
+      y: 0,
+      width: Math.ceil(cssContentSize.width),
+      height: Math.ceil(cssContentSize.height),
+    }
+    const { x, y, width, height } = rect
+    if (
+      ![x, y, width, height].every(Number.isSafeInteger) ||
+      x < 0 ||
+      y < 0 ||
+      width < 1 ||
+      height < 1 ||
+      x + width > Math.ceil(cssContentSize.width) ||
+      y + height > Math.ceil(cssContentSize.height)
+    ) {
+      throw new Error('The screenshot region must lie inside the document.')
+    }
+    if (width * height > 32000000 || width > 32767 || height > 32767)
+      throw new Error('The screenshot exceeds the image budget. Choose a smaller region.')
+    const { data } = await withCaptureTimeout(
+      session.sendCommand('Page.captureScreenshot', {
+        format: 'png',
+        captureBeyondViewport: true,
+        fromSurface: true,
+        clip: { x, y, width, height, scale: 1 },
+      }),
+      'Page.captureScreenshot'
+    )
+    if (typeof data !== 'string' || !data) throw new Error('The screenshot is empty.')
+    return { dataUrl: 'data:image/png;base64,' + data, region: rect }
+  })
+}
+
 async function captureDebugger(
   contents: WebContentsCaptureTarget,
   fromSurface: boolean,

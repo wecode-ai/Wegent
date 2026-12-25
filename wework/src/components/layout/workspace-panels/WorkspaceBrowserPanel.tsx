@@ -1,4 +1,7 @@
 import { useState } from 'react'
+import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { BrowserPinnedExtensions } from '@/features/browser-tabs/BrowserExtensions'
+import { useBrowserPageTools } from '@/features/browser-tabs/BrowserPageTools'
 import { DshBrowserPageSurface } from '@/features/dsh-runtime/DshBrowserPageSurface'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
@@ -16,6 +19,7 @@ import { navigateTo } from '@/lib/navigation'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import { cn } from '@/lib/utils'
 import { deviceSurfaceExtension } from '@extensions/device-surface'
+import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ArrowLeft,
@@ -47,6 +51,7 @@ import {
 } from './workspaceBrowserPanelChrome'
 import {
   getFallbackBrowserTitle,
+  hasQueuedBrowserAnnotationTweaks,
   shouldShowAgentState,
   type BrowserStateUpdate,
   type WorkspaceBrowserPanelProps,
@@ -63,12 +68,28 @@ export function WorkspaceBrowserTabPanel(props: WorkspaceBrowserPanelProps) {
   )
 }
 
+function browserFailureKey(code: number) {
+  if (code === -10000) return 'workbench.browser_error_crash'
+  if (code === -106) return 'workbench.browser_error_offline'
+  if (code === -105 || code === -137) return 'workbench.browser_error_dns'
+  if (code === -7 || code === -118) return 'workbench.browser_error_timeout'
+  if (code === -102) return 'workbench.browser_error_refused'
+  if (code <= -200 && code >= -299) return 'workbench.browser_error_certificate'
+  return 'workbench.browser_navigation_failed_desc'
+}
 const EMPTY_COMMENT_CONTEXTS: NonNullable<WorkspaceBrowserPanelProps['codeCommentContexts']> = []
 function WorkspaceBrowserSession({
   active,
   expanded = false,
   hideToolbar = false,
   label = 'workspace-browser',
+  ownerLabel,
+  tabTitle,
+  suggestTabs,
+  onCloseBrowserTab,
+  onSelectTabIndex,
+  onMediaChange,
+  onDocumentChange,
   transferFromLabel,
   transferredNativeLabel,
   transferredUrl,
@@ -77,6 +98,7 @@ function WorkspaceBrowserSession({
   codeCommentCount = 0,
   codeCommentContexts = EMPTY_COMMENT_CONTEXTS,
   browserAnnotationCommand,
+  onAttachBrowserImage,
   onAddCodeComment,
   onReplaceBrowserCodeComments,
   onRemoveBrowserCodeComments,
@@ -95,6 +117,11 @@ function WorkspaceBrowserSession({
       expanded,
       hideToolbar,
       label,
+      ownerLabel,
+      onCloseBrowserTab,
+      onSelectTabIndex,
+      onMediaChange,
+      onDocumentChange,
       transferFromLabel,
       transferredNativeLabel,
       transferredUrl,
@@ -103,6 +130,7 @@ function WorkspaceBrowserSession({
       codeCommentCount,
       codeCommentContexts,
       browserAnnotationCommand,
+      onAttachBrowserImage,
       onAddCodeComment,
       onReplaceBrowserCodeComments,
       onRemoveBrowserCodeComments,
@@ -120,6 +148,7 @@ function WorkspaceBrowserSession({
     occlusionSnapshot,
     address,
     currentUrl,
+    documentId,
     pageUrl,
     status,
     canGoBack,
@@ -131,6 +160,7 @@ function WorkspaceBrowserSession({
     annotationRevision,
     annotationRuntimeRevision,
     annotationOriginalView,
+    unresolvedAnnotationCount,
     discardDialogOpen,
     discardingAnnotations,
     originalViewHeld,
@@ -152,6 +182,7 @@ function WorkspaceBrowserSession({
     findQuery,
     findResult,
     findUnavailable,
+    bookmarkDialogRequest,
     deviceToolbar,
     deviceVisualRect,
   } = state
@@ -188,6 +219,7 @@ function WorkspaceBrowserSession({
     handleDeviceResizeStart,
     handleDeviceResizeMove,
     handleDeviceResizeEnd,
+    handleBrowserKeyDown,
   } = source.actions
   const setAddress = (value: BrowserStateUpdate<'address'>) => source.set('address', value)
   const setError = (value: BrowserStateUpdate<'error'>) => source.set('error', value)
@@ -212,10 +244,20 @@ function WorkspaceBrowserSession({
   const embeddedBrowserOccluded =
     browserOcclusion.overlayIds.size > 0 ||
     (active && Boolean(currentUrl) && browserOcclusion.documentOverlayOccluded)
-  const hasQueuedTweaks = annotations.some(annotation => annotation.designChanges.length > 0)
+  const hasQueuedTweaks = hasQueuedBrowserAnnotationTweaks(annotations)
   const originalViewEnabled = annotationMode && hasQueuedTweaks && originalViewHeld
   const canUsePageFind = Boolean(activePageUrl) && !internalExtensionPage
   const hideDownloadsTrigger = hideToolbar || (annotationMode && !internalExtensionPage)
+  const pageTools = useBrowserPageTools({
+    active: active && embeddedBrowserAvailable && !hideDownloadsTrigger && !internalExtensionPage,
+    documentId,
+    url: activePageUrl,
+    title: tabTitle,
+    label,
+    bookmarkRequest: bookmarkDialogRequest,
+    open: submitAddress,
+  })
+  const loadingPage = status === 'loading' && embeddedBrowserAvailable
   const browserDownloads = (
     <BrowserDownloads
       active={active}
@@ -239,20 +281,33 @@ function WorkspaceBrowserSession({
       }}
     />
   )
+  useDOMEvent(
+    'window',
+    'wework:browser-reload-request',
+    event => {
+      if (!active || (event as CustomEvent<string>).detail !== label) return
+      event.preventDefault()
+      if (activePageUrl) handleReload(false)
+    },
+    { enabled: active }
+  )
   return (
     <div
       ref={bindPanel}
       data-testid="workspace-browser-panel"
       data-embedded-browser-label={label}
+      data-browser-page-active={activePageUrl && !internalExtensionPage ? 'true' : undefined}
       data-browser-annotation-original-view={annotationOriginalView}
       data-browser-annotation-revision={annotationRevision}
       data-browser-annotation-runtime-revision={annotationRuntimeRevision}
+      onKeyDown={handleBrowserKeyDown}
       className={cn(
         'relative flex h-full min-h-0 w-full flex-col bg-background text-text-primary',
         !active && 'hidden'
       )}
     >
-      {annotationMode && !internalExtensionPage ? (
+      {/* Background research tabs keep their session and native guest. Defer toolbar controls until shown. */}
+      {!active && openRequest?.background ? null : annotationMode && !internalExtensionPage ? (
         <div className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--color-browser-annotation-border)] bg-[var(--color-browser-annotation-surface)] px-2 text-sm text-text-primary">
           <BrowserToolbarButton
             testId="workspace-browser-annotation-close-button"
@@ -343,17 +398,28 @@ function WorkspaceBrowserSession({
             <ArrowRight className="h-4 w-4" />
           </BrowserToolbarButton>
           <BrowserToolbarButton
-            testId="workspace-browser-reload-button"
-            label={t('workbench.browser_reload')}
-            disabled={!activePageUrl || status === 'loading'}
-            onClick={handleReload}
+            testId={
+              loadingPage ? 'workspace-browser-stop-button' : 'workspace-browser-reload-button'
+            }
+            label={
+              loadingPage ? t('workbench.browser_profile_stop') : t('workbench.browser_reload')
+            }
+            disabled={!activePageUrl && !loadingPage}
+            onClick={
+              loadingPage
+                ? () =>
+                    void runBrowserCommand(() => invokeDesktopHost<void>('browser.stop', { label }))
+                : () => handleReload()
+            }
           >
-            <RotateCw className="h-4 w-4" />
+            {loadingPage ? <X className="h-4 w-4" /> : <RotateCw className="h-4 w-4" />}
           </BrowserToolbarButton>
           <BrowserAddressBar
             active={active}
             address={address}
             historyAvailable={embeddedBrowserAvailable}
+            fullUrl={pageTools.fullUrl}
+            suggestTabs={suggestTabs}
             inputRef={bindAddressInput}
             onChange={setAddress}
             onFocus={() => source.setAddressEditing(true)}
@@ -365,6 +431,9 @@ function WorkspaceBrowserSession({
             onNavigate={submitAddress}
           />
           {browserDownloads}
+          {embeddedBrowserAvailable && !internalExtensionPage && (
+            <BrowserPinnedExtensions active={active} />
+          )}
           <BrowserToolbarButton
             testId="workspace-browser-annotate-button"
             label={t('workbench.browser_annotation_start')}
@@ -403,6 +472,7 @@ function WorkspaceBrowserSession({
                   testId: 'workspace-browser-more-separator-find',
                   separator: true,
                 },
+                ...(!internalExtensionPage ? pageTools.items : []),
                 {
                   label: deviceToolbar.isEnabled
                     ? t('workbench.browser_device_toolbar_hide')
@@ -460,6 +530,16 @@ function WorkspaceBrowserSession({
           ) : null}
         </div>
       )}
+      {annotationMode && unresolvedAnnotationCount > 0 && (
+        <div
+          role="status"
+          data-testid="browser-annotation-unresolved"
+          className="shrink-0 px-3 py-2 text-sm text-text-secondary"
+        >
+          {t('workbench.browser_annotation_lost', { count: unresolvedAnnotationCount })}
+        </div>
+      )}
+      {pageTools.content}
       {active && findOpen && canUsePageFind && !annotationMode ? (
         <BrowserFindBar
           ownerLabel={label}
@@ -515,27 +595,41 @@ function WorkspaceBrowserSession({
       {shouldShowAgentState(agentState) ? (
         <div
           data-testid="workspace-browser-agent-status"
-          className="flex h-9 shrink-0 items-center gap-2 border-b border-border bg-surface px-3 text-xs text-text-secondary"
+          className={cn(
+            'flex shrink-0 items-center gap-2 border-b border-border bg-surface px-3 text-xs text-text-secondary',
+            agentState?.approval ? 'flex-wrap py-2' : 'h-9'
+          )}
         >
           {agentState?.status === 'paused' ? (
             <Pause className="h-3.5 w-3.5 shrink-0 text-text-muted" />
           ) : (
             <CircleAlert className="h-3.5 w-3.5 shrink-0 text-warning wework:text-amber-600" />
           )}
-          <span className="min-w-0 flex-1 truncate">
+          <span
+            className={cn(
+              'min-w-0 flex-1',
+              agentState?.approval
+                ? 'max-h-32 basis-64 overflow-y-auto whitespace-pre-line [overflow-wrap:anywhere]'
+                : 'truncate'
+            )}
+            id={agentState?.approval?.approvalId}
+            role={agentState?.approval ? 'status' : undefined}
+            title={agentState ? agentStatusText(agentState) : undefined}
+          >
             {agentState ? agentStatusText(agentState) : null}
             {agentState?.approval ? (
-              <span className="ml-1 text-text-muted">{agentApprovalReason(agentState)}</span>
+              <span className="block text-text-primary">{agentApprovalReason(agentState)}</span>
             ) : null}
           </span>
           {agentState?.approval ? (
-            <>
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
               <ControlButton
                 variant="outline"
                 size="sm"
                 type="button"
                 data-testid="workspace-browser-agent-approval-approve-button"
                 data-approval-id={agentState.approval.approvalId}
+                aria-describedby={agentState.approval.approvalId}
                 className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 font-medium text-text-primary hover:bg-muted"
                 onClick={() => resolveAgentApproval(agentState.approval?.approvalId || '', true)}
               >
@@ -548,6 +642,7 @@ function WorkspaceBrowserSession({
                 type="button"
                 data-testid="workspace-browser-agent-approval-reject-button"
                 data-approval-id={agentState.approval.approvalId}
+                aria-describedby={agentState.approval.approvalId}
                 className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 font-medium text-text-primary hover:bg-muted"
                 onClick={() => resolveAgentApproval(agentState.approval?.approvalId || '', false)}
               >
@@ -565,7 +660,7 @@ function WorkspaceBrowserSession({
                 <Settings className="h-3.5 w-3.5" aria-hidden="true" />
                 {t('workbench.browser_agent_approval_settings')}
               </ControlButton>
-            </>
+            </div>
           ) : agentState?.status === 'needs_user' && agentState.errorCode === 'approval_expired' ? (
             <ControlButton
               variant="secondary"
@@ -579,17 +674,30 @@ function WorkspaceBrowserSession({
               {t('workbench.browser_agent_approval_settings')}
             </ControlButton>
           ) : agentState?.status === 'paused' ? (
-            <ControlButton
-              variant="outline"
-              size="sm"
-              type="button"
-              data-testid="workspace-browser-agent-resume-button"
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 font-medium text-text-primary hover:bg-muted"
-              onClick={() => setAgentControlPaused(false)}
-            >
-              <Play className="h-3.5 w-3.5" />
-              {t('workbench.browser_agent_resume')}
-            </ControlButton>
+            <>
+              {agentState.handoff === 'waiting' && (
+                <ControlButton
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="workspace-browser-handoff-cancel"
+                  onClick={() => setAgentControlPaused(true, true)}
+                >
+                  {t('workbench.browser_agent_approval_cancel')}
+                </ControlButton>
+              )}
+              <ControlButton
+                variant="outline"
+                size="sm"
+                type="button"
+                data-testid="workspace-browser-agent-resume-button"
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 font-medium text-text-primary hover:bg-muted"
+                onClick={() => setAgentControlPaused(false)}
+              >
+                <Play className="h-3.5 w-3.5" />
+                {t('workbench.browser_agent_resume')}
+              </ControlButton>
+            </>
           ) : null}
         </div>
       ) : null}
@@ -716,8 +824,17 @@ function WorkspaceBrowserSession({
                   {t('workbench.browser_navigation_failed_title')}
                 </p>
                 <p className="mt-2 max-w-md text-sm leading-[18px] text-text-secondary">
-                  {t('workbench.browser_navigation_failed_desc')}
+                  {t(browserFailureKey(navigationError.code))}
                 </p>
+                <ControlButton
+                  variant="outline"
+                  size="sm"
+                  data-testid="workspace-browser-retry"
+                  className="mt-4"
+                  onClick={() => handleReload()}
+                >
+                  {t('workbench.browser_history_retry')}
+                </ControlButton>
               </div>
             ) : null}
             {status === 'loading' && !navigationError && (

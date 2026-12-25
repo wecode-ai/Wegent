@@ -79,7 +79,8 @@ pub(super) async fn close(
     let operation =
         continuation_operation_id(&handler.device_id, "caller", "connection-event:checks");
     let replaced = matches!(finish_at, "replace" | "next_replace");
-    let worktree = finish_at == "late_worktree";
+    let discarded = finish_at == "discarded";
+    let worktree = finish_at == "late_worktree" || discarded;
     let sole = finish_at == "late_sole" || worktree;
     let queued = matches!(finish_at, "late_queued" | "visible") || sole;
     let visible = finish_at == "visible";
@@ -93,7 +94,9 @@ pub(super) async fn close(
             waiting.runtime_handle["standInResult"]["ciWaits"],
             json!({"checks":true})
         );
-        handler.save_event_subscription(other, &wait).unwrap();
+        if !discarded {
+            handler.save_event_subscription(other, &wait).unwrap();
+        }
     }
     if !replaced {
         let mut first = wait.clone();
@@ -166,6 +169,28 @@ pub(super) async fn close(
     let restored = sole.then(reopen);
     let handler = restored.as_ref().unwrap_or(handler);
     let pending = handler.store.get_task("caller").unwrap();
+    if discarded {
+        assert!(!ci::waiting(&pending));
+        assert_eq!(handler.queued_local_task_position("caller"), None);
+        assert_eq!(
+            pending.runtime_handle["standInResult"]["status"],
+            "waiting_ci"
+        );
+        handler
+            .dispatch_conversation_connection_events(true, false)
+            .await
+            .unwrap();
+        let link = handler.store.get_task("caller").unwrap();
+        assert_eq!(
+            link.runtime_handle["standInResult"]["errorCode"],
+            "ci_command_discarded"
+        );
+        assert!(read_runtime_turn_state(&handler.turn_queue_path)
+            .unwrap()
+            .queued_turns
+            .is_empty());
+        return;
+    }
     assert!(ci::waiting(&pending));
     assert_eq!(
         pending.runtime_handle["standInResult"]["status"],

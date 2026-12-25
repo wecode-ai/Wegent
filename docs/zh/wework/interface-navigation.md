@@ -111,6 +111,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 邀请智能体加入项目 | 智能体详情 → 邀请到项目，或项目设置 → 项目成员 → 邀请智能体 | 核对智能体、模型和运行环境。项目方可撤回或修改后重新申请。见[邀请智能体](./projects.md#agent-invitation) |
 | 审批与退出项目 | 智能体 → 我维护的 → 管理 → 项目与版本 | 查看和整单处理邀请、查看已加入的项目或退出。在权限与共享设置自动加入规则。 |
 | 邀请人员和委托事项 | 项目设置 → 项目成员 → 人员 / 智能体 | 云端项目管理者可邀请人员。选更多 → 委托事项可预填项目和负责人。见[项目成员](./projects.md#project-members) |
+| 调整项目工作方式 | 项目设置 → 项目成员 → 工作方式 → 和 AI 一起调整 | 管理者可以[查看项目分工](./projects.md#working-methods)，仅可编辑且未停用的智能体会在职责旁显示 **调整**。 |
 | 设置项目 Leader | 项目设置 → 项目成员 → 项目 Leader | 管理者可选择已启用的智能体，选 **未指定** 可清除。见[项目成员](./projects.md#project-members) |
 | 编辑项目智能体分工 | 智能体 → 全部项目 → 选择具体项目 → 项目智能体 → 添加成员 / 编辑分工 | 有权限时可调整 Leader 下的协作成员和职责。见[智能体分工](./projects.md#agent-capabilities) |
 | 配置项目设备和仓库 | 项目设置 → 运行安排 → 运行设备 / 项目准备 | 设备和模型显示在项目成员列表中。首次运行会自动准备项目目录。见[运行安排](./projects.md#project-run-settings) |
@@ -169,7 +170,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 重试 DOCX 预览                  | 右侧工作区 → 文件 → DOCX 预览错误 → 重试                                                   | 仅准备失败时显示，见[工作区文件预览](./developer-guide/wework-file-preview.md#docx-preview-retry)                                                                                                                                                               |
 | 查看 Diff / 审核代码            | 助手回复下方的文件变更 → 审核                                                              | 支持 Git 的任务；在执行设备读取变更                                                                                                                                                                                                                             |
 | 打开网页 / 预览网页             | 右侧工作区 → 新标签页菜单 → 浏览器                                                         | 不是外部 Chrome，见[内置浏览器](./browser.md)                                                                                                                                                                                                                   |
-| 确认浏览器敏感操作 / 浏览器权限 | 主窗口右上角悬浮确认卡 → 仅本次允许 / 取消 / 浏览器权限；或浏览器地址栏下方 → 继续 / 取消 / 浏览器权限 | 默认关闭“完全控制”且 AI 触发敏感操作时出现；对应浏览器不可见时在主窗口右上角弹出（可见时仅显示地址栏下方提示条），超时后提供超时提示与权限设置入口，见[敏感操作确认与浏览器权限入口](./browser.md#browser-agent-approvals) |
+| 确认浏览器敏感操作 / 浏览器权限 | 主窗口右上角悬浮确认卡 → 仅本次允许 / 取消 / 浏览器权限；或浏览器地址栏下方 → 继续 / 取消 / 浏览器权限 | AI 触发需要单次确认的操作时出现；对应浏览器不可见时在主窗口右上角弹出（可见时仅显示地址栏下方提示条），超时后提供超时提示与权限设置入口，见[敏感操作确认与浏览器权限入口](./browser.md#browser-agent-approvals) |
 | 打开终端                        | 底部面板 → + → Terminal                                                                    | 从当前任务工作目录启动；不会因展开面板而自动创建                                                                                                                                                                                                                |
 | 登录 Wegent | 左侧栏底部 → 登录 Wegent | 配置云端地址且未登录时显示。点击右侧齿轮打开账户菜单。 |
 | 查看版本 / 检查更新             | 左下角账户菜单 → 关于 / 检查更新                                                           | 检查更新与关于是不同操作，见[设置与数据](./settings.md)                                                                                                                                                                                                         |
@@ -226,6 +227,10 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 发送快捷键、运行中追问、固定标签页、下载位置、并发、隐私、外观、上下文、快照、电脑操控、Hooks | [设置页逐项操作](./settings.md#settings-controls)                                                          |
 | 任务运行时查看输出速度和缓存命中 | 主任务输入框工具栏，或 **设置 → 个人 → 通用 → 在任务输入框显示速度与缓存**。默认开启；显示最近一次有效速度和任务缓存命中率，点击查看趋势和统计明细，工具执行与新调用期间保留最近有效值，输入框较窄时自动隐藏。可在设置中关闭。上下文占用与压缩由上下文圆环单独展示，见[设置与数据](./settings.md#settings-controls)。 |
 | 浏览器搜索、地址栏历史候选、下载列表                                                | [地址栏候选](./browser.md#browser-address-suggestions)、[下载列表](./browser.md#browser-download-controls) |
+| 在右侧工作区切换、静音、复制标签，或用 @ 指定网页 | [标签菜单](./browser.md#browser-tabs)、[引用网页与移交登录](./browser.md#browser-task-reference) |
+| 引用当前浏览器标签并要求 AI 下载文档或字幕 | [导出当前文档或字幕](./browser.md#browser-file-export) |
+| 在网页上标注选区、调整布局、附上截图 | [页面批注](./browser.md#browser-annotations) |
+| 在浏览器设置中管理站点权限、书签、下载历史、导入、扩展和后台休眠 | [浏览器资料](./browser.md#browser-profile) |
 | 浏览器完全控制、敏感操作确认、浮动审批、浏览器权限、链接打开目标、历史管理、清除浏览数据、设备模拟 | [敏感操作确认](./browser.md#browser-agent-approvals)、[浏览器控件](./browser.md#browser-controls)及同页工具栏说明 |
 | 桌面端一步配置连接与模型、模型搜索、单模型测试、手机版单独配置、模型能力和 Catalog  | [模型页逐项操作](./user-guide/model-settings.md#model-controls)                                            |
 | 附件、绘图、编辑草图、计划模式、Goal、排队、重试发送失败的消息、任务视图、个人定时任务                                           | [输入区与任务控制](./tasks.md#task-controls)                                                                      |
@@ -303,7 +308,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 集成 → 应用快照     | 应用快照配置；仅桌面                                                                  | `/settings/appshots`                    |
 | 集成 → 电脑操控     | 电脑操控配置；仅桌面                                                                  | `/settings/computer-use`                |
 | 集成 → 插件         | Codex 插件运行配置，见[插件与 Skills](./plugins-and-skills.md)                        | `/settings/plugins`                     |
-| 集成 → 浏览器       | 下载目录、浏览器数据与缓存                                                            | `/settings/browser`                     |
+| 集成 → 浏览器       | 链接目标、下载记录、浏览历史、权限、书签、导入、扩展与后台休眠                                                            | `/settings/browser`                     |
 | 编码 → 执行环境     | Node.js 等执行环境配置，见[设置与数据](./settings.md)                                 | `/settings/execution-environments`      |
 | 编码 → 打开方式     | 管理本机已检测应用的显示、隐藏、顺序和刷新；仅桌面，见[工作台操作](./workbench.md#文件树路径菜单与-ide) | `/settings/coding/openers`              |
 | 编码 → 编码工具     | 配置[会话执行工具与终端编码工具](./settings.md#local-coding-harnesses)，可在 macOS 上切换 Antigravity 计费方式 | `/settings/harnesses`                   |

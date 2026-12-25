@@ -3,6 +3,13 @@
 
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ControlOperationAuthority {
+    ScopedConnectionEvents,
+    Personal,
+    DirectConfiguration,
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn validate_control_context(
         &self,
@@ -11,15 +18,44 @@ impl RuntimeWorkRpcHandler {
         self.validate_control_origin(context, false)
     }
 
+    pub(super) fn validate_connection_events_context(
+        &self,
+        context: &ControlContext,
+    ) -> Result<(), AppIpcError> {
+        self.validate_control_authority(context, ControlOperationAuthority::ScopedConnectionEvents)
+    }
+
     pub(super) fn validate_control_origin(
         &self,
         context: &ControlContext,
         configuring: bool,
     ) -> Result<(), AppIpcError> {
-        if context.device_id != self.device_id
-            || !context.matches_request()
-            || (configuring && !workbench_control::direct_configuration_request(&context.request))
-        {
+        self.validate_control_authority(
+            context,
+            if configuring {
+                ControlOperationAuthority::DirectConfiguration
+            } else {
+                ControlOperationAuthority::Personal
+            },
+        )
+    }
+
+    pub(super) fn validate_control_authority(
+        &self,
+        context: &ControlContext,
+        required: ControlOperationAuthority,
+    ) -> Result<(), AppIpcError> {
+        let valid_request = match required {
+            ControlOperationAuthority::ScopedConnectionEvents => {
+                context.matches_connection_events_request()
+            }
+            ControlOperationAuthority::Personal => context.matches_request(),
+            ControlOperationAuthority::DirectConfiguration => {
+                context.matches_request()
+                    && workbench_control::direct_configuration_request(&context.request)
+            }
+        };
+        if context.device_id != self.device_id || !valid_request {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Invalid personal control context",
@@ -28,11 +64,17 @@ impl RuntimeWorkRpcHandler {
         let restricted = self
             .store
             .read_retained_task(&context.task_id, |link| {
+                if required == ControlOperationAuthority::ScopedConnectionEvents {
+                    return workbench_control::delegated_ci_origin(&link.runtime_handle["origin"])
+                        != context.ci_only()
+                        || context.request.extra.get("standInDelegation")
+                            != link.runtime_handle["executionRequest"].get("standInDelegation");
+                }
                 use crate::runtime_work::util::{
                     external_work_kind_from_origin, saved_execution_origin,
                 };
                 let (origin, delegated_or_scheduled) = saved_execution_origin(&link.runtime_handle);
-                if configuring {
+                if required == ControlOperationAuthority::DirectConfiguration {
                     let execution = link
                         .runtime_handle
                         .get("executionRequest")

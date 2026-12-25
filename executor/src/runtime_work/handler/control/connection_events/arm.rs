@@ -76,7 +76,14 @@ impl RuntimeWorkRpcHandler {
                 Sha256::digest(wegent_protocol::connection_events::canonical_json(&intent))
             );
             let replacement = format!("merge-wait-v2:{active_id}:{digest}");
-            if let Some(migrated) = records.get(&self.subscription_id(task, &replacement)) {
+            // The derived key may already be terminal and outside the active set.
+            let replacement_id = self.subscription_id(task, &replacement);
+            let prior = event_store::read(
+                &self.event_subscription_path(),
+                event_store::Scope::Row("operations", &replacement_id),
+                |state| Ok(state["operations"].get(&replacement_id).cloned()),
+            )?;
+            if let Some(migrated) = prior.as_ref() {
                 if migrated["intent"] != intent {
                     return Err(invalid("Merge wait replacement key already exists"));
                 }

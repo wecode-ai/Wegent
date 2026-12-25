@@ -1,3 +1,4 @@
+import type { WorkingMethodsReview } from './workingMethodsReview'
 import { leaveWorkbench } from '@wegent/collaboration/project-workbench'
 import type { InitialIssueAssignee } from '@wegent/collaboration/platform'
 import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
@@ -263,10 +264,12 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     projectStore: CollaborationProject['project_store']
     accountScope: string
     key: string
+    review?: WorkingMethodsReview
   }>()
   const openProjectConversation = useCallback(
-    (project: CollaborationProject) => {
+    (project: CollaborationProject, review?: WorkingMethodsReview) => {
       setConversationRequest({
+        review,
         projectId: project.id,
         projectStore: project.project_store,
         accountScope: templateScope,
@@ -940,12 +943,12 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
                 onOpenRuntimeTask={props.onOpenRuntimeTask}
                 sendRuntimePaneMessage={props.sendRuntimePaneMessage}
                 project={project}
-                onOpenProjectConversation={() => openProjectConversation(project)}
-                conversationRequestKey={
+                onOpenProjectConversation={review => openProjectConversation(project, review)}
+                conversationRequest={
                   conversationRequest?.projectId === project.id &&
                   conversationRequest.projectStore === project.project_store &&
                   conversationRequest.accountScope === templateScope
-                    ? conversationRequest.key
+                    ? conversationRequest
                     : undefined
                 }
                 runtimeTaskLifecycle={props.runtimeTaskLifecycle}

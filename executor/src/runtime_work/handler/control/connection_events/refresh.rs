@@ -15,7 +15,8 @@ impl RuntimeWorkRpcHandler {
         if context.ci_only() {
             self.authorize_ci_task(&context, &link).await?;
         } else {
-            self.authorize_control_target(&context, &link).await?;
+            self.authorize_connection_event_target(&context, &link)
+                .await?;
         }
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
@@ -30,7 +31,7 @@ impl RuntimeWorkRpcHandler {
                     .ok_or_else(|| invalid("Subscription not found in this conversation"))
             },
         )?;
-        if (context.ci_only() && !ci::bound(&record, &link))
+        if !ci::matches_task_scope(&record, &link)
             || record["device_id"] != self.device_id
             || record["task_id"] != task
             || !matches!(

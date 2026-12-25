@@ -301,6 +301,7 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
     let observed_sha = sha.clone();
     let thread = "c0dd0000-0000-4000-8000-000000000001";
     let delegated = origin["type"] == "stand_in_task";
+    let assigned = origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in";
     let scoped = origin["roleDelegation"].get(ci::TARGET).is_some();
     let gitlab = delegated && origin["roleDelegation"][ci::TARGET] != GITHUB_PR;
     let (topic, instance, repo, provider) = if gitlab {
@@ -323,15 +324,45 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
         )
     };
     let failed_at = (chrono::Utc::now() - chrono::Duration::minutes(2)).to_rfc3339();
-    let app = axum::Router::new().route(
-        "/wework/connections/v1/rpc",
-        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
-            let sha = observed_sha.clone();
-            let failed_at = failed_at.clone();
-            async move {
-                let input = &body["input"];
-                let result = match body["method"].as_str().unwrap() {
-                    "listResources" if delegated => {
+    let app = axum::Router::new()
+        .route(
+            "/api/users/me",
+            axum::routing::get(|| async { axum::Json(json!({"id": 7})) }),
+        )
+        .route(
+            "/api/v1/personal-assistant",
+            axum::routing::get(|uri: axum::http::Uri| async move {
+                if uri.query().is_some() {
+                    axum::Json(json!({"roleId":"@primary","taskPermissions":null}))
+                } else {
+                    axum::Json(json!({"assistant":null}))
+                }
+            }),
+        )
+        .route(
+            "/api/v1/personal-issues/issue-ind",
+            axum::routing::get(|| async {
+                axum::Json(json!({
+                    "id": "issue-ind",
+                    "assignee_id": 7,
+                    "status": "in_progress",
+                    "metadata": {
+                        "archived": false,
+                        "assignment_id": "assign-ind",
+                        "assigned_at": (chrono::Utc::now() + chrono::Duration::minutes(1)).to_rfc3339()
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/wework/connections/v1/rpc",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let sha = observed_sha.clone();
+                let failed_at = failed_at.clone();
+                async move {
+                    let input = &body["input"];
+                    let result = match body["method"].as_str().unwrap() {
+                    "listResources" if delegated || assigned => {
                         let query: Value = serde_json::from_str(input["query"].as_str().unwrap()).unwrap();
                         assert_eq!(query["repository"], repo);
                         assert_eq!(query["instance"], instance);
@@ -339,29 +370,31 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
                         json!({"items":[{"providerId":provider,"profile":json!([instance,"7"]).to_string(),
                             "kind":"repository","id":"42","name":repo,"transport":"cli","monitoredObjects":query["monitoredObjects"]}]})
                     }
-                    "validate" => input.clone(),
-                    "initializeObservation" => json!({"checkpoint":{},"source":input}),
-                    "collectObservation" => {
-                        assert_eq!(input["source"]["observeCurrentStatus"], true);
-                        assert!(failed_at.as_str() < input["source"]["enabledAfter"].as_str().unwrap());
+                        "validate" => input.clone(),
+                        "initializeObservation" => json!({"checkpoint":{},"source":input}),
+                        "collectObservation" => {
+                            assert_eq!(input["source"]["observeCurrentStatus"], true);
+                            assert!(
+                                failed_at.as_str() < input["source"]["enabledAfter"].as_str().unwrap()
+                            );
                         let payload = if gitlab {
                             json!({"sha":sha,"head_pipeline":{"status":"failed"},"conclusion":"failure"})
                         } else {
                             json!({"headRefOid":sha,"statusCheckRollup":{"state":"FAILURE"},"conclusion":"failure"})
                         };
-                        json!({"events":[{
-                            "id":"fresh-status-sample","eventType":"git.event","topicId":topic,
-                            "at":chrono::Utc::now().to_rfc3339(),
-                            "external":{"eventType":"tracked.status","headSha":sha,
-                                "payload":payload}
-                        }],"nextCheckpoint":{}})
-                    }
-                    method => panic!("Unexpected connection method: {method}"),
-                };
-                axum::Json(json!({"ok":true,"result":result}))
-            }
-        }),
-    );
+                            json!({"events":[{
+                                "id":"fresh-status-sample","eventType":"git.event","topicId":topic,
+                                "at":chrono::Utc::now().to_rfc3339(),
+                                "external":{"eventType":"tracked.status","headSha":sha,
+                                    "payload":payload}
+                            }],"nextCheckpoint":{}})
+                        }
+                        method => panic!("Unexpected connection method: {method}"),
+                    };
+                    axum::Json(json!({"ok":true,"result":result}))
+                }
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -373,12 +406,16 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
     }
     install_native_history(&mut handler, root.path(), vec![], None);
     let mut resumed = json!({"thread":{"id":thread,"modelProvider":"~"}});
-    if delegated {
-        resumed["activePermissionProfile"] = json!({"id":"wework-source-read"});
-        resumed["approvalsReviewer"] = json!("user");
-    } else if origin.is_object() {
-        resumed["activePermissionProfile"] = json!({"id":"wework-source-project"});
-        resumed["approvalsReviewer"] = json!("auto_review");
+    if origin.is_object() {
+        let stand_in = origin["initiatedBy"] == "stand_in";
+        resumed["activePermissionProfile"] = json!({
+            "id": if stand_in {
+                "wework-source-read"
+            } else {
+                "wework-source-project"
+            }
+        });
+        resumed["approvalsReviewer"] = json!(if delegated { "user" } else { "auto_review" });
     }
     for (method, response) in [
         ("thread_goal_get", json!({"goal":null})),
@@ -409,6 +446,63 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
             "token":"a".repeat(64)
         }))
         .unwrap();
+    let mut origin = origin;
+    if assigned {
+        origin["deviceId"] = json!(handler.device_id);
+        origin["trigger"] = json!("assignment");
+        origin["askBeforeAct"] = json!(false);
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let mut settings = store.personal_stand_in(7, "control-test-device").unwrap();
+        settings["primary"] = json!({
+            "enabled": true,
+            "prompt": "Review",
+            "preferences": "",
+            "independentIssuesEnabledAfter": "2026-01-01T00:00:00Z",
+            "collaboration": {
+                "enabled": true,
+                "allProjects": true,
+                "includeIndependentIssues": true,
+                "projects": [],
+                "excludedProjects": [],
+                "tags": [],
+                "policy": {"automatic": true, "askBeforeAct": true}
+            }
+        });
+        store
+            .save_personal_stand_in(7, "control-test-device", settings)
+            .unwrap();
+
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: format!("http://{address}"),
+            auth_token: "test-session".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        });
+        if origin["projectStore"] == "independent" {
+            origin["backendUrl"] = json!(format!("http://{address}"));
+        } else if origin["projectStore"] == "local" {
+            let project = store
+                .create_project(serde_json::from_value(json!({"name": "Local Review"})).unwrap())
+                .unwrap();
+            let issue = store
+                .create_task(
+                    &project.id,
+                    serde_json::from_value(json!({"title": "PR Watch", "assignee_user_id": 7}))
+                        .unwrap(),
+                )
+                .unwrap();
+            origin["cloudProjectId"] = json!(project.id);
+            origin["loopItemId"] = json!(issue.id);
+            origin["humanAssignmentId"] = json!(format!(
+                "{}-{}",
+                issue.id,
+                issue.metadata["assignment_history"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            ));
+        }
+    }
     let mut link = seed(&handler, "caller");
     link.thread_id = Some(thread.into());
     link.workspace_path = root.path().to_string_lossy().into_owned();
@@ -453,6 +547,9 @@ url = git@git.example:group/sub/repo.git
         )
         .unwrap();
     }
+    if assigned {
+        link.runtime_handle["changeRequests"] = json!([GITHUB_PR]);
+    }
     link.runtime_handle["origin"] = origin;
     let mut execution = runtime_event_request_from_link(&link);
     crate::runtime_work::api_context::inject_current_session(
@@ -460,7 +557,7 @@ url = git@git.example:group/sub/repo.git
         "control-test-device",
         "caller",
     );
-    let control = if delegated {
+    if delegated {
         link.runtime_handle[ci::REPOSITORIES] = ci::workspace_repositories(&execution)
             .await
             .unwrap()
@@ -478,12 +575,50 @@ url = git@git.example:other/repo.git
             .unwrap();
         }
         assert!(ControlContext::from_request(&execution).is_none());
-        ControlContext::for_event_tools(&execution).unwrap()
-    } else {
-        ControlContext::from_request(&execution)
-            .expect("The existing conversation must have personal control")
-    };
+    }
+    let control = ControlContext::for_connection_events(&execution)
+        .expect("The existing conversation must have connection event control");
     handler.store.upsert_task(link);
+    if assigned {
+        use crate::runtime_work::handler::stand_in_task_permissions::issue_conversation_identity;
+        let identity = issue_conversation_identity(&execution.extra["origin"]);
+        handler
+            .store
+            .bind_issue_conversation(&identity, "caller")
+            .unwrap();
+        let mut stricter = execution.clone();
+        stricter.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(true);
+        let stricter = ControlContext::for_connection_events(&stricter).unwrap();
+        let saved = handler.store.get_task("caller").unwrap();
+        handler.check_ci_caller(&stricter, &saved).unwrap();
+        let mut changed = saved.clone();
+        changed.runtime_handle["origin"]["askBeforeAct"] = json!(true);
+        assert_eq!(
+            handler
+                .check_ci_caller(&control, &changed)
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
+    }
+    if delegated || assigned {
+        assert!(control.ci_only());
+        let mut stale = execution.clone();
+        stale
+            .extra
+            .insert("origin".into(), json!({"type":"project_automation"}));
+        stale.extra.remove("standInDelegation");
+        let stale = ControlContext::for_connection_events(&stale).unwrap();
+        let denied = handler
+            .control_operation(
+                &stale,
+                "list_connection_event_providers",
+                json!({"provider_id":"wework/timer"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "permission_denied");
+    }
 
     let goal = handler
         .get_task_goal(json!({"taskId":"caller"}))
@@ -705,7 +840,16 @@ url = git@git.example:other/repo.git
         }
     })
     .await
-    .expect("The failure observation must start and finish a native turn");
+    .unwrap_or_else(|_| {
+        let link = handler.store.get_task("caller").unwrap();
+        panic!(
+            "Expected a completed native turn for {} ({}) but got {}: {}",
+            link.runtime_handle["origin"]["type"],
+            link.runtime_handle["origin"]["projectStore"],
+            link.status,
+            link.runtime_handle["lastErrorCode"]
+        );
+    });
     if let Some(sql) = &sql {
         let interrupted = handler.store.get_task("caller").unwrap();
         assert_eq!(
@@ -1037,6 +1181,236 @@ fn merge_subscription_replaces_legacy_heads_and_reuses_the_pr_wait() {
                 assert_eq!(retired["cloud_cancel_pending"], true);
             }
             assert_eq!(states[&handler.subscription_id("caller", "checks")]["status"], "armed");
+            server.abort();
+        });
+}
+
+#[test]
+fn restricted_issue_and_dispatch_conversations_watch_prs_without_personal_control() {
+    let _lock = crate::test_env::lock();
+    let origins = [
+        json!({
+            "type": "issue_dispatch", "projectStore": "independent",
+            "initiatedBy": "stand_in", "standInId": "@primary", "userId": 7,
+            "runtimeTaskId": "caller", "publicConversation": true, "loopItemId": "issue-ind",
+            "assignmentId": "assign-ind", "humanAssignmentId": "assign-ind"
+        }),
+        json!({
+            "type": "issue_dispatch", "projectStore": "local",
+            "initiatedBy": "stand_in", "standInId": "@primary", "userId": 7,
+            "runtimeTaskId": "caller", "publicConversation": true, "cloudProjectId": "project", "loopItemId": "issue-1"
+        }),
+        json!({
+            "type": "issue_dispatch", "projectStore": "local",
+            "dispatchRole": "executor", "dispatchId": "dispatch-1",
+            "cloudProjectId": "project", "loopItemId": "issue-2"
+        }),
+        json!({
+            "type": "project_automation", "projectStore": "local", "executionId": 9
+        }),
+    ];
+    for origin in origins {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                Box::pin(verify_preexisting_pr_failure_delivery(origin.clone())).await;
+
+                // Confirm personal and configuration operations remain denied.
+                let root = tempfile::tempdir().unwrap();
+                let _env = EnvGuard::home(root.path().to_str().unwrap());
+                let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+                let mut link = seed(&handler, "restricted");
+                link.runtime_handle["origin"] = origin.clone();
+                let mut execution = runtime_event_request_from_link(&link);
+                crate::runtime_work::api_context::inject_current_session(
+                    &mut execution,
+                    "control-test-device",
+                    "restricted",
+                );
+                handler.store.upsert_task(link);
+                assert!(ControlContext::from_request(&execution).is_none());
+                let scoped = ControlContext::for_connection_events(&execution).unwrap();
+                assert!(!scoped.allows_personal_control());
+                for (op, args) in [
+                    ("list_conversations", json!({})),
+                    (
+                        "continue_conversation",
+                        json!({
+                            "conversation_id": workbench_control::conversation_id("control-test-device", "restricted"),
+                            "message": "hijack",
+                            "request_key": "k"
+                        }),
+                    ),
+                    ("create_conversation", json!({"message": "new"})),
+                    ("list_assistants", json!({})),
+                    ("list_assistant_schedules", json!({"role_id": "assistant"})),
+                ] {
+                    let denied = handler
+                        .control_operation(&scoped, op, args)
+                        .await
+                        .unwrap_err();
+                    assert_eq!(denied.code, "permission_denied", "{origin} -> {op}");
+                }
+            });
+    }
+}
+
+#[test]
+fn antigravity_acp_conversation_arms_pr_wait_and_enqueues_wakeup_in_original_session() {
+    let _lock = crate::test_env::lock();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let _env = EnvGuard::home(root.path().to_str().unwrap());
+            let sha = "b".repeat(40);
+            let observed_sha = sha.clone();
+            let topic = "https://github.com/org/repo/pull/9";
+            let app = axum::Router::new().route(
+                "/wework/connections/v1/rpc",
+                axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                    let sha = observed_sha.clone();
+                    async move {
+                        let input = &body["input"];
+                        let result = match body["method"].as_str().unwrap() {
+                            "validate" => input.clone(),
+                            "initializeObservation" => json!({"checkpoint":{},"source":input}),
+                            "collectObservation" => json!({"events":[{
+                                "id":"acp-ci-failure","eventType":"git.event","topicId":topic,
+                                "at":chrono::Utc::now().to_rfc3339(),
+                                "external":{"eventType":"tracked.status","headSha":sha,
+                                    "payload":{"headRefOid":sha,"statusCheckRollup":{"state":"FAILURE"},"conclusion":"failure"}}
+                            }],"nextCheckpoint":{}}),
+                            method => panic!("Unexpected connection method: {method}"),
+                        };
+                        axum::Json(json!({"ok":true,"result":result}))
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            handler
+                .configure_connection_host(json!({
+                    "url": format!("http://{address}/wework/connections/v1/rpc"),
+                    "token": "a".repeat(64)
+                }))
+                .unwrap();
+
+            let mut link = RuntimeTaskLink::new_pending_with_runtime(
+                "acp-task".into(),
+                root.path().display().to_string(),
+                "Antigravity PR Watch".into(),
+                "acp",
+            );
+            link.runtime_handle = json!({
+                "runtime": "acp",
+                "providerInstanceId": "antigravity",
+                "providerRevision": "rev-1",
+                "executorSession": {"sessionId": "ag-session-1", "modelId": "gemini-pro"},
+                "modelSelection": {"modelName": "gemini-pro", "modelType": "runtime", "options": {"providerInstanceId": "antigravity", "nativeModelId": "gemini-pro"}},
+                "origin": {
+                    "type": "issue_dispatch", "projectStore": "local",
+                    "dispatchRole": "executor", "dispatchId": "dispatch-acp",
+                    "cloudProjectId": "project", "loopItemId": "issue-acp"
+                },
+                "executionRequest": {
+                    "user_id": 7,
+                    "model_config": {"model_id": "gemini-pro"}
+                }
+            });
+            let mut execution = runtime_event_request_from_link(&link);
+            crate::runtime_work::api_context::inject_current_session(
+                &mut execution,
+                "control-test-device",
+                "acp-task",
+            );
+            handler.store.upsert_task(link);
+
+            // Simulate busy turn so wakeup enqueues durably without launching the external binary.
+            handler.turn_scheduler.lock().unwrap().active_task_ids.insert(
+                "acp-task".into(),
+                RuntimeTaskKind::Personal.into(),
+            );
+
+            let goal = handler
+                .get_task_goal(json!({"taskId": "acp-task"}))
+                .await
+                .unwrap();
+            assert_eq!(goal["accepted"], true);
+            assert!(goal["goal"].is_null());
+
+            let scoped = ControlContext::for_connection_events(&execution).unwrap();
+            assert!(!scoped.allows_personal_control());
+            let request = json!({
+                "subscription_key": "acp-pr-watch",
+                "git_wait": "merge",
+                "head_sha": sha,
+                "wait_for_event": true,
+                "source": {
+                    "providerId": "@wegent/dsh-connection-git/github",
+                    "profile": "[\"https://github.com\",\"7\"]",
+                    "kind": "repository", "id": "42", "name": "org/repo", "transport": "cli",
+                    "monitoredObjects": [{"entityKind": "change_request", "number": 9}]
+                },
+                "continuation": "Fix the failing CI check in Antigravity"
+            });
+            let subscribed = handler
+                .control_operation(&scoped, "subscribe_connection_events", request)
+                .await
+                .unwrap();
+            assert_eq!(subscribed["subscription"]["status"], "armed");
+
+            let id = handler.subscription_id("acp-task", "acp-pr-watch");
+            let saved = event_store::read(
+                &handler.event_subscription_path(),
+                event_store::Scope::Row("operations", &id),
+                |state| Ok(state["operations"][&id].clone()),
+            )
+            .unwrap();
+            assert_eq!(
+                saved["session"],
+                json!({"engine": "Acp", "id": "ag-session-1"})
+            );
+
+            handler
+                .poll_conversation_connection_events(true)
+                .await
+                .unwrap();
+            handler
+                .poll_conversation_connection_events(true)
+                .await
+                .unwrap();
+
+            let queued = handler.turn_scheduler.lock().unwrap().queued_turns.snapshot();
+            assert_eq!(queued.len(), 1);
+            assert_eq!(queued[0].local_task_id, "acp-task");
+            assert_eq!(queued[0].runtime, "acp");
+            assert_eq!(queued[0].request.extra["origin"]["dispatchRole"], "executor");
+            assert!(queued[0]
+                .request
+                .prompt
+                .as_str()
+                .unwrap()
+                .contains("Fix the failing CI check in Antigravity"));
+            assert!(queued[0]
+                .request
+                .prompt
+                .as_str()
+                .unwrap()
+                .contains("acp-ci-failure"));
+
+            let denied = handler
+                .control_operation(&scoped, "list_conversations", json!({}))
+                .await
+                .unwrap_err();
+            assert_eq!(denied.code, "permission_denied");
             server.abort();
         });
 }

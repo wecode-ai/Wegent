@@ -99,7 +99,7 @@ export class CollaborationTemplateStore {
   private readonly recordListeners = new Map<string, Set<() => void>>()
   private writes: Promise<void> = Promise.resolve()
   private loaded: Promise<void> | null = null
-  private synchronization: Promise<void> | null = null
+  private synchronization: { target?: string; done: Promise<void> } | null = null
   private readonly saving = new Set<string>()
 
   readonly library: CollaborationTemplateLibrary
@@ -116,6 +116,7 @@ export class CollaborationTemplateStore {
     }
     return this.snapshot
   }
+  getSyncState = () => this.state
   getRecord = (identity: string) => this.records.get(identity)
 
   /** A pending card observes committed changes before the final catalog snapshot. */
@@ -520,7 +521,7 @@ export class CollaborationTemplateStore {
     if (cloudSelection && !this.sameCacheEntry(selected, cachedAtOpen))
       throw new TemplateCacheConflict()
     // Let this store's save() observe its result before removing that draft.
-    if (this.saving.has(identity)) await this.synchronization
+    if (this.saving.has(identity)) await this.synchronization?.done
     const remove = async () => {
       await this.writes
       // The upload in another window can have assigned a server id after confirmation.
@@ -702,24 +703,31 @@ export class CollaborationTemplateStore {
   }
 
   /** A conflict stays pending. Reconnecting never publishes or overwrites a source. */
-  synchronize(): Promise<void> {
-    if (this.synchronization) return this.synchronization
+  synchronize(target?: string): Promise<void> {
+    const active = this.synchronization
+    if (active) {
+      if (!active.target || active.target === target) return active.done
+      // A single retry does not own other drafts saved while the upload runs.
+      return active.done.then(() => this.synchronize(target))
+    }
     const remote = this.library.remote
     if (!remote) return Promise.resolve()
     let failure: TemplateStoreState['error'] = null
-    this.synchronization = (async () => {
+    const done = (async () => {
       await this.load()
-      if (!this.pending.size) return
+      if (!this.pending.size || (target && !this.pending.has(target))) return
+      const targets = target ? new Set([target]) : this.pending
       this.update({ syncing: true, error: null })
-      if (this.pending.size > this.confirmations.size)
-        await this.library.persistence.prepare?.(this.pending)
+      if (target ? !this.confirmations.has(target) : this.pending.size > this.confirmations.size)
+        await this.library.persistence.prepare?.(targets)
       // The live iterator includes new drafts, and leaves failed drafts for the next retry.
-      const queue = this.pending.values()
+      const queue = targets.values()
       while (true) {
         await this.writes
         const next = queue.next()
         if (next.done) break
         const identity = next.value
+        if (!this.pending.has(identity)) continue
         const record = this.records.get(identity)!
         const error = this.confirmations.has(identity)
           ? await this.retryConfirmation(identity)
@@ -738,6 +746,7 @@ export class CollaborationTemplateStore {
         this.synchronization = null
         if (this.state.syncing) this.publishRecords(false, this.pending.size ? failure : null)
       })
-    return this.synchronization
+    this.synchronization = { target, done }
+    return done
   }
 }
