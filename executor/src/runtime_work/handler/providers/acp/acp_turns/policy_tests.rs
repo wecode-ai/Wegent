@@ -346,14 +346,15 @@ async fn a_restored_legacy_protected_opencode_turn_requires_explicit_retry() {
         .persist_turn_queue(std::collections::VecDeque::from([turn]), None, &[])
         .await
         .unwrap();
-    let restored = super::super::turns::read_runtime_turn_state(handler.turn_queue_path.as_ref())
-        .unwrap()
-        .commands
-        .remove(&super::super::command_journal::key("task", "task:create"))
-        .expect("the queued role command must survive persistence")
-        .turn;
+    let mut restored =
+        super::super::turns::read_runtime_turn_state(handler.turn_queue_path.as_ref())
+            .unwrap()
+            .commands
+            .remove(&super::super::command_journal::key("task", "task:create"))
+            .expect("the queued role command must survive persistence")
+            .turn;
     let error = handler
-        .prepare_acp_shell(restored, None, false, false)
+        .prepare_acp_shell(&mut restored, None, false, false)
         .err()
         .expect("a restored turn cannot inherit a new revision");
     assert_eq!(error.code, "protected_role_permission_refresh_required");

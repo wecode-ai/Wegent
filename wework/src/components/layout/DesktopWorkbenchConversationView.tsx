@@ -750,6 +750,7 @@ function DesktopWorkbenchConversationSurface({
                                   onClearGoal={clearCurrentGoal}
                                   onCancelQueuedMessage={paneSession.cancelQueuedMessage}
                                   onForceStartQueuedMessage={paneSession.forceStartQueuedMessage}
+                                  onRetryQueuedMessage={paneSession.retryQueuedMessage}
                                   onReorderQueuedMessages={paneSession.reorderQueuedMessages}
                                   queuePaused={paneSession.queuedMessagesPaused}
                                   onResumeQueue={paneSession.resumeQueuedMessages}
@@ -976,6 +977,7 @@ function DesktopWorkbenchConversationSurface({
                       onClearGoal={clearCurrentGoal}
                       onCancelQueuedMessage={paneSession.cancelQueuedMessage}
                       onForceStartQueuedMessage={paneSession.forceStartQueuedMessage}
+                      onRetryQueuedMessage={paneSession.retryQueuedMessage}
                       onReorderQueuedMessages={paneSession.reorderQueuedMessages}
                       queuePaused={paneSession.queuedMessagesPaused}
                       onResumeQueue={paneSession.resumeQueuedMessages}

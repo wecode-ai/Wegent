@@ -257,6 +257,22 @@ fn interrupted_by_runtime_stop(result: &Result<crate::agents::CodexAppServerTurn
         || error == CODEX_APP_SERVER_ACTIVE_GOAL_INTERRUPTED)
 }
 
+fn fail_unlaunched_turn(
+    link: &mut RuntimeTaskLink,
+    request: &ExecutionRequest,
+    error: &AppIpcError,
+) {
+    apply_local_task_failure(link, error);
+    let timestamp = link.completed_at.unwrap_or_else(now_ms);
+    record_preparation_failure(
+        link,
+        request,
+        error,
+        &error_info(Some(&error.code), Some(&error.message)),
+        timestamp,
+    );
+}
+
 fn record_preparation_failure(
     link: &mut RuntimeTaskLink,
     request: &ExecutionRequest,
@@ -272,6 +288,12 @@ fn record_preparation_failure(
     diagnostic.insert("code".into(), json!(error.code));
     diagnostic.insert("message".into(), json!(message));
     diagnostic.insert("subtaskId".into(), json!(request.subtask_id));
+    // A continuation can fail before the provider allocates a new turn ID.
+    if let Some((_, Some(id))) = initial_turn_presentation(request) {
+        diagnostic.insert("clientUserMessageId".into(), Value::String(id));
+    } else {
+        diagnostic.remove("clientUserMessageId");
+    }
     diagnostic.insert("createdAt".into(), json!(timestamp));
     diagnostic.insert("failedAt".into(), json!(timestamp));
     diagnostic.insert("errorInfo".into(), failure_info.clone());
@@ -2931,7 +2953,7 @@ impl RuntimeWorkRpcHandler {
             }
             Some(Err(error)) => {
                 let projection = self.store.update_task(&task, |link| {
-                    apply_local_task_failure(link, &error);
+                    fail_unlaunched_turn(link, &turn.request, &error);
                 });
                 (command_journal::CommandState::Failed, projection)
             }
@@ -3312,12 +3334,16 @@ impl RuntimeWorkRpcHandler {
         shell.map(|shell| self.register_shell_turn(shell))
     }
 
-    fn fail_session_shell_preparation(&self, turn: SpawnTurnRequest, error: AppIpcError) {
+    pub(super) fn fail_session_shell_preparation(
+        &self,
+        turn: SpawnTurnRequest,
+        error: AppIpcError,
+    ) {
         let projection = self
             .with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
                 self.store.update_task(&turn.local_task_id, |link| {
                     if link.status != "archived" {
-                        apply_local_task_failure(link, &error);
+                        fail_unlaunched_turn(link, &turn.request, &error);
                     }
                 })
             })
@@ -5106,6 +5132,7 @@ mod tests {
         let branch = json!({"root":"root","ancestors":["issue"]});
         let mut link = RuntimeTaskLink::new_pending(task.into(), "/tmp/issue".into(), task.into());
         link.runtime_handle = json!({
+            "lastTurnId":"previous-turn",
             "origin": {"type":"stand_in_task","userId":7,"deviceId":handler.device_id,
                 "standInId":"specialist","sourceTaskId":"issue","roleDelegation":branch},
             "executionRequest":{"user_id":7},
@@ -5124,6 +5151,9 @@ mod tests {
             )
             .unwrap();
         let mut turn = scheduled_turn(task);
+        turn.request
+            .extra
+            .insert("client_user_message_id".into(), json!("queued-follow-up"));
         turn.request
             .extra
             .insert(RESTORED_TURN_MARKER.into(), json!(true));
@@ -5147,6 +5177,12 @@ mod tests {
         .expect("The revoked specialist reservation must settle without a native turn");
         let link = handler.local_task_link(task).unwrap();
         assert_eq!(link.runtime_handle["lastErrorCode"], "permission_denied");
+        let wire = crate::runtime_work::response::local_task_json(link.list_summary());
+        let failure = &wire["runtimeHandle"]["startupFailure"];
+        assert_eq!(failure["clientUserMessageId"], "queued-follow-up");
+        assert_eq!(failure["code"], "permission_denied");
+        assert_eq!(failure["errorInfo"]["code"], "permission_denied");
+        assert_eq!(failure["failedAt"], wire["completedAt"]);
         assert!(!link.running);
         assert!(!handler.is_active_local_task(task));
         fs::remove_dir_all(root).unwrap();
