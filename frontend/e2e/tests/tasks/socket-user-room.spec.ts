@@ -11,6 +11,7 @@ const MODEL_URL = process.env.MOCK_MODEL_SERVER_URL || 'http://localhost:9999'
 
 test('group chat stores a plain message and starts an assistant only on mention', async ({
   history,
+  page,
 }) => {
   const team = await history.teamWithModes('group-mention', ['chat'])
   const client = createAuthenticatedSocketClient({
@@ -26,8 +27,9 @@ test('group chat stores a plain message and starts an assistant only on mention'
       task_type: 'chat',
       is_group_chat: true,
       message: 'A group message without a mention',
-    })) as { task_id: number; subtask_id: number; error?: string }
+    })) as { task_id: number; subtask_id: number; assistant_scheduled: boolean; error?: string }
     expect(first.error).toBeUndefined()
+    expect(first.assistant_scheduled).toBe(false)
     expect(first.subtask_id).toEqual(expect.any(Number))
     const subtasks = async () =>
       checked(
@@ -43,8 +45,9 @@ test('group chat stores a plain message and starts an assistant only on mention'
       task_id: first.task_id,
       team_id: team.id,
       message: `@${team.name} Reply to the group`,
-    })) as { subtask_id: number; error?: string }
+    })) as { subtask_id: number; assistant_scheduled: boolean; error?: string }
     expect(second.error).toBeUndefined()
+    expect(second.assistant_scheduled).toBe(true)
     expect(second.subtask_id).toEqual(expect.any(Number))
     expect((await subtasks()).map(row => row.role)).toEqual(['USER', 'USER', 'ASSISTANT'])
     await expect
@@ -58,6 +61,25 @@ test('group chat stores a plain message and starts an assistant only on mention'
         { timeout: 45_000 }
       )
       .toBe('COMPLETED')
+
+    await test.step('Send consecutive plain group messages through the composer', async () => {
+      await page.goto(`/chat?taskId=${first.task_id}`, { waitUntil: 'domcontentloaded' })
+      await expectSelected(page, team)
+      const input = page.getByTestId('message-input')
+      const send = page.getByTestId('send-button')
+      const messages = ['First browser message', 'Second browser message']
+      for (const [index, message] of messages.entries()) {
+        await input.fill(message)
+        await expect(send).toBeEnabled({ timeout: 8_000 })
+        await send.click()
+        await expect
+          .poll(async () => (await subtasks()).map(row => row.role), {
+            message: `Ordinary group message ${index + 1} reaches the server without an AI turn`,
+            timeout: 8_000,
+          })
+          .toEqual(['USER', 'USER', 'ASSISTANT', ...Array<string>(index + 1).fill('USER')])
+      }
+    })
   } finally {
     client.dispose()
   }

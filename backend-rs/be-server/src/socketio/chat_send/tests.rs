@@ -93,11 +93,12 @@ fn a_group_chat_requires_the_team_mention() {
 #[test]
 fn the_ack_matches_the_recorded_shape() {
     assert_eq!(
-        success_ack(893_490_636_671_579, 893_490_636_671_583, 3),
+        success_ack(893_490_636_671_579, 893_490_636_671_583, 3, false),
         json!({
             "task_id": 893_490_636_671_579_i64,
             "subtask_id": 893_490_636_671_583_i64,
             "message_id": 3,
+            "assistant_scheduled": false,
         })
     );
 }
@@ -163,7 +164,9 @@ fn the_ack_message_id_is_the_user_subtask_number() {
     let ids = wegent_task_store::message_pair::next_message_ids(Some(2));
     assert_eq!(ids.next_message_id, 3);
     assert_eq!(ids.parent_id, 2);
-    assert_eq!(success_ack(1, 2, ids.next_message_id)["message_id"], 3);
+    let ack = success_ack(1, 2, ids.next_message_id, true);
+    assert_eq!(ack["message_id"], 3);
+    assert_eq!(ack["assistant_scheduled"], true);
 }
 
 #[test]

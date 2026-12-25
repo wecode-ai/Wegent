@@ -58,7 +58,12 @@ pub async fn handle(
         );
         return Ok(Reply::payload(error_ack("Internal server error")));
     }
-    let ack = success_ack(turn.task_id, turn.user_subtask_id, turn.user_message_id);
+    let ack = success_ack(
+        turn.task_id,
+        turn.user_subtask_id,
+        turn.user_message_id,
+        turn.assistant_subtask_id != 0,
+    );
     Ok(Reply::payload(ack).join(task_room(turn.task_id, session.is_wework())))
 }
 

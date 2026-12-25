@@ -1020,11 +1020,17 @@ pub fn task_room(task_id: i64, wework: bool) -> String {
 
 /// `on_chat_send`'s success ACK.
 #[must_use]
-pub fn success_ack(task_id: i64, subtask_id: i64, message_id: i64) -> Value {
+pub fn success_ack(
+    task_id: i64,
+    subtask_id: i64,
+    message_id: i64,
+    assistant_scheduled: bool,
+) -> Value {
     json!({
         "task_id": task_id,
         "subtask_id": subtask_id,
         "message_id": message_id,
+        "assistant_scheduled": assistant_scheduled,
     })
 }
 
