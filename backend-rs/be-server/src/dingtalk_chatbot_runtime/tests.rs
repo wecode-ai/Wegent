@@ -6,6 +6,7 @@ use serde_json::json;
 
 use super::*;
 
+mod model_recovery;
 mod subscription_binding;
 
 #[test]
