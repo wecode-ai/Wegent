@@ -4,17 +4,16 @@ import { waitForValue } from './workspace-agent-setup.mjs'
 
 export const RECOVERY_ASSISTANT = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
 
-// RPC-created tasks do not select a conversation. A collapsed project
-// keeps its tasks in the inventory but mounts the rows only on expansion.
-export async function openSingleProjectRecoveryTask(control, taskId) {
+export async function openRecoveryTask(control, projectId, taskId) {
   const options = { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
-  await control.command('setExpanded', '[data-testid="project-item-button"]', {
-    ...options,
-    value: 'true',
-  })
+  await control.command(
+    'setExpanded',
+    `[data-testid="project-row-${projectId}"] [data-testid="project-item-button"]`,
+    { ...options, value: 'true' }
+  )
   await control.command(
     'clickWhenEnabled',
-    `[data-testid="runtime-local-task-open-${taskId}"]`,
+    `[data-testid="project-local-tasks-panel-${projectId}"] [data-testid="runtime-local-task-open-${taskId}"]`,
     options
   )
 }

@@ -4972,8 +4972,11 @@
     "feedback_warning_composer_too_large": "输入框诊断信息超过 256 KB，已跳过。",
     "feedback_warning_conversation_too_large": "对话诊断信息超过 256 KB，已跳过。",
     "feedback_confirm_export": "确认导出",
-    "feedback_submit_native_confirmation": "提交 Wework 反馈？",
-    "feedback_submit_native_bundle_notice": "提交时会上传 ZIP 附件，包含脱敏后的本地运行日志和系统信息。",
+    "feedback_submit_native_confirmation": "确认提交反馈",
+    "feedback_submit_native_destination": "发送至",
+    "feedback_submit_native_project": "项目 {{id}}",
+    "feedback_submit_native_attachment": "随附文件",
+    "feedback_submit_native_bundle_notice": "脱敏后的运行日志和系统信息（ZIP）",
     "feedback_submit": "提交反馈",
     "feedback_submitted": "反馈已提交",
     "feedback_board_item": "反馈单编号",
@@ -7927,6 +7930,8 @@
       "continuous": "此范围内持续允许回复",
       "allow_title": "关闭发送前逐次确认？",
       "allow_description": "保存后，助理可在「{{name}}」范围内按当前职责直接回复；遇到不确定信息或承诺会先询问你。可随时重新开启。",
+      "custom_runtime": "任务沿用助理「运行环境」中的权限，包括完整访问。开启后，本回合需审批的工具调用也由你审核。关闭后按运行环境设置审核，不会自动批准 Shell 命令。启动时身份验证失败会停止任务。权限服务拒绝凭证时也会停止任务。未登录的本地助理使用已保存的权限。已登录助理的权限不可用或单次查询超过 2 秒时，改为只读并由你审核。",
+      "allow_description_custom": "保存后，助理可按当前职责直接回复「{{name}}」范围内的事件。工具自身的审批仍然有效，若运行环境设为 AI 审核，需审批的调用将交给 AI。关闭逐次确认不会增加工作区写权限，也不会自动批准 Shell 命令。",
       "allow_description_email": "保存后，助理可在「{{name}}」范围内按当前职责直接回复原发件人；新收件人及不确定信息仍需确认。可随时重新开启。",
       "allow": "关闭逐次确认",
       "confirm_once": "本次确认后执行"
@@ -8116,5 +8121,55 @@
       "descriptionEnabled": "主进程窗口激活归因日志当前已开启。",
       "descriptionDisabled": "主进程窗口激活归因日志当前已关闭。"
     }
+  },
+  "assistant": {
+    "entry": {
+      "back": "返回我的助理",
+      "linkTitle": "无法打开这个助理链接",
+      "loadTitle": "助理加载失败",
+      "errors": {
+        "missing_identity": "这个链接没有指定助理。",
+        "conflict": "链接中的助理和设备没有指向同一个助理。",
+        "not_found": "链接中的助理当前不可用。",
+        "forbidden": "你无权访问链接中的助理或设备。",
+        "ambiguous": "这个链接匹配到多个助理。",
+        "lookup_failed": "暂时无法验证链接中的助理。请重试。",
+        "unsupported": "当前助理页面无法打开这个讨论或页面。"
+      }
+    },
+    "retry": "重试"
+  },
+  "externalAgent": {
+    "name": "智能体名称",
+    "transport": "接入方式",
+    "hook": "HTTP Hook 与回调",
+    "worker": "WebSocket Worker",
+    "hookUrl": "Hook 地址",
+    "method": "请求方法",
+    "format": "请求体格式",
+    "form": "表单",
+    "text": "纯文本",
+    "authorization": "Authorization 请求头（可选）",
+    "template": "请求体模板",
+    "templateHint": "变量在投递时替换。保留回调地址、凭据、调用 ID 和投递 ID，外部服务可用它们把回复写回事项。",
+    "workerHint": "保存后会生成连接凭据。使用 Worker SDK 在外部系统启动连接。",
+    "workerCreated": "智能体已添加，等待 Worker 连接。",
+    "workerTokenHint": "凭据只显示一次。请复制到外部服务的凭据存储。遗失时，可停用此智能体并重新接入。",
+    "workerEndpoint": "Worker 连接地址",
+    "workerToken": "Worker 凭据",
+    "copyToken": "复制凭据",
+    "copied": "已复制",
+    "copyFailed": "复制失败，请重试。",
+    "workerStartHint": "用连接地址设置 WEWORK_ENDPOINT，用凭据设置 WEWORK_WORKER_TOKEN。",
+    "back": "返回",
+    "saving": "正在保存…",
+    "done": "完成",
+    "save": "添加智能体",
+    "saveFailed": "添加外部智能体失败",
+    "workerConnected": "Worker 已连接。",
+    "checkConnection": "检查连接",
+    "checking": "正在检查…",
+    "connectionCheckFailed": "暂时无法检查 Worker 连接，请重试。",
+    "workerGuide": "安装与启动 Worker"
   }
 }

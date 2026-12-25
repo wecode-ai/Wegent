@@ -520,6 +520,7 @@ where
         intent_order,
         request_hash,
     )?;
+    super::periodic_policy::advance(&mut document)?;
     super::plugin_sync_protocol::write_sync_state_document(
         query,
         state_doc.id,

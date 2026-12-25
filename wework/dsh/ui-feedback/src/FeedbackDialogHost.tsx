@@ -1,3 +1,5 @@
+import { useWindowEvent } from '@wegent/collaboration/dom-events'
+import { feedbackApi } from './feedbackApi'
 import { TaskFeedbackDialog } from './TaskFeedbackDialog'
 import { useCallback, useRef, useSyncExternalStore } from 'react'
 import {
@@ -26,6 +28,13 @@ const noSnapshot = () => null
 export default function FeedbackDialogHost() {
   const context = useDshClientContext()
   const { t } = useTranslation('common')
+  useWindowEvent('online', () => {
+    if (isElectronRuntime()) {
+      void feedbackApi
+        .destination()
+        .catch(() => console.warn('[feedback] Availability check failed'))
+    }
+  })
   const title = t('workbench.feedback_button')
   const active = useRef<{
     pane: ActivePaneDiagnostics

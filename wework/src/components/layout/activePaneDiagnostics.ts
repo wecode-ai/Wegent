@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 
 export interface ActivePaneDiagnostics {
   hasActiveTask: boolean
@@ -73,6 +73,12 @@ const EMPTY_DIAGNOSTICS: ActivePaneDiagnostics = {
   deviceId: null,
   taskId: null,
   getTaskContext: () => Promise.resolve({}),
+}
+
+/** Select the active device without attaching task or conversation content. */
+export function useActiveDeviceDiagnostics(active: boolean, deviceId: string): void {
+  const request = useMemo(() => ({ ...EMPTY_DIAGNOSTICS, deviceId }), [deviceId])
+  useActivePaneDiagnostics(active && Boolean(deviceId), request)
 }
 
 interface PaneDiagnosticsRegistration {

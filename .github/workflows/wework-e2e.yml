@@ -1601,8 +1601,7 @@ jobs:
       - name: Prepare isolated Antigravity billing checkpoint
         id: billing
         if: >-
-          ${{ !cancelled() && steps.macos-build.outcome == 'success' &&
-          needs.changes.outputs.wework_desktop_macos_segments != '' && github.event_name != 'merge_group' }}
+          ${{ !cancelled() && steps.macos-build.outcome == 'success' && needs.changes.outputs.wework_desktop_macos_segments != '' && github.event_name != 'merge_group' }}
         run: |
           binary="$(bash .github/scripts/prepare-antigravity-macos.sh)"
           echo "WEWORK_E2E_ANTIGRAVITY_BINARY=$binary" >> "$GITHUB_ENV"
@@ -1636,7 +1635,8 @@ jobs:
             --parallel-segments "$segments"
 
       - name: Run standalone macOS checkpoints
-        if: ${{ !cancelled() && steps.inspector.outcome == 'skipped' && steps.billing.outcome == 'success' }}
+        if: >-
+          ${{ !cancelled() && steps.inspector.outcome == 'skipped' && steps.billing.outcome == 'success' }}
         env:
           MACOS_SEGMENTS: ${{ needs.changes.outputs.wework_desktop_macos_segments }}
         run: node wework/e2e/desktop/run-checkpoints.mjs --parallel-segments "$MACOS_SEGMENTS"

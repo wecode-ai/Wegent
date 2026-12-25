@@ -150,6 +150,7 @@ import { DesktopRuntime } from './runtime/desktop-runtime.js'
 import { detectCoreDshStartupPluginFailure } from './host/core-dsh-startup-failure.js'
 import { startStartupMaintenance } from './host/startup-tasks.js'
 import { prepareDevelopmentHistory } from './runtime/development-history-migration.js'
+import { confirmFeedback } from './host/feedback-confirmation.js'
 import { captureFeedbackScreenshot } from './host/feedback-screenshot.js'
 import { acceptsBundle, FeedbackChannel } from './host/feedback-channel.js'
 import { FeedbackBundleManager } from './host/feedback-bundle-manager.js'
@@ -3060,6 +3061,7 @@ async function configureDesktopRuntime(): Promise<void> {
   )
   desktopControlBridge = new WeworkDesktopControlBridge({
     instanceId,
+    feedback: feedback.channel,
     diagnostics: async input => {
       if (input.action === 'feedback-destination') return feedback.channel.destination()
       if (input.action === 'feedback-receipt') {
@@ -3075,16 +3077,12 @@ async function configureDesktopRuntime(): Promise<void> {
         >
         const target = { projectId, destinationId }
         const host = feedback.channel.confirmationHost(target)
-        const copy = await readNativeDialogCopy(nativeDialogLanguage)
-        const { response } = await dialog.showMessageBox(window, {
-          type: 'question',
-          message: copy.feedback_submit_native_confirmation,
-          detail: `${host} · ${projectId}\n\n${acceptsBundle(target) ? copy.feedback_submit_native_bundle_notice : copy.feedback_submit_native_text_notice}\n\n${title}\n\n${description}`,
-          buttons: [copy.cancel, copy.feedback_submit],
-          defaultId: 0,
-          cancelId: 0,
-        })
-        if (response !== 1) return { state: 'cancelled' }
+        const confirmed = await confirmFeedback(
+          window,
+          { host, projectId, title, description, bundle: acceptsBundle(target) },
+          nativeDialogLanguage
+        )
+        if (!confirmed) return { state: 'cancelled' }
         return feedback.submitReport(target, reportId, title, description)
       }
       if (input.action === 'inspect-conversation') {

@@ -671,7 +671,7 @@ async fn archive_blocks_already_dequeued_turn_from_launching_even_after_unarchiv
         .expect("unarchive should succeed");
     assert_eq!(unarchived["accepted"], true);
     assert!(handler
-        .prepare_authorized_launch(dequeued, None, None)
+        .prepare_authorized_launch(dequeued, None, None, None)
         .is_none());
     assert!(!handler.is_active_local_task("task-1"));
     let _ = fs::remove_dir_all(root);
@@ -724,7 +724,7 @@ async fn archive_cancellation_clears_worktree_preparation_for_subsequent_archive
         link.running = false;
     });
     assert!(handler
-        .prepare_authorized_launch(dequeued, None, None)
+        .prepare_authorized_launch(dequeued, None, None, None)
         .is_none());
     assert!(
         !handler

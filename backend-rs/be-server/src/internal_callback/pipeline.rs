@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::http_compat::FastApiError;
 use crate::responses::create::{
-    request,
+    marketplace, request,
     seam::{PipelineAcceptance, PreparedPipelineDispatch},
 };
 use crate::state::AppState;
@@ -155,6 +155,17 @@ pub(super) async fn prepare_dispatch(
         "pipeline-{}-{}",
         advance.task_id, advance.pair.assistant_subtask_id
     );
+    let marketplace_execution = if marketplace::bound_team_id(&advance.task_json)
+        == Some(advance.team.id)
+        && advance.task_json["metadata"]["labels"]["is_api_call"] == "true"
+    {
+        wegent_resource_library::marketplace_execution::by_id(&state.mysql, advance.team.id)
+            .await
+            .map_err(dependency)?
+            .is_some_and(|team| marketplace::matches_reference(&advance.task_json, &team))
+    } else {
+        false
+    };
     let mut execution = request::build_execution_request(
         state,
         &request::BuildExecutionRequestInput {
@@ -209,6 +220,7 @@ pub(super) async fn prepare_dispatch(
         // The pipeline advance carries no request `{"type": "skill"}` settings.
         &[],
         None,
+        marketplace_execution,
     )
     .await?;
     // Each stage gets a fresh request. Only an active, authorized Issue execution

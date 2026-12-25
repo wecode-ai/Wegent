@@ -16,6 +16,7 @@ use super::*;
 use crate::device_identity::{DeviceBinding, resolve_plugin_runtime_binding_on};
 use crate::plugins_installed::desired_capabilities::{BuildError, build_desired_plugins_on};
 use crate::plugins_installed::online_route::supports_plugin_delta;
+use crate::plugins_installed::plugin_sync_protocol::periodic;
 use crate::plugins_installed::plugin_sync_protocol::{
     BoundPluginSnapshot, WRITE_BUDGET, load_versioned_plugins_payload, lock_plugin_sync_state,
     retry_plugin_receipt, retry_reconciliation_receipt, touch_desired_state,
@@ -36,11 +37,12 @@ enum ReconcileSession {
 
 /// Source `reconcile_device_plugins`: dispatch the plugins-only payload and
 /// require the executor's `scope="plugins"` acknowledgement.
-pub(super) async fn reconcile_device_plugins(
+pub(in crate::plugins_installed) async fn reconcile_device_plugins(
     state: &PluginState,
     actor: &auth::SyncDeviceUser,
     device_id: Result<&str, FastApiError>,
     correlation_id: Option<&str>,
+    periodic_report: Option<&periodic::Report>,
 ) -> Result<Value, FastApiError> {
     // `current_user` is the auth dependency's row, read on the same request
     // session the endpoint receives. A device key resolves through
@@ -142,15 +144,27 @@ pub(super) async fn reconcile_device_plugins(
     let device_id = binding.canonical_id().to_owned();
     // Reconcile builtin intent before any installation lease or payload snapshot.
     // Older Runtimes already call this entry on their ordinary periodic timer.
-    if let Err(error) = crate::plugins_installed::builtin_cloud::reconcile_state_bound(
+    let builtin = crate::plugins_installed::builtin_cloud::reconcile_state_bound(
         state,
         user_id,
         &binding,
         correlation_id.unwrap_or_default(),
     )
-    .await
-    {
+    .await;
+    if let Err(error) = &builtin {
         tracing::warn!(user_id, %error, "automatic builtin reconciliation failed; continuing account plugin sync");
+    }
+    if let Some(report) = periodic_report
+        && periodic::hit(
+            &mut &state.mysql,
+            user_id,
+            &binding,
+            report,
+            builtin.as_ref().is_ok_and(|result| !result.deferred),
+        )
+        .await
+    {
+        return Ok(periodic::unchanged(&device_id));
     }
     let versioned = supports_plugin_delta(state, user_id, &request_id).await;
     // Repair catalog references before taking the ordered complete snapshot.

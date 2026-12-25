@@ -10,6 +10,8 @@ mod http_e2e;
 mod llm_proxy_deadlines;
 #[path = "support/llm_proxy_timeouts.rs"]
 mod llm_proxy_timeouts;
+#[path = "support/responses_marketplace.rs"]
+mod marketplace;
 #[path = "support/pipeline_receipts.rs"]
 mod pipeline_receipts;
 #[path = "support/streaming_block_index_http.rs"]
@@ -24,6 +26,14 @@ use wegent_backend_rs::task_store::{
     order_assistant_subtasks, subtask_column_index,
 };
 use wegent_task_views::task_detail_api::repository::list_subtasks_after;
+
+#[tokio::test]
+#[ignore = "requires disposable MySQL 8 and Redis; CI runs the Responses HTTP suite"]
+async fn personal_key_executes_marketplace_agent_without_subscribing() {
+    let fixture = fixture::Fixture::new().await;
+    marketplace::verify(&fixture).await;
+    fixture.close().await;
+}
 
 #[tokio::test]
 #[ignore = "requires disposable MySQL 8 and Redis; CI runs the Responses HTTP E2E suite"]

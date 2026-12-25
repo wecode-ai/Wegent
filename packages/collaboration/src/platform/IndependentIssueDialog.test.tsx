@@ -489,6 +489,7 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
     }
     const file = new File(['notes'], 'notes.txt')
     const loadFile = vi.fn().mockResolvedValue(file)
+    const onAttachmentReadFailure = vi.fn()
     const saved: IndependentIssue = {
       id: 'new',
       title,
@@ -585,6 +586,7 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
                     title,
                     source,
                     requestId: 'share',
+                    onAttachmentReadFailure,
                     projectPreference: {
                       read: () => (mode === 'remembered' ? '41' : 'missing'),
                       save: savePreference,
@@ -660,6 +662,13 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
       if (mode !== 'plain') await act(async () => find('select-source-file')?.click())
       expect(find('independent-issue-title')).toHaveProperty('value', title)
       expect(find('independent-issue-description')).toHaveProperty('value', description)
+      if (mode === 'share') {
+        loadFile.mockRejectedValueOnce(new Error('unavailable'))
+        await act(async () => find('independent-issue-save')?.click())
+        expect(onAttachmentReadFailure).toHaveBeenCalledTimes(1)
+        expect(createShared).not.toHaveBeenCalled()
+        expect(find('independent-issue-description')).toHaveProperty('value', description)
+      }
       await act(async () => find('independent-issue-save')?.click())
       if (share) {
         expect(createShared).toHaveBeenCalledExactlyOnceWith(

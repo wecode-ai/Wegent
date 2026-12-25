@@ -2091,19 +2091,22 @@ component-level validation outlines to override the native-outline reset.
   ```
 
   已绑定任务的 PC 侧边对话与 Web 共用 `createRuntimeComposerPluginSource`。
-  `composerCatalogApi` 根据现有设备路由选择本机 IPC 或云端中继，并保留 APP 设备
-  的远程控制限制。每个侧边输入框提供独立目录上下文，菜单和斜杠候选使用同一来源、
+  `composerCatalogApi` 根据现有设备路由选择本机 IPC 或云端中继，并在开启远程任务访问的
+  桌面 APP 设备上按当前安装同意放行 `runtime.composer.catalog.read` 与
+  `runtime.composer.plugin_image.read`（未授权或撤销时保持拒绝）。每个侧边输入框提供独立目录上下文，菜单和斜杠候选使用同一来源、
   同一缓存，不能继承主输入框的任务目录。切换任务先清空旧候选并作废旧请求，再读取
-  新任务目录；不能重置草稿来实现目录隔离。插件图片通过同一设备的分块文件接口读取，
+  新任务目录；不能重置草稿来实现目录隔离。插件图片优先通过已注册插件图片接口读取（旧版云/远程执行器回退到同一设备的分块文件接口），
   亮色与暗色图片路径相同时合并读取。尚未创建任务的输入框继续使用项目控制器的目录，
   但缓存也独立；任务绑定后改用任务目录。
 
   Bound PC side conversations and Web share `createRuntimeComposerPluginSource`.
-  `composerCatalogApi` uses existing local IPC or cloud relay routing, preserving
-  remote APP-device restrictions. Each side composer supplies its own catalog
+  `composerCatalogApi` uses existing local IPC or cloud relay routing, allowing
+  `runtime.composer.catalog.read` and `runtime.composer.plugin_image.read` on
+  desktop App devices only with current installation-local remote-task consent. Each side composer supplies its own catalog
   context: picker and slash share its source and store, never the main task's
   catalog. A task change clears candidates and invalidates old requests without
-  resetting the draft. Plugin images use the same addressed chunk reader; identical
+  resetting the draft. Plugin images use the registered plugin image RPC (falling
+  back to the addressed chunk reader on legacy cloud/remote executors); identical
   light/dark assets share one request. Before a task exists, project controls still
   supply the catalog into an isolated store; binding switches to the task source.
 

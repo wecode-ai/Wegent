@@ -379,7 +379,7 @@ export async function assertCloudSurfaceFeedbackPreselection(
     timeoutMs: uiTimeoutMs,
   })
 
-  // 2. The active assistant conversation bound to a cloud execution device strictly preselects it.
+  // 2. The active assistant bound to a cloud execution device strictly preselects it.
   const { assistant } = await fetchJson(`${cloud.backendUrl}/api/v1/personal-assistant`, {
     method: 'POST',
     headers: {
@@ -420,17 +420,21 @@ export async function assertCloudSurfaceFeedbackPreselection(
   )
 
   await control.command('navigate', 'body', { value: '/stand-in' })
-  await control.command('waitFor', '[data-testid="stand-in-conversation"]', {
-    visible: true,
-    timeoutMs: uiTimeoutMs,
-  })
+  await control.command(
+    'waitFor',
+    '[data-testid="stand-in-conversation"] [data-testid="chat-message-input"]',
+    {
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    }
+  )
   await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
   await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
   await control.command('waitFor', REMOTE_SELECT, { visible: true, timeoutMs: uiTimeoutMs })
   assert.equal(
     await control.command('getAttribute', REMOTE_SELECT, { value: 'data-value' }),
     deviceId,
-    'The active assistant conversation must strictly auto-preselect its bound cloud execution device'
+    'The active assistant must strictly auto-preselect its bound cloud execution device'
   )
   await control.command('clickWhenEnabled', '[data-testid="task-feedback-close-button"]')
   await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
@@ -438,6 +442,6 @@ export async function assertCloudSurfaceFeedbackPreselection(
     timeoutMs: uiTimeoutMs,
   })
   console.log(
-    '[desktop-e2e] PASS cloud surface feedback preselection: new-task draft and assistant conversation'
+    '[desktop-e2e] PASS cloud surface feedback preselection: new-task draft and active assistant'
   )
 }

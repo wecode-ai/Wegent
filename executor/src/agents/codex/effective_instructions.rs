@@ -18,6 +18,12 @@ pub(super) fn text(request: &ExecutionRequest, launch_config: &CodexLaunchConfig
         &launch_config.user_developer_instructions,
         &request.system_prompt,
     );
+    if let Some(bundle) = launch_config.feedback_includes_diagnostics {
+        instructions.push_str(
+            "\n\nWework defect or missing capability impedes work? Read the conversations skill's references/feedback.md",
+        );
+        instructions.push_str(if bundle { " (ZIP)." } else { " (text)." });
+    }
     if super::native_roles::coordinate_team(request) {
         let roles = request
             .bot

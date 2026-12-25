@@ -1,6 +1,10 @@
 import type { RuntimeTaskAddress } from '@/types/api'
 import { WORKBENCH_MAIN_HEADER_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
 import {
+  usePortalTargetRef,
+  useWorkspaceTabPortalTargetId,
+} from '@/components/topnav/workspaceTabPortalOwnership'
+import {
   defaultAppearance,
   getWorkbenchBackground,
   useOptionalAppearance,
@@ -56,6 +60,8 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   const background = getWorkbenchBackground(appearance, appearanceContext?.resolvedMode ?? 'light')
   const hasMainBackground = Boolean(background.imagePath && background.inMain)
   const isDesktop = isDesktopRuntime()
+  const mainHeaderPortalId = useWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID)
+  const mainHeaderPortalRef = usePortalTargetRef(mainHeaderPortalId)
   const splitGroups = props.splitGroups
   const assistantSurface = props.assistantSurface
   const assistantRetained = assistantSurface !== undefined
@@ -416,7 +422,8 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     >
       {retainTaskPanes && !assistantVisible && !splitMode && props.presentation !== 'popout' ? (
         <header
-          id={WORKBENCH_MAIN_HEADER_PORTAL_ID}
+          ref={mainHeaderPortalRef}
+          id={mainHeaderPortalId}
           data-testid="workbench-main-header"
           className={cn(
             'relative z-chrome flex h-[38px] shrink-0 items-center overflow-hidden border-b border-border/40',

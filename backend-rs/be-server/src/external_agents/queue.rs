@@ -423,6 +423,9 @@ async fn send_hook(
     Ok(())
 }
 
+const EXPIRED: &str = "External agent did not finish within the delivery window.";
+const DELIVERY_JOB: &str = "external_agent_delivery";
+
 // The status index is ordered by primary key within each status. Page before
 // checking timestamps so a backlog of unexpired leases cannot cause a full scan.
 #[derive(Default)]
@@ -444,14 +447,27 @@ impl Cursor {
         state: &AppState,
         status: &str,
     ) -> MysqlResult<Vec<String>> {
+        Ok(self
+            .page::<LIMIT>(state, status)
+            .await?
+            .into_iter()
+            .filter_map(|(id, ready)| ready.then_some(id))
+            .collect())
+    }
+
+    async fn page<const LIMIT: usize>(
+        &self,
+        state: &AppState,
+        status: &str,
+    ) -> MysqlResult<Vec<(String, bool)>> {
         let (_, last) = self.position();
-        let page: Vec<(String, i64)> = state.mysql.fetch_all(
-            format!("SELECT id, CASE WHEN resource_type='external_invocation' AND
-                (CASE status
+        let page: Vec<(String, Option<i64>)> = state.mysql.fetch_all(
+            format!("SELECT id, CASE WHEN resource_type='external_invocation' THEN
+                CASE status
                    WHEN 'external_hook_pending' THEN created_at > ({DATABASE_NOW_SQL})-INTERVAL 1 DAY
                    WHEN 'external_finished' THEN created_at <= ({DATABASE_NOW_SQL})-INTERVAL 2 DAY
                    WHEN 'external_a2a' THEN due_at IS NULL OR due_at<=({DATABASE_NOW_SQL})
-                 END) THEN 1 ELSE 0 END
+                 END END
               FROM loop_items FORCE INDEX (idx_loop_items_status)
               WHERE status=? AND id>? ORDER BY id LIMIT {LIMIT}"),
             (status, last)
@@ -459,7 +475,7 @@ impl Cursor {
         self.advance(page.get(LIMIT - 1).map(|(id, _)| (status, id.as_str())));
         Ok(page
             .into_iter()
-            .filter_map(|(id, ready)| (ready == 1).then_some(id))
+            .filter_map(|(id, ready)| ready.map(|value| (id, value == 1)))
             .collect())
     }
 }
@@ -476,7 +492,7 @@ pub(crate) fn register_jobs(
         Expiry { active: Cursor, history: Cursor },
     }
     for (job, queue) in [
-        ("external_agent_delivery", Queue::Hooks(Cursor::default())),
+        (DELIVERY_JOB, Queue::Hooks(Cursor::default())),
         ("external_agent_a2a", Queue::A2a(Cursor::default())),
         (
             "external_agent_expiry",
@@ -511,7 +527,12 @@ pub(crate) fn register_jobs(
 }
 
 async fn dispatch_hooks(state: &AppState, cursor: &Cursor) -> anyhow::Result<()> {
-    for id in cursor.ready::<8>(state, "external_hook_pending").await? {
+    let ids = cursor.page::<8>(state, "external_hook_pending").await?;
+    // Finish every claimed delivery even when another transaction fails.
+    let deliveries = ids.into_iter().map(|(id, ready)| async move {
+        if !ready {
+            return fail(state, &id, "", EXPIRED).await;
+        }
         let claim = state
             .mysql
             .with_transaction(async |tx| claim_on(tx, &id, true).await)
@@ -528,6 +549,10 @@ async fn dispatch_hooks(state: &AppState, cursor: &Cursor) -> anyhow::Result<()>
             )
             .await?;
         }
+        Ok(())
+    });
+    for result in futures_util::future::join_all(deliveries).await {
+        result?;
     }
     Ok(())
 }
@@ -556,13 +581,7 @@ async fn expire(state: &AppState, cursor: &Cursor) -> MysqlResult<()> {
     );
     for (_, id, delivery) in page {
         let Some(delivery) = delivery else { continue };
-        fail(
-            state,
-            &id,
-            &delivery,
-            "External agent did not finish within the delivery window.",
-        )
-        .await?;
+        fail(state, &id, &delivery, EXPIRED).await?;
     }
     Ok(())
 }
@@ -573,7 +592,7 @@ async fn cleanup(state: &AppState, cursor: &Cursor) -> MysqlResult<()> {
     if finished.is_empty() {
         return Ok(());
     }
-    let placeholders = vec!["?"; finished.len()].join(",");
+    let placeholders = crate::sql_support::placeholders(finished.len());
     let ids: Vec<_> = finished
         .into_iter()
         .map(crate::sql_support::StatementArg::Str)

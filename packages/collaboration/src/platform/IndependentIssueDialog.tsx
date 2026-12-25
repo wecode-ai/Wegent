@@ -555,7 +555,10 @@ function IndependentIssueDialogContent({
                                       )
                                     })
                                   )
-                              )),
+                              ).catch(error => {
+                                shareDraft?.onAttachmentReadFailure?.()
+                                throw error
+                              })),
                             ],
                             projectId,
                             projectStatus

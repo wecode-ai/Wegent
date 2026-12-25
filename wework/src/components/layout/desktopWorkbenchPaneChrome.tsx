@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import type { CSSProperties, RefCallback } from 'react'
 import { findHarnessLaunchPolicy } from '@/providers'
 import { SubagentEnvironmentSummary } from '@/components/chat/SubagentConversationPanel'
 import {
@@ -27,8 +27,22 @@ import {
   WorkspaceTargetActions,
 } from './workspace-panels/WorkspacePanelActions'
 import { WorkspaceToolbarExtensions } from './workspace-panels/WorkspaceToolbarExtensions'
+export interface DesktopWorkbenchPaneChromePortalTargets {
+  splitActionsPortalId: string
+  splitActionsPortalRef?: RefCallback<HTMLDivElement>
+  rightPanelPortalId: string
+  rightPanelPortalRef?: RefCallback<HTMLDivElement>
+  titlebarActionsPortalId: string
+  titlebarActionsPortalRef?: RefCallback<HTMLDivElement>
+}
+
 export function createDesktopWorkbenchPaneChrome(
-  model: ReturnType<typeof useDesktopWorkbenchPaneModel>
+  model: ReturnType<typeof useDesktopWorkbenchPaneModel>,
+  portalTargets: DesktopWorkbenchPaneChromePortalTargets = {
+    splitActionsPortalId: WORKBENCH_SPLIT_ACTIONS_PORTAL_ID,
+    rightPanelPortalId: TITLEBAR_RIGHT_PANEL_PORTAL_ID,
+    titlebarActionsPortalId: TITLEBAR_ACTIONS_PORTAL_ID,
+  }
 ) {
   const {
     presentation,
@@ -379,7 +393,8 @@ export function createDesktopWorkbenchPaneChrome(
         )}
       >
         <div
-          id={WORKBENCH_SPLIT_ACTIONS_PORTAL_ID}
+          ref={portalTargets.splitActionsPortalRef}
+          id={portalTargets.splitActionsPortalId}
           data-testid="workbench-split-actions"
           className="flex h-full shrink-0 items-center"
         />
@@ -430,7 +445,8 @@ export function createDesktopWorkbenchPaneChrome(
           inert={!(rightPanelOpen && rightPanelSlideOpen)}
         >
           <div
-            id={TITLEBAR_RIGHT_PANEL_PORTAL_ID}
+            ref={portalTargets.rightPanelPortalRef}
+            id={portalTargets.rightPanelPortalId}
             data-testid="titlebar-right-panel"
             className={cn(
               'pointer-events-none flex h-full shrink-0 items-center [contain:style]',
@@ -442,7 +458,8 @@ export function createDesktopWorkbenchPaneChrome(
         </div>
       </div>
       <div
-        id={TITLEBAR_ACTIONS_PORTAL_ID}
+        ref={portalTargets.titlebarActionsPortalRef}
+        id={portalTargets.titlebarActionsPortalId}
         data-testid="titlebar-actions"
         className={cn(
           'electron-titlebar-interactive-region pointer-events-auto absolute top-0 z-chrome flex h-full items-center justify-end gap-1 pr-2',

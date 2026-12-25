@@ -11,6 +11,7 @@ export function createConversationEventSource(options) {
   const bridge = createBridgeScenario(options, {
     versionedEventTypes: ['git.event'],
     includeListProvider: false,
+    includeRecordAction: false,
   })
   const { resultDir, electronUserDataDirectory, uiTimeoutMs } = options
   const recordsPath = join(resultDir, 'records.json')

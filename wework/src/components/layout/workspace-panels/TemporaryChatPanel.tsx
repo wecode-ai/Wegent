@@ -1821,9 +1821,7 @@ export function TemporaryChatPanel({
         }
         onOpenAssistantPlan={onOpenRuntimeTask ? openRuntimeTask : undefined}
         hiddenRequestUserInputIds={hiddenRequestUserInputIds}
-        hideRequestUserInputBlocks={
-          (focusedRequest !== undefined || Boolean(pendingRequest)) && canRespondToRequestUserInput
-        }
+        hideRequestUserInputBlocks={canRespondToRequestUserInput}
         initialScrollPosition={initialScrollPosition}
       />
     </TemporaryConversationLayout>

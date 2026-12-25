@@ -1,3 +1,4 @@
+import { scheduleDeferredLoad } from './scheduleDeferredLoad'
 import type { RuntimePaneQueuedMessage } from '@/types/workbench'
 
 const LOG_PREFIX = '[Wework] Runtime task create diagnostic'
@@ -6,6 +7,25 @@ export function runtimeSubscriberSources(registration: Error): string[] {
   return [...(registration.stack ?? '').matchAll(/([^/\s()]+\.js):(\d+):(\d+)/g)]
     .slice(1, 5)
     .map(match => `${match[1]}:${match[2]}:${match[3]}`)
+}
+
+// Symbolicating the registration stack must not delay subsequent listeners.
+export function logSlowRuntimeSubscriber(
+  stage: string,
+  registration: Error,
+  startedAt: number,
+  durationMs: number
+): void {
+  if (durationMs < 16) return
+  const timestamp = new Date().toISOString()
+  scheduleDeferredLoad(() => {
+    logRuntimeTaskCreateStage(stage, {
+      timestamp,
+      startedAt,
+      durationMs,
+      sources: runtimeSubscriberSources(registration),
+    })
+  })
 }
 
 function serializeDiagnostic(entry: Record<string, unknown>): string {

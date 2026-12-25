@@ -49,6 +49,7 @@ export type TaskIssueConversationFile = {
 }
 
 export type TaskIssueShareDraft = {
+  onAttachmentReadFailure?(): void
   projectPreference?: { read(): string; save(projectId: string): void }
   title: string
   requestId: string
