@@ -590,8 +590,13 @@ async fn cross_project_parents_require_independent_access_and_an_acyclic_path() 
             assert_eq!(hidden.status(), StatusCode::UNPROCESSABLE_ENTITY);
             let missing = require_parent(tx, 8, "missing", Some("issue-1")).await.unwrap_err();
             assert_eq!(hidden.body_json(), missing.body_json());
+            // Exercise a chain deeper than the session limit with just two ancestors.
+            tx.execute("SET SESSION cte_max_recursion_depth=1", ()).await?;
             assert_eq!(require_parent(tx, 8, "leaf", Some("issue-1")).await.unwrap(), "open");
             assert_eq!(require_parent(tx, 7, "leaf", Some("other")).await.unwrap_err().status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let (limit,): (i64,) = tx.fetch_one("SELECT CAST(@@SESSION.cte_max_recursion_depth AS SIGNED)", ()).await?;
+            assert_eq!(limit, 1);
+            tx.execute("SET SESSION cte_max_recursion_depth=DEFAULT", ()).await?;
             assert!(require_scope(&mut &mut *tx, "1001", Some("leaf")).await.is_err());
             assert!(require_scope(&mut &mut *tx, "1002", Some("leaf")).await.is_ok());
             assert!(require_scope(&mut &mut *tx, "1001", Some("missing")).await.is_err());
@@ -618,6 +623,8 @@ async fn cross_project_parents_require_independent_access_and_an_acyclic_path() 
         mysql.with_transaction(async |tx| {
             tx.execute("UPDATE loop_items SET parent_id='issue-1' WHERE id='other'", ()).await?;
             mysql.with_transaction(async |other| {
+                // The cycle is already known at child, before the locked ancestor.
+                assert_eq!(require_parent(other, 7, "leaf", Some("child")).await.unwrap_err().status(), StatusCode::UNPROCESSABLE_ENTITY);
                 assert_eq!(require_parent(other, 7, "leaf", Some("issue-1")).await.unwrap_err().status(), StatusCode::CONFLICT);
                 Ok(())
             }).await

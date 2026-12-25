@@ -111,7 +111,8 @@ pub(crate) async fn require_parent(
 
 // Each recursive step follows a primary key. Both terms use current locking reads,
 // so an older transaction snapshot cannot hide a concurrent change. UNION DISTINCT
-// stops at a pre-existing cycle, which never reaches a root.
+// bounds the walk by distinct ancestors, so only this statement can use MySQL's
+// maximum recursion depth. Stop at the child before locking its old parent chain.
 async fn require_acyclic(
     tx: &mut MysqlTransactionService,
     ancestor: &str,
@@ -122,10 +123,11 @@ async fn require_acyclic(
            (SELECT id,parent_id FROM loop_items WHERE id=? AND resource_type='task' FOR SHARE NOWAIT)
            UNION DISTINCT
            (SELECT i.id,i.parent_id FROM ancestors a STRAIGHT_JOIN loop_items i
-            ON i.id=a.parent_id AND i.resource_type='task' FOR SHARE NOWAIT)
+            ON a.id<>? AND i.id=a.parent_id AND i.resource_type='task' FOR SHARE NOWAIT)
          )
-         SELECT CAST(COALESCE(MAX(id=?)=0 AND MAX(COALESCE(parent_id,'')='')=1,0) AS SIGNED) FROM ancestors",
-        (ancestor, child),
+         SELECT /*+ SET_VAR(cte_max_recursion_depth=4294967295) */
+           CAST(COALESCE(MAX(id=?)=0 AND MAX(COALESCE(parent_id,'')='')=1,0) AS SIGNED) FROM ancestors",
+        (ancestor, child, child),
     ).await.map_err(lock_error)?;
     if valid == 0 {
         return Err(reject("TODO hierarchy cannot contain a cycle"));
