@@ -9,7 +9,7 @@ use crate::task_runtime::personal_stand_in::{
 };
 use crate::task_runtime::stand_in_projection::{
     message_visible_to_account, project_visible_work, sanitize_task_summary, visible_messages,
-    VisibleWork,
+    visible_source_providers, VisibleWork,
 };
 use sha2::{Digest, Sha256};
 
@@ -353,7 +353,7 @@ impl RuntimeWorkRpcHandler {
             }
             inherit &= origin["sourceProvider"]
                 == crate::task_runtime::personal_stand_in::source_provider(source);
-            confirm |= source["policy"]["askBeforeAct"] != false;
+            confirm |= message_requires_send_confirmation(source, message);
         }
         Ok((confirm, profile.map(str::to_owned), inherit))
     }
@@ -499,6 +499,7 @@ impl RuntimeWorkRpcHandler {
                     sanitize_task_summary(
                         local_task_json(task),
                         &visible.work,
+                        &visible.messages,
                         visible.hidden_messages_removed,
                     )
                 })
@@ -696,6 +697,7 @@ impl RuntimeWorkRpcHandler {
             .into_iter()
             .find(|role| role["id"] == work["roleId"])
             .ok_or_else(|| AppIpcError::new("role_removed", "Role no longer exists"))?;
+        let work_providers = visible_source_providers(&visible.messages);
         let pending =
             selected_pending_connection_messages(visible.messages, manual, selected_records)?;
         let task_id = work["taskId"]
@@ -724,7 +726,7 @@ impl RuntimeWorkRpcHandler {
             if !manual && (role["enabled"] != true || source["policy"]["automatic"] != true) {
                 return Ok(json!({"pending":true}));
             }
-            ask |= source["policy"]["askBeforeAct"] == true;
+            ask |= message_requires_send_confirmation(source, message);
             self.validate_git_source(source).await?;
         }
         let ids = pending
@@ -732,7 +734,7 @@ impl RuntimeWorkRpcHandler {
             .filter_map(|message| message["recordId"].as_str().map(str::to_owned))
             .collect::<Vec<_>>();
         let client_id = dingtalk_client_id(work_id, &ids);
-        let mut origin = json!({"type":"connection_work","initiatedBy":"stand_in","userId":user,"standInId":role["id"],"roleName":role["name"],"deviceId":self.device_id,"workId":work_id,"askBeforeAct":ask || manual,"manual":manual,"sourceProvider":crate::task_runtime::personal_stand_in::source_provider(&pending[0]["source"])});
+        let mut origin = json!({"type":"connection_work","initiatedBy":"stand_in","userId":user,"standInId":role["id"],"roleName":role["name"],"deviceId":self.device_id,"workId":work_id,"askBeforeAct":ask || manual,"manual":manual,"sourceProvider":crate::task_runtime::personal_stand_in::source_provider(&pending[0]["source"]),"sourceProviders":work_providers});
         let context_pending =
             crate::task_runtime::mcp::connection_context::summarize(json!(pending));
         let gap_instructions =
@@ -1065,6 +1067,10 @@ fn dingtalk_client_id(work: &str, ids: &[String]) -> String {
     )
 }
 
+pub(super) fn message_requires_send_confirmation(source: &Value, message: &Value) -> bool {
+    source["policy"]["askBeforeAct"] != false || message["replyAddressVerified"] == false
+}
+
 fn connection_source_identity(source: &Value) -> Value {
     json!([
         crate::task_runtime::personal_stand_in::source_provider(source),
@@ -1096,6 +1102,28 @@ mod authorization_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unverified_reply_address_forces_send_confirmation_even_when_ask_before_act_is_false() {
+        let auto_source = json!({"policy": {"automatic": true, "askBeforeAct": false}});
+        let manual_source = json!({"policy": {"automatic": true, "askBeforeAct": true}});
+        assert!(!message_requires_send_confirmation(
+            &auto_source,
+            &json!({"replyAddressVerified": true})
+        ));
+        assert!(!message_requires_send_confirmation(
+            &auto_source,
+            &json!({})
+        ));
+        assert!(message_requires_send_confirmation(
+            &auto_source,
+            &json!({"replyAddressVerified": false})
+        ));
+        assert!(message_requires_send_confirmation(
+            &manual_source,
+            &json!({"replyAddressVerified": true})
+        ));
+    }
 
     #[test]
     fn delegated_messages_remain_scoped_to_their_account_inside_a_shared_work() {

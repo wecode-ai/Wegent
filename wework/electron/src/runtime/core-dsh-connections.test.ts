@@ -7,11 +7,11 @@ import { CORE_DSH_VERSION, prepareCoreDshRuntime } from './core-dsh-runtime.js'
 import { writeRuntime } from './core-dsh-runtime-fixture.js'
 import { temporaryDirectory } from './test-helpers.js'
 
-test('links packaged dependencies for direct Node imports from the managed connection plugin', async () => {
+test('links packaged dependencies for direct Node imports from managed connection runtime packages', async () => {
   const root = await temporaryDirectory('core-dsh-connection-worker-dependencies-')
   try {
     const runtime = await writeRuntime(root.path, CORE_DSH_VERSION, 'b')
-    const name = '@wegent/dsh-plugin-runtime'
+    const packages = ['@wegent/dsh-plugin-runtime', '@wegent/dsh-connection-host'] as const
     const dependency = join(runtime.root, 'node_modules', 'semver')
     await mkdir(dependency, { recursive: true })
     await writeFile(
@@ -19,30 +19,40 @@ test('links packaged dependencies for direct Node imports from the managed conne
       JSON.stringify({ name: 'semver', version: '7.8.5' })
     )
     await writeFile(join(dependency, 'index.js'), 'module.exports.satisfies = () => true')
-    await writeFile(
-      join(runtime.pluginRoots[name], 'package.json'),
-      JSON.stringify({ name, type: 'module', dependencies: { semver: '7.8.5' } })
-    )
-    await writeFile(
-      join(runtime.pluginRoots[name], 'worker.js'),
-      "import { satisfies } from 'semver'; process.stdout.write(String(satisfies()))"
-    )
+    for (const name of packages) {
+      await writeFile(
+        join(runtime.pluginRoots[name], 'package.json'),
+        JSON.stringify({ name, type: 'module', dependencies: { semver: '7.8.5' } })
+      )
+      await writeFile(
+        join(runtime.pluginRoots[name], 'worker.js'),
+        "import { satisfies } from 'semver'; process.stdout.write(String(satisfies()))"
+      )
+    }
     const options = {
       runtimeRoot: runtime.root,
       dataDirectory: join(root.path, 'data'),
       environment: { WEWORK_CORE_PLUGIN_ROOT: runtime.pluginsRoot },
     }
     const launch = await prepareCoreDshRuntime(options)
-    const plugin = join(launch.dshHome, 'profiles', 'wework-core', 'node_modules', name)
-    const runWorker = () =>
-      promisify(execFile)(process.execPath, [join(plugin, 'worker.js')], {
-        cwd: root.path,
-        env: {},
-      })
-    expect((await runWorker()).stdout).toBe('true')
-    await rm(join(plugin, 'node_modules', 'semver'))
-    await prepareCoreDshRuntime(options)
-    expect((await runWorker()).stdout).toBe('true')
+    for (const name of packages) {
+      const plugin = join(
+        launch.dshHome,
+        'profiles',
+        'wework-core',
+        'node_modules',
+        ...name.split('/')
+      )
+      const runWorker = () =>
+        promisify(execFile)(process.execPath, [join(plugin, 'worker.js')], {
+          cwd: root.path,
+          env: {},
+        })
+      expect((await runWorker()).stdout).toBe('true')
+      await rm(join(plugin, 'node_modules', 'semver'))
+      await prepareCoreDshRuntime(options)
+      expect((await runWorker()).stdout).toBe('true')
+    }
   } finally {
     await root.remove()
   }

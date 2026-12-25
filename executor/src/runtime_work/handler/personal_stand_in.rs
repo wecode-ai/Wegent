@@ -1128,50 +1128,48 @@ impl RuntimeWorkRpcHandler {
                 .into_iter()
                 .flatten()
             {
-                let provider = crate::task_runtime::personal_stand_in::source_provider(source);
-                if crate::runtime_work::connection_host::is_temporary_provider(provider) {
+                let provider =
+                    crate::task_runtime::personal_stand_in::source_provider(source).to_owned();
+                let mut temporary_scope = None;
+                if crate::runtime_work::connection_host::is_temporary_provider(&provider) {
+                    let user = previous["userId"].as_i64().ok_or_else(|| {
+                        AppIpcError::new("connection_scope_invalid", "Assistant owner is missing")
+                    })?;
+                    let role = id.as_str().ok_or_else(|| {
+                        AppIpcError::new(
+                            "connection_scope_invalid",
+                            "Assistant identity is missing",
+                        )
+                    })?;
+                    let scope = crate::runtime_work::connection_host::assistant_scope(user, role);
                     let already_bound = before.is_some_and(|role| {
                         crate::task_runtime::personal_stand_in::stand_in_collection_connection(
                             role, source,
                         )
                         .is_some()
                     });
-                    if !already_bound || !preserve && enabled {
-                        let user = previous["userId"].as_i64().ok_or_else(|| {
-                            AppIpcError::new(
-                                "connection_scope_invalid",
-                                "Assistant owner is missing",
-                            )
-                        })?;
-                        let role = id.as_str().ok_or_else(|| {
-                            AppIpcError::new(
-                                "connection_scope_invalid",
-                                "Assistant identity is missing",
-                            )
-                        })?;
-                        let scope =
-                            crate::runtime_work::connection_host::assistant_scope(user, role);
+                    if !already_bound || (!preserve && enabled) {
                         crate::runtime_work::connection_host::call_scoped(
                             "validate",
-                            Some(provider),
+                            Some(&provider),
                             source.clone(),
                             Some(&scope),
                         )
                         .await?;
                     }
-                    continue;
+                    if !crate::runtime_work::connection_host::uses_ordered_activation(&provider) {
+                        continue;
+                    }
+                    temporary_scope = Some(scope);
                 }
-                if crate::task_runtime::personal_stand_in::source_provider(source)
-                    != crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
-                    && !(crate::task_runtime::personal_stand_in::source_provider(source)
-                        .starts_with(super::super::git_connections::PACKAGE)
+                if provider != crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
+                    && !crate::runtime_work::connection_host::uses_ordered_activation(&provider)
+                    && !(provider.starts_with(super::super::git_connections::PACKAGE)
                         && super::super::git_connections::uses_webhook(source))
                 {
                     continue;
                 }
-                if crate::task_runtime::personal_stand_in::source_provider(source)
-                    .starts_with(super::super::git_connections::PACKAGE)
-                {
+                if provider.starts_with(super::super::git_connections::PACKAGE) {
                     self.prepare_git_connection(source).await?;
                 }
                 let existing = before.and_then(|row| {
@@ -1191,14 +1189,23 @@ impl RuntimeWorkRpcHandler {
                 if let Some(boundary) = boundary {
                     source["boundary"] = boundary;
                 } else if enabled {
-                    let boundary = self
-                        .connection_call(
-                            "initialize",
-                            source["providerId"].as_str(),
-                            source.clone(),
-                        )
-                        .await?;
-                    if !boundary["partition"].is_string() || !boundary["sequence"].is_u64() {
+                    let initialized = crate::runtime_work::connection_host::call_scoped(
+                        "initializeObservation",
+                        Some(&provider),
+                        source.clone(),
+                        temporary_scope.as_deref(),
+                    )
+                    .await?;
+                    let boundary = initialized["source"]["boundary"]
+                        .as_object()
+                        .or_else(|| initialized["checkpoint"]["activationBoundary"].as_object())
+                        .map(|obj| Value::Object(obj.clone()))
+                        .unwrap_or(Value::Null);
+                    if !boundary["partition"]
+                        .as_str()
+                        .is_some_and(|partition| !partition.is_empty())
+                        || !boundary["sequence"].is_u64()
+                    {
                         return Err(AppIpcError::new(
                             "connection_response_invalid",
                             "Missing ordered connection boundary",

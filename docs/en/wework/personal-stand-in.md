@@ -341,6 +341,10 @@ For GitHub and GitLab, after signing in, select **Add a receive scope**, then ch
 
 After verifying a mailbox, select **Add a receive scope** and choose an inbox. New mail starts arriving after you save assistant settings.
 
+<a id="stand-in-list-resource-selection"></a>
+
+Connection providers using `list` resource selection automatically load available resources when you open their source details after authorization, without showing a keyword search box. For multi-kind providers, switching the resource kind clears previous results and automatically reloads resources for the selected kind. If initial loading or pagination (**Load more**) fails, a **Retry** button appears beside the error message and preserves the failed pagination cursor so already-loaded entries are retained.
+
 <a id="dingtalk-delegation"></a>
 
 ### Connect DingTalk
@@ -379,7 +383,7 @@ Screenshots in a connected conversation are downloaded through its read-only sou
 
 <a id="custom-connection-replies"></a>
 
-For an assistant using Codex, select a receive scope for the custom connector and expand **Processing**. Custom connections on other runtimes require confirmation. **Confirm each send** defaults to on for new scopes. To turn it off, check the scope in the dialog, confirm the change and save the assistant settings. Cancel keeps confirmation on. To restore confirmation, turn it back on and save.
+For a custom connector that declares a sending action, select a receive scope for a Codex assistant and expand **Processing**. Custom connections on other runtimes require confirmation. **Confirm each send** defaults to on for new scopes. To turn it off, check the scope in the dialog, confirm the change and save the assistant settings. Cancel keeps confirmation on. To restore confirmation, turn it back on and save. When a connector only collects events, operations through a local CLI such as `glab` use the assistant's runtime permissions and tool review settings.
 
 Automatic runs, manual starts, and retries use the current confirmation setting for the scope. **Confirm this run only** selects human review for that turn. Codex selects one reviewer per turn. When enabled, you also review other calls requiring approval during that turn. When disabled, the runtime review setting applies and may route calls to AI. Disabling confirmation does not pre-approve shell commands or grant workspace write access. Built-in GitHub and GitLab connections still require confirmation for each write.
 

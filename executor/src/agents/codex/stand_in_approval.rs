@@ -19,14 +19,19 @@ pub(in crate::agents) fn uses_source_reviewer(request: &ExecutionRequest) -> boo
 fn source_requires_send_confirmation(origin: &Value) -> bool {
     use crate::task_runtime::personal_stand_in::{DINGTALK_PROVIDER, EMAIL_PROVIDER};
 
+    let has_outbound = |provider: &str| {
+        matches!(provider, EMAIL_PROVIDER | DINGTALK_PROVIDER)
+            || crate::runtime_work::connection_host::has_outbound_actions(provider)
+    };
     origin["askBeforeAct"] == true
         && match origin["type"].as_str() {
             Some("connection_work") => {
-                crate::runtime_work::custom_connection_work(origin)
-                    || matches!(
-                        origin["sourceProvider"].as_str(),
-                        Some(EMAIL_PROVIDER | DINGTALK_PROVIDER)
-                    )
+                origin["sourceProviders"]
+                    .as_array()
+                    .is_some_and(|providers| {
+                        providers.iter().filter_map(Value::as_str).any(has_outbound)
+                    })
+                    || origin["sourceProvider"].as_str().is_some_and(has_outbound)
             }
             Some("dingtalk_work") => true,
             _ => false,
@@ -36,11 +41,14 @@ fn source_requires_send_confirmation(origin: &Value) -> bool {
 pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
     if uses_source_reviewer(request) {
         let origin = request.extra.get("origin").unwrap_or(&Value::Null);
-        let manual = (crate::runtime_work::custom_connection_work(origin)
-            && request.stand_in_task_permissions.is_none())
+        let custom = crate::runtime_work::custom_connection_work(origin);
+        let manual = (custom && request.stand_in_task_permissions.is_none())
             || super::external_work::git_work(request)
             || crate::runtime_work::calendar_confirmation(request) == Some(true)
-            // Codex selects a reviewer per turn. One-time source sends must reach the owner.
+            // A one-time confirmation also applies to tools outside declared connector actions.
+            || (custom
+                && origin["askBeforeAct"] == true
+                && request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true)))
             || source_requires_send_confirmation(origin)
             || request
                 .stand_in_task_permissions
@@ -379,13 +387,79 @@ mod tests {
                         permission_mode: mode,
                         command_approval: Some(approval),
                     });
-                    assert_eq!(
-                        native_reviewer(&request),
-                        Some(if ask { "user" } else { reviewer })
-                    );
+                    assert_eq!(native_reviewer(&request), Some(reviewer));
                 }
             }
+            request.stand_in_task_permissions = Some(StandInTaskPermissions {
+                permission_mode: WorkspaceWrite,
+                command_approval: Some(Ai),
+            });
+            request
+                .extra
+                .insert("standInManualConfirmation".into(), json!(true));
+            assert_eq!(
+                native_reviewer(&request),
+                Some(if ask { "user" } else { "auto_review" })
+            );
         }
+    }
+
+    #[test]
+    fn dynamically_declared_outbound_action_provider_requires_owner_review_when_ask_before_act() {
+        use crate::protocol::{
+            StandInCommandApproval, StandInPermissionMode, StandInTaskPermissions,
+        };
+        let _lock = crate::test_env::lock();
+        let manifest = json!({
+            "name": "@example/custom-mail",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "inbox",
+                        "uses": [],
+                        "channel": "email",
+                        "actions": [{"id": "send_email", "resourceKinds": ["inbox"]}]
+                    }]
+                }
+            }
+        });
+        crate::runtime_work::connection_host::set_managed_manifests(vec![manifest]);
+        let grant = Some(StandInTaskPermissions {
+            permission_mode: StandInPermissionMode::WorkspaceWrite,
+            command_approval: Some(StandInCommandApproval::Ai),
+        });
+        for (ask, reviewer) in [(true, "user"), (false, "auto_review")] {
+            let mut request: ExecutionRequest = serde_json::from_value(json!({
+                "origin": {
+                    "type": "connection_work",
+                    "initiatedBy": "stand_in",
+                    "sourceProvider": "@example/custom-mail/inbox",
+                    "askBeforeAct": ask
+                }
+            }))
+            .unwrap();
+            request.stand_in_task_permissions = grant;
+            assert_eq!(native_reviewer(&request), Some(reviewer));
+        }
+
+        // Mixed-provider work where pending[0] is read-only still routes to owner review
+        // when any provider in sourceProviders advertises outbound actions.
+        let mut mixed: ExecutionRequest = serde_json::from_value(json!({
+            "origin": {
+                "type": "connection_work",
+                "initiatedBy": "stand_in",
+                "sourceProvider": "@example/readonly/feed",
+                "sourceProviders": ["@example/readonly/feed", "@example/custom-mail/inbox"],
+                "askBeforeAct": true
+            }
+        }))
+        .unwrap();
+        mixed.stand_in_task_permissions = grant;
+        assert_eq!(native_reviewer(&mixed), Some("user"));
+
+        crate::runtime_work::connection_host::clear_account_manifests();
     }
 
     #[test]

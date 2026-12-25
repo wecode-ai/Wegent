@@ -1,15 +1,20 @@
 import { readFile, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { satisfies } from 'semver'
 import { ConnectionError, parseConnections } from '@wegent/dsh-plugin-runtime/connections'
+import { ConnectionDependencies } from '@wegent/dsh-plugin-runtime/connection-dependencies'
 import { createConnectionRuntime } from '@wegent/dsh-plugin-runtime/connection-runtime'
 import { initializeObservation } from '@wegent/dsh-plugin-runtime/connection-observations'
+
+const EMAIL_PROVIDER_ID = '@wegent/dsh-connection-runtime/email'
+const EMAIL_PACKAGE_NAME = '@wegent/dsh-connection-runtime'
 
 /**
  * Run the declared provider entry in a dedicated process. The caller owns
  * source approval, package verification and the lifetime of the child.
  */
-export async function openConnectionPackage(packageRoot) {
+export async function openConnectionPackage(packageRoot, { bridge } = {}) {
   const root = await realpath(packageRoot)
   const manifestPath = join(root, 'package.json')
   if ((await realpath(manifestPath)) !== manifestPath)
@@ -29,16 +34,51 @@ export async function openConnectionPackage(packageRoot) {
       'This package has no bound dependency'
     )
   }
+  const dependencies = bridge
+    ? Object.assign(new ConnectionDependencies(async () => ({ marketplaces: [] }), satisfies), {
+        inventory: options => bridge.inventory(options),
+      })
+    : { inventory: denyDependency }
+  const request = bridge
+    ? (method, params, options) => bridge.request(method, params, options)
+    : denyDependency
   const runtime = createConnectionRuntime({
-    dependencies: { inventory: denyDependency },
-    request: denyDependency,
+    dependencies,
+    request,
+    satisfies,
   })
   const { registry } = runtime
   const manifestUrl = pathToFileURL(manifestPath)
-  const dispose = () => runtime.dispose()
+  const cleanups = []
+  const pendingInjects = []
+  const dispose = () => {
+    for (const cleanup of cleanups.splice(0).reverse()) {
+      try {
+        cleanup()
+      } catch {
+        // Dispose all resources best-effort.
+      }
+    }
+    runtime.dispose()
+  }
   try {
+    const secureStorage =
+      bridge?.secureStorage && definition.packageName === EMAIL_PACKAGE_NAME
+        ? Object.freeze({
+            scope: namespace =>
+              Object.freeze({
+                get: key => bridge.secureStorage('get', namespace, key),
+                set: (key, value) => bridge.secureStorage('set', namespace, key, value),
+                delete: key => bridge.secureStorage('delete', namespace, key),
+              }),
+          })
+        : undefined
+    const pluginRuntime = secureStorage ? Object.freeze({ register() {} }) : undefined
     const ctx = Object.freeze({
-      effect: setup => setup(),
+      effect: setup => {
+        const cleanup = setup()
+        if (typeof cleanup === 'function') cleanups.push(cleanup)
+      },
       weworkConnections: Object.freeze({
         register: (owner, url, implementations) => {
           if (owner !== ctx || String(url) !== manifestUrl.href)
@@ -46,11 +86,23 @@ export async function openConnectionPackage(packageRoot) {
           return registry.register(owner, manifestUrl, implementations)
         },
       }),
+      ...(secureStorage
+        ? {
+            weworkSecureStorage: secureStorage,
+            weworkPluginRuntime: pluginRuntime,
+            inject: (services, callback) => {
+              if (!Array.isArray(services) || services.some(name => !ctx[name])) return
+              pendingInjects.push(Promise.resolve().then(() => callback(ctx)))
+            },
+          }
+        : {}),
+      get: name => ctx[name],
     })
     const plugin = await import(pathToFileURL(entry))
     if (typeof plugin.apply !== 'function')
       throw new ConnectionError('invalid_connection', 'Missing provider entry apply function')
     await plugin.apply(ctx)
+    if (pendingInjects.length) await Promise.all(pendingInjects)
     const providers = new Set(
       definition.providers.map(item => `${definition.packageName}/${item.id}`)
     )
@@ -71,6 +123,44 @@ export async function openConnectionPackage(packageRoot) {
             'connection_unavailable',
             'Connection belongs to another package'
           )
+        if (method === 'dependencyPlan' || method === 'planDependencyInstallation') {
+          if (!bridge)
+            throw new ConnectionError(
+              'connection_dependency_denied',
+              'This package has no bound dependency'
+            )
+          const registered = registry.entries.get(id)
+          if (!registered)
+            throw new ConnectionError('connection_unavailable', 'Connection is not active')
+          return method === 'dependencyPlan'
+            ? dependencies.plan(registered.definition, undefined, registered)
+            : dependencies.installationPlan(
+                registered.definition,
+                input.aliases,
+                input.catalog,
+                registered
+              )
+        }
+        if (method === 'manageEmailAccounts') {
+          if (id !== EMAIL_PROVIDER_ID)
+            throw new ConnectionError(
+              'invalid_connection',
+              'Email account management is unsupported'
+            )
+          const registered = registry.entries.get(id)
+          if (typeof registered?.implementation?.manageAccounts !== 'function')
+            throw new ConnectionError('connection_unavailable', 'Connection is not active')
+          const { __deadlineMs, ...accountInput } = input ?? {}
+          const deadlineAt =
+            typeof __deadlineMs === 'number' && Number.isFinite(__deadlineMs) && __deadlineMs > 0
+              ? performance.now() + __deadlineMs
+              : undefined
+          return registered.implementation.manageAccounts(
+            accountInput,
+            signal,
+            deadlineAt ? { deadlineAt } : undefined
+          )
+        }
         if (method === 'initializeObservation')
           return initializeObservation(registry, id, input, { signal })
         if (method === 'collectObservation') return runtime.collect(id, input, signal)
