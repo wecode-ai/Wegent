@@ -193,6 +193,21 @@ impl RemoteTaskAccess {
         // Scoped grants are issued by the Backend after validating the caller.
         let scope = envelope.get("appTaskAccessScope").and_then(Value::as_str);
         let consent_method = match method {
+            // Only Backend-compiled continuations may replace a personal turn.
+            // The dispatcher verifies the live socket and its authenticated task binding.
+            "runtime.tasks.interrupt_and_send"
+                if envelope.get("appTaskAccessScope").is_none()
+                    && envelope["compiledContinuation"]["actorUserId"]
+                        .as_i64()
+                        .is_some_and(|id| id > 0)
+                    && envelope["compiledContinuation"]["taskId"]
+                        .as_str()
+                        .is_some_and(|id| !id.trim().is_empty())
+                    && envelope["compiledContinuation"]["taskId"]
+                        == envelope["payload"]["taskId"] =>
+            {
+                "runtime.tasks.send"
+            }
             "runtime.stand_in.role_task.start"
                 if envelope["payload"]["intent"]["roleId"] == "@primary" =>
             {
@@ -355,6 +370,40 @@ mod tests {
         assert!(existing_reader
             .authorize("runtime.tasks.send", None)
             .is_err());
+    }
+
+    #[test]
+    fn interrupt_requires_consent_and_an_unscoped_compiled_turn_for_the_same_task() {
+        let root = tempfile::tempdir().unwrap();
+        let access = RemoteTaskAccess::new(root.path().join("settings.json"));
+        let method = "runtime.tasks.interrupt_and_send";
+        let mut request = json!({
+            "payload": {"taskId": "t"},
+            "compiledContinuation": {"taskId": "t", "actorUserId": 7}
+        });
+        assert!(access.authorize_request(method, &mut request).is_err());
+        access.update(json!({"enabled":true})).unwrap();
+        assert!(access.authorize(method, None).is_err());
+        assert!(access.authorize_request(method, &mut request).is_ok());
+        request["appTaskAccessScope"] = json!("project-session");
+        assert!(access.authorize_request(method, &mut request).is_err());
+        request
+            .as_object_mut()
+            .unwrap()
+            .remove("appTaskAccessScope");
+        for compiled in [
+            json!({"taskId": "other", "actorUserId": 7}),
+            json!({"taskId": "t"}),
+            Value::Null,
+        ] {
+            request["compiledContinuation"] = compiled;
+            assert!(access.authorize_request(method, &mut request).is_err());
+        }
+        request
+            .as_object_mut()
+            .unwrap()
+            .remove("compiledContinuation");
+        assert!(access.authorize_request(method, &mut request).is_err());
     }
 
     #[test]

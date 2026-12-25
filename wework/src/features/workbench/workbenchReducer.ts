@@ -166,6 +166,7 @@ export type WorkbenchAction =
       deviceId: string
       workspacePath: string
       label?: string | null
+      startFreshChat: boolean
     }
   | {
       type: 'project_workspace_selected'
@@ -544,7 +545,9 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         standaloneDeviceId: action.deviceId,
         standaloneWorkspacePath: normalizeRuntimeWorkspacePath(action.workspacePath),
         currentRuntimeTask: null,
-        standaloneChatKey: state.standaloneChatKey + 1,
+        standaloneChatKey: action.startFreshChat
+          ? state.standaloneChatKey + 1
+          : state.standaloneChatKey,
       }
     }
     case 'project_workspace_selected': {

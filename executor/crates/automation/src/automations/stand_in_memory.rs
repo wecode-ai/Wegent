@@ -18,10 +18,14 @@ pub const MEMORY_REVIEW_INSTRUCTIONS: &str = concat!(
     "Keep this review bounded; uncommitted sources remain eligible for the next run."
 );
 
+pub(super) fn review_id(user: i64) -> String {
+    format!("stand-in-memory-review-{user}")
+}
+
 pub fn memory_review(user: i64, device: &str) -> Result<Automation, String> {
     let prompt = "Consolidate useful durable memories and eligible assistant learning cases from authorized sources.";
     let mut review: Automation = serde_json::from_value(serde_json::json!({
-    "id":format!("stand-in-memory-review-{user}"), "version":0,
+    "id":review_id(user), "version":0,
     "name":"助理记忆整理", "prompt":prompt,
     "schedule":{"type":"interval","value":6,"unit":"hours"},
     "timezone":"UTC", "enabled":true, "conversationMode":"independent",
@@ -49,6 +53,7 @@ impl AutomationState {
         let id = pending.take(run_id)?;
         if pending.is_empty() {
             self.pending_memory_evaluations.remove(&user);
+            self.evaluation_cursors.remove(&user);
         }
         Some(id)
     }
@@ -73,6 +78,26 @@ impl AutomationStore {
             .flatten()
             .cloned()
             .collect())
+    }
+
+    /// Rotate one recovery candidate per pass so a run in backoff cannot
+    /// monopolize the queue. Only acknowledgements remove persisted work.
+    pub fn next_pending_memory_evaluation(&self, user: i64) -> Result<Option<String>, String> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let mut state = self.lock_state()?;
+        let Some(ids) = state.pending_memory_evaluations.get(&user) else {
+            return Ok(None);
+        };
+        let next = state
+            .evaluation_cursors
+            .get(&user)
+            .and_then(|last| ids.range::<String, _>((Excluded(last), Unbounded)).next())
+            .or_else(|| ids.first())
+            .cloned();
+        if let Some(id) = &next {
+            state.evaluation_cursors.insert(user, id.clone());
+        }
+        Ok(next)
     }
 
     pub fn pending_memory_evaluation(

@@ -24,6 +24,8 @@ import type { WorkbenchSessionOperations } from './workbenchSessionOperations'
 import { memo, useCallback, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 
 interface WorkbenchReminderProps {
+  devices: WorkbenchContextValue['state']['devices']
+  userId: number | undefined
   runtimeWork: WorkbenchContextValue['state']['runtimeWork']
   lifecycleStore: RuntimeTaskLifecycleStore
   services: WorkbenchPaneContextValue['services']
@@ -63,6 +65,8 @@ function useReminderSnapshot() {
 
 const WorkbenchReminderProvider = memo(function WorkbenchReminderProvider({
   runtimeWork,
+  devices,
+  userId,
   lifecycleStore,
   services,
   publish,
@@ -71,17 +75,19 @@ const WorkbenchReminderProvider = memo(function WorkbenchReminderProvider({
   const lifecycleSnapshot = useReminderSnapshot()
   const runtimeTaskReminders = useRuntimeTaskReminders({
     runtimeWork,
+    devices,
+    userId,
     lifecycleStore,
     lifecycleSnapshot,
     standInApi: services.standInApi,
     runtimeApi: services.runtimeWorkApi,
     publish,
   })
-  const { unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource } =
+  const { unreadTaskKeys, standInUnreadCount, markRuntimeTaskRead, unreadKeySource } =
     runtimeTaskReminders
   const sidebarReminders = useMemo(
-    () => ({ unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource }),
-    [unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource]
+    () => ({ unreadTaskKeys, standInUnreadCount, markRuntimeTaskRead, unreadKeySource }),
+    [unreadTaskKeys, standInUnreadCount, markRuntimeTaskRead, unreadKeySource]
   )
   return (
     <RuntimeTaskRemindersContext.Provider value={runtimeTaskReminders}>
@@ -152,6 +158,8 @@ export function WorkbenchContextProviders({
                       <WorkbenchTaskStatusContext.Provider value={taskStatusActions}>
                         <WorkbenchReminderProvider
                           runtimeWork={value.state.runtimeWork}
+                          devices={value.state.devices}
+                          userId={value.state.user?.id}
                           lifecycleStore={lifecycleStore}
                           services={paneValue.services}
                           publish={publishTaskReminders}

@@ -219,7 +219,7 @@ async fn assert_personal_connector_scope(state: &crate::ConnectorState, id: i64,
     .unwrap();
     let user = crate::mcp_server::resolve_user(state, Some(&format!("Bearer {token}"))).await;
     assert_eq!(
-        user.map(|user| user.users_id),
+        user.unwrap().map(|user| user.users_id),
         allowed.then_some(USER_ID),
         "Task {id}"
     );
@@ -479,6 +479,8 @@ async fn discovery_does_not_overwrite_a_rotated_grant() {
             // the discovery write.
             rotate_grant(&mysql, "2035-01-01T00:00:00").await;
 
+            // A malformed legacy marker must not prevent repairing the directory.
+            mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.toolsDiscoveredAt','unknown') WHERE id=?", (stale.kinds_id,)).await.unwrap();
             let summaries = vec![json!({
                 "name": format!("{SLUG}__fresh"),
                 "rawToolName": "fresh",
@@ -494,6 +496,20 @@ async fn discovery_does_not_overwrite_a_rotated_grant() {
                     tool_summaries: Some(&summaries),
                     last_error: None,
                     expired: false,
+                },
+            )
+            .await
+            .unwrap();
+
+            // A stalled writer for the same grant resumes after its successor.
+            refresh::write_discovery_state(
+                &mysql,
+                &stale,
+                "new-access",
+                &DiscoveryState {
+                    discovered_at: Some("2026-10-28T23:59:59.999999+00:00"),
+                    tool_summaries: Some(&[]),
+                    ..Default::default()
                 },
             )
             .await

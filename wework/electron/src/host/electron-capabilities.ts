@@ -53,6 +53,7 @@ import type { SmartAppManager } from './smart-app-manager.js'
 import { observeSmartAppInstall } from './smart-app-install-diagnostics.js'
 import type { PreferencesStore } from './preferences-store.js'
 import type { RendererStorageStore } from './renderer-storage-store.js'
+import { updateDiscoveryHistory } from './discovery-history.js'
 import type { OpenAiCatalogStore } from './openai-catalog-store.js'
 import type { BrowserBounds, EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import type { ComputerUseService } from './computer-use-service.js'
@@ -1589,6 +1590,15 @@ export function createElectronCapabilityRouter(
     })
   })
   registerRendererStorageCapabilities(router, rendererStorage, desktopServices.syncLocalModels)
+  router.register('discovery.updateHistory', params =>
+    updateDiscoveryHistory(
+      app.getPath('userData'),
+      stringParam(params, 'scope'),
+      stringParam(params, 'id'),
+      stringParam(params, 'source'),
+      requiredBooleanParam(params, 'dismiss')
+    )
+  )
   router.register('pluginCatalog.readOpenAi', () => desktopServices.openAiCatalog.read())
   router.register('pluginCatalog.writeOpenAi', params =>
     desktopServices.openAiCatalog.write(stringParam(params, 'snapshot'))

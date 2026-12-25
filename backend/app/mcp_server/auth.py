@@ -92,11 +92,7 @@ def scope_personal_resources(server_name: str, auth: MCPAuthInfo) -> MCPAuthInfo
     from app.db.session import SessionLocal
 
     if auth.task_id is None or auth.task_id <= 0:
-        return (
-            None
-            if auth.project_group_execution and server_name == "subscription"
-            else auth
-        )
+        return auth
     with SessionLocal() as db:
         if not is_project_group_task(db, auth):
             return auth

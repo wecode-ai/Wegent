@@ -167,7 +167,7 @@ impl Profile {
         client: DynamicClient,
     ) -> MysqlResult<Result<Registration, FastApiError>> {
         let predicate = format!(
-            "kinds.id = {} AND kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' AND kinds.user_id = 0",
+            "kinds.id = {} AND (kinds.kind = 'ConnectorApp' OR kinds.kind = 'PersonalConnectorApp') AND kinds.namespace = 'system' AND kinds.user_id = 0",
             self.app_id
         );
         let row = grant::locked_kind(tx, &predicate).await?;

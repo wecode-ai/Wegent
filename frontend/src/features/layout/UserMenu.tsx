@@ -21,7 +21,8 @@ type UserMenuProps = {
 export default function UserMenu({ className = '' }: UserMenuProps) {
   const { t } = useTranslation()
   const { user, logout } = useUser()
-  const userDisplayName = user?.user_name || t('common:user.default_name')
+  const userDisplayName =
+    user?.user_name?.trim() || user?.email?.trim() || t('common:user.default_name')
   const isAdmin = user?.role === 'admin'
 
   return (

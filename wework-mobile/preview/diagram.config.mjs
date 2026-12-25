@@ -32,7 +32,6 @@ export default {
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${digest}'; style-src 'unsafe-inline'; img-src data:; frame-src 'self' data: about:; font-src data:">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=10">
-<style>body{margin:0}img{display:block;width:100vw;height:100vh;object-fit:contain}</style>
 </head><body><script>${script}</script></body></html>`,
         })
       },
