@@ -40,17 +40,8 @@ export function createConnectionPermissionsStory(options, providerId) {
     get active() {
       return state.active
     },
-    setCloudEnvironment({ backendUrl, authToken: adminToken }, ownerToken) {
-      request = async (path, body, token = ownerToken, method = body ? 'POST' : 'GET') => {
-        const response = await fetch(`${backendUrl}/api${path}`, {
-          method,
-          headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-          ...(body ? { body: JSON.stringify(body) } : {}),
-          signal: AbortSignal.timeout(options.uiTimeoutMs),
-        })
-        assert.ok(response.ok, `${path}: HTTP ${response.status}`)
-        return response.json()
-      }
+    setCloudEnvironment({ backendUrl, authToken: adminToken }, ownerToken, accountRequest) {
+      request = accountRequest
       setOwnerActive = active =>
         request(`/admin/users/${STORY_USER}`, { is_active: active }, adminToken, 'PUT')
       deniedPermissionStatus = async () => {

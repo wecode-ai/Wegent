@@ -2,10 +2,11 @@ import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
 import { openConnectionTypePicker } from './stand-in-flows.mjs'
+import { updateIssueAssistantDefinitions } from './stand-in-role-device-change.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
 
 /** Exercise scope selection through the real renderer, RPC, provider and local settings store. */
-export async function verifyStandInResourceScopes(control, rpc, providerId) {
+export async function verifyStandInResourceScopes(control, rpc, providerId, accountRequest) {
   const user = 9001
   const original = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
   const prefix = `stand-in-connection-${providerId}`
@@ -79,29 +80,44 @@ export async function verifyStandInResourceScopes(control, rpc, providerId) {
         row => row.scope === undefined && row.profile === 'fixture' && row.kind === 'record'
       )
     )
-    const switched = await rpc(control, 'runtime.stand_in.personal.save', {
-      userId: user,
-      settings: {
-        ...selected,
-        primary: {
-          ...selected.primary,
-          model: { runtime: 'claude_code', provider: 'fixture', model_id: 'fixture' },
+    const readAccount = async () => (await accountRequest('/v1/personal-assistant')).assistant
+    const primaryDefinition = account => account.definitions.find(row => row.roleId === '@primary')
+    const primary = primaryDefinition(await readAccount())
+    assert.ok(primary?.settings, 'The primary profile save must sync portable settings')
+    const updateSettings = settings =>
+      updateIssueAssistantDefinitions(accountRequest, [
+        {
+          id: '@primary',
+          name: primary.team.metadata.displayName,
+          prompt: primary.ghost.spec.systemPrompt,
+          settings,
         },
-      },
+      ])
+    // Signed-in profiles hydrate portable settings from the account after a reload.
+    await updateSettings({
+      ...primary.settings,
+      model: { runtime: 'claude_code', provider: 'fixture', model_id: 'fixture' },
     })
-    assert.equal(switched.primary.model.runtime, 'claude_code')
-    await reloadMainWindow(control, 'The primary assistant runtime change did not reload')
-    await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
-    await control.command('waitFor', '[data-testid="stand-in-overview"]')
-    await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
-    await open()
-    await control.command('clickWhenEnabled', '[data-testid="stand-in-processing-settings-toggle"]')
-    await control.command('waitFor', `[data-testid="${policyId}"]`)
-    assert.equal(
-      await control.command('getElementCount', confirm),
-      '0',
-      'A custom scope on Claude must not offer to disable confirmation'
-    )
+    try {
+      assert.equal(primaryDefinition(await readAccount()).settings.model.runtime, 'claude_code')
+      await reloadMainWindow(control, 'The primary assistant runtime change did not reload')
+      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await control.command('waitFor', '[data-testid="stand-in-overview"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
+      await open()
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="stand-in-processing-settings-toggle"]'
+      )
+      await control.command('waitFor', `[data-testid="${policyId}"]`)
+      assert.equal(
+        await control.command('getElementCount', confirm),
+        '0',
+        'A custom scope on Claude must not offer to disable confirmation'
+      )
+    } finally {
+      await updateSettings(primary.settings)
+    }
   } finally {
     const current = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
     await rpc(control, 'runtime.stand_in.personal.save', {

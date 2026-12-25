@@ -43,6 +43,7 @@ export function createDesktopScenario(options, { versionedEventTypes = [] } = {}
   const audit = join(resultDir, 'calls.jsonl')
   let modelRequests = 0
   let codexHome
+  let accountRequest
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const codex = (control, method, params) =>
     rpc(control, 'runtime.codex.app_server.request', { method, params })
@@ -65,7 +66,20 @@ export function createDesktopScenario(options, { versionedEventTypes = [] } = {}
   }
   return {
     reviewApproval: story.model.reviewApproval,
-    setCloudEnvironment: permissions.setCloudEnvironment,
+    setCloudEnvironment(environment, ownerToken) {
+      const { backendUrl } = environment
+      accountRequest = async (path, body, token = ownerToken, method = body ? 'POST' : 'GET') => {
+        const response = await fetch(`${backendUrl}/api${path}`, {
+          method,
+          headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+          signal: AbortSignal.timeout(uiTimeoutMs),
+        })
+        assert.ok(response.ok, `${path}: HTTP ${response.status}`)
+        return response.json()
+      }
+      permissions.setCloudEnvironment(environment, ownerToken, accountRequest)
+    },
     async handleHttp(req, _response, url) {
       if (permissions.active) return permissions.handleHttp(req, _response, url)
       if (archiveRegression.active) return archiveRegression.handleHttp(req, _response, url)
@@ -215,7 +229,7 @@ export function createDesktopScenario(options, { versionedEventTypes = [] } = {}
           { id: 'record-2', value: 'second-record' },
         ])
       )
-      await verifyStandInResourceScopes(control, rpc, PROVIDER)
+      await verifyStandInResourceScopes(control, rpc, PROVIDER, accountRequest)
       await verifyStandInCalendarPolicy(control, rpc)
       await assert.rejects(
         codex(control, 'plugin/uninstall', { pluginId: PLUGIN }),
