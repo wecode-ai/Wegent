@@ -146,7 +146,8 @@ pub(crate) async fn initialize_group_turn(
         return Ok(());
     };
     let key = format!("chat:history:{task}");
-    if has_history(redis.get::<_, RedisBytes>(&key).await?.as_deref()) {
+    let cached = redis.get::<_, RedisBytes>(&key).await?;
+    if has_history(cached.as_deref()) {
         return Ok(());
     }
     let entries = app
@@ -155,7 +156,10 @@ pub(crate) async fn initialize_group_turn(
             load_entries(app.task_store.as_ref(), tx, task, owner, before, limit).await
         })
         .await?;
-    initialize_from_subtasks(redis, task, entries).await
+    // load_entries already orders the window. Compare against the value
+    // observed before the database read so a concurrent append wins.
+    let messages = rebuild(entries, limit as usize);
+    write_rebuilt_history(redis, &key, cached.as_deref(), &messages).await
 }
 
 /// Read only the completed history window needed for a cold cache.

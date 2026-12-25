@@ -127,6 +127,7 @@ pub struct SetupChatSessionInput<'a> {
     pub history_window: Option<i64>,
     /// A Socket.IO group continuation can hydrate its cache after committing.
     pub deferred_history_limit: Option<i64>,
+    pub(crate) form_lock: Option<ContinuationLock>,
     pub team_id: i64,
     pub bot_ids: &'a [i64],
     pub create_assistant: bool,
@@ -241,21 +242,23 @@ pub(crate) async fn setup_with_writes(
         let owner_user_id = input.owner_user_id;
         let is_owner = i64::from(owner_user_id) == input.user_id;
         if input.deferred_history_limit.is_some() {
-            let route = store
-                .task_write_route_on(transaction, task_id)
-                .await
-                .map_err(internal)?;
-            // Read the current document under the same lock that serializes
-            // group sends. A plain message must preserve a concurrent turn's state.
-            lock_continuable_task(
-                transaction,
-                store.table_templates().tasks,
-                route,
-                task_id,
-                owner_user_id,
-                continuation.is_subscription && is_owner,
-            )
-            .await?;
+            if !input.holds_form_lock(task_id) {
+                let route = store
+                    .task_write_route_on(transaction, task_id)
+                    .await
+                    .map_err(internal)?;
+                // Read the current document under the same lock that serializes
+                // group sends. A plain message must preserve a concurrent turn's state.
+                lock_continuable_task(
+                    transaction,
+                    store.table_templates().tasks,
+                    route,
+                    task_id,
+                    owner_user_id,
+                    continuation.is_subscription && is_owner,
+                )
+                .await?;
+            }
             if !is_owner
                 && !wegent_access::task_membership::is_approved_member_on(
                     transaction,
@@ -521,7 +524,10 @@ async fn append_subtasks(
         .lineage_task_on(&mut *transaction, task_id, task_owner_user_id)
         .await
         .map_err(internal)?;
-    if input.continuation.is_some() && group_history_window.is_none() {
+    if input.continuation.is_some()
+        && group_history_window.is_none()
+        && !input.holds_form_lock(task_id)
+    {
         let route = store
             .task_write_route_on(transaction, task_id)
             .await
@@ -662,7 +668,22 @@ async fn append_subtasks(
     })
 }
 
-/// Recheck the current state after history reads and hold the task through the insert.
+/// A form submission already holds this lock in the session transaction.
+#[derive(Debug)]
+pub(crate) struct ContinuationLock {
+    task_id: i64,
+    owner_user_id: i32,
+}
+
+impl SetupChatSessionInput<'_> {
+    fn holds_form_lock(&self, task_id: i64) -> bool {
+        self.form_lock
+            .as_ref()
+            .is_some_and(|lock| lock.task_id == task_id && lock.owner_user_id == self.owner_user_id)
+    }
+}
+
+/// Recheck the current state and hold the task through the insert.
 pub(crate) async fn lock_continuable_task(
     sql: &mut dyn RequestSql,
     tasks: &str,
@@ -670,7 +691,7 @@ pub(crate) async fn lock_continuable_task(
     task_id: i64,
     owner_user_id: i32,
     retained_subscription: bool,
-) -> Result<(), FastApiError> {
+) -> Result<ContinuationLock, FastApiError> {
     let allowed_state = if retained_subscription { 2 } else { 1 };
     let active = sql
         .fetch_optional_row(
@@ -687,7 +708,12 @@ pub(crate) async fn lock_continuable_task(
         )
         .await
         .map_err(internal)?;
-    active.map(|_| ()).ok_or_else(|| missing_task(task_id))
+    active
+        .map(|_| ContinuationLock {
+            task_id,
+            owner_user_id,
+        })
+        .ok_or_else(|| missing_task(task_id))
 }
 
 fn missing_task(task_id: i64) -> FastApiError {

@@ -430,21 +430,24 @@ pub(super) async fn persist_turn(
                 return Ok(Completion::Rollback(Err(error_ack("Project not found"))));
             }
             // Serialize attempts to consume the same pending form.
+            let mut form_lock = None;
             let validated_form_answer = if !device_rest && let Some(task_id) = payload.task_id {
                 let answer = payload.interactive_form_answer_map();
-                if answer.is_some_and(|answer| !answer.is_empty())
-                    && let Err(error) = session::lock_continuable_task(
-                    &mut *sql,
-                    state.task_store.table_templates().tasks,
-                    scope.task_route,
-                    task_id,
-                    owner_user_id.try_into().map_err(|_| FastApiError::internal())?,
-                    scope.is_subscription && owner_user_id == user_id,
-                )
-                .await
-                {
-                    let message = error.detail_message().unwrap_or("Task not found");
-                    return Ok(Completion::Rollback(Err(error_ack(message))));
+                if answer.is_some_and(|answer| !answer.is_empty()) {
+                    match session::lock_continuable_task(
+                        &mut *sql,
+                        state.task_store.table_templates().tasks,
+                        scope.task_route,
+                        task_id,
+                        owner_user_id.try_into().map_err(|_| FastApiError::internal())?,
+                        scope.is_subscription && owner_user_id == user_id,
+                    ).await {
+                        Ok(lock) => form_lock = Some(lock),
+                        Err(error) => {
+                            let message = error.detail_message().unwrap_or("Task not found");
+                            return Ok(Completion::Rollback(Err(error_ack(message))));
+                        }
+                    }
                 }
                 let use_candidate_query = scope.is_subscription
                     || scope.task_json.pointer("/spec/is_group_chat").and_then(Value::as_bool) == Some(true);
@@ -504,6 +507,7 @@ pub(super) async fn persist_turn(
                 pipeline,
                 history_window: None,
                 deferred_history_limit: group_history_window,
+                form_lock,
                 team_id: team.id,
                 bot_ids: &bots.bot_ids,
                 create_assistant: should_trigger_ai,

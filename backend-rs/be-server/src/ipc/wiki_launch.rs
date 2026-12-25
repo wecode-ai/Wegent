@@ -98,6 +98,7 @@ async fn reserved_session(
         pipeline,
         history_window: None,
         deferred_history_limit: None,
+        form_lock: None,
         team_id: team.id,
         bot_ids: &bots.bot_ids,
         create_assistant: true,
