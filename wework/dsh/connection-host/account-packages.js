@@ -40,10 +40,12 @@ export function createAccountPackages(
 ) {
   const active = new Map()
   const providers = new Map()
+  const failedKeys = new Set()
   let desired = new Map()
   let owner
   let lastRevision
   let lastFingerprint
+  let lastComplete = false
   let pending
   let disposed = false
 
@@ -78,9 +80,11 @@ export function createAccountPackages(
     const previous = [...active.values()]
     active.clear()
     providers.clear()
+    failedKeys.clear()
     desired.clear()
     lastRevision = undefined
     lastFingerprint = undefined
+    lastComplete = false
     await Promise.all(previous.map(item => item.stop()))
   }
 
@@ -88,7 +92,9 @@ export function createAccountPackages(
     if (active.get(item.key) !== item) return
     active.delete(item.key)
     for (const id of item.providers) providers.delete(id)
+    lastRevision = undefined
     lastFingerprint = undefined
+    lastComplete = false
     await item.stop()
   }
 
@@ -131,7 +137,14 @@ export function createAccountPackages(
         }
         lastRevision = null
         lastFingerprint = snapshotFingerprint(null, { revision: null, items: [] })
-        return { changed: false, accountKey: null, revision: null, fingerprint: lastFingerprint }
+        lastComplete = true
+        return {
+          changed: false,
+          complete: true,
+          accountKey: null,
+          revision: null,
+          fingerprint: lastFingerprint,
+        }
       }
       throw accountChanged()
     }
@@ -145,12 +158,20 @@ export function createAccountPackages(
     const nextRevision = snapshot?.revision ?? null
     if (
       !changed &&
+      lastComplete &&
+      failedKeys.size === 0 &&
       lastFingerprint === nextFingerprint &&
       active.size === desired.size &&
       [...active.values()].every(item => item.alive())
     ) {
       lastRevision = nextRevision
-      return { changed: false, accountKey, revision: nextRevision, fingerprint: nextFingerprint }
+      return {
+        changed: false,
+        complete: true,
+        accountKey,
+        revision: nextRevision,
+        fingerprint: nextFingerprint,
+      }
     }
     desired = new Map(
       (Array.isArray(snapshot?.items) ? snapshot.items : []).map(entry => [
@@ -158,13 +179,18 @@ export function createAccountPackages(
         entry.checksum,
       ])
     )
+    failedKeys.clear()
     for (const [key, current] of active) {
       if (desired.get(key) === current.checksum && current.alive()) continue
       changed = true
       await retire(current)
     }
     for (const [key, checksum] of desired) {
-      if (disposed || active.has(key)) continue
+      if (disposed) {
+        failedKeys.add(key)
+        continue
+      }
+      if (active.has(key)) continue
       changed = true
       try {
         const next = await prepare(key, checksum, accountKey)
@@ -180,22 +206,40 @@ export function createAccountPackages(
         active.set(key, next)
         for (const id of next.providers) providers.set(id, next)
       } catch (error) {
+        failedKeys.add(key)
         console.warn(`[wework-connections] ${label} package could not start`, {
           code: error.code ?? 'connection_package_unavailable',
         })
       }
     }
-    lastRevision = nextRevision
-    lastFingerprint =
-      active.size === desired.size && [...active.values()].every(item => item.alive())
-        ? nextFingerprint
-        : undefined
-    return { changed, accountKey, revision: nextRevision, fingerprint: nextFingerprint }
+    const complete =
+      !disposed &&
+      failedKeys.size === 0 &&
+      active.size === desired.size &&
+      [...active.values()].every(item => item.alive())
+    lastComplete = complete
+    lastRevision = complete ? nextRevision : undefined
+    lastFingerprint = complete ? nextFingerprint : undefined
+    return {
+      changed,
+      complete,
+      accountKey,
+      revision: nextRevision,
+      fingerprint: complete ? nextFingerprint : undefined,
+    }
   }
 
   function find(id) {
     const item = providers.get(id)
     return item?.alive() && desired.get(item.key) === item.checksum ? item : undefined
+  }
+
+  function needsRetry() {
+    return (
+      failedKeys.size > 0 ||
+      active.size < desired.size ||
+      [...active.values()].some(item => !item.alive())
+    )
   }
 
   return {
@@ -255,8 +299,16 @@ export function createAccountPackages(
       return authenticatedOwner === accountKey && owner === accountKey ? pages.flat() : []
     },
     has: id => Boolean(find(id)),
-    hasDeadWorker: () => [...active.values()].some(item => !item.alive()),
-    state: () => ({ owner, revision: lastRevision, fingerprint: lastFingerprint }),
+    isRefreshing: () => Boolean(pending),
+    needsRetry,
+    hasDeadWorker: needsRetry,
+    state: () => ({
+      owner,
+      revision: lastRevision,
+      fingerprint: lastFingerprint,
+      complete: lastComplete,
+      failedCount: failedKeys.size,
+    }),
     async call(id, method, input, signal) {
       const item = find(id)
       if (!item) throw new ConnectionError('connection_unavailable', 'Connection is inactive')

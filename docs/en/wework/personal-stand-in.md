@@ -337,6 +337,10 @@ For GitHub and GitLab, after signing in, select **Add a receive scope**, then ch
 
 After verifying a mailbox, select **Add a receive scope** and choose an inbox. New mail starts arriving after you save assistant settings.
 
+<a id="stand-in-list-resource-selection"></a>
+
+Connection providers using `list` resource selection automatically load available resources when you open their source details after authorization, without showing a keyword search box. For multi-kind providers, switching the resource kind clears previous results and automatically reloads resources for the selected kind. If initial loading or pagination (**Load more**) fails, a **Retry** button appears beside the error message and preserves the failed pagination cursor so already-loaded entries are retained.
+
 <a id="dingtalk-delegation"></a>
 
 ### Connect DingTalk

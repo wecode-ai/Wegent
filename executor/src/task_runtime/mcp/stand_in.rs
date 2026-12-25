@@ -1266,7 +1266,7 @@ async fn reply_to_work(
             .map_err(|e| format!("{}: {}", e.code, e.message))
         } else {
             use crate::runtime_work::connection_action_lease::{
-                is_pre_delivery_rejection, ActionOutbox, EmailOutboxKey, OutboxReservation,
+                ActionOutbox, EmailOutboxKey, OutboxReservation,
             };
             let outbox = ActionOutbox::default_store();
             let outbox_key = ActionOutbox::key_for_email(&EmailOutboxKey {
@@ -1318,17 +1318,7 @@ async fn reply_to_work(
                         Ok(_) => Err(
                             "email_send_unknown: Email action completed with an unrecognized status; do not retry automatically".into(),
                         ),
-                        Err(err) => {
-                            if is_pre_delivery_rejection(&err) {
-                                let _ = outbox.rollback_sending(&outbox_key);
-                                Err(format!("{}: {}", err.code, err.message))
-                            } else {
-                                Err(format!(
-                                    "email_send_unknown: {} ({})",
-                                    err.message, err.code
-                                ))
-                            }
-                        }
+                        Err(err) => Err(handle_email_send_error(&outbox, &outbox_key, err)),
                     }
                 }
             }
@@ -1454,6 +1444,122 @@ async fn reply_to_work(
         crate::logging::log_executor_event("Stand-in reply training receipt unavailable", &[]);
     }
     Ok(result)
+}
+
+fn handle_email_send_error(
+    outbox: &crate::runtime_work::connection_action_lease::ActionOutbox,
+    outbox_key: &str,
+    err: crate::local::app_ipc::AppIpcError,
+) -> String {
+    if crate::runtime_work::connection_action_lease::is_pre_delivery_rejection(&err) {
+        if let Err(rollback_err) = outbox.rollback_sending(outbox_key) {
+            crate::logging::log_executor_event(
+                "Stand-in email outbox rollback failed after pre-delivery rejection",
+                &[
+                    ("rejectionCode", err.code.clone()),
+                    ("rollbackCode", rollback_err.code.clone()),
+                    ("rollbackError", rollback_err.message.clone()),
+                ],
+            );
+            return format!(
+                "{}: {} (outbox rollback failed: {}: {})",
+                err.code, err.message, rollback_err.code, rollback_err.message
+            );
+        }
+        format!("{}: {}", err.code, err.message)
+    } else {
+        format!("email_send_unknown: {} ({})", err.message, err.code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local::app_ipc::AppIpcError;
+    use crate::runtime_work::connection_action_lease::{
+        ActionOutbox, EmailOutboxKey, OutboxReservation,
+    };
+
+    fn sample_outbox_key(work_id: &str) -> String {
+        ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("acct-1"),
+            source_id: &json!("INBOX"),
+            message_id: &json!("msg-1"),
+            work_id,
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: hi"),
+            text: &json!("body"),
+            reply: true,
+        })
+    }
+
+    #[test]
+    fn email_send_error_retains_outbox_on_replayed_token_and_reports_rollback_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let outbox_dir = temp.path().join("action-outbox");
+        let outbox = ActionOutbox::new(outbox_dir.clone());
+
+        // 1. Replayed action token is non-pre-delivery: keeps `sending` reservation.
+        let replay_key = sample_outbox_key("work-replay");
+        assert_eq!(
+            outbox.reserve_sending(&replay_key).unwrap(),
+            OutboxReservation::Reserved
+        );
+        let replay_msg = handle_email_send_error(
+            &outbox,
+            &replay_key,
+            AppIpcError::new(
+                "connection_action_token_replayed",
+                "Action token has already been used",
+            ),
+        );
+        assert!(replay_msg.starts_with("email_send_unknown:"));
+        assert!(replay_msg.contains("connection_action_token_replayed"));
+        assert_eq!(
+            outbox.reserve_sending(&replay_key).unwrap_err().code,
+            "email_send_unknown"
+        );
+
+        // 2. Normal pre-delivery rejection rolls back the `sending` reservation.
+        let denied_key = sample_outbox_key("work-denied");
+        assert_eq!(
+            outbox.reserve_sending(&denied_key).unwrap(),
+            OutboxReservation::Reserved
+        );
+        let denied_msg = handle_email_send_error(
+            &outbox,
+            &denied_key,
+            AppIpcError::new("connection_action_denied", "Action token is missing"),
+        );
+        assert_eq!(
+            denied_msg,
+            "connection_action_denied: Action token is missing"
+        );
+        assert!(outbox.check_duplicate(&denied_key).unwrap().is_none());
+
+        // 3. Pre-delivery rejection with failing rollback preserves rejection details
+        //    and includes the rollback error.
+        let rollback_fail_key = sample_outbox_key("work-rollback-fail");
+        assert_eq!(
+            outbox.reserve_sending(&rollback_fail_key).unwrap(),
+            OutboxReservation::Reserved
+        );
+        std::fs::write(
+            outbox_dir.join(format!("{rollback_fail_key}.json")),
+            b"{corrupt-json",
+        )
+        .unwrap();
+        let rollback_msg = handle_email_send_error(
+            &outbox,
+            &rollback_fail_key,
+            AppIpcError::new("connection_action_denied", "Action token is missing"),
+        );
+        assert!(rollback_msg.starts_with("connection_action_denied: Action token is missing"));
+        assert!(rollback_msg.contains("outbox rollback failed:"));
+        assert!(rollback_msg.contains("email_send_unknown"));
+    }
 }
 
 #[cfg(test)]

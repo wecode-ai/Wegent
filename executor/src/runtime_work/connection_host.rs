@@ -674,9 +674,7 @@ pub(crate) fn set_account_bundle_manifests_if_generation(
         guard.account_bundles = manifests;
         guard.rebuild();
     }
-    if let Some(fp) = fingerprint {
-        guard.account_bundle_fingerprint = Some(fp);
-    }
+    guard.account_bundle_fingerprint = fingerprint;
     true
 }
 
@@ -1993,6 +1991,89 @@ mod tests {
         assert!(!is_managed_account_published(gen_c, &dir_a));
         assert!(!has_account_bundle_fingerprint(gen_b, &fp_a));
         assert!(!has_account_bundle_fingerprint(gen_c, &fp_a));
+    }
+
+    #[test]
+    fn incomplete_account_bundle_publish_clears_fingerprint_and_recovers_on_retry() {
+        let _lock = crate::test_env::lock();
+        clear_account_manifests();
+        let gen = account_generation();
+        let manifest_a = json!({
+            "name": "@example/bundle-a",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{"id": "inbox", "uses": [], "channel": "email"}]
+                }
+            }
+        });
+        let manifest_b = json!({
+            "name": "@example/bundle-b",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{"id": "feed", "uses": [], "channel": "message"}]
+                }
+            }
+        });
+        let scope = crate::local::plugin_import::PluginAccountScope::new("https://example.test", 7)
+            .unwrap();
+        let fp1: AccountBundleFingerprint = (
+            scope,
+            vec![
+                ("@example/bundle-a".into(), "sha256:aaa".into()),
+                ("@example/bundle-b".into(), "sha256:bbb".into()),
+            ],
+        );
+
+        // 1. Complete publish caches fp1 and exposes both providers.
+        assert!(set_account_bundle_manifests_if_generation(
+            gen,
+            vec![manifest_a.clone(), manifest_b.clone()],
+            Some(fp1.clone())
+        ));
+        assert!(has_account_bundle_fingerprint(gen, &fp1));
+        assert_eq!(
+            provider_channel("@example/bundle-a/inbox").as_deref(),
+            Some("email")
+        );
+        assert_eq!(
+            provider_channel("@example/bundle-b/feed").as_deref(),
+            Some("message")
+        );
+
+        // 2. Incomplete publish (fingerprint = None) drops the missing provider and clears fp1.
+        assert!(set_account_bundle_manifests_if_generation(
+            gen,
+            vec![manifest_a.clone()],
+            None
+        ));
+        assert!(!has_account_bundle_fingerprint(gen, &fp1));
+        assert_eq!(
+            provider_channel("@example/bundle-a/inbox").as_deref(),
+            Some("email")
+        );
+        assert_eq!(provider_channel("@example/bundle-b/feed"), None);
+
+        // 3. Subsequent complete publish with the same fp1 restores the missing provider and re-caches fp1.
+        assert!(set_account_bundle_manifests_if_generation(
+            gen,
+            vec![manifest_a, manifest_b],
+            Some(fp1.clone())
+        ));
+        assert!(has_account_bundle_fingerprint(gen, &fp1));
+        assert_eq!(
+            provider_channel("@example/bundle-a/inbox").as_deref(),
+            Some("email")
+        );
+        assert_eq!(
+            provider_channel("@example/bundle-b/feed").as_deref(),
+            Some("message")
+        );
+
+        clear_account_manifests();
     }
 
     #[tokio::test]

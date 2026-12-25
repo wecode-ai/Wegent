@@ -12,6 +12,7 @@ import {
 import { installedProviders } from './installed-providers.js'
 import { createInstalledPluginActivator } from './activate-installed-plugin.js'
 import { createAccountPackages } from './account-packages.js'
+import { createHeartbeatPackageSync, extractHeartbeatRevisions } from './heartbeat-sync.js'
 import { createConnectionRuntime } from '@wegent/dsh-plugin-runtime/connection-runtime'
 import { initializeObservation } from '@wegent/dsh-plugin-runtime/connection-observations'
 import {
@@ -44,43 +45,6 @@ const GIT_BRIDGE_METHODS = new Set([
 ])
 const EMAIL_SECURE_STORAGE_SCOPES = new Set(['email-accounts', 'email-outbox'])
 const SECURE_STORAGE_METHODS = new Set(['get', 'set', 'delete'])
-
-function extractHeartbeatRevisions(result) {
-  if (!result || typeof result !== 'object') return null
-  const accountKey = typeof result.accountKey === 'string' ? result.accountKey : undefined
-  const hasManagedRevision =
-    'managedRevision' in result ||
-    'managedFingerprint' in result ||
-    'managedPackagesRevision' in result
-  const hasAccountRevision =
-    'accountRevision' in result ||
-    'accountFingerprint' in result ||
-    'accountPackagesRevision' in result
-  if (!hasManagedRevision && !hasAccountRevision && accountKey === undefined) return null
-  const managedValue =
-    result.managedRevision ?? result.managedFingerprint ?? result.managedPackagesRevision ?? null
-  const accountValue =
-    result.accountRevision ?? result.accountFingerprint ?? result.accountPackagesRevision ?? null
-  return {
-    accountKey,
-    hasManagedRevision,
-    hasAccountRevision,
-    managedValue,
-    accountValue,
-    managedToken: hasManagedRevision
-      ? JSON.stringify([accountKey ?? null, managedValue])
-      : undefined,
-    accountToken: hasAccountRevision
-      ? JSON.stringify([accountKey ?? null, accountValue])
-      : undefined,
-  }
-}
-
-function matchesCurrentPackageState(packages, accountKey, revision) {
-  const current = packages.state()
-  if (accountKey !== undefined && current.owner !== accountKey) return false
-  return current.revision === revision
-}
 
 export async function apply(ctx) {
   const configuredOwner = process.env.WEWORK_CONNECTION_OWNER_ID
@@ -229,8 +193,12 @@ export async function apply(ctx) {
     managed
       .refresh()
       .then(result => {
-        managedLoaded = true
-        lastManagedRefreshAt = Date.now()
+        if (result?.complete === true) {
+          managedLoaded = true
+          lastManagedRefreshAt = Date.now()
+        } else if (result?.complete === false) {
+          managedLoaded = false
+        }
         return result
       })
       .catch(error => {
@@ -241,7 +209,7 @@ export async function apply(ctx) {
   const ensureManagedLoaded = async () => {
     if (managedLoaded) return false
     await refreshManaged()
-    return managedLoaded
+    return true
   }
 
   const account = createAccountPackages(
@@ -267,8 +235,12 @@ export async function apply(ctx) {
     account
       .refresh()
       .then(result => {
-        accountLoaded = true
-        lastAccountRefreshAt = Date.now()
+        if (result?.complete === true) {
+          accountLoaded = true
+          lastAccountRefreshAt = Date.now()
+        } else if (result?.complete === false) {
+          accountLoaded = false
+        }
         return result
       })
       .catch(error => {
@@ -817,8 +789,18 @@ export async function apply(ctx) {
     const hostProvider = 'executor-host'
     let lastPolledConnection = UNSET
     let lastPolledAccountKey = UNSET
-    let lastPolledManagedToken = UNSET
-    let lastPolledAccountToken = UNSET
+    const managedSync = createHeartbeatPackageSync({
+      packages: managed,
+      refresh: refreshManaged,
+      pollIntervalMs: PACKAGE_POLL_INTERVAL_MS,
+      isStopped: () => stopped,
+    })
+    const accountSync = createHeartbeatPackageSync({
+      packages: account,
+      refresh: () => refreshAccount(),
+      pollIntervalMs: PACKAGE_POLL_INTERVAL_MS,
+      isStopped: () => stopped,
+    })
     runtime.events.registerProvider(hostProvider, {
       plan: entries => [{ key: 'heartbeat', query: null, entries }],
       async poll(_, signal) {
@@ -828,8 +810,8 @@ export async function apply(ctx) {
         if (connection !== lastPolledConnection) {
           lastPolledConnection = connection
           lastPolledAccountKey = UNSET
-          lastPolledManagedToken = UNSET
-          lastPolledAccountToken = UNSET
+          managedSync.reset(connection)
+          accountSync.reset(connection)
           if (reconnected) {
             lastManagedRefreshAt = 0
             lastAccountRefreshAt = 0
@@ -843,61 +825,29 @@ export async function apply(ctx) {
           revisions.accountKey !== lastPolledAccountKey
         if (revisions?.accountKey !== undefined) lastPolledAccountKey = revisions.accountKey
 
-        const needManaged = revisions?.hasManagedRevision
-          ? !managedLoaded ||
-            managed.hasDeadWorker() ||
-            (revisions.managedToken !== lastPolledManagedToken &&
-              !(
-                lastPolledManagedToken === UNSET &&
-                matchesCurrentPackageState(managed, revisions.accountKey, revisions.managedValue)
-              ))
-          : !managedLoaded ||
-            managed.hasDeadWorker() ||
-            accountChanged ||
-            now - lastManagedRefreshAt >= PACKAGE_POLL_INTERVAL_MS
+        managedSync.onHeartbeat({
+          connection,
+          hasRevision: Boolean(revisions?.hasManagedRevision),
+          token: revisions?.managedToken,
+          accountKey: revisions?.accountKey,
+          revision: revisions?.managedValue,
+          loaded: managedLoaded,
+          accountChanged,
+          lastRefreshAt: lastManagedRefreshAt,
+          now,
+        })
 
-        if (needManaged) {
-          const token = revisions?.managedToken
-          void refreshManaged().then(refreshed => {
-            if (
-              refreshed !== undefined &&
-              token !== undefined &&
-              client.description === connection
-            ) {
-              lastPolledManagedToken = token
-            }
-          })
-        } else if (revisions?.hasManagedRevision && lastPolledManagedToken === UNSET) {
-          lastPolledManagedToken = revisions.managedToken
-        }
-
-        const needAccount = revisions?.hasAccountRevision
-          ? !accountLoaded ||
-            account.hasDeadWorker() ||
-            (revisions.accountToken !== lastPolledAccountToken &&
-              !(
-                lastPolledAccountToken === UNSET &&
-                matchesCurrentPackageState(account, revisions.accountKey, revisions.accountValue)
-              ))
-          : !accountLoaded ||
-            account.hasDeadWorker() ||
-            accountChanged ||
-            now - lastAccountRefreshAt >= PACKAGE_POLL_INTERVAL_MS
-
-        if (needAccount) {
-          const token = revisions?.accountToken
-          void refreshAccount().then(refreshed => {
-            if (
-              refreshed !== undefined &&
-              token !== undefined &&
-              client.description === connection
-            ) {
-              lastPolledAccountToken = token
-            }
-          })
-        } else if (revisions?.hasAccountRevision && lastPolledAccountToken === UNSET) {
-          lastPolledAccountToken = revisions.accountToken
-        }
+        accountSync.onHeartbeat({
+          connection,
+          hasRevision: Boolean(revisions?.hasAccountRevision),
+          token: revisions?.accountToken,
+          accountKey: revisions?.accountKey,
+          revision: revisions?.accountValue,
+          loaded: accountLoaded,
+          accountChanged,
+          lastRefreshAt: lastAccountRefreshAt,
+          now,
+        })
 
         return result
       },

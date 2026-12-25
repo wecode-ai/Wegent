@@ -133,6 +133,10 @@ fn action_denied(message: &str) -> AppIpcError {
     AppIpcError::new("connection_action_denied", message)
 }
 
+fn action_token_replayed(message: &str) -> AppIpcError {
+    AppIpcError::new("connection_action_token_replayed", message)
+}
+
 /// Atomically verify and consume a one-time `actionToken` so each minted lease
 /// authorizes at most one external CLI action invocation.
 fn claim_lease(
@@ -151,17 +155,24 @@ fn claim_lease(
     let Some(entry) = leases.entries.get_mut(token) else {
         return Err(action_denied("Action token is missing or expired"));
     };
-    if entry.expires_at <= now {
-        leases.remove(token);
-        return Err(action_denied("Action token is missing or expired"));
-    }
     if entry.provider_id != provider_id {
+        if entry.expires_at <= now {
+            leases.remove(token);
+            return Err(action_denied("Action token is missing or expired"));
+        }
         return Err(action_denied(
             "Action token does not match the requested provider",
         ));
     }
     if entry.consumed {
-        return Err(action_denied("Action token has already been used"));
+        if entry.expires_at <= now {
+            leases.remove(token);
+        }
+        return Err(action_token_replayed("Action token has already been used"));
+    }
+    if entry.expires_at <= now {
+        leases.remove(token);
+        return Err(action_denied("Action token is missing or expired"));
     }
     entry.consumed = true;
     Ok((
@@ -793,11 +804,11 @@ mod tests {
         assert!(verify_claimed_lease_alive(&token, "@pkg/mail/inbox").is_ok());
         assert!(admit().is_ok());
 
-        // Second claim with the same token is rejected even while the outer guard is alive.
-        assert_eq!(
-            claim_lease(&token, "@pkg/mail/inbox").err().unwrap().code,
-            "connection_action_denied"
-        );
+        // Second claim with the same token returns a non-pre-delivery replay error
+        // even while the outer guard is alive.
+        let replay_err = claim_lease(&token, "@pkg/mail/inbox").err().unwrap();
+        assert_eq!(replay_err.code, "connection_action_token_replayed");
+        assert!(!is_pre_delivery_rejection(&replay_err));
 
         // Dropping the outer guard before launch fails pre-launch liveness admission.
         drop(guard);
@@ -841,7 +852,8 @@ mod tests {
         assert_eq!(first_err.code, "connection_action_denied");
         assert_eq!(lookup_calls.load(Ordering::SeqCst), 1);
 
-        // Second invocation with the same live token fails closed before lookup_action_tool.
+        // Second invocation with the same live token fails closed before lookup_action_tool
+        // with a non-pre-delivery replay error so outer outbox reservations are retained.
         let calls_second = Arc::clone(&lookup_calls);
         let second_err = handle_cli_action(payload, None, move |_, _, _, _| {
             calls_second.fetch_add(1, Ordering::SeqCst);
@@ -849,7 +861,8 @@ mod tests {
         })
         .await
         .unwrap_err();
-        assert_eq!(second_err.code, "connection_action_denied");
+        assert_eq!(second_err.code, "connection_action_token_replayed");
+        assert!(!is_pre_delivery_rejection(&second_err));
         assert_eq!(lookup_calls.load(Ordering::SeqCst), 1);
 
         // Pre-launch liveness admission stays valid while guard is alive and fails once dropped.
@@ -1014,6 +1027,10 @@ mod tests {
         assert!(!is_pre_delivery_rejection(&AppIpcError::new(
             "connection_cli_timeout",
             "timed out"
+        )));
+        assert!(!is_pre_delivery_rejection(&AppIpcError::new(
+            "connection_action_token_replayed",
+            "Action token has already been used"
         )));
     }
 }
