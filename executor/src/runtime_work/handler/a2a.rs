@@ -57,6 +57,8 @@ struct Reply {
 struct Turn {
     #[serde(skip_serializing)]
     task_id: String,
+    #[serde(skip_serializing)]
+    peer_budget_seconds: Option<u64>,
     recipient: Recipient,
     message: String,
     history: Vec<Exchange>,
@@ -93,6 +95,19 @@ fn valid_message(text: &str) -> bool {
 }
 
 impl Turn {
+    fn inference_timeout(&self) -> Duration {
+        // Reserve five seconds for dispatch and revalidation. Only an
+        // agent doing a leaf review can borrow unused coordination time.
+        let seconds = if self.finalize {
+            75
+        } else if self.recipient.kind == Kind::Agent && self.peers.is_empty() {
+            self.peer_budget_seconds.unwrap_or(60).clamp(60, 115)
+        } else {
+            60
+        };
+        Duration::from_secs(seconds)
+    }
+
     fn can_delegate(&self) -> bool {
         self.recipient.kind == Kind::Agent && !self.finalize && !self.peers.is_empty()
     }
@@ -251,9 +266,7 @@ impl RuntimeWorkRpcHandler {
             &prompt,
             &instructions,
             turn.reply_schema().as_ref(),
-            // Synthesis consumes the peer replies and prior turn. Keep five
-            // seconds of the 80s route budget for dispatch and revalidation.
-            Duration::from_secs(if turn.finalize { 75 } else { 60 }),
+            turn.inference_timeout(),
             |_| {},
         )
         .await
@@ -324,6 +337,8 @@ mod tests {
     #[test]
     fn agent_delegation_is_bounded_by_the_supplied_peers_and_round() {
         let mut turn: Turn = serde_json::from_value(request("agent")).unwrap();
+        turn.peer_budget_seconds = Some(180);
+        assert_eq!(turn.inference_timeout(), Duration::from_secs(60));
         let call = r#"{"calls":[{"index":0,"message":"review"}]}"#;
         assert_eq!(turn.response(call).unwrap()["calls"][0]["index"], 0);
         for invalid in [
@@ -337,7 +352,18 @@ mod tests {
             assert!(turn.response(invalid).is_err());
         }
         assert!(turn.reply_schema().is_none());
+        let peers = std::mem::take(&mut turn.peers);
+        assert_eq!(turn.inference_timeout(), Duration::from_secs(115));
+        assert!(!turn
+            .prompt()
+            .unwrap()
+            .0
+            .as_str()
+            .unwrap()
+            .contains("peerBudgetSeconds"));
+        turn.peers = peers;
         turn.finalize = true;
+        assert_eq!(turn.inference_timeout(), Duration::from_secs(75));
         assert_eq!(turn.reply_schema().unwrap()["required"], json!(["answer"]));
         assert!(turn.response(call).is_err());
         assert_eq!(

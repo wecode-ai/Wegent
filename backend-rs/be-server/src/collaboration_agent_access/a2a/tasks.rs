@@ -218,6 +218,7 @@ pub(super) async fn submit(
         let _permit = permit;
         let turns = vec![std::sync::OnceLock::new(); recipients.len()];
         let batch = delivery::Batch {
+            started: tokio::time::Instant::now(),
             state: &state,
             actor: &actor,
             id: &id,

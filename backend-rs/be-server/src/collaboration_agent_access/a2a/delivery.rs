@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 use crate::{background_jobs::project::runtime_rpc, personal_issues::agent_runs, stand_in_account};
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{TryStreamExt, future::try_join_all};
 use registry::Recipient;
 use std::time::Duration;
 
 pub(super) struct Batch<'a> {
+    pub started: tokio::time::Instant,
     pub state: &'a AppState,
     pub actor: &'a RuntimeAccount,
     pub id: &'a str,
@@ -117,7 +118,7 @@ impl Batch<'_> {
         } else {
             &[]
         };
-        let payload = json!({"taskId":id,"recipient":{"kind":kind,"name":recipient.name,"instructions":instructions},
+        let mut payload = json!({"taskId":id,"recipient":{"kind":kind,"name":recipient.name,"instructions":instructions},
             "message":message,"history":history,"references":recipient.items,"peers":peers,
             "replies":replies,"finalize":!replies.is_empty()});
         let resolve = || async {
@@ -139,13 +140,22 @@ impl Batch<'_> {
             &personal
         };
         tasks::active(self.state, actor, self.id).await?;
+        // Parallel reviews can use time saved by the coordinator. Keep the
+        // first two stages within 160s, leaving 80s for synthesis and
+        // 10s for coordination under the overall 250s deadline.
+        let mut rpc_seconds = 80;
+        if kind == "agent" && index >= self.route.targets.len() {
+            let spare = 80_u64.saturating_sub(self.started.elapsed().as_secs());
+            rpc_seconds += spare.min(40);
+            payload["peerBudgetSeconds"] = json!(rpc_seconds - 5);
+        }
         let response = runtime_rpc::call_on_route(
             self.state,
             owner,
             route,
             "runtime.a2a.turn",
             payload,
-            Duration::from_secs(80),
+            Duration::from_secs(rpc_seconds),
         )
         .await
         .map_err(|_| {
@@ -213,15 +223,14 @@ impl Batch<'_> {
             work.push((index, message.to_owned()))
         }
         self.recheck().await?;
-        stream::iter(work)
-            .map(|(index, text)| async move {
-                let result = self.project(index, &self.invoke(index, &text, &[]).await?)?;
-                self.record(index, &text, &result);
-                Ok::<_, FastApiError>(result)
-            })
-            .buffered(8)
-            .try_collect()
-            .await
+        // Routes admit at most eight distinct peers. Preserve call order on
+        // success without waiting for slower peers after an error.
+        try_join_all(work.into_iter().map(|(index, text)| async move {
+            let result = self.project(index, &self.invoke(index, &text, &[]).await?)?;
+            self.record(index, &text, &result);
+            Ok::<_, FastApiError>(result)
+        }))
+        .await
     }
 
     fn record(&self, index: usize, text: &str, result: &Value) {
