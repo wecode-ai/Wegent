@@ -17,51 +17,44 @@ fn empty_store() -> Value {
 
 const TEST_INSTALLED_TIMEOUT: Duration = Duration::from_secs(1);
 
-#[test]
-fn composer_catalog_uses_the_bound_runtime_and_native_acp_commands() {
-    crate::test_env::run_with_executor_home(async {
-        let (events, _) = broadcast::channel(1);
-        let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
-            "device",
-            "/bin/false",
-            events,
-            None,
-            None,
-        );
-        handler.store.upsert_task(RuntimeTaskLink {
-            local_task_id: "acp-catalog".to_owned(),
-            runtime: "acp".to_owned(),
-            workspace_path: "/bound-workspace".to_owned(),
-            runtime_handle: json!({"executorSession": {"availableCommands": [
-                {"name": "review", "description": "Review changes"},
-                {"name": "invalid command"}
-            ]}}),
-            ..RuntimeTaskLink::default()
-        });
-        let full_reads = handler.store.full_task_read_count();
-        let scope = handler
-            .composer_catalog_scope(&json!({"taskId":"acp-catalog", "runtime":"codex"}))
-            .unwrap();
-        assert_eq!(handler.store.full_task_read_count(), full_reads);
-        let snapshot = read_catalog_snapshot(
-            &scope,
-            false,
-            |_, _| -> std::future::Ready<Result<Value, AppIpcError>> {
-                panic!("ACP must not launch Codex")
-            },
-            ready(Ok(empty_store())),
-            Path::new("/unused-composer-test-home"),
-            TEST_INSTALLED_TIMEOUT,
-        )
-        .await
-        .unwrap();
-        assert_eq!(snapshot["runtime"], "acp");
-        assert_eq!(snapshot["localSkills"], json!([]));
-        assert_eq!(
-            snapshot["nativeCommands"],
-            json!([{"name": "review", "description": "Review changes"}])
-        );
+#[tokio::test]
+async fn composer_catalog_uses_the_bound_runtime_and_native_acp_commands() {
+    let root = tempfile::tempdir().unwrap();
+    let handler =
+        super::super::tests::isolated_runtime_work_handler_for_device(root.path(), "device");
+    handler.store.upsert_task(RuntimeTaskLink {
+        local_task_id: "acp-catalog".to_owned(),
+        runtime: "acp".to_owned(),
+        workspace_path: "/bound-workspace".to_owned(),
+        runtime_handle: json!({"executorSession": {"availableCommands": [
+            {"name": "review", "description": "Review changes"},
+            {"name": "invalid command"}
+        ]}}),
+        ..RuntimeTaskLink::default()
     });
+    let full_reads = handler.store.full_task_read_count();
+    let scope = handler
+        .composer_catalog_scope(&json!({"taskId":"acp-catalog", "runtime":"codex"}))
+        .unwrap();
+    assert_eq!(handler.store.full_task_read_count(), full_reads);
+    let snapshot = read_catalog_snapshot(
+        &scope,
+        false,
+        |_, _| -> std::future::Ready<Result<Value, AppIpcError>> {
+            panic!("ACP must not launch Codex")
+        },
+        ready(Ok(empty_store())),
+        Path::new("/unused-composer-test-home"),
+        TEST_INSTALLED_TIMEOUT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(snapshot["runtime"], "acp");
+    assert_eq!(snapshot["localSkills"], json!([]));
+    assert_eq!(
+        snapshot["nativeCommands"],
+        json!([{"name": "review", "description": "Review changes"}])
+    );
 }
 
 #[tokio::test]
@@ -295,37 +288,30 @@ async fn composer_catalog_surfaces_skill_read_errors() {
     assert_eq!(error.code, "composer_skills_read_failed");
 }
 
-#[test]
-fn composer_catalog_rejects_missing_task_before_starting_the_app_server() {
-    crate::test_env::run_with_executor_home(async {
-        let (events, _) = broadcast::channel(1);
-        let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
-            "device",
-            "/bin/false",
-            events,
-            None,
-            None,
-        );
-        let missing_id = handler
-            .dispatch(
-                "runtime.composer.catalog.read",
-                json!({"workspacePath": "/untrusted"}),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(missing_id.code, "bad_request");
-        let missing_task = handler
-            .dispatch(
-                "runtime.composer.catalog.read",
-                json!({"taskId": "missing-task", "workspacePath": "/untrusted"}),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(missing_task.code, "task_not_found");
-        assert!(!should_resume_persisted_turns_before_rpc(
-            "runtime.composer.catalog.read"
-        ));
-    });
+#[tokio::test]
+async fn composer_catalog_rejects_missing_task_before_starting_the_app_server() {
+    let root = tempfile::tempdir().unwrap();
+    let handler =
+        super::super::tests::isolated_runtime_work_handler_for_device(root.path(), "device");
+    let missing_id = handler
+        .dispatch(
+            "runtime.composer.catalog.read",
+            json!({"workspacePath": "/untrusted"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(missing_id.code, "bad_request");
+    let missing_task = handler
+        .dispatch(
+            "runtime.composer.catalog.read",
+            json!({"taskId": "missing-task", "workspacePath": "/untrusted"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(missing_task.code, "task_not_found");
+    assert!(!should_resume_persisted_turns_before_rpc(
+        "runtime.composer.catalog.read"
+    ));
 }
 
 #[tokio::test]

@@ -792,7 +792,9 @@ export function useMessageSyncer({
           onTaskIdResolved(realTaskId, immediateTaskId)
         }
 
-        machine.markSendAccepted()
+        if (response.assistant_scheduled !== false) {
+          machine.markSendAccepted()
+        }
 
         // Join the task room
         if (realTaskId !== immediateTaskId && realTaskId > 0) {

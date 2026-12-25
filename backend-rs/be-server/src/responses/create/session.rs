@@ -113,8 +113,10 @@ impl ChatSessionSetup {
 
 /// `setup_chat_session` inputs after resolution.
 pub struct SetupChatSessionInput<'a> {
+    /// The authenticated actor and author of the user message.
     pub user_id: i64,
-    /// The authenticated principal id (`user.id`), as the task lookups bind it.
+    /// The task and subtask owner. Only an approved group-chat continuation
+    /// may use a different owner from the authenticated actor.
     pub owner_user_id: i32,
     /// The resolved `previous_response_id` follow-up: its Task was read on the
     /// request session at `openapi_responses.py:522-547`'s position, before
@@ -123,6 +125,9 @@ pub struct SetupChatSessionInput<'a> {
     pub pipeline: bool,
     /// Subscription-only DB window. None preserves ordinary chat preparation.
     pub history_window: Option<i64>,
+    /// A Socket.IO group continuation can hydrate its cache after committing.
+    pub deferred_history_limit: Option<i64>,
+    pub(crate) form_lock: Option<ContinuationLock>,
     pub team_id: i64,
     pub bot_ids: &'a [i64],
     pub create_assistant: bool,
@@ -235,6 +240,40 @@ pub(crate) async fn setup_with_writes(
         // session; its row is what the pending CRD rewrite flushes.
         let task_id = continuation.task_id;
         let owner_user_id = input.owner_user_id;
+        let is_owner = i64::from(owner_user_id) == input.user_id;
+        if input.deferred_history_limit.is_some() {
+            if !input.holds_form_lock(task_id) {
+                let route = store
+                    .task_write_route_on(transaction, task_id)
+                    .await
+                    .map_err(internal)?;
+                // Read the current document under the same lock that serializes
+                // group sends. A plain message must preserve a concurrent turn's state.
+                lock_continuable_task(
+                    transaction,
+                    store.table_templates().tasks,
+                    route,
+                    task_id,
+                    owner_user_id,
+                    continuation.is_subscription && is_owner,
+                )
+                .await?;
+            }
+            if !is_owner
+                && !wegent_access::task_membership::is_approved_member_on(
+                    transaction,
+                    task_id,
+                    input.user_id,
+                    true,
+                )
+                .await
+                .map_err(internal)?
+            {
+                return Err(missing_task(task_id));
+            }
+        } else if !is_owner {
+            return Err(missing_task(task_id));
+        }
         let row = if continuation.is_subscription {
             store
                 .get_active_states_task_owned_on(&mut *transaction, task_id, owner_user_id)
@@ -246,9 +285,23 @@ pub(crate) async fn setup_with_writes(
         }
         .map_err(internal)?
         .ok_or_else(|| missing_task(task_id))?;
+        if !is_owner
+            && (task_column::<i64>(&row, "is_active") != Some(1)
+                || task_column::<String>(&row, "client_origin").as_deref()
+                    != Some(input.client_origin))
+        {
+            return Err(missing_task(task_id));
+        }
         let mut task_json = task_column::<brz_mysql::Json<serde_json::Value>>(&row, "json")
             .map(|json| json.0)
             .unwrap_or(serde_json::Value::Null);
+        if task_column::<i64>(&row, "is_group_chat") == Some(1)
+            && let Some(spec) = task_json
+                .get_mut("spec")
+                .and_then(serde_json::Value::as_object_mut)
+        {
+            spec.insert("is_group_chat".into(), serde_json::Value::Bool(true));
+        }
         continuation::apply_request_labels(
             &mut task_json,
             input.crd.model_id,
@@ -323,6 +376,12 @@ pub(crate) async fn setup_with_writes(
         ..input.crd
     };
     let mut task_json = build_task_crd(&crd_input);
+    if input.crd.is_group_chat && !input.create_assistant {
+        // A new plain group turn never emits an assistant completion event.
+        task_json["status"]["status"] = serde_json::json!("COMPLETED");
+        task_json["status"]["progress"] = serde_json::json!(100);
+        task_json["status"]["completedAt"] = serde_json::json!(input.crd.updated_at);
+    }
     if writes.reserved.is_some()
         && !input.crd.is_group_chat
         && let Some(spec) = task_json["spec"].as_object_mut()
@@ -419,6 +478,7 @@ async fn append_subtasks(
     raw_project_id: Option<i64>,
     retained_subscription: bool,
 ) -> Result<ChatSessionSetup, FastApiError> {
+    let task_owner_user_id = i64::from(input.owner_user_id);
     // `task_fork_history_resolver.resolve_for_task` (`lifecycle.py:363-370`):
     // `subtask_store.list_by_task_ordered(task_id, owner_user_id)` reads the
     // task's subtasks in `message_id, created_at` order before the next
@@ -426,27 +486,32 @@ async fn append_subtasks(
     let history_window = super::subscription_window::resolve_on(
         &mut *transaction,
         &task_json,
-        input.user_id,
+        task_owner_user_id,
         input.history_window,
         retained_subscription,
     )
     .await
     .map_err(internal)?;
-    let existing_subtasks = load_existing_subtasks(
-        store,
-        &mut *transaction,
-        task_id,
-        input.user_id,
-        history_window,
-    )
-    .await
-    .map_err(internal)?;
+    let group_history_window = input.deferred_history_limit;
+    let existing_subtasks = if group_history_window.is_some() && history_window.is_none() {
+        Vec::new()
+    } else {
+        load_existing_subtasks(
+            store,
+            &mut *transaction,
+            task_id,
+            task_owner_user_id,
+            history_window,
+        )
+        .await
+        .map_err(internal)?
+    };
     let memory_history = load_memory_history(
         store,
         &mut *transaction,
         task_id,
-        input.user_id,
-        history_window,
+        task_owner_user_id,
+        history_window.filter(|_| group_history_window.is_none()),
         super::memory_context::context_limit(),
     )
     .await
@@ -456,10 +521,13 @@ async fn append_subtasks(
     // before it breaks on `fork is None`. It is a distinct business read from
     // the qs23 owner guard even though the SQL shape is the same.
     let _lineage_task = store
-        .lineage_task_on(&mut *transaction, task_id, input.user_id)
+        .lineage_task_on(&mut *transaction, task_id, task_owner_user_id)
         .await
         .map_err(internal)?;
-    if input.continuation.is_some() {
+    if input.continuation.is_some()
+        && group_history_window.is_none()
+        && !input.holds_form_lock(task_id)
+    {
         let route = store
             .task_write_route_on(transaction, task_id)
             .await
@@ -526,7 +594,7 @@ async fn append_subtasks(
             .update_task_json_on(
                 &mut *transaction,
                 task_id,
-                input.user_id,
+                task_owner_user_id,
                 payload,
                 input.updated_at,
             )
@@ -537,7 +605,7 @@ async fn append_subtasks(
     let bot_ids = python_json_value(&serde_json::json!(input.bot_ids));
     let user_result = input.user_result.map(python_json_value);
     let (mut user_subtask, mut assistant_subtask) = subtask_rows(
-        input.user_id,
+        task_owner_user_id,
         task_id,
         input.team_id,
         &bot_ids,
@@ -545,6 +613,7 @@ async fn append_subtasks(
         input.completed_at,
         ids,
     );
+    user_subtask.sender_user_id = input.user_id;
     if let Some((user, assistant)) = reserved {
         user_subtask.id = user;
         assistant_subtask.id = assistant;
@@ -599,15 +668,30 @@ async fn append_subtasks(
     })
 }
 
-/// Recheck the current state after history reads and hold the task through the insert.
-async fn lock_continuable_task(
+/// A form submission already holds this lock in the session transaction.
+#[derive(Debug)]
+pub(crate) struct ContinuationLock {
+    task_id: i64,
+    owner_user_id: i32,
+}
+
+impl SetupChatSessionInput<'_> {
+    fn holds_form_lock(&self, task_id: i64) -> bool {
+        self.form_lock
+            .as_ref()
+            .is_some_and(|lock| lock.task_id == task_id && lock.owner_user_id == self.owner_user_id)
+    }
+}
+
+/// Recheck the current state and hold the task through the insert.
+pub(crate) async fn lock_continuable_task(
     sql: &mut dyn RequestSql,
     tasks: &str,
     route: RouteKey,
     task_id: i64,
     owner_user_id: i32,
     retained_subscription: bool,
-) -> Result<(), FastApiError> {
+) -> Result<ContinuationLock, FastApiError> {
     let allowed_state = if retained_subscription { 2 } else { 1 };
     let active = sql
         .fetch_optional_row(
@@ -624,7 +708,12 @@ async fn lock_continuable_task(
         )
         .await
         .map_err(internal)?;
-    active.map(|_| ()).ok_or_else(|| missing_task(task_id))
+    active
+        .map(|_| ContinuationLock {
+            task_id,
+            owner_user_id,
+        })
+        .ok_or_else(|| missing_task(task_id))
 }
 
 fn missing_task(task_id: i64) -> FastApiError {
