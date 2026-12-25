@@ -567,15 +567,14 @@ async fn exact_project_agent_reads_retain_team_grants_and_legacy_identity_priori
 #[ignore = "requires disposable loopback MySQL; explicitly run by backend Rust CI"]
 async fn cross_project_parents_require_independent_access_and_an_acyclic_path() {
     use crate::issue_assignment::hierarchy::{require_parent, require_scope};
-    #[allow(dead_code)]
-    #[path = "../tests/support/assignments_fixture.rs"]
-    mod data;
 
     with_schema(2, |mysql| async move {
-        data::seed(&mysql).await;
+        crate::assignments_fixture::seed(&mysql).await;
         mysql.execute(
             "INSERT INTO loop_items(id,resource_type,cloud_project_id,parent_id,description,metadata,status,created_at,updated_at)
              VALUES ('1002','project',NULL,NULL,'',JSON_OBJECT('default_issue_security','related'),'active',NOW(),NOW()),
+                    ('1003','project',NULL,NULL,'',JSON_OBJECT('task_provider','github'),'active',NOW(),NOW()),
+                    ('1004','project',NULL,NULL,'',JSON_OBJECT('task_provider','gitlab'),'active',NOW(),NOW()),
                     ('other','task','1002',NULL,'',JSON_OBJECT(),'pending',NOW(),NOW()),
                     ('child','task','1001','other','',JSON_OBJECT(),'pending',NOW(),NOW()),
                     ('leaf','task','1002','child','',JSON_OBJECT('security_level','open'),'pending',NOW(),NOW())", (),
@@ -595,6 +594,9 @@ async fn cross_project_parents_require_independent_access_and_an_acyclic_path() 
             assert_eq!(require_parent(tx, 7, "leaf", Some("other")).await.unwrap_err().status(), StatusCode::UNPROCESSABLE_ENTITY);
             assert!(require_scope(&mut &mut *tx, "1001", Some("leaf")).await.is_err());
             assert!(require_scope(&mut &mut *tx, "1002", Some("leaf")).await.is_ok());
+            assert!(require_scope(&mut &mut *tx, "1001", Some("missing")).await.is_err());
+            assert!(require_scope(&mut &mut *tx, "1003", Some("GH-1")).await.is_ok());
+            assert!(require_scope(&mut &mut *tx, "1004", Some("GL-1")).await.is_ok());
             Ok(())
         }).await.unwrap();
 
@@ -706,6 +708,25 @@ async fn verify_parent_update(mysql: &MysqlService) {
             assert_eq!(linked.parent_id.as_deref(), Some("other"));
             assert_eq!(linked.cloud_project_id, "1001");
             assert_eq!(linked.version, 3);
+            let updated = board
+                .update(
+                    tx,
+                    "child",
+                    linked.version,
+                    &json!({"status":"in_progress","tags":["ready"]}),
+                    Some(&schema),
+                )
+                .await
+                .unwrap();
+            assert_eq!(updated.tags, ["ready"]);
+            let (event,): (brz_mysql::Json<serde_json::Value>,) = tx
+                .fetch_one(
+                    "SELECT metadata FROM loop_items WHERE cloud_project_id='1001'
+                     AND resource_type='incoming_event' AND title='task.status_changed'",
+                    (),
+                )
+                .await?;
+            assert_eq!(event.0["payload"]["tags"], json!(updated.tags));
             Ok(())
         })
         .await

@@ -30,17 +30,24 @@ fn lock_error(error: MysqlError) -> FastApiError {
     }
 }
 
-/// Scoped board operations must not use a nested parent reference to leave their project.
+/// Scoped native operations cannot refer to another project's Issue. GitHub
+/// and GitLab resolve parent markers themselves, even without a local shadow.
 pub(crate) async fn require_scope(
     query: &mut impl MysqlExecutor,
     project: &str,
     parent: Option<&str>,
 ) -> Result<(), FastApiError> {
     if let Some(parent) = parent {
-        let row: Option<(String,)> = query.fetch_optional(
-            "SELECT id FROM loop_items WHERE id=? AND resource_type='task' AND cloud_project_id=?",
-            (parent, project),
-        ).await.map_err(assignment_write_error)?;
+        let row: Option<(String,)> = query
+            .fetch_optional(
+                "SELECT p.id FROM loop_items p WHERE p.id=? AND p.resource_type='project'
+                 AND (JSON_UNQUOTE(JSON_EXTRACT(p.metadata,'$.task_provider')) IN ('github','gitlab')
+                   OR EXISTS (SELECT 1 FROM loop_items i WHERE i.id=? AND i.resource_type='task'
+                              AND i.cloud_project_id=p.id))",
+                (project, parent),
+            )
+            .await
+            .map_err(assignment_write_error)?;
         if row.is_none() {
             return Err(unavailable());
         }

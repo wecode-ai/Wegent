@@ -572,29 +572,16 @@ pub async fn deferred_user_in_transaction<T>(
 where
     T: brz_mysql::MysqlTransaction,
 {
-    match principal {
-        DeferredFlexibleUser::Task(id) => {
-            let user: Option<UserRow> = transaction
-                .fetch_optional(user_by_id_text_query(id), ())
-                .await
-                .map_err(DeferredUserError::Mysql)?;
-            user.filter(|v| v.is_active != 0)
-                .ok_or(DeferredUserError::Unauthorized)
-        }
-        DeferredFlexibleUser::Session(user_name) => {
-            crate::auth::session_user_in_transaction(transaction, &user_name)
-                .await
-                .map_err(|_| DeferredUserError::Unauthorized)
-        }
-        DeferredFlexibleUser::ApiKey { user_id } => {
-            let user: Option<UserRow> = transaction
-                .fetch_optional(reload_user_text_query(user_id), ())
-                .await
-                .map_err(DeferredUserError::Mysql)?;
-            user.filter(|user| user.is_active != 0)
-                .ok_or(DeferredUserError::Unauthorized)
-        }
-    }
+    let query = match principal {
+        DeferredFlexibleUser::Task(id) => user_by_id_text_query(id),
+        DeferredFlexibleUser::Session(name) => crate::auth::user_by_name_text_query(&name),
+        DeferredFlexibleUser::ApiKey { user_id } => reload_user_text_query(user_id),
+    };
+    let user = transaction
+        .fetch_optional(query, ())
+        .await
+        .map_err(DeferredUserError::Mysql)?;
+    crate::auth::select_active_user(user).map_err(|_| DeferredUserError::Unauthorized)
 }
 
 /// API key shape (`is_api_key`): non-empty and `wg-` prefixed.

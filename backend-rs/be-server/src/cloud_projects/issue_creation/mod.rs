@@ -239,6 +239,20 @@ async fn write_issue(
     default_security: &str,
     batch_schema: Option<&LoopNodeSchema>,
 ) -> brz_mysql::MysqlResult<Result<(Saved, Option<automation::Selection>), FastApiError>> {
+    // Serialize writers before locking any parent. A request-id lookup uses a
+    // current read and can lock that same task while scanning the project's Issues.
+    let mut project = repository::lock_project(tx, project_id).await?;
+    // The locked row may be newer than the transaction's initial read.
+    if input.require_native_project
+        && let Err(error) = input.check_provider(
+            project
+                .metadata
+                .as_ref()
+                .and_then(|m| m.0["task_provider"].as_str()),
+        )
+    {
+        return Ok(Err(error));
+    }
     let parent_security = if let Some(parent_id) = input.parent_id.as_deref() {
         let security =
             match crate::issue_assignment::hierarchy::require_parent(tx, user.id, parent_id, None)
@@ -256,18 +270,6 @@ async fn write_issue(
         default_security
     };
 
-    let mut project = repository::lock_project(tx, project_id).await?;
-    // The locked row may be newer than the transaction's initial read.
-    if input.require_native_project
-        && let Err(error) = input.check_provider(
-            project
-                .metadata
-                .as_ref()
-                .and_then(|m| m.0["task_provider"].as_str()),
-        )
-    {
-        return Ok(Err(error));
-    }
     if let Some(request_id) = input.request_id.as_deref()
         && let Some((item, deleted)) =
             repository::existing_issue(tx, project_id, user.id, request_id).await?
