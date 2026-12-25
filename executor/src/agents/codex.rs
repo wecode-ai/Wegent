@@ -1201,20 +1201,7 @@ impl CodexAppServerClient {
                 .unwrap_or(&empty_launch_environment);
             let process_environment =
                 self.process_environment(&state.runtime_proxy_env, launch_environment);
-            if let Some(process) = state.process.as_ref() {
-                if state.process_environment != process_environment {
-                    let pending_request_count = process.pending.lock().await.len();
-                    if codex_process_environment_requires_restart(
-                        "rpc_request",
-                        &state.process_environment,
-                        &process_environment,
-                        &state.active_threads_snapshot(),
-                        pending_request_count,
-                    ) {
-                        stop_codex_app_server_process(&mut state, None).await;
-                    }
-                }
-            }
+            stop_for_environment_change(&mut state, "rpc_request", &process_environment).await;
             if state.process.is_none() {
                 state.ensure_process_start_allowed()?;
                 let mut process_launch_config = launch_config.cloned().unwrap_or_default();
@@ -1264,7 +1251,9 @@ impl CodexAppServerClient {
         request: &ExecutionRequest,
     ) -> Result<Value, String> {
         let request = request.clone();
-        let launch_config = prepare_codex_fork_launch_config(self, &request, thread_id).await?;
+        let mut launch_config = prepare_codex_fork_launch_config(self, &request, thread_id).await?;
+        self.prepare_thread_policy(&request, &mut launch_config)
+            .await?;
         let mut params = thread_fork_params(thread_id, thread_path, &request, &launch_config);
         params["lastTurnId"] = Value::String(last_turn_id.to_owned());
         let response = self
@@ -1706,22 +1695,7 @@ impl CodexAppServerClient {
         let mut initialize_elapsed = None;
         let process_environment =
             self.process_environment(&state.runtime_proxy_env, &BTreeMap::new());
-        let pending_request_count = match state.process.as_ref() {
-            Some(process) => process.pending.lock().await.len(),
-            None => 0,
-        };
-        let active_threads = state.active_threads_snapshot();
-        if state.process.is_some()
-            && codex_process_environment_requires_restart(
-                "startup",
-                &state.process_environment,
-                &process_environment,
-                &active_threads,
-                pending_request_count,
-            )
-        {
-            stop_codex_app_server_process(&mut state, None).await;
-        }
+        stop_for_environment_change(&mut state, "startup", &process_environment).await;
         state.ensure_process_start_allowed()?;
         if state.process.is_none() {
             let launch_config = CodexLaunchConfig {
@@ -1754,22 +1728,7 @@ impl CodexAppServerClient {
         let mut state = self.state_for_auth_mode(launch_config.auth_mode).await?;
         let process_environment =
             self.process_environment(&state.runtime_proxy_env, &launch_config.env);
-        let pending_request_count = match state.process.as_ref() {
-            Some(process) => process.pending.lock().await.len(),
-            None => 0,
-        };
-        let active_threads = state.active_threads_snapshot();
-        if state.process.is_some()
-            && codex_process_environment_requires_restart(
-                "turn_start",
-                &state.process_environment,
-                &process_environment,
-                &active_threads,
-                pending_request_count,
-            )
-        {
-            stop_codex_app_server_process(&mut state, None).await;
-        }
+        stop_for_environment_change(&mut state, "turn_start", &process_environment).await;
         state.ensure_process_start_allowed()?;
         if state.process.is_none() {
             let mut process_launch_config = launch_config.clone();
@@ -1787,6 +1746,20 @@ impl CodexAppServerClient {
             .as_ref()
             .expect("persistent Codex app-server should be initialized")
             .handle())
+    }
+
+    async fn prepare_thread_policy(
+        &self,
+        request: &ExecutionRequest,
+        launch: &mut CodexLaunchConfig,
+    ) -> Result<(), String> {
+        // Startup can replace the installed skills. Snapshot them once, after
+        // process admission and before constructing any native thread params.
+        self.ensure_process_for_launch_config(launch).await?;
+        if request.extra.get("enable_tools") != Some(&Value::Bool(false)) {
+            host_skills::configure(&codex_home_for_launch_config(launch), launch);
+        }
+        effective_instructions::publish(request, launch)
     }
 
     async fn current_process_generation(&self) -> Option<u64> {
@@ -3142,9 +3115,7 @@ async fn drive_codex_turn(
     let result: Result<CodexAppServerTurn, String> = async {
         let request = &prepared.request;
         let awaits_initial_goal_turn = initial_thread_goal.is_some() && !request.ephemeral;
-        client
-            .ensure_process_for_launch_config(&launch_config)
-            .await?;
+        client.prepare_thread_policy(request, &mut launch_config).await?;
         if let Some(admission) = event_goal.as_ref() {
             admission.before_resume(client, &launch_config).await?;
         }
@@ -5420,7 +5391,6 @@ fn build_codex_launch_config_with_route_scope(
     if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
         configure_text_generation(&mut launch_config);
     } else {
-        host_skills::configure(&codex_home, &mut launch_config);
         external_work::configure(request, &mut launch_config, &codex_home)?;
     }
 
@@ -5448,7 +5418,6 @@ fn build_codex_launch_config_with_route_scope(
                 .chain(std::iter::once(thread.as_str())),
         )?;
     }
-    effective_instructions::publish(request, &launch_config)?;
     Ok(launch_config)
 }
 
@@ -6149,6 +6118,29 @@ fn codex_process_environment(
     environment.extend(launch_env.clone());
     replace_proxy_environment(&mut environment, runtime_proxy_env.clone());
     environment
+}
+
+async fn stop_for_environment_change(
+    state: &mut CodexAppServerSharedState,
+    source: &str,
+    requested: &BTreeMap<String, String>,
+) {
+    let Some(process) = state.process.as_ref() else {
+        return;
+    };
+    if &state.process_environment == requested {
+        return;
+    }
+    let pending = process.pending.lock().await.len();
+    if codex_process_environment_requires_restart(
+        source,
+        &state.process_environment,
+        requested,
+        &state.active_threads_snapshot(),
+        pending,
+    ) {
+        stop_codex_app_server_process(state, None).await;
+    }
 }
 
 fn codex_process_environment_requires_restart(
