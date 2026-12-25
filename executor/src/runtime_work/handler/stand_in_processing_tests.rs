@@ -1522,6 +1522,11 @@ async fn implicit_primary_is_materialized_and_prepares_coordination_assessment()
         &mut handler,
         root.path(),
     );
+    fs::write(
+        root.path().join("config_read.json"),
+        json!({"config":{"model":"gpt-test","model_provider":"local-gateway"}}).to_string(),
+    )
+    .unwrap();
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
     let settings = store.personal_stand_in(7, "mac").unwrap();
     assert!(
