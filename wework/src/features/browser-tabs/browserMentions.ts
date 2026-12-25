@@ -27,6 +27,60 @@ interface BrowserStateTimeline {
 const stateTimelines = new WeakMap<BrowserStatesMap, BrowserStateTimeline>()
 const stateVersions = new WeakMap<BrowserStatesMap, number>()
 
+export interface TabSearchInput {
+  current: BrowserStatesMap
+}
+
+const searchInputs = {
+  mention: new WeakMap<BrowserStatesMap, TabSearchInput>(),
+  switch: new WeakMap<BrowserStatesMap, TabSearchInput>(),
+}
+
+export function tabSearchInput(states: BrowserStatesMap, mode: keyof typeof searchInputs) {
+  const inputs = searchInputs[mode]
+  let input = inputs.get(states)
+  if (!input) {
+    input = { current: states }
+    inputs.set(states, input)
+  }
+  return input
+}
+
+function searchableTab(
+  tab: RightWorkspaceBrowserState | undefined
+): tab is RightWorkspaceBrowserState & { url: string } {
+  return !!tab?.url && !tab.developmentPreview && tab.activity !== 'handoff'
+}
+
+function mentionableTab(
+  tab: RightWorkspaceBrowserState | undefined
+): tab is RightWorkspaceBrowserState & { url: string; nativeLabel: string; documentId: string } {
+  return (
+    searchableTab(tab) &&
+    !tab.isLoading &&
+    !!tab.nativeLabel &&
+    !!tab.documentId &&
+    tab.documentId.startsWith(tab.nativeLabel + '@')
+  )
+}
+
+function sameSearchInput(
+  before: RightWorkspaceBrowserState | undefined,
+  after: RightWorkspaceBrowserState | undefined,
+  mode: keyof typeof searchInputs
+) {
+  if (!before || !after) return before === after
+  const eligible = mode === 'mention' ? mentionableTab : searchableTab
+  if (!eligible(before)) return !eligible(after)
+  return (
+    eligible(after) &&
+    before.url === after.url &&
+    (before.customTitle || before.title) === (after.customTitle || after.title) &&
+    (mode === 'switch' ||
+      (before.nativeLabel === after.nativeLabel && before.documentId === after.documentId))
+  )
+}
+
 /** Register the keys collected during workspace restoration without a second pass over the tabs. */
 export function registerBrowserStates(states: BrowserStatesMap, keys: Set<string>) {
   const timeline: BrowserStateTimeline = { version: 0, keys, subscribers: new Set() }
@@ -73,6 +127,19 @@ export function recordBrowserStatesDelta<T extends BrowserStatesMap>(
   }
   stateTimelines.set(next, timeline)
   stateVersions.set(next, timeline.version)
+  // Keep a pending search on the latest equivalent snapshot, including a partially read @ list.
+  for (const mode of ['mention', 'switch'] as const) {
+    const input = searchInputs[mode].get(prev)
+    if (
+      !input ||
+      !keys.every(key =>
+        sameSearchInput(prev[key as BrowserTabKey], next[key as BrowserTabKey], mode)
+      )
+    )
+      continue
+    input.current = next
+    searchInputs[mode].set(next, input)
+  }
   return next
 }
 
@@ -530,17 +597,7 @@ function buildMentionEntry(
   signature: TabSignature
   build: () => { item: ComposerExternalMentionCandidate; terms: string[] }
 } | null {
-  if (
-    !tab?.nativeLabel ||
-    !tab.documentId ||
-    tab.activity === 'handoff' ||
-    tab.developmentPreview ||
-    tab.isLoading ||
-    !tab.documentId.startsWith(tab.nativeLabel + '@') ||
-    !tab.url
-  ) {
-    return null
-  }
+  if (!mentionableTab(tab)) return null
   const address = previous?.url === tab.url ? previous : parseMentionUrl(tab.url)
   if (!address) return null
   const { host, searchableUrl } = address
@@ -586,13 +643,14 @@ export interface TabSearchList<T> {
 
 /** Stop at the first page of eligible tabs, without populating the text index. */
 export function createBrowserMentionList(
-  states: BrowserStatesMap,
+  input: TabSearchInput,
   category: string
 ): TabSearchList<ComposerExternalMentionCandidate> {
   let items: ComposerExternalMentionCandidate[] = []
   let keys: Iterator<string> | undefined
   return {
     sync(batchSize: number) {
+      const states = input.current
       const { timeline, version } = ensureTimeline(states)
       if (version !== timeline.version) {
         items = []
@@ -873,7 +931,7 @@ export function createBrowserSwitchTabIndex<T extends string>(
     if (!isBrowserTab(key)) return
     const previous = lastRefs.get(key)
     if (previous?.tab === state) return
-    if (!state?.url || state.developmentPreview || state.activity === 'handoff') {
+    if (!searchableTab(state)) {
       index.remove(key)
       if (state === undefined) lastRefs.delete(key)
       else lastRefs.set(key, { tab: state })

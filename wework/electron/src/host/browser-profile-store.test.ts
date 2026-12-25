@@ -1,6 +1,6 @@
 import type { Session, WebContents } from 'electron'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1571,7 +1571,7 @@ test('checks a delayed agent attachment independently of a manual download of th
   const download = on.mock.calls.findLast(([name]) => name === 'will-download')![1]
   const requests = attachmentRequests(page)
   const start = (id: number, target = url) => requests.start(id, target)
-  const finish = (id: number, target = url, sender: FakeWebContents | null = page) => {
+  const finish = (id: number, target = url, sender: FakeWebContents | null = page, path = '') => {
     const disposition = target === url ? requests.respond(id) : ''
     const event = { preventDefault: vi.fn() }
     download(
@@ -1581,12 +1581,14 @@ test('checks a delayed agent attachment independently of a manual download of th
         getURL: () => target,
         getURLChain: () => [target],
         getFilename: () => 'report.txt',
-        getSavePath: () => '',
+        getSavePath: () => path,
         getState: () => 'completed',
         getReceivedBytes: () => 1,
         getTotalBytes: () => 1,
         on: vi.fn(),
-        once: vi.fn(),
+        once: (name: string, done: (event: unknown, state: string) => void) => {
+          if (path && name === 'done') done({}, 'completed')
+        },
       },
       sender
     )
@@ -1668,6 +1670,42 @@ test('checks a delayed agent attachment independently of a manual download of th
       manager.emitAgentState('tab', 'idle', { action: 'click' })
       approved.release()
     }
+
+    // The click's response can arrive after several main-frame history changes.
+    const path = join(directory, 'report.txt')
+    await writeFile(path, 'x')
+    const signal = new AbortController().signal
+    const options = { expect: 'download' }
+    const pendingAccess = checkSiteAccess(manager, 'tab', { action: 'click', options }, signal)
+    const approval = manager.agentApprovalStates()[0]?.approval
+    expect(approval?.actionKind).toBe('click')
+    manager.resolveAgentApproval('tab', approval!.approvalId, true)
+    const access = await pendingAccess
+    const receipt = await browserTrigger(
+      manager,
+      'tab',
+      options,
+      async () => {
+        manager.markInteraction('tab', 'agent')
+        start(16)
+        const watch = manager.downloads.watchId(tab)
+        expect(watch).toBeDefined()
+        for (const destination of [origin + '/#saving', origin + '/orders?receipt=1']) {
+          page.emit('did-start-navigation', {}, destination, true, true)
+          page.commitUrl(destination)
+          page.emit('did-navigate-in-page', {}, destination, true)
+          expect(manager.downloads.watchId(tab)).toBe(watch)
+        }
+        page.emit('did-navigate-in-page', {}, source + '/frame', false)
+        expect(finish(16, url, page, path)).toBe(false)
+        return { ok: true }
+      },
+      signal,
+      () => expect(access.valid?.()).toBe(true)
+    )
+    expect(receipt).toMatchObject({ ok: true, kind: 'browser.download', path, bytes: 1 })
+    expect(manager.downloads.watchId(tab)).toBeUndefined()
+    manager.emitAgentState('tab', 'idle', { action: 'click' })
 
     for (const change of [
       'permission',

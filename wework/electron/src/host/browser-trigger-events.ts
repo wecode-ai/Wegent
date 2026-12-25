@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
-import type { DownloadItem, WebContents } from 'electron'
-import type { DownloadResult } from './browser-downloads.js'
+import type { WebContents } from 'electron'
+import { siteAccessOrigin } from '../shared/browser-profile.js'
+import type { DownloadCheck, DownloadResult } from './browser-downloads.js'
 import { withDebuggerSession } from './debugger-session.js'
 import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import { publicPageUrl, tabDocumentId } from './browser-tab-directory.js'
@@ -76,7 +77,7 @@ export async function watchDownload(
   timeoutMs: number,
   signal: AbortSignal,
   expectedUrl?: string,
-  accepts?: (item: DownloadItem) => boolean
+  accepts?: DownloadCheck
 ) {
   const { nativeLabel } = browser.state(label)
   const deadline = performance.now() + timeoutMs
@@ -138,6 +139,7 @@ export async function browserTrigger(
       // Recheck the page and rules that authorized the click. An attachment
       // navigation can increment navigationRevision without committing a page.
       const source = page.getURL()
+      const origin = siteAccessOrigin(source)
       const version = browser.profile.version
       return await watchDownload(
         browser,
@@ -146,12 +148,13 @@ export async function browserTrigger(
         remaining(),
         signal,
         undefined,
-        () =>
+        (_item, inPageUrl = source) =>
           !signal.aborted &&
           !page.isDestroyed() &&
           !browser.handoff(label) &&
           browser.profile.version === version &&
-          page.getURL() === source
+          page.getURL() === inPageUrl &&
+          (inPageUrl === source || (origin !== null && siteAccessOrigin(inPageUrl) === origin))
       )
     }
     if (!['chooser', 'dialog', 'navigation'].includes(String(expect)))

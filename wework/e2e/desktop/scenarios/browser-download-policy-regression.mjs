@@ -140,6 +140,10 @@ export async function handleBrowserDownloadHttp(request, response, url) {
         if (!event.isTrusted) return
         if (event.key === 'ArrowRight') window.__weworkE2eDownloadInput = 'received'
         if (event.key === 'ArrowDown') document.getElementById('agent-pending').click()
+        if (event.key === 'ArrowUp') {
+          location.hash = 'saving'
+          history.replaceState(null, '', '?receipt=1' + location.hash)
+        }
       })
       if (${manual ? 'false' : 'true'}) {
         document.getElementById('agent-blocked').click()
@@ -1404,6 +1408,14 @@ async function verifyDownloadReceipt(run, control, label, tabId, downloadsPath, 
     )
     manual.release.resolve()
     await waitForFileContent(join(downloadsPath, manual.name), 'payload', timeoutMs, manual.name)
+    await control.command('pressWindowKey', 'body', { key: 'ArrowUp', value: label })
+    await waitForValue(
+      async () =>
+        JSON.parse(await control.command('getEmbeddedBrowserPageState', 'body', { value: label })),
+      state => state.url?.endsWith('?receipt=1#saving'),
+      'The guest did not commit its in-page history change while the download was pending',
+      timeoutMs
+    )
     current.release.resolve()
     const result = await receipt
     assert.equal(result.fileName, current.name)

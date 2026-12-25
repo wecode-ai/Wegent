@@ -9,9 +9,11 @@ import {
   createBrowserSwitchTabIndex,
   createTabSearchSource,
   sameTabSignature,
+  tabSearchInput,
   type BrowserMentionIndex,
   type BrowserSwitchTabIndex,
   type TabIndex,
+  type TabSearchInput,
   type TabSearchList,
   type TabSearchMaintenance,
   type TabSignature,
@@ -135,7 +137,7 @@ function createTabSearchClient<K extends string, T, Index extends TabSearchMaint
   }
 
   function bind<U>(
-    states: BrowserStates,
+    input: TabSearchInput,
     sync: (index: Index, batchSize: number) => boolean,
     search: (index: Index, query: string) => U[],
     { exclude, list }: { exclude?: string; list?: TabSearchList<U> }
@@ -161,7 +163,7 @@ function createTabSearchClient<K extends string, T, Index extends TabSearchMaint
         let cancelPrune: (() => void) | undefined
         const prune = () => {
           if (!worker) return
-          const status = index.pruneClosed(states, inFlight ? 0 : TAB_SEARCH_BATCH_SIZE)
+          const status = index.pruneClosed(input.current, inFlight ? 0 : TAB_SEARCH_BATCH_SIZE)
           if (status === 'reset') reset()
           else {
             if (!inFlight && (updates.length || status === 'more')) send()
@@ -189,6 +191,21 @@ function createTabSearchClient<K extends string, T, Index extends TabSearchMaint
 
 type BrowserStates = RightWorkspacePanelProps['browserStates']
 
+function bindSearch<Args extends unknown[], Source>(
+  mode: 'mention' | 'switch',
+  bind: (input: TabSearchInput, ...args: Args) => Source
+) {
+  let previous: { input: TabSearchInput; args: Args; source: Source } | undefined
+  return (states: BrowserStates, ...args: Args) => {
+    const input = tabSearchInput(states, mode)
+    if (previous?.input === input && args.every((value, index) => value === previous?.args[index]))
+      return previous.source
+    const source = bind(input, ...args)
+    previous = { input, args, source }
+    return source
+  }
+}
+
 export function createMentionSearchClient(createWorker: () => Worker) {
   const client = createTabSearchClient<
     string,
@@ -199,13 +216,14 @@ export function createMentionSearchClient(createWorker: () => Worker) {
     BROWSER_MENTION_LIMIT,
     createWorker
   )
-  return (states: BrowserStates, category: string) =>
+  return bindSearch('mention', (input, category: string) =>
     client.bind(
-      states,
-      (index, size) => index.sync(states, category, size),
+      input,
+      (index, size) => index.sync(input.current, category, size),
       (index, query) => index.search(query),
-      { list: createBrowserMentionList(states, category) }
+      { list: createBrowserMentionList(input, category) }
     )
+  )
 }
 
 export function createSwitchSearchClient<T extends string>(
@@ -221,12 +239,13 @@ export function createSwitchSearchClient<T extends string>(
     BROWSER_SWITCH_LIMIT,
     createWorker
   )
-  return (states: BrowserStates, activeView: string, select: (id: T) => void) =>
+  return bindSearch('switch', (input, activeView: string, select: (id: T) => void) =>
     client.bind(
-      states,
-      (index, size) => index.sync(states, size),
+      input,
+      (index, size) => index.sync(input.current, size),
       (index, query) =>
         index.search(activeView, query).map(item => ({ ...item, select: () => select(item.id) })),
       { exclude: activeView }
     )
+  )
 }

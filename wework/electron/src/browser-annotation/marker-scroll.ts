@@ -317,17 +317,20 @@ export class MarkerScroll {
       const matrix = viewportMatrix(style, ancestor?.matrix)
       const inherited = ancestor?.contents ?? this.scroller(window)
       const slotted = Boolean(slot || ancestor?.slotted)
+      const positioned = style.position === 'absolute' || style.position === 'fixed'
       let box = inherited
-      if (style.position === 'sticky' || style.position === 'fixed') {
-        let scope = inherited.scope
-        // For fixed boxes Chromium exposes the containing block as offsetParent,
-        // or null for the viewport. Slots can hide that block across a shadow
-        // boundary, so keep the composed scroll chain in that case.
-        if (style.position === 'fixed' && !slotted && element instanceof HTMLElement) {
-          const block = element.offsetParent
-          scope = block ? this.coordinates(block).contents.scope : new PinScope()
-        }
-        box = this.position(element, scope)
+      if (positioned && !slotted && element instanceof HTMLElement) {
+        // Scrollers between an out-of-flow box and its containing block don't
+        // move it. Only absolute boxes follow the page when there is no block.
+        const block = element.offsetParent
+        const container = block ? this.coordinates(block).contents : undefined
+        box =
+          style.position === 'absolute'
+            ? (container ?? this.scroller(window))
+            : this.position(element, container?.scope ?? new PinScope())
+      } else if (positioned || style.position === 'sticky') {
+        // Slots can hide the containing block across a shadow boundary.
+        box = this.position(element, inherited.scope)
       }
       const scrollable =
         element !== document.scrollingElement &&

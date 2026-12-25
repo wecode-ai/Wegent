@@ -757,6 +757,92 @@ test('worker search coalesces typing and ignores superseded and cancelled replie
   expect(worker.terminate).toHaveBeenCalledTimes(3)
 })
 
+test.each(['mention', 'switch'] as const)(
+  '%s keeps results and in-flight requests across unrelated tab updates',
+  async mode => {
+    type States = RightWorkspacePanelProps['browserStates']
+    const key = 'browser:2'
+    const batches: TabSearchBatch[] = []
+    const worker = {
+      postMessage: (batch: TabSearchBatch) => batches.push(batch),
+      terminate: vi.fn(),
+    } as unknown as Worker
+    const reply = () =>
+      worker.onmessage!(
+        new MessageEvent('message', {
+          data: { id: batches.at(-1)!.id, keys: [key], visited: 1 },
+        })
+      )
+    const mentions = createMentionSearchClient(() => worker)
+    const tabs = createSwitchSearchClient(
+      (id: string): id is `browser:${string}` => id.startsWith('browser:'),
+      () => worker
+    )
+    const select = vi.fn()
+    const bind = (states: States) =>
+      mode === 'mention' ? mentions(states, 'Browser') : tabs(states, 'browser:1', select)
+    let states: States = {
+      [key]: {
+        label: key,
+        nativeLabel: key,
+        documentId: key + '@original',
+        browserSessionId: '2',
+        title: 'Page',
+        url: 'https://example.test/',
+        faviconUrl: null,
+        isLoading: false,
+        hasActiveDownload: false,
+        openRequest: null,
+      },
+    }
+    const update = (change: Partial<NonNullable<States[typeof key]>>) => {
+      states = recordBrowserStatesDelta(states, { [key]: { ...states[key]!, ...change } }, [key])
+      return bind(states)
+    }
+    const first = bind(states)
+    const published = vi.fn()
+    let stop = first.subscribe(published)
+    try {
+      expect(first.getSnapshot()('page')).toEqual([])
+      const pending = update({ hasActiveDownload: true })
+      expect(pending.getSnapshot()('page')).toEqual([])
+      stop()
+      stop = pending.subscribe(published)
+      reply()
+      expect(batches).toHaveLength(1)
+      expect(pending.getSnapshot()('page')).toMatchObject([{ title: 'Page' }])
+      for (const pinned of [true, false, true, false]) {
+        const current = update({ pinned, agentActive: pinned, faviconUrl: pinned ? 'icon' : null })
+        // React reads the next snapshot before replacing its subscription.
+        expect(current.getSnapshot()('page')).toMatchObject([{ title: 'Page' }])
+        stop()
+        stop = current.subscribe(published)
+      }
+      expect(batches).toHaveLength(1)
+      if (mode === 'mention') {
+        expect(pending.getSnapshot()('')).toMatchObject([{ title: 'Page' }])
+      }
+      const fresh = update({ documentId: key + '@next' })
+      if (mode === 'mention') {
+        expect(fresh.getSnapshot()('page')).toEqual([])
+        stop()
+        stop = fresh.subscribe(published)
+        await Promise.resolve()
+        reply()
+        expect(fresh.getSnapshot()('page')).toMatchObject([
+          { reference: expect.stringContaining('@next') },
+        ])
+        expect(update({ activity: 'handoff' }).getSnapshot()('page')).toEqual([])
+      } else {
+        expect(fresh.getSnapshot()('page')).toMatchObject([{ title: 'Page' }])
+        expect(tabs(states, key, select).getSnapshot()('page')).toEqual([])
+      }
+    } finally {
+      stop()
+    }
+  }
+)
+
 test('both tab menus send only changed terms and keep shared matches through the worker', async () => {
   type States = RightWorkspacePanelProps['browserStates']
   const key = 'browser:2'

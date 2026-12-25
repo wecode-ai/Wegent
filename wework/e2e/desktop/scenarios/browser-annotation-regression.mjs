@@ -516,6 +516,62 @@ export async function verifyBrowserAnnotationWorkflow({
       document.body.style.minHeight = ''
     })()`)
 
+    // The text is inside both scrollers, but only the outer one positions it.
+    await evalPage(`(() => {
+      const text = document.getElementById('annotation-text')
+      const outer = document.createElement('div')
+      outer.style.cssText = 'position:relative;overflow:auto;height:144px'
+      const inner = document.createElement('div')
+      inner.style.cssText = 'overflow:auto;height:240px'
+      const spacer = document.createElement('div')
+      spacer.style.height = '400px'
+      text.before(outer)
+      outer.append(inner)
+      inner.append(text, spacer)
+      text.style.cssText = 'position:absolute;top:72px;left:0'
+    })()`)
+    for (const [outerY, innerY] of [
+      [0, 0],
+      [12, 36],
+      [0, 0],
+      [24, 20],
+      [0, 0],
+    ]) {
+      await evalPage(`(() => {
+        const inner = document.getElementById('annotation-text').parentElement
+        inner.parentElement.scrollTop = ${outerY}
+        inner.scrollTop = ${innerY}
+      })()`)
+      await waitForValue(
+        () =>
+          withShadowNode('browser-annotation-marker-' + textMarkerId, objectId =>
+            callOnObject(
+              objectId,
+              `function (outerY, innerY) {
+                const text = document.getElementById('annotation-text')
+                const inner = text.parentElement
+                const outer = inner.parentElement
+                const range = document.createRange()
+                range.selectNodeContents(text)
+                const marker = this.getBoundingClientRect()
+                return getComputedStyle(text).position === 'absolute' && text.offsetParent === outer &&
+                  outer.scrollTop === outerY && inner.scrollTop === innerY &&
+                  Math.abs(marker.top + marker.height / 2 - range.getClientRects()[0].top) < 1
+              }`,
+              [outerY, innerY]
+            )
+          ),
+        aligned => aligned,
+        'Absolute text marker drifted at scroll offsets ' + outerY + ', ' + innerY,
+        uiTimeoutMs
+      )
+    }
+    await evalPage(`(() => {
+      const text = document.getElementById('annotation-text')
+      text.parentElement.parentElement.replaceWith(text)
+      text.style.cssText = ''
+    })()`)
+
     const originalColor = await waitForValue(
       readButtonStyle,
       style => style?.color,

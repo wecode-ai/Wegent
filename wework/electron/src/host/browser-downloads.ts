@@ -61,10 +61,12 @@ function isCorruptDatabase(error: unknown): boolean {
 }
 
 export type DownloadResult = { record: BrowserDownloadRecord; cancelled: boolean } | 'blocked'
+export type DownloadCheck = (item: DownloadItem, inPageUrl?: string) => boolean
 interface PendingDownload {
   id: string
   expectedUrl?: string
-  accepts?: (item: DownloadItem) => boolean
+  inPageUrl?: string
+  accepts?: DownloadCheck
   block: () => void
   start: (id: string) => void
 }
@@ -123,6 +125,14 @@ export class BrowserDownloads {
     return this.pending.get(nativeLabel)?.id
   }
 
+  noteInPageNavigation(nativeLabel: string, url: string) {
+    const pending = this.pending.get(nativeLabel)
+    if (!pending) return
+    // Exports are bound to an exact document revision. Clicks follow the same document.
+    if (pending.expectedUrl) this.revokeWatch(nativeLabel)
+    else pending.inPageUrl = url
+  }
+
   // Navigation can cancel the request entirely. Settle now, even if will-download
   // never fires. A late response still carries the old watch ID.
   revokeWatch(nativeLabel: string) {
@@ -164,7 +174,7 @@ export class BrowserDownloads {
     if (pending?.expectedUrl !== initial && initial.includes(this.exportFragment)) return false
     if (!nativeLabel || !pending || pending.id !== watchId) return true
     try {
-      if (!pending.accepts || pending.accepts(item)) return true
+      if (!pending.accepts || pending.accepts(item, pending.inPageUrl)) return true
     } catch {
       // The tab or permission store may no longer be available.
     }
@@ -172,7 +182,7 @@ export class BrowserDownloads {
     return false
   }
 
-  watchNext(nativeLabel: string, expectedUrl?: string, accepts?: PendingDownload['accepts']) {
+  watchNext(nativeLabel: string, expectedUrl?: string, accepts?: DownloadCheck) {
     if (this.pending.has(nativeLabel))
       throw new Error('A download trigger is already pending in this tab.')
     let downloadId: string | undefined
