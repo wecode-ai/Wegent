@@ -649,6 +649,10 @@ Project automation uses devices authorized for the project. Configure the requir
 
 Opening a template under **Configuration sharing → Choose template** shows its details within the same dialog. Choose **Back to templates** to continue browsing. **Confirm collaboration configuration → Customize members** switches between the role summary and editing form. Use **Save to My templates** to retain the current configuration or **Export configuration (YAML)** to download it.
 
+The dialog closes after saving. Check the sync status under **Save as collaboration template**. Local copies remain available offline. If synchronization fails, select **Retry sync** without saving a second copy.
+
+Saving keeps the template private. To share it, open **Collaboration → Projects → Templates → My templates**, view your synced template, and select **Publish to marketplace**. Review the content before choosing **Publish template**.
+
 Use **Project settings → Run settings → Project setup** to add repositories and setup commands. Projects can use a blank working directory without a repository. Selecting a repository or entering its Git URL fills in its name and directory. Expand **Advanced options** to customize the name, directory or branch. Setup steps are optional.
 
 Once setup finishes, the device row in **Project settings → Run settings** shows **Project directory ready**. A version conflict preserves your draft. **Load latest configuration** replaces it with server values. **Keep draft and refresh version** retains your input without submitting it. Review the draft before clicking **Save configuration**. A failed read can be retried without repeating a write.

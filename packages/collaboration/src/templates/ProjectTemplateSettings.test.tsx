@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ProjectTemplateSettings } from './ProjectTemplateSettings'
 import { CollaborationTemplateContext } from './context'
 import { CollaborationTemplateStore } from './store'
+import { openTemplateStore, remote, templateStorage } from './templateStoreFixtures'
 import { templateMessages } from './messages'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationGroup, CollaborationProject } from '../types'
@@ -144,4 +145,24 @@ it('ignores a pending snapshot after changing the API owner for the same project
   await act(async () => pending.resolve([]))
   expect(container.querySelector('[data-testid="template-save-name"]')).toBeNull()
   expect(container.querySelector('[role="alert"]')).toBeNull()
+})
+
+it('keeps a failed upload local and retries the same template without another save', async () => {
+  const backend = remote()
+  vi.mocked(backend.save).mockRejectedValueOnce(new Error('Offline'))
+  store = openTemplateStore(templateStorage(), backend)
+  await render(fixture())
+  await act(async () => button('project-template-save').click())
+  await act(async () => button('template-save-confirm').click())
+  expect(button('template-save-confirm')).toBeNull()
+  const result = () => button('project-template-save-result').textContent
+  expect(result()).toContain(templateMessages.en.saveOffline)
+  expect(result()).not.toContain(templateMessages.en.saveOnline)
+  expect(container.textContent).toContain(templateMessages.en.syncFailed)
+  await act(async () => button('template-save-retry-sync').click())
+  expect(result()).toContain(templateMessages.en.saveOnline)
+  expect(button('template-save-retry-sync')).toBeNull()
+  const personal = store.getSnapshot().records.filter(record => record.source === 'personal')
+  expect(personal).toHaveLength(1)
+  expect(personal[0].pendingSync).toBe(false)
 })

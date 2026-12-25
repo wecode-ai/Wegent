@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict'
+import { openCollaborationCatalog } from '../modules/collaboration-sidebar-navigation.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { createLocalCollaborationProject } from '../modules/workspace-flows.mjs'
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 import { setNativeCatalogOverride } from '../modules/model-catalog-recovery.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
-import { DEFAULT_MODEL_ID, selectE2EModel } from '../modules/shared.mjs'
+import { DEFAULT_MODEL_ID, fetchJson, selectE2EModel } from '../modules/shared.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import {
   assistantMessage,
@@ -27,6 +28,8 @@ const content = '[data-workspace-tab-content][aria-hidden="false"]'
 const find = id => content + ' [data-testid="' + id + '"]'
 const panel = find('project-space-chat-panel')
 const composer = panel + ' [data-testid="chat-message-input"]'
+const templates = '/api/v1/collaboration-templates'
+const loadErrors = [find('collaboration-navigation-error'), find('template-retry')].join(', ')
 const stories = [
   {
     key: 'research',
@@ -197,10 +200,56 @@ function reviewModel(story, projectId, group, worker) {
   }
 }
 
+// Check the owner's cloud library independently of the local template cache.
+async function readSavedTemplate(request, story) {
+  const { items } = await request(templates)
+  const matches = items.filter(
+    item => item.namespace === 'default' && item.displayName === story.title
+  )
+  assert.equal(matches.length, 1, `Expected one cloud copy of ${story.title}`)
+  const [summary] = matches
+  const saved = await request(`${templates}/${summary.id}`)
+  assert.equal(saved.source, 'personal')
+  assert.ok(saved.revision)
+  assert.equal(saved.revision, summary.revision)
+  const { spec } = saved.document
+  assert.equal(spec.displayName, story.title)
+  assert.ok(spec.version)
+  assert.equal(spec.version, summary.version)
+  const { groups, agents } = spec.resources.collaboration
+  assert.equal(groups.length, 1)
+  const [{ roles, leaderRole }] = groups
+  assert.equal(roles.length, 2)
+  const names = new Map(agents.map(agent => [agent.key, agent.name]))
+  const lead = roles.find(role => role.key === leaderRole)
+  const worker = roles.find(role => role.key !== leaderRole)
+  assert.ok(lead && worker, `${story.title} must retain a leader and a worker`)
+  assert.equal(names.get(lead.agentKey), story.lead)
+  assert.equal(lead.responsibility, story.coordination)
+  assert.equal(names.get(worker.agentKey), story.worker)
+  assert.equal(worker.responsibility, story.initial)
+  return saved
+}
+
 export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
   const modelResponseTimeoutMs = 30_000
+  let cloud
+  const request = path =>
+    fetchJson(cloud.backendUrl + path, {
+      headers: { Authorization: `Bearer ${cloud.authToken}` },
+      signal: AbortSignal.timeout(uiTimeoutMs),
+    })
   let review
   return {
+    requiresCloudEnvironment: true,
+    // Template storage uses the account backend without provisioning cloud inference models.
+    requiresCloudModels: false,
+    requiresRemoteExecutor: false,
+    // Use the configured Codex test provider directly, without migrating unrelated local models.
+    appEnvironment: { WEWORK_E2E_SEED_LOCAL_MODELS: 'false' },
+    async prepareCloud(environment) {
+      cloud = environment
+    },
     async handleHttp(request, response, url) {
       if (
         !review ||
@@ -232,11 +281,18 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       )
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-board"]')
+      let savedTemplate
       for (const story of stories) {
-        const capture = step =>
-          captureScreenshot(control, 'methods-' + story.key + '-' + step + '.png', 'body', {
+        const capture = async step => {
+          assert.equal(
+            Number(await control.command('getElementCount', loadErrors, { visible: true })),
+            0,
+            `${story.title} ${step}: project navigation or the cloud template library failed to load`
+          )
+          await captureScreenshot(control, 'methods-' + story.key + '-' + step + '.png', 'body', {
             surface: 'primary-view',
           })
+        }
         const source = await createLocalCollaborationProject(control, content, story.title + '原版')
         const create = name =>
           rpc('chat_agents.create', {
@@ -295,9 +351,12 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         await control.command('fill', find('template-save-name'), { value: story.title })
         await capture('01-save')
         await click('template-save-confirm')
-        await wait('collaboration-template-dialog', '已保存到我的模板')
+        await control.command('waitFor', find('collaboration-template-dialog'), { visible: false })
+        await wait('project-template-save-result', '已保存到我的模板')
+        await wait('project-template-save-result', '已同步')
         await capture('01b-saved')
-        await click('template-save-close')
+        const saved = await readSavedTemplate(request, story)
+        savedTemplate = saved
         const target = await createLocalCollaborationProject(control, content, story.title + '试点')
         await view()
         await click('collaboration-project-settings-sharing')
@@ -328,6 +387,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         await wait('project-working-methods')
         const assigned = group.members.find(member => member.responsibility === story.initial)
         assert.equal(group.template_source.name, story.title)
+        assert.equal(group.template_source.version, saved.document.spec.version)
         assert.equal(group.template_source.responsibilities[assigned.id], story.initial)
         const methods = 'project-methods-' + assigned.id
         await wait('project-agent-list', '来自「' + story.title + '」模板')
@@ -387,6 +447,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         await wait(methods, story.initial)
         await capture('08-saved')
         assert.deepEqual(await team(source.id), original)
+        assert.deepEqual(await request(`${templates}/${saved.id}`), saved)
         assert.ok(JSON.stringify(await team(target.id)).includes(story.change))
         await click('project-space-chat-close')
         await control.command('waitFor', panel, { visible: false })
@@ -404,6 +465,25 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         await click('project-space-chat-close')
         review = undefined
       }
+
+      // Publishing is a separate decision in the template library of this isolated account.
+      await openCollaborationCatalog(control, 'templates')
+      await click('template-tab-mine')
+      const details = 'template-details-' + savedTemplate.document.metadata.name
+      await wait(details)
+      await click(details)
+      await wait('template-publish')
+      const captureLibrary = step =>
+        captureScreenshot(control, 'library-' + step + '.png', 'body', { surface: 'primary-view' })
+      await captureLibrary('01-private')
+      await click('template-publish')
+      await wait('collaboration-template-dialog', '其他人可以')
+      await wait('collaboration-template-dialog', savedTemplate.document.spec.displayName)
+      await captureLibrary('02-confirm')
+      await click('template-publish')
+      await wait('collaboration-template-dialog', '模板已发布')
+      await captureLibrary('03-published')
+      await click('collaboration-template-close')
     },
   }
 }
