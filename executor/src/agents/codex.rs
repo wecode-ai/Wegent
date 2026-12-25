@@ -823,15 +823,12 @@ impl CodexAppServerClient {
             .dispatch_request(request_id, method, params, admission)
             .await?;
 
-        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
-            response_rx.await.map_err(|_| {
-                if shutdown_requested.load(Ordering::Acquire) {
-                    CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
-                } else {
-                    "codex app-server response channel closed".to_owned()
-                }
-            })?
-        })
+        with_rpc_timeout_or_shutdown(
+            method,
+            timeout_seconds,
+            &shutdown_requested,
+            receive_rpc_response(response_rx, &shutdown_requested),
+        )
         .await
     }
 
@@ -890,21 +887,38 @@ impl CodexAppServerClient {
     }
 
     async fn request_existing(&self, method: &str, params: Value) -> Result<Value, String> {
-        self.request_existing_with_timeout(method, params, codex_rpc_timeout_seconds())
-            .await
+        let (id, handle, response) = self
+            .prepare_request_with_process(false, None, method, &params)
+            .await?;
+        Self::send_request_and_wait(
+            method,
+            params,
+            codex_rpc_timeout_seconds(),
+            id,
+            handle,
+            response,
+            None,
+        )
+        .await
     }
 
-    async fn request_existing_with_timeout(
+    async fn read_existing_with_timeout(
         &self,
         method: &str,
         params: Value,
         timeout_seconds: u64,
     ) -> Result<Value, String> {
-        let (id, handle, response) = self
-            .prepare_request_with_process(false, None, method, &params)
-            .await?;
-        Self::send_request_and_wait(method, params, timeout_seconds, id, handle, response, None)
-            .await
+        debug_assert!(auth_mode::request_is_read_only(method));
+        let shutdown = self.state.shutdown_flag();
+        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown, async {
+            let (id, handle, response) = self
+                .prepare_request_with_process(false, None, method, &params)
+                .await?;
+            let _read = handle.pending_request(id);
+            handle.dispatch_owned_request(id, method, params).await?;
+            receive_rpc_response(response, &shutdown).await
+        })
+        .await
     }
 
     pub(crate) async fn write_live_connector_config(
@@ -1618,15 +1632,7 @@ impl CodexAppServerClient {
             "thread/unsubscribe",
             timeout_seconds,
             &shutdown_requested,
-            async {
-                response_rx.await.map_err(|_| {
-                    if shutdown_requested.load(Ordering::Acquire) {
-                        CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
-                    } else {
-                        "codex app-server response channel closed".to_owned()
-                    }
-                })?
-            },
+            receive_rpc_response(response_rx, &shutdown_requested),
         )
         .await;
         match result {
@@ -1771,7 +1777,7 @@ impl CodexAppServerClient {
                 let params = json!({"cwd": request.cwd(), "includeLayers": false});
                 // A slow optional read must not hold up a turn for the full RPC timeout.
                 let result = self
-                    .request_existing_with_timeout("config/read", params, 1)
+                    .read_existing_with_timeout("config/read", params, 1)
                     .await;
                 launch.inherit_search_mode(
                     result.as_ref().ok().and_then(|value| value.get("config")),
@@ -2279,6 +2285,27 @@ impl CodexAppServerHandle {
         }
     }
 
+    // Cancellation before the writer lock drops the queued request. Once writing
+    // starts, the task owns the lock until the complete JSON-RPC frame is flushed.
+    async fn dispatch_owned_request(
+        &self,
+        request_id: u64,
+        method: &str,
+        params: Value,
+    ) -> Result<(), String> {
+        let queued = self.pending_request(request_id);
+        let line =
+            Self::encode_message(json!({"method": method, "id": request_id, "params": params}))?;
+        let mut writer = Arc::clone(&self.stdin).lock_owned().await;
+        tokio::spawn(async move {
+            queued.handle.write_line(&mut writer, &line).await?;
+            queued.dispatched();
+            Ok(())
+        })
+        .await
+        .map_err(|error| format!("Codex {method} dispatch failed: {error}"))?
+    }
+
     async fn dispatch_request(
         &self,
         request_id: u64,
@@ -2286,21 +2313,12 @@ impl CodexAppServerHandle {
         params: Value,
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<(), String> {
-        let message = json!({"method": method, "id": request_id, "params": params});
         if edits_native_marketplace(method) && admission.is_none() {
-            // A cancelled queue wait must release the config writer. Once admitted,
-            // finish the entire frame even if the IPC caller stops waiting.
-            let queued = self.pending_request(request_id);
-            let line = Self::encode_message(message)?;
-            let mut writer = Arc::clone(&self.stdin).lock_owned().await;
-            return tokio::spawn(async move {
-                queued.handle.write_line(&mut writer, &line).await?;
-                queued.dispatched();
-                Ok(())
-            })
-            .await
-            .map_err(|error| format!("Codex marketplace dispatch failed: {error}"))?;
+            return self
+                .dispatch_owned_request(request_id, method, params)
+                .await;
         }
+        let message = json!({"method": method, "id": request_id, "params": params});
         let result = self.write_admitted_message(message, admission).await;
         if result.is_err() {
             self.remove_pending(request_id).await;
@@ -5158,6 +5176,19 @@ fn signal_codex_app_server_child(child: &mut CodexAppServerChild) {
     }
 
     let _ = child.start_kill();
+}
+
+async fn receive_rpc_response(
+    response: oneshot::Receiver<Result<Value, String>>,
+    shutdown: &AtomicBool,
+) -> Result<Value, String> {
+    response.await.map_err(|_| {
+        if shutdown.load(Ordering::Acquire) {
+            CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+        } else {
+            "codex app-server response channel closed".to_owned()
+        }
+    })?
 }
 
 async fn with_rpc_timeout_or_shutdown<T>(
