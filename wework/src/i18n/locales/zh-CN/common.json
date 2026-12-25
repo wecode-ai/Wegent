@@ -7355,6 +7355,7 @@
       "version_conflict": "助理设置已在其他位置更新，请刷新后重新修改。",
       "stand_in_settings": "无法读取或保存助理设置，请刷新后重试。",
       "bad_request": "助理请求参数无效，请检查设置后重试。",
+      "primary_stand_in_paused": "默认助理已暂停接收，无法执行后台检查。",
       "not_found": "所需的助理、任务或配置不存在，请刷新后重试。",
       "agent_unavailable": "所选智能体不可用，请重新选择有效的智能体。",
       "invalid_agent": "智能体配置无效，请检查后重试。",
