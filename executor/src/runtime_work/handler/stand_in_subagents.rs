@@ -258,12 +258,14 @@ impl RuntimeWorkRpcHandler {
         Ok(projection)
     }
 
-    pub(super) fn project_cancelled_resume(
+    pub(super) async fn project_cancelled_resume(
         &self,
         task: &str,
         (revision, observed_at): (String, i64),
     ) {
-        // Releasing capacity can admit a successor before this projection runs.
+        // Reacquire after releasing capacity. A successor may already own this task,
+        // but cannot enter between revision validation and the bound Issue write.
+        let _operation = self.turn_queue_operation.lock().await;
         let status = self.store.read_loaded_task(task, |link| {
             let state = link.execution_state.as_ref()?;
             if state.revision != revision || link.status != "cancelled" {

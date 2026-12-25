@@ -1222,7 +1222,8 @@ impl RuntimeWorkRpcHandler {
         match settlement {
             Some(Ok(projection)) => {
                 if let Some(projection) = projection {
-                    self.project_cancelled_resume(&turn.local_task_id, projection);
+                    self.project_cancelled_resume(&turn.local_task_id, projection)
+                        .await;
                 }
                 emit_runtime_work_changed(&self.event_tx, &self.device_id, &turn.local_task_id);
             }
