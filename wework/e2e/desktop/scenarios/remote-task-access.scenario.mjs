@@ -29,6 +29,7 @@ const TOGGLE = '[data-testid="remote-task-access-toggle"]'
 const LOCAL_PROMPT = 'WEWORK_LOCAL_TASK_REMOTE_ACCESS'
 const REMOTE_PROMPT = 'WEWORK_CONTINUE_ORIGINAL_LOCAL_TASK'
 const CREATE_PROMPT = 'WEWORK_CREATE_FROM_PHONE_ON_LOCAL_COMPUTER'
+const CREATE_CODEX_RUNTIME_PROMPT = 'WEWORK_CREATE_PEER_CODEX_RUNTIME_TASK'
 const PRIVATE_PROMPT = 'WEWORK_LOCAL_TASK_AFTER_REMOTE_ACCESS_REVOCATION'
 const COMPLETE = `${REMOTE_PROMPT}_COMPLETE`
 const CLOUD_MODEL_SELECTION = {
@@ -75,9 +76,13 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       if (handleEmptyReplyPrediction(body, response)) return true
       if (await mobileQuestions.handleModel(body, response)) return true
       const input = inputUserMessageTexts(body).join('\n')
-      const prompt = [CREATE_PROMPT, REMOTE_PROMPT, LOCAL_PROMPT, PRIVATE_PROMPT].find(value =>
-        input.includes(value)
-      )
+      const prompt = [
+        CREATE_PROMPT,
+        CREATE_CODEX_RUNTIME_PROMPT,
+        REMOTE_PROMPT,
+        LOCAL_PROMPT,
+        PRIVATE_PROMPT,
+      ].find(value => input.includes(value))
       assert.ok(prompt, 'Unexpected model request outside the task-access case')
       assert.ok(input.includes(prompt), 'Unexpected model request outside the task-access case')
       response.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -297,10 +302,11 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       const targetCatalog = catalogs.find(item => item.id === String(original.id))
       assert.ok(targetCatalog, 'The selected computer is missing its authorized model catalog')
       assert.equal(targetCatalog.device_key, route)
+      const codexNativeModel = targetCatalog.models.find(
+        model => model.runtime === 'codex' && model.provider && model.model_id
+      )
       assert.ok(
-        targetCatalog.models.some(
-          model => model.runtime === 'codex' && model.provider && model.model_id
-        ),
+        codexNativeModel,
         'The selected computer did not expose its native Codex model identities'
       )
       for (const model of targetCatalog.models) {
@@ -308,6 +314,59 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
           assert.equal(Object.hasOwn(model, privateField), false)
         }
       }
+
+      // Desktop peer Codex runtime creation sends codexProviderId + reasoning without runnerModelProvider.
+      const codexRuntimeTaskId = randomUUID()
+      const codexRuntimeResponse = await fetch(`${cloud.backendUrl}/api/runtime-work/create`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cloud.authToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          schemaVersion: 2,
+          deviceId: route,
+          taskId: codexRuntimeTaskId,
+          standaloneChatWorkspace: true,
+          workspaceKind: 'chat',
+          runtime: 'codex',
+          message: CREATE_CODEX_RUNTIME_PROMPT,
+          modelId: codexNativeModel.model_id,
+          modelType: 'runtime',
+          modelOptions: {
+            codexProviderId: codexNativeModel.provider,
+            reasoning: 'high',
+          },
+          modelSelection: {
+            modelName: codexNativeModel.model_id,
+            modelType: 'runtime',
+            options: {
+              codexProviderId: codexNativeModel.provider,
+              reasoning: 'high',
+            },
+          },
+        }),
+      })
+      const codexRuntimeBody = await codexRuntimeResponse.text()
+      assert.equal(
+        codexRuntimeResponse.ok,
+        true,
+        `Desktop peer Codex runtime creation failed (${codexRuntimeResponse.status}): ${codexRuntimeBody}`
+      )
+      const codexRuntimeCreated = JSON.parse(codexRuntimeBody)
+      assert.equal(codexRuntimeCreated.accepted, true)
+      assert.equal(codexRuntimeCreated.taskId, codexRuntimeTaskId)
+      await until(
+        () => events.filter(event => event.payload?.taskId === codexRuntimeTaskId),
+        values => values.some(event => event.event === 'response.completed'),
+        'The desktop peer Codex runtime conversation did not deliver live completion',
+        workbenchReadyTimeoutMs
+      )
+      await until(
+        () => rpc('runtime.tasks.transcript', { taskId: codexRuntimeTaskId }),
+        result =>
+          result.ok &&
+          JSON.stringify(decode(result.result)).includes(`${CREATE_CODEX_RUNTIME_PROMPT}_COMPLETE`),
+        'The desktop peer Codex runtime conversation did not execute on the selected computer',
+        workbenchReadyTimeoutMs
+      )
 
       const listing = await rpc('runtime.tasks.list')
       assert.equal(listing.ok, true, JSON.stringify(listing.error))
