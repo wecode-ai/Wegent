@@ -663,7 +663,8 @@ fn scoped_tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
     {
         tools.push(json!({"name":"confirm_work_outcome","description":"Reconcile the exact unconfirmed execution. Independently check if the owner still needs to decide or act. For completed work with an open decision use resolved and ownerDecisionRequired=true, then alert the owner privately. Only use false when verified clear. Use resolved for verified completion, delegated for pending AI work, waiting_person or waiting_event with a verified target display name for a participant or watcher, waiting_reply only for an unknown handoff target. No external actions.","inputSchema":{"type":"object","properties":{"taskId":{"type":"string"},"ownerDecisionRequired":{"type":"boolean"},"outcome":{"enum":["resolved","delegated","waiting_person","waiting_event","waiting_reply"],"type":"string"},"target":{"type":"string","maxLength":64}},"required":["taskId","outcome","ownerDecisionRequired"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":false}}));
     }
-    if super::stand_in_questions::available(context) {
+    let private_owner = super::stand_in_questions::available(context);
+    if private_owner {
         tools.push(super::stand_in_questions::tool());
     }
     for read in super::stand_in_tasks::read_tools() {
@@ -678,7 +679,7 @@ fn scoped_tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
             .as_ref()
             .is_some_and(|id| !id.readonly_worker)
     {
-        tools.extend(super::stand_in_tasks::collaboration_tools());
+        tools.extend(super::stand_in_tasks::collaboration_tools(private_owner));
     }
     tools.extend(super::stand_in_tasks::issue_follow_tools());
     if context.stand_in_role_delegation {
@@ -727,14 +728,14 @@ pub(super) async fn call(
         && (matches!(
             name,
             "list_models" | "activate_prepared_role_task" | "confirm_work_outcome"
-        ) || super::stand_in_tasks::tools()
-            .into_iter()
-            .chain(super::stand_in_tasks::schedule_tools())
-            .chain(super::stand_in_tasks::memory_review_tools())
-            .chain(super::stand_in_tasks::role_delegation_tools())
-            .chain(super::stand_in_tasks::issue_follow_tools())
-            .chain(super::stand_in_tasks::collaboration_tools())
-            .any(|tool| tool["name"] == name))
+        ) || super::stand_in_tasks::is_collaboration_tool(name)
+            || super::stand_in_tasks::tools()
+                .into_iter()
+                .chain(super::stand_in_tasks::schedule_tools())
+                .chain(super::stand_in_tasks::memory_review_tools())
+                .chain(super::stand_in_tasks::role_delegation_tools())
+                .chain(super::stand_in_tasks::issue_follow_tools())
+                .any(|tool| tool["name"] == name))
     {
         return match super::stand_in_tasks::call_with_command(
             identity.clone(),

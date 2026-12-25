@@ -274,10 +274,20 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
           }
         )
       }
+      const visibility = '[data-testid="stand-in-group-visibility"]'
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-overview-role-reviewer"]')
+      await openStandInSettings(control)
+      await control.command('waitFor', '[data-testid="stand-in-role-name"]')
+      assert.equal(await control.command('getElementCount', visibility), '0')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-close"]')
+      await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', { visible: false })
       await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]', {
         timeoutMs: uiTimeoutMs,
       })
       await openStandInSettings(control)
+      await control.command('clickWhenEnabled', visibility + '[aria-checked="true"]')
+      await control.command('waitFor', visibility + '[aria-checked="false"]:enabled')
+      assert.equal((await readCloudAssistant()).groupVisibility, 'private')
       await control.command(
         'clickWhenEnabled',
         '[data-testid="stand-in-primary-execution-toggle"]',
@@ -411,6 +421,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         text: '已有对话和连接范围留在原设备',
         timeoutMs: uiTimeoutMs,
       })
+      await control.command('waitFor', visibility + '[aria-checked="false"]:enabled')
       assert.equal(
         (await readCloudAssistant()).definitions.find(role => role.roleId === '@primary').bot.spec
           .execution_policy.environment_id,
@@ -451,6 +462,12 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         threadOnA,
         'Device A must retain its original conversation'
       )
+      assert.equal(recovered.groupVisibility, 'private')
+      await openStandInSettings(control)
+      await control.command('clickWhenEnabled', visibility + '[aria-checked="false"]')
+      await control.command('waitFor', visibility + '[aria-checked="true"]:enabled')
+      assert.equal((await readCloudAssistant()).groupVisibility, 'owners')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
     },
   }
 }

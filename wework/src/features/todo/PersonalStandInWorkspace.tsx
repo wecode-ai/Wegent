@@ -39,6 +39,7 @@ import { parseStandInEntry, type StandInEntryError } from './standInEntry'
 import { StandInHomeSetup } from './StandInHomeSetup'
 import { StandInHomeWorkspace } from './StandInHomeWorkspace'
 import { StandInOverviewPage } from './StandInOverviewPage'
+import { StandInGroupVisibilitySetting } from './StandInGroupVisibilitySetting'
 import { StandInRoleLifecycle } from './StandInRoleLifecycle'
 import { StoppedStandInRoles } from './StoppedStandInRoles'
 import type { StandInStarterRequest } from './StandInWelcome'
@@ -395,6 +396,10 @@ function AccountStandInWorkspace({
     availableDeviceIds
   )
   const bindDevice = (device: string) => instance.bind({ userId, backendUrl, deviceId: device })
+  const groupVisibility =
+    account && readAccount && publishAccount && services.personalAssistantAccountApi
+      ? { account, readAccount, publishAccount, api: services.personalAssistantAccountApi }
+      : undefined
   const deviceManagement = (
     <Button
       variant="outline"
@@ -583,6 +588,9 @@ function AccountStandInWorkspace({
             {t('standIn.workspace.execution_device_help')}
           </p>
           {deviceManagement}
+          {!embedded && binding.status === 'unavailable' && groupVisibility && (
+            <StandInGroupVisibilitySetting source={groupVisibility} />
+          )}
         </section>
       ) : embedded && recoveryContent ? (
         recoveryContent
@@ -620,6 +628,7 @@ function AccountStandInWorkspace({
           linkedRole={independentRole?.profileId}
           directoryErrorForDevice={directory?.errorForDevice}
           primarySettingsActions={definitionBackupAction}
+          groupVisibility={groupVisibility}
           roleLifecycleActions={roleLifecycleActions}
           isKnownAssistantDevice={isKnownAssistantDevice}
           account={account}

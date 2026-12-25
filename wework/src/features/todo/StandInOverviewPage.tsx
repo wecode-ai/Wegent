@@ -57,6 +57,7 @@ import { StandInOnboarding } from './StandInOnboarding'
 import { StandInWelcome, type StandInStarterRequest } from './StandInWelcome'
 import { createStandInOverviewSource, standInOverviewSourceKey } from './standInOverviewSource'
 import { StandInPrimaryProfile } from './StandInPrimaryProfile'
+import { StandInGroupVisibilitySetting } from './StandInGroupVisibilitySetting'
 import { feedbackAttentionForRole, standInProcessingFailure } from './standInProcessingFailure'
 import { StandInProcessingNotice } from './StandInProcessingNotice'
 import { StandInProposalCard } from './StandInProposalCard'
@@ -98,6 +99,7 @@ export function StandInOverviewPage({
   headerActions,
   rightWorkspaceAction,
   primarySettingsActions,
+  groupVisibility,
   roleLifecycleActions,
   directoryErrorForDevice,
   isKnownAssistantDevice,
@@ -130,6 +132,7 @@ export function StandInOverviewPage({
   rightWorkspaceAction?: ReactNode
   stoppedContent?: ReactNode
   primarySettingsActions?: ReactNode
+  groupVisibility?: ComponentProps<typeof StandInPrimaryProfile>['groupVisibility']
   roleLifecycleActions?(definition: PersonalAssistantDefinition): ReactNode
   directoryErrorForDevice?: (deviceId: string) => string | undefined
   isKnownAssistantDevice?: (id: string) => boolean
@@ -1541,6 +1544,9 @@ export function StandInOverviewPage({
                     <p className="text-sm text-text-secondary">
                       {t('standIn.workspace.execution_device_help')}
                     </p>
+                    {definition.roleId === '@primary' && !state.loading && groupVisibility && (
+                      <StandInGroupVisibilitySetting source={groupVisibility} />
+                    )}
                     {roleLifecycleActions?.(definition)}
                     <StandInSettingsError error={bindingError || null} />
                   </section>
@@ -1567,6 +1573,8 @@ export function StandInOverviewPage({
                   />
                 ) : profile === 'primary' && state.draft ? (
                   <StandInPrimaryProfile
+                    groupVisibility={groupVisibility}
+                    onVisibilitySaved={state.acceptVisibilityRevision}
                     planning={processing.status?.planning}
                     inDrawer
                     ref={panelRef}

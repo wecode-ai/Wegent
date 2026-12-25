@@ -525,6 +525,18 @@ In `backend-rs/be-server/src/collaboration_agent_access/`, `tests.rs::verify_res
 
 CP01–CP20 remain unchanged. Rust `collaboration_agent_access` and `personal_issues/mysql_tests/shared_agents.rs` cover grants, profiles, routing and Issue boundaries. `test_workspace_agent_discovery.py`, `test_workspace_shared_agents.py` and `test_collaboration_permission_resources.py` cover discovery, credential isolation and revocation with both grant types present.
 
+### Read-only A2A requests to a Group member's primary assistant
+
+A Group owner can use `find_group_assistants` in their private primary assistant chat. The server lists active Groups owned by the authenticated account and approved direct members. Group membership does not establish a reporting hierarchy. Only a visible, active `@primary` has an address. The directory excludes other roles, instructions, devices and private conversations. Members can disable visibility in account settings. Updates use the account owner lock and revision. Stale writes return 409.
+
+`request_assistant_evidence` sends an A2A 1.0 `SendMessage` to up to 24 member addresses. Each batch shares one source query and returns results in request order. The server accepts one structured data part with the Group, address, half-open time interval and a single source. The receiving assistant runs a fixed read-only query in the cloud without opening the employee's private chat. The server checks ownership, direct membership and current assistant availability before reading and again before replying. Directory entries grant no Team, project or source permissions.
+
+- Knowledge bases enforce the requester's direct access policy. References cover enabled files and text created by the member in that knowledge base. Uploading a document does not establish authorship.
+- GitHub queries use the requester's GitHub account for the named repository. Returned PR authors must match a verified github.com account ID of the member. The query never uses the member's token.
+- The interval spans at most 31 days. Candidate windows cover 128 documents or 100 PRs. When `truncated` is true, narrow the window or report partial coverage. Empty results mean only that there are no matching references.
+
+`collaboration_agent_access_is_scoped_to_the_active_owner`, structured request tests and author matching tests exercise these boundaries. CP01–CP20 remain unchanged.
+
 ### Local delivery metadata for external work
 
 Stand-in delegation and external-source work receive only `WEGENT_EXECUTOR_BINARY`,

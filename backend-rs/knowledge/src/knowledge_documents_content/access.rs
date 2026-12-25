@@ -13,11 +13,9 @@
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 
 use super::ApiFailure;
-#[cfg(test)]
-use super::group_membership::GroupMembership;
-#[cfg(test)]
-use super::group_membership::effective_roles;
-use super::group_membership::{effective_role_in_group, is_restricted_analyst};
+use super::group_membership::{
+    AnalystMembershipScope, effective_role_in_group, is_restricted_analyst,
+};
 use crate::crd::CrdDocument;
 use crate::permissions::ResolutionPurpose;
 use brz_json::OpaqueJson;
@@ -160,6 +158,53 @@ where
     M: Mysql,
     R: brz_redis::Redis,
 {
+    knowledge_base_access_with_scope(
+        mysql,
+        redis,
+        resolvers,
+        kb,
+        user_id,
+        AnalystMembershipScope::AllGroups,
+    )
+    .await
+}
+
+/// Apply the full KB policy with membership reads limited to the KB's namespace
+/// chain and the entities referenced by its grants.
+pub async fn scoped_knowledge_base_access<M, R>(
+    mysql: &M,
+    redis: Option<&R>,
+    resolvers: &crate::permissions::EntityResolvers<R>,
+    kb: &KnowledgeBase,
+    user_id: i64,
+) -> Result<bool, ApiFailure>
+where
+    M: Mysql,
+    R: brz_redis::Redis,
+{
+    knowledge_base_access_with_scope(
+        mysql,
+        redis,
+        resolvers,
+        kb,
+        user_id,
+        AnalystMembershipScope::KnowledgeBase,
+    )
+    .await
+}
+
+async fn knowledge_base_access_with_scope<M, R>(
+    mysql: &M,
+    redis: Option<&R>,
+    resolvers: &crate::permissions::EntityResolvers<R>,
+    kb: &KnowledgeBase,
+    user_id: i64,
+    scope: AnalystMembershipScope,
+) -> Result<bool, ApiFailure>
+where
+    M: Mysql,
+    R: brz_redis::Redis,
+{
     // `resolve_knowledge_base_permission`: `db.query(User).filter(id)`.
     let user = user_by_id(mysql, user_id)
         .await
@@ -176,7 +221,7 @@ where
             .map_err(|error| ApiFailure::internal(error.to_string()))?;
         if !is_organization {
             let analyst =
-                is_restricted_analyst(mysql, redis, resolvers, user_id, &kb.kinds_namespace)
+                is_restricted_analyst(mysql, redis, resolvers, user_id, &kb.kinds_namespace, scope)
                     .await
                     .map_err(|error| ApiFailure::internal(error.to_string()))?;
             if analyst {
@@ -484,30 +529,98 @@ mod tests {
 
     #[test]
     fn effective_roles_inherit_from_parent_groups() {
+        use crate::permissions::{GroupRoleEntry, effective_roles_in_groups};
         let memberships = vec![
-            GroupMembership {
+            GroupRoleEntry {
                 group_name: "aaa".to_string(),
                 role: "Developer".to_string(),
+                source_entity_type: None,
+                source_entity_id: None,
             },
-            GroupMembership {
+            GroupRoleEntry {
                 group_name: "other".to_string(),
                 role: "RestrictedAnalyst".to_string(),
+                source_entity_type: None,
+                source_entity_id: None,
             },
         ];
-        let roles = effective_roles(
+        let roles: std::collections::HashMap<_, _> = effective_roles_in_groups(
             &memberships,
             &[
                 "aaa/bbb".to_string(),
                 "other".to_string(),
                 "nope".to_string(),
             ],
-        );
+        )
+        .into_iter()
+        .collect();
         assert_eq!(roles.get("aaa/bbb").map(String::as_str), Some("Developer"));
         assert_eq!(
             roles.get("other").map(String::as_str),
             Some("RestrictedAnalyst")
         );
         assert!(!roles.contains_key("nope"));
+    }
+
+    #[tokio::test]
+    async fn scoped_analyst_check_inherits_namespace_grants_without_reading_unrelated_groups() {
+        use crate::permissions::EntityResolvers;
+        use crate::sql_test_support::mysql_rows::{
+            MysqlRows,
+            Value::{I64, Text},
+        };
+
+        // The parent grants RestrictedAnalyst to namespace 42, where user 8 is a member.
+        let db = MysqlRows::start_results(|sql| {
+            let row = if sql.contains("FROM resource_members") {
+                if sql.contains("resource_members.resource_id IN (42)") {
+                    vec![
+                        ("resource_members_resource_id", I64(42)),
+                        ("resource_members_entity_type", Text("user".into())),
+                        ("resource_members_entity_id", Text("8".into())),
+                    ]
+                } else {
+                    let grant = vec![
+                        ("resource_members_resource_id", I64(3)),
+                        ("resource_members_entity_id", Text("42".into())),
+                        ("resource_members_role", Text("RestrictedAnalyst".into())),
+                    ];
+                    if sql.contains("resource_members.entity_type = 'user'") {
+                        return (grant, vec![]);
+                    }
+                    grant
+                }
+            } else {
+                vec![
+                    ("namespace_id", I64(3)),
+                    ("namespace_name", Text("project".into())),
+                ]
+            };
+            (row.clone(), vec![row])
+        })
+        .await;
+        let resolvers: EntityResolvers = EntityResolvers::public(db.mysql.clone());
+        assert!(
+            is_restricted_analyst(
+                &db.mysql,
+                None,
+                &resolvers,
+                8,
+                "project/docs",
+                AnalystMembershipScope::KnowledgeBase,
+            )
+            .await
+            .unwrap()
+        );
+        let queries = db.queries();
+        assert_eq!(queries.len(), 4);
+        assert_eq!(
+            queries
+                .iter()
+                .filter(|sql| sql.contains("namespace.name IN ('project', 'project/docs')"))
+                .count(),
+            2
+        );
     }
 
     #[test]

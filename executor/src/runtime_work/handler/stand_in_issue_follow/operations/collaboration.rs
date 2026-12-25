@@ -6,6 +6,8 @@ use reqwest::Method;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+mod group_assistants;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
@@ -256,6 +258,14 @@ impl RuntimeWorkRpcHandler {
             return Err(denied("The connected account changed"));
         }
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        if matches!(name, "find_group_assistants" | "request_assistant_evidence") {
+            self.require_group_owner_chat(&store, identity, command, &connection)
+                .await?;
+            let result = group_assistants::read(&connection, name, args).await?;
+            self.require_group_owner_chat(&store, identity, command, &connection)
+                .await?;
+            return Ok(result);
+        }
         self.collaboration_context(&store, identity, command)
             .await?;
         if name == "get_collaboration_progress" {
@@ -472,9 +482,7 @@ fn with_tracking(mut result: Value, follow: Result<Value, AppIpcError>) -> Value
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn independent_scope_revoked_during_request_withholds_progress_and_root_receipt() {
-        use axum::{routing::post, Json, Router};
+    pub(super) fn handler() -> (tempfile::TempDir, RuntimeWorkRpcHandler) {
         let root = tempfile::tempdir().unwrap();
         let mut handler = {
             let _guard = crate::test_env::lock();
@@ -486,6 +494,13 @@ mod tests {
         };
         handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
         handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        (root, handler)
+    }
+
+    #[tokio::test]
+    async fn independent_scope_revoked_during_request_withholds_progress_and_root_receipt() {
+        use axum::{routing::post, Json, Router};
+        let (_root, handler) = handler();
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
         handler.upsert_local_task(RuntimeTaskLink {
             local_task_id: "reports".into(),

@@ -492,6 +492,18 @@ Rust 在创建前通过 `GET /api/v1/collaboration-agents/resource-options` 按�
 
 CP01–CP20 保持不变。Rust 的 `collaboration_agent_access` 和 `personal_issues/mysql_tests/shared_agents.rs` 覆盖授权、资料、路由及事项边界。`test_workspace_agent_discovery.py`、`test_workspace_shared_agents.py` 和 `test_collaboration_permission_resources.py` 覆盖目录、凭据隔离及两种授权并存时的撤权。
 
+### Group 默认助理的只读 A2A 请求
+
+Group 所有者可在自己的默认助理私聊中使用 `find_group_assistants`。服务端按登录账号查询本人拥有的有效 Group 和已批准的直接成员。成员身份不代表行政汇报关系。只有成员当前可见且运行中的 `@primary` 有地址。其他角色、指令、设备和私聊不会进入目录。成员可通过账户设置关闭可见性。更新沿用账户版本和属主锁，过期写入返回 409。
+
+`request_assistant_evidence` 通过 A2A 1.0 `SendMessage` 按地址发送请求。每批最多 24 名成员，共用一次来源查询，结果按请求顺序返回。服务端只接受一个结构化数据部分，包含 Group、地址、左闭右开的时间范围和单一来源。接收端在云端执行固定的只读查询，不启动员工设备上的私人会话。源读取前和返回前都按当前 Group 所有权、成员关系和默认助理状态核对地址。目录条目不授予 Team 使用权、项目权限或源访问权。
+
+- 知识库沿用请求人的直接访问判定，仅引用成员在指定库中创建的启用文件和文本。文档创建者不一定是原文作者。
+- GitHub 使用请求人的 GitHub 账号访问指定仓库。仅当作者 ID 与成员在 github.com 验证的账号一致时才返回引用。员工的令牌不参与查询。
+- 查询窗口最长 31 天。文档和 PR 的候选窗口分别为 128 和 100 条。遇到 `truncated` 应缩小范围或明确标记覆盖不完整。空结果只表示没有可引用的成果。
+
+权限回归由 `collaboration_agent_access_is_scoped_to_the_active_owner` 和结构化请求、作者匹配测试覆盖。CP01–CP20 不变。
+
 ### 外部工作本地交付元数据
 
 助理委派和外部来源工作仅向当前线程的 Shell 注入 `WEGENT_EXECUTOR_BINARY`、

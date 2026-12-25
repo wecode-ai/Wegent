@@ -92,11 +92,18 @@ mod tests {
 
     #[test]
     fn interpreted_answers_are_only_exposed_in_private_owner_conversations() {
-        let owner = context();
+        let mut owner = context();
+        owner.stand_in_caller_command = Some("turn".into());
         assert!(available(&owner));
-        assert!(super::super::stand_in::tools(&owner)
-            .iter()
-            .any(|tool| tool["name"] == "answer_im_question"));
+        let private = [
+            "answer_im_question",
+            "find_group_assistants",
+            "request_assistant_evidence",
+        ];
+        let tools = super::super::stand_in::tools(&owner);
+        for name in private {
+            assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
+        }
         let mut role = owner.clone();
         role.stand_in.as_mut().unwrap().role = Some("reviewer".into());
         role.stand_in.as_mut().unwrap().task_id = "stand-in-chat-7-role-reviewer".into();
@@ -132,7 +139,7 @@ mod tests {
             assert!(
                 !super::super::stand_in::tools(&restricted)
                     .iter()
-                    .any(|tool| tool["name"] == "answer_im_question"),
+                    .any(|tool| private.iter().any(|name| tool["name"] == *name)),
                 "{restriction}"
             );
         }

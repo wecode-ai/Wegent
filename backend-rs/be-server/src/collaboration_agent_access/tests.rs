@@ -18,6 +18,7 @@ fn only_supported_methods_are_selected_and_registered() {
         (":team_id/routing", false),
         ("access-groups", false),
         ("instances", false),
+        ("group-assistants", false),
     ] {
         let pattern = format!("/api/v1/collaboration-agents/{operation}");
         let mut methods = 0;
@@ -309,6 +310,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         .execute("UPDATE users SET is_active=TRUE WHERE id=8", ())
         .await?;
     access_groups::verify(&state).await?;
+    super::group_assistants::tests::verify(&state).await?;
     Ok(())
 }
 

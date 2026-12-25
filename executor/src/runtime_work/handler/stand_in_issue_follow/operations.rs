@@ -10,6 +10,19 @@ impl RuntimeWorkRpcHandler {
         identity: &StandInMcpIdentity,
         caller_command: Option<&str>,
     ) -> Result<(Value, Option<Value>), AppIpcError> {
+        self.validate_issue_follow_context(store, identity, caller_command, || {
+            self.local_task_link(&identity.task_id)
+        })
+        .await
+    }
+
+    async fn validate_issue_follow_context(
+        &self,
+        store: &LocalTaskStore,
+        identity: &StandInMcpIdentity,
+        caller_command: Option<&str>,
+        read_link: impl FnOnce() -> Option<RuntimeTaskLink>,
+    ) -> Result<(Value, Option<Value>), AppIpcError> {
         let role_id = identity.role.as_deref().unwrap_or("@primary");
         if identity.device != self.device_id
             || identity.coordinator_batch.is_some()
@@ -24,8 +37,7 @@ impl RuntimeWorkRpcHandler {
             return Err(denied("This execution cannot manage Issue follow-ups"));
         }
         self.verify_local_stand_in_owner(identity.user)?;
-        let link = self
-            .local_task_link(&identity.task_id)
+        let link = read_link()
             .filter(|link| {
                 task_owner(link, identity.user, role_id)
                     && link.status != "archived"
