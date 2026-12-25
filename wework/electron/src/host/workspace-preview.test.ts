@@ -72,3 +72,25 @@ test('reports an interrupted response after the HTML header has loaded', async (
   await expect(response.text()).rejects.toThrow('File changed')
   expect(failed).toBe(true)
 })
+
+test('streams ASCII before detecting legacy HTML and preserves damaged UTF-8', async () => {
+  const render = async (bytes: Uint8Array) => {
+    const response = previewResponse(
+      new Request(url),
+      {
+        size: bytes.length,
+        close() {},
+        async read(offset, length) {
+          return bytes.subarray(offset, offset + Math.min(length, 4))
+        },
+      },
+      'text/html',
+      origin
+    )
+    return response.text()
+  }
+  expect(await render(Uint8Array.of(65, 65, 65, 65, 65, 65, 65, 0xd6, 0xd0, 0xb9, 0xfa))).toBe(
+    'AAAAAAA中国'
+  )
+  expect(await render(Uint8Array.of(0xe4, 0xb8, 0xad, 0xff))).toBe('中�')
+})

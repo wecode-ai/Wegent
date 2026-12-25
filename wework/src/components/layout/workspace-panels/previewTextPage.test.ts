@@ -18,7 +18,7 @@ it('preserves split multibyte characters and line boundaries across independentl
       readTextPage(
         { url: 'fixture', size: bytes.length, close() {} },
         index,
-        text.slice(0, PAGE_BYTES - 1),
+        false,
         new AbortController().signal
       )
     const last = await page(2)
@@ -45,9 +45,11 @@ it.each([1, PAGE_BYTES])(
       readRange: async (start: number, end: number) => bytes.slice(start, end).buffer,
     }
     const prefix = new TextDecoder('gb18030').decode(bytes.slice(0, PAGE_BYTES), { stream: true })
+    const last = await readTextPage(stream, 2, count === 1, new AbortController().signal)
+    expect(last.endsWith('中国内容'.repeat(10))).toBe(true)
     let actual = prefix
     for (let page = 1; page * PAGE_BYTES < bytes.length; page++)
-      actual += await readTextPage(stream, page, prefix, new AbortController().signal)
+      actual += await readTextPage(stream, page, count === 1, new AbortController().signal)
     expect(actual === 'a'.repeat(count) + '中国内容'.repeat(80000)).toBe(true)
   }
 )
@@ -62,4 +64,17 @@ it('loads just the requested browser range and rejects an incomplete file', asyn
   await expect(
     browserPreview(PAGE_BYTES + 4, 'application/pdf', read, false, signal)
   ).rejects.toThrow('Invalid workspace chunk')
+})
+
+it('uses the prefix encoding for pages valid in both encodings', async () => {
+  const bytes = new Uint8Array(PAGE_BYTES + 2)
+  for (let i = 0; i < PAGE_BYTES; i += 2) bytes.set([0xd6, 0xd0], i)
+  bytes.set([0xc2, 0xa1], PAGE_BYTES)
+  const stream = {
+    size: bytes.length,
+    url: '',
+    close() {},
+    readRange: async (start: number, end: number) => bytes.slice(start, end).buffer,
+  }
+  expect(await readTextPage(stream, 1, true, new AbortController().signal)).toBe('隆')
 })

@@ -1,3 +1,4 @@
+import { htmlUtf8Stream } from '../../../../electron/src/shared/preview-encoding'
 import { decodeBase64Chunk } from '@/lib/workspace-file-bytes'
 import type { PreviewStream } from './workspacePreviewSource'
 
@@ -36,8 +37,10 @@ export async function browserPreview(
       close() {},
       readRange: (start, end, abort) => new Response(range(start, end, abort)).arrayBuffer(),
     }
-  const blob = await new Response(range(0, size, signal), {
-    headers: { 'Content-Type': type },
+  const body = range(0, size, signal)
+  const html = type === 'text/html'
+  const blob = await new Response(html ? body.pipeThrough(htmlUtf8Stream()) : body, {
+    headers: { 'Content-Type': html ? 'text/html; charset=utf-8' : type },
   }).blob()
   signal.throwIfAborted()
   const url = URL.createObjectURL(blob)

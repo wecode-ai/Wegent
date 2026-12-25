@@ -59,14 +59,14 @@ export function WorkspaceStreamPreview({
   )
   const state = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
   const stream = state.data?.stream
-  const prefix = source.prefixTail
+  const nonAsciiPrefix = source.nonAsciiPrefix
   const paged = Boolean(page > 0 && text && !document && stream)
   const pages = useMemo(
     () =>
       createAsyncResource(String(page), signal =>
-        paged && stream ? readTextPage(stream, page, prefix, signal) : Promise.resolve(null)
+        paged && stream ? readTextPage(stream, page, nonAsciiPrefix, signal) : Promise.resolve(null)
       ),
-    [stream, page, paged, prefix]
+    [stream, page, paged, nonAsciiPrefix]
   )
   const content = useSyncExternalStore(pages.subscribe, pages.getSnapshot)
   const error = failed === source || state.status === 'error'

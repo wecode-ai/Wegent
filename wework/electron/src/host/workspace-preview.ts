@@ -1,3 +1,4 @@
+import { htmlUtf8Stream } from '../shared/preview-encoding.js'
 import { randomUUID } from 'node:crypto'
 import { open, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, sep } from 'node:path'
@@ -134,44 +135,16 @@ export function previewResponse(request: Request, source: Source, type: string, 
             if (offset === end) controller.close()
           },
         })
+  if (type === 'text/html' && !range && body) {
+    headers.set('Content-Type', 'text/html; charset=utf-8')
+    headers.delete('Content-Length')
+    return new Response(body.pipeThrough(htmlUtf8Stream()), { headers })
+  }
   return new Response(body, { status: range ? 206 : 200, headers })
 }
 
 // One port owns one unguessable URL. Requests can never supply a filesystem path.
 const sources = new Map<string, (request: Request) => Response | Promise<Response>>()
-
-async function htmlResponse(request: Request, file: Source, origin: string, failed: () => void) {
-  const signal = request.signal
-  let first: Uint8Array | undefined
-  try {
-    signal.throwIfAborted()
-    first = await file.read(0, Math.min(file.size, BLOCK), signal)
-  } catch (error) {
-    if (!signal.aborted) failed()
-    throw error
-  }
-  let charset = 'utf-8'
-  try {
-    new TextDecoder('utf-8', { fatal: true }).decode(first, { stream: first.length < file.size })
-  } catch {
-    charset = 'gb18030'
-  }
-  return previewResponse(
-    request,
-    {
-      ...file,
-      failed,
-      async read(offset, length, abort) {
-        if (!first) return file.read(offset, length, abort)
-        const bytes = first
-        first = undefined
-        return bytes
-      },
-    },
-    'text/html; charset=' + charset,
-    origin
-  )
-}
 
 export function serveWorkspacePreview(request: Request) {
   return sources.get(request.url)?.(request) ?? new Response(null, { status: 404 })
@@ -227,9 +200,17 @@ export async function registerWorkspacePreview(
         request.method === 'GET' &&
         !request.headers.has('range')
       )
-        return htmlResponse(request, file, origin, () => {
-          if (!closed) port.postMessage({ streamFailed: true })
-        })
+        return previewResponse(
+          request,
+          {
+            ...file,
+            failed() {
+              if (!closed) port.postMessage({ streamFailed: true })
+            },
+          },
+          input.type,
+          origin
+        )
       return previewResponse(request, file, input.type, origin)
     })
     port.postMessage({ url, size: file.size })

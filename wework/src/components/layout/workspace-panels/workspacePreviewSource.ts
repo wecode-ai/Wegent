@@ -36,7 +36,7 @@ export interface WorkspacePreviewSource {
   name: string
   type: string
   traceId: string
-  prefixTail: string
+  nonAsciiPrefix: boolean
   open(
     signal: AbortSignal,
     paged: boolean,
@@ -59,7 +59,7 @@ export function workspacePreviewSource(
     name,
     type,
     traceId,
-    prefixTail: text?.content.slice(-32) ?? '',
+    nonAsciiPrefix: /[\u0080-\uffff]/.test(text?.content ?? ''),
     async open(signal, paged, progress, failed) {
       signal.throwIfAborted()
       const native = window.weworkPreview
